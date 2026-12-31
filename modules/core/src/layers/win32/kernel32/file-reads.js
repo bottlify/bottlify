@@ -36,18 +36,19 @@ const UNBUFFERED = 0x8;
 const PLACE_SHIFT = 16;
 
 /** @typedef {{ path: string, reads: number, bytes: number }} Told */
-/** @typedef {{ told: Told, next: number, writes: number, from: Float64Array, kind: number,
- *     place: number, looked: number, epoch: number, key: string }} Open */
-/** @typedef {{ path: string, node: object, write?: boolean, overlapped?: boolean, mode?: number,
- *     terms?: { shareWrite?: boolean } }} File */
+/** @typedef {{ path: string, node: Node, write?: boolean, overlapped?: boolean,
+ *     mode?: number, terms?: { shareWrite?: boolean } }} File */
 
 /** @param {File} file */
 const kindOf = file=>(file.overlapped ? 3 : file.write ? 2
     : file.terms?.shareWrite === false ? 0 : 1);
 
-/** @param {{ onStack: (address: number) => boolean, fold: (path: string) => string }} host  the
- * calling thread's stack, and a path's one spelling */
-export function createFileReads({ onStack, fold }){
+/** A volume's record of an open file. @typedef {{ key?: string, path?: string }} Node */
+/** What every open of a file has the same: its one spelling. @param {Node} node */
+const keyOf = node=>node.key ?? node.path ?? '';
+
+/** @param {{ onStack: (address: number) => boolean }} host  the calling thread's */
+export function createFileReads({ onStack }){
     const count = new Float64Array(SIZES.length);
     const time = new Float64Array(SIZES.length);
     const held = new Float64Array(WINDOWS.length);
@@ -63,28 +64,8 @@ export function createFileReads({ onStack, fold }){
     const began = performance.now();
     /** How many opens may write each file now. @type {Map<string, number>} */
     const writers = new Map();
-    /** The opens read last, the last first. @type {Open[]} */
-    const turns = [];
-    /** @param {Open} open */
-    const turn = open=>{
-        let at = turns.indexOf(open);
-        let far = 0;
-        while ((at < 0 ? Infinity : at) > BACK[far])
-        {
-            far++;
-        }
-        back[far]++;
-        at = at < 0 ? Math.min(turns.length, TURNS - 1) : at;
-        for (; at > 0; at--)
-        {
-            turns[at] = turns[at - 1];
-        }
-        turns[0] = open;
-    };
-    /** @type {WeakMap<object, Open>} */
-    const opens = new WeakMap();
-    /** How often each file was written, by its node. @type {WeakMap<object, number>} */
-    const writes = new WeakMap();
+    /** How often each was written. @type {Map<string, number>} */
+    const writes = new Map();
     /** @type {Map<string, Told>} */
     const files = new Map();
     const others = { path: 'others', reads: 0, bytes: 0 };
@@ -98,17 +79,50 @@ export function createFileReads({ onStack, fold }){
         }
         return told ?? others;
     };
-    /** @param {File} file */
-    const opened = file=>{
-        const open = { told: toldOf(file.path), next: -1, writes: 0, // cold: once for each open
-            from: new Float64Array(WINDOWS.length).fill(-1), kind: kindOf(file), place: -1,
-            looked: -1, epoch: -1, key: fold(file.path) };
-        opens.set(file, open);
+    /** Where each record's windows begin. */
+    const from = new Float64Array(TURNS * WINDOWS.length);
+    /** The opens read last, the last first, in records made once: one further back is new. */
+    const turns = Array.from({ length: TURNS }, (_, k)=>({ first: k * WINDOWS.length, // cold: once
+        file: /** @type {File | null} */ (null), told: others, next: -1, writes: 0, kind: 0,
+        place: -1, looked: -1, epoch: -1 }));
+    /** @typedef {typeof turns[number]} Open */
+    /** @param {Open} open @param {File} file */
+    const begin = (open, file)=>{
+        open.file = file;
+        open.told = toldOf(file.path);
+        open.next = open.place = open.looked = open.epoch = -1;
+        open.writes = 0;
+        open.kind = kindOf(file);
+        from.fill(-1, open.first, open.first + WINDOWS.length);
+    };
+    /** An open's record, put first. @param {File} file */
+    const openOf = file=>{
+        let at = 0;
+        while (at < TURNS && turns[at].file !== file)
+        {
+            at++;
+        }
+        let far = 0;
+        while (far < BACK.length - 1 && at > BACK[far])
+        {
+            far++;
+        }
+        back[far]++;
+        const isNew = at === TURNS;
+        at = isNew ? TURNS - 1 : at;
+        const open = turns[at];
+        for (; at > 0; at--)
+        {
+            turns[at] = turns[at - 1];
+        }
+        turns[0] = open;
+        isNew && begin(open, file);
         return open;
     };
     /** @param {File} file @param {Open} open @param {boolean} placed @param {boolean} short */
     const sentBy = (file, open, placed, short)=>(placed || open.kind > 1
-        || ((file.mode ?? 0) & UNBUFFERED) !== 0 ? 0 : writers.has(open.key) ? 1 : short ? 2 : 3);
+        || ((file.mode ?? 0) & UNBUFFERED) !== 0 ? 0
+        : (writers.get(keyOf(file.node)) ?? 0) > 0 ? 1 : short ? 2 : 3);
     /** cold: a report's. @param {number} reads  in all @returns {Record<string, string>} */
     const said = reads=>({
         sizes: NAMES.map((name, k)=>({ name, k })) // cold: a report's
@@ -159,12 +173,11 @@ export function createFileReads({ onStack, fold }){
             }
             count[size]++;
             time[size] += ms;
-            const open = opens.get(file) ?? opened(file);
+            const open = openOf(file);
             open.told.reads++;
             open.told.bytes += asked;
             sums.waited += got < 0 ? 1 : 0;
             kinds[open.kind]++;
-            turn(open);
             const place = Math.floor(to / 2 ** PLACE_SHIFT);
             sums.stack += onStack(to) ? 1 : 0;
             sums.place += place === open.place ? 1 : 0;
@@ -179,20 +192,20 @@ export function createFileReads({ onStack, fold }){
             let within = false;
             sums.follows += at === open.next ? 1 : 0;
             open.next = at + asked;
-            const written = writes.get(file.node) ?? 0;
+            const written = writes.get(keyOf(file.node)) ?? 0;
             if (written !== open.writes)
             {
                 open.writes = written;
-                open.from.fill(-1);
+                from.fill(-1, open.first, open.first + WINDOWS.length);
             }
             for (let k = 0; k < WINDOWS.length; k++)
             {
-                const from = open.from[k];
+                const begins = from[open.first + k];
                 if (asked > WINDOWS[k])
                 {
                     continue;
                 }
-                if (from >= 0 && at >= from && at + asked <= from + WINDOWS[k])
+                if (begins >= 0 && at >= begins && at + asked <= begins + WINDOWS[k])
                 {
                     held[k]++;
                     saved[k] += ms;
@@ -201,7 +214,7 @@ export function createFileReads({ onStack, fold }){
                 }
                 else
                 {
-                    open.from[k] = at;
+                    from[open.first + k] = at;
                     filled[k]++;
                 }
             }
@@ -217,20 +230,27 @@ export function createFileReads({ onStack, fold }){
             answered.all++;
             answered.looked += looked ? 1 : 0;
         },
-        /** An open of a file, or the end of one: it may write. @param {string} path
+        /** An open that may write its file, or the end of one. @param {Node} node
          * @param {1 | -1} by */
-        writer(path, by){
-            const key = fold(path);
-            const left = (writers.get(key) ?? 0) + by;
-            left > 0 ? writers.set(key, left) : writers.delete(key); // cold: at an open and a close
+        writer(node, by){
+            const key = keyOf(node);
+            writers.set(key, Math.max(0, (writers.get(key) ?? 0) + by));
+        },
+        /** An open's end: nothing of it is held. @param {object} file */
+        closed(file){
+            for (const open of turns)
+            {
+                open.file = open.file === file ? null : open.file;
+            }
         },
         /** A call that may take a page's writing away. @param {'protect' | 'free'} what */
         reprotected(what){
             asks[what]++;
         },
-        /** A WriteFile of a file. @param {object} node */
+        /** A write of a file. @param {Node} node */
         wrote(node){
-            writes.set(node, (writes.get(node) ?? 0) + 1);
+            const key = keyOf(node);
+            writes.set(key, (writes.get(key) ?? 0) + 1);
         },
         /** Lines, as a report keeps few fields of a record. @returns {Record<string, string>} */
         diagnostics(){

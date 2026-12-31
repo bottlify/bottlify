@@ -8,13 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFileReads } from './file-reads.js';
 
-/** @param {string} path */
-const fold = path=>path.toLowerCase();
-
 test('which reads a window would have answered: those within it, till it is left or written', ()=>{
-    const reads = createFileReads({ onStack: to=>to < 0x1000, fold });
+    const reads = createFileReads({ onStack: to=>to < 0x1000 });
     assert.deepEqual(reads.diagnostics(), {});
-    const file = { path: 'C:\\a.pak', node: {}, terms: { shareWrite: false } };
+    const file = { path: 'C:\\a.pak', node: { key: 'c:a.pak' }, terms: { shareWrite: false } };
     const again = { path: 'C:\\a.pak', node: file.node };
     /** @param {any} of @param {number} at @param {number} asked @param {boolean} [placed] */
     const read = (of, at, asked, placed = false)=>reads.read(
@@ -47,8 +44,8 @@ test('which reads a window would have answered: those within it, till it is left
 });
 
 test('how far back the read before of the same open was, among those that take turns', ()=>{
-    const reads = createFileReads({ onStack: ()=>false, fold });
-    const files = Array.from({ length: 40 }, (_, k)=>({ path: `C:\\${k}`, node: {},
+    const reads = createFileReads({ onStack: ()=>false });
+    const files = Array.from({ length: 40 }, (_, k)=>({ path: `C:\\${k}`, node: { key: `c:${k}` },
         write: k === 0, overlapped: k === 1 }));
     /** @param {number} k */
     const read = k=>reads.read(files[k], 0, 4, 0x20000, 0, false, 4);
@@ -56,17 +53,19 @@ test('how far back the read before of the same open was, among those that take t
     {
         read(k);
     }
-    // The last, then what one, five, ten and thirty others were read since.
+    // The last, then what one, five, ten and thirty others were read since; the first's record is
+    // another's by now, its window with it.
     [39, 38, 34, 29, 9, 0].forEach(read);
     const { turns, opens } = reads.diagnostics();
     assert.equal(turns,
         'the same 1; one of 4 1; one of 8 1; one of 16 1; one of 32 1; further back 41');
-    assert.match(opens, /written too 2, 1 answered by 16 KB; overlapped 1, 0 answered by 16 KB$/);
+    assert.match(opens, /written too 2, 0 answered by 16 KB; overlapped 1, 0 answered by 16 KB$/);
 });
 
 test('what sends a read to the host, the first that holds, and which buffers were looked at', ()=>{
-    const reads = createFileReads({ onStack: ()=>false, fold });
-    const alone = { path: 'C:\\A', node: {} };
+    const reads = createFileReads({ onStack: ()=>false });
+    const node = { key: 'c:a' };
+    const alone = { path: 'C:\\A', node };
     /** @param {any} file @param {number} at
      * @param {{ to?: number, placed?: boolean, got?: number }} [how] */
     const read = (file, at, { to = 0x20000, placed = false, got = 4 } = {})=>
@@ -81,11 +80,11 @@ test('what sends a read to the host, the first that holds, and which buffers wer
     read(alone, 24, { placed: true }); // how it is open
     read({ ...alone, mode: 8 }, 0); // how it is open
     read({ ...alone, write: true }, 0); // how it is open
-    reads.writer('c:\\a', 1);
-    reads.writer('C:\\A', 1);
-    reads.writer('C:\\a', -1);
+    reads.writer({ key: 'c:a' }, 1);
+    reads.writer(node, 1);
+    reads.writer(node, -1);
     read(alone, 24); // a writer, still
-    reads.writer('C:\\A', -1);
+    reads.writer(node, -1);
     read(alone, 28, { to: 0x50000 }); // answered
     assert.equal(reads.diagnostics().guest, 'with 16 KB the guest answers 5 of 11, 2 of them into a'
         + ' buffer looked at before; to the host: how it is open 3, a writer 1, past the end 1,'

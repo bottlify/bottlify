@@ -3474,7 +3474,7 @@ export function createFileFunctions(host){
             path, node, read, write, writeAttributes, position: 0, terms,
             mode: kept ?? modeOfFlags(flags), deleteOnClose, overlapped,
         }, mappedAccess('file', rights | implied | (deleteOnClose ? DELETE : 0)));
-        write && host.fileReads?.writer(path, 1);
+        write && host.fileReads?.writer(node, 1);
         return openedAs(handle, exists);
     };
 
@@ -4223,9 +4223,10 @@ export function createFileFunctions(host){
             {
                 unlock(foldName(closed.path), handle);
             }
-            if (type === 'file' && closed?.write && closed.terms && !host.handles.holds?.(closed))
+            if (type === 'file' && closed?.terms && !host.handles.holds?.(closed))
             {
-                host.fileReads?.writer(closed.path, -1);
+                host.fileReads?.closed(closed);
+                closed.write && host.fileReads?.writer(closed.node, -1);
             }
             // A directory's hold goes with the last handle of its open.
             if (closed?.held && !host.handles.holds?.(closed))
