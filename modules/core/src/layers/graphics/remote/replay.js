@@ -279,8 +279,18 @@ function lockedLength(name, args, out){
 }
 
 /** The rectangle a lock names, undefined for all of it. @param {any[]} args */
-const lockedRect = args=>args.find(arg=>arg !== null && typeof arg === 'object'
-    && typeof arg.top === 'number' && typeof arg.bottom === 'number');
+function lockedRect(args){
+    for (let k = 0; k < args.length; k++)
+    {
+        const arg = args[k];
+        if (arg !== null && typeof arg === 'object'
+            && typeof arg.top === 'number' && typeof arg.bottom === 'number')
+        {
+            return arg;
+        }
+    }
+    return undefined;
+}
 
 /**
  * Where the row a lock of a rectangle begins in lies: the played side takes up whole rows, and one

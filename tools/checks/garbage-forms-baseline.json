@@ -420,7 +420,6 @@
   "build: object answered": 1,
   "decode: arrow handed over": 1,
   "encode: arrow handed over": 1,
-  "formsOf: spread": 1,
   "forwardTable: view made": 1
  },
  "modules/core/src/layers/win32/kernel32/locales.js": {
@@ -3073,7 +3072,6 @@
   "holdAsCounted: key taken off": 1,
   "holdNumbers: key taken off": 2,
   "holdWeakly: key taken off": 3,
-  "lockedLength: arrow handed over": 1,
   "madeAfter: arrow handed over": 1,
   "make: arrow handed over": 1,
   "make: object answered": 1,
