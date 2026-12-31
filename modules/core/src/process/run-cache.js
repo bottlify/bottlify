@@ -592,7 +592,7 @@ export async function openRunCache(opened = {}){
                     .map(([kind, one])=>[kind, { ...one }])) }, diskLost, storeLost,
             persistent, saves: { ...saves },
             // Whose bodies lie where the program's frames belong, by its address, and what keeps
-            // them there.
+            // them there. cold: a report asks
             onHomes: keeper.onHomes().map(one=>({ ...one,
                 at: one.at - (pages?.homesAt ?? 0) * 65536 })) };
     };
