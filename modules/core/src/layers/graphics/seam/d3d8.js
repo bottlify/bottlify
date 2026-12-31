@@ -2772,10 +2772,10 @@ export function createDirect3D8Seam(
     /** @param {number} address @param {{ mode: (words: readonly number[] | null) => void } | null}
      *     [shadow]  the device's asked: it answers in the guest from then on */
     const writeDisplayMode = (address, shadow = null)=>{
-        const words = displayMode.read(shadow);
+        const mode = displayMode.read(shadow);
         for (let at = 0; at < 4; at++)
         {
-            guest.set32(address + at * 4, words[at]);
+            guest.set32(address + at * 4, mode[at]);
         }
     };
 

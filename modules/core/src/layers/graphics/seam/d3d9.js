@@ -1593,10 +1593,10 @@ export function createDirect3D9Seam(
     const writeDisplayMode = (address, shadow = null)=>{
         // The rate the enumerated modes carry: a program that lists the
         // rates of a size and picks the current one finds it among them.
-        const words = displayMode.read(shadow);
+        const mode = displayMode.read(shadow);
         for (let at = 0; at < 4; at++)
         {
-            guest.set32(address + at * 4, words[at]);
+            guest.set32(address + at * 4, mode[at]);
         }
     };
 
