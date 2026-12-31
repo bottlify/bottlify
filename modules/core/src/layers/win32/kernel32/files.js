@@ -884,18 +884,20 @@ export function withSystemLibraries(real, libraries, where = {}){
     {
         return real;
     }
-    const system = foldName(SYSTEM_DIRECTORY);
+    /** Whether the first `cut` of a path name a folder: most are of another length.
+     * @param {string} path @param {number} cut @param {string} folder */
+    const isIn = (path, cut, folder)=>cut === folder.length
+        && sameName(path.slice(0, cut), folder);
     /** @param {string} name  folded @returns {string | null} */
     const libraryNamed = name=>libraries().find(each=>foldName(each) === name) ?? null;
     /** @param {string} path @returns {string | null} the library's own spelling */
     const libraryAt = path=>{
         const cut = path.lastIndexOf('\\');
         const home = where.homeOf?.(path.slice(cut + 1)) ?? null;
-        const folder = foldName(path.slice(0, cut));
         // The folder first: a program asks after thousands of files, few of them there.
         // A 64-bit machine keeps the 32-bit system libraries in SysWOW64 too.
-        if (home !== null ? folder !== foldName(home)
-            : folder !== system && !(where.wow64 && folder === WOW64_FOLDER))
+        if (home !== null ? !isIn(path, cut, home) : !isIn(path, cut, SYSTEM_DIRECTORY)
+            && !(where.wow64 && isIn(path, cut, WOW64_FOLDER)))
         {
             return null;
         }
@@ -3340,7 +3342,7 @@ export function createFileFunctions(host){
         const existing = named;
         const exists = Boolean(existing && existing.exists);
         // A file whose deletion is pending opens no more, whatever is asked.
-        if (exists && deletePending.has(foldName(path)))
+        if (exists && isGoing(path))
         {
             return { error: ERROR_ACCESS_DENIED, deletePending: true };
         }
@@ -3867,7 +3869,7 @@ export function createFileFunctions(host){
             {
                 return STATUS_ACCESS_DENIED;
             }
-            if (deletePending.has(foldName(path)))
+            if (isGoing(path))
             {
                 return STATUS_DELETE_PENDING;
             }
@@ -3942,6 +3944,9 @@ export function createFileFunctions(host){
      * @type {Map<string, string>}
      */
     const deletePending = new Map();
+    /** Whether a path's deletion is pending: asked at every open, and seldom is any.
+     * @param {string} path */
+    const isGoing = path=>deletePending.size > 0 && deletePending.has(foldName(path));
 
     /**
      * Holds a directory open as its open asked - `rights` as granted, `share`
@@ -4234,7 +4239,7 @@ export function createFileFunctions(host){
                 deletePending.set(foldName(removedBy(closed)), removedBy(closed));
             }
             if (closed && deletePending.size > 0
-                && (closed.node || deletePending.has(foldName(removedBy(closed))))
+                && (closed.node || isGoing(removedBy(closed)))
                 && !host.handles.holds?.(closed))
             {
                 for (const [key, path] of [...deletePending])
@@ -4403,7 +4408,7 @@ export function createFileFunctions(host){
                     view.setUint32(16, entry?.links ?? 1, true);
                     // A name deleted under the open leaves the open's file pending too.
                     view.setUint8(20, file.deleteOnClose
-                        || deletePending.has(foldName(String(file.path)))
+                        || isGoing(String(file.path))
                         || !files.stat(file.path) ? 1 : 0);
                     view.setUint8(21, file.directory ? 1 : 0);
                 });
@@ -5534,7 +5539,7 @@ export function createFileFunctions(host){
             return NATIVE_FAILURES[missing(named.path)];
         }
         // A file whose deletion is pending is there, and answers nothing.
-        if (deletePending.has(foldName(named.path)))
+        if (isGoing(named.path))
         {
             return STATUS_DELETE_PENDING;
         }
