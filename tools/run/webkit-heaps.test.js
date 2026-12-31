@@ -14,6 +14,7 @@ import {
 
 const PAGE = 4096;
 const HEAP = 0x7f1000000000;
+const HANDLES = 0x7f1800000000;
 const MACHINE = 0x7f2000000000;
 const STRUCTURE = 0x7f3000001000;
 const LIBRARY = 0x7f4000000000;
@@ -70,7 +71,13 @@ test('16 KB that are no block have no machine', ()=>{
     assert.equal(machineOf(new Uint32Array(PAGE)), null);
     assert.equal(machineOf(block({ machine: MACHINE + 8 })), null,
         'a machine lies at sixteen bytes');
-    assert.equal(machineOf(block({ cycle: 0 })), null);
+    assert.equal(machineOf(block({ cycle: 0 })), MACHINE,
+        'made since the last full collection: no cell of it was marked ever');
+    const small = block({});
+    small[7] = 0xfc190008;
+    assert.equal(machineOf(small), MACHINE, 'a block of the smallest cells');
+    small[7] = 0x00100008;
+    assert.equal(machineOf(small), null, 'the count of marks begins below zero');
     assert.equal(machineOf(block({ cycle: 340 })), MACHINE, 'a heap collected often is one still');
     // Under Malloc=1 the system's allocator places it: low, and at any sixteen bytes.
     assert.equal(machineOf(block({ machine: 0x55d0c0a81010 })), 0x55d0c0a81010);
@@ -81,10 +88,21 @@ test('blocks go to their machines, with the pages of each that are there', ()=>{
     const lay = (/** @type {number} */ at, /** @type {Uint32Array} */ words,
         /** @type {number} */ count)=>Array.from({ length: count }, (_, page)=>
         pages.set(at + page * PAGE, words.slice(page * 1024, (page + 1) * 1024)));
-    lay(HEAP, block({}), 4);
-    lay(HEAP + 4 * PAGE, block({ machine: MACHINE + PAGE }), 2);
-    lay(HEAP + 8 * PAGE, block({}), 1);
-    lay(HEAP + 13 * PAGE, block({}), 1);
+    // The handles, one page of them for all: each names its block.
+    const handles = new Uint32Array(PAGE);
+    [0, 4, 8, 13].forEach((page, index)=>put(handles, index * 12 + 3, HEAP + page * PAGE));
+    lay(HANDLES, handles, 1);
+    const held = (/** @type {number} */ index, /** @type {number} */ machine = MACHINE)=>{
+        const words = block({ machine });
+        put(words, 0, HANDLES + index * 96);
+        return words;
+    };
+    lay(HEAP, held(0), 4);
+    lay(HEAP + 4 * PAGE, held(1, MACHINE + PAGE), 2);
+    lay(HEAP + 8 * PAGE, held(2), 1);
+    lay(HEAP + 13 * PAGE, held(3), 1);
+    // Given back to the allocator, its bytes as they were.
+    lay(HEAP + 16 * PAGE, held(5), 4);
     assert.deepEqual([...blocksIn(pages)].map(([machine, all])=>
         [machine, all.map(one=>one.pages)]), [[MACHINE, [4, 1]], [MACHINE + PAGE, [2]]]);
 });

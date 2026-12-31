@@ -26,6 +26,8 @@ import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundMemory, soundRun } from '../../../src/layers/audio/output/sound.fixture.js';
 import { createApp } from '../../../src/app.js';
 import { buildExe } from '../../../../../tools/fixtures/make-pe.mjs';
+import { waitingParent } from '../../../../../tools/fixtures/spawn-program.mjs';
+import { describeAway } from '../../../../../tools/lib/run-report.mjs';
 
 test('a watched run shows its frames, one on the stand-in GPU has none to show', ()=>{
     assert.equal(showsLive({ live: true }), true);
@@ -427,6 +429,42 @@ test('the game report keeps pin and page-file counts without exporting nested st
     assert.deepEqual(cpu.metrics.frames, { pinsNow: 3, pinned: 1, badReleases: 0 });
     assert.deepEqual(fs.metrics.pageFile, { holds: 15, outstanding: 4, copied: 2 });
 });
+
+test('the report of a process in a worker of its own says who holds the homes of its frames',
+    { timeout: 60_000 }, async()=>{
+        /** @param {number} value */
+        const u32 = value=>[0, 8, 16, 24].map(at=>(value >>> at) & 0xff);
+        // Sleep(5000); ExitProcess(9)
+        const child = buildExe({ imports: { 'KERNEL32.dll': ['Sleep', 'ExitProcess'] },
+            code: ({ iat })=>[0x68, ...u32(5000), 0xff, 0x15, ...u32(iat('Sleep')),
+                0x6a, 9, 0xff, 0x15, ...u32(iat('ExitProcess'))] });
+        const app = await createApp({ executable: waitingParent('C:\\child.exe'),
+            imagePath: 'C:\\parent.exe', files: [{ path: 'C:\\child.exe', bytes: child }],
+            concurrency: 2 });
+        const running = app.run({ timeoutMs: 40_000 });
+        try
+        {
+            /** @type {any} */
+            let there;
+            while (!there?.diagnostics?.some((/** @type {any} */ layer)=>layer.name === 'cpu'
+                && layer.metrics.frames !== undefined))
+            {
+                await new Promise(resolve=>setTimeout(resolve, 20));
+                there = (await app.standing()).find((/** @type {any} */ one)=>one.worker);
+            }
+            const line = describeAway(scalars(there.diagnostics));
+            assert.match(line, /^homes: (the process has none|\d+ frames away)/);
+            const away = { frames: 1, cache: 2, placed: 3, taken: 0, free: 0, names: { bell: 3 } };
+            assert.match(describeAway(scalars([{ name: 'cpu', metrics: { frames: { away,
+                pages: { state: [] } } } }])), /^homes: 6 .* held by bell 3, cache 2, frames 1;/);
+        }
+        finally
+        {
+            app.stop();
+            await running.catch(()=>{});
+            await app.dispose();
+        }
+    });
 
 test('allocation for a window of profiler frames', async()=>{
     const frames = Array.from({ length: 240 }, (_, index)=>({ index,

@@ -328,7 +328,7 @@ impl Emitter<'_> {
                 self.write_v(dst);
             }
             // Its store is at edi, in a segment no operand tells.
-            MASKMOVQ if one.segmented => self.refuse(Refused::NoLowering),
+            MASKMOVQ if one.segment.is_some() => self.refuse(Refused::NoLowering),
             MASKMOVQ => {
                 // Eight bytes are read, those whose mask byte is negative picked, all stored.
                 let edi = self.register(7);
