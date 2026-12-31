@@ -766,8 +766,7 @@ test('a request on a file bound to a completion port cannot also ask for an APC'
 });
 
 test('each ReadFile of a file is told for a report, and a write between two of them', ()=>{
-    const fileReads = createFileReads({ onStack: address=>address === BUFFER,
-        fold: path=>path.toLowerCase() });
+    const fileReads = createFileReads({ onStack: address=>address === BUFFER });
     const { files, fns, open } = setup({ fileReads });
     files.put('C:\\GAME\\A.PAK', 'abcdefgh');
     const handle = open('C:\\GAME\\A.PAK', OPEN_EXISTING);

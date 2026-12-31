@@ -180,7 +180,7 @@ import { safeArrayLayout } from './common/safearray.js';
 import { utf16z } from './common/utf16.js';
 import { runTables } from './common/run-tables.js';
 import { fromBase64 } from '../../system/base64.js';
-import { foldName, utf16le, utf8 } from '../../system/text.js';
+import { utf16le, utf8 } from '../../system/text.js';
 import { partsOf, signed } from '../../system/signature.js';
 import { paired } from './common/text.js';
 import { dueAfter } from '../../system/guest-time.js';
@@ -2105,7 +2105,7 @@ export function createWin32Module(){
                 heapHanded.given(to - from, performance.now() - since);
             };
             const heapHanded = createHeapHanded();
-            const fileReads = createFileReads({ fold: foldName, onStack: address=>{
+            const fileReads = createFileReads({ onStack: address=>{
                 const teb = callerThread()?.tebAddress ?? 0;
                 return teb !== 0 && address >= guest.ptr(teb + blocks.teb.STACK_LIMIT)
                     && address < guest.ptr(teb + blocks.teb.STACK_BASE);
