@@ -257,9 +257,9 @@ export function readsKept(memory, readsOf){
             memory.ahead(lend, address, length);
             readsOf()?.ahead(lend, address, length);
         },
-        playing(now, name){
+        playing(now){
             readsOf()?.forget();
-            memory.playing(now, name);
+            memory.playing(now);
         },
         unlend(){
             memory.unlend();

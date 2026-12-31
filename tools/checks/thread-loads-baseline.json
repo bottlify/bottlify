@@ -1341,7 +1341,6 @@
   "core/src/layers/graphics/internal/guest-records.js",
   "core/src/layers/graphics/internal/guest-span.js",
   "core/src/layers/graphics/internal/guest-text.js",
-  "core/src/layers/graphics/internal/handed.js",
   "core/src/layers/graphics/internal/held-bytes.js",
   "core/src/layers/graphics/internal/index-bounds.js",
   "core/src/layers/graphics/internal/lost-rooms.js",
