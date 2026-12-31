@@ -153,7 +153,9 @@ const OWN = GUEST_HEAP;
  * @property {number} cellSize
  * @property {number} cells
  * @property {number} next     Cells from here on were never handed out.
- * @property {number[]} free   Free cells the host holds, by index: in no cache.
+ * @property {number[]} free   Free cells the host holds, by index: in no cache. The first
+ *     `freed`; what is past them is storage kept, as a list popped shrinks and is grown again.
+ * @property {number} freed
  * @property {boolean} partial  Whether its class's `partial` lists it.
  */
 
@@ -348,7 +350,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         memory.writeU32(directory + granule * 4, record);
         /** @type {Slab} */
         const slab = {
-            base, record, heap, cls, cellSize, cells, next: 0, free: [], partial: false,
+            base, record, heap, cls, cellSize, cells, next: 0, free: [], freed: 0, partial: false,
         };
         slabs.set(granule, slab);
         heap.classes[cls].slabs.add(slab);
@@ -363,7 +365,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
      * @param {Slab} slab
      */
     const releaseIfEmpty = slab=>{
-        if (slab.free.length !== slab.next)
+        if (slab.freed !== slab.next)
         {
             return;
         }
@@ -396,9 +398,9 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
             {
                 return 0;
             }
-            const index = slab.free.length > 0 ? /** @type {number} */ (slab.free.pop())
+            const index = slab.freed > 0 ? slab.free[--slab.freed]
                 : slab.next < slab.cells ? slab.next++ : -1;
-            if (slab.free.length === 0 && slab.next === slab.cells)
+            if (slab.freed === 0 && slab.next === slab.cells)
             {
                 partial.pop();
                 slab.partial = false;
@@ -466,7 +468,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
             const slab = slabAt(address);
             if (slab)
             {
-                slab.free.push(indexOf(slab, address));
+                slab.free[slab.freed++] = indexOf(slab, address);
                 listPartial(slab);
                 if (drained.indexOf(slab) < 0)
                 {
@@ -572,7 +574,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         const { heap } = slab;
         if (!lock(heap))
         {
-            slab.free.push(index);
+            slab.free[slab.freed++] = index;
             listPartial(slab);
             releaseIfEmpty(slab);
             return true;
@@ -675,6 +677,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                 for (const slab of owned)
                 {
                     slab.free = Array.from({ length: slab.next }, (_, i)=>i);
+                    slab.freed = slab.next;
                     slab.partial = false;
                     releaseIfEmpty(slab);
                 }

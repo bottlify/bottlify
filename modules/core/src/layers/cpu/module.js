@@ -2616,6 +2616,9 @@ export function createCpuModule(){
                 },
                 /** Whether an address has memory behind it. @param {number} address */
                 backed: address=>state.host?.backed?.(Math.floor(address / 0x10000)) !== false,
+                /** The bytes of [from, to) that lie in memory now (the host's); 0 with none up.
+                 * @param {number} from @param {number} to */
+                inMemory: (from, to)=>state.host?.inMemory?.(from, to) ?? 0,
                 /**
                  * Where a read the engine does not test finds `address` in RAM (the
                  * host's `wrappedAddress`); null before the engine is up or from one

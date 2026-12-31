@@ -353,6 +353,7 @@ test('a lend made ahead of the call that reads it is only noted: nothing of the 
     const ahead = [];
     const unbegun = ()=>assert.fail('begun before a read reached it');
     const player = createPlayer({ root, lend: { take: unbegun, inPlace: unbegun,
+        owed: unbegun, takeUpOwed: ()=>{},
         ahead: (slot, address, length)=>void ahead.push([slot, address, length]) } });
     const writer = writerOverRing();
     writer.u8(OP.LENT);
@@ -2052,7 +2053,8 @@ test('a played call takes the recorded call\'s addresses and its services\' answ
     // These calls read no guest memory: a lend would be a mistake of the test's.
     const unlent = ()=>assert.fail('no call here reads guest memory');
     player = createPlayer({ root,
-        lend: { ahead: unlent, take: unlent, inPlace: unlent } });
+        lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent,
+            takeUpOwed: ()=>{} } });
     const writer = writerOverRing();
     /** @param {number} count @param {number[]} allocs @param {any[]} replies */
     const make = (count, allocs, replies)=>{
@@ -2197,4 +2199,52 @@ test('a service handed again and again is one stand-in, and each call\'s answers
     // The list its answers were kept in and the one of its arguments were made at every call.
     const bytes = await bytesMadeIn('remote/replay.js', asks);
     assert.ok(bytes < 500 * 8, `${bytes} bytes for 500 calls`);
+});
+
+test('D3D9 managed eviction lends the whole texture again only when sampled', async()=>{
+    const { d3d, sender, shared } = await carried(createDirect3D9);
+    const fold = shared.guest.foldRuns;
+    let restored = 0;
+    shared.guest.foldRuns = (address, length, take, seed)=>{
+        restored += length;
+        return fold(address, length, take, seed);
+    };
+    /** @type {{ device?: any }} */
+    const out = {};
+    assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+        backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+    D3D_OK);
+    const device = out.device;
+    const make = (/** @type {number} */ pool = D3DPOOL.MANAGED)=>{
+        /** @type {{ texture?: any }} */
+        const made = {};
+        assert.equal(device.CreateTexture(256, 128, 1, 0, D3DFMT.A8R8G8B8, pool, made), D3D_OK);
+        return made.texture;
+    };
+    const first = make();
+    const second = make();
+    const ordinary = make(D3DPOOL.DEFAULT);
+    const sent = ()=>sender.lentBy().unlocked ?? 0;
+    const before = sent();
+    const initial = restored;
+    assert.equal(device.SetTexture(0, first), D3D_OK);
+    assert.equal(device.EvictManagedResources(), D3D_OK);
+    assert.equal(device.EvictManagedResources(), D3D_OK);
+    assert.equal(sent(), before);
+    assert.equal(restored, initial);
+    const draw = ()=>device.commands(new Uint8Array(0), []);
+    draw();
+    assert.equal(sent(), before + 131072);
+    draw();
+    assert.equal(sent(), before + 131072);
+    assert.equal(device.SetTexture(0, ordinary), D3D_OK);
+    draw();
+    assert.equal(sent(), before + 131072);
+    assert.equal(device.SetTexture(0, second), D3D_OK);
+    draw();
+    assert.equal(sent(), before + 262144);
+    assert.equal(restored - initial, 262144);
+    assert.equal(device.EvictManagedResources(), D3D_OK);
+    draw();
+    assert.equal(sent(), before + 393216);
 });

@@ -542,8 +542,11 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         // (MFASYNCRESULT's fields after IMFAsyncResult's) asks for the bytes
         // it needs; they start zeroed and are the object's to write. One whose
         // count is the guest's has the owner's word too, which the count's
-        // routines read at a crossing of zero.
-        const words = Math.max(cell === 0 ? 3 : 4, Math.ceil((object.bodyBytes?.() ?? 0) / word));
+        // routines read at a crossing of zero, and one made by another object that object's
+        // count's word: whose pointer lies after it (a resource's GetDevice).
+        const maker = object.makerCell?.();
+        const words = Math.max(maker !== undefined ? 5 : cell === 0 ? 3 : 4,
+            Math.ceil((object.bodyBytes?.() ?? 0) / word));
         const block = heap.allocate(words * word);
         if (block === 0)
         {
@@ -566,6 +569,10 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         if (cell !== 0)
         {
             memory.writePointer(block + 3 * word, (object.ownerCell?.() ?? 0) >>> 0, wordSize());
+        }
+        if (maker !== undefined)
+        {
+            memory.writePointer(block + 4 * word, maker >>> 0, wordSize());
         }
         owners.set(block, { object, interfaceId, methods: table, vtable });
         byInterface.set(interfaceId, block);

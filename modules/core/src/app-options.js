@@ -61,6 +61,9 @@
  *           machine and not something a caller supplies.
  * @property {number} [memorySize]   Guest RAM in bytes. Cellar backs it in whole frames. What the
  *           program is given past it lies in the page file.
+ * @property {number} [residentMemory]
+ *           How much of `memorySize` lies in memory at once, all of it unset: the coldest of the
+ *           rest is in the page file. Without a disk it is not looked at.
  * @property {number} [machineMemory]
  *           The machine's memory in bytes: what every process of the run is given
  *           together, in memory and in the page file, as Windows' processes share its
@@ -393,6 +396,7 @@
  * @property {import('./layers/graphics/webgpu/features.js').GpuFacts} [gpu]  Of the GPU that
  *     draws, what programs are told: the run's own to fill, from who draws.
  * @property {{ presenter?: any, compressedTextures?: boolean, maxFrameLatency?: number,
+ *     rust?: boolean | 'opengl' | 'direct3d9',
  *     videoMemory?: number, guestCode?: boolean, guestTraps?: string[], worker?: any,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,
  *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> },
@@ -404,7 +408,9 @@
  *           has the feature (BC, or for OpenGL's DXT1 ASTC where there is no BC), and
  *           `maxFrameLatency` is how many frames the device may
  *           still be working on when a present answers (three; zero for no
- *           bound), a bound the run's presenter keeps. `graphics.presenter` is
+ *           bound), a bound the run's presenter keeps. `rust` has OpenGL and
+ *           Direct3D 9, or the one named, drawn in Rust in the graphics worker.
+ *           `graphics.presenter` is
  *           the run's presenter -- the canvas, its configured format, the pacer
  *           and the texture the primary is copied into. Absent, one is made
  *           from `device` and handed to every machine; set by `createApp` on a

@@ -21,11 +21,17 @@ import { GL_COUNTS } from './counted.js';
 import { spentOnceSent } from '../internal/recorded.js';
 import { createPort, observed } from '../../../system/port.js';
 
+// The destination follows the context arguments at these indices.
+const BLOCK_READS = new Map([
+    ['glGetCompressedTexImageARB', 2], ['glGetCompressedTextureImage', 3],
+    ['glGetCompressedTextureSubImage', 4],
+]);
+
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
 const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 'readDrawable',
     // A level's image: this side keeps no texels, the side that draws reads the device.
     'glGetTexImage', 'glGetTextureImage', 'glGetTextureSubImage', 'getnTexImage',
-    'glGetCompressedTexImageARB',
+    ...BLOCK_READS.keys(),
     // And a buffer object's bytes, which this side keeps only once asked for them.
     'bufferStore',
     // What the engine's context leaves out of a ring's runs (`PASSED`).
@@ -109,7 +115,47 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // program's into them before the worker read them waits for it, or stashes them.
         holdPages,
     });
-    return recording.root;
+    // A model has no blocks. Its legacy read can raise INVALID_OPERATION
+    // even when the played side has the exact bytes. Keep earlier errors
+    // and use the played result for this call alone.
+    const recorded = recording.root;
+    const create = recorded.CreateContext;
+    recorded.CreateContext = (/** @type {any} */ options)=>{
+        const context = create.call(recorded, options);
+        // cold: as a context is made
+        for (const [name, destination] of BLOCK_READS)
+        {
+            const read = context[name];
+            context[name] = async(/** @type {any[]} */ ...args)=>{
+                args[destination] = { offset: args[destination] ?? 0 };
+                const previous = context.takeError();
+                const reply = read.apply(context, args);
+                const modelError = context.takeError();
+                context.putError(previous);
+                const result = await reply; // cold: the device is waited for
+                if (result instanceof Uint8Array)
+                {
+                    return result;
+                }
+                const error = result?.error ?? modelError;
+                if (error)
+                {
+                    context.putError(context.takeError() || error);
+                }
+                else if (result?.bufferName)
+                {
+                    // An earlier query may have cached this store on the model.
+                    const id = result.bufferName;
+                    const version = context.storeVersion(id);
+                    // cold: as above
+                    context.takeStore(id, await context.bufferStore(id), version);
+                }
+                return null;
+            };
+        }
+        return context;
+    };
+    return recorded;
 }
 
 /**

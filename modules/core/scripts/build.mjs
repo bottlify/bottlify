@@ -224,6 +224,25 @@ const ENGINE_BUILD = {
 // checksums, a worker the source has no more among it.
 await rm(DIST, { recursive: true, force: true });
 await mkdir(join(DIST, 'cork'), { recursive: true });
+/**
+ * A module compiled as it is fetched: named as a chunk is, so that no cache answers one build
+ * with another's.
+ *
+ * @param {string} from @param {string} name @param {string} dir @returns {Promise<string>}
+ */
+const wasmFile = async(from, name, dir)=>{
+    const bytes = await readFile(from);
+    const file = `${name}-${createHash('sha256').update(bytes).digest('hex')
+        .slice(0, 8).toUpperCase()}.wasm`;
+    await writeFile(join(dir, file), bytes);
+    return JSON.stringify(`./${file}`);
+};
+// The renderers in Rust, which no run fetches but one that asks for them.
+const GRAPHICS = join(SRC, 'layers', 'graphics');
+const [openglRust, d3d9Rust] = [
+    await wasmFile(join(GRAPHICS, 'opengl-core', 'live', 'renderer.wasm'), 'core-opengl-rust',
+        DIST),
+    await wasmFile(join(GRAPHICS, 'd3d9-core', 'd3d9.wasm'), 'core-d3d9-rust', DIST)];
 /** The bytes written of each module, in all the families. @type {Map<string, number>} */
 const written = new Map();
 /**
@@ -244,7 +263,9 @@ const writeFamilies = async(dir, from, options, families)=>{
         }
     }
 };
-await writeFamilies(DIST, SRC, ENGINE_BUILD, {
+await writeFamilies(DIST, SRC, { ...ENGINE_BUILD, define: { ...ENGINE_BUILD.define,
+    'import.meta.BOTTLIFY_OPENGL_RUST': openglRust,
+    'import.meta.BOTTLIFY_D3D9_RUST': d3d9Rust } }, {
     core: {
         page: ['index.js'],
         // A process's thread, the run's first or a child's: a machine's layers and libraries.
@@ -261,16 +282,8 @@ await rename(join(DIST, 'index.js'), join(DIST, 'core.js'));
 // engine module and the translation worker it opens from beside itself, under
 // the same define. Node's worker and zlib are for a test process, never a page.
 await mkdir(join(DIST, 'cork'), { recursive: true });
-// The emitter in Rust, compiled as it is fetched: named as a chunk is, so that no cache answers
-// a translator with another build's.
-/** @param {string} name  a file of cork's */
-const rustFile = async name=>{
-    const bytes = await readFile(join(CORK_SRC, `${name}.wasm`));
-    const file = `cork-${name}-${createHash('sha256').update(bytes).digest('hex')
-        .slice(0, 8).toUpperCase()}.wasm`;
-    await writeFile(join(DIST, 'cork', file), bytes);
-    return JSON.stringify(`./${file}`);
-};
+/** The emitter in Rust. @param {string} name  a file of cork's */
+const rustFile = name=>wasmFile(join(CORK_SRC, `${name}.wasm`), `cork-${name}`, join(DIST, 'cork'));
 // One for a memory64, which no other run fetches.
 const [rust, rust64] = [await rustFile('emit-rust'), await rustFile('emit-rust64')];
 await writeFamilies(join(DIST, 'cork'), CORK_SRC, {

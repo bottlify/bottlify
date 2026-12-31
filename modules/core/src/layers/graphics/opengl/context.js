@@ -2361,6 +2361,7 @@ export function createGlContext(options = {}){
                 mask,
                 values: snapshot(queriesSavedBy(SERVER_BITS, mask)),
                 textures: kernel.side.saveServerTextures(mask),
+                coordinates: kernel.side.saveCoordinates(mask),
                 lighting: kernel.side.saveServerLighting(mask),
                 programs: kernel.side.saveServerPrograms(mask),
                 // State an installer keeps past the records: indexed state.
@@ -2383,6 +2384,7 @@ export function createGlContext(options = {}){
             }
             restore(saved.values);
             kernel.side.restoreServerTextures(saved.mask, saved.textures);
+            kernel.side.restoreCoordinates(saved.coordinates);
             kernel.side.restoreServerLighting(saved.lighting);
             kernel.side.restoreServerPrograms(saved.programs);
             (kernel.side.attribSavers ?? []).forEach(
@@ -2402,6 +2404,7 @@ export function createGlContext(options = {}){
                 mask,
                 values: snapshot(queriesSavedBy(SERVER_BITS, mask)),
                 textures: kernel.side.saveServerTextures(mask),
+                coordinates: kernel.side.saveCoordinates(mask),
                 lighting: kernel.side.saveServerLighting(mask),
                 programs: kernel.side.saveServerPrograms(mask),
             };
@@ -2412,11 +2415,14 @@ export function createGlContext(options = {}){
          * as glPopAttrib restores it.
          *
          * @param {{ mask: number, values: any, textures: any, lighting: any,
-         *     programs: any }} saved
+         *     programs: any, coordinates: any } | { copyAttribs: (mask: number) => any }} from
+         * @param {number} [mask]  when copying directly from another context
          */
-        pasteAttribs(saved){
+        pasteAttribs(from, mask){
+            const saved = 'copyAttribs' in from ? from.copyAttribs(mask ?? 0) : from;
             restore(saved.values);
             kernel.side.restoreServerTextures(saved.mask, saved.textures);
+            kernel.side.restoreCoordinates(saved.coordinates);
             kernel.side.restoreServerLighting(saved.lighting);
             kernel.side.restoreServerPrograms(saved.programs);
         },
@@ -2471,7 +2477,10 @@ export function createGlContext(options = {}){
     installTextureCalls(context, kernel);
     installLightingCalls(context, kernel);
     installArrayCalls(context, kernel);
-    installPixelCalls(context, kernel);
+    installPixelCalls(context, kernel, gpu
+        // cold: one a context
+        ? (scene, vertices)=>gpu.draw(context, ()=>scene, GL.TRIANGLE_FAN, vertices)
+        : null);
     installLegacyCalls(context, kernel);
     installProgramCalls(context, kernel);
     // Before the vertex array objects: a new one's state holds the bindings too.

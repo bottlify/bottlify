@@ -52,6 +52,7 @@ export const GATES = [
     { name: 'triangle', args: ['--graphics-worker'], limitS: 600 }, // 3
     { name: 'arb', limitS: 600 }, // 3 to 6
     { name: 'player', limitS: 900 }, // 248 to 266
+    { name: 'rust', limitS: 900 }, // about 250
     { name: 'bench', limitS: 600 }, // 12 to 15
     { name: 'sound', limitS: 900 }, // 8
     { name: 'stages', limitS: 900 }, // 22 to 31

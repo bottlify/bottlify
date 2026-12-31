@@ -130,13 +130,15 @@ export function recordedDirect3D(factory, services, transport){
         // (`reportProcessorReads`), sent with it.
         drawReads: (/** @type {number} */ address, /** @type {number} */ length)=>
             recording?.read(address, length),
-        // A buffer moved off a storage (`d3d8/storages.js`): the program may
-        // write there again once what was lent of it is claimed.
+        // A buffer moved off a storage (`d3d8/device-buffer.js`): the program may
+        // write there again once the call has returned.
         /** @param {number} address @param {number} length @param {any} buffer */
         leftStorage(address, length, buffer){
             recording?.moved(buffer);
-            recording?.claim(address, length);
+            recording?.claimAtEnd(address, length);
         },
+        redirtied: (/** @type {any} */ texture, /** @type {number} */ base)=>
+            recording?.redirtied(texture, base),
         // What the device writes there the played side is told of.
         guest: createPort(observed(memory, {
             writing: (address, length)=>recording?.writing(address, length),
@@ -196,11 +198,24 @@ export function recordedDirect3D(factory, services, transport){
  *     is the device made last's (`figures.js`), sent with every present
  */
 export function playedDirect3D(factory, services){
+    /** Each renderer's `takeUpAt`. @type {Set<(address: number, length: number) => void>} */
+    const takers = new Set();
+    /** @param {number} address @param {number} length */
+    const owing = (address, length)=>{
+        // cold: only of what could not be lent.
+        for (const take of takers)
+        {
+            take(address, length);
+        }
+    };
     const played = playedInPlace(memory=>factory({
         ...services,
         guest: memory.guest,
         watchWrites: memory.watch,
         tookIn: memory.tookIn,
+        handed: memory.handed,
+        readHanded: memory.readHanded,
+        takers,
         allocate: memory.allocate,
         free: memory.free,
         // The ramp reaches the display through the recorded device, which
@@ -208,6 +223,7 @@ export function playedDirect3D(factory, services){
         gamma: services.gamma && { applies: ()=>services.gamma.applies(), set: ()=>{} },
     }), { write: services.writeBack, borrower: services.borrower,
         pointerSize: services.pointerSize, takesIn: true,
+        owing,
         lose: services.divergence && (detail=>services.divergence('Direct3D', detail, 'loss')) });
     const { root } = played;
     return {

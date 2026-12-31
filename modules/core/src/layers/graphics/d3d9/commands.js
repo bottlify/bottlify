@@ -97,8 +97,8 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
         make: (d, c)=>d.SetFVF(c.arg(0)) },
     SetScissorRect: { args: 1, pointer: 0, bytes: 16,
         make: (d, c)=>d.SetScissorRect(rectIn(c)) },
-    // Off is what every device takes; on is the host's, a mixed device's only.
-    SetSoftwareVertexProcessing: { args: 1, within: [{ arg: 0, ranges: [[0, 0]] }],
+    // Taken or not by what the device was made for (`SOFTWARE_MIRROR`).
+    SetSoftwareVertexProcessing: { args: 1,
         make: (d, c)=>d.SetSoftwareVertexProcessing(c.arg(0) !== 0) },
     SetVertexShaderConstantF: constants('SetVertexShaderConstantF', 'floats', 4, 256),
     SetVertexShaderConstantI: constants('SetVertexShaderConstantI', 'ints', 4, 16),

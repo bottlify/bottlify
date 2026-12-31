@@ -35,7 +35,8 @@ flowchart TB
   OpenGL's, which a program may ask for before it loads OPENGL32.
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
-  what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
+  what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
+  for OpenGL and Direct3D 9 one in Rust in its place where `graphics.rust` asks for it) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
   made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
@@ -91,9 +92,17 @@ flowchart TB
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
   lend (Cellar's `room`), in pieces where there is no one room (read by `readBegun`), and its
   claim never waits for that read; where the stash has less free it is refused
-  (`aheadRoomless`), but for one longer than the stash, which nothing copies. A claim inside a record still open cannot send the batch: it
-  waits for nothing (`wait: false`), and a lend not sent left reading the range, its copy with no
-  room, is a loss said at once rather than after the wait's limit. A range that still cannot be
+  (`aheadRoomless`), but for one longer than the stash, which nothing copies. A claim inside a record still open cannot send the batch, so what is not
+  sent has to have room for its copy whatever fills the stash: an eighth of it is kept for that alone, a record
+  opens with no more unsent than that holds (`mustSend`, else the batch goes first), and a claim that finds no
+  room gives it up for the unsent. What the record itself lent past that and then writes over is copied to a
+  place of its own in the run and lent from there (`putApart`). A write that comes only once the call has returned - a lock's, a
+  storage a `DISCARD` left - is claimed at the record's end where it finds no room (`claimAtEnd`). A texture is taken up from what was lent alone
+  (`handed`, `in-place.js`): in a full bottle a page nothing holds goes to the disk, where the worker cannot
+  bring it back from, and one still there may be written since. Rows nobody lent stay as the GPU has them,
+  so the recording side lends whatever a level going up is to have of the program: the rows a lock wrote, whole;
+  all of a block for a volume, a copy taken up whole and a dirty region the program added; and, until one of
+  those, what a lock with no dirty update wrote (`loose`, `replay.js`). A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played
   it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and
@@ -373,7 +382,12 @@ flowchart TB
   record into a ring in the device's block in guest memory, a getter reads the value its setter
   wrote there. A texture's `GetSurfaceLevel` and `GetLevelDesc` and a surface's `GetDesc` read
   the pointer and the description the host published once in the texture's and the surface's
-  own blocks. The host makes the ring's calls, in order, through the device's own methods on
+  own blocks. What is bound - textures, streams, indices, and Direct3D 9's shaders, declaration
+  and vertex format - is kept there as the pointers the program gave, and handed out with a
+  reference taken (`seam/routines/bound.js`); a cube map's `LockRect` finds its face's level as a
+  texture's does. A method the ring has nothing to do with is answered with the ring left as it is
+  (`seam/apart.js`), and `getters-contract.itest.js` holds every other one without a routine to a
+  reason. The host makes the ring's calls, in order, through the device's own methods on
   its way into any method of its own (`graphics/seam/shadow.js`, `d3d8/commands.js`), and
   between the engine's turns once the ring holds 16 KiB of records (`drainRings`), so a frame
   reaches the graphics thread in parts while the program builds it - only where no routine

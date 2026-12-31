@@ -168,8 +168,7 @@ test('a body the cache cannot give back is a loss, said and counted, and reads a
         assert.ok(said.every(([severity])=>severity === 'loss'));
     });
 
-test('a body refused room, or with no cache under it, is a loss, said and counted, and reads'
-    + ' as zeros: no copy kept', async()=>{
+test('a body refused room, or with no cache under it, stays till it is let go of', async()=>{
     const refusing = {
         space: { look: ()=>null, with: ()=>undefined, put: ()=>false, drop: ()=>{},
             dropPrefix: ()=>{},
@@ -187,11 +186,15 @@ test('a body refused room, or with no cache under it, is a loss, said and counte
             divergence: (_detail, severity)=>said.push(severity) });
         store.put('a', bytesOf(KEPT_FROM, 9));
         await until(()=>store.figures().refused === 1);
-        assert.deepEqual(store.with('a', read=>[read.length, read.some(byte=>byte !== 0)]),
-            [KEPT_FROM, false]);
-        assert.deepEqual(store.figures().lost, 1);
-        assert.equal(store.figures().plainBytes, 0, 'nothing kept in this heap');
-        assert.deepEqual(said, ['loss'], `cache: ${cache !== null}`);
+        assert.deepEqual(store.with('a', read=>read.slice()), bytesOf(KEPT_FROM, 9));
+        store.fill('b', KEPT_FROM, into=>into.set(bytesOf(KEPT_FROM, 5)));
+        await until(()=>store.figures().refused === 2);
+        assert.deepEqual(store.take('b'), bytesOf(KEPT_FROM, 5));
+        assert.equal(store.figures().lost, 0);
+        assert.equal(store.figures().plainBytes, KEPT_FROM, 'counted while it is here');
+        store.drop('a');
+        assert.equal(store.figures().plainBytes, 0);
+        assert.deepEqual(said, [], `cache: ${cache !== null}`);
     }
 });
 
@@ -275,7 +278,7 @@ test('a channel fill uses run memory until grant, drop, take, clear or a failed 
     }
 });
 
-test('refused direct, staged and channel fills report one loss and keep no run bytes', async()=>{
+test('refused direct, staged and channel fills are kept, and in no bytes of the run', async()=>{
     const cache = await owner();
     const run = await trackedRun();
     try
@@ -292,10 +295,12 @@ test('refused direct, staged and channel fills report one loss and keep no run b
             await until(()=>store.figures().refused === 1);
             assert.equal(run.count(), 0);
             assert.equal(store.figures().refused, 1);
-            assert.deepEqual(store.with('level', bytes=>bytes), new Uint8Array(64));
-            assert.equal(store.figures().lost, 1);
-            assert.equal(store.figures().cachedBytes, 0);
-            assert.equal(store.has('level'), false);
+            assert.deepEqual(store.with('level', bytes=>bytes.slice()),
+                new Uint8Array(64).fill(7));
+            assert.deepEqual([store.figures().lost, store.figures().cachedBytes,
+                store.figures().plainBytes], [0, 0, 64]);
+            store.clear();
+            assert.equal(store.figures().plainBytes, 0);
         }
     }
     finally

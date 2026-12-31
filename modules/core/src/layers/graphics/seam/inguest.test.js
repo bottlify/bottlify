@@ -34,6 +34,7 @@ test('the offsets the guest code reads are the blocks\'', async()=>{
     const literal = name=>Number(new RegExp(`^const ${name} = (\\d+);`, 'm').exec(text)?.[1]);
     assert.equal(literal('COOPERATIVE'), SHADOW.COOPERATIVE);
     assert.equal(literal('CREATION'), SHADOW.CREATION);
+    assert.equal(literal('SOFTWARE'), SHADOW.SOFTWARE);
     assert.equal(literal('QUERY_TYPE'), QUERY.TYPE);
     assert.equal(literal('QUERY_STATE'), QUERY.STATE);
     assert.equal(literal('QUERY_COUNT'), QUERY.COUNT);
@@ -51,6 +52,20 @@ test('TestCooperativeLevel in the guest answers as its JavaScript', ()=>{
         view.setUint32(0x10, next() % 5 === 0 ? 1 + next() % 4 : 0, true);
         view.setUint32(0x10 + SHADOW.COOPERATIVE, next() % 3 === 0 ? next() : 0, true);
         same('TestCooperativeLevel', { stack: [SELF], memory: [[DATA, bytes]] }, HANDED);
+    }
+});
+
+test('GetSoftwareVertexProcessing in the guest answers as its JavaScript', ()=>{
+    const next = random(11);
+    for (let round = 0; round < 200; round++)
+    {
+        const bytes = new Uint8Array(SHADOW.SIZE + 0x20);
+        const view = new DataView(bytes.buffer);
+        view.setUint32(4, next() % 8 === 0 ? 0 : BLOCK, true);
+        view.setUint32(0x10, next() % 5 === 0 ? 1 + next() % 4 : 0, true);
+        view.setUint32(0x10 + SHADOW.CREATION + 4, next() % 5 === 0 ? 0 : 1, true);
+        view.setUint32(0x10 + SHADOW.SOFTWARE, next() % 2, true);
+        same('GetSoftwareVertexProcessing', { stack: [SELF], memory: [[DATA, bytes]] }, HANDED);
     }
 });
 

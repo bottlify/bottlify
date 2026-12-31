@@ -79,6 +79,9 @@ for (const window of [false, true])
             // The next at the same addresses is a new one: charged, zero, written, given back.
             assert.equal(back(FIRST, 16), true);
             assert.equal(given(), before + 16 * FRAME);
+            // What of a range lies in memory: a frame's part, and none past what was given.
+            assert.equal(host.inMemory((FIRST - 4) * FRAME, FIRST * FRAME + 100), 100);
+            assert.equal(host.inMemory((FIRST + 15) * FRAME, 2 ** 46), FRAME);
             host.writePhysical(FIRST * FRAME, Uint8Array.of(1));
             unback(FIRST, 16);
             assert.equal(given(), before);

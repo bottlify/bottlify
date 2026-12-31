@@ -16,7 +16,8 @@
  *
  * The program here is generated over a managed texture a draw samples, a
  * texture and a volume texture in system memory each updated into its twin
- * in the default pool: locks of a level through the texture and through its
+ * in the default pool, and a cube map's six faces: locks of a level through the texture and
+ * through its
  * surface, of all of it or a rectangle or box, with and without a dirty
  * update, for reading, refused; dirty rectangles and boxes, refused ones
  * among them; draws, updates, and other calls reaching the host, one while a
@@ -34,7 +35,7 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { fnv1a } from '../../../system/hash.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { FLAG_SLOW_PATH, LEVEL, SURFACE } from './block.js';
-import { createLevelLocks, createShadow, settledAfter } from './shadow.js';
+import { createLevelLocks, createShadow, facePlace, settledAfter } from './shadow.js';
 import { commandCode } from './routines/command.js';
 import { lockLevelCode, unlockLevelCode } from './routines/locks.js';
 import { COMMAND_MIRRORS as MIRRORS_8 } from './d3d8.js';
@@ -74,13 +75,15 @@ const STRIDE = 16;
 
 /** The routines, in the order they are placed. */
 const NAMES = /** @type {const} */ (['lockTexture', 'unlockTexture', 'lockSurface',
-    'unlockSurface', 'lockVolume', 'unlockVolume', 'dirtyRect', 'dirtyBox', 'draw']);
+    'unlockSurface', 'lockVolume', 'unlockVolume', 'lockCube', 'unlockCube', 'dirtyRect',
+    'dirtyBox', 'draw']);
 /** @param {typeof NAMES[number]} name */
 const routineAt = name=>ROUTINES + NAMES.indexOf(name) * ROUTINE_BYTES;
 /** @param {typeof NAMES[number]} name */
 const trapAt = name=>TRAPS + NAMES.indexOf(name) * 16;
 /** The objects' interfaces. */
-const OBJECTS = /** @type {const} */ (['device', 'managed', 'surface', 'system', 'volume']);
+const OBJECTS = /** @type {const} */ (['device', 'managed', 'surface', 'system', 'volume',
+    'cube']);
 /** @param {typeof OBJECTS[number]} name */
 const interfaceOf = name=>INTERFACES + OBJECTS.indexOf(name) * 16;
 
@@ -123,8 +126,9 @@ const digest = bytes=>fnv1a(bytes).toString(16);
 /**
  * @typedef {{ left: number, top: number, right: number, bottom: number,
  *     front: number, back: number }} Box
- * @typedef {'managed' | 'surface' | 'system' | 'volume'} Target
- * @typedef {{ kind: 'lock', on: Target, level: number, box: Box | null, flags: number,
+ * @typedef {'managed' | 'surface' | 'system' | 'volume' | 'cube'} Target
+ * @typedef {{ kind: 'lock', on: Target, face: number, level: number, box: Box | null, flags:
+ *         number,
  *         fill: number, entry: boolean, crossed: boolean }
  *     | { kind: 'dirty', on: 'system' | 'volume', box: Box | null }
  *     | { kind: 'update', on: 'system' | 'volume' }
@@ -133,7 +137,7 @@ const digest = bytes=>fnv1a(bytes).toString(16);
 
 /** The top levels' extents: two levels each. */
 const EXTENT = { managed: [16, 16, 1], surface: [16, 16, 1], system: [16, 16, 1],
-    volume: [8, 8, 4] };
+    volume: [8, 8, 4], cube: [16, 16, 1] };
 
 /**
  * A box of a level of this extent: within it, mostly; all of it as none; and
@@ -173,20 +177,22 @@ function generate(seed, count){
     const next = random(seed);
     /** @type {Step[]} */
     const steps = [];
-    const targets = /** @type {Target[]} */ (['managed', 'surface', 'system', 'volume']);
+    const targets = /** @type {Target[]} */ (['managed', 'surface', 'system', 'volume',
+        'cube']);
     while (steps.length < count)
     {
         const roll = next(12);
         if (roll < 5)
         {
-            const on = targets[next(4)];
+            const on = targets[next(5)];
             // A surface is the managed texture's top level, reached as itself.
             const level = on === 'surface' ? 0 : next(2);
-            steps.push({ kind: 'lock', on, level, box: boxOf(next, EXTENT[on], level),
-                flags: [0, 0, D3DLOCK_NO_DIRTY_UPDATE, D3DLOCK_NO_DIRTY_UPDATE,
-                    D3DLOCK_READONLY][next(5)],
-                fill: 1 + next(250), entry: next(6) === 0,
-                crossed: level === 0 && (on === 'surface' || on === 'managed') && next(3) === 0 });
+            steps.push({ kind: 'lock', on, face: on === 'cube' ? next(6) : 0, level, box:
+                boxOf(next, EXTENT[on], level),
+            flags: [0, 0, D3DLOCK_NO_DIRTY_UPDATE, D3DLOCK_NO_DIRTY_UPDATE,
+                D3DLOCK_READONLY][next(5)],
+            fill: 1 + next(250), entry: next(6) === 0,
+            crossed: level === 0 && (on === 'surface' || on === 'managed') && next(3) === 0 });
         }
         else if (roll < 7)
         {
@@ -307,7 +313,16 @@ function machine(version, processor = true){
             D3D_OK);
         return out.texture;
     };
+    /** @returns {any} */
+    const cubeTexture = ()=>{
+        /** @type {{ texture?: any }} */
+        const out = {};
+        assert.equal(device.CreateCubeTexture(16, 2, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, out),
+            D3D_OK);
+        return out.texture;
+    };
     const textures = {
+        cube: cubeTexture(),
         managed: texture(D3DPOOL_MANAGED),
         system: texture(D3DPOOL_SYSTEMMEM),
         target: texture(D3DPOOL_DEFAULT),
@@ -324,14 +339,17 @@ function machine(version, processor = true){
         level.release();
         return level;
     };
-    /** A level's bytes in guest memory. @param {any} owner @param {number} index */
-    const bytesOf = (owner, index)=>{
+    /** A level's bytes in guest memory. @param {any} owner @param {number} index @param {number} [face] */
+    const bytesOf = (owner, index, face = 0)=>{
         const { Width, Height, Depth } = extentOf(owner, index);
-        return readMemory(baseOf(owner, index), Width * 4 * Height * Depth).slice();
+        return readMemory(baseOf(owner, index, face), Width * 4 * Height * Depth).slice();
     };
-    /** Where a level lies and its size, with no surface asked for. @param {any} owner @param {number} index */
-    const baseOf = (owner, index)=>(owner.volume ? levelOf(owner, index).base
-        : owner.levelBase(0, index));
+    /**
+     * Where a level lies and its size, with no surface asked for.
+     * @param {any} owner @param {number} index @param {number} [face]
+     */
+    const baseOf = (owner, index, face = 0)=>(owner.volume ? levelOf(owner, index).base
+        : owner.levelBase(face, index));
     /** @param {any} owner @param {number} index */
     const extentOf = (owner, index)=>{
         const [width, height, depth] = owner.volume ? EXTENT.volume : EXTENT.managed;
@@ -339,7 +357,8 @@ function machine(version, processor = true){
             Depth: Math.max(1, (depth ?? 1) >> index) };
     };
     /** @param {any} owner */
-    const levelsDigest = owner=>[0, 1].map(index=>digest(bytesOf(owner, index))).join(':');
+    const levelsDigest = owner=>Array.from({ length: owner.cube ? 6 : 1 }, (_, face)=>
+        [0, 1].map(index=>digest(bytesOf(owner, index, face)))).flat().join(':');
 
     // What the renderer holds of the managed texture: each unlock but a
     // read-only one copies the level out of guest memory.
@@ -432,9 +451,12 @@ const coveredBy = (extent, box)=>box ?? { left: 0, top: 0, right: extent.Width,
 /**
  * The other way to the level a step locks: the managed texture's top level is a surface too.
  *
- * @param {'managed' | 'surface' | 'system' | 'volume'} on @param {boolean} crossed
+ * @param {Target} on @param {boolean} crossed
  */
 const doorOf = (on, crossed)=>(!crossed ? on : on === 'surface' ? 'managed' : 'surface');
+
+/** The level as the seams number it. @param {any} owner @param {{ face: number, level: number }} step */
+const placeIn = (owner, { face, level })=>(owner.cube ? facePlace(owner, face, level) : level);
 
 /** A box as a rectangle, for a surface's lock. @param {Box | null} box */
 const rectOf = box=>box && { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
@@ -472,15 +494,18 @@ function direct(version, steps){
             /** @param {typeof step.on} on @param {any} out */
             const lock = (on, out)=>(on === 'volume'
                 ? owner.LockBox(step.level, out, step.box, step.flags)
-                : on === 'surface' ? m.levelOf(owner, 0).LockRect(out, rectOf(step.box), step.flags)
-                    : owner.LockRect(step.level, out, rectOf(step.box), step.flags));
+                : on === 'cube' ? owner.LockCubeRect(step.face, step.level, out, rectOf(step.box),
+                    step.flags)
+                    : on === 'surface' ? m.levelOf(owner, 0).LockRect(out, rectOf(step.box),
+                        step.flags)
+                        : owner.LockRect(step.level, out, rectOf(step.box), step.flags));
             /** @type {any} */
             const out = {};
             const hr = lock(step.on, out);
             const locked = { pBits: out.pBits ?? 0, pitch: out.Pitch ?? out.RowPitch ?? 0,
                 slice: out.SlicePitch ?? 0 };
             answers.push(`lock ${hr} ${locked.pitch} ${locked.slice} ${
-                locked.pBits - m.baseOf(owner, step.level)}`);
+                locked.pBits - m.baseOf(owner, step.level, step.face)}`);
             if (hr !== D3D_OK)
             {
                 continue;
@@ -496,8 +521,9 @@ function direct(version, steps){
                 answers.push(`again ${lock(door, {})}`);
             }
             answers.push(`unlock ${door === 'volume' ? owner.UnlockBox(step.level)
-                : door === 'surface' ? m.levelOf(owner, 0).UnlockRect()
-                    : owner.UnlockRect(step.level)}`);
+                : door === 'cube' ? owner.UnlockCubeRect(step.face, step.level)
+                    : door === 'surface' ? m.levelOf(owner, 0).UnlockRect()
+                        : owner.UnlockRect(step.level)}`);
         }
         else if (step.kind === 'dirty')
         {
@@ -515,7 +541,7 @@ function direct(version, steps){
         }
     }
     return { answers, draws: m.draws, updates, end: ['managed', 'system', 'target', 'volume',
-        'volumeTarget'].map(name=>m.levelsDigest(/** @type {any} */ (m.textures)[name])) };
+        'volumeTarget', 'cube'].map(name=>m.levelsDigest(/** @type {any} */ (m.textures)[name])) };
 }
 
 /**
@@ -533,7 +559,7 @@ function guest(version, steps){
     const host = /** @type {ReturnType<typeof createCorkHost>} */ (m.host);
     /** @type {Map<number, any>} */
     const objects = new Map([['managed', textures.managed], ['system', textures.system],
-        ['volume', textures.volume]].map(([name, object])=>
+        ['volume', textures.volume], ['cube', textures.cube]].map(([name, object])=>
         [interfaceOf(/** @type {typeof OBJECTS[number]} */ (name)), object]));
     const shadow = createShadow({
         allocate: m.allocate, guest: portThrough(m.readMemory, m.writeMemory), device,
@@ -549,6 +575,7 @@ function guest(version, steps){
     place('managed', shadow.attachTexture(textures.managed, 0, EXTENT.managed));
     place('system', shadow.attachTexture(textures.system, 0, EXTENT.system));
     place('volume', shadow.attachTexture(textures.volume, 0, EXTENT.volume));
+    place('cube', shadow.attachTexture(textures.cube));
     /** The surface as the program is handed it, the first time it is asked for. */
     const surfaceAsked = ()=>{
         const surface = m.levelOf(textures.managed, 0);
@@ -574,6 +601,8 @@ function guest(version, steps){
         unlockSurface: (at, trap)=>unlockLevelCode(at, trap, { find: 'surface' }),
         lockVolume: (at, trap)=>lockLevelCode(at, trap, { find: 'texture', box: true }),
         unlockVolume: (at, trap)=>unlockLevelCode(at, trap, { find: 'texture' }),
+        lockCube: (at, trap)=>lockLevelCode(at, trap, { find: 'cube' }),
+        unlockCube: (at, trap)=>unlockLevelCode(at, trap, { find: 'cube' }),
         dirtyRect: (at, trap)=>commandCode(at, trap, command('Texture.AddDirtyRect')),
         dirtyBox: (at, trap)=>commandCode(at, trap, command('VolumeTexture.AddDirtyBox')),
         draw: (at, trap)=>commandCode(at, trap, command('DrawPrimitive')),
@@ -657,11 +686,12 @@ function guest(version, steps){
              */
             const lock = (on, out)=>{
                 const level = on === 'surface' ? surfaceAsked() : null;
-                const index = level ? null : step.level;
+                const index = level ? null : placeIn(owner, step);
+                const named = level ? [] : on === 'cube' ? [step.face, step.level] : [step.level];
                 host.writePhysical(OUT, new Uint8Array(12));
                 const tried = run(on === 'volume' ? 'lockVolume' : level ? 'lockSurface'
-                    : 'lockTexture', interfaceOf(on), index === null ? [OUT, rect, step.flags]
-                    : [index, OUT, rect, step.flags]);
+                    : on === 'cube' ? 'lockCube' : 'lockTexture', interfaceOf(on),
+                [...named, OUT, rect, step.flags]);
                 took(`lock ${on}`, tried);
                 if (!('trap' in tried))
                 {
@@ -673,8 +703,10 @@ function guest(version, steps){
                 }
                 shadow.sync();
                 const hr = on === 'volume' ? owner.LockBox(step.level, out, step.box, step.flags)
-                    : level ? level.LockRect(out, rectOf(step.box), step.flags)
-                        : owner.LockRect(step.level, out, rectOf(step.box), step.flags);
+                    : on === 'cube' ? owner.LockCubeRect(step.face, step.level, out,
+                        rectOf(step.box), step.flags)
+                        : level ? level.LockRect(out, rectOf(step.box), step.flags)
+                            : owner.LockRect(step.level, out, rectOf(step.box), step.flags);
                 if (hr === D3D_OK)
                 {
                     levelLocks.locked(device, level ?? owner, index, true);
@@ -688,7 +720,7 @@ function guest(version, steps){
             const locked = { pBits: out.pBits ?? 0, pitch: out.Pitch ?? out.RowPitch ?? 0,
                 slice: out.SlicePitch ?? 0 };
             answers.push(`lock ${hr} ${locked.pitch} ${locked.slice} ${
-                locked.pBits - m.baseOf(owner, step.level)}`);
+                locked.pBits - m.baseOf(owner, step.level, step.face)}`);
             if (hr !== D3D_OK)
             {
                 continue;
@@ -712,16 +744,18 @@ function guest(version, steps){
                 }
             }
             const level = door === 'surface' ? surfaceAsked() : null;
-            const index = level ? null : step.level;
+            const index = level ? null : placeIn(owner, step);
             const released = run(door === 'volume' ? 'unlockVolume' : level ? 'unlockSurface'
-                : 'unlockTexture', interfaceOf(door), index === null ? [] : [index]);
+                : door === 'cube' ? 'unlockCube' : 'unlockTexture', interfaceOf(door),
+            level ? [] : door === 'cube' ? [step.face, step.level] : [step.level]);
             took(`unlock ${door}`, released);
             let unlocked = 'hr' in released ? released.hr : D3D_OK;
             if ('trap' in released)
             {
                 shadow.sync();
                 unlocked = door === 'volume' ? owner.UnlockBox(step.level)
-                    : level ? level.UnlockRect() : owner.UnlockRect(step.level);
+                    : door === 'cube' ? owner.UnlockCubeRect(step.face, step.level)
+                        : level ? level.UnlockRect() : owner.UnlockRect(step.level);
                 if (unlocked === D3D_OK)
                 {
                     levelLocks.locked(device, level ?? owner, index, false);
@@ -780,7 +814,7 @@ function guest(version, steps){
     // A present, or any call at the end of the frame, plays what is left.
     shadow.sync();
     return { answers, draws: m.draws, updates, inGuest, end: ['managed', 'system', 'target',
-        'volume', 'volumeTarget'].map(name=>m.levelsDigest(/** @type {any} */ (textures)[name])) };
+        'volume', 'volumeTarget', 'cube'].map(name=>m.levelsDigest(/** @type {any} */ (textures)[name])) };
 }
 
 test('a draw samples, and an update carries, what the program\'s texture held when it made'
@@ -810,8 +844,9 @@ test('a draw samples, and an update carries, what the program\'s texture held wh
         // Each path of the guest's is taken, so the gate holds it to something.
         assert.deepEqual(Object.keys(total).sort(), ['a lock against the host\'s',
             'a lock the other way against the host\'s', 'dirty system', 'dirty volume', 'drain',
-            'lock managed', 'lock surface', 'lock system', 'lock volume',
-            'surface asked for after a lock', 'surface asked for first', 'unlock managed',
+            'lock cube', 'lock managed', 'lock surface', 'lock system', 'lock volume',
+            'surface asked for after a lock', 'surface asked for first', 'unlock cube',
+            'unlock managed',
             'unlock surface', 'unlock system', 'unlock volume'], version.name);
     }
 });

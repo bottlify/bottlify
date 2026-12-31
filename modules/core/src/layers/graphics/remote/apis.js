@@ -32,3 +32,25 @@ export const PLAYED_APIS = Object.freeze({
     d3d10: ()=>import('./plays-d3d10.js'),
     opengl: ()=>import('./plays-opengl.js'),
 });
+
+/**
+ * The same in Rust, for the APIs that have it: loaded in place of the part above, never beside it,
+ * where the run asks for it (`graphics.rust`, `drawnInRust`).
+ *
+ * @type {Readonly<Record<string, () => Promise<PlayedPart>>>}
+ */
+export const RUST_APIS = Object.freeze({
+    d3d9: ()=>import('./plays-d3d9-rust.js'),
+    opengl: ()=>import('./plays-opengl-rust.js'),
+});
+
+/**
+ * Whether a process draws an API in Rust. The modules address 32 bits: a 64-bit process draws in
+ * JavaScript.
+ *
+ * @param {boolean | 'opengl' | 'direct3d9' | undefined} asked  `graphics.rust`
+ * @param {string} api @param {number} pointerSize
+ */
+export const drawnInRust = (asked, api, pointerSize)=>pointerSize === 4
+    && Object.hasOwn(RUST_APIS, api)
+    && (asked === true || asked === (api === 'd3d9' ? 'direct3d9' : api));

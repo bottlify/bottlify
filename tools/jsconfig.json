@@ -15,6 +15,6 @@
       "/cork/*": ["../modules/cork/*"]
     }
   },
-  "include": ["**/*.mjs", "**/*.js", "../modules/core/types/build.d.ts", "../modules/core/src/**/*.d.ts"],
+  "include": ["**/*.mjs", "**/*.js", "../modules/core/types/build.d.ts", "../modules/core/types/webgpu.d.ts", "../modules/core/src/**/*.d.ts"],
   "exclude": ["*/reports"]
 }

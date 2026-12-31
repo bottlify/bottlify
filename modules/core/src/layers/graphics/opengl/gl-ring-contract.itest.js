@@ -370,6 +370,9 @@ function snapshot(context){
             keep(`uniform ${location}`, context.getUniform(program, location));
         }
     }
+    keep('debug groups open', context.glGetIntegerv(0x826d));
+    keep('a buffer\'s label', context.glGetObjectLabel(0x82e0, 1));
+    keep('messages logged', JSON.stringify(context.glGetDebugMessageLog(64, null)));
     keep('colour', context.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE));
     keep('depth', context.glReadPixels(0, 0, SIDE, SIDE, GL.DEPTH_COMPONENT, GL.FLOAT));
     keep('stencil', context.glReadPixels(0, 0, SIDE, SIDE, GL.STENCIL_INDEX, GL.UNSIGNED_BYTE));
@@ -679,6 +682,11 @@ const pushes = count=>(/** @type {Gl} */ gl)=>{
     }
 };
 
+/** A string and its terminator, a letter past it. @param {string} text */
+const said = text=>Uint8Array.from([...text].map(letter=>letter.charCodeAt(0)).concat(0, 90));
+/** Debug output on: a message goes to the log. @param {Gl} gl */
+const heard = gl=>gl('glEnable', 0x92e0);
+
 /** @type {Record<string, Case[]>} */
 const CASES = {
     glEnable: [
@@ -761,6 +769,49 @@ const CASES = {
         { label: 'BACK', args: [GL.BACK], error: GL.NO_ERROR },
         { label: 'FRONT', args: [GL.FRONT] },
         { label: 'both, which is no face', args: [GL.FRONT_AND_BACK], error: GL.INVALID_ENUM },
+    ],
+    glPushDebugGroup: [
+        { label: 'a name to its end', args: [0x824a, 7, -1, 'data'], data: said('opaque\xe9'),
+            before: heard, error: GL.NO_ERROR },
+        { label: 'as much of it as told', args: [0x8249, 7, 3, 'data'], data: said('opaque'),
+            before: heard, error: GL.NO_ERROR },
+        { label: 'an empty one', args: [0x824a, 7, -1, 'data'], data: said(''), before: heard },
+        { label: 'none of it', args: [0x824a, 7, 0, 'data'], data: said('opaque'), before: heard },
+        { label: 'no debug output', args: [0x824a, 7, -1, 'data'], data: said('opaque') },
+        { label: 'a source that is not the program\'s', args: [0x8246, 7, -1, 'data'],
+            data: said('opaque'), before: heard, error: GL.INVALID_ENUM },
+        { label: 'the longest of a record', args: [0x824a, 7, -1, 'data'],
+            data: said('x'.repeat(255)), before: heard },
+        { label: 'longer than a record\'s', args: [0x824a, 7, -1, 'data'],
+            data: said('x'.repeat(256)), before: heard },
+        { label: 'one group too many', args: [0x824a, 7, -1, 'data'], data: said('opaque'),
+            before: gl=>{
+                for (let open = 1; open < 64; open++)
+                {
+                    gl('glPushDebugGroup', 0x824a, open, 1, gl.put(said('g')));
+                }
+            }, error: GL.STACK_OVERFLOW },
+    ],
+    glPopDebugGroup: [
+        { label: 'the one open', args: [], before: gl=>{
+            heard(gl);
+            gl('glPushDebugGroup', 0x824a, 3, -1, gl.put(said('opaque')));
+        }, error: GL.NO_ERROR },
+        { label: 'none open', args: [], before: heard, error: GL.STACK_UNDERFLOW },
+    ],
+    glDebugMessageInsert: [
+        { label: 'a marker', args: [0x824a, 0x8268, 9, 0x826b, -1, 'data'], data: said('here'),
+            before: heard, error: GL.NO_ERROR },
+        { label: 'a severity there is not', args: [0x824a, 0x8268, 9, BAD, 4, 'data'],
+            data: said('here'), before: heard, error: GL.INVALID_ENUM },
+    ],
+    glObjectLabel: [
+        { label: 'a buffer\'s', args: [0x82e0, 1, -1, 'data'], data: said('quad'),
+            before: buffer(), error: GL.NO_ERROR },
+        { label: 'of a name that is none', args: [0x82e0, 77, 4, 'data'], data: said('quad'),
+            error: GL.INVALID_VALUE },
+        { label: 'of nothing that has one', args: [BAD, 1, -1, 'data'], data: said('quad'),
+            error: GL.INVALID_ENUM },
     ],
     glCullFace: [
         { label: 'FRONT', args: [GL.FRONT], error: GL.NO_ERROR },

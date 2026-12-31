@@ -357,6 +357,19 @@ const SPACING_FORMS = new Map([
 /** A combining character or a space and one: a spacing accent's decomposition. */
 const SPACED_MARK = /^ ?\p{M}$/u;
 
+/** The spans of the basic plane with any such form in them: a sixth of it, each character of which
+ * is a string or two to ask about. */
+export const FORM_SPANS = [[0xa0, 0x17f], [0x2b0, 0x489], [0x591, 0x10fc], [0x135d, 0x135f],
+    [0x1712, 0x1dff], [0x1fbd, 0x217f], [0x2329, 0x232a], [0x2460, 0x24ea], [0x2c7c, 0x32fe],
+    [0xa66f, 0xabed], [0xf900, 0xfbff], [0xfe00, 0xffee]];
+
+/** What a character is a form of, or null. @param {number} code @returns {string | null} */
+export function formOf(code){
+    const decomposed = String.fromCharCode(code).normalize('NFKD');
+    return SPACED_MARK.test(decomposed) ? decomposed.trim()
+        : decomposed.length === 1 && decomposed.charCodeAt(0) !== code ? decomposed : null;
+}
+
 /**
  * Every character of the basic plane whose compatibility decomposition is a
  * combining mark (with a space before it, a spacing accent) or a single other
@@ -366,27 +379,31 @@ const SPACED_MARK = /^ ?\p{M}$/u;
  * @type {Map<string, number[]> | null}
  */
 let compatibilityForms = null;
+/** @type {readonly number[]} */
+const NO_FORMS = Object.freeze([]);
 /** @param {string} character */
 const formsOf = character=>{
     if (!compatibilityForms)
     {
         compatibilityForms = new Map();
-        for (let code = 0xa0; code < 0x10000; code++)
+        for (const [from, to] of FORM_SPANS)
         {
-            if (code >= 0xd800 && code < 0xe000)
+            for (let code = from; code <= to; code++)
             {
-                continue;
-            }
-            const decomposed = String.fromCharCode(code).normalize('NFKD');
-            const key = SPACED_MARK.test(decomposed) ? decomposed.trim()
-                : decomposed.length === 1 && decomposed.charCodeAt(0) !== code ? decomposed : null;
-            if (key !== null)
-            {
-                compatibilityForms.set(key, [...compatibilityForms.get(key) ?? [], code]);
+                const key = formOf(code);
+                const forms = key === null ? undefined : compatibilityForms.get(key);
+                if (forms)
+                {
+                    forms.push(code);
+                }
+                else if (key !== null)
+                {
+                    compatibilityForms.set(key, [code]);
+                }
             }
         }
     }
-    return compatibilityForms.get(character) ?? [];
+    return compatibilityForms.get(character) ?? NO_FORMS;
 };
 
 /**

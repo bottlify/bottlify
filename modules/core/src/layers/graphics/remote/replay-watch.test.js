@@ -899,9 +899,9 @@ test('a buffer locked again under a draw not sent is drawn as it was, the stash 
         d3d.CreateBuffer(bytes, out);
         sender.flush();
         pump();
-        // The stash's room taken by a lend nothing reads yet.
-        assert.ok(/** @type {any} */ (sender.lender).lend(base, STASH_BYTES - 4096, 'other', true)
-            >= 0);
+        // The stash's room taken by a lend nothing reads yet, but for what is kept for a record.
+        assert.ok(/** @type {any} */ (sender.lender).lend(base, STASH_BYTES * 7 / 8 - 4096,
+            'other', true) >= 0);
         const at = out.buffer.base;
         for (let frame = 1; frame <= 3; frame++)
         {
