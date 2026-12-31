@@ -145,6 +145,32 @@ const MM_ANISOTROPIC = 8;
 /** The two modes in which the program, not the mode, decides the extents. */
 const SCALABLE_MAP_MODES = new Set([MM_ISOTROPIC, MM_ANISOTROPIC]);
 
+/** A pen's of no dashes of its own. @type {readonly number[]} */
+const NO_DASHES = Object.freeze([]);
+
+/**
+ * A pen's dashes as the program lists them; none for a list it cannot have: a geometric pen's
+ * are none negative and not all nothing.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} at @param {number} count
+ * @param {boolean} geometric @returns {readonly number[]}
+ */
+function dashesAt(guest, at, count, geometric){
+    const dashes = [];
+    let longest = 0;
+    for (let index = 0; index < count; index++)
+    {
+        const dash = guest.i32(at + index * 4);
+        if (geometric && dash < 0)
+        {
+            return NO_DASHES;
+        }
+        longest = Math.max(longest, dash);
+        dashes.push(dash);
+    }
+    return geometric && longest === 0 ? NO_DASHES : dashes;
+}
+
 /**
  * A right-to-left layout: the device is read from its right edge, x mapped
  * to width - 1 - x after everything else, and the mode reads MM_ANISOTROPIC
@@ -939,6 +965,8 @@ export function createGdiFunctions(host){
             brush: stockObject(WHITE_BRUSH),
             font: stockObject(SYSTEM_FONT),
             bitmap: 0,
+            /** The bitmap over memory lent to it, which it keeps; 0 for any other. */
+            lent: 0,
             palette: stockObject(DEFAULT_PALETTE),
             textColor: BLACK,
             bkColor: WHITE,
@@ -1136,7 +1164,8 @@ export function createGdiFunctions(host){
             // the same pixels, so Windows lets exactly one of them have it -- and
             // a display DC already draws to the screen. The stock pixel every
             // memory DC starts with is the one bitmap in all of them at once.
-            if (dc.kind !== 'memory' || (record.selectCount > 0 && !record.stock))
+            // One over memory lent to it keeps the bitmap it was made with.
+            if (dc.kind !== 'memory' || dc.lent || (record.selectCount > 0 && !record.stock))
             {
                 return 0;
             }
@@ -2959,25 +2988,27 @@ export function createGdiFunctions(host){
                 // The device DC the memory is to be compatible with is required.
                 if (!layout || !dcOf(numberIn(at, fields, 'hDeviceDc')) || memory === 0
                     || width === 0 || height === 0
-                    || pitch < Math.ceil((width * layout.bitCount) / 8)
-                    || (layout.bitCount <= 8 && colors === 0))
+                    || pitch < Math.ceil((width * layout.bitCount) / 8))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
+                // With no colour table given all its colours are black.
                 const palette = layout.bitCount <= 8
                     ? Array.from({ length: 1 << layout.bitCount },
-                        (_, index)=>paletteEntryToPixel(
-                            guest.u32(wholeAddress(colors) + index * 4)))
+                        (_, index)=>(colors === 0 ? 0 : paletteEntryToPixel(
+                            guest.u32(wholeAddress(colors) + index * 4))))
                     : undefined;
                 const bitmap = objects.create('bitmap', {
                     width, height, planes: 1, bitCount: layout.bitCount, topDown: true,
                     usage: 0, bits: memory, section: memory, pitch, borrowed: true, palette,
+                    sizeImage: 0, colorsImportant: palette?.length ?? 0,
                     compression: layout.masks ? BI_BITFIELDS : BI_RGB,
                     bitfields: layout.masks ?? [0, 0, 0],
                     pelsPerMeter: [0, 0],
                 });
                 const dc = createContext(0, 'memory');
                 select(dc, bitmap);
+                dc.lent = bitmap;
                 write(guest, at, fields, 'hDc', dc.hdc);
                 write(guest, at, fields, 'hBitmap', bitmap);
                 return 0;
@@ -3111,10 +3142,11 @@ export function createGdiFunctions(host){
                 const at = wholeAddress(desc);
                 const bitmap = numberIn(at, fields, 'hBitmap');
                 const dc = dcOf(numberIn(at, fields, 'hDc'));
-                if (dc)
+                if (!dc || !bitmap || dc.lent !== bitmap)
                 {
-                    destroyContext(dc);
+                    return STATUS_INVALID_PARAMETER;
                 }
+                destroyContext(dc);
                 objects.remove(bitmap);
                 return 0;
             },
@@ -3398,8 +3430,9 @@ export function createGdiFunctions(host){
         /**
          * A pen of a style and a brush, which GetObject answers as an
          * EXTLOGPEN. A cosmetic pen is one pixel wide and cannot be
-         * PS_INSIDEFRAME; only PS_USERSTYLE takes a dash table, and it must
-         * have one of at most sixteen entries. PS_NULL is the stock pen.
+         * PS_INSIDEFRAME; only PS_USERSTYLE takes a dash table, of at most
+         * sixteen entries, a geometric pen's none negative and not all nothing.
+         * PS_NULL is the stock pen, whatever its width.
          */
         ExtCreatePen: {
             sig: 'HPEN ExtCreatePen(DWORD dwPenStyle, DWORD dwWidth, const LOGBRUSH *plbrush, '
@@ -3409,12 +3442,12 @@ export function createGdiFunctions(host){
                 const kind = (style >>> 0) & PS_STYLE_MASK;
                 const geometric = ((style >>> 0) & PS_TYPE_MASK) === PS_GEOMETRIC;
                 const user = kind === PS_USERSTYLE;
+                const entries = user && count <= 16 && dashes !== 0
+                    ? dashesAt(guest, dashes, count, geometric) : NO_DASHES;
                 if (wholeAddress(brush) === 0 || kind > PS_ALTERNATE
-                    || (!geometric && ((width >>> 0) !== 1 || kind === PS_INSIDEFRAME))
+                    || (!geometric && (kind !== PS_NULL && width !== 1 || kind === PS_INSIDEFRAME))
                     || (geometric && kind === PS_ALTERNATE)
-                    || (user ? (count >>> 0) === 0 || (count >>> 0) > 16
-                        || wholeAddress(dashes) === 0
-                        : (count >>> 0) !== 0))
+                    || (user ? entries.length === 0 : count !== 0))
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -3452,14 +3485,13 @@ export function createGdiFunctions(host){
                         : dibPatternBrush((brushStyle >>> 0) === BS_DIBPATTERN
                             ? host.lockGlobal?.(hatch) ?? hatch : wholeAddress(hatch), color >>> 0);
                 return objects.create('pen', {
-                    style: kind, width: width | 0, color: pattern ? 0 : color >>> 0,
+                    style: kind, width: Math.abs(width | 0), color: pattern ? 0 : color >>> 0,
                     extended: style >>> 0,
                     brushStyle: (brushStyle >>> 0) === BS_DIBPATTERN ? BS_DIBPATTERNPT
                         : brushStyle >>> 0,
                     hatch: hatch >>> 0,
                     ...ink ? { ink, free: ()=>objects.remove(ink) } : {},
-                    entries: user ? Array.from({ length: count >>> 0 },
-                        (_, index)=>guest.u32(wholeAddress(dashes) + index * 4)) : [],
+                    entries,
                 });
             },
         },

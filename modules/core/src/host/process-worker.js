@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { LAST_TURN_MS } from '../system/open-worker.js';
+
 /**
  * The connection to a process worker (`process.worker.js`): a page's own
  * `Worker`, or the same file through Node's `worker_threads` where there is
@@ -15,6 +17,8 @@
  * @property {(handler: (data: any) => void) => void} onMessage
  * @property {(handler: (reason: string) => void) => void} onLost
  * @property {() => void} terminate
+ * @property {() => Promise<void>} [lastTurn]  a page's alone, whose end nothing tells: over once it
+ *     writes nothing more, `terminate` having been asked. Node's `terminate` answers then itself
  */
 
 /**
@@ -34,6 +38,7 @@ export async function openProcessWorker(url = new URL('./process.worker.js', imp
             onLost: handler=>worker.addEventListener('error',
                 (/** @type {any} */ event)=>handler(event?.message || 'the worker failed')),
             terminate: ()=>worker.terminate(),
+            lastTurn: ()=>new Promise(resolve=>setTimeout(resolve, LAST_TURN_MS)),
         };
     }
     const { Worker } = await import('node:worker_threads');

@@ -129,3 +129,26 @@ test('a standing frame makes nothing in it', async()=>{
     }, { calls: 1000 });
     assert.ok(made < 1, `${made} bytes a frame`);
 });
+
+test('a texture read in the pass that draws into it is refused with both views named', ()=>{
+    const { device, queue, errors } = createFakeDevice();
+    const texture = device.createTexture({ label: 'one', size: { width: 8, height: 8 },
+        format: 'rgba8unorm', usage: 0x14, mipLevelCount: 3 });
+    const layout = device.createBindGroupLayout({ entries: [
+        { binding: 4, visibility: 2, texture: {} }] });
+    const level = (/** @type {number} */ at)=>
+        texture.createView({ baseMipLevel: at, mipLevelCount: 1 });
+    const refused = (/** @type {any} */ read, /** @type {any} */ drawn)=>{
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({ colorAttachments: [
+            { view: drawn, loadOp: 'load', storeOp: 'store' }] });
+        pass.setBindGroup(0, device.createBindGroup({ layout,
+            entries: [{ binding: 4, resource: read }] }));
+        pass.end();
+        queue.submit([encoder.finish()]);
+        return errors.splice(0).join();
+    };
+    assert.equal(refused(level(0), level(1)), '', 'a level made of the one above it');
+    assert.match(refused(texture.createView(), level(1)), new RegExp('"one".* Drawn into: all of 1'
+        + ' level from 1, layer 0, rgba8unorm; read at 4: all of 3 levels from 0, layer 0'));
+});

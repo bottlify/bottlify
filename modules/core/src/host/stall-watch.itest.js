@@ -13,8 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { createMemory } from '@bottlify/cellar';
-import { SLOT, placeSleeps, watchSleeps } from '../system/sleeps.js';
+import { createMemory, createRingMemory, ringBytes } from '@bottlify/cellar';
+import { SLOT, openSleeps, placeSleeps, watchSleeps } from '../system/sleeps.js';
 import { UNCOUNTED_MS, watchStalls } from './stall-watch.js';
 
 const THREADS = /** @type {const} */ (['engine', 'executor', 'graphics', 'keeper']);
@@ -158,3 +158,76 @@ test('a thread asleep on another memory\'s word is told so, and a watch that fai
         assert.match(lines[1], /^not measured from here on: the watch failed, .*planted/s);
         await run.close();
     });
+
+test('ring scans reuse a live view and reach new words after growth', ()=>{
+    const memory = new WebAssembly.Memory({ shared: true, initial: 1, maximum: 3 });
+    const read = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, 'buffer')?.get;
+    assert.ok(read);
+    let asks = 0;
+    Object.defineProperty(memory, 'buffer', { get(){
+        asks++;
+        return read.call(memory);
+    } });
+    const table = openSleeps(memory, 0);
+    const ints = new Int32Array(memory.buffer);
+    const before = asks;
+    for (let k = 0; k < ints.length; k += 2)
+    {
+        assert.equal(table.wordNow(k), 0);
+    }
+    assert.equal(asks, before);
+    assert.equal(table.wordNow(ints.length), null);
+    memory.grow(1);
+    const more = new Int32Array(memory.buffer);
+    Atomics.store(more, ints.length, 73);
+    assert.equal(table.wordNow(ints.length), 73);
+    Atomics.store(ints, 24, 49);
+    assert.equal(table.wordNow(24), 49);
+    assert.equal(table.wordNow(more.length), null);
+});
+
+test('a stall reports adjacent link rings without interpreting guest bytes as headers', ()=>{
+    const memory = new WebAssembly.Memory({ shared: true, initial: 4, maximum: 4 });
+    const ints = new Int32Array(memory.buffer);
+    const capacity = 65536;
+    const step = ringBytes({ capacity });
+    const at = 65536;
+    const run = { memory, place: ()=>at, attach: ()=>{} };
+    const { wait, waitAsync } = /** @type {any} */ (Atomics);
+    try
+    {
+        watchSleeps(run, 0, 'engine');
+        /** @type {any} */ (run).place(step * 2, { name: 'link' });
+    }
+    finally
+    {
+        Object.assign(Atomics, { wait, waitAsync });
+    }
+    for (const start of [at, at + step])
+    {
+        createRingMemory({ capacity, memory, at: start });
+    }
+    // A plausible but unrelated header inside the first payload.
+    ints.copyWithin(at / 4 + 128, at / 4, at / 4 + 48);
+    let time = 0;
+    let frames = 0;
+    let look = ()=>{};
+    /** @type {string[]} */
+    const lines = [];
+    watchStalls({ memory, at: 0, now: ()=>time, shown: ()=>frames, say: line=>lines.push(line),
+        every: given=>{
+            look = given;
+            return ()=>{};
+        } });
+    for (; time < 800;)
+    {
+        time += 25;
+        if (time <= 300)
+        {
+            frames++;
+        }
+        look();
+    }
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /Rings: link 1\+16432: 0 bytes unread, link 1\+0: 0 bytes unread$/);
+});

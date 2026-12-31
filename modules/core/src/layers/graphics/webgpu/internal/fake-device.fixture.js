@@ -928,6 +928,8 @@ export function createFakeDevice(options = {}){
         // which is the ordering a read-back at the end of a frame relies on.
         /** @type {(() => void)[]} */
         const deferred = [];
+        /** For a gate that reads something in the order the submit runs it (`gpuReads`). */
+        encoder.deferred = deferred;
         /** What its copies name, asked at submit whether it is there and not mapped.
          * @type {[string, any][]} */
         encoder.named = [];

@@ -405,19 +405,22 @@ export function opfsSession(key, directory){
     /** The links entry as the folder holds it since this run's first save; null for none. */
     /** @type {string | null} */
     let linksSaved = null;
+    // One idle buffer per session. A pending write keeps its own until it ends.
+    /** @type {{ spare?: Uint8Array }} */
+    const buffers = {};
 
     /**
-     * An entry: its header, then the file's bytes in the parts its store keeps
-     * them in. A file an installer writes a piece at a time is in every save
-     * while it grows, and joining it into one array, then into a record, made
-     * two copies of all of it each time.
+     * An entry: its header, then the file's bytes in the parts its store keeps them in. Joined
+     * into one array, then a record, a file an installer grows was copied twice at each save.
      *
      * @param {any} folder @param {string} path
      * @param {Uint8Array | { bytes: Uint8Array,
+     *     writeParts?: (pool: typeof buffers) => AsyncIterable<Uint8Array>,
      *     parts?: () => Iterable<Uint8Array> | AsyncIterable<Uint8Array> }} file
      */
     const put = async(folder, path, file)=>{
-        const parts = file instanceof Uint8Array ? [file] : file.parts?.() ?? [file.bytes];
+        const parts = file instanceof Uint8Array ? [file]
+            : file.writeParts?.(buffers) ?? file.parts?.() ?? [file.bytes];
         const name = await entryName(path);
         // Atomic: a save cut short (the disk full, the tab gone) leaves the
         // entry the last save wrote, never half of a saved game.

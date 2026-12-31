@@ -210,9 +210,8 @@ export function createProgramGuest(guest, span){
         }
         return Math.floor(limit / text.unit);
     };
-    const index = scan(guest.A);
     const program = createGuest({ ...observed(guest, { read: asked(false), writing: asked(true) }),
-        scanCString: (address, limit)=>({ index: index(address, limit) }),
+        scanCString: scan(guest.A),
         scanWideString: scan(guest.W) }, guest.pointerSize);
     return Object.assign(program, { begin(){
         open.forEach(known=>{

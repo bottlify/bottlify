@@ -44,6 +44,8 @@ const INFO_FIELDS = 12;
 const Keep = { VIDEO: 1, AUDIO: 2 };
 /** media_open's refusal of a file with no stream of the kind asked for. */
 const NO_STREAM = -5;
+/** Frames a second that are a millisecond clock, not a film's. */
+const CLOCK_RATE = 1000;
 
 /** How long one call decodes again what was shown before (`reopen`). */
 const CATCH_UP_MS = 8;
@@ -705,6 +707,32 @@ function decoderOver(module){
         return clip;
     };
 
+    /**
+     * The rate of a film whose demuxer told its millisecond clock for one, as an ASF's does, and
+     * its frames counted by it; left as told where the file's start does not say.
+     *
+     * @param {any} clip @param {FilmFile} file
+     */
+    const rateOwn = async(clip, file)=>{
+        const { asfRate } = await import('./asf-rate.js');
+        try
+        {
+            const fps = asfRate(file);
+            if (fps > 0)
+            {
+                clip.frameCount = Math.round(clip.frameCount * fps / clip.fps);
+                clip.fps = fps;
+            }
+        }
+        catch (e){
+            // A block not here yet leaves the film as it opened.
+            if (!isMiss(e))
+            {
+                throw e;
+            }
+        }
+    };
+
     const decoder = {
         /**
          * Opens a film (`openLive`), its file's missing blocks fetched and
@@ -725,7 +753,12 @@ function decoderOver(module){
                 {
                     try
                     {
-                        return openLive(file, owner);
+                        const clip = openLive(file, owner);
+                        if (clip.hasVideo && clip.fps === CLOCK_RATE)
+                        {
+                            await rateOwn(clip, file);
+                        }
+                        return clip;
                     }
                     catch (e){
                         if (!isMiss(e) || !file.fetch)

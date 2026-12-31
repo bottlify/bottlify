@@ -418,7 +418,7 @@ test('a fold borrows disjoint frames in order and leaves the section on failure'
     assert.equal(runs(at, 0, ()=>assert.fail('empty read'), 7), 7);
 });
 
-test('a range from the run writes across disjoint frames', async()=>{
+test('a range from the run writes across disjoint frames without a slice', async t=>{
     const run = await spaceRun();
     const h = spaceHost({ run });
     backDisjoint(h, 0x40010000);
@@ -429,7 +429,10 @@ test('a range from the run writes across disjoint frames', async()=>{
         source[i] = i * 7 + 3;
     }
     h.writePhysical(at - 1, new Uint8Array(4098).fill(71));
+    const slice = t.mock.method(source, 'subarray');
+    bufferNow(run.memory);
     h.writePhysical(at, source, 9, 4096);
+    assert.equal(slice.mock.callCount(), 0);
     assert.deepEqual(h.readPhysical(at, 4096, true), source.slice(9, 4105));
     assert.equal(h.readPhysical(at - 1, 1)[0], 71);
     assert.equal(h.readPhysical(at + 4096, 1)[0], 71);

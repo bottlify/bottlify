@@ -244,7 +244,7 @@ export function recordingGuest({ names, pointerSize = 4, touched = ()=>{} } = {}
         writeBytes: (address, data)=>seen(address, data.length, ()=>write(address, data)),
         fillBytes: (address, number, length)=>seen(address, length,
             ()=>write(address, new Uint8Array(length).fill(number))),
-        scanCString: (address, limit = 4096)=>({ index: terminator(address, 1, limit) }),
+        scanCString: (address, limit = 4096)=>terminator(address, 1, limit),
         scanWideString: (address, limit = 8192)=>terminator(address, 2, limit),
     }, pointerSize);
     if (names)

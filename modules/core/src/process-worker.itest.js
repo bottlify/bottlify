@@ -30,6 +30,7 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
 import { directSoundTone } from '../../../tools/fixtures/tone-program.mjs';
+import { ThreadRunsOn } from '@bottlify/cellar';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { fromRead } from './bundle-fetch.fixture.js';
 
@@ -163,6 +164,41 @@ test('a child in a worker of its own leaves its parent its file, its registry va
             'both its children ran in workers of their own');
         assert.equal(libraries.length, 3, 'what each child\'s machine said reached the run\'s bus');
         assert.ok(libraries.every(event=>Array.isArray(event.loaded)));
+    });
+
+test('a child whose thread runs on after its end keeps its memory, and its parent goes on',
+    { timeout: 120000 }, async t=>{
+        const child = buildExe({
+            imports: { 'KERNEL32.dll': ['ExitProcess'] },
+            code: ({ iat })=>[0x6a, 42, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+        });
+        /** @type {any} */
+        let memory;
+        const app = await createApp({
+            executable: waitingParent('C:\\child.exe'),
+            imagePath: 'C:\\parent.exe',
+            files: [{ path: 'C:\\child.exe', bytes: child }],
+            onRunMemory: run=>{
+                memory = run;
+            },
+            concurrency: 2,
+        });
+        t.after(()=>app.dispose());
+        /** @type {string[]} */
+        const errors = [];
+        app.on('error', (/** @type {any} */ event)=>errors.push(String(event.error)));
+        const end = memory.end.bind(memory);
+        let running = false;
+        t.mock.method(memory, 'end', async(/** @type {any} */ worker)=>{
+            await end(worker);
+            running = true;
+            throw new ThreadRunsOn(10_000);
+        });
+        const endSpace = t.mock.method(memory, 'endSpace');
+        assert.equal(await app.run({ timeoutMs: 90_000 }), 42);
+        assert.ok(running, 'it had a worker of its own');
+        assert.equal(endSpace.mock.callCount(), 0, 'its space is its own still');
+        assert.ok(errors.some(error=>/ThreadRunsOn/.test(error)), errors.join());
     });
 
 test('a same-thread child starts from the bundle without fetching its full archive',
