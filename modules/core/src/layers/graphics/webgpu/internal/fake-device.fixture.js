@@ -480,7 +480,7 @@ export function createFakeDevice(options = {}){
             keepTexels(texture, extentOf(descriptor.size), kept);
         }
         texture.createView = (/** @type {any} */ asks)=>{
-            const viewDescriptor = quiet ? asks : members(asks);
+            const viewDescriptor = quiet ? asks && { ...asks } : members(asks);
             // WebGPU: a view's levels and layers lie within its texture's.
             const levels = (viewDescriptor?.baseMipLevel ?? 0)
                 + (viewDescriptor?.mipLevelCount ?? 1);
@@ -1194,8 +1194,9 @@ export function createFakeDevice(options = {}){
         createPipelineLayout: recorder('createPipelineLayout'),
         /** @param {any} asked */
         createBindGroup: asked=>{
-            const descriptor = quiet ? asked : members(asked);
-            descriptor.entries = quiet ? asked.entries : asked.entries?.map(
+            // Read at the call, as a browser reads it: the caller fills it and its list again.
+            const descriptor = quiet ? { ...asked } : members(asked);
+            descriptor.entries = asked.entries?.map(
                 (/** @type {any} */ entry)=>({ ...entry, resource: entry.resource?.buffer
                     ? { ...entry.resource } : entry.resource }));
             // WebGPU's rule a renderer has to keep: a buffer binding is no
