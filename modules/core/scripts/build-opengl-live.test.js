@@ -2292,31 +2292,11 @@ test('batched streaming indices upload only the consumed suffix and survive pass
     assert.equal(writes.length, 3);
 });
 
-test('early index uploads preserve the WebKit check before the draw is encoded', ()=>{
-    const { wasm, memory, events, writes } = context();
-    const plan = 20 << 20;
-    const packet = new Uint32Array(memory.buffer, 19 << 20, 48);
-    wasm.encoder_init(plan, false);
-    wasm.layout(plan, 1, 0, 64);
-    packet[0] = 1;
-    packet[4] = 3;
-    assert.equal(wasm.stage_indices(plan, 3), 1);
-    assert.deepEqual(writes, [[0, 12]]);
-    assert.equal(wasm.encode(plan, packet.byteOffset, 1, true), 1);
-    assert.ok(events.indexOf(26) > events.indexOf(27));
-    assert.equal(wasm.stage_indices(plan, 3), 1);
-    assert.equal(wasm.stage_indices(plan, 6), 0);
-    assert.deepEqual(writes, [[0, 12]]);
-    wasm.submit(plan, false);
-    assert.equal(wasm.stage_indices(plan, 6), 1);
-    assert.deepEqual(writes, [[0, 12], [12, 12]]);
-});
-
 test('indices new since a draw are appended past what it reads, before their own is encoded', ()=>{
     const { wasm, memory, events, writes } = context();
     const plan = 20 << 20;
     const packet = new Uint32Array(memory.buffer, 19 << 20, 48);
-    wasm.encoder_init(plan, false, true);
+    wasm.encoder_init(plan, false);
     wasm.layout(plan, 1, 0, 64);
     packet[0] = 1;
     for (const [first, all] of [[0, 3], [3, 6], [6, 9]])
@@ -2340,7 +2320,11 @@ test('Safari index validation sees data before encoding, even for later lists', 
     assert.equal(play(0, triangle), 1);
     assert.equal(play(0, record(1005)), 1);
     assert.deepEqual([...indices.slice(0, 6)], [0, 1, 2, 0, 1, 2]);
-    assert.equal(fake.count('submit'), 2);
+    assert.equal(fake.count('submit'), 1);
+    const order = fake.calls.filter(({ op, buffer })=>op === 'drawIndexed'
+        || op === 'writeBuffer' && buffer.descriptor.usage & 0x10);
+    assert.deepEqual(order.map(({ op })=>op), ['writeBuffer', 'drawIndexed', 'writeBuffer',
+        'drawIndexed']);
     assert.equal(fake.count('drawIndexed'), 2);
     assert.equal(state[5051], 6);
     assert.deepEqual(fake.errors, []);
@@ -2566,7 +2550,9 @@ test('intermediate submits upload only the next uniform interval', ()=>{
         record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
         record('glVertexPointer', 3, GL.FLOAT, 0, 0),
         record('glEnableClientState', GL.VERTEX_ARRAY), triangle), 5);
+    target.flush();
     assert.equal(play(0, record('glColor4f', ...floats(1, 0, 0, 1)), triangle, record(1005)), 3);
+    assert.equal(fake.count('submit'), 2);
     const uploads = fake.of('writeBuffer').filter(w=>w.buffer.descriptor.usage === 72);
     assert.equal(uploads.length, 2);
     assert.deepEqual(uploads.map(w=>w.bufferOffset), [0, 256]);

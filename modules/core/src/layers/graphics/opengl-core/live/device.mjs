@@ -37,14 +37,6 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 const active = new WeakMap();
-/**
- * Whether indices new since a draw are written past what it reads, in the pass that is open. Off, a
- * frame is cut there in Safari, a pass and a submit for each draw with indices of its own: Safari
- * loses draws whose indices are written once they are encoded (roadmap/decisions.md A331), and
- * that it draws right where others are is not measured (webkit-probe/index-order.html, row f).
- */
-const APPENDS_INDICES = false;
-
 /** @param {any} services @param {any} s @param {any} f @param {any} wasm @param {any} holder */
 
 export function createDevice(services, s, f, wasm, holder){
@@ -182,7 +174,7 @@ export function createDevice(services, s, f, wasm, holder){
     // Only opt in on Blink. WebKit (including Chrome on iOS) needs index
     // writes before encoding. Unknown adapters retain the conservative order.
     const batchIndices = /(?:Chrome|Chromium)\//.test(globalThis.navigator?.userAgent ?? '');
-    wasm.encoder_init(plan, batchIndices, APPENDS_INDICES);
+    wasm.encoder_init(plan, batchIndices);
     wasm.attach_buffers(s.byteOffset, plan);
     if (services.inThread)
     {
