@@ -77,6 +77,7 @@ import {
     D3DSAMP, D3DTSS9, D3DVERTEXTEXTURESAMPLER0, SAMPLER_COUNT, SAMPLER_STATE_KEY,
 } from '../d3d9/samplerstates.js';
 import { D3DDECLUSAGE, MAX_STREAMS } from '../d3d9/declaration.js';
+import { firstVertices, hexOf } from './first-vertices.js';
 import { LEGACY_STAGES, OPCODE, REGISTER } from '../d3d9/shader.js';
 import { createS3tcDecoder, decodeAlphaBlock } from '../../media/internal/s3tc.js';
 import { createTexelStore } from '../internal/texel-store.js';
@@ -3467,7 +3468,8 @@ const CLEAR_STRIDE = 20;
  *     skipShader?: string, occlusion?: string, stageLimit?: number, textureStats?: string,
  *     maxDraws?: number, written?: (lines: string[], frame: number) => void,
  *     snapshot?: string,
- *     snapped?: (id: string, shot: { width: number, height: number, data: Uint8Array,
+ *     snapped?: (id: string, shot: { width: number, height: number, info?: string,
+ *         data: Uint8Array,
  *         format: string }) => void,
  *     replayLast?: (cut?: number) => boolean,
  *     shownDraws?: () => { lines: string[], sceneDraws: number },
@@ -4950,8 +4952,9 @@ export function createRenderer(options){
      * @param {RenderModel} model
      * @param {PreparedDraw} prepared
      * @param {number} count
+     * @param {Parameters<typeof firstVertices>[4] | null} order  null for vertices no buffer holds
      */
-    const dumpProgram = (model, prepared, count)=>{
+    const dumpProgram = (model, prepared, count, order)=>{
         const program = prepared.program;
         const held = model.stageProcessing.program;
         // Each shader's bytecode once a run, in hex, before the first draw
@@ -5040,10 +5043,22 @@ export function createRenderer(options){
                 // stride is read from the vertex's last bytes.
                 + ` strides=${Array.from({ length: PROGRAM_STREAMS }, (_, stream)=>
                     strideOf(model, stream)).join('/')}`
+                + ` first=${order === null ? '-' // cold: with it.
+                    : firstVertices(guest, held.declaration, at=>streamLies(model, at), count,
+                        order)}`
                 + ` vc=${describeConstants(held.vertexShader?.read?.() ?? null,
                     held.vertexConstants.floats)}`
                 + ` pc=${describeConstants(held.pixelShader?.read?.() ?? null,
                     held.pixelConstants.floats)}` : ''));
+    };
+
+    /** Where a stream's vertices lie, for a dump. @param {RenderModel} model @param {number} at */
+    const streamLies = (model, at)=>{
+        const stream = at === 0 ? model.stream : model.streamAt?.(at);
+        // cold: a frame dump's.
+        return stream && typeof stream.buffer?.base === 'number' ? { base: stream.buffer.base,
+            length: stream.buffer.length, stride: stream.stride,
+            start: at === 0 ? streamZeroStart(model) : stream.offset ?? 0 } : null;
     };
 
     /**
@@ -5078,6 +5093,8 @@ export function createRenderer(options){
     const describeTarget = model=>{
         const target = surfaceFor(model.renderTarget);
         const tracked = textures.get(model.renderTarget);
+        const name = `s${resourceId(target)}`;
+        namedTargets.has(name) || namedTargets.set(name, new WeakRef(target));
         return `s${resourceId(target)}${tracked ? `=${tracked.id}` : ''}`
             + `${model.renderTarget === model.backBuffer ? '' : '!backbuffer'}`;
     };
@@ -6094,18 +6111,39 @@ export function createRenderer(options){
         const found = [];
         for (const id of ids)
         {
-            const entry = [...roster].find(each=>each.id === id && each.gpu);
-            if (entry)
+            const gpu = [...roster].find(each=>each.id === id && each.gpu)?.gpu
+                ?? namedTargets.get(id)?.deref();
+            if (gpu && !gpu.format?.startsWith('depth'))
             {
-                found.push({ id, gpu: entry.gpu });
+                found.push({ id, gpu });
             }
             else
             {
-                live.snapped?.(id,
-                    { width: 0, height: 0, format: 'missing', data: new Uint8Array(0) });
+                notRead(id, gpu ? 'a depth buffer is not read' : 'no texture or target drawn with'
+                    + ' has this name: take a dump first');
             }
         }
         return found.length > 0 ? found : null;
+    };
+    /** What a dump named of the targets that are no texture. @type {Map<string, WeakRef<any>>} */
+    const namedTargets = new Map();
+    /** Told in place of the texels: a page left waiting takes it for a program not drawing.
+     * @param {string} id @param {string} info */
+    const notRead = (id, info)=>liveDump?.snapped?.(id,
+        { width: 0, height: 0, format: 'missing', data: new Uint8Array(0), info });
+    /** @param {{ id: string, gpu: any }[] | null} asked @param {any} error */
+    const snapshotsLost = (asked, error)=>{
+        const count = asked?.length ?? 0;
+        for (let at = 0; at < count; at++)
+        {
+            notRead(/** @type {{ id: string }[]} */ (asked)[at].id,
+                String(error?.message || error));
+        }
+    };
+    /** @param {{ id: string, gpu: any }[] | null} asked @param {any} error */
+    const replayFailed = (asked, error)=>{
+        snapshotsLost(asked, error);
+        failure(error);
     };
     /**
      * What a played frame's snapshots read handed to the page.
@@ -6118,10 +6156,12 @@ export function createRenderer(options){
             return;
         }
         asked.forEach((one, index)=>{
-            if (shots[index])
+            if (!shots[index])
             {
-                liveDump?.snapped?.(one.id, { ...shots[index], format: one.gpu.format });
+                notRead(one.id, 'the GPU gave nothing back');
+                return;
             }
+            liveDump?.snapped?.(one.id, { ...shots[index], format: one.gpu.format });
         });
     };
 
@@ -9902,7 +9942,7 @@ export function createRenderer(options){
             shotAsked ? surfacesOf(shotAsked) : null, { cut }))
             .finally(()=>replayOver(shown))
             .then(shots=>handSnapshots(shotAsked, shots))
-            .catch(failure);
+            .catch(error=>replayFailed(shotAsked, error)); // cold: a paused program's
         chain = played;
         // The next one only once the GPU has drawn this one: a GPU slower than
         // the timer asking for them (SwiftShader, seconds a frame) would be
@@ -10611,6 +10651,11 @@ export function createRenderer(options){
         {
             return `texture ${id}: not known`;
         }
+        if (entry.texture.kept === false)
+        {
+            return `texture ${id}: format ${entry.format} ${entry.width}x${entry.height}, its`
+                + ' texels the GPU\'s alone: `snapshot` reads them';
+        }
         /** @type {{ surface?: any }} */
         const held = {};
         if (entry.texture.GetSurfaceLevel?.(0, held) !== D3D_OK || !held.surface)
@@ -10640,7 +10685,8 @@ export function createRenderer(options){
             + ` at 0x${(held.surface.base >>> 0).toString(16)}, ${count}`
             + ` ${half ? 'halves' : 'bytes'}: least ${least} most ${most}`
             + ` mean ${(sum / Math.max(1, count)).toFixed(4)}`
-            + ` zero ${(100 * zeros / Math.max(1, count)).toFixed(1)}%`;
+            + ` zero ${(100 * zeros / Math.max(1, count)).toFixed(1)}%`
+            + ` first ${hexOf(guest.snapshot(held.surface.base, Math.min(16, size)))}`;
     };
     /** The cascade cut the prepared states were made under. */
     let preparedLimit = -1;
@@ -13043,7 +13089,7 @@ export function createRenderer(options){
             verifySpan = null;
             if (dumping() && prepared.program)
             {
-                dumpProgram(model, prepared, count);
+                dumpProgram(model, prepared, count, { first: startVertex });
             }
             else if (dumping())
             {
@@ -13190,7 +13236,8 @@ export function createRenderer(options){
                 verifySpan = null;
                 if (dumping() && prepared.program)
                 {
-                    dumpProgram(model, prepared, count);
+                    dumpProgram(model, prepared, count, { size: format.bytes,
+                        first: model.baseVertexIndex, indices: model.indices.base + byteOffset });
                 }
                 else if (dumping())
                 {
@@ -13209,7 +13256,8 @@ export function createRenderer(options){
             verifySpan = null;
             if (dumping() && prepared.program)
             {
-                dumpProgram(model, prepared, count);
+                dumpProgram(model, prepared, count, { size: format.bytes,
+                    first: model.baseVertexIndex, indices: model.indices.base + byteOffset });
             }
             else if (dumping())
             {
@@ -13243,7 +13291,7 @@ export function createRenderer(options){
                 : geometryOf(vertices, null, count));
             if (dumping() && prepared.program)
             {
-                dumpProgram(model, prepared, count);
+                dumpProgram(model, prepared, count, null);
             }
             else if (dumping())
             {
@@ -13304,7 +13352,7 @@ export function createRenderer(options){
             }
             if (dumping() && prepared.program)
             {
-                dumpProgram(model, prepared, count);
+                dumpProgram(model, prepared, count, null);
             }
             else if (dumping())
             {
@@ -13844,6 +13892,7 @@ export function createRenderer(options){
             onQueue(index, ticket);
         }
         catch (e){
+            snapshotsLost(shots, e);
             options.frames?.dropped(ticket);
             failure(e);
         }
@@ -13938,6 +13987,7 @@ export function createRenderer(options){
             handSnapshots(shots, pixels);
         }
         catch (e){
+            snapshotsLost(shots, e);
             options.frames?.dropped(ticket);
             failure(e);
         }

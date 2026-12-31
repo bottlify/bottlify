@@ -667,6 +667,8 @@ test('a programmable draw is not blind to the dump: shaders, declaration and sam
     // read the same otherwise.
     assert.doesNotMatch(dump[0], /#0:placeholder/);
     assert.match(dump[0], /\[#0:t\d+:/);
+    // What its first vertices hold: a colour an element brought as zero draws nothing.
+    assert.match(dump[0], / first=\(u0\/0=0,0,0\.5 u10\/0=403020ff u5\/0=0,0\)\(/);
 
     h.device.SetTexture(0, null);
     h.device.SetVertexShader(null);

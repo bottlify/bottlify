@@ -90,6 +90,7 @@ import {
 } from './shadow.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { APART } from './apart.js';
+import { createLockTimes } from './lock-times.js';
 import { BOUND, POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, SAMPLER_STATE_MIRROR, TRANSFORM_MIRROR,
@@ -440,12 +441,32 @@ export function createDirect3D9Seam(
                     levelLocks.hostLock(owners.get(object) ?? owners.get(object.container), object,
                         levelIndex(args, object));
                 }
+                if (name === 'LockRect')
+                {
+                    return timedLock(method, object, args, shadow);
+                }
                 if (!APART.has(name))
                 {
                     shadow?.sync(name);
                 }
                 return method(object, args);
             }]));
+    const lockTimes = createLockTimes();
+    /**
+     * A lock of a level, made as any method is, and what it cost written down.
+     *
+     * @param {(object: any, args: number[]) => any} method @param {any} object
+     * @param {number[]} args  its flags last
+     * @param {ReturnType<typeof createShadow> | null | undefined} shadow
+     */
+    const timedLock = (method, object, args, shadow)=>{
+        const began = now();
+        shadow?.sync('LockRect');
+        const played = now();
+        const answer = method(object, args);
+        lockTimes.took(object, args[args.length - 1] >>> 0, played - began, now() - played);
+        return answer;
+    };
     /**
      * Where the object's device has a block.
      *
@@ -4038,7 +4059,11 @@ export function createDirect3D9Seam(
             askedHz: presenting ? presenting.fullScreenRefreshRateInHz >>> 0 : null }),
 
         /** What that device's program set in the guest, and the calls that never crossed. */
-        shadow: ()=>(lastDevice ? shadowOf(lastDevice)?.diagnostics() ?? null : null),
+        shadow: ()=>{
+            const figures = lastDevice ? shadowOf(lastDevice)?.diagnostics() : null;
+            // cold: for a report.
+            return figures ? { ...figures, levelLockTimes: lockTimes.lines() } : null;
+        },
 
         /** The window the last picture shown went into, and whether full screen; or null. */
         presentedWindow: ()=>presentWindows.last(),

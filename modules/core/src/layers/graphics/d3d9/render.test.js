@@ -1863,6 +1863,56 @@ test('recorded: queries begun, ended and begun again in any order each answer th
         queries.forEach(({ query })=>query.release());
     });
 
+test('textures and targets are read off the GPU by the names a dump gives them',
+    async()=>{
+        /** @type {Map<string, any>} */
+        const shots = new Map();
+        /** @type {any} */
+        const liveDump = { dumpFrames: 1,
+            snapped: (/** @type {string} */ id, /** @type {any} */ shot)=>void shots.set(id, shot),
+            written: (/** @type {string[]} */ lines)=>
+                void (liveDump.lines = lines) };
+        const h = harness({ width: 8, height: 8, services: { liveDump } });
+        const { device } = h;
+        /** @type {{ texture?: any, surface?: any }} */
+        const made = {};
+        assert.equal(device.CreateTexture(8, 8, 1, D3DUSAGE.RENDERTARGET, D3DFMT.A8R8G8B8,
+            D3DPOOL.DEFAULT, made), D3D_OK);
+        made.texture.GetSurfaceLevel(0, made);
+        const frame = async()=>{
+            device.SetTexture(0, made.texture);
+            await drawTextured(h);
+            await device.idle();
+        };
+        await frame();
+        const said = liveDump.lines.join();
+        const target = /target=(s\d+)/.exec(said)?.[1] ?? '';
+        const sampled = /#0:(t\d+):/.exec(said)?.[1] ?? '';
+        for (const id of [target, sampled])
+        {
+            liveDump.snapshot = id;
+            await frame();
+            const { width, height, format, data } = shots.get(id);
+            assert.deepEqual([width, height, format, data.length], [8, 8, 'bgra8unorm', 256], id);
+        }
+        liveDump.snapshot = 't99';
+        await frame();
+        assert.match(shots.get('t99').info, /no texture or target/);
+        // What a read-back failed on is said where it was asked for.
+        const { createBuffer } = h.gpu.device;
+        h.gpu.device.createBuffer = (/** @type {any} */ descriptor)=>{
+            if (descriptor.label === 'snapshot')
+            {
+                throw new Error('no room for it');
+            }
+            return createBuffer(descriptor);
+        };
+        shots.clear();
+        liveDump.snapshot = `${sampled},${target}`;
+        await frame();
+        assert.match(shots.get(sampled).info, /no room for it/);
+    });
+
 test('a frame shown again tells no count: its query may count another by then', async()=>{
     /** @type {any} */
     const liveDump = { dumpFrames: 0 };
