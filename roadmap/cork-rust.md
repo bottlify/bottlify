@@ -46,8 +46,19 @@ The C and the JavaScript stay as the reference in the tests and leave the packag
 | R6 | regions moved to larger modules, or formed again | the modules' bytes, and what is let go | |
 | R7 | the counters are the Rust's words, and the reports read them | the reports compared | |
 
-The order is I1 to I6, then E1 and S1, which remove more than half of what a step after them would have to keep in
-step with; then E2 and R1 to R7. R3 is the largest, and needed by all past it.
+The order is I1 to I6, then the runtime, then E1, S1 and E2. The runtime goes in seven parts, behind one switch,
+`wasmRuntime`, off until a game says it is as good; the module is the interpreter's, one instance a thread:
+
+1. A turn: a region entered and what it retired counted (`run_turn.rs`). Done, behind the switch.
+2. The entries (R1): looked for, added, let go, their heat.
+3. What is hot (R1): exits by target, what was met, the candidates.
+4. Page flags and stores into code (R2).
+5. A region's record a row (R3), then publishing: asked, judged, entered, three calls a batch.
+6. The loop of a slice, of core's `cork-host.js`: its conditions are words once 1 to 4 are.
+7. Variants, relinking (R4, R6).
+
+JavaScript calls in; the wasm calls out for what it does now alone: a trap, a port, `cpuid`. A wasm64 build has no
+turns: the regions' table is of 32-bit places, and such a module names one of 64-bit ones.
 
 ## The interpreter
 

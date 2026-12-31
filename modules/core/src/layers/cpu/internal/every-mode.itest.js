@@ -50,6 +50,12 @@ const LAYOUTS = {
 const MODES = {
     'over the run': { cork: {} },
     'over the run, reads tested': { cork: { checkReads: true } },
+    'over the run, turns in wasm': { cork: { wasmRuntime: true } },
+    'over the run, turns in wasm, frames put out': { cork: { wasmRuntime: true },
+        passes: ['out', 'out'] },
+    'by the table, turns in wasm': { cork: { flatSpace: false, wasmRuntime: true } },
+    'turns in wasm, both, one after the other': { cork: { wasmRuntime: true },
+        passes: ['faulted', 'moved'] },
     'by the table': { cork: { flatSpace: false } },
     'by the table, reads tested': { cork: { flatSpace: false, checkReads: true } },
     'reads tested from a fault on': { cork: {}, passes: ['faulted'] },
@@ -245,7 +251,8 @@ async function run({ body, table }, { bits, code, far },
     assert.ok(h.halted() && h.fault() === null, 'ended');
     assert.deepEqual(passed, passes);
     assert.ok(passes.includes('out') ? gone >= 4 : gone === 0, `${gone} put out`);
-    const { translatedShare, framesMapped, flatAgain, looseStacks } = h.corkDiagnostics();
+    const { translatedShare, framesMapped, flatAgain, looseStacks, turnsInWasm, retired,
+        allRetired } = h.corkDiagnostics();
     const away = h.cork().readsChecked();
     const left = { traps,
         registers: ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'].map(name=>(bits === 64
@@ -256,7 +263,8 @@ async function run({ body, table }, { bits, code, far },
         beside: beside.map(at=>Buffer.from(h.readPhysical(at, FRAME)).toString('base64')) };
     assert.ok(!astray || othersNow().every(byte=>byte === 0xd7), 'another\'s page written over');
     memory.close();
-    return { left, translatedShare, framesMapped, flatAgain, looseStacks, away };
+    return { left, translatedShare, framesMapped, flatAgain, looseStacks, away, turnsInWasm,
+        counted: [retired, allRetired] };
 }
 
 for (const [where, layout] of Object.entries(LAYOUTS))
@@ -272,6 +280,8 @@ for (const [where, layout] of Object.entries(LAYOUTS))
         const loosely = {};
         /** @type {Record<string, number>} */
         const tested = {};
+        /** Turns made in wasm. @type {Record<string, number>} */
+        const inWasm = {};
         /** @type {string[]} */
         const wrong = [];
         const SEEDS = 24;
@@ -280,10 +290,14 @@ for (const [where, layout] of Object.entries(LAYOUTS))
             const program = programOf(seed, layout);
             const wanted = await run(program, layout,
                 { cork: { translate: false, wasmInterpreter: false } });
+            /** What each mode's code retired, translated and in all. @type {Record<string, number[]>} */
+            const counts = {};
             for (const [name, mode] of Object.entries(MODES))
             {
-                const { left, translatedShare, framesMapped, flatAgain, looseStacks, away } =
-                    await run(program, layout, mode);
+                const { left, translatedShare, framesMapped, flatAgain, looseStacks, away,
+                    turnsInWasm, counted } = await run(program, layout, mode);
+                counts[name] = counted;
+                inWasm[name] = (inWasm[name] ?? 0) + turnsInWasm;
                 back[name] = (back[name] ?? 0) + flatAgain;
                 shares[name] = (shares[name] ?? 0) + translatedShare / SEEDS;
                 assert.equal(framesMapped, mode.cork.flatSpace === false
@@ -300,12 +314,21 @@ for (const [where, layout] of Object.entries(LAYOUTS))
                         Buffer.from(program.body).toString('hex')}`);
                 }
             }
+            for (const [name, same] of [['over the run', 'over the run, turns in wasm'],
+                ['by the table', 'by the table, turns in wasm'],
+                ['both, one after the other', 'turns in wasm, both, one after the other']])
+            {
+                assert.deepEqual(counts[same], counts[name], `seed ${seed}: ${same} counts as`);
+            }
         }
         assert.deepEqual(wrong, []);
         const { 'over the run, frames put out': home,
             'over the run, frames put out, the stack astray': other } = loosely;
         assert.deepEqual([home, other, tested['over the run, frames put out'],
             tested['over the run, frames put out, the stack astray']], [SEEDS, 0, 0, SEEDS]);
+        Object.entries(inWasm).forEach(([name, turns])=>
+            assert.equal(turns > 0, MODES[name].cork.wasmRuntime === true,
+                `${name}: ${turns} turns`));
         Object.entries(shares).forEach(([name, share])=>
             assert.ok(share > 0.2, `${name}: ${share} translated`));
         assert.deepEqual(Object.keys(back).filter(name=>back[name] > 4),

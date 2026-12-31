@@ -297,6 +297,11 @@ export const SETTINGS = {
     emptyCalls: { kind: 'debug', value: true,
         doc: '`false` enters a function that does nothing rather than returning from it in'
             + ' the transfer.' },
+    // One switch for what of the runtime is wasm already (roadmap/cork-rust.md): off until a game
+    // says it is as good.
+    wasmRuntime: { kind: 'debug', value: false,
+        doc: '`true` enters a region, and counts what it retired, in the interpreter\'s wasm'
+            + ' module rather than in JavaScript.' },
     // From JavaScript a quadword is a bigint, and in Chrome a number past 30 bits an object too:
     // four at every entry (`addDoorstep` in emit/helpers.js).
     doorstep: { kind: 'debug', value: true,
@@ -524,6 +529,12 @@ export const SETTINGS = {
     deadShare: { kind: 'test', value: 0.25,
         doc: 'The share of a gathered module\'s functions no region has any more from which on its'
             + ' other regions are gathered anew without them, the program quiet (0: never).' },
+    // A module goes whole, and a relink's holds dozens of regions: of Doom 3's 31 MB 13 lay cold in
+    // modules one region of which still ran.
+    coldShare: { kind: 'test', value: 0.75,
+        doc: 'The share of a gathered module\'s code not entered for three windows of `enteredMs`,'
+            + ' or in no region any more, from which on what runs of it is gathered anew and the'
+            + ' rest let go (0: never). A region that was let go and came back is not cold.' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
     // Forty of Doom 3's left no mark in its frames, and hot code in one module of 512 had won
     // nothing over many (`mergeAfter` in negative-results.md).

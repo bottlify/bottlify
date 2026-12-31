@@ -3138,7 +3138,7 @@ export function createCorkHost(config){
                 ports.read(port, size),
             write: (/** @type {number} */ port, /** @type {number} */ size,
                 /** @type {number} */ value)=>ports.write(port, size, value) },
-            playing: ()=>played,
+            playing: ()=>played, table: ()=>runtime.functionTable?.() ?? null,
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
     /** An instruction as the translator reads it; the reference's decoder where the reference
@@ -4360,7 +4360,7 @@ export function createCorkHost(config){
             // the tier in place from now on, and goes on at the entry it stops
             // at without coming back here.
             tierInstalled = true;
-            runtime.interpretWith?.(tier.entry(), tier.entered);
+            runtime.interpretWith?.(tier.entry(), tier.entered, tier.turnsOf);
         }
         setEip(address);
         if (jumpedIn)
@@ -7111,10 +7111,13 @@ function twoBlockRuntime(image, low){
             image.framesWritten?.(from, to);
             low.framesWritten?.(from, to);
         },
-        /** @param {any} entry @param {() => number} entered */
-        interpretWith: (entry, entered)=>{
+        functionTable: ()=>image.functionTable?.() ?? null,
+        /** @param {(budget: number) => number} entry @param {() => number} entered
+         * @param {import('../engine.js').WasmInterpreter['turnsOf']} [turnsOf]  the image's: the
+         *     other block's regions are in a table of their own */
+        interpretWith: (entry, entered, turnsOf)=>{
             low.interpretWith?.(entry, entered);
-            return image.interpretWith?.(entry, entered);
+            return image.interpretWith?.(entry, entered, turnsOf);
         },
         /** @param {number} index */
         executorGone: index=>{

@@ -25,7 +25,7 @@ pub const AFTER: u32 = 32;
 /// Past the ring of recent starts: its next index, what `enter` retired, and how many instructions
 /// were read anew, having no record.
 const NEXT_AT: usize = 256;
-const ENTERED_AT: usize = 257;
+pub const ENTERED_AT: usize = 257;
 const READS_AT: usize = 258;
 
 /// What an instruction is given of the run and changes in it, but for the registers.

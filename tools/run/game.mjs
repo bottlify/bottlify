@@ -1175,6 +1175,10 @@ function describeCork(cork, say){
         + `; not entered for coldMs: ${cork.coldMs > 0
             ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
             : 'none let go (no coldMs)'}`
+        // Modules of which little ran (`coldShare`): what ran of them gathered anew.
+        + `; mostly cold: ${cork.thinned === undefined ? 'not measured' : `${cork.thinned.modules
+        } let go (${mib(cork.thinned.bytes)} MB), ${cork.thinned.moved} regions of them gathered`
+            + ` anew in ${cork.thinned.steps} modules, ${cork.thinned.letGo} not`}`
         + `; brought back ${describeReturns(cork.returns)}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             // Run here too, so held above as well; taken by a runtime from the keeping.

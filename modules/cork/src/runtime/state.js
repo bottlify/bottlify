@@ -254,10 +254,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     };
     /** A copy of the guest's bytes `[start, end)`. @param {number} start @param {number} end */
     const bytesAt = (start, end)=>{
-        const copy = guestBytes(start, end)?.slice() ?? null;
-        if (copy !== null)
+        const from = placeOfBytes(start, end);
+        if (from >= 0)
         {
-            return copy;
+            return /** @type {Uint8Array} */ (cachedBytes).slice(from, from + end - start);
         }
         const bytes = new Uint8Array(end - start);
         for (let i = 0; i < bytes.length; i++)
@@ -303,15 +303,17 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A module some running region's function is in (`cacheBytes`): its wasm
  * bytes, those regions, the translated instructions (`corkRetired`) and the
  * time (`ranAt`) when one of its functions was last seen entered (its
- * `entered`, read by `readMarks`), and until when one brought back after an
- * eviction is kept whatever that says; `wentTimes`, the most times one of its regions had been
+ * `entered`, read by `readMarks`), `since` when it is held, and until when one brought back after
+ * an eviction is kept whatever that says; `wentTimes`, the most times one of its regions had been
  * let go as it came; `charged`, its bytes taken from the
  * host's bound (`charge`); `functions`, the region functions it exports; `taken`, whether
- * it was read from the store or another runtime (`noteTaken`).
+ * it was read from the store or another runtime (`noteTaken`); `thinned`, whether what runs of it
+ * was sent to be gathered anew (`thinStep`).
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number, functions: number,
  *     records: Set<RegionRecord>, ran: number, ranAt: number,
- *     keepUntil: number, wentTimes: number, charged: number, sharedKey?: string, wholeKey?: string,
+ *     keepUntil: number, wentTimes: number, since: number, thinned?: boolean,
+ *     charged: number, sharedKey?: string, wholeKey?: string,
  *     elsewhere: boolean,
  *     taken: boolean,
  *     entered: WebAssembly.Global }} Held
@@ -478,7 +480,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * members, and what runtime.js lends the parts of its own (`Lent`): the
  * instructions translated code retired and all there were, which its run loop counts.
  *
- * @typedef {{ readonly corkRetired: number, allRetired: () => number }} Lent
+ * @typedef {{ readonly corkRetired: number, allRetired: () => number,
+ *     turnsMade: () => number }} Lent
  * @typedef {ReturnType<typeof baseState>} Base  the base alone: what a part takes of it is
  *     typed by this, which no part's own return is in
  * @typedef {ReturnType<typeof baseState>

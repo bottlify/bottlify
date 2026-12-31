@@ -24,6 +24,9 @@ mod run_machine;
 mod run_record;
 mod run_simd;
 mod run_step;
+// A module of wasm64 names a table of 64-bit places, and the regions' has 32-bit ones.
+#[cfg(target_arch = "wasm32")]
+mod run_turn;
 mod run_x87;
 #[allow(dead_code)]
 mod state;

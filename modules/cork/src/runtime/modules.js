@@ -380,7 +380,8 @@ export function createModules(state){
                     : chargeFor(whole === 'paid' ? partOf(bytes) : bytes);
                 const functions = instanceFunctions.get(instance) ?? regionFunctions(instance);
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
-                    ranAt: workMs(), keepUntil: 0, wentTimes: 0, charged, sharedKey,
+                    ranAt: workMs(), keepUntil: 0, wentTimes: 0, since: rt.nowMs(),
+                    charged, sharedKey,
                     wholeKey: whole === null ? undefined : runs,
                     elsewhere: false,
                     taken: taken.has(instance),
@@ -821,6 +822,7 @@ export function createModules(state){
         joinHeld,
         leaveHeld,
         releaseModules,
+        letGo,
         letGoUnrun,
         unrun,
         cameTo,

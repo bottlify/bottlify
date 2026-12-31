@@ -1178,11 +1178,21 @@ From `two-writers.mjs threads64.exe sqlite 20 turned: SQLite 3.50.4 in two threa
 [`translator/live-wasm.mjs`](translator/live-wasm.mjs): `node tools/translator/live-wasm.mjs PROGRAM.exe [--cork JSON] [--cores N] [-- ARGUMENT...] | REPORT.json SEED (REPORT.json is game-<stamp>-regions.json of game.mjs --cork-config '{"regionRows":true}' --export-translations SEED)`
 
 ```
+the process's modules, each once: 131, 30.91 MiB
+  regions entered in the last three windows                    14.99   48.5 %
+  regions not entered in them, in a module with one that was   13.06   42.2 %
+  regions not entered in them, in a module with none            0.62    2.0 %
+  functions no executor has a region of any more                1.52    4.9 %
+  functions regions share, names, types, imports                0.74    2.4 %
+modules gathered anew of their entered regions alone, by the share of the rest:
+  from 50 %: 44 modules, 12.69 MiB gone, 3.32 made
+  from 75 %: 24 modules, 8.90 MiB gone, 0.88 made
+...
 live wasm: 10.51 MiB, 1259 regions of 623 KB of guest code, 13.2 wasm bytes a guest byte
 the whole, parted:
   the live regions' functions                                   7.25   69.0 %
   their functions of copies                                     0.81    7.7 %
-  functions no live region has any more                         1.59   15.2 %
+  functions no live region of the executor has any more         1.59   15.2 %
   functions a module's regions share                            0.47    4.5 %
   modules but their functions: names, types, imports            0.39    3.7 %
   the same of modules cut out for a few regions                 0.00    0.0 %
@@ -1212,7 +1222,7 @@ sequences met four times and more, taken out into functions, at the most (of 4.1
   of 48 instructions, 722 functions                             0.40    9.6 %
 ```
 
-From `live-wasm.mjs sqlite32.exe -- --size 20: SQLite's speed test, 32-bit, made by translator-bench-setup.mjs, one executor, node 24.24.0, 4 cores with other work on them, 2026-12-24`. The first block parts the held wasm, by the length of every function in its modules, and adds up to the whole. `functions no live region has any more` lie in modules kept for their other regions: a region formed again or given way leaves its function behind until the module goes. `functions of copies` are the ways into the middle of a loop. The second block looks at the same bytes again, each line by itself, and does not add up: `modules an executor before holds too` cost their bytes once where the browser shares them; `guest code another region holds` is each region's share by guest bytes of blocks a larger region holds as well, so an estimate; a window is `enteredMs`, 20 s, and one never entered was made for code that has not come back. The kinds are of the functions' own bytes. The last lines are a bound, not a saving: a run of instructions counts wherever the same ones stand, locals and constants apart, four times and more, with no branch out of it, at a call's price of nine bytes; what it would cost in speed and which locals it writes is not looked at. Those are looked for in every n-th region up to 6 MiB, and what repeats outside those is missed.
+From `the first block: Doom 3's demo, 170 s from its start, two executors, Chrome 159, fake GPU, 512 MB, `emitRust` true for the store, 4 cores with other work on them, 2026-12-31; the rest: live-wasm.mjs sqlite32.exe -- --size 20: SQLite's speed test, 32-bit, made by translator-bench-setup.mjs, one executor, node 24.24.0, 4 cores with other work on them, 2026-12-24`. The first block is the process's: a module two executors run is there once, and a function is live, or entered, where it is on either. A module goes whole, so what is not entered beside something that is stays; the lines under it say what gathering the entered regions of such modules anew would let go and make, by a snapshot: what comes back later is not in it. The next block parts what each executor holds, so a module they share is counted at each, and a function the other's region is counts as gone. It parts the held wasm, by the length of every function in its modules, and adds up to the whole. `functions no live region of the executor has any more` lie in modules kept for their other regions: a region formed again or given way leaves its function behind until the module goes. `functions of copies` are the ways into the middle of a loop. The block after it looks at the same bytes again, each line by itself, and does not add up: `modules an executor before holds too` cost their bytes once where the browser shares them; `guest code another region holds` is each region's share by guest bytes of blocks a larger region holds as well, so an estimate; a window is `enteredMs`, 20 s, and one never entered was made for code that has not come back. The kinds are of the functions' own bytes. The last lines are a bound, not a saving: a run of instructions counts wherever the same ones stand, locals and constants apart, four times and more, with no branch out of it, at a call's price of nine bytes; what it would cost in speed and which locals it writes is not looked at. Those are looked for in every n-th region up to 6 MiB, and what repeats outside those is missed.
 
 ### What does JavaScriptCore's interpreter hold of our wasm beside its bytes, by kind of instruction, and how many targets of a br_table say what its fallback does?
 

@@ -30,6 +30,7 @@ import { PAGE, Tables, executorBytes, executorLayout, ownLayout, pagesFor, table
 import { PageFlag, createPageTable } from './runtime/pages.js';
 import { Kind, eflagsOf, kindOf } from './emit/flags.js';
 import { nextSlot, slotOf } from './runtime/entries.js';
+import { heapPerCall } from '../../../tools/fixtures/allocation.mjs';
 
 const RAM = 1 << 20;
 const CODE = 0x1000;
@@ -566,6 +567,21 @@ test('the interpreter finds an entry wherever a search of the hash may have put 
         assert.equal(m.view.getUint32(m.layout.eip, true), target);
         filled.forEach(slot=>m.view.setUint32(hash + slot * Tables.HASH_SLOT, 0, true));
     }
+});
+
+test('cpuid makes no garbage, however often a program asks', async()=>{
+    const m = machine();
+    // xor eax, eax; xor ecx, ecx; cpuid; jmp back
+    m.bytes.set([0x31, 0xc0, 0x31, 0xc9, 0x0f, 0xa2, 0xeb, 0xf8], m.layout.ramBase + 0x1000);
+    m.view.setUint32(m.layout.eip, 0x1000, true);
+    const run = ()=>{ m.tier.run(400); };
+    for (let i = 0; i < 2000; i++)
+    {
+        run();
+    }
+    assert.ok(m.tier.retired() === 400);
+    const bytes = await heapPerCall(run, { calls: 2000 }) / 100;
+    assert.ok(bytes < 16, `${bytes} bytes a cpuid`);
 });
 
 test('the trap port leaves after the write with the value, another port is written in place', ()=>{
