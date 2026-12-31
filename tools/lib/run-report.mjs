@@ -1040,6 +1040,8 @@ export function describeRunCache(figures){
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
             : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
                 holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`
+        + (figures.holdMsTotal === undefined ? '' : `, in all ${Object.entries(figures.holdMsTotal)
+            .map(([what, ms])=>`${what} ${ms.toFixed(0)}`).join(', ')} ms`)
         + (figures.openFlushes === undefined ? '' : `, at its open ${figures.openFlushes} flushes`
             + ` of what a run before left (${figures.openFlushMs.toFixed(1)} ms, at most`
             + ` ${figures.openFlushMsPeak.toFixed(1)}), ${figures.sumsChecked} bodies held against`
