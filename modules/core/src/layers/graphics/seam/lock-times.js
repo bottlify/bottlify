@@ -38,10 +38,18 @@ export function createLockTimes(){
      */
     const kindMade = object=>{
         // cold: once an object.
-        /** @type {{ desc?: any }} */
+        /** @type {{ desc?: any, surface?: any }} */
         const held = {};
-        (typeof object.GetLevelDesc === 'function' ? object.GetLevelDesc(0, held)
-            : object.GetDesc?.(held));
+        if (typeof object.GetDesc === 'function')
+        {
+            object.GetDesc(held);
+        }
+        else
+        {
+            object.cube ? object.GetCubeMapSurface(0, 0, held) : object.GetSurfaceLevel(0, held);
+            held.surface?.GetDesc(held);
+            held.surface?.release();
+        }
         const { Pool, Usage, Format, Width, Height } = held.desc ?? {};
         const name = kinds.length >= KINDS - 1 ? 'others'
             : `pool ${Pool} usage 0x${(Usage >>> 0).toString(16)} format ${Format} ${Width}x${

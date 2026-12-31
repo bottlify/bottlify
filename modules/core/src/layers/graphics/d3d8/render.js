@@ -2369,6 +2369,16 @@ const writesLuminance = model=>model.renderTarget !== undefined && model.renderT
     && LUMINANCE_TARGETS.has(describe(model.renderTarget).Format);
 
 /**
+ * The scissor rectangle where the test is on, for a dump: one that holds nothing draws nothing, and
+ * nothing else in the line says so.
+ *
+ * @param {RenderModel} model
+ */
+const scissorNoteOf = ({ scissor, renderStates })=>(scissor === undefined
+    || !renderStates.get(D3DRS9.SCISSORTESTENABLE) ? ''
+    : ` scissor=${scissor.left},${scissor.top}..${scissor.right},${scissor.bottom}`);
+
+/**
  * A draw's sRGB states as a dump writes them: `w` for a target written as
  * sRGB, then each stage sampled as sRGB; nothing when neither: what the
  * program asked, whether or not the target or the texture has an sRGB form.
@@ -4898,7 +4908,7 @@ export function createRenderer(options){
             // Which channels the draw may write, and the stencil states in
             // force: a draw that writes no colour is one made for the
             // stencil, and one drawn under a stencil test is what reads it.
-            + ` cw=${state.colorWrite}${srgbNoteOf(model)}`
+            + ` cw=${state.colorWrite}${srgbNoteOf(model)}${scissorNoteOf(model)}`
             + (model.renderStates.get(52) ? ` stencil=${[53, 54, 55, 56, 57, 58, 59]
                 .map(index=>((model.renderStates.get(index) ?? 0) >>> 0).toString(16))
                 .join('/')}` : '')
@@ -4994,7 +5004,7 @@ export function createRenderer(options){
             // Blending, the alpha test and the colour mask run after any
             // shader, and without a pixel shader so does the stage cascade:
             // a quad drawn under them can paint nothing at all.
-            + ` cw=${state.colorWrite}${srgbNoteOf(model)}`
+            + ` cw=${state.colorWrite}${srgbNoteOf(model)}${scissorNoteOf(model)}`
             + ` blend=${state.blend ? `${state.srcBlend},${state.destBlend}`
                 + `${state.blendOp && state.blendOp !== 1 ? `/op${state.blendOp}` : ''}` : '-'}`
             + ` aTest=${state.alphaTest

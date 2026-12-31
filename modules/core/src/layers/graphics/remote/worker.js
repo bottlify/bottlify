@@ -115,6 +115,7 @@ import { runOver } from '../../../system/run-scratch.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LinkClosed, bufferReaching, linkMemoryAt, openRing } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
+import { fittedShot } from './shot.js';
 import { bitmapMaker } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
@@ -388,7 +389,7 @@ export function serveGraphics(scope, deps){
          * @param {{ width: number, height: number, data: Uint8Array, format: string }} shot
          */
         snapped: (id, shot)=>{
-            tellDisplay('snapped', [id, shot], 'debug');
+            tellDisplay('snapped', [id, fittedShot(shot)], 'debug');
         },
         /** The figures of each OpenGL renderer played here (`app.debug.devices`). @type {Set<() => any>} */
         devices: new Set(),

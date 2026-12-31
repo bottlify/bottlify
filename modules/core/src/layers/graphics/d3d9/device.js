@@ -3127,7 +3127,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
         diagnostics(){
             return renderer
-                ? Object.assign(renderer.diagnostics(), { held: storage.held(), shadersMade })
+                // cold: for a report. A ramp of zeros is a black screen no draw explains.
+                ? Object.assign(renderer.diagnostics(), { held: storage.held(), shadersMade,
+                    gamma: { set: gammaSet, shown: gammaShown, windowed: presentParameters.windowed,
+                        red: [gammaRamp.red[0], gammaRamp.red[128], gammaRamp.red[255]] } })
                 : null;
         },
 

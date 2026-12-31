@@ -91,6 +91,7 @@ import {
 import { compiledAt } from '../../../system/guest-code.js';
 import { APART } from './apart.js';
 import { createLockTimes } from './lock-times.js';
+import { hostNow } from '../../../system/host-clock.js';
 import { BOUND, POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, SAMPLER_STATE_MIRROR, TRANSFORM_MIRROR,
@@ -460,11 +461,12 @@ export function createDirect3D9Seam(
      * @param {ReturnType<typeof createShadow> | null | undefined} shadow
      */
     const timedLock = (method, object, args, shadow)=>{
-        const began = now();
+        // The machine's clock: the program's stands while a call of its is made.
+        const began = hostNow();
         shadow?.sync('LockRect');
-        const played = now();
+        const played = hostNow();
         const answer = method(object, args);
-        lockTimes.took(object, args[args.length - 1] >>> 0, played - began, now() - played);
+        lockTimes.took(object, args[args.length - 1] >>> 0, played - began, hostNow() - played);
         return answer;
     };
     /**

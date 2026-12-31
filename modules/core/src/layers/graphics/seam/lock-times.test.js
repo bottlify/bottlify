@@ -17,12 +17,17 @@ test('locks are summed by what is locked, the dearest first, with the flags aske
     const times = createLockTimes();
     const video = { Pool: 0, Usage: 0x200, Format: 50, Width: 1280, Height: 736 };
     const [one, other] = [surface(video), surface({ ...video })];
-    const font = { GetLevelDesc: (/** @type {number} */ level, /** @type {any} */ out)=>{
-        out.desc = { Pool: 1, Usage: 0, Format: 21, Width: 64, Height: 64 };
+    let holds = 0;
+    const level = { ...surface({ Pool: 1, Usage: 0, Format: 21, Width: 64, Height: 64 }),
+        release: ()=>void holds-- };
+    const font = { GetSurfaceLevel: (/** @type {number} */ _level, /** @type {any} */ out)=>{
+        holds++;
+        out.surface = level;
     } };
     times.took(font, 0, 0, 1);
     times.took(one, 0x2000, 1, 3);
     times.took(other, 0x2000, 0.5, 4);
+    assert.equal(holds, 0, 'the level asked is let go of');
     times.took(one, 0, 0, 0);
     assert.deepEqual(times.lines(), [
         'pool 0 usage 0x200 format 50 1280x736: 3 locks, ring 1.5 ms, lock 7.0 ms, worst 4.5 ms,'
