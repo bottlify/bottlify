@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { createHandOver } from './shown-bitmaps.js';
 import { baseOf, compositionPlan, visibleProcess } from './compose.js';
 
 const PRESENT = Object.freeze({ label: 'present' });
@@ -136,7 +137,14 @@ export function createRunScreen(options){
     const fallbackPresentTo = options.presentTo ?? null;
     /** `kept`: copies of a picture made, of the `layered` frames there were. */
     const counters = { shown: 0, gammaShown: 0, layered: 0, kept: 0, composed: 0,
-        unshown: 0, veiled: 0 };
+        unshown: 0, veiled: 0, held: 0 };
+    /** The frame the page had no room for, where no picture is kept. @type {any} */
+    let last = null;
+    const hands = createHandOver(canvas, ()=>{
+        const frame = standing() ?? last;
+        last = null;
+        frame && showNow(frame);
+    });
     /**
      * Canvas copies by the label of the surface shown: a Direct3D target, a
      * GL swapchain, or the guest bytes of a primary or the desktop. A picture
@@ -285,6 +293,13 @@ export function createRunScreen(options){
             fallbackPresentTo?.(frame);
             return;
         }
+        if (hands !== null && !hands.ready())
+        {
+            // The page shows this one, or a newer, once it has taken the last.
+            last = frame;
+            counters.held++;
+            return;
+        }
         // A present's record -- when, how long, how big -- is kept for a report
         // and handed to whoever asked for it; a production bundle keeps none
         // and, with nobody asking, reads no clock for it either.
@@ -317,6 +332,7 @@ export function createRunScreen(options){
                 copied.from.texture = copied.to.texture = null;
             }
             submitted(encoder);
+            hands?.give();
             counters.shown++;
             frameClock?.tick(now());
             const label = labelOf(surface);
@@ -767,6 +783,7 @@ export function createRunScreen(options){
                 view: screen.getCurrentTexture().createView(), loadOp: 'clear',
                 clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] }).end();
             queue.submit([encoder.finish()]);
+            hands?.ready() && hands.give();
         },
 
         /**
@@ -911,6 +928,7 @@ export function createRunScreen(options){
         }),
 
         dispose(){
+            hands?.close();
             disposed = true;
             layers.forEach(letGo);
             layers.clear();

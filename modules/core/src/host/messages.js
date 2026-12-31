@@ -55,7 +55,8 @@
  *         keepImages?: number[], digestTexels?: boolean, fog?: boolean, mips?: boolean,
  *         verifyBlock?: boolean,
  *         dumpDraws?: boolean, dumpEvery?: number,
- *         maxDraws?: number, graphicsWorker?: boolean | 'pixels' | 'canvas' },
+ *         maxDraws?: number, graphicsWorker?: boolean | 'pixels' | 'canvas',
+ *         shownBy?: 'bitmap' | 'canvas' },
  *     watch?: { libraries: Record<string, number[] | null>, strings: number[] },
  *     hooks?: HookSpec[],
  *     collectOnExit?: boolean,
@@ -74,6 +75,12 @@
  * opens it; and the engine never imports the networking package -- the
  * module is loaded by the URL the page hands over, the way a bundle's own
  * hooks are.
+ */
+
+/*
+ * `device.shownBy` is how the page's canvas shows the frames: `canvas`, its control given to the
+ * thread that shows them, or `bitmap`, each frame sent to it, as by default in Safari
+ * (`shown-bitmaps.js`).
  */
 
 /*
