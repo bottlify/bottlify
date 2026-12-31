@@ -12,10 +12,13 @@ import { turning } from '@bottlify/cellar/advanced';
 export async function compiledAt(url){
     if (url.protocol === 'file:')
     {
+        // cold: once a renderer
         const { readFile } = await import('node:fs/promises');
+        // cold: once a renderer
         const bytes = await readFile(url);
         return turning(WebAssembly.compile(bytes));
     }
+    // cold: once a renderer
     const answer = await fetch(url);
     if (!answer.ok)
     {
@@ -26,6 +29,7 @@ export async function compiledAt(url){
     {
         return turning(WebAssembly.compileStreaming(answer));
     }
+    // cold: once a renderer
     const bytes = await answer.arrayBuffer();
     return turning(WebAssembly.compile(bytes));
 }

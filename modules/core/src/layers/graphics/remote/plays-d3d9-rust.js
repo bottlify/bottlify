@@ -23,6 +23,7 @@ const create = (gpu, width, height, settings)=>createProbeSync(gpu, core, width,
 
 /** The played device of a root, by its API. @type {Record<string, (services: any) => any>} */
 export const PLAY = {
+    // cold: once a root
     d3d9: services=>playRust(services, create, (/** @type {any} */ status)=>{
         // What it refuses of a draw it says itself.
         if (status.error)
