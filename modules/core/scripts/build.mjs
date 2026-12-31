@@ -240,7 +240,8 @@ const wasmFile = async(from, name, dir)=>{
 // The renderers in Rust, which no run fetches but one that asks for them.
 const GRAPHICS = join(SRC, 'layers', 'graphics');
 const [openglRust, d3d9Rust] = [
-    await wasmFile(join(GRAPHICS, 'opengl-core', 'live', 'renderer.wasm'), 'core-opengl-rust', DIST),
+    await wasmFile(join(GRAPHICS, 'opengl-core', 'live', 'renderer.wasm'), 'core-opengl-rust',
+        DIST),
     await wasmFile(join(GRAPHICS, 'd3d9-core', 'd3d9.wasm'), 'core-d3d9-rust', DIST)];
 /** The bytes written of each module, in all the families. @type {Map<string, number>} */
 const written = new Map();
