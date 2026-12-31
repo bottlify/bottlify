@@ -102,6 +102,9 @@ import { grainsOf } from '@bottlify/cellar';
  *           the other's, each copying a piece before it first changes it.
  * @property {(path: string, contents: FileContents) => void} [adoptContents]
  *           Makes a file of contents another store handed out.
+ * @property {(from: string, path: string) => void} [shareInto]  Makes a file of another's bytes
+ *           here, none moved until either is written.
+ * @property {(bytes: number) => void} [shared]  Counts such a copy, or one laid over a source's.
  * @property {(urgent?: boolean) => boolean} [makeRoom]  Room made and held for a write refused
  *           as a full disk (`createPageFile`), by a caller that borrows no guest memory.
  * @property {() => boolean} [owes]  Whether `putOwed` has anything to put.

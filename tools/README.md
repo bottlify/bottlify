@@ -521,6 +521,43 @@ heap 7fb2fd6a4000  94 blocks, 1.4 MB resident; alive: objects 0.5, their fields 
 
 From `window.exe idle 15 s in WebKitGTK 2.52.6, dev c898c71ff, Cellar 70ff01c5, minified, a bottle of 512 MB, one executor; --top 8, the classes of the first heap alone kept; 2026-12-25`. One heap a machine, a worker's or the page's, the largest first. Resident is what its blocks take; the difference to what is alive is room the engine keeps. Fields are arrays and properties, whose owner is not told. FunctionExecutable and UnlinkedFunctionExecutable are functions loaded, called or not; FunctionCodeBlock those called. The pid is the tab's (WebKitWebProcess); the symbols are the distribution's debug package of the same version (Ubuntu: ddebs.ubuntu.com, libjavascriptcoregtk-6.0-1-dbgsym). What lies outside the heaps - malloc, source text, wasm - is not here.
 
+### What does a WebKit tab keep for each of our functions its optimising compilers have compiled - by thread, by part of the project, by function - and how much of it is of code replaced since?
+
+[`run/webkit-functions.mjs`](run/webkit-functions.mjs): `node tools/run/webkit-functions.mjs --pid N --symbols FILE.debug [--dist DIR] [--top 20] [--rows FILE]`
+
+```
+FTL: 2029 functions, 50.90 MB, of replaced code 1.07; 74084 exits
+ by heap
+  34.43 MB  1374  7fd1a8001350  48686 exits x 64 variables
+  15.85 MB   607  7fd188001350  24207 exits x 58 variables
+   0.46 MB    40  7fd15c001350  893 exits x 42 variables
+   0.15 MB     8  56364584b450  298 exits x 41 variables
+ by part
+  10.01 MB   273  7fd18 src/layers/graphics/opengl  14605 exits x 61 variables
+   5.99 MB   151  7fd1a src/layers/graphics/opengl  7833 exits x 70 variables
+   5.06 MB   238  7fd1a ../../../soon/src  8058 exits x 55 variables
+   3.68 MB   194  7fd1a ../cork/src  5738 exits x 56 variables
+   3.18 MB   170  7fd1a (no file)  4949 exits x 56 variables
+ by function
+   2.03 MB   103  7fd1a (no name)  3140 exits x 57 variables
+   0.93 MB    61  7fd18 (no name)  1520 exits x 53 variables
+   0.82 MB     1  7fd1a dropExact src/layers/cpu/internal/cork-host.js  626 exits x 134 variables
+   0.70 MB     1  7fd1a parkOnFrame src/layers/kernel/internal/threads.js  599 exits x 118 variables
+   0.53 MB     1  7fd18 freedAfter src/layers/graphics/opengl/gpu.js  421 exits x 128 variables
+DFG: 3699 functions, 21.34 MB, of replaced code 2.97
+ by heap
+  15.36 MB  2605  7fd1a8001350
+   4.46 MB   846  7fd188001350
+ by part
+   3.72 MB   551  7fd1a ../../../soon/src
+   2.16 MB   445  7fd1a (no file)
+ by function
+   0.98 MB   208  7fd1a (no name)
+   0.34 MB    80  7fd18 (no name)
+```
+
+From `Malloc=1 JSC_forceRAMSize=8589934592 node tools/run/webkit.mjs doom3demo --seconds 330 --memory 1024 --args '+map game/demo_mars_city2', asked at 305 s with --top 12, a BOTTLIFY_READABLE=1 build of d334635f4 with Cellar 483f578, WebKitGTK 2.52.6 on a 4-core Linux VM, 2026-12-31; the first rows of each table kept`. A heap is a thread's machine, its first letters beside each row. FTL keeps, for every place where its code may leave for slower code, where each variable of the function is: a function weighs its exits times its variables, by the layout and by 107 bytes an exit besides that `webkit-holds.mjs` gave over 75,617 of them. Held against that tool's own count, another run: 76,042 exits to 75,617, 52 MB to 63. DFG's is the record and what it points at itself, so a floor: 24 MB to 40. `of replaced code` is what a function no longer runs and a collection would take. Machine code is not here (`webkit-holds.mjs`), nor the interpreter's records. Rows without a file are arrow functions with no name and names not found just past their place. The run is an engine with the system's malloc: its size is not to be compared with others. The symbols are of this very build (Ubuntu: ddebs.ubuntu.com, libjavascriptcoregtk-6.0-1-dbgsym).
+
 ### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
 [`run/text-look.mjs`](run/text-look.mjs): `node tools/run/text-look.mjs [--out DIR]`
@@ -597,12 +634,12 @@ ok   vc80-crt: LoadLibrary, no manifest at all; the runtime beside the program -
 
 From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a runtime and a deployment layout: what Windows does and what the engine did; DIFF marks a row where they part, "by decision" one the engine answers itself on purpose.
 
-### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call and has its interpreter the widening multiply, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, which order of a staging buffer's life does it refuse, does a long pass keep its stencil reference, what does it keep of a page whose tab is closed, what does it hold beyond the bytes we count, by kind of texture and buffer, and is a deflated block unpacked faster by the engine's own code or by the platform's?
+### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call and has its interpreter the widening multiply, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, which order of a staging buffer's life does it refuse, does a long pass keep its stencil reference, what does it keep of a page whose tab is closed, what does it hold beyond the bytes we count, by kind of texture and buffer, is a deflated block unpacked faster by the engine's own code or by the platform's, and which way of replacing a file leaves its copy on the disk for good?
 
-[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html and gpu-set.html open as files too`
+[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html, write-drafts.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html and gpu-set.html open as files too`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html and gpu-set.html open as files too` and put what it prints here.
+machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html, write-drafts.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html and gpu-set.html open as files too` and put what it prints here.
 
 ### Is the guest's code more than 4 % faster or slower with one tree than with another, in a game, on a machine whose own speed drifts (a cloud one)? Less than that, the engine's own part of a frame and the card's time it does not tell.
 
@@ -1997,7 +2034,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/arb-frames-gate.mjs`](gates/arb-frames-gate.mjs) - Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI) (`npm run cdp:arb`)
 - [`gates/large-bottle-gate.mjs`](gates/large-bottle-gate.mjs) - Does a bottle past 4 GiB, whose memory is a memory64, run in a real browser at both widths? (`npm run cdp:bottle`)
 - [`gates/last-words-gate.mjs`](gates/last-words-gate.mjs) - Does each worker of the build that dies say why, with its stack, to the thread that made it? (`node tools/gates/last-words-gate.mjs [--browser chrome | webkit]`)
-- [`gates/player-gate.mjs`](gates/player-gate.mjs) - Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI) (`npm run cdp:player, npm run cdp:rust (graphics.rust)`)
+- [`gates/player-gate.mjs`](gates/player-gate.mjs) - Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI) (`npm run cdp:player, npm run cdp:rust (graphics.rust), npm run cdp:shown (device.shownBy, as in Safari)`)
 - [`gates/sound-gate.mjs`](gates/sound-gate.mjs) - Does the player page play a program's sound after a press as a person's: does the audio thread take its blocks, and is what goes to the loudspeaker no silence? (CI) (`npm run cdp:sound`)
 - [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)

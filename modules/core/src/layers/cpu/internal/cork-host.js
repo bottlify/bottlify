@@ -27,6 +27,7 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
+import { createHotStarts } from './hot-starts.js';
 import { entrySlotsOf } from './entry-slots.js';
 import { growthOf, liesIn } from '../../../system/buffer-now.js';
 import { bindTextMemory } from '../../../system/text-kernel.js';
@@ -3969,6 +3970,16 @@ export function createCorkHost(config){
     // once; a slot two addresses share only brings a count to the threshold early.
     const hotCounts = wasmTier?.hotCounts ?? new Uint8Array(engine.HOT_SLOTS);
     const HOT_MASK = hotCounts.length - 1;
+    const hotStarts = createHotStarts(hotCounts, hotThreshold);
+    /** Whether a start told hot is a candidate. @param {number} address */
+    const stillHot = address=>{
+        const still = hotStarts.still(address);
+        if (still && runtime.entryOf(address, x87Top()) >= 0)
+        {
+            hotStarts.entered(address);
+        }
+        return still;
+    };
     // Hotness as a rate: every `hotDecay` instructions this host retires, the counts
     // halve, so a start's count says how often it ran lately. Code a load meets in a
     // burst and never again cools before it is translated; a loop stays hot. Counted in
@@ -3987,6 +3998,7 @@ export function createCorkHost(config){
         }
         totals[DECAYED_AT] += halvings * hotDecay;
         halveCounts(hotWords, halvings);
+        hotStarts.forget();
         halvingsSinceForgot += halvings;
         if (halvingsSinceForgot >= RUNS_KEPT_HALVINGS && interpreter)
         {
@@ -4046,7 +4058,7 @@ export function createCorkHost(config){
         // Handed over at the threshold and again at every power of two after
         // it, each time with the count as its heat, so a candidate that keeps
         // running moves up the runtime's queue while it waits.
-        if (count >= hotThreshold && (count & (count - 1)) === 0)
+        if (count >= hotThreshold && (count & (count - 1)) === 0 && stillHot(address))
         {
             runtime.noteHot(address, x87Top(), count);
             // Under the slice feed the candidate is formed at the slice's end,
@@ -4398,7 +4410,7 @@ export function createCorkHost(config){
             {
                 translateDue = true;
             }
-            if (code === WasmExit.HOT)
+            if (code === WasmExit.HOT && stillHot(at))
             {
                 runtime.noteHot(at, x87Top(), tier.exitValue());
                 if (corkConfig?.feed === 'slice')
@@ -4765,6 +4777,7 @@ export function createCorkHost(config){
         frames?.settle();
         section?.enter();
         beginSlice();
+        hotStarts.next();
         try
         {
             // Asked inside the section: a run left is left once no section entered before
@@ -4960,7 +4973,7 @@ export function createCorkHost(config){
                         retried = true;
                         continue;
                     }
-                    if (code === WasmExit.HOT)
+                    if (code === WasmExit.HOT && stillHot(eip()))
                     {
                         runtime.noteHot(eip(), x87Top(), wasmTier.exitValue());
                         if (corkConfig?.feed === 'slice')

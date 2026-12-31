@@ -36,6 +36,7 @@
     "cdp:arb": "node tools/gates/arb-frames-gate.mjs",
     "cdp:player": "node tools/gates/player-gate.mjs",
     "cdp:rust": "node tools/gates/player-gate.mjs --rust",
+    "cdp:shown": "node tools/gates/player-gate.mjs --bitmap",
     "cdp:words": "node tools/gates/last-words-gate.mjs",
     "cdp:sound": "node tools/gates/sound-gate.mjs",
     "cdp:garbage": "node tools/checks/check-garbage.mjs --chrome",

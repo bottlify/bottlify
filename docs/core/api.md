@@ -83,6 +83,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `maxFps` | number | 60 | The display's refresh rate the program is told, which its vertical sync keeps to; 0 for none. |
 | `graphics` | `{ compressedTextures?, maxFrameLatency?, rust?, videoMemory?, driverRules? }` | `true`, 3, `false`, a quarter of `memorySize`, `'legacy'` | The device's settings ([configuration.md](configuration.md#graphics)). |
 | `device.graphicsWorker` | `true` \| `'pixels'` \| `false` | `true` | Draw Direct3D 7–11 and OpenGL in a graphics worker that shows each frame on the canvas itself; on SwiftShader, and with `'pixels'`, it sends the frame's bytes back to the engine thread, which shows them; `false` draws on the engine thread. |
+| `device.shownBy` | `'canvas'` \| `'bitmap'` | `'bitmap'` in Safari, else `'canvas'` | How the page's canvas has its frames: its control given to the thread that shows them, or the canvas kept by the page (a `bitmaprenderer` context) and each frame sent to it, one at a time, where the first costs too much memory. A page that is busy misses frames and holds no program. |
 | `audio` | `{ drained?, sampleRate?, port? }` | `false`, none, none | The sound output, as `openSpeaker().audioOptions()` gives it ([configuration.md](configuration.md#audio)). |
 
 ### Storage, bundles and discs

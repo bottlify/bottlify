@@ -377,12 +377,16 @@ const watched = (volume, change, rows)=>(/** @type {any[]} */ ...args)=>{
  * again as one that waited is done, since a read beside it may have had a window filled.
  *
  * @template {{ open: Function, write: Function, truncate: Function, writeOrFetch?: Function,
- *     rename?: Function }} V
+ *     rename?: Function, copyWithin?: Function }} V
  * @param {V} volume @param {FileRows} rows @returns {V}
  */
 export function watchWriters(volume, rows){
-    const { open, rename, write, truncate, writeOrFetch } = volume;
+    const { open, rename, write, truncate, writeOrFetch, copyWithin } = volume;
     volume.write = watched(volume, write, rows);
+    volume.copyWithin = copyWithin && ((/** @type {any[]} */ ...args)=>{
+        rows.written(args[1]);
+        return copyWithin.apply(volume, args);
+    });
     volume.truncate = (/** @type {any} */ node, /** @type {number} */ size)=>{
         rows.cut(node, size);
         return truncate.call(volume, node, size);

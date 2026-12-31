@@ -12,6 +12,7 @@
  * memory. The end there is `screen-here.js`.
  */
 
+import { portOf } from '../webgpu/internal/shown-bitmaps.js';
 import { tellOpen } from '../../../system/link-tell.js';
 import { sharedNow } from './channel.js';
 import { bitmapMaker, edgesOf, handPictures } from './pictures.js';
@@ -52,7 +53,8 @@ export async function giveCanvas(worker, link, canvas, clock, on){
     } };
     if (canvas)
     {
-        worker.postMessage({ type: 'canvas', canvas }, [canvas]);
+        const port = portOf(canvas);
+        worker.postMessage({ type: 'canvas', canvas, port }, port ? [canvas, port] : [canvas]);
     }
     await link.link.call('graphics', 'canvas', [clock]);
     return true;

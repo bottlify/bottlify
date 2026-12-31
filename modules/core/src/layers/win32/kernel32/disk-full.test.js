@@ -137,20 +137,28 @@ test('_lwrite on a full disk is HFILE_ERROR with ERROR_DISK_FULL', async()=>{
     await filesystemModule.dispose();
 });
 
-test('CopyFile onto a full disk fails with ERROR_DISK_FULL and leaves no part copy', async()=>{
-    const { fs, fns, errors, put, create, fill } = await setup();
-    const handle = create('C:\\Game\\big.bin');
-    fill(()=>fns.WriteFile.handler([handle, BUFFER, CHUNK, COUNT, 0]) === 1);
-    put(NAME, 'C:\\Game\\big.bin');
-    put(NAME2, 'C:\\Game\\copy.bin');
-    assert.equal(fns.CopyFileA.handler([NAME, NAME2, 0]), 0);
-    assert.equal(errors.at(-1), ERROR_DISK_FULL);
-    assert.equal(fs.stat('C:\\Game\\copy.bin'), null, 'the part copied is gone');
-    put(NAME, 'C:\\Game\\copy.bin');
-    assert.equal(fns.GetFileAttributesA.handler([NAME]), INVALID_HANDLE_VALUE);
-    assert.equal(errors.at(-1), ERROR_FILE_NOT_FOUND);
-    await filesystemModule.dispose();
-});
+test('a copy by its bytes onto a full disk is refused, no part of it left; one that shares is not',
+    async()=>{
+        const { fs, fns, errors, put, create, fill } = await setup();
+        const handle = create('C:\\Game\\big.bin');
+        fill(()=>fns.WriteFile.handler([handle, BUFFER, CHUNK, COUNT, 0]) === 1);
+        put(NAME, 'C:\\Game\\big.bin');
+        // The same bytes need no room, till one of the two is written.
+        put(NAME2, 'C:\\Game\\shared.bin');
+        assert.equal(fns.CopyFileA.handler([NAME, NAME2, 0]), 1);
+        const { size } = /** @type {any} */ (fs.stat('C:\\Game\\big.bin'));
+        assert.equal(fs.stat('C:\\Game\\shared.bin')?.size, size);
+        // One that may be cancelled goes by its bytes.
+        const cancel = BLOCK;
+        put(NAME2, 'C:\\Game\\copy.bin');
+        assert.equal(fns.CopyFileExA.handler([NAME, NAME2, 0, 0, cancel, 0]), 0);
+        assert.equal(errors.at(-1), ERROR_DISK_FULL);
+        assert.equal(fs.stat('C:\\Game\\copy.bin'), null, 'the part copied is gone');
+        put(NAME, 'C:\\Game\\copy.bin');
+        assert.equal(fns.GetFileAttributesA.handler([NAME]), INVALID_HANDLE_VALUE);
+        assert.equal(errors.at(-1), ERROR_FILE_NOT_FOUND);
+        await filesystemModule.dispose();
+    });
 
 test('a volume that refuses after fetching reports the same error to the caller', async()=>{
     const { files, fns, errors, dword, create } = await setup();

@@ -350,6 +350,9 @@ export function createRuntimeBy(emitter, env){
     /** By how much more a block inside a region is met at a further top before it has a region
      * of its own there: the function it is in is met as often, first, and holds it. */
     const INNER = 2;
+    /** How often the interpreter meets any code before it is asked for: a count of a byte tells it
+     * twice over (`INNER`), and never `missThreshold`, which is of the exits of translated code. */
+    const ARRIVALS = Math.min(64, settings.missThreshold);
     /**
      * How often an address is met at a top it has no entry for before a region is asked for:
      * once where none runs at any top, and as often as any code where one does, as a program
@@ -359,7 +362,7 @@ export function createRuntimeBy(emitter, env){
      */
     const arrivalsAt = eip=>{
         const held = entries.heldAtSomeTop(eip);
-        return held < 0 ? 1 : settings.missThreshold
+        return held < 0 ? 1 : ARRIVALS
             * (rt.recordOf.get(held)?.entry === eip && !entries.isBlocked(eip) ? 1 : INNER);
     };
     /**
@@ -391,7 +394,7 @@ export function createRuntimeBy(emitter, env){
             candidates.enqueue(eip, top & 7, bucketOf(hotness));
             return;
         }
-        if (hotness >= settings.missThreshold && closedIn.has(eip)
+        if (hotness >= ARRIVALS && closedIn.has(eip)
             && entries.entryOf(eip, top & 7) < 0)
         {
             waysInWanted(eip);

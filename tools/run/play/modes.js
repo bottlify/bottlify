@@ -76,7 +76,7 @@ export function hotBytesOf(mib){
 /** The parameters of a page's address that set a run, past those that name what is played. */
 const SETTINGS = ['mode', 'cores', 'executors', 'memory', 'cacheHot', 'cork', 'translationStore',
     'drive', 'graphics', 'concurrency', 'windows', 'gpu', 'machine', 'driverRules', 'maxFps',
-    'quantum', 'prefetch', 'screen', 'sound', 'network', 'rust'];
+    'quantum', 'prefetch', 'screen', 'sound', 'network', 'rust', 'shown'];
 
 /**
  * What a run is measured under, from a page's address: a named `mode`, and past it, each over the
@@ -85,7 +85,8 @@ const SETTINGS = ['mode', 'cores', 'executors', 'memory', 'cacheHot', 'cork', 't
  * space of the run's cache in memory at most; `cork={"checkReads":true}`, the translator's
  * settings; `translationStore=0`, no translation kept or read; `drive=0`, host calls written as
  * steps run through promises (`driveGuestCalls`); `graphics=canvas`, `pixels` or `off`, where
- * frames are drawn and shown; `concurrency=2`, every process in a worker of its own;
+ * frames are drawn and shown; `shown=bitmap` or `canvas`, how the page's canvas has them
+ * (`device.shownBy`); `concurrency=2`, every process in a worker of its own;
  * `windows`, `gpu` (`gpuProfile`), `machine`, `driverRules`, `maxFps` and `quantum` as createApp
  * has them; `screen=1024x768`, the display; `prefetch=0`, no copy of the bundle in the background;
  * `rust=1`, `opengl` or `direct3d9`, what is drawn in Rust (`graphics.rust`);
@@ -133,6 +134,11 @@ export function settingsOf(asked, others = []){
     {
         throw new Error(`rust=${rust} is none of 1, opengl, direct3d9`);
     }
+    const shown = query.get('shown');
+    if (shown && !['bitmap', 'canvas'].includes(shown))
+    {
+        throw new Error(`shown=${shown} is none of bitmap, canvas`);
+    }
     const cork = { ...mode.cork, ...JSON.parse(query.get('cork') ?? '{}'),
         ...query.get('translationStore') === '0' ? { store: null } : {} };
     const prefetch = on('prefetch');
@@ -151,7 +157,8 @@ export function settingsOf(asked, others = []){
             ...query.has('quantum') ? { quantum: number('quantum') } : {},
             ...width ? { screen: { width: Number(width), height: Number(height),
                 bitsPerPixel: 32 } } : {},
-            ...graphics ? { device: {
-                graphicsWorker: graphics === 'off' ? false : graphics } } : {},
+            ...graphics || shown ? { device: { ...text('shown', 'shownBy'),
+                ...graphics ? { graphicsWorker: graphics === 'off' ? false : graphics }
+                    : {} } } : {},
         } };
 }
