@@ -370,20 +370,6 @@ heap 0x7fe6e36ac0f8: 2 collections, 1 full; 0.6 MB of cells alive at the last fu
 no losses
 ```
 
-**What one run can tell.** Eight runs of one build, Doom 3's `game/demo_mars_city2`, five minutes, WebKitGTK 2.52.6, an 8 GB machine's rule (`JSC_forceRAMSize=8589934592`) and a pressure limit of 1.5 GB:
-
-| of the run | from - to | spread (standard deviation) | runs an arm to see 10 % |
-| --- | --- | --- | --- |
-| the tab after 200 s | 1,073 - 1,293 MB | 7 % | 9 |
-| the tab's peak | 1,230 - 1,576 MB | 7 % | 8 |
-| frames a second | 18.2 - 29.6 | 14 % | 32 |
-| machine code | 123 - 164 MB | 10 % | 17 |
-| the modules' bytes | 24.8 - 26.8 MB | 2 % | 1 |
-
-So a pair of runs says nothing of the tab or the frames under some 15 %. The bottle's pages, the modules' bytes, what was lost and how many collections there were are the same from run to run and may be judged by one.
-
-**Machine code by kind.** `mkdir -p /tmp/jd`, then `JSC_useJITDump=1 JSC_jitDumpDirectory=/tmp/jd` before the same command: the largest file there is the page's, a perf jitdump whose names begin with the kind (`JSC-Baseline`, `JSC-DFG`, `JSC-FTL`, `JSC-WasmBBQ`, `JSC-WasmOMG`). It holds all that was made, and nothing of what was freed: what is held now is the `code` of the tool's `regions` line.
-
 From `node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --gc, Doom 3's demo in its first level, a bottle of 512 MB, WebKitGTK 2.52.6, the minified dist of 549f04d74 with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-25; the page answered after the tool had stopped waiting for its wasm, which it now waits longer for`. Until 2026-12-25 every run had the SIMD interpreter on, now --simd-interpreted: figures from before are to be compared with runs that ask for it. The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. A byte of wasm held costs the tab some 3.9 in a game (webkit-holds.mjs), 2.6 compiled and never run, 7.5 where all of it is hot. The program's memory is told apart: a page of zeros in it costs what any page does, and WebKit writes them itself over all that a memory grows by. With --gc a heap is a thread: the log has a line for a collection that was, none for one that does not come, so what was made since the last is in neither figure: the engine puts a collection off by the length of every buffer alive. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, a disk's speed (its files are the tool's, hundreds of times slower than Chrome's own), and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside.
 
 ### Whose is the memory of a program's tab in WebKit, by the function that asked for it: our JavaScript, its compilers, wasm's records, machine code?
@@ -534,6 +520,43 @@ heap 7fb2fd6a4000  94 blocks, 1.4 MB resident; alive: objects 0.5, their fields 
 ```
 
 From `window.exe idle 15 s in WebKitGTK 2.52.6, dev c898c71ff, Cellar 70ff01c5, minified, a bottle of 512 MB, one executor; --top 8, the classes of the first heap alone kept; 2026-12-25`. One heap a machine, a worker's or the page's, the largest first. Resident is what its blocks take; the difference to what is alive is room the engine keeps. Fields are arrays and properties, whose owner is not told. FunctionExecutable and UnlinkedFunctionExecutable are functions loaded, called or not; FunctionCodeBlock those called. The pid is the tab's (WebKitWebProcess); the symbols are the distribution's debug package of the same version (Ubuntu: ddebs.ubuntu.com, libjavascriptcoregtk-6.0-1-dbgsym). What lies outside the heaps - malloc, source text, wasm - is not here.
+
+### What does a WebKit tab keep for each of our functions its optimising compilers have compiled - by thread, by part of the project, by function - and how much of it is of code replaced since?
+
+[`run/webkit-functions.mjs`](run/webkit-functions.mjs): `node tools/run/webkit-functions.mjs --pid N --symbols FILE.debug [--dist DIR] [--top 20] [--rows FILE]`
+
+```
+FTL: 2029 functions, 50.90 MB, of replaced code 1.07; 74084 exits
+ by heap
+  34.43 MB  1374  7fd1a8001350  48686 exits x 64 variables
+  15.85 MB   607  7fd188001350  24207 exits x 58 variables
+   0.46 MB    40  7fd15c001350  893 exits x 42 variables
+   0.15 MB     8  56364584b450  298 exits x 41 variables
+ by part
+  10.01 MB   273  7fd18 src/layers/graphics/opengl  14605 exits x 61 variables
+   5.99 MB   151  7fd1a src/layers/graphics/opengl  7833 exits x 70 variables
+   5.06 MB   238  7fd1a ../../../soon/src  8058 exits x 55 variables
+   3.68 MB   194  7fd1a ../cork/src  5738 exits x 56 variables
+   3.18 MB   170  7fd1a (no file)  4949 exits x 56 variables
+ by function
+   2.03 MB   103  7fd1a (no name)  3140 exits x 57 variables
+   0.93 MB    61  7fd18 (no name)  1520 exits x 53 variables
+   0.82 MB     1  7fd1a dropExact src/layers/cpu/internal/cork-host.js  626 exits x 134 variables
+   0.70 MB     1  7fd1a parkOnFrame src/layers/kernel/internal/threads.js  599 exits x 118 variables
+   0.53 MB     1  7fd18 freedAfter src/layers/graphics/opengl/gpu.js  421 exits x 128 variables
+DFG: 3699 functions, 21.34 MB, of replaced code 2.97
+ by heap
+  15.36 MB  2605  7fd1a8001350
+   4.46 MB   846  7fd188001350
+ by part
+   3.72 MB   551  7fd1a ../../../soon/src
+   2.16 MB   445  7fd1a (no file)
+ by function
+   0.98 MB   208  7fd1a (no name)
+   0.34 MB    80  7fd18 (no name)
+```
+
+From `Malloc=1 JSC_forceRAMSize=8589934592 node tools/run/webkit.mjs doom3demo --seconds 330 --memory 1024 --args '+map game/demo_mars_city2', asked at 305 s with --top 12, a BOTTLIFY_READABLE=1 build of d334635f4 with Cellar 483f578, WebKitGTK 2.52.6 on a 4-core Linux VM, 2026-12-31; the first rows of each table kept`. A heap is a thread's machine, its first letters beside each row. FTL keeps, for every place where its code may leave for slower code, where each variable of the function is: a function weighs its exits times its variables, by the layout and by 107 bytes an exit besides that `webkit-holds.mjs` gave over 75,617 of them. Held against that tool's own count, another run: 76,042 exits to 75,617, 52 MB to 63. DFG's is the record and what it points at itself, so a floor: 24 MB to 40. `of replaced code` is what a function no longer runs and a collection would take. Machine code is not here (`webkit-holds.mjs`), nor the interpreter's records. Rows without a file are arrow functions with no name and names not found just past their place. The run is an engine with the system's malloc: its size is not to be compared with others. The symbols are of this very build (Ubuntu: ddebs.ubuntu.com, libjavascriptcoregtk-6.0-1-dbgsym).
 
 ### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
