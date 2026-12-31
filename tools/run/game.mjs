@@ -1779,7 +1779,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeOnHomes(result.runCache)}`);
     say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
-    say(`  ${describeGuestHeld(result.layers)}`);
+    say(`  ${describeGuestHeld(result.guestHeld)}`);
     say(`  ${describePaging(result.layers, result.elapsedMs / 1000)}`);
     result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);

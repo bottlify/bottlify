@@ -754,10 +754,10 @@ test('each process of a run is told with its own counts, one that said nothing w
 
 test('whose the program\'s pages are is said by kind and by its largest areas', ()=>{
     const MB = 2 ** 20;
-    assert.equal(describeGuestHeld([{ name: 'win32', metrics: { guestHeld: { bytes: 9 * MB,
-        slack: MB, kinds: { image: 3 * MB, heaps: 5 * MB },
-        areas: [{ what: 'heaps', at: 0x400000, bytes: 6 * MB, held: 5 * MB }] } } }]),
+    assert.equal(describeGuestHeld({ bytes: 9 * MB, slack: MB,
+        kinds: { image: 3 * MB, heaps: 5 * MB },
+        areas: [{ what: 'heaps', at: 0x400000, bytes: 6 * MB, held: 5 * MB }] }),
     'the program\'s memory by owner: 9.0 MB; heaps 5.0 MB, image 3.0 MB, held for no block'
         + ' 1.0 MB; the largest heaps at 0x400000 5.0 MB of 6.0 MB');
-    assert.match(describeGuestHeld([]), /not measured/);
+    assert.match(describeGuestHeld(null), /not measured/);
 });
