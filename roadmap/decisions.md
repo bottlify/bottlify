@@ -3305,10 +3305,8 @@ work and 10 of wait by turns was late in 333 waits of 1666 beside one computing 
 35 beside seven. Now none that asks for no more than its part is (virtual clock,
 `kernel/internal/turns.itest.js`).
 
-A gap known and not mended yet: a thread back from a call of the host keeps the place it had, so of
-two whose answers both came before the scheduler looked, the one that stood first goes first,
-whoever was answered first. Under load it reddens `answered-elsewhere.itest.js`, "what two threads
-wait for", now and then; alone the test is green. It is to go with the scheduler's rows. *2026-12-31.*
+Of several threads whose slices ended on a call of the host, each to go on once it is answered, the
+one answered first goes on first; the place each had is from before it asked. *2026-12-31.*
 
 Windows raises a thread's priority when its wait ends and lowers it a level at each time slice it
 completes ([Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)).

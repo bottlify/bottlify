@@ -20,6 +20,10 @@ import { KeptList } from '../../../system/kept-list.js';
 /** Between two places given at the queue's back, for the ones put between them later. */
 const STEP = 2 ** 20;
 
+/** The bits an answer's number has, and what it is moved up by to compare two past its end. */
+const ANSWERS = 2 ** 30 - 1;
+const ANSWERS_UP = 2;
+
 /** Priorities a thread may run at, 0 to 31, and the processors a mask names. */
 const LEVELS = 32;
 const PROCESSORS = 32;
@@ -39,6 +43,8 @@ class Place {
         this.order = 0;
         this.state = thread.state;
         this.held = thread.awaitingHost === true;
+        /** Which of the host's answers its last was (`answeredBefore`). */
+        this.answered = 0;
         this.suspended = thread.suspendCount > 0;
         this.level = absolutePriority(thread.priority);
         /** @type {number | undefined} */
@@ -70,6 +76,8 @@ export function createRunQueue(rowOf, had){
     /** How many are ready, and how many whose state says so, suspended and held ones too. */
     let ready = 0;
     let standing = 0;
+    /** The host's answers so far, in 30 bits. */
+    let answers = 0;
     /** @type {Map<number, any>} */
     const byId = new Map();
     /**
@@ -330,6 +338,12 @@ export function createRunQueue(rowOf, had){
             }
             else if (field === 'awaitingHost')
             {
+                if (place.held && value !== true)
+                {
+                    // Kept to what every engine holds without an object.
+                    answers = answers + 1 & ANSWERS;
+                    place.answered = answers;
+                }
                 place.held = value === true;
             }
             else
@@ -370,6 +384,10 @@ export function createRunQueue(rowOf, had){
         state: thread=>(thread.place === null ? ThreadState.TERMINATED : thread.place.state),
         /** Whether a host call holds it. @param {any} thread */
         isHeld: thread=>thread.place !== null && thread.place.held,
+        /** Whether the host answered `one`'s last call before `other`'s. @param {any} one
+         * @param {any} other */
+        answeredBefore: (one, other)=>
+            one.place.answered - other.place.answered << ANSWERS_UP < 0,
         /** The processors it may run on; undefined, every one. @param {any} thread
          * @returns {number | undefined} */
         mask: thread=>(thread.place === null ? undefined : thread.place.mask),
