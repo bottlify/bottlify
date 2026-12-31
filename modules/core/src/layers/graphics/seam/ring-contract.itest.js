@@ -144,7 +144,8 @@ const machine = (bits = 32)=>{
      * A fresh block and ring, holding what the host writes of the device's
      * state after each of its own calls.
      *
-     * @param {ReturnType<typeof ringStateOf>} state @param {Uint8Array} valid
+     * @param {ReturnType<typeof ringStateOf> & { behaviour?: number }} state
+     * @param {Uint8Array} valid
      */
     const start = (state, valid)=>{
         host.writePhysical(BLOCK, new Uint8Array(SHADOW.SIZE));
