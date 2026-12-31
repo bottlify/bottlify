@@ -429,6 +429,8 @@ export function createDirect3D7(ddraw, services = {}){
 
     /** Each texture surface's adapter. @type {WeakMap<object, any>} */
     const textureAdapters = new WeakMap();
+    // All devices here share the adapters. A draw can consult one through several stages.
+    let drawNumber = 0;
     // A texture gone leaves the renderer, whichever devices there are: untold, its texture
     // on the GPU and its record stayed for the rest of the run.
     if (renderer)
@@ -486,6 +488,7 @@ export function createDirect3D7(ddraw, services = {}){
         const adapter = {
             levels,
             seen: levels.map(()=>-1),
+            checkedAt: -1,
             /** Told as its surface goes: the renderer lets the GPU's go. */
             counter: { whenZero: /** @type {(() => void) | null} */ (null) },
             /** @param {number} level @param {{ surface?: any }} out */
@@ -531,11 +534,15 @@ export function createDirect3D7(ddraw, services = {}){
      *
      * @param {any} surface
      */
-    const refreshedTexture = surface=>{
+    const refreshedTexture = (surface, sampling = false)=>{
         const adapter = textureAdapterFor(surface);
         if (!adapter)
         {
             return null;
+        }
+        if (sampling && adapter.checkedAt === drawNumber)
+        {
+            return adapter;
         }
         for (let index = 0; index < adapter.levels.length; index++)
         {
@@ -546,6 +553,7 @@ export function createDirect3D7(ddraw, services = {}){
                 adapter.written(index, 0, null);
             }
         }
+        adapter.checkedAt = sampling ? drawNumber : -1;
         return adapter;
     };
 
@@ -1047,7 +1055,7 @@ export function createDirect3D7(ddraw, services = {}){
             get: stage=>{
                 const surface = boundAt(stage);
                 return surface && !(hardware && notTexture(surface))
-                    ? refreshedTexture(surface) : null;
+                    ? refreshedTexture(surface, true) : null;
             },
             /** Those bound now, for what the renderer lets go of: no texture still bound. */
             values: ()=>[...textures.values()].map(surface=>textureAdapters.get(surface)),
@@ -2164,6 +2172,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
+                drawNumber++;
                 drawFvf = fvf;
                 drawnWith(fvf, stride);
                 renderer?.drawPrimitiveUp(model, type, primitiveCount, vertices, stride);
@@ -2193,6 +2202,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
+                drawNumber++;
                 drawFvf = fvf;
                 renderer?.drawIndexedPrimitiveUp(model, type, vertexCount, primitiveCount,
                     indices, D3DFMT_INDEX.INDEX16, vertices, stride);
@@ -2220,6 +2230,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
+                drawNumber++;
                 drawFvf = buffer.fvf;
                 stream.buffer = buffer;
                 stream.stride = buffer.stride;
@@ -2263,6 +2274,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
+                drawNumber++;
                 drawFvf = buffer.fvf;
                 stream.buffer = buffer;
                 stream.stride = buffer.stride;
