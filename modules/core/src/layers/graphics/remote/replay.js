@@ -780,7 +780,7 @@ export function createRecording(options){
             // which frees the stash and slots it read, and the range is lent again.
             // Refused still (past the stash, pages that cannot be held), the next
             // call fences.
-            writeLent(lent);
+            writeLent(lent, false);
             lent.clear();
             fenceDue = false;
             transport.fence();
@@ -801,15 +801,17 @@ export function createRecording(options){
     const shippedLent = new NumberList();
     const callLent = new NumberList();
     /**
-     * Lends made outside any call, as a record of their own.
+     * Lends made outside any call, as a record of their own. One refused is said too, before
+     * those made: the played side takes it up while the call to come is fenced, where it would
+     * take a range nobody told it of for one nobody wrote.
      *
-     * @param {NumberList} lent  address, length and slot each
+     * @param {NumberList} lent  address, length and slot each @param {boolean} [refusedToo]
      */
-    const writeLent = lent=>{
+    const writeLent = (lent, refusedToo = true)=>{
         let count = 0;
         for (let at = 2; at < lent.length; at += 3)
         {
-            count += lent.at(at) === READ_IN_PLACE ? 0 : 1;
+            count += refusedToo || lent.at(at) !== READ_IN_PLACE ? 1 : 0;
         }
         if (count === 0)
         {
@@ -818,16 +820,22 @@ export function createRecording(options){
         begins('lends');
         writer.u8(OP.LENT);
         writer.u32(count);
+        refusedToo && writeThose(lent, true);
+        writeThose(lent, false);
+        transport.recorded();
+    };
+    /** @param {NumberList} lent @param {boolean} unmade  those refused, or those made */
+    const writeThose = (lent, unmade)=>{
         for (let at = 0; at < lent.length; at += 3)
         {
-            if (lent.at(at + 2) !== READ_IN_PLACE)
+            const slot = lent.at(at + 2);
+            if ((slot === READ_IN_PLACE) === unmade)
             {
                 writer.addressAt(lent, at);
                 writer.u32(lent.at(at + 1));
-                writer.whole(lender.sentAs(lent.at(at + 2)));
+                writer.whole(unmade ? slot : lender.sentAs(slot));
             }
         }
-        transport.recorded();
     };
     // On from the start, or switched on and off as the program runs: the
     // switch says how many times it was turned on (0 while off), and a check
@@ -3573,6 +3581,7 @@ const viewsInto = (value, buffer)=>{
  *     that could not be lent, read in place: the call was fenced
  * @property {(slot: number, address: number, length: number) => void} ahead  a lend made
  *     ahead of the call that reads it, whichever that is: read where the memory is read
+ * @property {(address: number, length: number) => void} owed @property {() => void} takeUpOwed
  */
 
 /**
@@ -3610,7 +3619,8 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
     lostAnswer = E_OUTOFMEMORY, guest })
 {
     /** @param {number} slot @param {number} address @param {number} length */
-    const ahead = (slot, address, length)=>lend.ahead(slot, address, length);
+    const ahead = (slot, address, length)=>(slot === READ_IN_PLACE ? lend.owed(address, length)
+        : lend.ahead(slot, address, length));
     /** @param {number} slot @param {number} address @param {number} length */
     const takeLend = (slot, address, length)=>{
         if (slot === READ_IN_PLACE)
@@ -3946,6 +3956,7 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             if (call.op === OP.LENT)
             {
                 eachLend(call, ahead);
+                lend.takeUpOwed();
                 return undefined;
             }
             if (call.op !== OP.CALL)
@@ -4201,6 +4212,7 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  * @template {Record<string, any>} R
  * @param {(memory: PlayedMemory) => R} make
  * @param {{ write: (address: number, bytes: Uint8Array) => void, takesIn?: boolean,
+ *     owing?: ((address: number, length: number) => void) | null,
  *     borrower?: import('./lending.js').Borrower, pointerSize?: 4 | 8,
  *     counting?: import('./counted.js').Counting,
  *     lose?: (detail: string) => void, lostAnswer?: number }} options
@@ -4209,7 +4221,7 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     `write`, where what the device writes outside a call goes (pixels read back,
  *     which the program waits for); `borrower`, the lending's reading side, which
  *     reads the run's memory: both required, so nothing is dropped or copied;
- *     `pointerSize`, the program's process's; `takesIn` as `createInPlace` has it
+ *     `pointerSize`, the program's process's; `takesIn` and `owing` as `createInPlace` has them
  * @returns {{ root: R, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number) => number | undefined,
@@ -4217,7 +4229,7 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     counts: () => OcclusionCount[] }}
  */
 export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn = false,
-    counting = D3D_COUNTS, lose = neverLost, lostAnswer = E_OUTOFMEMORY })
+    owing = null, counting = D3D_COUNTS, lose = neverLost, lostAnswer = E_OUTOFMEMORY })
 {
     if (typeof write !== 'function')
     {
@@ -4228,7 +4240,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
         throw new Error('remote: a played root reads the program\'s memory where it lies:'
             + ' it needs the lending of a run whose memory holds that');
     }
-    const inPlace = createInPlace({ borrower, forward: write, takesIn });
+    const inPlace = createInPlace({ borrower, forward: write, takesIn, owing });
     /** @type {typeof inPlace} */
     const memory = borrower.reading?.(inPlace) ?? inPlace;
     /** @type {ReturnType<typeof createPlayer> | null} */

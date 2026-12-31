@@ -27,8 +27,10 @@ import { HANDED } from '../internal/handed.js';
  *     writes outside a call: the program waits on it (pixels read back)
  * @param {boolean} [options.takesIn]  the device takes in what a call brings its buffers as it
  *     plays it (`brought`): the watch then says only what a call brought and it did not take
+ * @param {((address: number, length: number) => void) | null} [options.owing]  has the device
+ *     take up now what could not be lent ahead of its call (`owed`)
  */
-export function createInPlace({ borrower, forward, takesIn = false }){
+export function createInPlace({ borrower, forward, takesIn = false, owing = null }){
     const { lends, placed, stamps } = borrower;
     // Kept from call to call and emptied, as `over` keeps its: a call makes nothing here.
     /**
@@ -58,6 +60,71 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     let unlentCount = 0;
     /** Which of them the device took in, by the place of their start. @type {boolean[]} */
     const unlentIn = [];
+    /**
+     * What was written and could not be lent ahead of the call that reads it, a start and an end
+     * each: read in place, at whichever call, until the device took it in.
+     *
+     * @type {number[]}
+     */
+    const owes = [];
+    let owesCount = 0;
+    /** Those of the record being read. @type {number[]} */
+    const owedNow = [];
+    let owedCount = 0;
+    /** As `covers`, for them: a level loaded under a full stash owes thousands. */
+    const owesOver = new Uint32Array(COVERS);
+    /** @param {number} from @param {number} to @param {1 | -1} by */
+    const coverOwed = (from, to, by)=>{
+        const last = Math.floor((to - 1) / FRAME);
+        for (let frame = Math.floor(from / FRAME); frame <= last; frame++)
+        {
+            owesOver[frame % COVERS] += by;
+        }
+    };
+    /** @param {number} from @param {number} to */
+    const mayOwe = (from, to)=>{
+        const last = owesCount > 0 ? Math.floor((to - 1) / FRAME) : -1;
+        for (let frame = Math.floor(from / FRAME); frame <= last; frame++)
+        {
+            if (owesOver[frame % COVERS] > 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** @param {number} from @param {number} to */
+    const owe = (from, to)=>{
+        owes[owesCount++] = from;
+        owes[owesCount++] = to;
+        coverOwed(from, to, 1);
+    };
+    /**
+     * The bytes from `from` to `to` owed no more: taken in, or another object's now.
+     * @param {number} from @param {number} to
+     */
+    const oweNoMore = (from, to)=>{
+        if (!mayOwe(from, to))
+        {
+            return;
+        }
+        for (let k = owesCount - 2; k >= 0; k -= 2)
+        {
+            const start = owes[k];
+            const end = owes[k + 1];
+            if (start >= to || end <= from)
+            {
+                continue;
+            }
+            coverOwed(start, end, -1);
+            owes[k] = owes[owesCount - 2];
+            owes[k + 1] = owes[owesCount - 1];
+            owesCount -= 2;
+            start < from && owe(start, from);
+            end > to && owe(to, end);
+        }
+    };
+
     /** What reaches the range `lentWhole` looks at: a start and an end each. @type {number[]} */
     const reach = [];
     /** Whether a read of no memory was said: once a root. */
@@ -250,6 +317,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     const tookIn = (base, length)=>{
         const from = wholeAddress(base);
         const to = from + length;
+        oweNoMore(from, to);
         if (!mayReach(Math.floor(from / FRAME), Math.floor((to - 1) / FRAME)))
         {
             return;
@@ -534,6 +602,15 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             }
             next = unlent[k] > at ? Math.min(next, unlent[k]) : next;
         }
+        const owed = mayOwe(at, end) ? owesCount : 0;
+        for (let k = 0; k < owed; k += 2)
+        {
+            if (owes[k] <= at && owes[k + 1] > at)
+            {
+                return Math.min(end, owes[k + 1]);
+            }
+            next = owes[k] > at ? Math.min(next, owes[k]) : next;
+        }
         return -next;
     };
 
@@ -652,7 +729,51 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             const from = wholeAddress(address);
             asked[0] = from;
             asked[1] = from + length;
+            oweNoMore(from, from + length);
             endWhere(aheadReaches);
+        },
+        /**
+         * A range written and not lent ahead of the call that reads it: the memory's own bytes
+         * are the newest of it, over whatever was lent before.
+         *
+         * @param {number} address @param {number} length
+         */
+        owed(address, length){
+            const at = wholeAddress(address);
+            stamps.mark(at, length);
+            if (owing === null)
+            {
+                return;
+            }
+            let from = at;
+            let to = at + length;
+            for (let t = 0; t < takenCount; t++)
+            {
+                const one = taken[t];
+                if (one.ahead && one.address < to && one.address + one.length > from)
+                {
+                    from = Math.min(from, one.address);
+                    to = Math.max(to, one.address + one.length);
+                }
+            }
+            asked[0] = at;
+            asked[1] = at + length;
+            endWhere(aheadReaches);
+            oweNoMore(from, to);
+            owe(from, to);
+            owedNow[owedCount++] = from;
+            owedNow[owedCount++] = to;
+        },
+        /**
+         * What a record said could not be lent, all of it said and what it lent beside: taken up
+         * now, since a texture goes up with every part written of it.
+         */
+        takeUpOwed(){
+            for (let k = 0; k < owedCount; k += 2)
+            {
+                owing?.(owedNow[k], owedNow[k + 1] - owedNow[k]);
+            }
+            owedCount = 0;
         },
         /**
          * A lend made ahead of the call that reads it, whichever that is: begun by the first
