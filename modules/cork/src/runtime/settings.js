@@ -530,12 +530,15 @@ export const SETTINGS = {
         doc: 'The share of a gathered module\'s functions no region has any more from which on its'
             + ' other regions are gathered anew without them, the program quiet (0: never).' },
     // A module goes whole, and a relink's holds dozens of regions: of Doom 3's 31 MB 13 lay cold in
-    // modules one region of which still ran.
-    coldShare: { kind: 'test', value: 0.75,
+    // modules one region of which still ran, and at 0.75 a quarter less was held. Off: that is one
+    // level with the player standing, and an earlier form of it had Crysis take twice as long to
+    // load a level it came back to (roadmap/trade-offs.md, 2026-12-24 and 2026-12-31).
+    coldShare: { kind: 'test', value: 0,
         doc: 'The share of a gathered module\'s code not entered for three windows of `enteredMs`,'
             + ' or in no region any more, from which on what runs of it is gathered anew and the'
-            + ' rest let go (0: never, as on JavaScriptCore, where no relink gathers any). A region'
-            + ' that was let go and came back is not cold.' },
+            + ' rest let go (0: never). A region that was let go and came back is not cold. 0 until'
+            + ' it is measured over a level left and come back to: an earlier form was declined'
+            + ' for its cost there ([trade-offs, 2026-12-24](../../roadmap/trade-offs.md)).' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
     // Forty of Doom 3's left no mark in its frames, and hot code in one module of 512 had won
     // nothing over many (`mergeAfter` in negative-results.md).
@@ -612,13 +615,9 @@ export const DEFAULTS = valuesOf(SETTINGS);
 /* It interprets a function until it is hot: 800 of a translator's first called took 4.2 ms and 3.8
  * the second time (WebKitGTK 2.52.6), where V8 compiled them in 193 (node 24).
  */
-/* With no relink there is no gathered module either, which alone `coldShare` thins: 0 says so, and
- * keeps a host that turns relinks on there from code made anew, which that engine warms from its
- * interpreter up.
- */
-/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number, coldShare?: number,
+/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number,
  *     firstCallBytes?: number }>} */
-const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0, coldShare: 0,
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
     firstCallBytes: Infinity } };
 
 /** What only the emitter in JavaScript does, or the thread that runs the program with it: by
