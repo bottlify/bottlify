@@ -141,6 +141,9 @@ export function processController(deps){
                         // Compressed blocks a thread of their own unpacked, how often
                         // it was opened, and lost (`unpacker.js`).
                         unpacked: blocks()?.unpacked?.() ?? null,
+                        // Read before and brought back from the disk, and how much of it so
+                        // many MiB of blocks kept in memory would have had (`again.js`).
+                        again: blocks()?.again?.() ?? null,
                         // What was read of the session laid under C:, where
                         // there is one (`session-source.js`); the pieces it
                         // keeps are the run's cache's (`spaces.session`).

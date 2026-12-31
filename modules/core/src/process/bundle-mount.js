@@ -36,7 +36,7 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
  *     ranges: () => { requests: number, bytes: number }, ahead: () => number,
  *     stop: () => Promise<void> | void, refetched: () => { blocks: number, bytes: number },
  *     decoded: () => { blocks: number, bytes: number, ms: number },
- *     registry: Promise<any>,
+ *     again: () => Record<string, number>, registry: Promise<any>,
  *     layerRegistries?: Promise<any[]> } & BlockBringer} MountedBundle
  *     `layerRegistries`: the hives the layers carry, the first layer's first.
  */
@@ -708,11 +708,16 @@ export async function mountBundle({ options, events, translationStore, home, fra
         decoded: ()=>/** @type {any} */ (added(one=>one.decoded())),
         unpacked: ()=>/** @type {any} */ (added(one=>one.unpacked())),
         ranges: ()=>/** @type {any} */ (added(one=>one.ranges())),
+        // cold: once a report.
+        again: ()=>/** @type {any} */ (added(one=>one.again())),
         async stop(){
             await Promise.all(mounted.map(one=>one.stop()));
         },
     };
 }
+
+/** @type {Record<string, number>} */
+const NOTHING_AGAIN = Object.freeze({});
 
 /**
  * The bottle's place over its layers in a run that has no bundle: nothing
@@ -735,6 +740,7 @@ const NO_BOTTLE = Object.freeze({
     ahead: ()=>0,
     refetched: ()=>({ blocks: 0, bytes: 0 }),
     ranges: ()=>({ requests: 0, bytes: 0 }),
+    again: ()=>NOTHING_AGAIN,
     decoded: ()=>({ blocks: 0, bytes: 0, ms: 0 }),
     unpacked: ()=>({ blocks: 0, bytes: 0, requests: 0, opened: 0, lost: 0 }),
     registry: Promise.resolve(null),
@@ -1849,6 +1855,7 @@ async function mountOneBundle(deps){
             ?? { blocks: 0, bytes: 0, requests: 0, opened: 0, lost: 0 },
         /** Range requests made and bytes asked for, ever. */
         ranges: ()=>({ ...ranges }),
+        again: ()=>cache.again(),
         async stop(){
             filler.stop();
             cache.close();
