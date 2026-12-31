@@ -2884,7 +2884,7 @@ const boundWord = (m, block, place, pointer)=>{
  * SetStreamSource's, as `BOUND_MIRRORS` keeps it: unbinding leaves the offset and the stride.
  *
  * @param {GuestPort} m @param {number} block @param {number} stream @param {number} buffer
- * @param {number} offset @param {number} stride
+ * @param {number | null} offset  none where the version has none @param {number} stride
  */
 const boundStream = (m, block, stream, buffer, offset, stride)=>{
     if (stream >= BOUND.STREAM_COUNT)
@@ -2893,7 +2893,10 @@ const boundStream = (m, block, stream, buffer, offset, stride)=>{
     }
     if (buffer !== 0)
     {
-        m.set32(block + SHADOW.STREAM_PLACES + 8 * stream, offset);
+        if (offset !== null)
+        {
+            m.set32(block + SHADOW.STREAM_PLACES + 8 * stream, offset);
+        }
         m.set32(block + SHADOW.STREAM_PLACES + 8 * stream + 4, stride);
     }
     return boundWord(m, block, BOUND.STREAMS + stream, buffer);
@@ -3130,7 +3133,7 @@ export const HOST_MIRRORS = Object.freeze({
         {
             drawable(m, block, DRAW.STREAM, buffer !== 0 ? DRAW.STREAM : 0);
         }
-        return boundStream(m, block, stream, buffer, 0, stride);
+        return boundStream(m, block, stream, buffer, null, stride);
     },
     /** @type {HostMirror} */
     indices: (m, block, [indices])=>{
