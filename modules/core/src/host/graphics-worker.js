@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { deadlineOf } from '@bottlify/cellar';
+import { ThreadRunsOn, deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { attachGraphicsWorker } from '../layers/graphics/remote/connect.js';
 
@@ -64,8 +64,9 @@ export async function openGraphicsWorker(run, options = {}){
                 await run.end(worker);
             }
             catch (_e){
-                // Cellar may already have detached a worker that failed during open.
-                await worker.terminate();
+                // Cellar may already have detached a worker that failed during open. One that runs
+                // on is ended already, and keeps what it has.
+                _e instanceof ThreadRunsOn || await worker.terminate();
                 return { worker: null, reason: `${reason} (worker teardown: ${_e})` };
             }
         }
@@ -112,7 +113,12 @@ export async function leaveRun(run, worker){
     {
         await run.end(worker);
     }
-    catch {
+    catch (e){
+        if (e instanceof ThreadRunsOn)
+        {
+            console.error(`the graphics worker: ${e.message}`);
+            return null;
+        }
         // It died before, and the run let go of it then.
         await worker.terminate();
     }

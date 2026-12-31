@@ -255,7 +255,7 @@ test('a string is looked for frame by frame, however far the caller would look',
         ['a', ()=>memory.readCString(0x10010, 0x3fffffff)],
         ['ab', ()=>memory.readWideString(0x10010, 0x7ffffffe)],
         [2, ()=>memory.scanWideString(0x10010, 0x7ffffffe)],
-        [1, ()=>memory.scanCString(0x10010, 0x3fffffff).index]]))
+        [1, ()=>memory.scanCString(0x10010, 0x3fffffff)]]))
     {
         asked = 0;
         assert.equal(read(), name);
@@ -558,10 +558,7 @@ test('strings and byte searches can span borrowed pieces without a joined window
     machine.bytes.fill(0x61, 0x2000, 0x2100);
     machine.bytes.set([0x80, 0x81, 0, 0x62], 0x2100);
     assert.equal(memory.readCString(0x2000), 'a'.repeat(256) + '€\x81');
-    const marks = new Uint8Array(256);
-    marks[0x81] = 1;
-    assert.deepEqual(memory.scanCString(0x2000, 300, marks), { index: 257, byte: 0x81 });
-    assert.deepEqual(memory.scanCString(0x2000), { index: 258, byte: 0 });
+    assert.equal(memory.scanCString(0x2000), 258);
     machine.bytes.set([0x41, 0, 0, 0xd8, 0, 1, 0, 0, 0x61, 0], 0x2201);
     assert.equal(memory.readWideString(0x2201), 'A\ud800\u0100');
     assert.equal(memory.scanWideString(0x2201, 8), 3);
@@ -641,23 +638,13 @@ test('a scan answers from the chunks it walked, not the string behind them', ()=
     });
     const accessors = createAccessors({ raw, regions });
 
-    // A megabyte of 'a' whose first interesting byte is the fourth.
+    // A megabyte of 'a' whose terminator is near its front.
     bytes.fill(0x61, 0x1000);
-    bytes.set([0x20, 0x20, 0x20, 0x78], 0x1000); // "   x"
-    const wanted = new Uint8Array(256);
-    wanted[0x78] = 1;
-
-    asked = 0;
-    const found = accessors.scanCString(0x1000, size, wanted);
-    assert.deepEqual(found, { index: 3, byte: 0x78 });
-    assert.ok(asked < 0x1000,
-        `the answer at byte 3 is found without reading the megabyte: ${asked} bytes`);
-
-    // Without a table only the terminator stops the walk, and the index it
-    // stops at is the string's length; a terminator missing within the limit
-    // is the error a read of the same string would have been.
     bytes[0x1000 + 600] = 0;
-    assert.equal(accessors.scanCString(0x1000, size).index, 600);
+    asked = 0;
+    assert.equal(accessors.scanCString(0x1000, size), 600);
+    assert.ok(asked < 0x1000, `found without reading the megabyte: ${asked} bytes`);
+    // One missing within the limit is the error a read of the same string would have been.
     bytes[0x1000 + 600] = 0x61;
     assert.throws(()=>accessors.scanCString(0x1000, 8), /No NUL within 8 bytes/);
 
@@ -666,7 +653,7 @@ test('a scan answers from the chunks it walked, not the string behind them', ()=
     // it, exactly as the string read's walk is.
     const end = 0x1000 + (size - 0x1000) - 1;
     bytes[end] = 0;
-    assert.equal(accessors.scanCString(end - 3, size).index, 3);
+    assert.equal(accessors.scanCString(end - 3, size), 3);
 });
 
 test('a dword read remembers its region and forgets it when the map changes', ()=>{
@@ -1386,8 +1373,6 @@ test('a string is found the same in pieces lent as views and in pieces told by t
     const views = createAccessors({ regions, raw: { ...machine, foldPhysical: folded(false) } });
     const places = createAccessors({ regions, raw: { ...machine, foldPhysical: folded(false),
         foldRuns: folded(true) } });
-    const marks = new Uint8Array(256);
-    marks[3] = 1;
     let found = 0;
     for (let round = 0; round < 3000; round++)
     {
@@ -1399,7 +1384,7 @@ test('a string is found the same in pieces lent as views and in pieces told by t
         cuts = Array.from({ length: 40 }, ()=>0x2000 + next(0x800)).sort((a, b)=>a - b);
         const limit = 1 + next(0x500);
         const said = (/** @type {typeof views} */ memory)=>[()=>memory.readCString(at, limit),
-            ()=>memory.scanCString(at, limit), ()=>memory.scanCString(at, limit, marks),
+            ()=>memory.scanCString(at, limit),
             ()=>memory.scanWideString(at, limit), ()=>memory.readU16(at), ()=>memory.readU32(at)]
             .map(read=>{
                 try
@@ -1412,7 +1397,7 @@ test('a string is found the same in pieces lent as views and in pieces told by t
             });
         const answers = said(places);
         assert.deepEqual(answers, said(views), `round ${round}`);
-        found += typeof answers[3] === 'number' ? 1 : 0;
+        found += typeof answers[2] === 'number' ? 1 : 0;
     }
     assert.ok(found > 500 && found < 2900, `${found} wide strings ended`);
 });

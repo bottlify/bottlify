@@ -289,7 +289,7 @@ test('a disposed memory answers harmlessly rather than throwing', async()=>{
     memory.writeU16(0x1000, 1);
     memory.writeU32(0x1000, 1);
     assert.equal(memory.readCString(0x1000), '');
-    assert.deepEqual(memory.scanCString(0x1000), { index: -1, byte: 0 });
+    assert.equal(memory.scanCString(0x1000), -1);
     assert.equal(memory.readWideString(0x1000), '');
     assert.equal(memory.scanWideString(0x1000), -1);
 });

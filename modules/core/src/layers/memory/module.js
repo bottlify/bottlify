@@ -1199,13 +1199,9 @@ export function createMemoryModule(){
                 /** @param {number} address @param {number} [limit] */
                 readCString: (address, limit)=>
                     live() ? state.accessors.readCString(address, limit) : '',
-                /**
-                 * @param {number} address @param {number} [limit]
-                 * @param {Uint8Array} [wanted]  Byte values that end the scan.
-                 */
-                scanCString: (address, limit, wanted)=>live()
-                    ? state.accessors.scanCString(address, limit, wanted)
-                    : { index: -1, byte: 0 },
+                /** @param {number} address @param {number} [limit] */
+                scanCString: (address, limit)=>
+                    live() ? state.accessors.scanCString(address, limit) : -1,
                 /** @param {number} address @param {number} [limit] */
                 readWideString: (address, limit)=>
                     live() ? state.accessors.readWideString(address, limit) : '',

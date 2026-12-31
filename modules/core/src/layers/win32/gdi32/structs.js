@@ -84,12 +84,12 @@ export const DIBSECTION = DIBSECTION_LAYOUT.at(4);
 export const DIBSECTION64 = DIBSECTION_LAYOUT.at(8);
 
 /**
- * EXTLOGPEN at 64 bits: the hatch (ULONG_PTR) a quadword, the dash table
- * after the count; GetObject writes it up to the last dash.
+ * EXTLOGPEN: the hatch a ULONG_PTR, the dash table after the count;
+ * GetObject writes it up to the last dash.
  */
-export const EXTLOGPEN64 = struct([['elpPenStyle', 'u32'], ['elpWidth', 'u32'],
+export const EXTLOGPEN = struct([['elpPenStyle', 'u32'], ['elpWidth', 'u32'],
     ['elpBrushStyle', 'u32'], ['elpColor', 'u32'], ['elpHatch', 'ptr'], ['elpNumEntries', 'u32'],
-    ['elpStyleEntry', 'u32', 1]]).at(8);
+    ['elpStyleEntry', 'u32', 1]]);
 
 /**
  * Bytes per row of a device-dependent bitmap, which pads to a WORD -- the

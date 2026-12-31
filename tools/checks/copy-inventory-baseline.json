@@ -89,7 +89,7 @@
   "src/layers/cpu/internal/cork-host.js": {
    "block copied (.slice)": 1,
    "block into a JS array (Array.from)": 1,
-   "block into block (.set)": 10,
+   "block into block (.set)": 11,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/cpu/internal/executor.worker.js": {
@@ -1638,11 +1638,11 @@
    "host -> guest (writeMemory)": 8
   },
   "src/layers/win32/ntdll/string-ops.js": {
-   "guest -> host, string": 6,
+   "guest -> host, string": 5,
    "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/ntdll/strings.js": {
-   "guest -> host, string": 5
+   "guest -> host, string": 2
   },
   "src/layers/win32/ntdll/time.js": {
    "guest -> host (readMemory)": 1,
@@ -1754,7 +1754,7 @@
   },
   "src/layers/win32/oleaut32/functions.js": {
    "block into block (.set)": 5,
-   "guest -> host, string": 15,
+   "guest -> host, string": 14,
    "guest -> new host destination": 1,
    "host -> guest (writeMemory)": 15
   },
@@ -1822,7 +1822,7 @@
    "host -> guest (writeMemory)": 5
   },
   "src/layers/win32/quartz/graph.js": {
-   "guest -> host, string": 3,
+   "guest -> host, string": 4,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/quartz/mapper.js": {
@@ -2160,7 +2160,7 @@
    "block into block (.set)": 2
   },
   "src/process/libraries.js": {
-   "block into block (.set)": 2
+   "block into block (.set)": 3
   },
   "src/process/library-loader.js": {
    "guest -> host, string": 1,
@@ -2205,6 +2205,9 @@
   "src/system/deadlines.js": {
    "block into block (.set)": 1
   },
+  "src/system/decode-units.js": {
+   "block into block (.set)": 1
+  },
   "src/system/floats.js": {
    "block into block (.set)": 1
   },
@@ -2237,6 +2240,9 @@
    "block into block (.set)": 2,
    "guest -> supplied destination": 1,
    "host -> guest (writeMemory)": 1
+  },
+  "src/system/text-kernel.js": {
+   "block into block (.set)": 1
   },
   "src/system/text.js": {
    "block into block (.set)": 2

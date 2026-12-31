@@ -112,17 +112,13 @@
   "follow: set or map walked": 1,
   "list: list answered": 1,
   "list: spread": 1,
-  "mappedAs: arrow handed over": 1,
-  "mappedAs: spread": 1,
   "moved: key taken off": 1,
   "moved: set or map walked": 1,
-  "open: spread": 1,
   "release: key taken off": 1,
   "removal: object answered": 1
  },
  "modules/core/src/system/text.js": {
   "appendWide: object answered": 1,
-  "appendWide: view made": 1,
   "decode: view made": 2,
   "decodeAnsiBytes: arrow handed over": 1,
   "decoderFor: empty default": 1,
@@ -287,7 +283,6 @@
   "resolve: spread": 1,
   "resolveInView: object answered": 1,
   "resolveInView: spread": 1,
-  "value: awaited": 1,
   "value: list answered": 1
  },
  "modules/core/src/system/placed-words.js": {
@@ -543,8 +538,7 @@
   "guestException: empty default": 1
  },
  "modules/core/src/layers/win32/common/guest.js": {
-  "begin: arrow handed over": 1,
-  "scanCString: object answered": 1
+  "begin: arrow handed over": 1
  },
  "modules/core/src/layers/audio/asi/mp3acm.js": {
   "convert: object answered": 1,
@@ -603,10 +597,10 @@
   "(anonymous): list answered": 1,
   "(anonymous): object answered": 3,
   "(anonymous): spread": 6,
-  "adaptedTable: arrow handed over": 1,
+  "adaptedRecord: arrow handed over": 1,
   "declaredIn: arrow handed over": 2,
   "handlersOf: arrow handed over": 2,
-  "interfaceFor: object answered": 3,
+  "interfaceFor: object answered": 2,
   "methodTable: spread": 2,
   "methodsBy: arrow handed over": 3,
   "refused: object answered": 1,
@@ -1009,7 +1003,6 @@
   "homesNow: object answered": 1,
   "host[name]: arrow handed over": 1,
   "inPageAt: object answered": 1,
-  "interpretWasm: arrow handed over": 1,
   "isAwaited: arrow handed over": 1,
   "keepFrames: object answered": 1,
   "letGo: arrow handed over": 1,
@@ -1053,6 +1046,7 @@
   "takeExecutorPages: object answered": 1,
   "takeFault: spread": 3,
   "takeFrames: arrow handed over": 1,
+  "traceStore: arrow handed over": 1,
   "translationMemory: object answered": 1,
   "twoBlockRuntime: arrow handed over": 1,
   "twoBlockRuntime: spread": 1,
@@ -6471,7 +6465,6 @@
  },
  "modules/core/src/layers/memory/internal/accessors.js": {
   "fillChunks: arrow handed over": 1,
-  "findByte: object answered": 1,
   "readInto: view made": 1,
   "readableSpan: object answered": 1,
   "writable: object answered": 1,
@@ -6485,7 +6478,6 @@
   "openWrite: object answered": 1,
   "pinnedRuns: object answered": 1,
   "pinnedRuns: spread": 1,
-  "scanCString: object answered": 1,
   "swapSplit32: arrow handed over": 1,
   "swapSplit64: arrow handed over": 1,
   "wordsOver: view made": 1
@@ -8102,7 +8094,6 @@
   "waitThreadWithRoom: set or map walked": 1
  },
  "modules/core/src/layers/win32/kernel32/wow64-files.js": {
-  "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 2,
   "(anonymous): spread": 4,
   "wow64View: arrow handed over": 1
@@ -9414,7 +9405,7 @@
   "fontUnitsOf: spread": 1,
   "glyphBitmap: arrow handed over": 1,
   "glyphIndices: arrow handed over": 1,
-  "handler: arrow handed over": 23,
+  "handler: arrow handed over": 22,
   "handler: key taken off": 1,
   "handler: spread": 4,
   "handler: view made": 1,
@@ -10096,9 +10087,7 @@
   "outlivedBy: object answered": 1
  },
  "modules/core/src/layers/filesystem/internal/bundle/cache.js": {
-  "(anonymous): arrow handed over": 1,
-  "putOrder: arrow handed over": 1,
-  "putOrder: spread": 2
+  "(anonymous): arrow handed over": 1
  },
  "modules/core/src/layers/filesystem/internal/iso/iso9660.js": {
   "cleanName: arrow handed over": 1,
@@ -11952,8 +11941,6 @@
   "formOn: spread": 2,
   "noteFormedHere: arrow handed over": 3,
   "noteFormedHere: entries walked": 1,
-  "notePhases: arrow handed over": 1,
-  "phasesNow: arrow handed over": 1,
   "translateStep: arrow handed over": 1
  },
  "modules/cork/src/runtime/runtime.js": {

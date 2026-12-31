@@ -41,7 +41,7 @@ import { encodeUtf16Into, utf16, utf16z } from './utf16.js';
 /**
  * @typedef {Pick<import('../../../system/port.js').PortMemory,
  *     'assert' | 'writeBytes' | 'readInto'> & {
- *     scanCString: (address: number, limit?: number) => { index: number },
+ *     scanCString: (address: number, limit?: number) => number,
  *     scanWideString: (address: number, limit?: number) => number }} TextMemory
  */
 /** @typedef {(address: number, text: string, room?: number,
@@ -159,13 +159,13 @@ const unitForUnit = (memory, unit)=>({
  */
 export function createTexts(memory, port){
     /** @param {number} address @param {number} limit */
-    const scan = (address, limit)=>memory.scanCString(address, limit).index;
+    const { scanCString: scan } = memory;
     return {
         A: textOf({
             wide: false,
             scan,
             whole: (address, count)=>
-                readGuestText(port.foldBytes, address, count, false, memory.readInto),
+                readGuestText(port.foldRuns, address, count, false, memory.readInto),
             encode: (text, terminated = false)=>encodeAnsi(terminated ? `${text}\0` : text),
             decode: decodeAnsi,
             char: code=>decodeAnsi(Uint8Array.of(code & 0xff)),
@@ -175,7 +175,7 @@ export function createTexts(memory, port){
             wide: true,
             scan: (address, limit)=>memory.scanWideString(address, limit * 2),
             whole: (address, count)=>
-                readGuestText(port.foldBytes, address, count * 2, true, memory.readInto),
+                readGuestText(port.foldRuns, address, count * 2, true, memory.readInto),
             encode: (text, terminated = false)=>(terminated ? utf16z(text) : utf16(text)),
             decode: bytes=>readGuestText((_at, _length, take, seed)=>take(seed, 0, bytes),
                 0, bytes.length, true),

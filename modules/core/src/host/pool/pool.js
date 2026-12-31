@@ -40,6 +40,8 @@ import { placeWords } from '../../system/placed-words.js';
  * @typedef {Object} PoolWorker  A worker the pool opened.
  * @property {(message: any, transfer: any[]) => void} post
  * @property {() => void | Promise<number>} terminate
+ * @property {() => Promise<void>} [lastTurn]  where `terminate` answers before its thread has
+ *     ended, over once it has
  */
 
 /**
@@ -63,6 +65,9 @@ import { placeWords } from '../../system/placed-words.js';
  */
 const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3;
 const SERVING = 1, FORGET = 0, RETURNED = -1;
+/** How long a page's worker has to return its places itself, before it is ended: it answers a turn
+ * after it is told, and what it returned needs no wait for its last turn. */
+const RETURN_MS = 200;
 
 /**
  * @typedef {Object} PoolEntry
@@ -140,12 +145,37 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
      * @type {Map<PoolEntry, unknown>} */
     const failedStops = new Map();
     /** @param {PoolEntry} entry */
+    const allReturned = entry=>{
+        // cold: as a worker is ended
+        for (const loan of entry.loans)
+        {
+            if (loan.words.load(STATE) !== RETURNED)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    /** @param {PoolEntry} entry */
     const stop = async entry=>{
         for (const loan of entry.loans)
         {
             forget(loan);
         }
-        await entry.worker.terminate();
+        const { worker } = entry;
+        if (worker.lastTurn)
+        {
+            const until = performance.now() + RETURN_MS;
+            while (!allReturned(entry) && performance.now() < until)
+            {
+                // cold: 50 at most, as it ends
+                await new Promise(resolve=>setTimeout(resolve, 4));
+            }
+        }
+        const returned = allReturned(entry);
+        await worker.terminate(); // cold: once a worker
+        // cold: once; in the midst of a batch it writes its time and its release there yet
+        returned || await worker.lastTurn?.();
         for (const loan of entry.loans)
         {
             run.give(loan.at);
