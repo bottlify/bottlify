@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runTables } from '../common/run-tables.js';
 import { roomy } from '../../cache/testing.fixture.js';
-import { bestFit, codePages } from './codepages.js';
+import { bestFit, codePages, FORM_SPANS, formOf } from './codepages.js';
 
 const codePage = codePages(runTables(roomy.api.space('tables', { idle: 'stay' })));
 
@@ -87,4 +87,19 @@ test('a default given by the caller may be two bytes, and no buffer takes half a
     assert.equal(encoded.fit(4), 3);
     assert.equal(encoded.usedDefault(3), false);
     assert.equal(encoded.usedDefault(5), true);
+});
+
+test('no character outside the spans looked through is a form of another', ()=>{
+    const missed = [];
+    for (let code = 0xa0; code < 0x10000; code++)
+    {
+        const surrogate = code >= 0xd800 && code < 0xe000;
+        if (!surrogate && !FORM_SPANS.some(([from, to])=>code >= from && code <= to)
+            && formOf(code) !== null)
+        {
+            missed.push(code.toString(16));
+        }
+    }
+    assert.deepEqual(missed, []);
+    assert.equal(formOf(0xff21), 'A');
 });
