@@ -207,7 +207,8 @@ export function createProbeSync(device, compiledModule, width, height,
         mipsGenerated: 0, mipPasses: 0,
         stretchCopies: 0, stretchDraws: 0, textureGroups: 0, textureGroupHits: 0,
         bufferWrites: 0, bufferBytes: 0, liveBuffers: 0, stagedWrites: 0, stagedBytes: 0 };
-    const front = frontImages(device, stats);
+    const { onScreen } = options;
+    const front = frontImages(device, stats, onScreen);
     // Encoded at the submit, once all that its passes read is uploaded.
     const encoder = new KeptCommands(device);
     const ahead = new KeptCommands(device);
@@ -219,6 +220,10 @@ export function createProbeSync(device, compiledModule, width, height,
         if (current)
         {
             texture = target.gpu;
+        }
+        if (target?.gpu)
+        {
+            onScreen?.wrote(target.gpu);
         }
         return kept;
     }
@@ -1593,6 +1598,9 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         else
         {
+            // Carried commands use the presenting frame's own notification.
+            // A standalone submit must preserve the screen it draws over.
+            onScreen?.submitting(null);
             device.queue.submit([commands]);
             settled();
             stats.submits++;
@@ -2142,6 +2150,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 defaultZ = nextZ;
                 width = w;
                 height = h;
+                onScreen?.overwriting(texture);
                 texture.destroy();
                 depth.destroy();
                 texture = newColor();
@@ -2480,6 +2489,7 @@ export function createProbeSync(device, compiledModule, width, height,
             images.dispose();
             declarations.clear();
             shapes.clear();
+            onScreen?.overwriting(texture);
             texture.destroy();
             depth.destroy();
             zeroPoint?.destroy();

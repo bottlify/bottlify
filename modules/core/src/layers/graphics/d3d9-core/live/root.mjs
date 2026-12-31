@@ -38,6 +38,7 @@ export function rustFactory(services, create, notify, replayed = false){
                 const memory = storageReads(options);
                 const probe = create(gpu, width, height, {
                     comBindings: true,
+                    onScreen: options.onScreen,
                     blockRows: Boolean(options.handed),
                     vertexProcessing: flags & 0xa0,
                     deferShaderErrors: true,

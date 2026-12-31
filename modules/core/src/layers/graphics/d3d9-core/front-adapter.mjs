@@ -9,9 +9,9 @@
  * image. Hold its actual texture across flips. Detach it only on a write,
  * never by mapping pixels or waiting for the queue at Present.
  *
- * @param {any} device @param {any} stats
+ * @param {any} device @param {any} stats @param {any} [onScreen]
  */
-export function frontImages(device, stats){
+export function frontImages(device, stats, onScreen){
     const pinned = new Map(), extra = new Map(), spare = new Map();
     /** @type {any} */
     let shown = null;
@@ -33,6 +33,7 @@ export function frontImages(device, stats){
     }
     /** @param {any} pair */
     function dispose(pair){
+        onScreen?.overwriting(pair.gpu);
         pair.gpu.destroy();
         stats.frontBytes -= bytes(pair.gpu);
     }

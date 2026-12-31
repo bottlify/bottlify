@@ -40,6 +40,7 @@ export function attach(services, create, device, p, seven){
     const memory = storageReads(services);
     const probe = create(gpu, p.backBufferWidth || 640, p.backBufferHeight || 480, {
         comBindings: true,
+        onScreen: services.onScreen,
         deferShaderErrors: true,
         blockRows: Boolean(services.handed),
         recordedPackets: true,

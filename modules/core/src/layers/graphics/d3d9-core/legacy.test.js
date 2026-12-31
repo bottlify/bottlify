@@ -19,9 +19,11 @@ import { createHere } from './live/twin.fixture.mjs';
 import { sevenServices } from './live/seven.mjs';
 import { eightRoot } from './legacy.mjs';
 
-function devices(){
+/** @param {any} [onScreen] */
+function devices(onScreen){
     const { gpu, services } = machine({});
-    const options = { ...services, gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }),
+    const options = { ...services, onScreen,
+        gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }),
         watchWrites: ()=>({ brought: ()=>0 }) };
     /** @type {any} */
     const out = {};
@@ -204,4 +206,40 @@ test('a direct indexed version 7 draw uses one native transaction', ()=>{
     assert.equal(seven.EndScene(), 0);
     seven.release();
     eight.release();
+});
+
+test('Reset and Release return a lent screen before destroying its texture', ()=>{
+    /** @type {any} */
+    let lent;
+    let kept = 0;
+    const { seven, eight } = devices({
+        overwriting(/** @type {any} */ texture){
+            if (texture === lent)
+            {
+                assert.ok(!texture.destroyed);
+                kept++;
+                lent = null;
+            }
+        },
+        submitting(){},
+        wrote(){},
+    });
+    for (const width of [8, 12])
+    {
+        assert.equal(eight.Present(), 0);
+        lent = eight.countedBy.texture;
+        const shown = lent;
+        if (width === 8)
+        {
+            assert.equal(eight.Reset({ ...PARAMETERS, backBufferWidth: 12 }), 0);
+        }
+        else
+        {
+            eight.release();
+        }
+        assert.ok(shown.destroyed);
+        assert.equal(lent, null);
+    }
+    assert.equal(kept, 2);
+    seven.release();
 });

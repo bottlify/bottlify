@@ -395,6 +395,11 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         t.dirty = false;
     }
     /** @param {any} t */
+    function destroyTexture(t){
+        options.onScreen?.overwriting(t);
+        t.destroy();
+    }
+    /** @param {any} t */
     function drop(t){
         if (!--t.refs)
         {
@@ -402,9 +407,9 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 superseded.push(t.gpu);
             }
-            else
+            else if (t.gpu)
             {
-                t.gpu?.destroy();
+                destroyTexture(t.gpu);
             }
             stats.liveImages--;
         }
@@ -1060,7 +1065,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     const superseded = [];
     function submitted(){
         kept++;
-        while (superseded.length) superseded.pop().destroy();
+        while (superseded.length)
+        {
+            destroyTexture(superseded.pop());
+        }
     }
     function dispose(){
         submitted();

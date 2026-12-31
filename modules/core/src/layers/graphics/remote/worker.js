@@ -944,6 +944,7 @@ export function serveGraphics(scope, deps){
                 [`${api} is drawn in JavaScript: ${detail}`]);
             play = (/** @type {any} */ services)=>{
                 services.gpuDevice = device;
+                services.onScreen = screenOn;
                 try
                 {
                     const player = part.PLAY[api](services);
