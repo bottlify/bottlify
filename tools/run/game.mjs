@@ -92,9 +92,12 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
-    describeLinks, describeMade, describeModuleLives, describePageFile, describeProcesses,
+    describeLinks, describeMade, describeModuleFlow, describeModuleLives, describePageFile,
+    describeRegionPace,
+    describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
-    describeGuestHeld, describeRunPlaces, describeBottle, describeEntryHash, describePaging,
+    describeGuestHeld, describeRunPlaces,
+    describeStanding, describeBottle, describeEntryHash, describePaging,
     describeWatchedLeft,
     describeShare, describeStoreModules, describeCodeDrops, describeCodeMarks, describeEmitters,
     describeNoTranslator, describeStart, describeSpoiled, describeStoresOnCode, describeStretches,
@@ -1169,6 +1172,8 @@ function describeCork(cork, say){
     say(`    ${describeCodeDrops(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.
     say(`    ${describeModuleLives(cork)}`);
+    say(`    ${describeModuleFlow(cork)}`);
+    describeRegionPace(cork).forEach(line=>say(`    ${line}`));
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`
@@ -1779,6 +1784,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeOnHomes(result.runCache)}`);
     say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
+    say(`  ${describeStanding(result.fileMappings?.roomWaits?.standing)}`);
     say(`  ${describeGuestHeld(result.guestHeld)}`);
     say(`  ${describePaging(result.layers, result.elapsedMs / 1000)}`);
     result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);

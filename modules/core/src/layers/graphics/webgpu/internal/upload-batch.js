@@ -32,13 +32,19 @@ const emptyKept = ()=>({ columns: 0, rows: 0, blocks: null,
 
 /** One submit's uploads, filled again by a later one's. */
 export class UploadBatch {
-    /** @param {(batch: UploadBatch, refused: any) => void} answered */
-    constructor(answered){
+    /**
+     * @param {(batch: UploadBatch, refused: any) => void} answered
+     * @param {(buffer: any) => void} giveBack  takes each of `shared`
+     */
+    constructor(answered, giveBack){
+        this.giveBack = giveBack;
         /** The first `kept` are this submit's. @type {Kept[]} */
         this.list = [];
         this.kept = 0;
         /** Written since the last submit, the last one open. @type {Staging[]} */
         this.stagings = [];
+        /** Those of small uploads, given back to be written again. @type {any[]} */
+        this.shared = [];
         /** Where the texels encoded become blocks, each upload's in turn, and those it outgrew.
          * @type {any[]} */
         this.encoded = [];
@@ -52,7 +58,7 @@ export class UploadBatch {
 
     /** Whether nothing was uploaded by it. */
     get empty(){
-        return this.kept === 0 && this.stagings.length === 0;
+        return this.kept === 0 && this.stagings.length === 0 && this.shared.length === 0;
     }
 
     /** The next kept one, to be filled. */
@@ -89,6 +95,10 @@ export class UploadBatch {
             this.stagings[k].buffer.destroy();
         }
         this.stagings.length = 0;
+        while (this.shared.length > 0)
+        {
+            this.giveBack(this.shared.pop());
+        }
         for (let k = 0; k < this.encoded.length; k++)
         {
             this.encoded[k].destroy();

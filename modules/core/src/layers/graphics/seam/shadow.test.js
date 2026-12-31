@@ -299,7 +299,8 @@ test('the block fits its two pages and its regions follow one another', ()=>{
     assert.equal(SHADOW.STREAM_PLACES + 8 * BOUND.STREAM_COUNT, SHADOW.BASE_VERTEX);
     assert.equal(SHADOW.BASE_VERTEX + 4, SHADOW.VERTEX_FORMAT);
     assert.equal(SHADOW.VERTEX_FORMAT + 4, SHADOW.BOUND_VALID);
-    assert.equal(SHADOW.BOUND_VALID + ((BOUND.FORMAT + 1 + 3) & ~3), SHADOW.SIZE);
+    assert.equal(SHADOW.BOUND_VALID + ((BOUND.FORMAT + 1 + 3) & ~3), SHADOW.MODE);
+    assert.equal(SHADOW.MODE + 4 * 4, SHADOW.SIZE);
     assert.equal(BUFFER.QUEUED + 4, BUFFER.SPARES);
     // A dynamic buffer's other storages, then whether each is the guest's to move onto.
     assert.equal(BUFFER.SPARES + BUFFER.SPARE_COUNT * 4, BUFFER.SPARE_FREE);

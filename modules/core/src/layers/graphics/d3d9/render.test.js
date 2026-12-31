@@ -1863,6 +1863,56 @@ test('recorded: queries begun, ended and begun again in any order each answer th
         queries.forEach(({ query })=>query.release());
     });
 
+test('textures and targets are read off the GPU by the names a dump gives them',
+    async()=>{
+        /** @type {Map<string, any>} */
+        const shots = new Map();
+        /** @type {any} */
+        const liveDump = { dumpFrames: 1,
+            snapped: (/** @type {string} */ id, /** @type {any} */ shot)=>void shots.set(id, shot),
+            written: (/** @type {string[]} */ lines)=>
+                void (liveDump.lines = lines) };
+        const h = harness({ width: 8, height: 8, services: { liveDump } });
+        const { device } = h;
+        /** @type {{ texture?: any, surface?: any }} */
+        const made = {};
+        assert.equal(device.CreateTexture(8, 8, 1, D3DUSAGE.RENDERTARGET, D3DFMT.A8R8G8B8,
+            D3DPOOL.DEFAULT, made), D3D_OK);
+        made.texture.GetSurfaceLevel(0, made);
+        const frame = async()=>{
+            device.SetTexture(0, made.texture);
+            await drawTextured(h);
+            await device.idle();
+        };
+        await frame();
+        const said = liveDump.lines.join();
+        const target = /target=(s\d+)/.exec(said)?.[1] ?? '';
+        const sampled = /#0:(t\d+):/.exec(said)?.[1] ?? '';
+        for (const id of [target, sampled])
+        {
+            liveDump.snapshot = id;
+            await frame();
+            const { width, height, format, data } = shots.get(id);
+            assert.deepEqual([width, height, format, data.length], [8, 8, 'bgra8unorm', 256], id);
+        }
+        liveDump.snapshot = 't99';
+        await frame();
+        assert.match(shots.get('t99').info, /no texture or target/);
+        // What a read-back failed on is said where it was asked for.
+        const { createBuffer } = h.gpu.device;
+        h.gpu.device.createBuffer = (/** @type {any} */ descriptor)=>{
+            if (descriptor.label === 'snapshot')
+            {
+                throw new Error('no room for it');
+            }
+            return createBuffer(descriptor);
+        };
+        shots.clear();
+        liveDump.snapshot = `${sampled},${target}`;
+        await frame();
+        assert.match(shots.get(sampled).info, /no room for it/);
+    });
+
 test('a frame shown again tells no count: its query may count another by then', async()=>{
     /** @type {any} */
     const liveDump = { dumpFrames: 0 };
@@ -2968,6 +3018,29 @@ test('the report counts a managed texture\'s bytes apart from a default one\'s, 
     assert.match(said(), /texture-managed 0: 0\.00 MiB \(most 1\.00\)/);
 });
 
+test('the report counts what an update carried and the program writes no more, till it does', ()=>{
+    const h = harness();
+    const [from, to] = [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT].map(pool=>{
+        /** @type {{ texture?: any }} */
+        const out = {};
+        assert.equal(h.device.CreateTexture(512, 512, 1, 0, D3DFMT.A8R8G8B8, pool, out), D3D_OK);
+        return out.texture;
+    });
+    const idle = ()=>/texture-systemmem-idle (\d+): ([\d.]+)/.exec(h.device.diagnostics().held)
+        ?.slice(1).join();
+    assert.equal(idle(), undefined);
+    assert.equal(h.device.UpdateTexture(from, to), D3D_OK);
+    assert.equal(h.device.UpdateTexture(from, to), D3D_OK);
+    assert.equal(idle(), '1,1.00');
+    assert.equal(from.LockRect(0, {}, null, 0), D3D_OK);
+    assert.equal(from.UnlockRect(0), D3D_OK);
+    assert.equal(idle(), '0,0.00', 'written again');
+    assert.equal(h.device.UpdateTexture(from, to), D3D_OK);
+    assert.equal(idle(), '1,1.00');
+    from.release();
+    assert.equal(idle(), '0,0.00', 'gone');
+});
+
 test('the report counts a default buffer by its being dynamic, and the copy kept beside it', ()=>{
     const h = harness();
     /** @param {number} usage @param {number} pool */
@@ -3072,6 +3145,46 @@ test('a light enabled between two draws lights the second, before a pixel shader
         assert.equal(new Set(modules).size, 3, `none, a directional one, a point: ${
             pipelines.length} pipelines set`);
     });
+
+test('a DXT1 texture with no storage, on a device of ASTC, given the fourth colour after others is'
+    + ' drawn over into one of texels, all it held with it', async()=>{
+    // Three stops, the last texel of the fourth; and one red all over.
+    const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0, 0, 0, 0xc0);
+    const red = Uint8Array.of(0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0);
+    const h = harness({ services: /** @type {any} */ ({ astcTextures: true,
+        takesSources: true }) });
+    const { device, gpu } = h;
+    const [from, to] = [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT].map(pool=>{
+        /** @type {{ texture?: any }} */
+        const made = {};
+        assert.equal(device.CreateTexture(8, 8, 1, 0, D3DFMT.DXT1, pool, made), D3D_OK);
+        return made.texture;
+    });
+    /** @param {any} rect @param {Uint8Array[]} blocks */
+    const update = (rect, blocks)=>{
+        /** @type {any} */
+        const locked = {};
+        assert.equal(from.LockRect(0, locked, rect, 0), D3D_OK);
+        blocks.forEach((block, k)=>h.write(locked.pBits + k * 8, block));
+        assert.equal(from.UnlockRect(0), D3D_OK);
+        assert.equal(device.UpdateTexture(from, to), D3D_OK);
+    };
+    /** The textures made of the program's. */
+    const images = ()=>gpu.of('createTexture').filter((/** @type {any} */ { descriptor })=>
+        descriptor.label === 'texture').map((/** @type {any} */ { descriptor })=>descriptor.format);
+    update(null, [red, red, red, red]);
+    assert.deepEqual(images(), ['astc-4x4-unorm']);
+    update({ left: 4, top: 4, right: 8, bottom: 8 }, [fourth]);
+    assert.deepEqual(images(), ['astc-4x4-unorm', 'bgra8unorm']);
+    await h.present();
+    const pass = gpu.of('beginRenderPass').find((/** @type {any} */ { descriptor })=>
+        [...descriptor.colorAttachments].some(one=>one?.view?.texture?.descriptor?.label
+            === 'texture'));
+    assert.ok(pass, 'what it held is drawn into the new one');
+    assert.deepEqual(device.diagnostics().failures, []);
+    assert.deepEqual(gpu.errors, []);
+    assert.equal(to.kept, false);
+});
 
 test('UpdateTexture sends each level of a new texture once', async()=>{
     const h = harness({ width: 8, height: 8 });

@@ -294,12 +294,16 @@ export const RECT_BYTES = 16;
  *     ring may have changed (`FLAG_DRAW_STALE`), and waits for the host when it may have
  * @property {boolean} [draws]  a draw: a lock in the guest that may overwrite
  *     what it reads waits for the host to make it
+ * @property {number} [given]  how many of the record's arguments the call has, where the record
+ *     has more: the rest are zero here (`gl-inguest.js` writes them)
  * @property {boolean} [arrays]  an OpenGL draw by the arrays: taken only while no array
  *     enabled is the program's memory (`GL_BLOCK`), which the host would read late
  * @property {{ count: number, type: number, indices: number, most: number }} [elements]
  *     and by indices: copied after the arguments, `count` of the width the `type`
  *     argument names, at most `most` bytes, when no element buffer is bound, and the
  *     arguments recorded as the program passed them - with one bound, nothing copied
+ * @property {readonly number[]} [below4]  arguments as wide as a pointer the record keeps the low
+ *     dword of - a pointer it does not copy from, a size: past 4 GiB, the host's
  * @property {boolean} [thread]  a function rather than a method: no `this`, and
  *     the block is the calling thread's (`threadPrologue`)
  * @property {import('./repeat.js').Repeat} [repeats]  of such a one: the parameter it
@@ -547,15 +551,16 @@ function touchedFirst(shape, sizes, argIndex, width){
  *
  * In a 64-bit process (`width` X64) every argument that is a pointer - an
  * object's, the one copied from, a rectangle's - is taken only below 4 GiB,
- * the records' words being dwords; a function's routine (`thread`) is i386
- * only.
+ * the records' words being dwords. A function's routine (`thread`) is laid by its own
+ * arguments' types (`functionWidth`).
  *
  * @param {number} at @param {number} trap @param {CommandShape} shape
  * @param {import('./assemble.js').Width} [width]
  * @returns {Uint8Array}
  */
 export function commandCode(at, trap, shape, width = I386){
-    const { slot, args, pointer = -1, second = -1, bytes = 0, count, choose, vertices, mirror = [],
+    const { slot, args, given = args, pointer = -1, second = -1, bytes = 0, count, choose,
+        vertices, mirror = [],
         indexedVertices: indexed, elements, text, arrays = elements !== undefined,
         draws = false, thread = false, self = false, stale = false, staleDraws = false,
         nullable = false, fresh = false, rects = [] } = shape;
@@ -590,7 +595,7 @@ export function commandCode(at, trap, shape, width = I386){
     }
     // What the routine pops: the record's arguments, the object's own pointer
     // among them when it is the first.
-    const popped = self ? args - 1 : args;
+    const popped = self ? args - 1 : given;
     // An argument's place on the stack, past the object's own when the record names it first.
     const shift = self ? 1 : 0;
     if (pointer >= 0 && !count && !choose && !vertices && !text && !shape.fvfVertices
@@ -598,9 +603,9 @@ export function commandCode(at, trap, shape, width = I386){
     {
         throw new Error(`shadow: a command copies whole dwords, not ${bytes} bytes`);
     }
-    if (thread && width.bits === 64)
+    if (shape.repeats && width.bits === 64)
     {
-        throw new Error('shadow: a function\'s routine reads a 32-bit thread\'s TEB');
+        throw new Error('shadow: what a parameter holds is kept by a 32-bit routine alone');
     }
     // Argument i's index on entry (`argAt`): past `this` for a method, the
     // first for a function, and the object's own as the record's first.
@@ -614,7 +619,9 @@ export function commandCode(at, trap, shape, width = I386){
     const objectArgs = new Set([...shape.objects ?? [],
         ...usagesOf(shape).map(usage=>usage.arg),
         ...shape.depthCovers ? [shape.depthCovers.target, shape.depthCovers.depth] : [],
-        ...shape.vertexRange ? [shape.vertexRange.buffer] : []]);
+        ...shape.vertexRange ? [shape.vertexRange.buffer] : [],
+        // cold: a routine is assembled once.
+        ...shape.below4 ?? []]);
     /** EDX = the bytes the record copies, the arguments those come of checked; a call it does
      * not take goes to `out`, a null pointer that may be one to `none`. @type {Part[]} */
     const sizes = [];
@@ -862,7 +869,7 @@ export function commandCode(at, trap, shape, width = I386){
     const touchedLast = thread && elements !== undefined;
     /** @type {Part[]} */
     const parts = [
-        ...far(thread ? threadPrologue()
+        ...far(thread ? threadPrologue('slow', width)
             : shape.dirty ? dirtyPrologue(shape.dirty, 'slow', width)
                 : prologue('slow', fresh ? FLAG_SLOW_PATH | FLAG_DRAW_STALE : FLAG_SLOW_PATH,
                     width)),
@@ -907,7 +914,8 @@ export function commandCode(at, trap, shape, width = I386){
         for (let arg = 0; arg < args; arg++)
         {
             parts.push(
-                argAt([0x8b], EDX, argIndex(arg)),               // mov edx, [esp+entry+4i]
+                arg < given ? argAt([0x8b], EDX, argIndex(arg))  // mov edx, [esp+entry+4i]
+                    : [0x31, 0xd2],                              // xor edx, edx
                 [0x89, 0x50, COMMAND.ARGS + 4 * arg]);           // mov [eax+8+4i], edx
         }
         parts.push(...wholeCode(header), ...flagged(ECX, 0));
@@ -927,7 +935,7 @@ export function commandCode(at, trap, shape, width = I386){
         parts.push(
             pointerAt(EAX, argIndex(elements.indices)),          // mov eax, [esp+indices]
             ...touchPages('', width, ECX),
-            ...threadPrologue().slice(0, 1));                    // mov ecx, fs:[disp]
+            ...threadPrologue('slow', width).slice(0, 1));       // mov ecx, fs:[disp]
     }
     if (nullable === 'empty' && count)
     {
@@ -1840,7 +1848,7 @@ export const GL_MIRRORS = Object.freeze({
         ...GL_TEXTURE_SLOTS.flatMap(target=>/** @type {Part[]} */ ([
             [0x3d, ...imm32(target)],                            // cmp eax, target
             { jcc: 0x74, to: 'slot', near: true },               // je slot
-            [0x42],                                              // inc edx
+            [0xff, 0xc2],                                        // inc edx
         ])),
         { jcc: 0xeb, to: 'out', near: true },                    // jmp out
         { label: 'slot' },

@@ -85,6 +85,13 @@ const HEAP = 0x100000;
 const CODE = 0x2000000;
 const HWND = 0x00010044;
 const UNWRITTEN = 0xcd;
+/** A GUID as memory has it. @param {string} guid  braced */
+const guidBytes = guid=>{
+    const hex = guid.replace(/[{}-]/g, '');
+    // The first three fields are little-endian, the last two as they are read.
+    return new Uint8Array([3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15].map(at=>
+        parseInt(hex.slice(at * 2, at * 2 + 2), 16)));
+};
 
 const D3D_OK = 0;
 const D3DERR_DEVICELOST = 0x88760868;
@@ -290,7 +297,16 @@ function machine(version, options){
         losing.push(watcher);
         return ()=>{};
     };
-    const libraries = createGraphicsLibraries({
+    const display = { width: 800, height: 600, bitsPerPixel: 32, displayWidth: 1280,
+        displayHeight: 1024 };
+    /** @type {(() => void)[]} */
+    const modeListeners = [];
+    /** The display's mode set, as ChangeDisplaySettings and DirectDraw set it. */
+    const setMode = (/** @type {number} */ width, /** @type {number} */ height)=>{
+        Object.assign(display, { width, height });
+        modeListeners.forEach(listener=>listener());
+    };
+    const graphics = createGraphicsLibraries({
         scratches: testScratch,
         graphics: {
             create: ()=>(space
@@ -309,8 +325,8 @@ function machine(version, options){
         memory: services,
         publishInterface: (/** @type {any} */ object, /** @type {string} */ id)=>
             vtables.publish(object, id),
-        screen: ()=>({ width: 800, height: 600, bitsPerPixel: 32, displayWidth: 1280,
-            displayHeight: 1024 }),
+        screen: ()=>display,
+        onModeSet: (/** @type {() => void} */ listener)=>void modeListeners.push(listener),
         windowClientSize: ()=>({ width: 640, height: 480 }),
         allocate,
         allocateCode,
@@ -318,7 +334,8 @@ function machine(version, options){
         guestTraps: options.guestTraps,
         divergence,
         now: ()=>0,
-    }).libraries;
+    });
+    const { libraries } = graphics;
 
     /**
      * Calls the code at `target` as a program does -- `push` each argument,
@@ -494,9 +511,15 @@ function machine(version, options){
             host.readU32(host.readU32(pointer) + 4 * (3 + index)) >>> 0 < CODE);
     };
 
-    /** The bytes that wait in the device's ring. */
-    const ringHead = ()=>host.readU32((host.readU32((held.get('device')?.pointer ?? 0) + 4) >>> 0)
-        + SHADOW.COMMAND_HEAD) >>> 0;
+    /**
+     * The device's ring: the bytes ever written into it, and the calls taken out. Its head stays
+     * where it is as the ring is played, till near its end.
+     */
+    const ring = ()=>({
+        head: host.readU32((host.readU32((held.get('device')?.pointer ?? 0) + 4) >>> 0)
+            + SHADOW.COMMAND_HEAD) >>> 0,
+        taken: /** @type {number} */ (graphics.shadow()?.commandCalls),
+    });
 
     /** Whether what GetDevice wrote is the device held, and the count its Release then leaves. */
     const handedDevice = (/** @type {boolean} */ answered)=>{
@@ -505,8 +528,26 @@ function machine(version, options){
             run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, [])} left`;
     };
 
-    return { onHost, call, release, given, bound, put, lose, held, divergences, made, fellBack,
-        version, ringHead, handedDevice, processing: options.processing };
+    /** The first words of what a call wrote. @param {number} count */
+    const words = count=>Array.from({ length: count }, (_, at)=>
+        host.readU32(OUT + at * 4) >>> 0);
+    /** What Release of the object at a pointer leaves. @param {number} pointer */
+    const releaseAt = pointer=>run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, []);
+    /** QueryInterface for `id`: its answer, the pointer it wrote, and the reference given back. */
+    const query = (/** @type {string} */ object, /** @type {string} */ id)=>{
+        const { pointer } = /** @type {{ pointer: number }} */ (held.get(object));
+        const table = host.readU32(pointer);
+        host.writePhysical(KEPT, guidBytes(id));
+        const hr = run(host.readU32(table) >>> 0, pointer, [KEPT, OUT]);
+        const answered = host.readU32(OUT) >>> 0;
+        const left = answered === 0 ? 0 : run(host.readU32(table + 8) >>> 0,
+            answered, []);
+        return { hr, same: answered === pointer, left };
+    };
+
+    return { words, releaseAt, query, onHost, call, release, given, bound, put, lose, held,
+        divergences, made, fellBack, version, ring, setMode, handedDevice,
+        processing: options.processing };
 }
 
 /** @typedef {ReturnType<typeof machine>} Machine */
@@ -1490,15 +1531,15 @@ test('a resource names its device in the guest from the second call on, the ring
         }
         const named = `${version.iids.texture}::GetDevice`;
         m.call('device', 'SetRenderState', [34, 0x123456]);
-        const waiting = m.ringHead();
-        assert.ok(waiting > 0, `${version.dll}: a call waits in the ring`);
+        const waiting = m.ring();
+        assert.ok(waiting.head > 0, `${version.dll}: a call waits in the ring`);
         const first = m.call('plain', 'GetDevice', [OUT], { out: 4 });
         assert.equal(m.fellBack.get(named), 1, `${version.dll}: the first call is the host's`);
-        assert.equal(m.ringHead(), waiting, `${version.dll}: it plays nothing`);
+        assert.deepEqual(m.ring(), waiting, `${version.dll}: it plays nothing`);
         assert.equal(m.call('plain', 'GetDevice', [OUT], { out: 4 }), first);
         assert.equal(m.fellBack.get(named), 1, `${version.dll}: the second is the guest's`);
         assert.equal(m.call('plain', 'GetDevice', [0]), hex(0x8876086c), 'D3DERR_INVALIDCALL');
-        assert.equal(m.ringHead(), waiting);
+        assert.deepEqual(m.ring(), waiting);
     }
 });
 
@@ -1519,8 +1560,8 @@ test('what is bound is handed out in the guest as soon as it is set, the ring le
             m.call('device', 'SetVertexShader', ['@vsh']);
             m.call('device', 'SetPixelShader', ['@psh']);
         }
-        const waiting = m.ringHead();
-        assert.ok(waiting > 0, 'the setters wait in the ring');
+        const waiting = m.ring();
+        assert.ok(waiting.head > 0, 'the setters wait in the ring');
         /** @type {[string, number[], string][]} */
         const asked = [
             ['GetTexture', [texture, OUT], 'packed'], ['GetTexture', [0, OUT], 'texture'],
@@ -1538,7 +1579,7 @@ test('what is bound is handed out in the guest as soon as it is set, the ring le
         }
         assert.match(m.given(asked[3][0], asked[3][1]), version.nine ? /beside 00000008,0000000c/
             : /beside 0000000c/);
-        assert.equal(m.ringHead(), waiting, `${version.dll}: none of them played the ring`);
+        assert.deepEqual(m.ring(), waiting, `${version.dll}: none of them played the ring`);
     }
 });
 
@@ -1657,16 +1698,66 @@ test('every method that has no routine either leaves the ring as it is or says w
                         continue;
                     }
                     m.call('device', 'SetRenderState', [34, 0x123456 + met.size]);
-                    const waiting = m.ringHead();
-                    assert.ok(waiting > 0, 'a call waits in the ring');
+                    const waiting = m.ring();
+                    assert.ok(waiting.head > 0, 'a call waits in the ring');
                     const [, args] = version.slots[kind].find(([slot])=>slot === name) ?? [];
                     m.call(object, name, new Array(args).fill(0));
-                    assert.equal(m.ringHead(), waiting, `${version.dll}: ${name} played the ring`);
+                    assert.deepEqual(m.ring(), waiting, `${version.dll}: ${name} played the ring`);
                 }
             }
         }
         assert.deepEqual([...said].filter(name=>!met.has(name)), [], 'no method said for nothing');
     });
+
+test('the display\'s mode and the object that made the device are answered in the guest, the mode'
+    + ' as it is now', ()=>{
+    for (const version of [D3D9, D3D8])
+    {
+        const m = machine(version, { guestCode: true });
+        setup(version).forEach(step=>step.run(m));
+        const crossed = (/** @type {string} */ name)=>
+            m.fellBack.get(`${version.iids.device}::${name}`) ?? 0;
+        const mode = ()=>{
+            const before = crossed('GetDisplayMode');
+            const answer = m.call('device', 'GetDisplayMode', version.nine ? [0, OUT] : [OUT]);
+            return { size: m.words(2), answer, host: crossed('GetDisplayMode') - before };
+        };
+        const first = mode();
+        assert.deepEqual([first.size, first.host], [[800, 600], 1], version.dll);
+        assert.deepEqual(mode(), { ...first, host: 0 });
+        m.setMode(1024, 768);
+        const next = mode();
+        assert.deepEqual([next.size, next.host], [[1024, 768], 1], 'set by another\'s hand');
+        assert.deepEqual(mode(), { ...next, host: 0 });
+
+        const made = ()=>{
+            const before = crossed('GetDirect3D');
+            m.call('device', 'GetDirect3D', [OUT]);
+            const [pointer] = m.words(1);
+            return { pointer, left: m.releaseAt(pointer), host: crossed('GetDirect3D') - before };
+        };
+        const root = made();
+        assert.ok(root.pointer !== 0 && root.host === 1);
+        assert.deepEqual(made(), { ...root, host: 0 }, `${version.dll}: a reference each`);
+    }
+});
+
+test('QueryInterface of a resource the program holds leaves the ring as it is', ()=>{
+    for (const version of [D3D9, D3D8])
+    {
+        const m = machine(version, { guestCode: true });
+        setup(version).forEach(step=>step.run(m));
+        m.call('device', 'SetTexture', [0, '=packed']);
+        // Played: the device holds the texture from here on, as amid a frame.
+        m.call('device', 'GetAvailableTextureMem', []);
+        m.call('device', 'SetRenderState', [34, 0x123456]);
+        const waiting = m.ring();
+        assert.deepEqual(m.query('packed', version.iids.texture), { hr: 0, same: true, left: 1 });
+        assert.deepEqual(m.ring(), waiting, `${version.dll}: it played the ring`);
+        m.call('device', 'GetAvailableTextureMem', []);
+        assert.equal(m.ring().taken, waiting.taken + 1, 'the call that waited all the while');
+    }
+});
 
 test('a device recorded for a graphics worker answers its getters as the device does',
     async()=>{

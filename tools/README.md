@@ -182,7 +182,7 @@ From `node tools/run/thread-heaps.mjs d9.exe --runs 1 (a program of d3d9-frames-
 [`run/graphics-worker.mjs`](run/graphics-worker.mjs): `node tools/run/graphics-worker.mjs [--root DIR] [--frames N] [--draws N] [--queries N]`
 
 ```
-{"root":"file:///home/user/wt-gring/","code":0,"frames":600,"draws":300,"queries":1,"divergences":[],"wallMs":9583,"mainCpuMs":9358,"workerCpuMs":4896,"sent":{"batches":1250,"bytes":32800358,"ms":30,"made":1,"grown":0,"copied":0,"spilled":0,"inPlace":1250,"copiedIn":0,"parts":0,"waited":0,"waiting":0},"received":{"answer":600,"presented":600},"waits":{"GetData":{"count":600,"ms":4911,"maxMs":59,"queuedMs":492,"heldMs":988,"backMs":384}}}
+{"root":"file:///the/tree/","code":0,"frames":600,"draws":300,"queries":1,"divergences":[],"wallMs":9583,"mainCpuMs":9358,"workerCpuMs":4896,"sent":{"batches":1250,"bytes":32800358,"ms":30,"made":1,"grown":0,"copied":0,"spilled":0,"inPlace":1250,"copiedIn":0,"parts":0,"waited":0,"waiting":0},"received":{"answer":600,"presented":600},"waits":{"GetData":{"count":600,"ms":4911,"maxMs":59,"queuedMs":492,"heldMs":988,"backMs":384}}}
 ```
 
 From `node tools/run/graphics-worker.mjs --frames 600 --draws 300 --queries 1 on branch c22-graphics-ring2 (rings), Node 22.23, a 4-core Xeon VM at 2.10 GHz under load 3.1, 2026-11-26`. mainCpuMs and workerCpuMs are each thread's processor time over the run (wallMs): in Node the program's thread is mostly the guest, so the transport shows in sent.ms (what publishing the batches cost that thread) and in the worker's time. sent says where the batches' records went (inPlace: built where they were read; spilled, copiedIn, parts, waited: the ring's other paths); waits.GetData is the waited occlusion count, queuedMs its way there, heldMs the worker holding it, backMs its way back. With --root DIR the same program runs on another checkout's engine, for an A/B alternated by hand; Node posts a transferred buffer at a cost of its size, which a browser does not, so a browser A/B (game.mjs --graphics-worker) is the one to judge by.
@@ -597,12 +597,12 @@ ok   vc80-crt: LoadLibrary, no manifest at all; the runtime beside the program -
 
 From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a runtime and a deployment layout: what Windows does and what the engine did; DIFF marks a row where they part, "by decision" one the engine answers itself on purpose.
 
-### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call and has its interpreter the widening multiply, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, which order of a staging buffer's life does it refuse, does a long pass keep its stencil reference, what does it keep of a page whose tab is closed, and what does it hold beyond the bytes we count, by kind of texture and buffer?
+### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call and has its interpreter the widening multiply, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, which order of a staging buffer's life does it refuse, does a long pass keep its stencil reference, what does it keep of a page whose tab is closed, what does it hold beyond the bytes we count, by kind of texture and buffer, and is a deflated block unpacked faster by the engine's own code or by the platform's?
 
-[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html and gpu-set.html open as files too`
+[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html and gpu-set.html open as files too`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html and gpu-set.html open as files too` and put what it prints here.
+machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html and gpu-set.html open as files too` and put what it prints here.
 
 ### Is the guest's code more than 4 % faster or slower with one tree than with another, in a game, on a machine whose own speed drifts (a cloud one)? Less than that, the engine's own part of a frame and the card's time it does not tell.
 
@@ -1335,7 +1335,7 @@ From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run p
 
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
-[`translator/emit-bytes.mjs`](translator/emit-bytes.mjs): `node tools/translator/emit-bytes.mjs [--bits 32|64] [--space GIB] [--warm N] [--top N] [workload...]`
+[`translator/emit-bytes.mjs`](translator/emit-bytes.mjs): `node tools/translator/emit-bytes.mjs [--bits 32|64] [--space GIB] [--warm N] [--top N] [--cork JSON] [--weights FILE] [workload... | --stretch FILE | --exe FILE [--args TEXT]]`
 
 ```
 32-bit in a space game-pc24 game-sse game-x87 lua-x87: written 3832096 B, made 3910254 B; guest code in live regions 114130 B (55228 distinct): 34.3 wasm B a guest byte, 70.8 a distinct one
@@ -1344,7 +1344,25 @@ From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run p
   integer work        791642  20.7%    6.94 a guest byte;  integer.js:callAndReturn 3.1%, integer.js:readOp 3.0%, integer.js:linkedCall 2.2%, integer.js:emitAddress 1.8%
 ```
 
-From `emit-bytes.mjs --bits 32 --space 2 --top 4 lua game (CACHE_VERSION 215), node 24.22.3, Linux x64`. Each byte the emitter writes goes to the innermost function of its call stack that says what it is for (a state field's base goes with the field's read or write); a function of region.js that says nothing passes it on to its caller. "written" close to "made" says the parts add up to the modules: the difference is the module's own sections and the bytes rewritten. The share is of what was written; "a guest byte" divides by the guest code the live regions hold. The functions after each part are its largest, each with its share of the whole. "in a space" is what a Windows process runs, each access through the frame table: about a third more bytes than "flat" (25.8 a guest byte for the same run), so weigh a change there.
+From `emit-bytes.mjs --bits 32 --space 2 --top 4 lua game (CACHE_VERSION 215), node 24.22.3, Linux x64`. Each byte the emitter writes goes to the innermost function of its call stack that says what it is for (a state field's base goes with the field's read or write); a function of region.js that says nothing passes it on to its caller. "written" close to "made" says the parts add up to the modules: the difference is the module's own sections and the bytes rewritten. The share is of what was written; "a guest byte" divides by the guest code the live regions hold. The functions after each part are its largest, each with its share of the whole. "in a space" is what a Windows process runs, each access through the frame table: about a third more bytes than "flat" (25.8 a guest byte for the same run), so weigh a change there. With --weights (`jsc-code.mjs --weights`) each instruction counts for the machine code JavaScriptCore's baseline compiler makes of one on average, and the shares are of that.
+
+### What machine code does JavaScriptCore's baseline compiler (BBQ) make of a run's translated modules, by wasm instruction?
+
+[`translator/jsc-code.mjs`](translator/jsc-code.mjs): `node tools/translator/jsc-code.mjs REPORT.json SEED [--jsc PATH] [--top 30] [--weights FILE]`
+
+```
+947 modules of 954; 4681 functions, 27.51 MiB of wasm, 70.23 of BBQ's machine code: 2.55 bytes a byte
+  GetLocal                       16.07  22.9 %    3632182 of 4.6 bytes
+  SetLocal                        8.12  11.6 %    1571123 of 5.4 bytes
+  Call                            5.89   8.4 %      62442 of 98.9 bytes
+  I32Load                         4.84   6.9 %     454531 of 11.2 bytes
+  I32Store                        3.65   5.2 %     370219 of 10.3 bytes
+  TeeLocal                        2.96   4.2 %     674413 of 4.6 bytes
+  If                              2.70   3.8 %     344241 of 8.2 bytes
+  (a local zeroed at entry)       2.53   3.6 %
+```
+
+From `the live modules of a Doom 3 demo run translated as for Safari (regions of 16 blocks, memory through the frame table), jsc 2.52.6, Linux x64, 2026-12-31`. The engine prints its code under each instruction as it compiles, so this is a count, not an estimate; every function is compiled once, by BBQ alone. A run in Safari holds less of it (functions never entered enough stay in the interpreter) and more (what the optimising compiler replaced waits for a collection), so read the shares and bytes an instruction, not the sum. The machine's own code: arm64 differs from x64. An instruction of 0 bytes was folded into the one that takes its value. The late paths are what lies past a function's end: slow ways and the calls that tier it up.
 
 ### How many times over does a run's translated code hold the same guest code, by executor's layout and over all?
 
@@ -2040,6 +2058,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
 - [`checks/check-buffer-identity.mjs`](checks/check-buffer-identity.mjs) - Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several (`npm run check:boundaries`)
 - [`checks/check-doorbell-places.mjs`](checks/check-doorbell-places.mjs) - No word of ours lies in a doorbell's place, whose words are all Cellar's: one there was written over by a later Cellar, and an executor ran past its slice (`npm run check:boundaries`)
+- [`checks/check-wasm-places.mjs`](checks/check-wasm-places.mjs) - No wasm module kept in the repository names a place of the machine it was made on, which made another's build of the same sources other bytes (`npm run check:boundaries`)
 - [`checks/check-kept-rooms.mjs`](checks/check-kept-rooms.mjs) - Who keeps a view of a room of the run's cache is told when the memory grew and the view is made anew, or holds an old buffer an engine counts whole (`npm run check:boundaries`)
 - [`checks/check-buffer-words.mjs`](checks/check-buffer-words.mjs) - No buffer's length is cut to 32 bits, where a memory of 4 GiB has none (`npm run check:boundaries`)
 - [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)

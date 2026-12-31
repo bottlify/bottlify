@@ -53,7 +53,8 @@ function asked(facts, at, probes){
     });
     return { pages: facts.pages(at).sort(), reads: facts.reads(at).sort(),
         formable: facts.formable(at), closed: facts.closed(at), spans: facts.spans(at),
-        blocks: facts.blocks(at), holds: probes.map(address=>facts.holds(at, address)),
+        guestBytes: facts.guestBytes(at), blocks: facts.blocks(at),
+        holds: probes.map(address=>facts.holds(at, address)),
         granules: [...new Set(granules)].sort() };
 }
 
@@ -61,6 +62,7 @@ function asked(facts, at, probes){
 function plain({ pages, reads = pages, formable = pages, closed, plan }, probes){
     return { pages: [...pages].sort(), reads: [...reads].sort(), formable: [...formable],
         closed, spans: plan.spans, blocks: plan.spans.length,
+        guestBytes: plan.spans.reduce((sum, [start, end])=>sum + end - start, 0),
         holds: probes.map(address=>plan.spans.some(([start, end])=>
             address >= start && address < end)),
         granules: covered([...plan.spans, ...plan.helpers.map(([address, length])=>

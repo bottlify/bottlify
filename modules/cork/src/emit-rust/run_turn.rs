@@ -24,9 +24,10 @@ const NOWHERE: u32 = 0xffff_ffff;
 /// What the host reads (`Turn` in `interp-wasm.js`, in this order).
 #[repr(C)]
 struct Words {
-    /// What translated code retired in all, and what the counter counted, all told.
-    translated: u64,
-    all: u64,
+    /// What translated code retired in all, and what the counter counted, all told: whole numbers
+    /// the host reads at once, exact to 2^53.
+    translated: f64,
+    all: f64,
     /// The counter as it was last added to `all`, and as the last turn left it.
     last: u32,
     left: u32,
@@ -117,12 +118,11 @@ pub unsafe extern "C" fn turn(label: u32, budget: u32, index: u32) -> u32 {
     // The words are read anew: a trap on the way may have entered a turn of its own.
     let words = &mut *turn.words;
     words.moved = (before != words.left) as u32;
-    words.all += after.wrapping_sub(words.last) as u64;
+    words.all += after.wrapping_sub(words.last) as f64;
     words.last = after;
     words.left = after;
     words.retired = retired;
-    words.translated = words.translated.wrapping_add(retired as u64)
-        .wrapping_sub(in_tier as u64);
+    words.translated += retired as f64 - in_tier as f64;
     words.turns = words.turns.wrapping_add(1);
     code
 }

@@ -11,8 +11,13 @@
    "read stored": 1,
    "read uses": 1
   },
+  "layers/graphics/d3d8/first-vertices.js": {
+   "read handed": 1,
+   "read uses": 1
+  },
   "layers/graphics/d3d8/render.js": {
-   "read uses": 10
+   "read handed": 1,
+   "read uses": 11
   },
   "layers/graphics/d3d8/verify-dynamic.js": {
    "read stored": 1,

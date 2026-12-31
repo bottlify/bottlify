@@ -59,7 +59,10 @@ for (const [how, options, local] of PATHS)
                         table.name === 'cpu').metrics;
                 assert.ok(mappings.count >= (local ? SIZES.length : 0),
                     `${mappings.count} mappings`);
-                assert.deepEqual(roomWaits, { count: 0, ms: 0, most: 0, refused: 0 });
+                // A process in a worker of its own tells its numbers alone, without the list.
+                const { standing = [], ...waits } = roomWaits;
+                assert.deepEqual(waits, { count: 0, ms: 0, most: 0, refused: 0 });
+                assert.deepEqual(standing, []);
                 t.diagnostic(`${mappings.count} mappings, ${mappings.ms.toFixed(1)} ms in all,`
                     + ` the longest ${mappings.most.toFixed(1)}, ${mappings.left} left`);
             });

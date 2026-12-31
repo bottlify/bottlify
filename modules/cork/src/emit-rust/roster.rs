@@ -35,10 +35,6 @@ impl Roster {
         self.kinds[0].push(kind) as u32 + self.first
     }
 
-    pub fn set(&mut self, local: u32, kind: u8) {
-        self.kinds[0][(local - self.first) as usize] = kind;
-    }
-
     pub fn kinds(&self) -> Vek<u8> {
         self.kinds[0]
     }

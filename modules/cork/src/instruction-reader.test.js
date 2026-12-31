@@ -11,15 +11,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { memory64 } from './wasm/features.js';
 import { MODE_64, decode } from './decode/decoder.js';
-import { SOURCE_SHA256 } from './interp-rust.bytes.js';
-import { SOURCE_SHA256 as SOURCE_M64 } from './interp-rust-m64.bytes.js';
-import { digestOf } from '../scripts/build-emit-rust.mjs';
-import { INSTRUCTION_READER_BYTES, createInstructionReader, loadInstructionReader }
-    from './instruction-reader.js';
+import { instructionTier } from './testing/instruction-tier.js';
 
-/** What lies on either side of the reader's bytes. */
+/** What lies on either side of the tier's bytes. */
 const GUARD = 256;
 
 /** xorshift32: the same bytes every run. @param {number} seed */
@@ -54,14 +49,9 @@ for (const address of /** @type {const} */ (['i32', 'i64']))
     {
         test(`an instruction of ${bits} bits is read as the decoder in JavaScript reads it, its`
             + ` memory's addresses ${address}`, async()=>{
-            await loadInstructionReader(address);
-            // In a memory64 past 4 GiB, where a run's tables lie once its RAM is as large.
-            const at = address === 'i64' ? 2 ** 32 + 65536 : 65536;
-            const memory = address === 'i64' ? memory64(at + 65536, true)
-                : new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
-            const around = new Uint8Array(memory.buffer, at - GUARD,
-                INSTRUCTION_READER_BYTES + 2 * GUARD).fill(0xa5);
-            const reader = createInstructionReader({ memory, at, bits, address });
+            const { tier, memory, area, end } = await instructionTier(bits, address);
+            const around = [area - GUARD, end].map(at=>
+                new Uint8Array(memory.buffer, at, GUARD).fill(0xa5));
             const next = random(0x1d5 + bits);
             const [bytes, from] = [new Uint8Array(15), bits === 64 ? 0x1_4000_1000 : 0x401000];
             const read = (/** @type {number} */ of)=>bytes[of - from] ?? 0;
@@ -90,19 +80,14 @@ for (const address of /** @type {const} */ (['i32', 'i64']))
                     }
                     const want = told(one);
                     known += want === 'refused' ? 0 : 1;
-                    assert.deepEqual(told(reader(read, from)), want,
+                    assert.deepEqual(told(tier.instructionAt(read, from)), want,
                         Buffer.from(bytes).toString('hex'));
                 }
             }
             assert.ok(known > (bits === 64 ? 20_000 : 30_000) && lost < 500,
                 `${known} known, ${lost} not compared`);
-            assert.ok([...around.subarray(0, GUARD), ...around.subarray(-GUARD)]
-                .every(byte=>byte === 0xa5), 'a byte outside its own');
+            assert.ok(around.every(side=>side.every(byte=>byte === 0xa5)),
+                'a byte outside its own');
         });
     }
 }
-
-test('the reader\'s modules are built from the sources as they are', ()=>{
-    assert.deepEqual([SOURCE_SHA256, SOURCE_M64], [digestOf(), digestOf()],
-        'emit-rust/ changed: run build-emit-rust.mjs');
-});

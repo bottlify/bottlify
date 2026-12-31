@@ -71,8 +71,11 @@ test('asked for, it is loaded once, as a library is brought', async()=>{
     assert.deepEqual(await brought('direct3d9', 'd3d9'), { loaded: ['d3d9'], said: [] });
 });
 
-test('a 64-bit process draws in JavaScript, whose addresses the Rust does not hold', async()=>{
-    assert.deepEqual(await brought(true, 'opengl', { pointerSize: 8 }), { loaded: [], said: [] });
+test('a 64-bit process draws OpenGL in Rust, and Direct3D 9, whose addresses it does not hold,'
+    + ' in JavaScript', async()=>{
+    assert.deepEqual(await brought(true, 'opengl', { pointerSize: 8 }),
+        { loaded: ['opengl'], said: [] });
+    assert.deepEqual(await brought(true, 'd3d9', { pointerSize: 8 }), { loaded: [], said: [] });
 });
 
 test('where it does not load the JavaScript draws, and it is said once', async()=>{

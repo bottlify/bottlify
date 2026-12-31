@@ -11,6 +11,7 @@
  */
 
 import { TIER_SLOT } from '../emit/module.js';
+import { createModuleFlow } from './module-flow.js';
 import { mathImports, slottedMath } from '../emit/math-imports.js';
 import { MATH_SLOT_AT } from './state-places.js';
 import { buildHelpersModule } from '../emit/helpers.js';
@@ -118,6 +119,7 @@ export function createModules(state){
     const recordAt = new RowList(/** @type {RegionRecord | undefined} */ (undefined));
     /** @type {Map<WebAssembly.Instance, Held>} */
     const heldModules = new Map();
+    const flow = createModuleFlow(rt.nowMs);
     let heldBytes = 0;
     /** The most of them since it was last set (a relink's wave, `relinkStep`). */
     let heldMost = 0;
@@ -387,6 +389,7 @@ export function createModules(state){
                     taken: taken.has(instance),
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
+                flow.made(bytes, functions);
                 heldBytes += bytes;
                 heldMost = Math.max(heldMost, heldBytes);
                 takenBytes += held.taken ? bytes : 0;
@@ -462,6 +465,7 @@ export function createModules(state){
         if (held.records.size === 0)
         {
             heldModules.delete(held.instance);
+            flow.gone(held.bytes);
             heldBytes -= held.bytes;
             const key = instanceKeys.get(held.instance);
             if (key !== undefined && batchInstances.get(key) === held.instance)
@@ -796,6 +800,8 @@ export function createModules(state){
         return one.module;
     };
     return {
+        /** What came and went by the half minute (`module-flow.js`). */
+        moduleFlow: ()=>flow.report(heldModules.size, heldBytes),
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
         /** The way into a region by its place in the table, or null (`enterRegion`). */

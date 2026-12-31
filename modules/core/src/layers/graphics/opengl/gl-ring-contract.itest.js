@@ -34,11 +34,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
-import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
+import { TEB64_GL_CONTEXT, TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
+import { glCommandCode } from '../seam/routines/gl-command.js';
+import { GL_SIGNATURES } from './registry.js';
 import { FLAG_SLOW_PATH, GL_BLOCK, GL_DOUBT, GL_RECORD_BYTES as MOST, SHADOW }
     from '../seam/block.js';
 import { pointThread } from '../seam/shadow.js';
-import { commandCode } from '../seam/routines/command.js';
 import { isDraw, whyLeft } from './draws-left.js';
 import { GL_COMMANDS } from './commands.js';
 import { OTHER_NAMES, PROOFS } from './proofs.js';
@@ -48,6 +49,7 @@ import { roomy } from '../../cache/testing.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { portOver, portThrough } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
+import { loadGuestCode } from '../../../system/guest-code.js';
 
 const PROGRAM = 0x8000;
 const TRAP = 0x8e00;
@@ -78,6 +80,9 @@ const KNOWN_GOOD = new Set(['glActiveTexture', 'glActiveTextureARB']);
 const u32 = value=>[
     value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
 ];
+
+/** @param {bigint} value */
+const u64 = value=>new Uint8Array(new BigUint64Array([value]).buffer);
 
 const bits = new DataView(new ArrayBuffer(8));
 /** A float's dword. @param {number} value */
@@ -115,6 +120,33 @@ const floats = values=>values.map(f);
 
 /** @typedef {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} Table */
 
+/** The width of the process whose routines are run: `gl-ring-contract-64.itest.js` asks for 64. */
+const BITS = process.env.BOTTLIFY_GL_RING_BITS === '64' ? 64 : 32;
+await loadGuestCode(BITS);
+/** What the upper half of an argument of 32 bits holds: anything, as a compiler leaves it. */
+const JUNK = 0xdeadbeefn << 32n;
+/** The first four arguments' registers in a 64-bit process, and what a callee keeps there. */
+const PASSED = /** @type {const} */ (['rcx', 'rdx', 'r8', 'r9']);
+const KEPT64 = /** @type {const} */ (['rbx', 'rsi', 'rdi', 'rbp', 'r12', 'r13', 'r14', 'r15']);
+
+/**
+ * A call's arguments as a 64-bit program passes them: a slot each, of the dwords a 32-bit one
+ * pushes.
+ *
+ * @param {string} name @param {number[]} args
+ * @param {number} [wide]  the one that is past 4 GiB
+ * @returns {{ letter: string, value: bigint }[]}
+ */
+const slotsOf = (name, args, wide = -1)=>{
+    let word = 0;
+    return [...GL_SIGNATURES[name].split(':')[1]].map((letter, slot)=>{
+        const low = BigInt(args[word++] >>> 0);
+        return { letter, value: letter === 'd' || letter === 'l' ? low | BigInt(args[word++] >>> 0)
+            << 32n : slot === wide ? low | 1n << 32n
+            : letter === 'p' || letter === 'z' ? low : low | JUNK };
+    });
+};
+
 /**
  * The processor, with every unbroken routine's trap a `hlt`, and the two
  * threads' TEBs.
@@ -123,6 +155,7 @@ const machine = ()=>{
     const host = createCorkHost({ memoryBudget: testAccount(),
         memorySize: 16 * 1024 * 1024, trapPort: 0xb077, entryVector: 0x7000,
         initialStack: STACK, engine: cork, cork: { sliceMs: Infinity },
+        ...BITS === 64 ? { bits: /** @type {64} */ (64) } : {},
     });
     host.writePhysical(TRAP, new Uint8Array([0xf4]));
     host.writePhysical(0x7000, new Uint8Array(u32(PROGRAM)));
@@ -137,22 +170,84 @@ const machine = ()=>{
     /** @type {Map<string, Uint8Array>} */
     const routines = new Map();
     /**
+     * The same of a 64-bit process's: four arguments in registers, a float's an XMM's, the rest
+     * past the home space, the thread's TEB behind GS.
+     *
+     * @param {string} name @param {number[]} args @param {number} thread
+     * @param {number} [wide]  as `slotsOf`'s
+     * @returns {number[] | null}
+     */
+    const run64 = (name, args, thread, wide)=>{
+        const slots = slotsOf(name, args, wide);
+        const top = STACK - 0x100;
+        host.writePhysical(PROGRAM, new Uint8Array([0xe8, ...u32(ROUTINE - (PROGRAM + 5) | 0),
+            0xf4]));
+        host.writePhysical(top - 0x40, new Uint8Array(0x100).fill(0xcc));
+        // The word a routine reads there is the one the libraries write where a 32-bit TEB has it.
+        state.setUint32(layout.gsBase, TEBS[thread] - TEB64_GL_CONTEXT + TEB_GL_CONTEXT, true);
+        state.setUint32(layout.gsBase + 4, 0, true);
+        PASSED.forEach(register=>host.writeReg64(register, 0x1111111122222222n));
+        slots.forEach(({ letter, value }, slot)=>{
+            const halves = u64(value);
+            if (slot >= PASSED.length)
+            {
+                host.writePhysical(top + 8 * slot, halves);
+            }
+            else if (letter === 'f' || letter === 'd')
+            {
+                host.writeXmm(slot, [...new Uint32Array(halves.buffer), 0x33333333, 0x44444444]);
+            }
+            else
+            {
+                host.writeReg64(PASSED[slot], value);
+            }
+        });
+        KEPT64.forEach((register, k)=>host.writeReg64(register, 0x0b0b0b0b00000000n + BigInt(k)));
+        host.writeReg64('rip', BigInt(PROGRAM));
+        host.writeReg64('rsp', BigInt(top));
+        runToHalt(host);
+        KEPT64.forEach((register, k)=>assert.equal(host.readReg64(register),
+            0x0b0b0b0b00000000n + BigInt(k), `${name} keeps ${register}`));
+        if (Number(host.readReg64('rip')) === TRAP + 1)
+        {
+            assert.equal(Number(host.readReg64('rsp')), top - 8,
+                `${name} leaves its trap the frame it was called with`);
+            // As it came: a register each, whole.
+            slots.forEach(({ letter, value }, slot)=>{
+                const found = slot >= PASSED.length
+                    ? new BigUint64Array(host.readPhysical(top + 8 * slot, 8).slice().buffer)[0]
+                    : letter === 'f' || letter === 'd'
+                        ? new BigUint64Array(new Uint32Array(host.readXmm(slot)).buffer)[0]
+                        : host.readReg64(PASSED[slot]);
+                assert.equal(found, value, `${name} leaves its trap argument ${slot}`);
+            });
+            return args;
+        }
+        assert.equal(Number(host.readReg64('rip')), PROGRAM + 6, `${name} returned`);
+        assert.equal(Number(host.readReg64('rsp')), top, `${name} gave the stack back`);
+        return null;
+    };
+    /**
      * Runs the routine the seam places for `name` on `thread`, with `args`
      * pushed as a program pushes them: the words the trap found on the stack
      * when the routine left the call to it, or null when it took the call.
      *
      * @param {string} name @param {number[]} args @param {number} thread
+     * @param {number} [wide]  a 64-bit process's argument past 4 GiB
      * @returns {number[] | null}
      */
-    const run = (name, args, thread)=>{
+    const run = (name, args, thread, wide = -1)=>{
         let routine = routines.get(name);
         if (!routine)
         {
-            routine = commandCode(ROUTINE, TRAP, { ...GL_COMMANDS.COMMANDS[name],
-                slot: GL_COMMANDS.commandSlot(name), thread: true });
+            routine = glCommandCode(ROUTINE, TRAP, name, BITS);
             routines.set(name, routine);
         }
         host.writePhysical(ROUTINE, routine);
+        if (BITS === 64)
+        {
+            return run64(name, args, thread, wide);
+        }
         /** @type {number[]} */
         const code = [];
         for (const value of [...args].reverse())
@@ -264,6 +359,13 @@ const pair = processor=>{
     const direct = library(SCRATCH.direct, false);
     const ring = library(SCRATCH.ring, true);
     host.writePhysical(TEBS[0] + TEB_GL_CONTEXT, new Uint8Array(4));
+    for (const teb of TEBS)
+    {
+        // Each block names itself, where its width has it.
+        const wide = teb - TEB64_GL_CONTEXT + TEB_GL_CONTEXT;
+        host.writePhysical(BITS === 64 ? wide + 0x30 : teb + 0x18,
+            BITS === 64 ? u64(BigInt(wide)) : Uint8Array.from(u32(teb)));
+    }
     /** Each library's context, current on the first thread. @type {number[]} */
     const handles = [];
     for (const side of [direct, ring])
@@ -659,6 +761,28 @@ const drawable = ({ client = false, elements = false } = {})=>(/** @type {Gl} */
     }
 };
 
+/**
+ * Positions `stride` bytes apart in the program's memory, and colours as far apart that begin
+ * `colours` bytes past the first.
+ *
+ * @param {number} stride @param {number} colours
+ */
+const apart = (stride, colours)=>(/** @type {Gl} */ gl)=>{
+    const bytes = new Uint8Array(colours + 304 * stride);
+    const view = new DataView(bytes.buffer);
+    for (let vertex = 0; vertex < 304; vertex++)
+    {
+        [[-1, -1, 0], [3, -1, 0], [-1, 3, 0]][vertex % 3].forEach((value, k)=>
+            view.setFloat32(vertex * stride + k * 4, value, true));
+        view.setUint32(colours + vertex * stride, 0x9e3779b1 * (vertex + 1), true);
+    }
+    const at = gl.put(bytes);
+    gl('glVertexPointer', 3, GL.FLOAT, stride, at);
+    gl('glColorPointer', 4, GL.UNSIGNED_BYTE, stride, at + colours);
+    gl('glEnableClientState', GL.VERTEX_ARRAY);
+    gl('glEnableClientState', GL.COLOR_ARRAY);
+};
+
 /** Three indices as shorts, bytes and ints. */
 /** A texture of 4 by 4, bound, and a colour to copy into it. @param {Gl} gl */
 const COPIED = gl=>{
@@ -1051,6 +1175,20 @@ const CASES = {
             error: GL.NO_ERROR },
         { label: 'from the program\'s memory', args: [GL.TRIANGLES, 0, 3],
             before: drawable({ client: true }), error: GL.NO_ERROR },
+        { label: 'vertices with a colour each between them, the second one on',
+            args: [GL.TRIANGLES, 1, 3], before: apart(16, 12), error: GL.NO_ERROR },
+        { label: 'arrays past a page of each other', args: [GL.TRIANGLES, 0, 3],
+            before: apart(12, 5000), error: GL.NO_ERROR },
+        { label: 'more than a page', args: [GL.TRIANGLES, 0, 300], before: apart(16, 12),
+            error: GL.NO_ERROR },
+        { label: 'none', args: [GL.TRIANGLES, 0, 0], before: drawable({ client: true }),
+            error: GL.NO_ERROR },
+        { label: 'less than none from the program\'s memory', args: [GL.TRIANGLES, 0, -1],
+            before: drawable({ client: true }), error: GL.INVALID_VALUE },
+        { label: 'from before the first', args: [GL.TRIANGLES, -1, 3],
+            before: drawable({ client: true }), error: GL.INVALID_VALUE },
+        { label: 'from the program\'s memory in a mode there is not', args: [BAD, 0, 3],
+            before: drawable({ client: true }), error: GL.INVALID_ENUM },
         { label: 'a negative count', args: [GL.TRIANGLES, 0, -1], before: drawable(),
             error: GL.INVALID_VALUE },
         { label: 'a mode there is not', args: [BAD, 0, 3], before: drawable(),
@@ -1728,6 +1866,52 @@ function sequence(steps){
 /** A float's bytes, as a getter writes it. @param {number[]} values */
 const floatBytes = values=>[...new Uint8Array(new Float32Array(values).buffer)];
 
+test('a pointer or a size past 4 GiB is the host\'s, and one a record copies from may be anywhere',
+    { skip: BITS === 32 }, ()=>{
+        const processor = machine();
+        pair(processor);
+        for (const [name, args, wide] of /** @type {[string, number[], number][]} */ ([
+            ['glVertexAttribPointerARB', [0, 4, GL.FLOAT, 0, 0, 0x40], 5],
+            ['glVertexPointer', [3, GL.FLOAT, 0, 0x40], 3],
+            ['glBufferDataARB', [GL.ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW], 1],
+            ['glBufferSubDataARB', [GL.ARRAY_BUFFER, 0, 16, DATA], 1],
+            ['glDrawElements', [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 0], 3]]))
+        {
+            assert.deepEqual(processor.run(name, args, 0, wide), args, `${name}, argument ${wide}`);
+        }
+        assert.equal(processor.run('glVertexAttribPointerARB', [0, 4, GL.FLOAT, 0, 0, 0x40], 0),
+            null, 'below them, the ring\'s');
+    });
+
+test('a draw from the program\'s memory is the ring\'s and draws what lay there at its call, the'
+    + ' arrays set by a routine, once by the host, or as an attribute', ()=>{
+    const corners = new Uint8Array(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]).buffer);
+    /** @param {number} colour */
+    const vertices = colour=>Uint8Array.from([...corners,
+        ...new Array(3).fill([colour, 255 - colour, 7, 255]).flat()]);
+    const colours = DATA + corners.length;
+    const drawn = [40, 90, 160].map(colour=>/** @type {Step} */ ({ ring: 'glDrawArrays',
+        args: [GL.TRIANGLES, 0, 3], data: vertices(colour), expect: 'taken' }));
+    for (const from of /** @type {const} */ (['ring', 'host']))
+    {
+        /** @param {string} name @param {number[]} args @returns {Step} */
+        const set = (name, args)=>(from === 'ring' ? { ring: name, args, expect: 'taken' }
+            : { host: name, args });
+        for (const pointed of [set('glVertexPointer', [3, GL.FLOAT, 0, DATA]),
+            set('glVertexAttribPointerARB', [0, 3, GL.FLOAT, 0, 0, DATA])])
+        {
+            const { wrong, answers } = sequence([pointed,
+                set('glColorPointer', [4, GL.UNSIGNED_BYTE, 0, colours]),
+                set('glEnableClientState', [GL.VERTEX_ARRAY]),
+                set('glEnableClientState', [GL.COLOR_ARRAY]),
+                ...drawn, { host: 'glFlush', data: vertices(255) }, drawn[0],
+                { host: 'glGetError', data: vertices(255) }]);
+            assert.deepEqual(wrong, [], `set by the ${from}`);
+            assert.equal(answers.at(-1), GL.NO_ERROR);
+        }
+    }
+});
+
 test('a getter after calls the ring took sees them, and the first error is the one kept', ()=>{
     const colour = [0.25, 0.5, 0.75, 1];
     const { wrong, answers } = sequence([
@@ -1982,7 +2166,14 @@ function arraysProgram(random, length){
                     bound.element ? 0 : 'data'], data: data(own) },
             ]);
         },
-        arrays: ()=>({ ring: 'glDrawArrays', args: [GL.TRIANGLES, 0, 3] }),
+        // Of colours the next step writes over.
+        arrays: ()=>{
+            const bytes = data();
+            bytes.subarray(COLOURS, COORDS).forEach((unused, i, colours)=>{
+                colours[i] = Math.floor(random() * 256);
+            });
+            return { ring: 'glDrawArrays', args: [GL.TRIANGLES, 0, 3], data: bytes };
+        },
         store: ()=>(bound.array
             ? { ring: 'glBufferSubDataARB', args: [GL.ARRAY_BUFFER, 0, 36, 'data'],
                 data: data([...new Uint8Array(new Float32Array(Array.from({ length: 9 },
@@ -2317,8 +2508,9 @@ function parametersProgram(random, length, calm){
     return steps;
 }
 
+// A 32-bit process's routines alone keep that.
 test('parameters written with what they hold make no record, and each holds what it would',
-    { timeout: 300000 }, ()=>{
+    { timeout: 300000, skip: BITS === 64 }, ()=>{
         let left = 0;
         let forgotten = 0;
         for (let seed = 1; seed <= 60; seed++)
@@ -2937,7 +3129,7 @@ const BETWEEN = {
 
 for (const [what, between] of Object.entries(BETWEEN))
 {
-    test(`a parameter is written again where ${what}`, ()=>{
+    test(`a parameter is written again where ${what}`, { skip: BITS === 64 }, ()=>{
         const again = [write('Env', ONE), write('Local', ONE), write('Env', ONE),
             write('Local', ONE)];
         /** @type {Step[]} */

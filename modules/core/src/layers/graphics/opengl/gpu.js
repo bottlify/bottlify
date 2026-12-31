@@ -78,6 +78,7 @@ import {
     lockedFor, LockedReads, packVertices, indexBounds, scanIndices, ScannedIndices, topologyOf,
     vertexRange,
 } from './gpu-layout.js';
+import { FrameTexels, SMALL_TEXELS } from './frame-texels.js';
 import { KEPT_FRAMES, indexKind } from './kept-ranges.js';
 import { createGlGeometry } from './gpu-geometry.js';
 import { TESS_DRAW_ENTRIES, createGlTessellation } from './gpu-tessellation.js';
@@ -420,6 +421,11 @@ const CHECKED_BYTES = 1 << 18;
 const OPEN_CUTS = 8;
 /** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
 const KEPT_SPARE_BYTES = 8 << 20;
+/**
+ * And the frames each waits. Lists whose lengths move every frame ask for one of a size now and
+ * then: given back sooner, one was made and another destroyed several times a second for ever.
+ */
+export const KEPT_SPARE_FRAMES = 1200;
 
 /** The bytes a check compares at once: what the program had is kept as a hash a block. */
 const CHECK_BLOCK = 16;
@@ -977,6 +983,7 @@ export function createGpuRenderer(services){
             texelStore.drop(recording.texels[k]);
         }
         recording.texels = NO_ITEMS;
+        recording.small.replayed();
         recording.uniforms.release();
     };
     /**
@@ -1153,7 +1160,9 @@ export function createGpuRenderer(services){
      *     once it has been replayed and counted
      * @property {string[]} texels  the keys of what its uploads and depth writes keep in
      *     the store until it is replayed (`keptForReplay`)
-     * @property {number} bytes  what the store keeps for it
+     * @property {import('./frame-texels.js').FrameTexels} small  those of its small uploads
+     * @property {number} smalls  how many
+     * @property {number} bytes  what is kept for it
      * @property {number} held  the bytes it held when it was sent, -1 until then (`waiting`)
      * @property {number} cut  the number of its cut, had since it was opened
      * @property {number} aside  the backend's count of what was let go of, as it was opened
@@ -2494,7 +2503,45 @@ export function createGpuRenderer(services){
             send(request, 0, height, data, from, stride !== rowBytes ? stride : undefined);
             return;
         }
+        if (data && rows * rowBytes <= SMALL_TEXELS && recording.small.take(rows * rowBytes))
+        {
+            uploadSmall(recording, request, data, from, pitch, rowBytes, rows);
+            return;
+        }
         uploadWritten(recording, ordered, request, data, from, pitch, rowBytes, rows, opaque);
+    };
+    /**
+     * A command of an upload whose texels the frame's own room has (`FrameTexels`), one of a frame
+     * before filled again.
+     *
+     * @param {Recording} recording @param {any} request @param {Uint8Array} data
+     * @param {number} from @param {number} pitch @param {number} rowBytes @param {number} rows
+     */
+    const uploadSmall = (recording, request, data, from, pitch, rowBytes, rows)=>{
+        const { small } = recording;
+        const room = /** @type {import('./frame-texels.js').Held} */ (small.room);
+        putRows(room.bytes, small.at, rowBytes, data, from, pitch, rowBytes, rows);
+        recording.bytes += rows * rowBytes;
+        recording.smalls++;
+        const command = spareUploads.pop() ?? { kind: 'upload', key: '', room: null, upload: {
+            texture: null, format: '', mipLevel: 0, width: 0, height: 0, depthOrArrayLayers: 1,
+            origin: { x: 0, y: 0, z: 0 }, encode: undefined, blocks: undefined, staging: true,
+            data: null, offset: 0 } };
+        command.room = room;
+        const { upload } = command;
+        upload.texture = request.texture;
+        upload.format = request.format;
+        upload.mipLevel = request.mipLevel;
+        upload.width = request.width;
+        upload.height = request.height;
+        upload.depthOrArrayLayers = request.depthOrArrayLayers ?? 1;
+        upload.origin.x = request.origin.x;
+        upload.origin.y = request.origin.y;
+        upload.origin.z = request.origin.z;
+        upload.encode = request.encode;
+        upload.blocks = request.blocks;
+        upload.offset = small.at;
+        recording.commands.push(command);
     };
     /**
      * A room of the run's cache for a piece of a level on its way up, while `work` has it; with
@@ -2599,7 +2646,7 @@ export function createGpuRenderer(services){
                 recording.commands.push({ kind: 'upload', upload: { ...request, height,
                     depthOrArrayLayers: layer < 0 ? layers : 1, origin: { x: origin.x,
                         y: origin.y + y, z: origin.z + Math.max(0, layer) }, staging: true },
-                key });
+                key, room: null });
             });
             return;
         }
@@ -3754,6 +3801,8 @@ export function createGpuRenderer(services){
     const spareRecordings = [];
     /** Copies of replayed recordings, for the next copies to fill. @type {any[]} */
     const spareCopies = [];
+    /** And of its small uploads, for the next (`uploadSmall`). @type {any[]} */
+    const spareUploads = [];
     /** The pipeline that copies into each format. @type {Map<string, Promise<any>>} */
     const copyPipelines = new Map();
     /**
@@ -3772,10 +3821,16 @@ export function createGpuRenderer(services){
      * @param {Recording} recording
      */
     const freeRecording = recording=>{
-        for (let k = 0; recording.copies > 0 && k < recording.commands.length; k++)
+        for (let k = 0; k < recording.commands.length
+            && (recording.copies > 0 || recording.smalls > 0); k++)
         {
             const command = recording.commands.items[k];
-            if (command.own)
+            if (command.kind === 'upload' && command.room !== null)
+            {
+                command.room = command.upload.texture = null;
+                spareUploads.push(command);
+            }
+            else if (command.own)
             {
                 // The textures it named are not held for the next copy.
                 command.target = command.source = null;
@@ -3805,7 +3860,7 @@ export function createGpuRenderer(services){
         {
             recording = spareRecordings.pop() ?? /** @type {Recording} */ (
                 /** @type {unknown} */ ({ commands: new CommandList(), draws: [],
-                    pipelines: new CommandList() }));
+                    pipelines: new CommandList(), small: new FrameTexels(services.holds) }));
             recording.context = context;
             recording.drawn = 0;
             recording.id = nextFrame++;
@@ -3827,6 +3882,7 @@ export function createGpuRenderer(services){
             recording.conditions = NO_ITEMS;
             recording.ending = null;
             recording.texels = NO_ITEMS;
+            recording.smalls = 0;
             recording.uniforms = backend.recordUniforms();
             recording.bytes = 0;
             recording.held = -1;
@@ -7300,14 +7356,14 @@ export function createGpuRenderer(services){
         }
         buffer.sparedIn = stats.frames;
     };
-    /** Gives back the spares that waited as long as a range is kept (`KEPT_FRAMES`) for none. */
+    /** Gives back the spares that waited `KEPT_SPARE_FRAMES` for none. */
     const releaseSpares = ()=>{
         // By their places: an iterator would make an object for each.
         let stay = 0;
         for (let index = 0; index < keptSpares.length; index++)
         {
             const buffer = keptSpares[index];
-            if (stats.frames - buffer.sparedIn < KEPT_FRAMES)
+            if (stats.frames - buffer.sparedIn < KEPT_SPARE_FRAMES)
             {
                 keptSpares[stay++] = buffer;
                 continue;
@@ -8565,6 +8621,12 @@ export function createGpuRenderer(services){
     /** @param {any} command */
     const uploadKept = command=>readKept(command.key,
         (/** @type {any} */ data)=>backend.uploadTexture({ ...command.upload, data }));
+    /** @param {any} command  `uploadSmall`'s */
+    const uploadHeldSmall = ({ upload, room })=>{
+        upload.data = room.bytes;
+        backend.uploadTexture(upload);
+        upload.data = null;
+    };
     /** @param {any} frame @param {any} command @param {any} pipeline */
     const writeDepthKept = (frame, command, pipeline)=>readKept(command.key,
         (/** @type {any} */ words)=>frame.writeDepth(command.surface, words, pipeline));
@@ -8807,7 +8869,7 @@ export function createGpuRenderer(services){
                     // Read where the store keeps it: the staging copy is made
                     // before the call returns. A staged copy closes the pass
                     // it lands in.
-                    uploadKept(command);
+                    command.room === null ? uploadKept(command) : uploadHeldSmall(command);
                     pass = null;
                     continue;
                 }

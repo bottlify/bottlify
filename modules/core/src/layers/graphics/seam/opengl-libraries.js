@@ -14,7 +14,7 @@
 import { ARGUMENT_WORDS, declarationOf } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
 import { GL_COMMANDS } from '../opengl/commands.js';
-import { commandCode } from './routines/command.js';
+import { glCommandCode, trapJump } from './routines/gl-command.js';
 
 /** @typedef {import('../opengl/pixelformat.js').PixelFormatInput} PixelFormatInput */
 
@@ -70,21 +70,20 @@ export function createOpenglLibraries(services){
         // the ring of the calling thread's context (`opengl/commands.js`),
         // falling back on the same handler when it has none or no room. They run
         // unbroken: another thread's entry into the host may read what they write.
-        for (const [name, shape] of Object.entries(GL_COMMANDS.COMMANDS))
+        for (const name of Object.keys(GL_COMMANDS.COMMANDS))
         {
             const entry = openglEntries[name];
-            Object.assign(entry, {
-                unbroken: true,
+            /** @param {32 | 64} bits */
+            const placed = bits=>
                 /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
-                code: builder=>{
-                    const trap = builder.register({ ...entry, code: undefined,
+                builder=>{
+                    const trap = builder.register({ ...entry, code: undefined, long: undefined,
                         convention: 'stdcall', lastError: false });
-                    const code = commandCode(0, 0,
-                        { ...shape, slot: GL_COMMANDS.commandSlot(name), thread: true });
-                    builder.jump(code.length - 4, trap);
+                    const code = glCommandCode(0, 0, name, bits);
+                    builder.jump(trapJump(name, bits, code), trap);
                     return code;
-                },
-            });
+                };
+            Object.assign(entry, { unbroken: true, code: placed(32), long: placed(64) });
         }
         return openglEntries;
     };

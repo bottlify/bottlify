@@ -93,11 +93,13 @@ import { refreshOf } from '../../win32/user32/display.js';
  *        The clock the display's raster runs on, in milliseconds; the host's
  *        when none is given.
  * @param {() => number} [deps.refresh]
+ * @param {(listener: () => void) => void} [deps.onModeSet]  Has it told as the
+ *     display's mode is set.
  *        The display's rate, in hertz: what its raster and a beat-synced
  *        Present run at and its current mode reports. REFRESH_HZ when none
  *        is given.
  * @param {() => void} [deps.presented]  Told of every frame a Direct3D 8 or 9 device presents.
- * @param {(deadline: number, result: number) => any} [deps.waitUntil]
+ * @param {(deadline: number, result: number | Promise<number>) => any} [deps.waitUntil]
  *        Stops the calling thread until that time of `now`'s clock, where its
  *        call answers `result`: how a Direct3D 8 or 9 Present waits for the
  *        blank. Absent, a Present answers at once.
@@ -151,6 +153,7 @@ export function sharedServices(deps, report){
         ...report,
         now: deps.now ?? (()=>performance.now()),
         refresh: deps.refresh ?? (()=>refreshOf(screen())),
+        onModeSet: deps.onModeSet,
         schedule: deps.schedule ?? ((/** @type {number} */ ms, /** @type {() => void} */ run)=>{
             setTimeout(run, ms);
         }),

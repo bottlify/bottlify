@@ -142,15 +142,18 @@ const FRAMES_AHEAD = 3;
  * than one.
  *
  * @param {{ blankAt: (at: number) => number, period: () => number }} raster
+ * @param {(deadline: number, answer: number | Promise<number>) => any} [waitUntil]  a call
+ *     answered at a moment of the clock, or once its answer has come where that is later;
+ *     without it none is held
  */
-export function createPresentQueue(raster){
+export function createPresentQueue(raster, waitUntil){
     /** The blanks the frames not yet shown are shown at, the oldest first. @type {number[]} */
     const waiting = [];
     /** The blank the last frame is shown at. */
     let last = -Infinity;
     /** What a report says of the queue: Presents, those that stopped, and for how long. */
     const counted = { presents: 0, waits: 0, waitedMs: 0, worstMs: 0, interval: 0 };
-    return {
+    const queue = {
         /** What the queue did, and the rate and interval it did it at. */
         diagnostics: ()=>({ ...counted, waitedMs: Math.round(counted.waitedMs),
             worstMs: Math.round(counted.worstMs * 10) / 10,
@@ -190,5 +193,23 @@ export function createPresentQueue(raster){
             }
             return wait;
         },
+        /**
+         * What a Present or a swap answers, held to the display. Its frame is marked here at
+         * the call, one whose answer is still to come as any other: the device held that one
+         * for the GPU, a few milliseconds and no blank, and unmarked such frames were shown
+         * faster than the display.
+         *
+         * @param {number | Promise<number>} answer @param {number} at @param {number} interval
+         * @returns {any}
+         */
+        held(answer, at, interval){
+            if (!waitUntil)
+            {
+                return answer;
+            }
+            const wait = queue.present(at, interval);
+            return wait > 0 ? waitUntil(at + wait, answer) : answer;
+        },
     };
+    return queue;
 }

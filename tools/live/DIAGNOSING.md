@@ -30,6 +30,10 @@ the executor waiting for answers and the process busy answering are one cost see
 sides. A slow frame is one thread working and the others waiting for it; find which. No
 restart with fewer cores is needed to see it.
 
+`live.mjs modules` says of each executor how many wasm modules were made and let go by the half
+minute, and which regions it is in with the nanoseconds an instruction of each: one several times
+slower than the rest is code the engine has not compiled.
+
 `live.mjs phases` gives each process over a window: the frames shown, each executor's time in
 slices, waiting for answers and idle, each thread's time and where it was placed, and the
 engine thread's phases:

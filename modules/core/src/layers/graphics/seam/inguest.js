@@ -17,6 +17,7 @@
  *   host's last answer was that (`SHADOW.COOPERATIVE`); a lost device is the
  *   host's.
  * - GetSoftwareVertexProcessing answers what the device's block keeps (`SHADOW.SOFTWARE`).
+ * - GetDisplayMode answers the mode the host last answered with, till it moves (`SHADOW.MODE`).
  * - An event query is signalled as soon as it is issued, as the device has
  *   it: its Issue and its GetData take nothing from the host. An occlusion
  *   query's count is the GPU's: once the host has asked for it, a poll is
@@ -68,6 +69,8 @@ const FLAG_SLOW_PATH = 1;
 const CREATION = 5544;
 /** `SHADOW.SOFTWARE`. */
 const SOFTWARE = 5576;
+/** `SHADOW.MODE`. */
+const MODE = 5924;
 
 /**
  * HRESULT TestCooperativeLevel(this)
@@ -113,6 +116,47 @@ export function GetCreationParameters({ u32, setU32, host, pointerBytes }, self,
     {
         setU32(out + 12, u32(block + CREATION + 12));
     }
+    return 0;
+}
+
+/**
+ * HRESULT GetDisplayMode(this, UINT chain, D3DDISPLAYMODE *out) of Direct3D 9, from the device's
+ * block (`SHADOW.MODE`). Another chain, a null pointer and a mode not written are the host's.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} chain @param {ptr} out
+ * @returns {u32}
+ */
+export function GetDisplayMode({ u32, setU32, host, pointerBytes }, self, chain, out){
+    const block = u32(self + pointerBytes);
+    if (chain !== 0 || out === 0 || block === 0 || u32(block + MODE + 12) === 0)
+    {
+        return host();
+    }
+    setU32(out, u32(block + MODE));
+    setU32(out + 4, u32(block + MODE + 4));
+    setU32(out + 8, u32(block + MODE + 8));
+    setU32(out + 12, u32(block + MODE + 12));
+    return 0;
+}
+
+/**
+ * The same of Direct3D 8, whose device has one chain.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out
+ * @returns {u32}
+ */
+export function GetDisplayMode8({ u32, setU32, host, pointerBytes }, self, out){
+    const block = u32(self + pointerBytes);
+    if (out === 0 || block === 0 || u32(block + MODE + 12) === 0)
+    {
+        return host();
+    }
+    setU32(out, u32(block + MODE));
+    setU32(out + 4, u32(block + MODE + 4));
+    setU32(out + 8, u32(block + MODE + 8));
+    setU32(out + 12, u32(block + MODE + 12));
     return 0;
 }
 

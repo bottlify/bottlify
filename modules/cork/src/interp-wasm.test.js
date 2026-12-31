@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Fault, Unsupported, blockState, interpret } from './interp.js';
 import {
-    HOT_SLOTS, INSTRUCTION_READER_AT, WASM_INTERPRETER_AREA, WasmExit,
+    HOT_SLOTS, TIER_OWN_AT, WASM_INTERPRETER_AREA, WasmExit,
     createWasmInterpreter,
 } from './interp-wasm.js';
 import { digestOf } from '../scripts/build-emit-rust.mjs';
@@ -452,7 +452,7 @@ test('the module is instantiated at the tier\'s first run, not when the tier is 
     // Its data and stack live in the page below RAM, past the state block, or in the area past
     // the counts: a tier made and never run has written nothing there.
     const own = [m.bytes.subarray(512, m.layout.ramBase), m.bytes.subarray(
-        m.area + INSTRUCTION_READER_AT, m.area + WASM_INTERPRETER_AREA)];
+        m.area + TIER_OWN_AT, m.area + WASM_INTERPRETER_AREA)];
     const touched = ()=>own.some(bytes=>bytes.some(byte=>byte !== 0));
     assert.ok(!touched(), 'nothing of the module yet');
     assert.equal(m.tier.retired(), 0);

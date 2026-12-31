@@ -40,6 +40,7 @@ test('what was given out is told with who held it as it grew, and stays told onc
             assert.ok(given.most.cache >= 12 * MIB, `${given.most.cache}`);
             const { atBytes, frames, cache, placed, taken, free } = given.most;
             assert.equal(atBytes, given.bytes);
+            assert.deepEqual([given.heldBackBytes, given.letOut], [0, []], 'no `resident` asked');
             assert.equal(frames + cache + placed + taken + free, atBytes, 'every page has one');
             names.forEach(name=>run.reader.drop(name));
             const after = told();

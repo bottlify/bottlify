@@ -1022,17 +1022,20 @@ class ResourceSurface {
     #dc = null;
     /** @type {SurfaceDesc | null} */
     #desc = null;
+    /** @type {number | null} */
+    #base;
 
     /**
      * @param {SurfaceOptions} how @param {number} width @param {number} height
-     * @param {number} base @param {any} container @param {number} place
+     * @param {number | null} base  null where its texture has no storage yet (`unkept`)
+     * @param {any} container @param {number} place
      */
     constructor(how, width, height, base, container, place){
         this.#how = how;
         this.#width = width;
         this.#height = height;
         this.#locks = how.locks ?? new SurfaceLocks();
-        this.base = base;
+        this.#base = base;
         this.pitch = pitchFor(how, width);
         /** As a texture's. */
         this.lines = pixelRowsTaken(how.format) ? 1 : FORMAT_INFO[how.format]?.blockSize ?? 1;
@@ -1052,6 +1055,12 @@ class ResourceSurface {
 
     get destroyed(){
         return this.counter.destroyed;
+    }
+
+    /** Where its texels lie: a texture with no storage makes it for this. */
+    get base(){
+        return this.#base ??= /** @type {number} */ (this.container.levelBase(
+            Math.floor(this.place / this.container.levels), this.place % this.container.levels));
     }
 
     /** Which of the five shapes this is: what a copy or a fill may do depends on it. */
@@ -1262,9 +1271,10 @@ const blankMove = ()=>({ from: 0, to: 0, rowBytes: 0, rows: 0, fromPitch: 0, toP
  * @param {Surface} source @param {LockRectangle} rect
  * @param {Surface} destination @param {{ x: number, y: number }} point
  * @param {SurfaceMove} [move]  filled, one of its own if absent
+ * @param {boolean} [placed]  false where the destination has no storage: `to` is then 0
  * @returns {SurfaceMove}
  */
-export function rectMoveOf(source, rect, destination, point, move = blankMove()){
+export function rectMoveOf(source, rect, destination, point, move = blankMove(), placed = true){
     source.GetDesc(DESCRIBED);
     const from = /** @type {SurfaceDesc} */ (DESCRIBED.desc);
     destination.GetDesc(DESCRIBED);
@@ -1276,8 +1286,8 @@ export function rectMoveOf(source, rect, destination, point, move = blankMove())
     const toPitch = destination.pitch ?? surfacePitch(to.Format, to.Width);
     move.from = source.base + Math.floor(rect.top / block) * fromPitch
         + Math.floor(rect.left / block) * blockBytes;
-    move.to = destination.base + Math.floor(point.y / block) * toPitch
-        + Math.floor(point.x / block) * blockBytes;
+    move.to = placed ? destination.base + Math.floor(point.y / block) * toPitch
+        + Math.floor(point.x / block) * blockBytes : 0;
     // From the block the left edge falls in to the one the right edge
     // ends in: a rectangle that starts inside a block covers one more
     // than its width alone says.
@@ -1571,6 +1581,7 @@ export function levelExtent(size, level){
  *     Gives a level's storage back when the last reference goes. Absent in a
  *     build whose storage is a fabricated address rather than guest memory.
  * @property {boolean} [tight]  Its one level is the program's memory, its rows tight.
+ * @property {boolean} [unkept]  Made without storage (`kept`).
  * @property {(texture: any, base: number) => void} [redirtied]  Told of a dirty region the
  *     program added, by where the chain of levels it is of lies.
  * @property {boolean} [cube]
@@ -1656,8 +1667,8 @@ class ResourceTexture {
         // Every face's block as the texture is made. A renderer takes the top
         // level's at once and the others at the first draw that samples them; a
         // device made without one would place them later, and elsewhere, than its
-        // twin with one (`remote/replay.js`) is given them.
-        this.#chainOf(0);
+        // twin with one (`remote/replay.js`) is given them. One `unkept` has none.
+        how.unkept === true || this.#chainOf(0);
         // Where guest code may count its references (`ReferenceCount.place`): its device's from
         // now on, as one with no room for its bytes is no resource.
         this.counter = new SharedCount(how.count(), this);
@@ -1733,6 +1744,7 @@ class ResourceTexture {
      * and loads it again, for ever.
      */
     retire(){
+        this.#resume();
         if (this.#block)
         {
             this.#how.free?.(this.#block);
@@ -1743,6 +1755,29 @@ class ResourceTexture {
 
     /** Its top level whole, once an update asked for it. @type {LockRectangle | null} */
     #all = null;
+    /** Told once it is written again, or goes (`carried`). @type {((bytes: number) => void) | null} */
+    #resumed = null;
+    /**
+     * An update carried it, and unless the program writes it again it is a copy of what the
+     * GPU has.
+     *
+     * @param {(bytes: number) => void} idle  told its bytes, once until it is written again
+     * @param {(bytes: number) => void} resumed  told them then, or as it goes
+     */
+    carried(idle, resumed){
+        if (this.#resumed === null)
+        {
+            this.#resumed = resumed;
+            idle(this.#faceBytes * this.#faces);
+        }
+    }
+
+    #resume(){
+        const told = this.#resumed;
+        this.#resumed = null;
+        told?.(this.#faceBytes * this.#faces);
+    }
+
     /** @returns {LockRectangle} the whole top level */
     #whole(){
         return this.#all ??= Object.freeze({ left: 0, top: 0, right: this.#how.width,
@@ -1811,7 +1846,10 @@ class ResourceTexture {
             checksRectsInEveryPool: strict,
             clearsFailedLock: strict,
             locks: new SurfaceLocks(),
-            dirtied: (place, rect)=>this.#levelWritten(place, rect),
+            dirtied: (place, rect)=>{
+                this.#resume();
+                this.#levelWritten(place, rect);
+            },
             unlocked: (place, flags, rect)=>this.#unlocked?.(place, flags, rect),
         };
     }
@@ -1834,7 +1872,8 @@ class ResourceTexture {
         const place = this.#placeOf(face, level);
         return place < 0 ? null : this.#surfaces[place] ??= new ResourceSurface(
             this.#surfaceHow ??= this.#surfaceOptions(), levelExtent(this.#how.width, level),
-            levelExtent(this.#how.height, level), this.levelBase(face, level), this, place);
+            levelExtent(this.#how.height, level), this.kept ? this.levelBase(face, level) : null,
+            this, place);
     }
 
     /**
@@ -1844,6 +1883,15 @@ class ResourceTexture {
      */
     levelBase(face, level){
         return this.#chainOf(face) + this.#offsetOf(level);
+    }
+
+    /**
+     * Whether it has storage. A texture of video memory nobody can lock is given its texels
+     * by updates alone, which the renderer takes from where they come from: it is made
+     * without, and has some only once an address in it is asked for.
+     */
+    get kept(){
+        return this.#block !== 0;
     }
 
     /** @param {number} level @returns {number} the distance between a level's rows */
@@ -1871,6 +1919,10 @@ class ResourceTexture {
             return D3DERR_INVALIDCALL;
         }
         const how = this.#surfaceHow ??= this.#surfaceOptions();
+        if (!this.kept && !surfaceIsLockable(how))
+        {
+            return D3DERR_INVALIDCALL;
+        }
         return lockSurface(how, /** @type {SurfaceLocks} */ (how.locks), place,
             levelExtent(this.#how.width, level), levelExtent(this.#how.height, level),
             this.levelBase(face, level), this.#surfaces[place] ?? null, out, rect, flags);
@@ -1977,7 +2029,7 @@ class ResourceTexture {
             return D3DERR_INVALIDCALL;
         }
         this.#addDirty(face, rect);
-        this.#how.redirtied?.(this, this.#chainOf(face));
+        this.kept && this.#how.redirtied?.(this, this.#chainOf(face));
         return D3D_OK;
     }
 
@@ -2534,8 +2586,9 @@ export class LevelsUpdate {
      * @param {any} one @param {any} other  the two levels
      * @param {LockRectangle} region  of the source's top level
      * @param {number} level  the source's
+     * @param {boolean} [placed]  as `rectMoveOf`'s
      */
-    carry(one, other, region, level){
+    carry(one, other, region, level, placed = true){
         one.GetDesc(DESCRIBED);
         const from = /** @type {SurfaceDesc} */ (DESCRIBED.desc);
         other.GetDesc(DESCRIBED);
@@ -2546,7 +2599,25 @@ export class LevelsUpdate {
             Math.min(from.Height, to.Height), part);
         CORNER.x = part.left;
         CORNER.y = part.top;
-        this.moves[at] = rectMoveOf(one, part, other, CORNER, this.#kept[at] ??= blankMove());
+        this.moves[at] = rectMoveOf(one, part, other, CORNER, this.#kept[at] ??= blankMove(),
+            placed);
+        this.written[at] = other;
+    }
+
+    /**
+     * UpdateSurface's: a rectangle of one level into another with no storage.
+     *
+     * @param {any} one @param {LockRectangle} rect @param {any} other
+     * @param {{ x: number, y: number }} point
+     */
+    carryPart(one, rect, other, point){
+        const at = this.count++;
+        const part = this.parts[at] ??= { left: 0, top: 0, right: 0, bottom: 0 };
+        part.left = point.x;
+        part.top = point.y;
+        part.right = point.x + rect.right - rect.left;
+        part.bottom = point.y + rect.bottom - rect.top;
+        this.moves[at] = rectMoveOf(one, rect, other, point, this.#kept[at] ??= blankMove(), false);
         this.written[at] = other;
     }
 

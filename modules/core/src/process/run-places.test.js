@@ -34,6 +34,11 @@ test('each range beside the frames and the cache, asked and touched, a long one\
     run.place(300_000);
     run.place(300_000);
     assert.equal(runPlaces(run).runs - now.runs, 2, 'neighbours, each its own');
+    run.place(8 * 65536, { name: 'rings' });
+    run.place(5 * 65536, { name: 'rings' });
+    const { byName, placed, taken } = runPlaces(run);
+    assert.deepEqual([byName.rings.bytes, byName.rings.touched], [13 * 65536, 0]);
+    assert.equal(Object.values(byName).reduce((sum, one)=>sum + one.bytes, 0), placed + taken);
     const { above, length } = runPlaces(run);
     assert.deepEqual([above, length], [0, run.memory.buffer.byteLength], 'no window');
     const windowed = await createMemory({ memory: { hot: 64 * MIB, window: 40 * MIB },

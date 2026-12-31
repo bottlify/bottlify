@@ -1825,7 +1825,7 @@ export function createHarness(canvas, how = {}){
      *           fakeFeatures?: string[],
      *           watch?: { libraries: Record<string, number[] | null>,
      *               strings: number[] }, record?: number, memorySize?: number, openedBy?: string,
-     *           machineMemory?: number, watchLeft?: boolean }} request
+     *           residentMemory?: number, machineMemory?: number, watchLeft?: boolean }} request
      * @returns {Promise<any>}
      */
     async function run(request){
@@ -2100,6 +2100,7 @@ export function createHarness(canvas, how = {}){
             watchImport: request.watch ? watchFrom(request.watch) : undefined,
             record: request.record || 0,
             ...(request.memorySize ? { memorySize: request.memorySize } : {}),
+            ...(request.residentMemory ? { residentMemory: request.residentMemory } : {}),
             ...(request.machineMemory ? { machineMemory: request.machineMemory } : {}),
             ...(request.watchLeft ? { watchLeft: true } : {}),
             // Journal categories on from the first instruction -- a call area

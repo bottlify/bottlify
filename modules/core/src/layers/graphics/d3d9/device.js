@@ -748,6 +748,10 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
  *     device that records for one drawing elsewhere, which has to be sent
  *     what the program wrote there after the unlock.
+ * @property {boolean} [takesSources]  whoever draws takes an update of a texture nobody can lock
+ *     from the memory it comes from, and the texture is made with no storage (`kept`)
+ * @property {(address: number, length: number) => void} [updatesFrom]  told that memory, by a
+ *     device that records for one drawing elsewhere
  * @property {(texture: any, base: number) => void} [redirtied]  `TextureOptions`'
  * @property {(address: number, length: number, buffer: any) => void} [leftStorage]
  *     Told of a storage a buffer moved off (`storages.js`), by a device that
@@ -784,7 +788,8 @@ export function createDirect3D9(options = {}){
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, redirtied, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, updatesFrom, takesSources, leftStorage, redirtied, rectangleBump,
+        drawsNothing,
         processRecorded, extendedVertexFloats,
         watchWrites, lastWrite, indexReads, tookIn, handed, readHanded, takers,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
@@ -799,7 +804,8 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, redirtied, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, updatesFrom, takesSources, leftStorage, redirtied, rectangleBump,
+        drawsNothing,
         processRecorded, extendedVertexFloats,
         watchWrites, lastWrite, indexReads, tookIn, handed, readHanded, takers,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
@@ -822,6 +828,8 @@ export function createDirect3D9(options = {}){
         /** @returns {import('../figures.js').FrameFigures | null} */
         figures: ()=>made?.figures() ?? null,
         caps: resolved,
+        // Kept where the guest counts it, as a device's.
+        counter: count,
         get refCount(){
             return count.value;
         },
@@ -2378,6 +2386,30 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /**
+     * Whether an update of a texture goes to the renderer from where it comes from: into one with
+     * no storage of its own (`kept`), its texels as they are.
+     *
+     * @param {any} texture  null for a surface of its own @param {boolean} sameFormat
+     */
+    const takenFromSource = (texture, sameFormat)=>sameFormat && texture?.kept === false;
+
+    /** Textures of system memory carried and not written since: what a report says of them. */
+    const IDLE = 'texture-systemmem-idle';
+    const idle = (/** @type {number} */ bytes)=>storage.took(IDLE, bytes);
+    const resumed = (/** @type {number} */ bytes)=>storage.gave(IDLE, bytes);
+
+    /** @param {LevelsUpdate} update  what it carries, taken up now */
+    const giveFrom = update=>{
+        for (let k = 0; k < update.count; k++)
+        {
+            const { from, rows, fromPitch, rowBytes } = update.moves[k];
+            services.updatesFrom?.(from, (rows - 1) * fromPitch + rowBytes);
+            pictures.drew(update.written[k]);
+        }
+        renderer?.takeFrom?.(update);
+    };
+
+    /**
      * Whether a surface is one the renderer keeps on the GPU, as it decides
      * (`onGpu` in d3d8/render.js): a colour surface that is a texture's level
      * or a render target.
@@ -2597,6 +2629,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         const none = spec.format === D3DFMT.NULL;
         const kept = storageFor(spec.usage, spec.pool);
         const texture = createTexture({
+            unkept: !none && services.takesSources === true && spec.pool === D3DPOOL.DEFAULT
+                && (spec.usage & (D3DUSAGE.DYNAMIC | D3DUSAGE.RENDERTARGET
+                    | D3DUSAGE.DEPTHSTENCIL)) === 0 && !FORMAT_INFO[spec.format].depth,
             redirtied: services.redirtied,
             ...spec,
             count: ()=>textureCount(spec.pool, spec.usage, none ? 0 :
@@ -3092,7 +3127,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
         diagnostics(){
             return renderer
-                ? Object.assign(renderer.diagnostics(), { held: storage.held(), shadersMade })
+                // cold: for a report. A ramp of zeros is a black screen no draw explains.
+                ? Object.assign(renderer.diagnostics(), { held: storage.held(), shadersMade,
+                    gamma: { set: gammaSet, shown: gammaShown, windowed: presentParameters.windowed,
+                        red: [gammaRamp.red[0], gammaRamp.red[128], gammaRamp.red[255]] } })
                 : null;
         },
 
@@ -5034,6 +5072,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 }
             }
             pictures.drew(destination);
+            if (takenFromSource(destination.container, from.Format === to.Format))
+            {
+                const update = levelsUpdate;
+                update.begin();
+                update.carryPart(source, rect, destination, at);
+                update.end();
+                giveFrom(update);
+                nothingMoved(out);
+                return D3D_OK;
+            }
             deliverMoves([rectMove(source, rect, destination, at)], out);
             renderer?.takeUp?.(destination, { left: at.x, top: at.y,
                 right: at.x + rect.right - rect.left, bottom: at.y + rect.bottom - rect.top });
@@ -5148,7 +5196,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 report('update-size', 'UpdateTexture between levels of two sizes: they were'
                     + ' carried where they overlap');
             }
+            source.carried?.(idle, resumed);
             const update = levelsUpdate;
+            const placed = !takenFromSource(destination, from.Format === to.Format);
             update.begin();
             for (let face = 0; face < (source.cube ? 6 : 1); face++)
             {
@@ -5165,10 +5215,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     {
                         break;
                     }
-                    update.carry(one, other, region, level + skipped);
+                    update.carry(one, other, region, level + skipped, placed);
                 }
             }
             update.end();
+            if (!placed)
+            {
+                giveFrom(update);
+                nothingMoved(out);
+                return D3D_OK;
+            }
             deliverMoves(update.moves, out);
             for (let k = 0; k < update.count; k++)
             {

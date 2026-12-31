@@ -209,7 +209,13 @@ export const SHADOW = {
     BASE_VERTEX: 5744 + 16 * 8,
     VERTEX_FORMAT: 5872 + 4,
     BOUND_VALID: 5876 + 4,
-    SIZE: 5880 + 44,
+    /**
+     * The display's mode as GetDisplayMode answers it - width, height, rate, format - written
+     * by the host as it answers one, and taken back as the mode moves (`createDisplayMode`). A
+     * format of zero is the host's.
+     */
+    MODE: 5880 + 44,
+    SIZE: 5924 + 16,
 };
 
 /**

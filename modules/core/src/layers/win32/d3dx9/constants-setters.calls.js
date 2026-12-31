@@ -53,6 +53,13 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         wide: true,
     },
+    GetConstant: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'host', 'pointerBytes'],
+        wide: true,
+    },
     GetConstantElement: {
         convention: 'stdcall',
         params: ['ptr', 'ptr', 'u32'],

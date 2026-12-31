@@ -43,6 +43,8 @@ export const COMMANDS = {
         usage: '[file] | --last SECONDS [file]', module: 'watch.mjs' },
     phases: { what: 'each process over N seconds: frames, executors, threads, phases, calls',
         usage: '[seconds] [windows] [top]', module: 'phases.mjs' },
+    modules: { what: 'wasm modules made and let go by the half minute, and how fast regions go',
+        usage: '[seconds]', module: 'modules.mjs' },
     diff: { what: 'what changed between two reports (host calls, frames, GPU time, pipelines)',
         usage: '[before.json] after.json [--top N]', module: 'diff.mjs' },
     profile: { what: "every worker's time: self, a function's callers, the dropped frames",

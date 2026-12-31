@@ -41,6 +41,8 @@ const swapped = ()=>1;
  * @property {(descriptor: any) => any} [createSampler]
  * @property {typeof import('./gpu.js').createGpuRenderer} [createRenderer]  with `backend`
  * @property {boolean} [model]  the renderer only keeps state: a twin elsewhere draws
+ * @property {boolean} [keepsVertices]  false where that twin copies client vertices at every
+ *     draw and keeps none, as the renderer in Rust: each draw lends it all it reads
  * @property {() => void} [occlusionCounted]  told whenever a query's count is known, where
  *     a twin elsewhere is to be told it (`remote/counted.js`)
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
@@ -138,7 +140,7 @@ export function createOpenglRoot(services){
         {
             if (services.model)
             {
-                gpu = createModelRenderer();
+                gpu = createModelRenderer(services.keepsVertices);
             }
             else if (services.backend && services.createSampler)
             {

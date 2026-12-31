@@ -71,15 +71,20 @@ function paddedTail(source, offset, alignment, end = source.length){
  * back to the GPU. A buffer renamed now and then -- its contents replaced
  * while a draw still read them, once in a level's load -- kept a spare as
  * large as itself for the rest of the run; one renamed every frame, a ring,
- * reuses its spares long before this.
+ * reuses its spares long before this. One that renames now and then all the while waits for its
+ * own next: twice the longer of its last two gaps, and `SPARES_AWAITED` at the most.
  */
 export const SPARE_FRAMES = 30;
+/** A minute of frames: a ring that filled every 36 made a megabyte anew each time, its spare just
+ * gone. */
+export const SPARES_AWAITED = 3600;
 /**
  * And the frames after which the spares of one renamed all the while that none of its renames took
  * go: a battle's heaviest frame left Call of Duty 4 more in spares than in buffers. Long enough
- * that a frame somewhat heavier than those about it makes none anew.
+ * that a frame somewhat heavier than those about it makes none anew, and as many renames.
  */
 export const SPARES_JUDGED = 120;
+const RENAMES_JUDGED = 4;
 
 /**
  * Grows a range to the alignment on both sides. Never inward: a byte the guest
@@ -364,6 +369,12 @@ class BufferState {
     changes = 0;
     // The submits counted at the last rename, and the spares given back.
     renamedAt = 0;
+    /** The submits between its last two frames with a rename, and between the two before. */
+    gap = 0;
+    gapBefore = 0;
+    /** Its renames since the last submit, and the most of one frame since they were judged. */
+    inFrame = 0;
+    mostInFrame = 0;
     /** The fewest spares free that a rename left since they were last judged, -1 before one, and
      * when that was. */
     leastFree = -1;
@@ -425,7 +436,8 @@ class BufferState {
         this.writes = this.written = this.discards = this.hazards = this.overwrites = 0;
         this.lockedBytes = this.marked = this.locks = this.wholeLocks = 0;
         this.leastFree = this.countedAt = -1;
-        this.judgedAt = this.freeNow = 0;
+        this.judgedAt = this.freeNow = this.gap = this.gapBefore = 0;
+        this.inFrame = this.mostInFrame = 0;
         this.dirtyStart = this.dirtyEnd = this.readIn = -1;
         this.readCount = this.readAt = 0;
         this.held = this.shadowOf = null;
@@ -708,8 +720,17 @@ class DynamicBuffer {
         const { retired } = this.#state;
         const ready = retired[0].at < this.#frames.submits ? retired.shift() : null;
         this.#live = ready ?? this.#allocate();
-        this.#state.renames++;
-        this.#state.renamedAt = this.#frames.submits;
+        const state = this.#state;
+        const since = this.#frames.submits - state.renamedAt;
+        if (state.renames > 0 && since > 0)
+        {
+            state.gapBefore = state.gap;
+            state.gap = since;
+        }
+        state.inFrame = since > 0 ? 1 : state.inFrame + 1;
+        state.mostInFrame = Math.max(state.mostInFrame, state.inFrame);
+        state.renames++;
+        state.renamedAt = this.#frames.submits;
         this.#leftFree(ready !== null);
         // Nothing has read the replacement yet.
         this.#state.readIn = -1;
@@ -1243,13 +1264,18 @@ class DynamicBuffer {
         }
         this.#state.readCount = kept;
         const state = this.#state;
-        if (submits - state.renamedAt >= SPARE_FRAMES)
+        const gap = Math.max(state.gap, state.gapBefore);
+        if (submits - state.renamedAt >= Math.min(SPARES_AWAITED, Math.max(SPARE_FRAMES, 2 * gap)))
         {
             this.#freeSpares(this.#free());
         }
-        else if (submits - state.judgedAt >= SPARES_JUDGED)
+        else if (submits - state.judgedAt >= Math.max(SPARES_JUDGED, RENAMES_JUDGED * gap))
         {
-            this.#freeSpares(Math.min(Math.max(0, state.leastFree), this.#free()));
+            // But as many as a frame of its takes: one frame more on its way to the GPU than of
+            // late asks for as many again.
+            this.#freeSpares(Math.min(Math.max(0, state.leastFree - state.mostInFrame),
+                this.#free()));
+            state.mostInFrame = 0;
             state.leastFree = -1;
             state.judgedAt = submits;
         }

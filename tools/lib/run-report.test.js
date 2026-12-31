@@ -14,8 +14,10 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
-    describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeGuestHeld, describeRunPlaces, describeBottle, describeEntryHash,
+    describeModuleFlow, describeModuleLives, describeRegionPace,
+    describeNoRoom, describePageFile, describeProcesses, describeReturns,
+    describeRunCache, describeGuestHeld, describeRunPlaces,
+    describeStanding, describeBottle, describeEntryHash,
     describePaging,
     describeWatchedLeft, describeSpoiled, describeEmitters, describeNoTranslator, describeStart,
     describeStoreModules, describeStoresOnCode, describeOnHomes,
@@ -193,9 +195,10 @@ test('the run cache line tells the bodies its disk should have had from those le
         + ' between bodies not measured'), 'nor what is free');
     const whole = describeRunCache({ ...figures, freeInsideBytes: 3 * MIB, freeEndBytes: MIB,
         holeBytes: 2 * MIB, memoryBytes: 512 * MIB,
-        given: { bytes: 344 * MIB, freeBytes: 40 * MIB, most: { atBytes: 344 * MIB,
-            frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
-            free: 10 * MIB } },
+        given: { bytes: 344 * MIB, freeBytes: 40 * MIB, heldBackBytes: 8 * MIB,
+            letOut: [{ cause: 'stood', fromS: 30, pages: 64 }], most: { atBytes: 344 * MIB,
+                frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
+                free: 10 * MIB } },
         spacesBack: { texels: { times: 2, bytes: MIB } },
         spacesWritten: { reads: { times: 0, bytes: 0, unread: 0, unreadBytes: 0 }, late: null,
             texels: { times: 5, bytes: 4 * MIB, unread: 3, unreadBytes: 2 * MIB } } });
@@ -204,7 +207,8 @@ test('the run cache line tells the bodies its disk should have had from those le
     assert.ok(whole.includes('between bodies 3.0 MiB, past the last 1.0 MiB, in pages a body lies'
         + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, given out ever 344.0 MiB'
         + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache'
-        + ' 100.0, the engine\'s places and the processes\' tables 34.0, free 10.0'), whole);
+        + ' 100.0, the engine\'s places and the processes\' tables 34.0, free 10.0; held back'
+        + ' 8.0, let out 4 from 30 s (a wait stood)'), whole);
     assert.ok(older.includes('given out not measured'), older);
 });
 
@@ -473,6 +477,20 @@ test('the module lives line says what is alive past what is held, and an engine 
     assert.equal(describeModuleLives({ moduleLives: 'not measured: no FinalizationRegistry' }),
         'module lives: not measured: no FinalizationRegistry');
     assert.equal(describeModuleLives({}), 'module lives: not measured');
+    assert.equal(describeModuleFlow({ moduleFlow: [{ fromMs: 0, made: 3, madeBytes: 3 << 20,
+        functions: 9, gone: 0, goneBytes: 0, held: 3, heldBytes: 3 << 20 }, { fromMs: 30_000,
+        made: 1, madeBytes: 1 << 19, functions: 1, gone: 2, goneBytes: 2 << 20, held: 2,
+        heldBytes: 3 << 19 }] }), 'modules by the half minute, MB (how many): 0 s made 3.0 (3), let'
+        + ' go 0.0 (0), held 3.0 (3); 30 s made 0.5 (1), let go 2.0 (2), held 1.5 (2)');
+    assert.equal(describeModuleFlow({}), 'modules by the half minute: not measured');
+    assert.deepEqual(describeRegionPace({ regionPace: { slices: 3, instructions: 4e6, ms: 8,
+        lost: 0, regions: [
+            { entry: 0x401000, instructions: 1e6, ms: 5, nsAnInstruction: 5, madeMs: 31_000 },
+            { entry: 0x402000, instructions: 3e6, ms: 3, nsAnInstruction: 1, madeMs: null }] } }),
+    ['regions by their pace: 3 slices that crossed into nothing, 4 M instructions, 2.00 ns each',
+        '  0x00401000 25.0 % 5.00 ns (2.5 of the mean), module made at 31 s',
+        '  0x00402000 75.0 % 1.00 ns (0.5 of the mean), module made at no time told: let go']);
+    assert.match(describeRegionPace({})[0], /not measured/);
 });
 
 test('the store modules line says what the run keeps and what relinks replaced, or why none', ()=>{
@@ -627,10 +645,13 @@ test('the mappings line says what mapping files held the thread for, and its wai
 
 test('what the run\'s memory holds beside the cache, in how many places, the longest first', ()=>{
     assert.equal(describeRunPlaces(null), 'placed in the run\'s memory: not measured');
-    assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, ranges: [
+    assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, byName: {
+        lent: { bytes: MIB, touched: 0, ranges: 9 },
+        tables: { bytes: 20 * MIB, touched: 4 * MIB, ranges: 2 } }, ranges: [
         { bytes: 20 * MIB, touched: 4 * MIB, name: 'tables' }, { bytes: 65536, touched: 65536 }] }),
     'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
-        + ' the longest tables 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
+        + ' by name tables 20.0 MB in 2 (4.0 MB), lent 1.0 MB in 9 (0.0 MB); the longest tables'
+        + ' 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });
 
 test('a watch of memory given back says what it looked at, and that it did not', ()=>{
@@ -750,6 +771,15 @@ test('each process of a run is told with its own counts, one that said nothing w
     assert.match(lines[8], /and 2 that ended before these/);
     assert.match(describeAccounts(undefined)[0], /not measured \(the report has none\)/);
     assert.match(describeAccounts({ notAnswered: 'not answered: x' })[0], /\(not answered: x\)/);
+});
+
+test('what the program stood for pages is said by the half minute it did', ()=>{
+    assert.equal(describeStanding([2, 7.4, 5, 0, 0, 0, 1, 3, 3, ...new Array(9).fill(0),
+        0, 0, 0, 4, 2, 1.25, 0, 0, 0]), 'stood for pages: from 0 s: room 2 in 7 ms, the longest'
+        + ' 5.0, written 1 in 3 ms, the longest 3.0; from 60 s: read back 4 in 2 ms, the longest'
+        + ' 1.3');
+    assert.equal(describeStanding([]), 'stood for pages: never');
+    assert.match(describeStanding(null), /not measured/);
 });
 
 test('whose the program\'s pages are is said by kind and by its largest areas', ()=>{

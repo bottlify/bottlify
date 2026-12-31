@@ -60,7 +60,7 @@ import {
     isCompressed, surfaceBytes, surfacePitch,
 } from './constants.js';
 import { FVF, POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { D3DLOCK_NO_DIRTY_UPDATE, chainBytes, levelExtent } from '../d3d9/resources.js';
+import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../d3d9/resources.js';
 import { D3DRS as D3DRS9, sampledOnes } from '../d3d9/constants.js';
 import { resourceId } from '../webgpu/internal/bindings.js';
 import { KeptBlock, UniformBlock } from '../webgpu/internal/kept-block.js';
@@ -77,6 +77,7 @@ import {
     D3DSAMP, D3DTSS9, D3DVERTEXTEXTURESAMPLER0, SAMPLER_COUNT, SAMPLER_STATE_KEY,
 } from '../d3d9/samplerstates.js';
 import { D3DDECLUSAGE, MAX_STREAMS } from '../d3d9/declaration.js';
+import { firstVertices, hexOf } from './first-vertices.js';
 import { LEGACY_STAGES, OPCODE, REGISTER } from '../d3d9/shader.js';
 import { createS3tcDecoder, decodeAlphaBlock } from '../../media/internal/s3tc.js';
 import { createTexelStore } from '../internal/texel-store.js';
@@ -2368,6 +2369,16 @@ const writesLuminance = model=>model.renderTarget !== undefined && model.renderT
     && LUMINANCE_TARGETS.has(describe(model.renderTarget).Format);
 
 /**
+ * The scissor rectangle where the test is on, for a dump: one that holds nothing draws nothing, and
+ * nothing else in the line says so.
+ *
+ * @param {RenderModel} model
+ */
+const scissorNoteOf = ({ scissor, renderStates })=>(scissor === undefined
+    || !renderStates.get(D3DRS9.SCISSORTESTENABLE) ? ''
+    : ` scissor=${scissor.left},${scissor.top}..${scissor.right},${scissor.bottom}`);
+
+/**
  * A draw's sRGB states as a dump writes them: `w` for a target written as
  * sRGB, then each stage sampled as sRGB; nothing when neither: what the
  * program asked, whether or not the target or the texture has an sRGB form.
@@ -3467,7 +3478,8 @@ const CLEAR_STRIDE = 20;
  *     skipShader?: string, occlusion?: string, stageLimit?: number, textureStats?: string,
  *     maxDraws?: number, written?: (lines: string[], frame: number) => void,
  *     snapshot?: string,
- *     snapped?: (id: string, shot: { width: number, height: number, data: Uint8Array,
+ *     snapped?: (id: string, shot: { width: number, height: number, info?: string,
+ *         data: Uint8Array,
  *         format: string }) => void,
  *     replayLast?: (cut?: number) => boolean,
  *     shownDraws?: () => { lines: string[], sceneDraws: number },
@@ -4896,7 +4908,7 @@ export function createRenderer(options){
             // Which channels the draw may write, and the stencil states in
             // force: a draw that writes no colour is one made for the
             // stencil, and one drawn under a stencil test is what reads it.
-            + ` cw=${state.colorWrite}${srgbNoteOf(model)}`
+            + ` cw=${state.colorWrite}${srgbNoteOf(model)}${scissorNoteOf(model)}`
             + (model.renderStates.get(52) ? ` stencil=${[53, 54, 55, 56, 57, 58, 59]
                 .map(index=>((model.renderStates.get(index) ?? 0) >>> 0).toString(16))
                 .join('/')}` : '')
@@ -4950,8 +4962,9 @@ export function createRenderer(options){
      * @param {RenderModel} model
      * @param {PreparedDraw} prepared
      * @param {number} count
+     * @param {Parameters<typeof firstVertices>[4] | null} order  null for vertices no buffer holds
      */
-    const dumpProgram = (model, prepared, count)=>{
+    const dumpProgram = (model, prepared, count, order)=>{
         const program = prepared.program;
         const held = model.stageProcessing.program;
         // Each shader's bytecode once a run, in hex, before the first draw
@@ -4991,7 +5004,7 @@ export function createRenderer(options){
             // Blending, the alpha test and the colour mask run after any
             // shader, and without a pixel shader so does the stage cascade:
             // a quad drawn under them can paint nothing at all.
-            + ` cw=${state.colorWrite}${srgbNoteOf(model)}`
+            + ` cw=${state.colorWrite}${srgbNoteOf(model)}${scissorNoteOf(model)}`
             + ` blend=${state.blend ? `${state.srcBlend},${state.destBlend}`
                 + `${state.blendOp && state.blendOp !== 1 ? `/op${state.blendOp}` : ''}` : '-'}`
             + ` aTest=${state.alphaTest
@@ -5040,10 +5053,22 @@ export function createRenderer(options){
                 // stride is read from the vertex's last bytes.
                 + ` strides=${Array.from({ length: PROGRAM_STREAMS }, (_, stream)=>
                     strideOf(model, stream)).join('/')}`
+                + ` first=${order === null ? '-' // cold: with it.
+                    : firstVertices(guest, held.declaration, at=>streamLies(model, at), count,
+                        order)}`
                 + ` vc=${describeConstants(held.vertexShader?.read?.() ?? null,
                     held.vertexConstants.floats)}`
                 + ` pc=${describeConstants(held.pixelShader?.read?.() ?? null,
                     held.pixelConstants.floats)}` : ''));
+    };
+
+    /** Where a stream's vertices lie, for a dump. @param {RenderModel} model @param {number} at */
+    const streamLies = (model, at)=>{
+        const stream = at === 0 ? model.stream : model.streamAt?.(at);
+        // cold: a frame dump's.
+        return stream && typeof stream.buffer?.base === 'number' ? { base: stream.buffer.base,
+            length: stream.buffer.length, stride: stream.stride,
+            start: at === 0 ? streamZeroStart(model) : stream.offset ?? 0 } : null;
     };
 
     /**
@@ -5078,6 +5103,8 @@ export function createRenderer(options){
     const describeTarget = model=>{
         const target = surfaceFor(model.renderTarget);
         const tracked = textures.get(model.renderTarget);
+        const name = `s${resourceId(target)}`;
+        namedTargets.has(name) || namedTargets.set(name, new WeakRef(target));
         return `s${resourceId(target)}${tracked ? `=${tracked.id}` : ''}`
             + `${model.renderTarget === model.backBuffer ? '' : '!backbuffer'}`;
     };
@@ -6094,18 +6121,39 @@ export function createRenderer(options){
         const found = [];
         for (const id of ids)
         {
-            const entry = [...roster].find(each=>each.id === id && each.gpu);
-            if (entry)
+            const gpu = [...roster].find(each=>each.id === id && each.gpu)?.gpu
+                ?? namedTargets.get(id)?.deref();
+            if (gpu && !gpu.format?.startsWith('depth'))
             {
-                found.push({ id, gpu: entry.gpu });
+                found.push({ id, gpu });
             }
             else
             {
-                live.snapped?.(id,
-                    { width: 0, height: 0, format: 'missing', data: new Uint8Array(0) });
+                notRead(id, gpu ? 'a depth buffer is not read' : 'no texture or target drawn with'
+                    + ' has this name: take a dump first');
             }
         }
         return found.length > 0 ? found : null;
+    };
+    /** What a dump named of the targets that are no texture. @type {Map<string, WeakRef<any>>} */
+    const namedTargets = new Map();
+    /** Told in place of the texels: a page left waiting takes it for a program not drawing.
+     * @param {string} id @param {string} info */
+    const notRead = (id, info)=>liveDump?.snapped?.(id,
+        { width: 0, height: 0, format: 'missing', data: new Uint8Array(0), info });
+    /** @param {{ id: string, gpu: any }[] | null} asked @param {any} error */
+    const snapshotsLost = (asked, error)=>{
+        const count = asked?.length ?? 0;
+        for (let at = 0; at < count; at++)
+        {
+            notRead(/** @type {{ id: string }[]} */ (asked)[at].id,
+                String(error?.message || error));
+        }
+    };
+    /** @param {{ id: string, gpu: any }[] | null} asked @param {any} error */
+    const replayFailed = (asked, error)=>{
+        snapshotsLost(asked, error);
+        failure(error);
     };
     /**
      * What a played frame's snapshots read handed to the page.
@@ -6118,10 +6166,12 @@ export function createRenderer(options){
             return;
         }
         asked.forEach((one, index)=>{
-            if (shots[index])
+            if (!shots[index])
             {
-                liveDump?.snapped?.(one.id, { ...shots[index], format: one.gpu.format });
+                notRead(one.id, 'the GPU gave nothing back');
+                return;
             }
+            liveDump?.snapped?.(one.id, { ...shots[index], format: one.gpu.format });
         });
     };
 
@@ -6337,6 +6387,8 @@ export function createRenderer(options){
         {
             top.volume.release();
             entry.base = top.volume.base;
+            // The top level's: each lies by itself, and one lower is read at the draw to come.
+            entry.bytes = top.volume.slicePitch * levelExtent(entry.depth, 0);
         }
     };
 
@@ -6455,9 +6507,10 @@ export function createRenderer(options){
         const top = upload.y ?? 0;
         // Rows of blocks, or of texels, as they lie in guest memory.
         const deep = isCompressed(format) ? 4 : 1;
-        const stride = deep === 4 ? surfaceBytes(format, width, 4)
-            : pitch ?? surfacePitch(format, width);
-        const lies = (native && stride === width * info.bytesPerPixel) || keepsBlocks;
+        const tight = deep === 4 ? surfaceBytes(format, width, 4) : surfacePitch(format, width);
+        const stride = pitch ?? tight;
+        const lies = (native && stride === width * info.bytesPerPixel)
+            || (keepsBlocks && stride === tight);
         if (length <= RESERVE_BYTES || capture || depth > 0
             || (lies && texelsIn.contiguous(address, length)))
         {
@@ -6541,6 +6594,15 @@ export function createRenderer(options){
     };
 
     /**
+     * What decodes blocks into `out`, given them and the first one's number.
+     *
+     * @param {number} format @param {number} width @param {number} rows @param {Uint8Array} out
+     */
+    const blocksInto = (format, width, rows, out)=>(format === D3DFMT.ATI1
+        || format === D3DFMT.ATI2 ? atiBlocks(format, width, rows, out)
+        : createS3tcDecoder(S3TC_OF[format], width, rows, out, 'bgra').take);
+
+    /**
      * A direct queue upload may use a contiguous guest window. A queued
      * command needs its own pixels. In either case widen or decode disjoint
      * runs directly into the final texels, leaving row padding behind.
@@ -6557,6 +6619,22 @@ export function createRenderer(options){
         if (isCompressed(format))
         {
             const size = surfaceBytes(format, width, rows);
+            const across = surfaceBytes(format, width, 4);
+            if (pitch !== undefined && pitch !== across)
+            {
+                // A part of an image, its rows of blocks apart: one after another first.
+                const down = size / across;
+                const packed = keepsBlocks && into ? into : rooms.rows.bytes(size);
+                packRows(address, texelsIn.contiguous(address, (down - 1) * pitch + across),
+                    packed, across, pitch, down);
+                if (keepsBlocks)
+                {
+                    return packed;
+                }
+                const out = into ?? rooms.decoded.bytes(width * rows * 4);
+                blocksInto(format, width, rows, out)(packed, 0);
+                return out;
+            }
             if (keepsBlocks)
             {
                 const direct = into ? null : texelsIn.contiguous(address, size);
@@ -6567,9 +6645,7 @@ export function createRenderer(options){
                 return texelsIn.snapshot(address, size, into ?? rooms.rows.bytes(size));
             }
             const out = into ?? rooms.decoded.bytes(width * rows * 4);
-            const take = format === D3DFMT.ATI1 || format === D3DFMT.ATI2
-                ? atiBlocks(format, width, rows, out)
-                : createS3tcDecoder(S3TC_OF[format], width, rows, out, 'bgra').take;
+            const take = blocksInto(format, width, rows, out);
             const block = /** @type {number} */ (info.blockBytes);
             visitRecords(texelsIn.foldBytes, address, size / block, block, take);
             return out;
@@ -7089,7 +7165,7 @@ export function createRenderer(options){
         const depth = levelExtent(record.depth, level);
         // Handed over whole or not at all: not, nobody wrote it since the GPU had it.
         const has = handed?.(volume.base, volume.slicePitch * depth) ?? HANDED.ALL;
-        if (has === HANDED.NONE && !record.dirtyLevels.unsent(place))
+        if (has === HANDED.NONE && (early || !record.dirtyLevels.unsent(place)))
         {
             return;
         }
@@ -7102,6 +7178,7 @@ export function createRenderer(options){
         record.format);
         tookIn?.(volume.base, volume.slicePitch * depth);
         (record.written ??= new Set()).add(level);
+        early && record.dirtyLevels.sent(place);
     };
 
     /**
@@ -7114,6 +7191,10 @@ export function createRenderer(options){
     const nobodyWrote = (levels, place, has)=>has === HANDED.NONE && levels.fresh(place)
         && levels.unsent(place);
 
+    /** Whether what goes up is taken ahead of the draw that reads it (`takeUpAt`): what nobody
+     * handed over yet is left for that draw, which its bytes go with. */
+    let early = false;
+
     /** What a level is asked for into. */
     const volumeHeld = { volume: /** @type {any} */ (null) };
 
@@ -7125,7 +7206,7 @@ export function createRenderer(options){
      */
     const givenFourthColour = (texture, record)=>{
         const { dirtyLevels } = record;
-        for (let subresource = dirtyLevels.next(0); subresource >= 0;
+        for (let subresource = texture.kept === false ? -1 : dirtyLevels.next(0); subresource >= 0;
             subresource = dirtyLevels.next(subresource + 1))
         {
             const level = subresource % record.levels;
@@ -7142,6 +7223,33 @@ export function createRenderer(options){
         }
         return false;
     };
+    /**
+     * The same of one whose texels only the GPU has: drawn into the image it is kept in from now.
+     *
+     * @param {any} record
+     */
+    // cold: once a texture, on a device of ASTC.
+    const redrawnDecoded = record=>{
+        const from = [];
+        for (let place = 0; place < record.levels * record.faces; place++)
+        {
+            from.push(levelSurfaceOf(record, place % record.levels,
+                Math.floor(place / record.levels)));
+        }
+        record.gpu = null;
+        record.levelSurfaces = undefined;
+        record.serial = nextTextureId++;
+        record.ordered = true;
+        contents.raise();
+        createImage(record);
+        for (let place = 0; place < from.length; place++)
+        {
+            const level = place % record.levels;
+            stretchOnto(from[place], levelSurfaceOf(record, level, Math.floor(place
+                / record.levels)), { left: 0, top: 0, right: levelExtent(record.width, level),
+                bottom: levelExtent(record.height, level) });
+        }
+    };
     /** A texture kept as texels for good: one of blocks goes, and all it held goes up again.
      * @param {any} record */
     const decodedFromNow = record=>{
@@ -7149,6 +7257,11 @@ export function createRenderer(options){
         if (record.gpu)
         {
             retiring.push(record.gpu);
+            if (record.texture.kept === false)
+            {
+                redrawnDecoded(record);
+                return;
+            }
             record.gpu = null;
             record.levelSurfaces = undefined;
             // A preparation found by the texture's number has the view of what went.
@@ -7257,6 +7370,99 @@ export function createRenderer(options){
             : width * (FORMAT_INFO[format]?.bytesPerPixel ?? 0));
     };
 
+    /** A texture's own on the GPU. @param {any} record */
+    const createImage = record=>{
+        const format = gpuFormatOf(record.format, record.width, record.height,
+            record.decoded !== true && compressedTextures, float32);
+        record.gpu = backend.createSurface({
+            width: record.width,
+            height: record.height,
+            format,
+            viewFormats: srgbViewFormats(format),
+            ...narrowed(record.format),
+            mipLevelCount: record.gpuLevels,
+            ...(record.faces === 6 ? { layers: 6, dimension: 'cube' } : {}),
+            ...(record.volume ? { depth: record.depth, dimension: '3d' } : {}),
+            label: record.faces === 6 ? 'cube' : record.volume ? 'volume' : 'texture',
+            // Copied out of as well as into: a dumping run reads a
+            // texture back to compare what the device holds against what
+            // was handed to it, and a program copies a texture level into
+            // a render target. A render-target texture is drawn into too.
+            usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
+                | TextureUsage.COPY_SRC
+                | (record.ordered ? TextureUsage.RENDER_ATTACHMENT : 0),
+        });
+    };
+
+    /**
+     * One image's rectangle drawn over another's.
+     *
+     * @param {any} from @param {any} into @param {any} rect @param {any} [destRect]
+     * @param {boolean} [linear]
+     */
+    const stretchOnto = (from, into, rect, destRect = rect, linear = false)=>{
+        let pipeline = stretchPipelines.get(into.format);
+        if (!pipeline)
+        {
+            pipeline = stretchPipeline(into.format);
+            stretchPipelines.set(into.format, pipeline);
+        }
+        const frame = ensureFrame();
+        frame.commands.stretch(from, rect, into, destRect, linear, buildFor(frame, pipeline));
+    };
+
+    /**
+     * What an update brings a texture with no storage of its own, a level each, taken up from
+     * where it comes from: the source is lent for this call alone.
+     *
+     * @param {any} record @param {number} place @param {any} move
+     * @param {{ left: number, top: number, right: number, bottom: number }} part
+     */
+    const takeLevel = (record, place, move, part)=>{
+        const level = place % record.levels;
+        const face = Math.floor(place / record.levels);
+        const { format, dirtyLevels } = record;
+        const width = levelExtent(record.width, level);
+        const height = levelExtent(record.height, level);
+        const deep = isCompressed(format) ? 4 : 1;
+        const left = Math.floor(part.left / deep) * deep;
+        const top = Math.floor(part.top / deep) * deep;
+        const across = Math.min(width, Math.ceil(part.right / deep) * deep) - left;
+        const rows = Math.min(height, Math.ceil(part.bottom / deep) * deep) - top;
+        if (compressedTextures === 'astc' && record.decoded !== true
+            && S3TC_OF[format] === 'dxt1' && hasFourthColour(texelsFrom(move.from, format, across,
+            rows, move.fromPitch, false, 4, true)))
+        {
+            decodedFromNow(record);
+        }
+        record.gpu || createImage(record);
+        const gpuFormat = record.gpu.format;
+        const keepsBlocks = keepsBlocksOf(gpuFormat);
+        const ordered = record.ordered
+            || (record.usedIn !== undefined && record.usedIn >= submittedFrames);
+        const whole = across === width && rows === height;
+        if (!whole && dirtyLevels.unsent(place))
+        {
+            // The rest of it reads as a level nobody wrote.
+            texelsIn = NO_TEXELS;
+            try
+            {
+                uploadTexels(record.gpu, partOf(gpuFormat, level, width, height, face, 0, 0),
+                    ordered, 0, format, undefined, keepsBlocks);
+            }
+            finally
+            {
+                texelsIn = guest;
+            }
+        }
+        uploadTexels(record.gpu, partOf(gpuFormat, level, across, rows, face, left, top), ordered,
+            move.from, format, move.fromPitch, keepsBlocks,
+            whole && face === 0 && !keepsBlocks ? record : null);
+        dirtyLevels.given(place);
+        level === 0 && markMips(record);
+        (record.written ??= new Set()).add(level);
+    };
+
     /**
      * The GPU texture behind a d3d8 texture, with level zero uploaded if the
      * program has written it since the last draw that read it.
@@ -7286,26 +7492,7 @@ export function createRenderer(options){
         }
         if (!record.gpu)
         {
-            const format = gpuFormatOf(record.format, record.width, record.height,
-                record.decoded !== true && compressedTextures, float32);
-            record.gpu = backend.createSurface({
-                width: record.width,
-                height: record.height,
-                format,
-                viewFormats: srgbViewFormats(format),
-                ...narrowed(record.format),
-                mipLevelCount: record.gpuLevels,
-                ...(record.faces === 6 ? { layers: 6, dimension: 'cube' } : {}),
-                ...(record.volume ? { depth: record.depth, dimension: '3d' } : {}),
-                label: record.faces === 6 ? 'cube' : record.volume ? 'volume' : 'texture',
-                // Copied out of as well as into: a dumping run reads a
-                // texture back to compare what the device holds against what
-                // was handed to it, and a program copies a texture level into
-                // a render target. A render-target texture is drawn into too.
-                usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
-                    | TextureUsage.COPY_SRC
-                    | (record.ordered ? TextureUsage.RENDER_ATTACHMENT : 0),
-            });
+            createImage(record);
         }
         if (record.dirtyLevels.size > 0)
         {
@@ -7326,6 +7513,7 @@ export function createRenderer(options){
             // further still -- follows the same choice.
             const keepsBlocks = keepsBlocksOf(gpuFormat);
             const { dirtyLevels } = record;
+            early = !drawn;
             try
             {
                 for (let subresource = dirtyLevels.next(0); subresource >= 0;
@@ -7344,8 +7532,19 @@ export function createRenderer(options){
                     // The level's own storage, made if the program never touched
                     // it: a level it left unwritten is sampled as whatever lies
                     // there, which is what a real device does with such a level.
-                    const base = texture.levelBase(face, level);
+                    if (texture.kept === false && !dirtyLevels.unsent(subresource))
+                    {
+                        // Its texels are on the GPU alone, whatever the program says of them.
+                        continue;
+                    }
+                    const base = texture.kept === false ? 0 : texture.levelBase(face, level);
                     const pitch = texture.levelPitch(level);
+                    if (early && !record.anew && handed?.(base, isCompressed(record.format)
+                        ? surfaceBytes(record.format, width, height) : height * pitch)
+                        === HANDED.NONE)
+                    {
+                        continue;
+                    }
                     const part = dirtyLevels.part(subresource);
                     if (part && isCompressed(record.format) && part.bottom > part.top
                         && part.bottom <= height && !dumpDraws)
@@ -7369,6 +7568,7 @@ export function createRenderer(options){
                         tookIn?.(start, rows * stride);
                         level === 0 && markMips(record);
                         (record.written ??= new Set()).add(level);
+                        early && dirtyLevels.sent(subresource);
                         continue;
                     }
                     const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
@@ -7402,13 +7602,15 @@ export function createRenderer(options){
                             markMips(record);
                         }
                         (record.written ??= new Set()).add(level);
+                        early && dirtyLevels.sent(subresource);
                         continue;
                     }
                     const bytes = isCompressed(record.format)
                         ? surfaceBytes(record.format, width, height) : height * pitch;
-                    const has = record.anew ? HANDED.ALL : handed?.(base, bytes) ?? HANDED.ALL;
-                    texelsIn = nobodyWrote(dirtyLevels, subresource, has) ? NO_TEXELS
-                        : guest;
+                    const has = record.anew || texture.kept === false ? HANDED.ALL
+                        : handed?.(base, bytes) ?? HANDED.ALL;
+                    texelsIn = texture.kept === false
+                        || nobodyWrote(dirtyLevels, subresource, has) ? NO_TEXELS : guest;
                     if (texelsIn === guest && has < HANDED.ALL)
                     {
                         uploadPartly(record, subresource, level, width, height, face, ordered,
@@ -7427,17 +7629,18 @@ export function createRenderer(options){
                         markMips(record);
                     }
                     (record.written ??= new Set()).add(level);
+                    early && dirtyLevels.sent(subresource);
                 }
             }
             finally
             {
                 texelsIn = guest;
+                early = false;
             }
             record.anew = false;
             if (!drawn)
             {
                 // Its first draw takes what is written until then, marked or not.
-                dirtyLevels.sent();
                 return record.gpu;
             }
             dirtyLevels.clear();
@@ -7457,10 +7660,8 @@ export function createRenderer(options){
         // cold: only of what could not be lent.
         for (const record of roster)
         {
-            const { base, width, height, depth = 1, levels, faces, format } = record;
-            const bytes = faces * (chainBytes(format, width, height, depth, levels) + 16);
-            if (record.dirtyLevels.size > 0 && !record.texture.destroyed
-                && base < address + length && base + bytes > address)
+            if (record.dirtyLevels.size > 0 && record.base < address + length
+                && record.base + record.bytes > address && !record.texture.destroyed)
             {
                 try
                 {
@@ -9766,7 +9967,7 @@ export function createRenderer(options){
             shotAsked ? surfacesOf(shotAsked) : null, { cut }))
             .finally(()=>replayOver(shown))
             .then(shots=>handSnapshots(shotAsked, shots))
-            .catch(failure);
+            .catch(error=>replayFailed(shotAsked, error)); // cold: a paused program's
         chain = played;
         // The next one only once the GPU has drawn this one: a GPU slower than
         // the timer asking for them (SwiftShader, seconds a frame) would be
@@ -10475,6 +10676,11 @@ export function createRenderer(options){
         {
             return `texture ${id}: not known`;
         }
+        if (entry.texture.kept === false)
+        {
+            return `texture ${id}: format ${entry.format} ${entry.width}x${entry.height}, its`
+                + ' texels the GPU\'s alone: `snapshot` reads them';
+        }
         /** @type {{ surface?: any }} */
         const held = {};
         if (entry.texture.GetSurfaceLevel?.(0, held) !== D3D_OK || !held.surface)
@@ -10504,7 +10710,8 @@ export function createRenderer(options){
             + ` at 0x${(held.surface.base >>> 0).toString(16)}, ${count}`
             + ` ${half ? 'halves' : 'bytes'}: least ${least} most ${most}`
             + ` mean ${(sum / Math.max(1, count)).toFixed(4)}`
-            + ` zero ${(100 * zeros / Math.max(1, count)).toFixed(1)}%`;
+            + ` zero ${(100 * zeros / Math.max(1, count)).toFixed(1)}%`
+            + ` first ${hexOf(guest.snapshot(held.surface.base, Math.min(16, size)))}`;
     };
     /** The cascade cut the prepared states were made under. */
     let preparedLimit = -1;
@@ -12037,7 +12244,11 @@ export function createRenderer(options){
             const target = ((desc.usage ?? 0) & (D3DUSAGE.RENDERTARGET | D3DUSAGE.DEPTHSTENCIL))
                 !== 0 || FORMAT_INFO[desc.format]?.depth === true;
             const entry = {
-                gpu: null, dirty: !target, base: 0, levels, faces, texture, gpuLevels,
+                gpu: null, dirty: !target, base: 0,
+                // Its storage from there, to the byte: another's lies right after it. Counted
+                // once, as `takeUpAt` asks every texture thousands of times a level's first frame.
+                bytes: 0,
+                levels, faces, texture, gpuLevels,
                 autogen: gpuLevels > levels,
                 volume: texture.volume === true,
                 // A render-target texture is written by the GPU as well as
@@ -12187,7 +12398,13 @@ export function createRenderer(options){
             {
                 texture.GenerateMipSubLevels = ()=>markMips(entry);
             }
-            entry.base = texture.levelBase(0, 0);
+            if (texture.kept !== false)
+            {
+                entry.base = texture.levelBase(0, 0);
+                entry.bytes = texture.levelBase(faces - 1, levels - 1) - entry.base
+                    + surfaceBytes(desc.format, levelExtent(desc.width, levels - 1),
+                        levelExtent(desc.height, levels - 1));
+            }
         },
 
         /**
@@ -12271,6 +12488,30 @@ export function createRenderer(options){
         },
 
         /**
+         * An update into a texture with no storage of its own (`LevelsUpdate`).
+         *
+         * @param {{ count: number, written: any[], moves: any[], parts: any[] }} update
+         */
+        takeFrom({ count, written, moves, parts }){
+            sendFilled();
+            for (let k = 0; k < count; k++)
+            {
+                const into = textures.get(written[k]);
+                try
+                {
+                    takeLevel(into, (surfaceFaces.get(written[k]) ?? 0) * into.levels
+                        + (surfaceLevels.get(written[k]) ?? 0), moves[k], parts[k]);
+                    into.uploads = (into.uploads || 0) + 1;
+                    frameStats.uploads++;
+                }
+                catch (e){
+                    failure(e);
+                }
+            }
+            contents.raise();
+        },
+
+        /**
          * `markDirty` of what the call being made wrote itself, a texture's taken up now: in the
          * graphics worker those bytes are lent for this call alone, and the program may write
          * there again before the draw that samples them is played. In the program's own thread the
@@ -12291,8 +12532,14 @@ export function createRenderer(options){
                 const { usedIn } = tracked;
                 try
                 {
-                    // What waited goes first: between that and this may be what nobody handed over.
-                    tracked.dirtyLevels.size > 0 && uploadIfDirty(resource.container ?? resource);
+                    // A part of it that waited goes first: between that and this may be what
+                    // nobody handed over.
+                    if (tracked.dirtyLevels.part((surfaceFaces.get(resource) ?? 0)
+                        * tracked.levels + (surfaceLevels.get(resource) ?? 0)) !== null)
+                    {
+                        uploadIfDirty(resource.container ?? resource);
+                        tracked.usedIn = usedIn;
+                    }
                     this.markDirty(resource, part);
                     uploadIfDirty(resource.container ?? resource);
                     // No draw has read it for that: the next update need not wait its turn.
@@ -12454,15 +12701,7 @@ export function createRenderer(options){
                     markMips(tracked);
                 }
             }
-            let pipeline = stretchPipelines.get(into.format);
-            if (!pipeline)
-            {
-                pipeline = stretchPipeline(into.format);
-                stretchPipelines.set(into.format, pipeline);
-            }
-            const frame = ensureFrame();
-            const build = buildFor(frame, pipeline);
-            frame.commands.stretch(from, rect, into, destRect, linear, build);
+            stretchOnto(from, into, rect, destRect, linear);
             return true;
         },
 
@@ -12885,7 +13124,7 @@ export function createRenderer(options){
             verifySpan = null;
             if (dumping() && prepared.program)
             {
-                dumpProgram(model, prepared, count);
+                dumpProgram(model, prepared, count, { first: startVertex });
             }
             else if (dumping())
             {
@@ -13032,7 +13271,8 @@ export function createRenderer(options){
                 verifySpan = null;
                 if (dumping() && prepared.program)
                 {
-                    dumpProgram(model, prepared, count);
+                    dumpProgram(model, prepared, count, { size: format.bytes,
+                        first: model.baseVertexIndex, indices: model.indices.base + byteOffset });
                 }
                 else if (dumping())
                 {
@@ -13051,7 +13291,8 @@ export function createRenderer(options){
             verifySpan = null;
             if (dumping() && prepared.program)
             {
-                dumpProgram(model, prepared, count);
+                dumpProgram(model, prepared, count, { size: format.bytes,
+                    first: model.baseVertexIndex, indices: model.indices.base + byteOffset });
             }
             else if (dumping())
             {
@@ -13085,7 +13326,7 @@ export function createRenderer(options){
                 : geometryOf(vertices, null, count));
             if (dumping() && prepared.program)
             {
-                dumpProgram(model, prepared, count);
+                dumpProgram(model, prepared, count, null);
             }
             else if (dumping())
             {
@@ -13146,7 +13387,7 @@ export function createRenderer(options){
             }
             if (dumping() && prepared.program)
             {
-                dumpProgram(model, prepared, count);
+                dumpProgram(model, prepared, count, null);
             }
             else if (dumping())
             {
@@ -13686,6 +13927,7 @@ export function createRenderer(options){
             onQueue(index, ticket);
         }
         catch (e){
+            snapshotsLost(shots, e);
             options.frames?.dropped(ticket);
             failure(e);
         }
@@ -13780,6 +14022,7 @@ export function createRenderer(options){
             handSnapshots(shots, pixels);
         }
         catch (e){
+            snapshotsLost(shots, e);
             options.frames?.dropped(ticket);
             failure(e);
         }

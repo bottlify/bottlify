@@ -73,8 +73,13 @@ const POLL_ROUNDS = 16;
  * @property {boolean} [follow]  Whether the keeper reads the block as each record
  *     arrives (Cellar's wait on the journal); true by default. False reads only when
  *     a `keeper.poll` call on the link or a read asks, which a test drives.
+ * @property {boolean} [records]  Whether it keeps the journal's records; true by default. False
+ *     for a page's own reads of the tables, which lie in the run's memory (`JOURNAL_READS`).
  * @property {number} [limit]      Records one round may carry.
  */
+
+/** The reads that take the journal's records: the rest are of tables, made where they are asked. */
+export const JOURNAL_READS = new Set(['recent', 'drain', 'lost']);
 
 /** @param {import('../layers/log/internal/journal.js').FormattedRecord} record */
 const charsOf = record=>record.text.length + record.category.length + RECORD_CHARS;
@@ -102,7 +107,8 @@ function countOf(asked, otherwise){
  */
 export function serveKeeper(port, options = {}){
     const capacity = Math.max(1, Math.floor(options.capacity ?? MIRROR_CAPACITY));
-    const following = options.follow ?? true;
+    const keepsRecords = options.records ?? true;
+    const following = keepsRecords && (options.follow ?? true);
     const limit = options.limit ?? MIRROR_LIMIT;
 
     /** The reader over the current block, or null before one is attached. */
@@ -150,7 +156,7 @@ export function serveKeeper(port, options = {}){
      * reads all come through here, and what they answer is what it kept.
      */
     const poll = ()=>{
-        if (!reader)
+        if (!reader || !keepsRecords)
         {
             return;
         }
@@ -192,6 +198,22 @@ export function serveKeeper(port, options = {}){
             }
         }
         return presenting;
+    };
+
+    /** What each has by zone, for the sum of a look: kept, as a page looks every few seconds. */
+    /** @type {ReturnType<ReturnType<typeof createLogReader>['zones']>[]} */
+    const zonesHeld = [];
+    /** @param {ReturnType<typeof createLogReader>} each */
+    const holdZones = each=>void zonesHeld.push(each.zones());
+    const zones = ()=>{
+        if (!reader)
+        {
+            return null;
+        }
+        zonesHeld.length = 0;
+        holdZones(reader);
+        processes.forEach(holdZones);
+        return sumZones(zonesHeld);
     };
 
     /**
@@ -249,14 +271,14 @@ export function serveKeeper(port, options = {}){
             case 'rejected':
                 return reader?.counters('log').rejected ?? 0;
             case 'zones':
-                return reader ? sumZones([reader, ...processes.values()]
-                    .map(each=>each.zones())) : null;
+                return zones();
             case 'table':
             {
                 const table = program()?.table(/** @type {string} */ (args[0]),
                     /** @type {string} */ (args[1]));
+                // cold: an instrument's look, once a report.
                 return table
-                    ? { columns: table.columns, rows: table.all(),
+                    ? { columns: [...table.columns], rows: table.all(),
                         written: table.written(), used: table.used() }
                     : null;
             }
@@ -347,6 +369,28 @@ export function serveKeeper(port, options = {}){
     /** @type {import('@bottlify/cellar').Link | null} */
     let link = null;
     let watched = false;
+    /**
+     * The tables of a process in a worker of its own, null as it goes.
+     *
+     * @param {number} id @param {unknown} places @param {any} memory  the run's
+     */
+    const process = (id, places, memory)=>{
+        processes.delete(id);
+        if (places)
+        {
+            processes.set(id, createLogReader({ memory: journalPlaces(places, memory) }));
+        }
+    };
+    /** @param {unknown} places @param {number} sequenceBase @param {any} memory  the run's */
+    const attach = (places, sequenceBase, memory)=>{
+        // Drain the old journal once more before switching readers.
+        poll();
+        reader = createLogReader({ memory: journalPlaces(places, memory) });
+        cursor = Math.max(cursor, reader.base?.() ?? 0, sequenceBase);
+        poll();
+        attached?.();
+        attached = null;
+    };
     /** @param {import('@bottlify/cellar').LinkEnd} end */
     const join = end=>{
         link?.close();
@@ -355,19 +399,8 @@ export function serveKeeper(port, options = {}){
             /** @param {string} name @param {unknown[]} args */
             request: (name, args)=>linkable(answerStanding(name, args ?? [])),
             poll,
-            /**
-             * The tables of a process in a worker of its own, null as it goes.
-             *
-             * @param {number} id @param {unknown} places
-             */
-            process(id, places){
-                processes.delete(id);
-                if (places)
-                {
-                    processes.set(id, createLogReader({
-                        memory: journalPlaces(places, end.memory) }));
-                }
-            },
+            /** @param {number} id @param {unknown} places */
+            process: (id, places)=>process(id, places, end.memory),
             /**
              * @param {unknown} places @param {number} sequenceBase
              * @param {number} [sleeps]  where it says what it sleeps on, where that is asked for
@@ -375,13 +408,7 @@ export function serveKeeper(port, options = {}){
             attach(places, sequenceBase, sleeps){
                 sleeps && !watched && watchSleeps(end, sleeps, 'keeper');
                 watched ||= Boolean(sleeps);
-                // Drain the old journal once more before switching readers.
-                poll();
-                reader = createLogReader({ memory: journalPlaces(places, end.memory) });
-                cursor = Math.max(cursor, reader.base?.() ?? 0, sequenceBase);
-                poll();
-                attached?.();
-                attached = null;
+                attach(places, sequenceBase, end.memory);
             },
         } };
         const side = linkSide({ handlers, lost: detail=>console.error(
@@ -429,6 +456,11 @@ export function serveKeeper(port, options = {}){
 
     return {
         join,
+        attach,
+        process,
+        /** A read made on this thread, of tables alone: each answer is made for its asker.
+         * @param {string} name @param {unknown[]} args */
+        read: (name, args)=>linkable(answerStanding(name, args)),
         close(){
             state.closed = true;
             attached?.();

@@ -9,7 +9,7 @@
 //! mode a doubleword operation is i32 over a register's low half, wrapped on the way in and
 //! extended on the way out.
 
-use crate::body::{F32, F64, I32, I64};
+use crate::body::{F32, F64, I32, I64, V128};
 use crate::state::State;
 use crate::tables::{STATE_32, STATE_64};
 
@@ -36,8 +36,8 @@ pub const LONG_SCRATCH: u32 = 48;
 pub const LONG_WIDE: u32 = 49;
 
 const LOCALS_32: [u8; 34] = [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32,
-    I32, I32, I64, I64, I32, F32, F32, F64, F64, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32,
-    I32];
+    I32, I32, I64, I64, I32, F32, F32, F64, F64, I32, I32, I32, I32, I32, I32, I32, I32, V128, V128,
+    V128];
 
 /// The same with rax, rbx, rsp and rbp, then the record's, the flags and the budget begun with.
 const LOCALS_64: [u8; 34] = {

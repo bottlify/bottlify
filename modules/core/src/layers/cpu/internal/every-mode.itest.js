@@ -170,7 +170,8 @@ async function run({ body, table }, { bits, code, far },
         initialStack: STACK + FRAME, stack: [STACK, STACK + 2 * FRAME], closedBelow: FRAME,
         pageFile: testPageFile(),
         cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, worker: false,
-            clock: 'virtual', ...cork } });
+            // Said by each mode: what is the default is not what they compare.
+            clock: 'virtual', wasmRuntime: false, ...cork } });
     /** The page at the stack's place, where another has it: nothing of the program's goes there. */
     const others = astray ? pages.takeHome(pages.homesAt + STACK / FRAME) : null;
     const othersNow = ()=>new Uint8Array(memory.memory.buffer, others.page * FRAME, FRAME);

@@ -29,7 +29,7 @@
  * 3: `takeWrites` is asked of pages, the first and the last, not of bytes.
  * 4: the interpreter takes no `statics`; `STATE_SPARE_AT` and `STATE_HELD` are the state page's.
  */
-export const ENGINE_CONTRACT = 4;
+export const ENGINE_CONTRACT = 5;
 
 /**
  * Why an engine module cannot run here, or null when it can.
@@ -215,8 +215,8 @@ export function engineContractProblem(engineModule, url){
  *     emitter loaded, on the workers and on the threads that run the program. Default false; a
  *     page's run is given 'alone' (`process/cork-emitter.js`).
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
- *     address is a region candidate (the cork host's count), 128 at most: past it no count
- *     of a byte reaches it. Default 64.
+ *     address is a region candidate (the cork host's count). Past 128, which a count of a byte
+ *     still tells, one jump in 2, 4 or more is counted and stands for them all. Default 64.
  * @property {number} [moduleBytes]  What the process keeps for a wasm module beside its bytes:
  *     regions are cut out of a stored batch until the cuts, each with this, have cost its wasm;
  *     then the batch is taken whole. Default 16384.
@@ -390,7 +390,7 @@ export function engineContractProblem(engineModule, url){
  *     or crossing reached lately: a module is held or let go whole. Default 128.
  * @property {number} [coldShare]  The share of a gathered module's code not entered for a minute,
  *     or in no region any more, from which on what runs of it is gathered anew and the rest let
- *     go. Default 0.75, on JavaScriptCore 0; 0: never.
+ *     go. Default 0: never.
  * @property {number} [deadShare]  The share of a gathered module's functions no region has any
  *     more from which on the others are gathered anew without them, 0 for never.
  *     Default 0.25.
@@ -538,6 +538,9 @@ export function engineContractProblem(engineModule, url){
  *     the module is instantiated if it was not
  * @property {() => number} entered     instructions those calls have retired, all told
  * @property {() => number} [instructionsRead]  read anew, having no record of them
+ * @property {(read: (address: number) => number, address: number) => any} instructionAt  what the
+ *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
+ *     instruction-reader.js); the module is instantiated if it was not
  * @property {(range?: number) => RegionTurns | null} [turnsOf]  turns of translated regions
  *     (`wasmRuntime`), null where the module has none; `range`: where the process's range lies, if
  *     regions carry it
@@ -1048,6 +1051,11 @@ export function engineContractProblem(engineModule, url){
  * @property {(at: number, end: number, interpreted: number, ran: number, eip: number) => void}
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
+ * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
+ *     that begins is then timed for `notePace`.
+ * @property {(ms: number, ran: number, interpreted: number, crossings: number) => void} [notePace]
+ *     How long such a slice took, its instructions, those no translation ran, and how often it
+ *     crossed into the host.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
  * @property {CheckStackStores} [checkStackStores]  Retire unchecked translations
  *     and test future stack stores, even when the lower block switched first.

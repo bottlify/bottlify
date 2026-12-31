@@ -135,8 +135,8 @@ function compared({ bytes, log, table, context }, named, wordAt){
         .filter(([call])=>named(call)))
     {
         assert.ok(table[name], `${name} is an export`);
-        assert.equal(argBytesOf({ sig: declarationOf(name) }), entry.args * 4,
-            `${name} pops what its record holds`);
+        assert.equal(argBytesOf({ sig: declarationOf(name) }),
+            (entry.given ?? entry.args) * 4, `${name} pops what its record holds of it`);
         // A parameter vector is tried with a parameter of each size it takes,
         // and data counted in bytes with a count that is not whole dwords --
         // and, where the pointer may be null, with none.
@@ -146,12 +146,13 @@ function compared({ bytes, log, table, context }, named, wordAt){
             : entry.nullable ? [DATA, 0] : text ? [10, 0xffffffff] : [undefined];
         for (const choice of choices)
         {
-            const args = Array.from({ length: entry.args }, (unused, i)=>(i === entry.pointer
-                ? (entry.nullable ? /** @type {number} */ (choice) : DATA)
-                : i === choose?.arg || i === text?.length ? /** @type {number} */ (choice)
-                    : count && i === count.arg ? 10
-                        : count && i === entry.second ? DATA + (10 << count.shift - 1)
-                            : wordAt(i)));
+            const args = Array.from({ length: entry.args }, (unused, i)=>(
+                i >= (entry.given ?? entry.args) ? 0 : i === entry.pointer
+                    ? (entry.nullable ? /** @type {number} */ (choice) : DATA)
+                    : i === choose?.arg || i === text?.length ? /** @type {number} */ (choice)
+                        : count && i === count.arg ? 10
+                            : count && i === entry.second ? DATA + (10 << count.shift - 1)
+                                : wordAt(i)));
             const copied = choose
                 ? choose.cases.find(([value])=>value === choice)?.[1] ?? choose.otherwise
                 : count ? (args[entry.pointer ?? 0] === 0 ? 0 : args[count.arg] * (count.times ?? 1)

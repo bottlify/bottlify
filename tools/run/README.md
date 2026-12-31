@@ -414,12 +414,19 @@ Reading it:
   cap (`capped`) or the bytes' (`cappedBytes`, `largest` the biggest such buffer), or `otherwise`); `unattachedMaps` counts maps of buffers with no guest block, by usage.
 - What Direct3D 8 and 9 resources take of the program's memory, by pool: `d3d9Held` on the
   graphics line. A managed texture's copy is owed by contract, a default one's is not. A default
-  buffer is counted by whether it is DYNAMIC. `d3d9Shadows` beside it is what the side that draws
+  buffer is counted by whether it is DYNAMIC. `texture-systemmem-idle` is what of
+  `texture-systemmem` an update carried and the program has not written since: a copy of what the
+  GPU has. `openglLevels` is the same question of OpenGL's levels, by why each is kept. `d3d9Shadows` beside it is what the side that draws
   keeps of the same buffers a second time.
 - What a program draws with GDI on a render target it took a context of (`GetDC`): `targetDraws` on
   the win32 line, null where none did. `spared` contexts were drawn on without need of the pixels
   under them, `firstNeeds` names the first call of each of the others, and `writtenBytes` is what
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
+- Which renderer draws: `drawnBy` on the graphics line, `opengl in Rust: 1`, by the roots each was
+  made for; `graphics.rust` asked for and not there means it did not reach the engine or did not load.
+- What the GPU holds for the run: `gpuHeld` on the graphics line, in a shipped bundle too - the
+  textures and buffers alive, by who holds them, by format (what the program asked for `>` what it
+  is kept in), by shape and by kind of buffer. The canvas's own textures are the browser's.
 - Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
   who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
   program's thread's; each with the most it came to. `reserve` at its end is the room
@@ -641,7 +648,9 @@ them, by `destroy()` or by forgetting them. The page cannot read the graphics pr
 outside before a step, after it, after `end` (the device destroyed, the canvas unconfigured) and
 after the tab is closed. By address, `?do=groups` runs one step and stands still, its state in the
 title and in `window.answer`; `&times=5` repeats it, `&worker=1` runs it in a worker, `&end=1` ends
-with `end`. A step whose memory grows with `times` and does not come back is kept by the browser.
+with `end`. `frame` makes 3,000 frames as the engine does, and `frame-writes`, `frame-shown` and
+`frame-idle` the same with parts left out: the one that stops growing says which part is kept. A
+step whose memory grows with `times` and does not come back is kept by the browser.
 Chrome 159 on SwiftShader: at most 330 MB in any step, and back where it began after `end`.
 
 ## `../webkit-probe/tab-closed.html`: what does a browser's graphics process keep of a closed tab

@@ -21,6 +21,7 @@ import { uncompressedTwin } from '../src/layers/graphics/opengl/texture-levels.j
 import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
 import { stampOf } from '../src/layers/graphics/internal/command-table.js';
 import { stamped } from './stamped.mjs';
+import { FAR } from '../src/layers/graphics/opengl-core/live/far.mjs';
 import { INDEXED_BUFFER_TARGETS } from '../src/layers/graphics/opengl/context-uniform-buffers.js';
 const root = fileURLToPath(new URL('../src/layers/graphics/opengl-core/live/', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'rust-gl-'));
@@ -55,6 +56,7 @@ const table = 'const STORAGE_FORMATS: &[u32] = &' + JSON.stringify(storage) + ';
     + 'const COPY_FORMATS: &[[u16; 3]] = &' + JSON.stringify(copyFormats) + ';\n'
     + 'const SIZED_LEVELS: &[[u16; 10]] = &' + JSON.stringify(formats) + ';\n'
     + 'const LEGACY_LEVELS: &[u32] = &' + JSON.stringify(legacy) + ';\n'
+    + `const FAR: usize = ${FAR};\n`
     + Object.keys(GL_COMMANDS.COMMANDS).map(name=>
         'const ' + name + ': u32 = ' + GL_COMMANDS.commandSlot(name) + ';').join('\n');
 // Pack each target's points into one per-context array, in JS query order.

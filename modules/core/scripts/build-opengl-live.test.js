@@ -2220,7 +2220,7 @@ test('draws widen packed indices in order and fetch only the requested guest byt
     const { play, target, indices } = sink({ snapshot(address, length, into, at){
         copied.push([address, length]);
         into.set(bytes.subarray(address, address+length), at);
-    } }, true);
+    } }, true, true);
     const tri = GL.TRIANGLES;
     const u8 = GL.UNSIGNED_BYTE;
     const u16 = GL.UNSIGNED_SHORT;
@@ -2925,7 +2925,7 @@ test('indexed arrays pack unaligned shorts and normalized colours only over the 
     const { play, target, fake, indices } = sink({ snapshot(from, bytes, out, to){
         copied.push([from, bytes]);
         out.set(data.subarray(from, from+bytes), to);
-    } }, true);
+    } }, true, true);
     const view = new DataView(data.buffer);
     for (let i = 0; i < 4; i++)
     {
@@ -7367,9 +7367,9 @@ test('VAO storage is lazy, grows by one image per visited object and detaches re
         const [a, b] = gl.glGenVertexArrays(2);
         assert.equal(allocated()-start, 16384);
         gl.glBindVertexArray(a);
-        assert.equal(allocated()-start, 16384+2*1072);
+        assert.equal(allocated()-start, 16384+2*1088);
         gl.glBindVertexArray(b);
-        assert.equal(allocated()-start, 16384+3*1072);
+        assert.equal(allocated()-start, 16384+3*1088);
         gl.glBindVertexArray(0);
         const [buffer] = gl.glGenBuffersARB(1);
         gl.glBindVertexArray(a);

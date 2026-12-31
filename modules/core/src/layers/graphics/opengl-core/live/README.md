@@ -336,6 +336,12 @@ remains the reference used by the live tests.
   instances to preserve order. Indexed large points reading gl_VertexID submit
   one point at a time. The GLSL subset handles vertex, instance and draw IDs,
   base vertex and base instance, scalar comparisons and vector equality.
+* `far.mjs` splits a pointer of a 64-bit program into an origin and an offset the module's
+  32-bit words hold. `FAR` has the origin of the call's pointer, a client array's lies in its
+  binding's record, a map's in its own; only the host adds the two.
+* The sender lends a client list of indices once and names it until it is written, so the list
+  is kept whether or not its draw is made (`leave_elements`). Client vertices are lent at every
+  draw (`keepsVertices`), as they are copied at every one.
 * `client.rs` snapshots client array memory when the guest draws. A single
   tightly packed float array with 2 to 4 components goes into the transient
   stream in one read. Other inputs are converted to interleaved float4 fields

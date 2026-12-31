@@ -566,11 +566,15 @@ pub unsafe extern "C" fn buffer_info(s: &mut State, target: u32, key: u32, point
     let Some(e) = access(s) else {
         return false;
     };
+    let mut origin = 0;
     let v = match (pointer, key) {
         (false, 0x8764) => e.logical[id],
         (false, 0x8765) => e.stores[id].usage as u32,
         _ => match e.stores[id].parameter(key, pointer) {
-            Some(v) => v,
+            Some(v) => {
+                if pointer { origin = e.stores[id].mapping().origin; }
+                v
+            }
             None => {
                 fail(s, 0x500);
                 return false;
@@ -578,6 +582,7 @@ pub unsafe extern "C" fn buffer_info(s: &mut State, target: u32, key: u32, point
         },
     };
     s[6104] = v;
+    s[FAR] = origin;
     true
 }
 
@@ -725,6 +730,7 @@ pub unsafe extern "C" fn store(
     data: *const u32,
     n: usize,
     sub: bool,
+    origin: u32,
 ) -> bool {
     if n < 4 || id == 0 || id >= VERTICES {
         return false;
@@ -793,7 +799,7 @@ pub unsafe extern "C" fn store(
     if inline {
         core::ptr::copy_nonoverlapping(data.add(4).cast::<u8>(), dst as *mut u8, size as usize);
     } else {
-        emit(43, &address, size, dst);
+        read_guest(origin, address, size, dst);
     }
     if ready < padded {
         let from = end.max(ready);

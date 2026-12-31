@@ -2830,6 +2830,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         screen.height = height;
         screen.bitsPerPixel = bits;
         workArea = null;
+        host.modeSet?.();
         // A resolution change resets the cursor's clip (Wine's monitor.c
         // test_ChangeDisplaySettingsEx): one a program set for the mode it
         // ran in and never lifted would otherwise stay the space the pointer

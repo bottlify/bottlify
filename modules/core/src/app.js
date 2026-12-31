@@ -3848,6 +3848,9 @@ const CACHE_FLOOR = 4 << 20;
 export const cacheFloorOf = (hot, disk)=>(disk
     ? Math.min(CACHE_FLOOR, Math.floor(hot / 64 / 65536) * 65536) : 0);
 
+/** How many of the engine's longest places a report lists one by one. */
+const RANGES_TOLD = 16;
+
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
 
@@ -3862,19 +3865,20 @@ const RUN_THREADS = 256;
  * @param {import('./app-options.js').AppOptions} options
  */
 export async function runMemoryOf(options){
-    const told = options.memorySize ?? defaultMemorySize();
+    const hot = options.memorySize ?? defaultMemorySize();
     // A browser can report spare disk on a thread that cannot use it.
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
     // Fewer of the program's pages in memory than it is told of, where the rest has a disk.
-    const hot = disk ? Math.min(options.residentMemory ?? told, told) : told;
+    const resident = disk ? Math.min(options.residentMemory ?? hot, hot) : hot;
     // Named, it is had on any engine.
     const flat = options.cork?.config?.flatSpace;
     const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
-    const run = await createMemory({ memory: { hot, window, cacheFloor: cacheFloorOf(hot, disk) },
-        threads: RUN_THREADS,
-        diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
+    const run = await createMemory({ memory: { hot, resident, window,
+        cacheFloor: cacheFloorOf(hot, disk) },
+    threads: RUN_THREADS,
+    diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     if (options.sleeps)
     {
@@ -5180,10 +5184,14 @@ async function startApp(options, onFailure){
         /**
          * The process's report (`controller.report`), and where the run's
          * buffers are listed (`AppOptions.watchBuffers`) every thread's of
-         * them: this one's, the graphics worker's, each process worker's.
+         * them: this one's, the graphics worker's, each process worker's. With what the run's
+         * memory holds, the program's and what is not: the cache, and the engine's own places.
          */
         async report(){
+            const places = runPlaces(run);
             const made = { ...await current.report(), processes: await own.accounts(),
+                runCache: own.runCache(),
+                runPlaces: { ...places, ranges: places.ranges.slice(0, RANGES_TOLD) },
                 windows: { ...chosenWindows,
                     ...folders.length > 0 ? { folders } : {} } };
             if (!watchingBuffers())

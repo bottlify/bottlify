@@ -24,7 +24,10 @@
  *     apt-get install -y --no-install-recommends webkit2gtk-driver libwebkitgtk-6.0-4 xvfb
  *     node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5]
  *         [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json]
- *         [--browser webkit|chrome] [--stands S] [--simd-interpreted]
+ *         [--browser webkit|chrome] [--stands S] [--simd-interpreted] [--regions FILE]
+ *
+ * `--regions FILE`: the live regions of the process's own executor written there, as
+ * `two-writers.mjs` reads a report: each one's guest code, wasm, module and when it last ran.
  *
  * `--stands S`: after S seconds with no frame each worker's wait in the kernel and its stack are
  * told, by gdb: a hang says where by itself, and a long load too. 0, never.
@@ -43,6 +46,7 @@ import { workersOf } from '../lib/webkit-threads.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { diskScript, openDisk } from '../lib/webkit-disk.mjs';
 import { describeOpening, openingOf } from '../lib/run-opening.mjs';
+import { describeModuleFlow, describeRegionPace } from '../lib/run-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -109,6 +113,10 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
             say({ second: { at: performance.now() - from, frames,
                 files: figures?.counters('filesystem').opened } });
         }, 1000);
+        // The first look has the slices timed that the last one tells of (`regionPace`); an
+        // executor answers between slices, so what is read is the answer to the look before.
+        [12_000, 1000].forEach(before=>setTimeout(()=>app.debug.tables(),
+            Math.max(0, seconds * 1000 - before)));
         setTimeout(async()=>{
             const { metrics } = (await app.debug.tables()).find((/** @type {any} */ one)=>
                 one.name === 'cpu');
@@ -118,7 +126,12 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
                 total + (one?.[name] ?? 0), 0);
             const lives = metrics.cork.moduleLives;
             say({ wasm: { modules: sum('heldModules'), held: sum('heldBytes'),
-                regions: sum('regions'), alive: lives.bytes - lives.bytesCollected } });
+                regions: sum('regions'), alive: lives.bytes - lives.bytesCollected,
+                code: all.map(one=>({ moduleFlow: one?.moduleFlow,
+                    regionPace: one?.regionPace })),
+                rows: cork.regionRows ? (await app.debug.tables('cpu', true))
+                    .find((/** @type {any} */ one)=>one.name === 'cpu')
+                    .metrics.cork.regionRows : null } });
         }, seconds * 1000);
         await say({ started: navigator.userAgent });
     }
@@ -491,15 +504,26 @@ if (isMain(import.meta.url))
         await ensureEntry(bundleDir(named));
     }
     const memory = number(argv, '--memory', 512);
+    const regions = option(argv, '--regions', undefined);
     const run = await runInBrowser({ browser, dist: resolve(/** @type {string} */ (option(argv, '--dist',
         join(REPO_ROOT, 'modules/core/dist')))), entry, ...isBundle
         ? placementOf(JSON.parse(readFileSync(join(bundleDir(named), 'manifest.json'), 'utf8')))
         : { imagePath: 'C:\\App\\program.exe', prefix: null },
     args: option(argv, '--args', '') ?? '', memory, executors: number(argv, '--executors', 1),
-    cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
+    cork: { ...JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
+        ...regions === undefined ? {} : { regionRows: true } },
     seconds: number(argv, '--seconds', 180), every: number(argv, '--every', 5),
     stands: number(argv, '--stands', 0), simdInterpreted: argv.includes('--simd-interpreted'),
     gc: argv.includes('--gc') }).catch(e=>fail(e.message));
+    if (regions !== undefined && run?.wasm?.rows)
+    {
+        writeFileSync(regions, JSON.stringify([{ index: 0,
+            cork: { regionRows: run.wasm.rows } }]));
+    }
+    if (run?.wasm)
+    {
+        delete run.wasm.rows;
+    }
     if (argv.includes('--json'))
     {
         console.log(JSON.stringify(run));
@@ -526,6 +550,10 @@ if (isMain(import.meta.url))
         console.log(run.wasm ? `wasm held: ${(run.wasm.held / MB).toFixed(1)} MB in ${
             run.wasm.modules} modules, ${run.wasm.regions} regions; with what is let go of and not`
             + ` yet collected ${(run.wasm.alive / MB).toFixed(1)}` : 'wasm held: not measured');
+        (run.wasm?.code ?? []).forEach((/** @type {any} */ one, /** @type {number} */ k)=>{
+            console.log([`e${k}: ${describeModuleFlow(one)}`, ...describeRegionPace(one)]
+                .join('\n  '));
+        });
         for (const heap of argv.includes('--gc') ? collectionsOf(run.log) : [])
         {
             console.log(`heap ${heap.heap}: ${heap.count} collections, ${heap.full} full; ${

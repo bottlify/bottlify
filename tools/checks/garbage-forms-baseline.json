@@ -628,75 +628,6 @@
   "(anonymous): key taken off": 1,
   "load: arrow handed over": 2
  },
- "modules/core/src/layers/win32/msvcrt/float.js": {
-  "longFloatResults: object answered": 1,
-  "nanOf: list answered": 1,
-  "returningDouble: object answered": 1,
-  "widened: list answered": 1
- },
- "modules/core/src/layers/win32/msvcrt/format.js": {
-  "(anonymous): list answered": 1,
-  "(anonymous): spread": 3,
-  "byteText: view made": 1,
-  "convert: object answered": 10,
-  "convertFloat: object answered": 3,
-  "cvtDigits: object answered": 3,
-  "cvtDigits: taken apart": 1,
-  "exactDecimal: object answered": 1,
-  "formatHolds: arrow handed over": 1,
-  "formatToString: empty default": 1,
-  "guestAccess: object answered": 1,
-  "narrowed: arrow handed over": 1,
-  "parseSpec: object answered": 1,
-  "readCounted: arrow handed over": 1,
-  "roundDigits: object answered": 4,
-  "roundDigits: spread": 1,
-  "sequentialArguments: arrow handed over": 1,
-  "sequentialArguments: object answered": 1,
-  "takeDouble: object answered": 1,
-  "takeDouble: taken apart": 1,
-  "takeEight: list answered": 1,
-  "takeWide: taken apart": 1
- },
- "modules/core/src/layers/win32/msvcrt/cdecl.js": {
-  "(anonymous): arrow handed over": 2,
-  "(anonymous): list answered": 2,
-  "cdecl: object answered": 1,
-  "cdecl: spread": 1,
-  "half: arrow handed over": 1,
-  "passOn: arrow handed over": 1,
-  "passOn: spread": 6,
-  "slots: arrow handed over": 1,
-  "twins: arrow handed over": 1,
-  "variadic: object answered": 1,
-  "variadic: spread": 1
- },
- "modules/core/src/layers/win32/msvcrt/guest-code.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 1,
-  "bound: spread": 3,
-  "codeWith: arrow handed over": 1,
-  "guestEntry: arrow handed over": 5,
-  "guestEntry: object answered": 2,
-  "guestEntry: spread": 11,
-  "guestExport: arrow handed over": 1,
-  "guestExport: object answered": 1,
-  "guestExport: spread": 7,
-  "guestMemory: object answered": 1,
-  "guestMemory: spread": 1,
-  "halvesEntry: object answered": 1,
-  "halvesEntry: spread": 1,
-  "handler: arrow handed over": 1,
-  "handler: spread": 3,
-  "nanBits: object answered": 3,
-  "variadicEntry: object answered": 1,
-  "variadicEntry: spread": 2,
-  "writeU16: view made": 1,
-  "writeU8: view made": 1,
-  "x87Words: object answered": 1,
-  "xmmEntry: object answered": 1,
-  "xmmEntry: spread": 1
- },
  "modules/core/src/system/guest-code.js": {
   "(anonymous): list answered": 1,
   "at: spread": 2,
@@ -2037,7 +1968,6 @@
   "unlockBuffer: view made": 1,
   "unsampledTargets: arrow handed over": 1,
   "unsampledTargets: spread": 2,
-  "uploadIfDirty: spread": 3,
   "uploadsOf: arrow handed over": 3,
   "uploadsOf: object answered": 1,
   "userOrder: view made": 1,
@@ -2969,6 +2899,75 @@
  "modules/core/src/layers/graphics/seam/library-services.js": {
   "sharedServices: object answered": 1,
   "sharedServices: spread": 2
+ },
+ "modules/core/src/layers/win32/msvcrt/float.js": {
+  "longFloatResults: object answered": 1,
+  "nanOf: list answered": 1,
+  "returningDouble: object answered": 1,
+  "widened: list answered": 1
+ },
+ "modules/core/src/layers/win32/msvcrt/format.js": {
+  "(anonymous): list answered": 1,
+  "(anonymous): spread": 3,
+  "byteText: view made": 1,
+  "convert: object answered": 10,
+  "convertFloat: object answered": 3,
+  "cvtDigits: object answered": 3,
+  "cvtDigits: taken apart": 1,
+  "exactDecimal: object answered": 1,
+  "formatHolds: arrow handed over": 1,
+  "formatToString: empty default": 1,
+  "guestAccess: object answered": 1,
+  "narrowed: arrow handed over": 1,
+  "parseSpec: object answered": 1,
+  "readCounted: arrow handed over": 1,
+  "roundDigits: object answered": 4,
+  "roundDigits: spread": 1,
+  "sequentialArguments: arrow handed over": 1,
+  "sequentialArguments: object answered": 1,
+  "takeDouble: object answered": 1,
+  "takeDouble: taken apart": 1,
+  "takeEight: list answered": 1,
+  "takeWide: taken apart": 1
+ },
+ "modules/core/src/layers/win32/msvcrt/cdecl.js": {
+  "(anonymous): arrow handed over": 2,
+  "(anonymous): list answered": 2,
+  "cdecl: object answered": 1,
+  "cdecl: spread": 1,
+  "half: arrow handed over": 1,
+  "passOn: arrow handed over": 1,
+  "passOn: spread": 6,
+  "slots: arrow handed over": 1,
+  "twins: arrow handed over": 1,
+  "variadic: object answered": 1,
+  "variadic: spread": 1
+ },
+ "modules/core/src/layers/win32/msvcrt/guest-code.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 1,
+  "bound: spread": 3,
+  "codeWith: arrow handed over": 1,
+  "guestEntry: arrow handed over": 5,
+  "guestEntry: object answered": 2,
+  "guestEntry: spread": 11,
+  "guestExport: arrow handed over": 1,
+  "guestExport: object answered": 1,
+  "guestExport: spread": 7,
+  "guestMemory: object answered": 1,
+  "guestMemory: spread": 1,
+  "halvesEntry: object answered": 1,
+  "halvesEntry: spread": 1,
+  "handler: arrow handed over": 1,
+  "handler: spread": 3,
+  "nanBits: object answered": 3,
+  "variadicEntry: object answered": 1,
+  "variadicEntry: spread": 2,
+  "writeU16: view made": 1,
+  "writeU8: view made": 1,
+  "x87Words: object answered": 1,
+  "xmmEntry: object answered": 1,
+  "xmmEntry: spread": 1
  },
  "modules/core/src/layers/graphics/seam/direct3d-libraries.js": {
   "'D3D8.dll': object answered": 1,
@@ -5338,7 +5337,6 @@
   "guestSource: view made": 1,
   "keptFormatOf: object answered": 2,
   "namedLevel: object answered": 1,
-  "pasteRect: view made": 1,
   "refreshBufferLevel: view made": 2,
   "restoreServerTextures: arrow handed over": 1,
   "saveServerTextures: arrow handed over": 1,
@@ -5787,7 +5785,6 @@
   "tessCall: spread": 1
  },
  "modules/core/src/layers/graphics/seam/opengl-libraries.js": {
-  "code: spread": 2,
   "openglTable: spread": 1
  },
  "modules/core/src/layers/graphics/remote/opengl.js": {
@@ -5969,6 +5966,9 @@
   "buffersHeldLine: spread": 3,
   "reportedBufferTotals: arrow handed over": 1,
   "sum: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/remote/plays-opengl.js": {
+  "opengl: spread": 1
  },
  "modules/core/src/layers/graphics/remote/order.js": {
   "broke: arrow handed over": 1,
@@ -6280,7 +6280,7 @@
   "direct3d: spread": 2,
   "onThreadEnd: arrow handed over": 1,
   "openDevice: arrow handed over": 1,
-  "opengl: spread": 2,
+  "opengl: spread": 1,
   "presentDesktop: arrow handed over": 2,
   "presentDesktop: spread": 1,
   "render: object answered": 1,
@@ -9608,9 +9608,6 @@
   "listen: awaited": 1,
   "opened: object answered": 1
  },
- "modules/core/src/layers/graphics/remote/plays-opengl.js": {
-  "opengl: spread": 1
- },
  "modules/core/src/layers/graphics/remote/screen-watch.js": {
   "read: arrow handed over": 2
  },
@@ -10672,7 +10669,7 @@
   "prepareSet: set or map walked": 2
  },
  "modules/core/src/host/keeper.js": {
-  "answer: arrow handed over": 3,
+  "answer: arrow handed over": 2,
   "answer: object answered": 1,
   "answer: spread": 1,
   "drain: object answered": 1,
@@ -10693,7 +10690,7 @@
  },
  "modules/core/src/host/stall-watch.js": {
   "(anonymous): arrow handed over": 1,
-  "look: arrow handed over": 4,
+  "look: arrow handed over": 1,
   "placesOf: arrow handed over": 1,
   "placesOf: object answered": 1,
   "rings: entries walked": 1,
@@ -10710,7 +10707,6 @@
  },
  "modules/core/src/host/remote.js": {
   "(anonymous): arrow handed over": 4,
-  "(anonymous): awaited": 1,
   "(anonymous): key taken off": 1,
   "(anonymous): list answered": 1,
   "(anonymous): set or map walked": 1,
@@ -10730,7 +10726,6 @@
   "openKeeper: object answered": 1,
   "profile: awaited": 1,
   "profile: object answered": 1,
-  "receive: arrow handed over": 1,
   "receive: key taken off": 1,
   "recent: awaited": 2,
   "recent: spread": 2,
@@ -11010,6 +11005,16 @@
   "work: arrow handed over": 1,
   "work: awaited": 2
  },
+ "modules/cork/src/emit/math-imports.js": {
+  "slottedMath: object answered": 1
+ },
+ "modules/cork/src/wasm/shared-import.js": {
+  "readLeb: list answered": 1,
+  "sharedImports: taken apart": 3,
+  "withSharedMemoryImport: spread": 1,
+  "withSharedMemoryImport: taken apart": 1,
+  "withSharedMemoryImport: view made": 2
+ },
  "modules/cork/src/runtime/layout.js": {
   "(anonymous): object answered": 1,
   "basesOf: object answered": 1,
@@ -11046,9 +11051,6 @@
  "modules/cork/src/runtime/pages.js": {
   "codeBlockPages: object answered": 1,
   "codeRange: list answered": 1
- },
- "modules/cork/src/emit/math-imports.js": {
-  "slottedMath: object answered": 1
  },
  "modules/cork/src/emit/workspace.js": {
   "(anonymous): object answered": 1,
@@ -11091,9 +11093,6 @@
   "memory64Of: object answered": 1,
   "offsetPast: object answered": 1
  },
- "modules/cork/src/emit/helper-imports.js": {
-  "importHelpers: object answered": 1
- },
  "modules/cork/src/emit/flags.js": {
   "addMaterialiseHelper: arrow handed over": 2,
   "addMaterialiseHelper: spread": 1
@@ -11117,17 +11116,6 @@
  },
  "modules/cork/src/emit/calls.js": {
   "sampleWaiting: arrow handed over": 2
- },
- "modules/cork/src/emit/module.js": {
-  "declareImports: object answered": 1,
-  "finishModule: arrow handed over": 1,
-  "prepareModule: empty default": 2,
-  "prepareModule: key taken off": 1,
-  "prepareModule: spread": 3,
-  "regionParams: arrow handed over": 1,
-  "regionParams: list answered": 1,
-  "regionParams: spread": 2,
-  "writeCarried: arrow handed over": 1
  },
  "modules/cork/src/runtime/region-words.js": {
   "span: list answered": 1,
@@ -11255,8 +11243,22 @@
   "tabled: spread": 1,
   "wideMemoryOf: arrow handed over": 1
  },
+ "modules/cork/src/emit/helper-imports.js": {
+  "importHelpers: object answered": 1
+ },
  "modules/cork/src/emit/module-options.js": {
   "moduleUnder: object answered": 1
+ },
+ "modules/cork/src/emit/module.js": {
+  "declareImports: object answered": 1,
+  "finishModule: arrow handed over": 1,
+  "prepareModule: empty default": 2,
+  "prepareModule: key taken off": 1,
+  "prepareModule: spread": 3,
+  "regionParams: arrow handed over": 1,
+  "regionParams: list answered": 1,
+  "regionParams: spread": 2,
+  "writeCarried: arrow handed over": 1
  },
  "modules/cork/src/runtime/emitters.js": {
   "noEmitters: object answered": 1,
@@ -11363,13 +11365,6 @@
  "modules/cork/src/wasm/features.js": {
   "features: arrow handed over": 2,
   "features: object answered": 1
- },
- "modules/cork/src/wasm/shared-import.js": {
-  "readLeb: list answered": 1,
-  "sharedImports: taken apart": 3,
-  "withSharedMemoryImport: spread": 1,
-  "withSharedMemoryImport: taken apart": 1,
-  "withSharedMemoryImport: view made": 2
  },
  "modules/cork/src/runtime/built-module.js": {
   "BuiltByEncoder: spread": 1

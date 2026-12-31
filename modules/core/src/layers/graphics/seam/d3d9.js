@@ -74,7 +74,8 @@ import { capabilityWords } from '../d3d9/caps.js';
 import { D3DCREATE, D3DDEVTYPE, DISPLAY_MODE_FORMATS, EX_SURFACE_USAGE, PALETTE_BYTES }
     from '../d3d9/device.js';
 import { MAX_DECLARATION_LENGTH } from '../d3d9/declaration.js';
-import { andThen, clearRects, createGuestSelection, createScreenState } from './d3d-common.js';
+import { andThen, clearRects, createDisplayMode, createGuestSelection, createScreenState }
+    from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
     from '../../win32/user32/display.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
@@ -89,6 +90,8 @@ import {
 } from './shadow.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { APART } from './apart.js';
+import { createLockTimes } from './lock-times.js';
+import { hostNow } from '../../../system/host-clock.js';
 import { BOUND, POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, SAMPLER_STATE_MIRROR, TRANSFORM_MIRROR,
@@ -276,8 +279,11 @@ const MAX_SHADER_DWORDS = 1 << 16;
  * @param {() => number} [deps.now]  The clock the display's raster runs on, in milliseconds.
  * @param {() => number} [deps.refresh]  The display's rate, in hertz: its raster's and its
  *     current mode's. REFRESH_HZ when none is given.
- * @param {(deadline: number, result: number) => any} [deps.waitUntil]  Stops the calling
- *     thread until that time of `now`'s clock, where its call answers `result`: how a
+ * @param {(listener: () => void) => void} [deps.onModeSet]  Has it told each time the display's
+ *     mode is set, whoever sets it.
+ * @param {(deadline: number, result: number | Promise<number>) => any} [deps.waitUntil]
+ *     Stops the calling thread
+ *     until that time of `now`'s clock, where its call answers `result`: how a
  *     Present waits for the blank its interval names. Absent, a Present answers at once.
  * @param {() => void} [deps.presented]  Told of every frame a device presents.
  * @param {Set<string>} [deps.traps]  Guest routines kept as traps, by name or group
@@ -304,13 +310,14 @@ export function createDirect3D9Seam(
         card = videoCard(), callGuest, currentThread,
         windowClientSize, windowShown, shownIn, gdi, now = ()=>performance.now(), waitUntil,
         presented,
-        refresh = ()=>REFRESH_HZ,
+        refresh = ()=>REFRESH_HZ, onModeSet,
         allocate, free, allocateCode, ringBytes,
         traps = new Set(), phases, pointerSize = 4, floatResult },
 )
 {
     /** The getters a device answers in the guest, as against the calls its ring carries. */
-    const GUEST_GETTERS = new Set(['GetRenderState', 'GetTransform', 'GetTextureStageState',
+    const GUEST_GETTERS = new Set(['GetDisplayMode', 'GetDirect3D',
+        'GetRenderState', 'GetTransform', 'GetTextureStageState',
         'GetViewport', 'GetSamplerState', 'GetRenderTarget', 'GetDepthStencilSurface',
         'GetCreationParameters', 'GetScissorRect', 'GetSoftwareVertexProcessing', 'GetFVF',
         ...Object.keys(BOUND_GETTERS_9)]);
@@ -362,17 +369,17 @@ export function createDirect3D9Seam(
             ? presenting.fullScreenRefreshRateInHz >>> 0 : 0;
         return refreshRatesOf(screen()).includes(asked) ? asked : refresh();
     };
+    const displayMode = createDisplayMode({ screen, rate: modeRefresh, onModeSet });
     const raster = createRaster({
         now, refresh: modeRefresh, height: ()=>screen().height,
     });
-    const presents = createPresentQueue(raster);
+    const presents = createPresentQueue(raster, waitUntil);
     /**
      * A Present's answer, once its frame has room in the queue of frames
      * waiting for their blanks (`createPresentQueue`): Direct3D beat-syncs
      * presentation to the retrace for every interval but IMMEDIATE, and a
      * program that steps its world once a frame keeps the display's time only
-     * under that queue. An answer still to come -- the device holding the call
-     * while the GPU catches up -- already waited.
+     * under that queue. A refused one shows nothing.
      *
      * Paced by the presenting device's own interval and mode: a program may make a
      * second device - a first start probing its card, IMMEDIATE - and let it go,
@@ -384,16 +391,13 @@ export function createDirect3D9Seam(
      */
     const pacedPresent = (hr, device)=>{
         presenting = parametersOf.get(device) ?? presenting;
-        if (typeof hr !== 'number' || hr === D3D_OK)
-        {
-            presented?.();
-        }
-        if (!waitUntil || typeof hr !== 'number' || hr !== D3D_OK)
+        displayMode.rateMoved();
+        if (typeof hr === 'number' && hr !== D3D_OK)
         {
             return hr;
         }
-        const wait = presents.present(now(), presenting?.presentationInterval ?? 0);
-        return wait > 0 ? waitUntil(now() + wait, hr) : hr;
+        presented?.();
+        return presents.held(hr, now(), presenting?.presentationInterval ?? 0);
     };
 
     /**
@@ -434,12 +438,33 @@ export function createDirect3D9Seam(
                     levelLocks.hostLock(owners.get(object) ?? owners.get(object.container), object,
                         levelIndex(args, object));
                 }
+                if (name === 'LockRect')
+                {
+                    return timedLock(method, object, args, shadow);
+                }
                 if (!APART.has(name))
                 {
                     shadow?.sync(name);
                 }
                 return method(object, args);
             }]));
+    const lockTimes = createLockTimes();
+    /**
+     * A lock of a level, made as any method is, and what it cost written down.
+     *
+     * @param {(object: any, args: number[]) => any} method @param {any} object
+     * @param {number[]} args  its flags last
+     * @param {ReturnType<typeof createShadow> | null | undefined} shadow
+     */
+    const timedLock = (method, object, args, shadow)=>{
+        // The machine's clock: the program's stands while a call of its is made.
+        const began = hostNow();
+        shadow?.sync('LockRect');
+        const played = hostNow();
+        const answer = method(object, args);
+        lockTimes.took(object, args[args.length - 1] >>> 0, played - began, hostNow() - played);
+        return answer;
+    };
     /**
      * Where the object's device has a block.
      *
@@ -1582,17 +1607,16 @@ export function createDirect3D9Seam(
         return block;
     })];
 
-    /** @param {number} address */
-    const writeDisplayMode = address=>{
-        const display = screen();
+    /** @param {number} address @param {{ mode: (words: readonly number[] | null) => void } | null}
+     *     [shadow]  the device's asked: it answers in the guest from then on */
+    const writeDisplayMode = (address, shadow = null)=>{
         // The rate the enumerated modes carry: a program that lists the
         // rates of a size and picks the current one finds it among them.
-        fields.writeStruct(address, D3DDISPLAYMODE, {
-            Width: display.width,
-            Height: display.height,
-            RefreshRate: modeRefresh(),
-            Format: D3DFMT.X8R8G8B8,
-        });
+        const mode = displayMode.read(shadow);
+        for (let at = 0; at < 4; at++)
+        {
+            guest.set32(address + at * 4, mode[at]);
+        }
     };
 
     /** @param {number} address */
@@ -1895,9 +1919,11 @@ export function createDirect3D9Seam(
                 // The object that made the device, as it was made: one made by
                 // Direct3DCreate9Ex is handed back as its IDirect3D9Ex, whose
                 // table begins with IDirect3D9's, as Windows hands it back.
-                guest.setPtr(out, exRoots.has(held.direct3D)
+                const pointer = exRoots.has(held.direct3D)
                     ? publisher.publish(held.direct3D, rootExInterfaces, IID_IDirect3D9Ex)
-                    : publisher.publish(held.direct3D, rootInterfaces, IID_IDirect3D9));
+                    : publisher.publish(held.direct3D, rootInterfaces, IID_IDirect3D9);
+                publisher.hands(held.direct3D, pointer);
+                guest.setPtr(out, pointer);
             }
             return hr;
         },
@@ -1924,7 +1950,7 @@ export function createDirect3D9Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            writeDisplayMode(out);
+            writeDisplayMode(out, shadowOf(device));
             return D3D_OK;
         },
 
@@ -3238,6 +3264,13 @@ export function createDirect3D9Seam(
             // cold: as the method tables are made.
             GetSoftwareVertexProcessing: builtWide(({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.GetSoftwareVertexProcessing.at(bits), at, trap))),
+            // cold: as the method tables are made.
+            GetDisplayMode: builtWide(({ trap })=>placeCode(at=>compiledAt(
+                IN_GUEST.GetDisplayMode.at(bits), at, trap))),
+            // The Direct3D object that made it, as a resource hands out its device.
+            // cold: as the method tables are made.
+            GetDirect3D: builtWide(({ trap })=>placeCode(at=>getDeviceCode(at, trap,
+                routineWidth))),
             ...Object.fromEntries(Object.entries(COMMANDS).map(([name, shape])=>[name,
                 builtWide((/** @type {{ trap: number }} */ { trap })=>placeCode(at=>commandCode(
                     at, trap, { ...shape, slot: commandSlot(name), mirror: COMMAND_MIRRORS[name] },
@@ -3259,11 +3292,15 @@ export function createDirect3D9Seam(
             return [name, (/** @type {number[]} */ call)=>appendCommand(words, placed, mirror,
                 call)];
         }));
+    /** The object each device was made through. @type {WeakMap<any, any>} */
+    const madeBy = new WeakMap();
     const deviceInterfaces = [
-        describe(IID_IDirect3DDevice9, IDIRECT3DDEVICE9_SLOTS, synced(deviceMethods), deviceGuests,
+        { ...describe(IID_IDirect3DDevice9, IDIRECT3DDEVICE9_SLOTS, synced(deviceMethods),
+            deviceGuests,
             (/** @type {any} */ device)=>privateData.sweep(holder=>(owners.get(holder)
                 ?? (holder.container ? owners.get(holder.container) : null)) === device),
-            IN_PLACE),
+            // cold: once, as the tables are.
+            IN_PLACE), maker: (/** @type {any} */ device)=>madeBy.get(device) },
     ];
 
     /**
@@ -3729,6 +3766,7 @@ export function createDirect3D9Seam(
         }
         writePresentParameters(parameters, wanted);
         parametersOf.set(held.device, wanted);
+        madeBy.set(held.device, root);
         if (allocate)
         {
             /**
@@ -4019,7 +4057,11 @@ export function createDirect3D9Seam(
             askedHz: presenting ? presenting.fullScreenRefreshRateInHz >>> 0 : null }),
 
         /** What that device's program set in the guest, and the calls that never crossed. */
-        shadow: ()=>(lastDevice ? shadowOf(lastDevice)?.diagnostics() ?? null : null),
+        shadow: ()=>{
+            const figures = lastDevice ? shadowOf(lastDevice)?.diagnostics() : null;
+            // cold: for a report.
+            return figures ? { ...figures, levelLockTimes: lockTimes.lines() } : null;
+        },
 
         /** The window the last picture shown went into, and whether full screen; or null. */
         presentedWindow: ()=>presentWindows.last(),

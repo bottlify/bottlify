@@ -28,8 +28,8 @@
 
 import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
-import { BLOCK_BYTES, BLOCK_DEFAULTS, BLOCK_PIXEL, DEFAULT_BYTES,
-    DEFAULT_TWIN, HANDLE_BYTES, HANDLE_DESC, HANDLE_ELEMENTS, HANDLE_TAG,
+import { BLOCK_BYTES, BLOCK_CONSTANTS, BLOCK_DEFAULTS, BLOCK_PIXEL, DEFAULT_BYTES,
+    DEFAULT_TWIN, HANDLE_BYTES, HANDLE_DESC, HANDLE_ELEMENTS, HANDLE_MEMBERS, HANDLE_TAG,
     HANDLE_TWIN } from './constants-setters.js';
 import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED } from './constants-setters.calls.js';
@@ -295,6 +295,21 @@ export function createConstantTableObjects(host){
      */
 
     /**
+     * Room for so many handles, none in it yet: 0 for none, or with no memory for it.
+     *
+     * @param {TableState} table @param {number} count
+     */
+    const handleList = (table, count)=>{
+        const list = count > 0 ? host.heap?.allocate(count * 4) ?? 0 : 0;
+        if (list !== 0)
+        {
+            table.owned.push(list);
+            guest.fill(list, 0, count * 4);
+        }
+        return list;
+    };
+
+    /**
      * A constant's handle: the address of its record in the table's copy for
      * a constant the table lists, a block of its own for a member or element.
      *
@@ -314,20 +329,12 @@ export function createConstantTableObjects(host){
         table.owned.push(handle);
         table.handles.set(handle, constant);
         table.handleOf.set(constant, handle);
-        let elements = 0;
-        if (constant.elements > 1)
-        {
-            elements = host.heap?.allocate(constant.elements * 4) ?? 0;
-            if (elements !== 0)
-            {
-                table.owned.push(elements);
-                guest.fill(elements, 0, constant.elements * 4);
-            }
-        }
+        const elements = constant.elements > 1 ? handleList(table, constant.elements) : 0;
+        const members = handleList(table, constant.members.length);
         guest.set32s(handle + HANDLE_DESC, descOf(constant));
         guest.set32s(handle + HANDLE_TAG, [table.block, ~table.block >>> 0]);
         guest.set32s(handle + HANDLE_TWIN, [twinsFor(table, constant).length > 0 ? 1 : 0,
-            elements]);
+            elements, members]);
         return handle;
     };
 
@@ -365,15 +372,22 @@ export function createConstantTableObjects(host){
      */
     const elementHandle = (table, constant, index)=>{
         const element = elementOf(constant, index);
-        const handle = element ? handleFor(table, element) : 0;
-        const record = table.handleOf.get(constant);
-        if (handle !== 0 && record !== undefined)
+        return element ? listed(table, constant, HANDLE_ELEMENTS, index, element) : 0;
+    };
+    /**
+     * The handle of a constant inside another, put into that one's list for the guest to find.
+     *
+     * @param {TableState} table @param {Constant} outer
+     * @param {number} list  `HANDLE_ELEMENTS` or `HANDLE_MEMBERS`
+     * @param {number} index @param {Constant} inner
+     */
+    const listed = (table, outer, list, index, inner)=>{
+        const handle = handleFor(table, inner);
+        const record = table.handleOf.get(outer);
+        const at = handle !== 0 && record !== undefined ? guest.u32(record + list) : 0;
+        if (at !== 0)
         {
-            const list = guest.u32(record + HANDLE_ELEMENTS);
-            if (list !== 0)
-            {
-                guest.set32(list + index * 4, handle);
-            }
+            guest.set32(at + index * 4, handle);
         }
         return handle;
     };
@@ -827,10 +841,15 @@ export function createConstantTableObjects(host){
             { sig: 'D3DXHANDLE GetConstant(D3DXHANDLE hConstant, UINT Index)',
                 name: 'GetConstant', invoke: (object, [parent, index])=>{
                     const table = tableOf(object);
-                    const scope = parent === 0 ? table.constants
-                        : resolve(table, parent)?.members ?? [];
-                    const constant = scope[index >>> 0];
-                    return constant ? handleFor(table, constant) : 0;
+                    const at = index >>> 0;
+                    if (parent === 0)
+                    {
+                        const constant = table.constants[at];
+                        return constant ? handleFor(table, constant) : 0;
+                    }
+                    const outer = resolve(table, parent);
+                    const member = outer?.members[at];
+                    return outer && member ? listed(table, outer, HANDLE_MEMBERS, at, member) : 0;
                 } },
             { sig: 'D3DXHANDLE GetConstantByName(D3DXHANDLE hConstant, LPCSTR pName)',
                 name: 'GetConstantByName', invoke: (object, [parent, name])=>{
@@ -967,8 +986,14 @@ export function createConstantTableObjects(host){
             constants: parsed.constants, handles: new Map(), handleOf: new Map(),
             owned: [base, state], block: state };
         // The constants the table lists have their handles from the start.
-        parsed.constants.forEach(constant=>handleFor(table, constant));
-        if (!writeDefaults(table))
+        const { length } = parsed.constants;
+        const list = handleList(table, length);
+        parsed.constants.forEach((constant, k)=>{
+            const handle = handleFor(table, constant);
+            list === 0 || guest.set32(list + k * 4, handle);
+        });
+        guest.set32s(state + BLOCK_CONSTANTS, [list, length]);
+        if ((list === 0 && length > 0) || !writeDefaults(table))
         {
             table.owned.forEach(address=>heap.free(address));
             return E_OUTOFMEMORY;

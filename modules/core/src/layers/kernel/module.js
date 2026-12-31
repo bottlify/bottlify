@@ -908,6 +908,9 @@ export function createKernelModule(){
                     state.hostAnswering = answering;
                 },
                 threadCount: ()=>live() ? state.scheduler.count() : 0,
+                /** Each thread's id, name and instructions so far (`app.debug.work`). */
+                // cold: as frames stop.
+                worked: ()=>live() ? state.scheduler.worked() : [],
                 /** @param {'walk'} [mode]  synchronous read without a snapshot */
                 threads: mode=>live()
                     ? mode === 'walk' ? state.scheduler.walk() : state.scheduler.all() : [],
@@ -1723,8 +1726,12 @@ export function createKernelModule(){
                         `${what} ${name}@0x${(at >= 0 ? at : at >>> 0).toString(16)}`),
                     mixedParks: instance.mixedParks.slice(),
                     handles: instance.handles.figures(),
-                    sync: instance.sync.summary(),
-                    contended: instance.sync.contended(),
+                    get sync(){
+                        return instance.sync.summary();
+                    },
+                    get contended(){
+                        return instance.sync.contended();
+                    },
                     // The events the guest sets, resets and takes by itself:
                     // words given out, kept by the host now, and the hand-overs.
                     // A string: a report keeps the flat metrics only.
@@ -1737,7 +1744,9 @@ export function createKernelModule(){
                     handles: instance.handles.diagnostics(),
                     // Each event as the guest and the host see it: the handle's word in
                     // the table, the event's own word and any unplaced state.
-                    events: describeEvents(instance),
+                    get events(){
+                        return describeEvents(instance);
+                    },
                 }),
             };
         },

@@ -197,8 +197,22 @@ unsafe fn scalar(p: *const u8, ty: u32, norm: bool) -> f32 {
     }
 }
 
-unsafe fn snapshot(from: u32, bytes: u32, to: u32) {
-    emit(43, &from, bytes, to);
+/// Where array `i`'s record is, and the origin of a pointer set with it.
+pub(super) fn record(i: usize) -> (usize, usize) {
+    (ARRAYS + 8 * i, ARRAYS + 128 + 8 * i + 7)
+}
+
+// The rows of client array `i`, whose binding has the origin of its pointer.
+unsafe fn snapshot(s: &State, i: usize, from: u32, bytes: u32, to: u32) {
+    let binding = s[ARRAYS + 128 + 8 * i + 4] as usize;
+    let origin = s[ARRAYS + 128 + 8 * binding + 7];
+    let into = from.wrapping_sub(s[CARRIED]);
+    if origin == 0 && into as u64 + bytes as u64 <= s[CARRIED + 1] as u64 {
+        core::ptr::copy_nonoverlapping((s[CARRIED + 2] + into) as *const u8, to as *mut u8,
+            bytes as usize);
+        return;
+    }
+    read_guest(origin, from, bytes, to);
 }
 
 // Rebase indices in WASM for WebKit index validation. Keep shared
@@ -280,7 +294,7 @@ pub(super) unsafe fn stage(s: &mut State, first: &mut u32, count: u32, source: u
         let base = s[at + 1];
         let size = s[at + 3];
         if tight {
-            snapshot(base, bytes, addr);
+            snapshot(s, i, base, bytes, addr);
         } else {
             convert(s, at, addr + offset, scratch, pitch, rows, 1)?;
         }
@@ -365,7 +379,7 @@ pub(super) unsafe fn gather(
         }
         let src = if s[at] == 0 {
             let ptr = scratch.as_mut_ptr() as u32;
-            snapshot(base, n, ptr);
+            snapshot(s, i, base, n, ptr);
             ptr
         } else {
             let ptr = buffer::read_element(s, s[at] as usize, base, n);
@@ -537,7 +551,7 @@ unsafe fn convert(
     while row < sources {
         let n = block.min(sources - row);
         let src = if resident == 0 {
-            snapshot(base + row * stride, (n - 1) * stride + span, scratch);
+            snapshot(s, (at - ATTR) / 8, base + row * stride, (n - 1) * stride + span, scratch);
             scratch
         } else {
             resident + row * stride

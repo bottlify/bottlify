@@ -22,7 +22,7 @@
  */
 
 import { GL } from './constants.js';
-import { GuestSpan, noteRead, putBytes } from '../internal/guest-span.js';
+import { GuestSpan, noteRead, putBytes, putRows } from '../internal/guest-span.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { Mark } from '../internal/mark.js';
 import { BytesElsewhere } from '../internal/spill.js';
@@ -2363,11 +2363,7 @@ export function installTextureCalls(context, kernel){
      * @param {number} width @param {number} height @param {Uint8Array} texels
      */
     function pasteRect(into, side, x, y, width, height, texels){
-        for (let row = 0; row < height; row++)
-        {
-            into.set(texels.subarray(row * width * 4, (row + 1) * width * 4),
-                ((y + row) * side + x) * 4);
-        }
+        putRows(into, (y * side + x) * 4, side * 4, texels, 0, width * 4, width * 4, height);
     }
 
     /**

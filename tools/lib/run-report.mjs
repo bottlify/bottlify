@@ -418,6 +418,48 @@ export function describeModuleLives(cork){
 }
 
 /**
+ * What came to be held of wasm modules and what was let go, half minute by half minute (cork's
+ * `moduleFlow`): an engine compiles each anew, so what a run made says more of its machine code
+ * than what it holds at the end.
+ * @param {any} cork
+ */
+export function describeModuleFlow(cork){
+    const flow = cork?.moduleFlow;
+    if (!Array.isArray(flow))
+    {
+        return 'modules by the half minute: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>(bytes / 2 ** 20).toFixed(1);
+    const rows = flow.map(row=>`${row.fromMs / 1000} s made ${mb(row.madeBytes)} (${row.made}),`
+        + ` let go ${mb(row.goneBytes)} (${row.gone}), held ${mb(row.heldBytes)} (${row.held})`);
+    return `modules by the half minute, MB (how many): ${rows.join('; ')}`;
+}
+
+/**
+ * The regions a program was in most, how fast each went and when its module was made (cork's
+ * `regionPace`): one several times slower than all of them is code the engine has not compiled.
+ * @param {any} cork @returns {string[]}
+ */
+export function describeRegionPace(cork){
+    const pace = cork?.regionPace;
+    if (!pace || !(pace.instructions > 0))
+    {
+        return ['regions by their pace: not measured (a look before this one has them timed, and'
+            + ' slices with no call in them)'];
+    }
+    const { slices, instructions, ms, regions, lost } = pace;
+    const mean = ms * 1e6 / instructions;
+    return [`regions by their pace: ${slices} slices that crossed into nothing, ${
+        (instructions / 1e6).toFixed(0)} M instructions, ${mean.toFixed(2)} ns each${
+        lost > 0 ? `; ${lost} slices of regions past those kept` : ''}`,
+    ...regions.map((/** @type {any} */ one)=>`  0x${one.entry.toString(16).padStart(8, '0')} ${
+        (100 * one.instructions / instructions).toFixed(1)} % ${
+        one.nsAnInstruction.toFixed(2)} ns (${(one.nsAnInstruction / mean).toFixed(1)} of the`
+        + ` mean), module made at ${one.madeMs === null ? 'no time told: let go'
+            : `${(one.madeMs / 1000).toFixed(0)} s`}`)];
+}
+
+/**
  * The held modules by what made them (cork's `heldKinds`): many batch modules of a region
  * or two each are code no relink gathered.
  * @param {any} kinds
@@ -844,6 +886,30 @@ export function describePaging(layers, seconds){
 }
 
 /**
+ * How long the program's thread stood for pages of its space, by the half minute: what a load
+ * costs is told apart from a hitch in play. Those with none are left out.
+ *
+ * @param {number[] | null | undefined} standing  `paging-times.js`
+ */
+export function describeStanding(standing){
+    if (!standing)
+    {
+        return 'stood for pages: not measured';
+    }
+    const parts = [];
+    for (let at = 0; at < standing.length; at += 9)
+    {
+        const said = ['room', 'read back', 'written'].map((what, kind)=>{
+            const [count, ms, most] = standing.slice(at + kind * 3, at + kind * 3 + 3);
+            return count > 0 ? `${what} ${count} in ${ms.toFixed(0)} ms, the longest ${
+                most.toFixed(1)}` : '';
+        }).filter(Boolean);
+        said.length > 0 && parts.push(`from ${at / 9 * 30} s: ${said.join(', ')}`);
+    }
+    return `stood for pages: ${parts.join('; ') || 'never'}`;
+}
+
+/**
  * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
  *
  * @param {any} places
@@ -855,7 +921,10 @@ export function describeRunPlaces(places){
     }
     const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
     return `placed in the run's memory: ${mb(places.placed)}, ${mb(places.touched)} of it touched,`
-        + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
+        + ` in ${places.runs} places of whole pages; by name ${Object.entries(places.byName ?? {})
+            .sort(([, a], [, b])=>b.bytes - a.bytes).slice(0, 16).map(([name, own])=>`${name} ${
+                mb(own.bytes)} in ${own.ranges} (${mb(own.touched)})`).join(', ')
+            || 'not measured'}; the longest ${places.ranges.slice(0, 8)
             .map((/** @type {any} */ one)=>`${one.name ? `${one.name} ` : ''}${mb(one.bytes)} (${
                 mb(one.touched)})`).join(', ')}`;
 }
@@ -949,7 +1018,27 @@ function describeGiven(given){
     return `given out ever ${mib(given.bytes)} MiB (free of it now ${mib(given.freeBytes)});`
         + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache`
         + ` ${mib(most.cache)}, the engine's places and the processes' tables`
-        + ` ${mib(most.placed + most.taken)}, free ${mib(most.free)}`;
+        + ` ${mib(most.placed + most.taken)}, free ${mib(most.free)}${describeLetOut(given)}`;
+}
+
+/** Why pages held back were let out (Cellar's `LET_OUT`). */
+const LET_OUT = { refused: 'nothing could go', stood: 'a wait stood',
+    soon: 'pages came straight back', body: 'a body had no room' };
+
+/**
+ * What `residentMemory` holds back still, and what was let out, why and in which half minute.
+ *
+ * @param {any} given
+ */
+function describeLetOut({ heldBackBytes = 0, letOut = [] }){
+    if (heldBackBytes === 0 && letOut.length === 0)
+    {
+        return '';
+    }
+    return `; held back ${mib(heldBackBytes)}, let out ${letOut.length === 0 ? 'none'
+        : letOut.map((/** @type {{ cause: keyof LET_OUT, fromS: number, pages: number }} */ one)=>
+            `${(one.pages / 16).toFixed(0)} from ${one.fromS} s (${LET_OUT[one.cause]})`)
+            .join(', ')}`;
 }
 
 /**
@@ -1002,6 +1091,8 @@ export function describeRunCache(figures){
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
             : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
                 holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`
+        + (figures.holdMsTotal === undefined ? '' : `, in all ${Object.entries(figures.holdMsTotal)
+            .map(([what, ms])=>`${what} ${ms.toFixed(0)}`).join(', ')} ms`)
         + (figures.openFlushes === undefined ? '' : `, at its open ${figures.openFlushes} flushes`
             + ` of what a run before left (${figures.openFlushMs.toFixed(1)} ms, at most`
             + ` ${figures.openFlushMsPeak.toFixed(1)}), ${figures.sumsChecked} bodies held against`

@@ -24,8 +24,9 @@ const ALIGN: u32 = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Map {
+pub(super) struct Map {
     block: u32,
+    pub(super) origin: u32,
     address: u32,
     offset: u32,
     length: u32,
@@ -36,7 +37,7 @@ struct Map {
 }
 
 impl Store {
-    fn mapping(&self) -> Map {
+    pub(super) fn mapping(&self) -> Map {
         if self.map == 0 {
             Map::default()
         } else {
@@ -105,7 +106,7 @@ pub unsafe extern "C" fn buffer_storage(
     invalidate_peers(s, id);
     let packet = [target, size, address, 0x88e8];
     let e = &mut *(s[PLAN] as *mut Encoder);
-    if !store(e, id, packet.as_ptr(), 4, false) {
+    if !store(e, id, packet.as_ptr(), 4, false, s[FAR]) {
         fail(s, 0x505);
         return;
     }
@@ -135,7 +136,7 @@ pub(super) unsafe fn detach(e: &mut BufferObjects, id: usize) {
             (*(e.stores[m.next].map as *mut Map)).previous = m.previous;
         }
         let o = &mut e.stores[id];
-        emit(47, core::ptr::null(), m.block, 0);
+        emit(47, core::ptr::null(), m.block, m.origin);
         *(o.map as *mut u32) = e.map_free;
         e.map_free = o.map;
         o.map = 0;
@@ -164,6 +165,7 @@ pub unsafe extern "C" fn map_buffer(
     mut bits: u32,
     whole: bool,
 ) -> u32 {
+    let state = s as *mut State;
     if s[immediate::ACTIVE] != 0 {
         fail(s, 0x502);
         return 0;
@@ -225,22 +227,25 @@ pub unsafe extern "C" fn map_buffer(
     let skew = offset % ALIGN;
     let bytes = length.max(1) + skew + ALIGN - 1;
     let block = emit(46, core::ptr::null(), bytes, 0);
+    // The host has just said where the block is counted from.
+    let origin = state.cast::<u32>().add(FAR).read_volatile();
     if block == 0 || block.checked_add(bytes - 1).is_none() {
         if block != 0 {
-            emit(47, core::ptr::null(), block, 0);
+            emit(47, core::ptr::null(), block, origin);
         }
         fail(s, 0x505);
         return 0;
     }
     let at = descriptor(e);
     if at == 0 {
-        emit(47, core::ptr::null(), block, 0);
+        emit(47, core::ptr::null(), block, origin);
         fail(s, 0x505);
         return 0;
     }
     let address = ((block + ALIGN - 1) & !(ALIGN - 1)) + skew;
     (at as *mut Map).write(Map {
         block,
+        origin,
         address,
         offset,
         length,
@@ -260,7 +265,7 @@ pub unsafe extern "C" fn map_buffer(
     // The last access mode is retained after Unmap, as in the JS reference.
     o.flags = (o.flags & !(3 << 10)) | (((bits & ACCESS) as u16) << 10);
     if length != 0 && bits & DISCARD == 0 {
-        emit(48, &address, length, o.at + offset);
+        write_guest(origin, address, length, o.at + offset);
     }
     address
 }
@@ -273,7 +278,7 @@ unsafe fn write_back(s: &mut State, id: usize, m: Map, offset: u32, length: u32)
     let e = &mut *(s[PLAN] as *mut Encoder);
     let start = m.offset + offset;
     let from = m.address + offset;
-    emit(43, &from, length, e.stores[id].at + start);
+    read_guest(m.origin, from, length, e.stores[id].at + start);
     publish(e, id, start, start + length);
 }
 
@@ -330,7 +335,7 @@ pub(super) unsafe fn mirror_write(o: &Store, offset: u32, end: u32) {
     let stop = end.min(m.offset + m.length);
     if stop > start {
         let address = m.address + (start - m.offset);
-        emit(48, &address, stop - start, o.at + start);
+        write_guest(m.origin, address, stop - start, o.at + start);
     }
 }
 
@@ -350,7 +355,7 @@ pub(super) unsafe fn refresh(s: &mut State, id: usize) {
     while pos < m.length {
         let n = WINDOW.min(m.length - pos);
         let from = m.address + pos;
-        emit(43, &from, n, snapshot);
+        read_guest(m.origin, from, n, snapshot);
         let new = core::slice::from_raw_parts(snapshot as *const u8, n as usize);
         let dst = (o.at + m.offset + pos) as *mut u8;
         let old = core::slice::from_raw_parts(dst, n as usize);

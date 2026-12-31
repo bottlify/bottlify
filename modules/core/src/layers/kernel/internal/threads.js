@@ -651,8 +651,8 @@ export function createScheduler(options){
      * is a freeze the count alone would never show. Kept few and sorted, so
      * a report names the worst offenders with where they ran.
      *
-     * @type {{ ms: number, instructions: number, from: number, at: number,
-     *     thread: string | null }[]}
+     * @type {{ ms: number, began: number, instructions: number, from: number, at: number,
+     *     thread: string | null }[]}  `began` on the clock of `lateGaps`
      */
     const slowSlices = [];
     const SLOW_SLICES_KEPT = 8;
@@ -1520,7 +1520,7 @@ export function createScheduler(options){
         if (held >= SLOW_SLICE_MS && kept)
         {
             slowSlices.push({
-                ms: held, instructions, from, at, thread: next.name ?? null,
+                ms: held, began, instructions, from, at, thread: next.name ?? null,
             });
             slowSlices.sort((a, b)=>b.ms - a.ms);
             slowSlices.length = Math.min(slowSlices.length, SLOW_SLICES_KEPT);
@@ -4562,6 +4562,13 @@ export function createScheduler(options){
             return report;
         },
 
+        /** Each thread's id, name and instructions so far, for one that asks what ran.
+         * @returns {[number, string, number][]} */
+        // cold: as frames stop.
+        worked: ()=>threads.map(thread=>
+            // cold: the same.
+            [thread.id, thread.name ?? '?', threadFields.numbers(thread)[RETIRED]]),
+
         /**
          * Copies what changes too often to store as it changes -- a thread's
          * state, its instructions, what it waits on -- into the shared
@@ -4679,8 +4686,9 @@ export function createScheduler(options){
                     changes: needs.changes.map(({ at, index, opened, share })=>
                         ({ atMs: Math.round(at - together.first * 1000), index, opened, share })),
                     spun: Object.fromEntries(needs.spun) },
-                slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms ${s.instructions} ${
-                    s.thread ?? '?'} 0x${s.from.toString(16)}->0x${s.at.toString(16)}`).join('; '),
+                slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms@${Math.round(s.began)} ${
+                    s.instructions} ${s.thread ?? '?'} 0x${s.from.toString(16)}->0x${
+                    s.at.toString(16)}`).join('; '),
                 // Timed waits that ran out rather than being satisfied.
                 expiries,
                 // Due times the clock owes an object rather than a thread.

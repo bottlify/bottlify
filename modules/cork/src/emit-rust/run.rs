@@ -7,7 +7,8 @@
 //! run - the interpreter: the tier that runs what has no translation, by the translator's own
 //! reading of an instruction (`decode.rs`).
 //!
-//! The third root of these sources. Built for 32-bit code, and with `long` for long mode.
+//! The second root of these sources, beside `lib.rs`: a module of its own, as the threads that run
+//! a program hold no translator. Built for 32-bit code, and with `long` for long mode.
 
 #![no_std]
 // The standard library names its instructions on condition still.
@@ -21,6 +22,7 @@ mod decode;
 mod places;
 mod run_integer;
 mod run_machine;
+mod run_read;
 mod run_record;
 mod run_simd;
 mod run_step;

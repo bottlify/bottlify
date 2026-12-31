@@ -18,6 +18,26 @@ extern "C" {
     fn emit(op: u32, packet: *const u32, words: u32, mode: u32) -> u32;
 }
 
+// Memory of the program is named by an offset and the origin it is counted
+// from, in units of 64 KiB: zero, and the offset the address itself, below
+// 4 GiB (`far.mjs`). Only the host adds them. `FAR` is the origin of the
+// pointer the call was given.
+const EDGE_FAR: usize = FAR + 1; // of the two arrays that have no binding
+const INDEX_FAR: usize = FAR + 2;
+// The run of the program's memory the record of the draw being made carries:
+// its address, its bytes, and where they lie.
+const CARRIED: usize = FAR - 3;
+const _: () = assert!(PLANES + 32 <= CARRIED && INDEX_FAR < CURRENT_NORMAL);
+
+unsafe fn read_guest(origin: u32, from: u32, bytes: u32, to: u32) {
+    emit(43, [from, origin].as_ptr(), bytes, to);
+}
+unsafe fn write_guest(origin: u32, to: u32, bytes: u32, from: u32) {
+    emit(48, [to, origin].as_ptr(), bytes, from);
+}
+/// The address itself, for a query.
+fn whole(origin: u32, offset: u32) -> f64 { origin as f64 * 65536. + offset as f64 }
+
 // Header, state of a draw, texture units, attributes, matrices, program registers.
 const WIDTH: usize = 0;
 const HEIGHT: usize = 1;
@@ -234,7 +254,10 @@ fn scissors(s: &mut State) {
 
 fn array(s: &mut State, index: usize, size: u32, ty: u32, stride: u32, offset: u32, norm: u32) {
     let at = ARRAYS+index*8;
+    // No buffer reaches past 4 GiB: such an offset stays outside of any.
+    let (offset, origin) = if s[ARRAY] != 0 && s[FAR] != 0 { (u32::MAX, 0) } else { (offset, s[FAR]) };
     s[at] = s[ARRAY]; s[at+1] = offset;
+    s[client::record(index).1] = origin;
     s[at+2] = if stride != 0 { stride } else { client::span(size,ty) };
     s[at+3] = size; s[at+4] = ty; s[at+5] = norm; s[at+6] = stride;
     vao::pointer(s,index);
@@ -700,6 +723,13 @@ unsafe fn reserve(s: &mut State, count: u32) -> Option<()> {
     Some(())
 }
 
+/// The mode of a call the graphics worker plays by itself, not out of a ring:
+/// what it reads of the program's memory is lent for it.
+const LENT: u32 = 3;
+/// What `client_indices` answers for a list neither handed over nor kept: the
+/// host has asked for it again, and this draw of it is lost.
+const LACKED: u32 = u32::MAX;
+
 unsafe fn client_indices(s: &mut State, p: &[u32], mode: u32, width: u32) -> Option<u32> {
     let count = p[1];
     if mode > 4 || p.len() < 4 { return None; }
@@ -721,6 +751,7 @@ unsafe fn client_indices(s: &mut State, p: &[u32], mode: u32, width: u32) -> Opt
         emit(18,p.as_ptr(),first,bytes as u32);
     } else if mode != 0 {
         first = emit(17,p.as_ptr(),first,mode) as u32;
+        if first == LACKED { return Some(first); }
         if first > s[FIRST] { return None; }
     }
     // A hit in the retained cache already names expanded indices.
@@ -744,6 +775,23 @@ unsafe fn client_indices(s: &mut State, p: &[u32], mode: u32, width: u32) -> Opt
 }
 
 unsafe fn elements(s: &mut State, primitive: u32, p: &[u32], mode: u32) -> bool {
+    let mut taken = false;
+    let done = draw_elements(s, primitive, p, mode, &mut taken);
+    if !taken { leave_elements(s, p, mode); }
+    done
+}
+
+// The sender counts a list it handed over as kept here whether or not its
+// draw is made, and only names it at the next one.
+unsafe fn leave_elements(s: &State, p: &[u32], mode: u32) {
+    let width = instances::index_size(p[2]);
+    if mode != 0 && s[ELEMENT] == 0 && width != 0 && (p[1] as i32) > 0 {
+        emit(62, p.as_ptr(), p[1] * width, mode);
+    }
+}
+
+unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, taken: &mut bool)
+    -> bool {
     let count = p[1];
     if (count as i32) < 0 { return fail(s,0x501); }
     let width = match p[2] {
@@ -752,6 +800,8 @@ unsafe fn elements(s: &mut State, primitive: u32, p: &[u32], mode: u32) -> bool 
     if primitive>PATCHES {return fail(s,0x500);}
     if primitive==PATCHES || !buffer::feedback_accepts(s,primitive) {return fail(s,0x502);}
     if count==0 {return true;}
+    // With no vertex array nothing is drawn, and a list of the program's memory is not lent.
+    if s[ELEMENT]==0 && mode==LENT && s[VERTEX_MASK]&1==0 {return true;}
     if !buffer::mapped::draw_ready(s,true){return true;}
     let rings=polygon::needed(s,primitive);
     let expanded=if rings || native_order(s,primitive){0}else{
@@ -772,6 +822,8 @@ unsafe fn elements(s: &mut State, primitive: u32, p: &[u32], mode: u32) -> bool 
     if reserve(s,count+expanded).is_none(){return false;}
     let first=if source==0{
         let Some(at)=client_indices(s,p,mode,width) else{return false;};
+        *taken=true;
+        if at==LACKED{return true;}
         at
     }else{
         let address=buffer::read_current(s,source as usize,p[3],count*width);
@@ -1249,6 +1301,7 @@ mod lists {
         let len = n + count;
         let from_store = s[buffer::pixels::UNPACK] != 0;
         let colour = if compressed { None } else { buffer::pixels::Colour::capture(s, internal) };
+        let origin = s[FAR];
         let words = extend(&mut s[PENDING..PENDING+3], len + 3).ok_or(0x505u32)?;
         let packet = &mut words[start..];
         packet[..3].copy_from_slice(&[op, 0, len as u32]);
@@ -1261,7 +1314,7 @@ mod lists {
                 if from_store {
                     core::ptr::copy_nonoverlapping(source as *const u8, dst.cast(), count*4);
                 } else {
-                    emit(43, &source, (count*4) as u32, dst as u32);
+                    read_guest(origin, source, (count*4) as u32, dst as u32);
                 }
             } else {
                 // A single temporary row is enough even for sparse UNPACK layouts.
@@ -1271,7 +1324,7 @@ mod lists {
                 for y in 0..h {
                     let mut row = source + y*rows.stride;
                     if !from_store {
-                        emit(43, &row, bytes, scratch);
+                        read_guest(origin, row, bytes, scratch);
                         row = scratch;
                     }
                     buffer::pixels::unpack_colour(row as *const u8, dst.add((w*y) as usize),
@@ -1372,7 +1425,8 @@ mod lists {
             p
         } else {
             let how = if mode == 3 { 4 } else { mode };
-            let first = client_indices(s, args, how, width).ok_or(0x502u32)?;
+            let first = client_indices(s, args, how, width).filter(|&at| at != LACKED)
+                .ok_or(0x502u32)?;
             if how == 4 { scratch = Some(first); }
             step = 4;
             s[INDICES] + first * 4
@@ -1497,6 +1551,15 @@ mod lists {
 }
 
 unsafe fn apply(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
+    if op != glDrawArrays || p.len() < 5 || p[4] == 0 { return apply_call(s, op, p, mode); }
+    if (p.len() - 5) * 4 < p[4] as usize { return false; }
+    s[CARRIED..CARRIED + 3].copy_from_slice(&[p[3], p[4], p[5..].as_ptr() as u32]);
+    let done = apply_call(s, op, p, mode);
+    s[CARRIED + 1] = 0;
+    done
+}
+
+unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
     let op = match op {
         glPolygonOffsetClampEXT => glPolygonOffsetClamp,
         glBlendColorEXT => glBlendColor,
@@ -1889,6 +1952,10 @@ unsafe fn apply(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             return vao::enable(s,a as usize,op == glEnableVertexAttribArrayARB),
         glDrawArrays if p.len()>=3 => {
             buffer::mapped::refresh_all(s);
+            // With no vertex array nothing is drawn, and the other arrays of the program's
+            // memory are not lent. Asked here: glEnd and lists come to `arrays` with their own.
+            if mode==LENT && s[VERTEX_MASK]&1==0 && !glsl::running(s)
+                && (b as i32)>=0 && (c as i32)>=0 && a<PATCHES {return true;}
             return arrays(s,a,b,c);
         }
         glDrawElements => {

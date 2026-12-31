@@ -129,6 +129,7 @@ export function createGraphicsLibraries(deps){
                 keptImages: gl ? gl.kept : [],
                 imageTimes: gl ? gl.imageTimes : [],
                 // OpenGL calls the command ring carried past the bridge.
+                openglLevels: gl?.gpu?.heldTexels ?? null,
                 openglCommandCalls: gl ? gl.commandCalls : 0,
                 // Of those, the ones of runs in no doubt: played without what the engine knows.
                 openglCallsUndoubted: gl ? gl.ringLeft : 0,

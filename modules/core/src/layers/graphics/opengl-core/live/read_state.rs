@@ -299,21 +299,21 @@ pub extern "C" fn read_pointer(s: &mut State, key: u32) -> usize {
     let value = if matches!(key, 0x8244 | 0x8245) {
         debug::debug_pointer(s, key == 0x8245)
     } else {
-        let at = match key {
-            0x8091 => vao::INDEX,
-            0x8093 => vao::EDGE,
-            0x808e => ARRAYS,
-            0x808f => ARRAYS + 16,
-            0x8090 => ARRAYS + 24,
-            0x8092 => ARRAYS + 8 * (8 + s[CLIENT] as usize),
-            0x845d => ARRAYS + 32,
-            0x8456 => ARRAYS + 40,
+        let (at, origin) = match key {
+            0x8091 => (vao::INDEX, INDEX_FAR),
+            0x8093 => (vao::EDGE, EDGE_FAR),
+            0x808e => client::record(0),
+            0x808f => client::record(2),
+            0x8090 => client::record(3),
+            0x8092 => client::record(8 + s[CLIENT] as usize),
+            0x845d => client::record(4),
+            0x8456 => client::record(5),
             _ => {
                 fail(s, 0x500);
                 return 0;
             }
         };
-        s[at + 1] as f64
+        whole(s[origin], s[at + 1])
     }.to_bits();
     s[RESULT] = value as u32;
     s[RESULT + 1] = (value >> 32) as u32;

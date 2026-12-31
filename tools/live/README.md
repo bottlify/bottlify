@@ -24,7 +24,7 @@ ones need the graphics worker.
 | switch | what it does |
 |---|---|
 | `dumpFrames(n)`, then `dumped()` | the next n frames written down, every draw with its shaders, stages and state, and every clear with its colour, rectangles and target; `dumped()` is the last |
-| `snapshot('t4414')`, then `snapped('t4414')` | a texture as the GPU holds it at the end of the next frame: an intermediate target or a shadow map a dump names |
+| `snapshot('t4414')`, then `snapped('t4414')` | a texture as the GPU holds it at the end of the next frame, or a target that is no texture by the name a dump gives it (`s12`, after a dump); what could not be read says why in `info`, and one past 48 KB comes as every so many texels, the mean of all beside |
 | `shader('ps585')` | a shader the program drew with, by the id a dump names it: its bytecode and every WGSL translation made of it, each under its variant (fog, sampling, alpha test); `live.mjs shader` prints the bytecode disassembled beside them |
 | `pick(x, y)` | which draw painted that pixel: the program paused while the frame is taken apart |
 | `freeze(on)` | shows the last frame over and over, the program paused (a running one is paused here and `freeze(false)` resumes it), so a cut or a switch is seen on a still picture |
@@ -33,7 +33,7 @@ ones need the graphics worker.
 | `skipShader('vs12,ps40')` | drops every draw made with those shaders |
 | `srgb(false)` | reads and writes every texel as stored, D3DSAMP_SRGBTEXTURE and D3DRS_SRGBWRITEENABLE ignored; `srgb()` back |
 | `stageLimit(n)` | keeps the first n texture stages of fixed-function draws |
-| `textureStats('t642')` | adds to each dump what that texture's top level holds in guest memory |
+| `textureStats('t642')` | adds to each dump what that texture's top level holds in guest memory, its first bytes among it |
 | `occlusion(mode)` | how occlusion counts are answered from now on ('' as measured) |
 | `bufferLocks(mode)` | how buffer locks are taken ('' as asked, 'rename' renaming at each) |
 | `checkDraws(on)` | every draw from a buffer compares what it reads with what the graphics worker was sent, from now on; the report's `drawChecks` gains an entry each time it is turned on (`stale` draws, the first ones as samples; `sentAgain` of `sentBytes` were there already) |

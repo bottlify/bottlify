@@ -8,7 +8,7 @@ import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { buffersHeldLine, reportedBufferTotals } from './buffer-totals.js';
 import { createShares } from './internal/sharing.js';
-import { trackDevice } from './webgpu/ledger.js';
+import { describeHeld, trackDevice } from './webgpu/ledger.js';
 import { deviceLoss, lossOf } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
@@ -18,6 +18,7 @@ import { ringPlay } from './seam/ring-tally.js';
 import { lendPlay } from './remote/lend-tally.js';
 import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
+import { drawnInRust } from './remote/apis.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { createPresentedWindow } from './seam/present-window.js';
@@ -329,6 +330,23 @@ const slowCallsLine = calls=>(calls
     ? `${calls.long} of a second and more, ${calls.longMs.toFixed(0)} ms, the longest ${
         calls.longest.ms.toFixed(0)} ms (${calls.longest.of || 'none'}), ${calls.late} given up`
     : NOT_SAID_YET);
+
+/**
+ * What OpenGL's levels hold beside the device's copy (`gpu.js` heldTexels), flat for a report.
+ *
+ * @param {Record<string, number> | null | undefined} held
+ */
+const levelsLine = held=>{
+    if (!held)
+    {
+        return null;
+    }
+    const mib = (/** @type {number} */ bytes)=>`${(bytes / (1 << 20)).toFixed(2)} MiB`;
+    return `${held.textures} textures; texels of ${held.undrawn} never drawn `
+        + `${mib(held.undrawnBytes)}, past the device's levels ${mib(held.pastChainBytes)}, kept `
+        + `${mib(held.keptBytes)}; blocks ${mib(held.blockBytes)}, of the never drawn `
+        + `${mib(held.undrawnBlockBytes)}; ${held.cachedLevels} levels in the cache`;
+};
 
 /**
  * Direct3D 10's rings as one line a report prints: how often and how long
@@ -1002,6 +1020,9 @@ export function createGraphicsModule(){
                     compressedTextures: blocksFor(caps).on,
                     astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
+                    // The renderer in Rust reads a texture where it lies.
+                    takesSources: !drawnInRust(config?.rust, 'd3d9',
+                        config?.pointerSize === 8 ? 8 : 4),
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
                     // everything was seen, so the program culls nothing it would
@@ -1121,17 +1142,16 @@ export function createGraphicsModule(){
                     callGuest: guestCall=>bridge.callGuest({ ...guestCall,
                         thread: bridge.callerThread() }),
                     // Where the routines of a context's command ring find its
-                    // block: the calling thread's TEB. A 64-bit process has no
-                    // such routines (they are i386 code), and every call traps.
-                    ...config?.pointerSize === 8 ? {} : {
-                        currentTeb: ()=>bridge.callerThread()?.tebAddress ?? 0,
-                        /** @param {number} teb */
-                        threadStands: teb=>kernel.standsOutside(teb),
-                    },
+                    // block: the calling thread's TEB.
+                    currentTeb: ()=>bridge.callerThread()?.tebAddress ?? 0,
+                    /** @param {number} teb */
+                    threadStands: teb=>kernel.standsOutside(teb),
                     // On the configuration rather than the device handle: it
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
                     keepDraws: config?.keepDraws,
+                    keepsVertices: !drawnInRust(config?.rust, 'opengl',
+                        config?.pointerSize === 8 ? 8 : 4),
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
@@ -1689,6 +1709,7 @@ export function createGraphicsModule(){
                 // reflection's constant buffer -- when what handed it out ends.
                 unpublishInterface: config?.unpublishInterface,
                 screen: ()=>services.screen,
+                onModeSet: win32.onModeSet,
                 // What makes GetDC on a surface mean anything: gdi32 hands back a
                 // context whose bitmap addresses the surface's own bytes, so a
                 // program that gets a context and draws with GDI is drawing into
@@ -2160,6 +2181,13 @@ export function createGraphicsModule(){
                         // What this thread's own device holds, by label (`webgpu/ledger.js`);
                         // the graphics worker's says its own.
                         gpuMemory: instance.ledger?.diagnostics() ?? null,
+                        // Which renderer draws each API's roots, and how many it has had.
+                        drawnBy: worker ? worker.gpuMemory?.drawnBy
+                            ?? 'not said: the worker has not answered'
+                            : 'this thread, in JavaScript',
+                        // And what the device that draws holds, on a line a report keeps.
+                        gpuHeld: describeHeld(worker ? worker.gpuMemory
+                            : instance.ledger?.diagnostics()),
                         // Direct3D 10's and 11's rings, flat, where a report drops the
                         // structure above.
                         d3d10Rings: ringLine(seam?.direct3d10),
@@ -2170,6 +2198,8 @@ export function createGraphicsModule(){
                         d3d9Held: seam?.device?.held ?? null,
                         // And what the backend keeps beside it, which nobody is owed.
                         d3d9Shadows: seam?.device?.shadows ?? null,
+                        // OpenGL's levels kept beside the device's copy; null where it drew none.
+                        openglLevels: levelsLine(seam?.openglLevels),
                         // The texels a device keeps past the call that gave them.
                         texelsHeld: seam?.device?.texelsHeld ?? null,
                         // And the rooms of the graphics worker by who asked for them, its roots'

@@ -155,6 +155,61 @@ export const X64 = Object.freeze({
     reload: ()=>HOMES.flatMap(([rex, reg, disp])=>onStack([rex, 0x8b], reg, disp)),
 });
 
+/** `movss [rsp+disp], xmmN` and `movsd`: an argument register of a float's or a double's. */
+const FLOATED = Object.freeze({ f: [0xf3, 0x0f, 0x11], d: [0xf2, 0x0f, 0x11] });
+
+/**
+ * `X64` for a function whose arguments are not all dwords, by their letters
+ * (`opengl/registry.js`): a routine names an argument by its dword as a 32-bit process has them, a
+ * double's two apart, and here each has a slot, a double's dwords its halves. A float among the
+ * first four comes in the XMM register of its place, which nothing changes: put into its home
+ * from there, it needs no putting back for the slow way.
+ *
+ * @param {string} letters @returns {Width}
+ */
+export function functionWidth(letters){
+    /** Where each dword of the arguments is, from the return address. @type {number[]} */
+    const places = [];
+    for (let slot = 0; slot < letters.length; slot++)
+    {
+        const at = 8 * (1 + slot);
+        places.push(at);
+        if (letters[slot] === 'd' || letters[slot] === 'l')
+        {
+            places.push(at + 4);
+        }
+    }
+    const homes = HOMES.slice(0, letters.length);
+    /** @param {number} slot */
+    const floated = slot=>FLOATED[/** @type {'f' | 'd'} */ (letters[slot])];
+    return Object.freeze({
+        // cold: a routine is assembled once.
+        ...X64,
+        // cold: a routine is assembled once.
+        arg: (reg, index)=>onStack([0x8b], reg, places[index]),
+        // cold: a routine is assembled once.
+        argOp: (opcode, reg, index)=>onStack(opcode, reg, places[index]),
+        // cold: a routine is assembled once.
+        highZero: (index, slow)=>[
+            // cold: with it.
+            [...onStack([0x83], 7, places[index] + 4), 0x00],    // cmp dword [rsp+d+4], 0
+            { jcc: 0x75, to: slow, near: true },                     // jne slow
+        ],
+        // cold: a routine is assembled once.
+        pointer: (reg, index)=>onStack([0x48, 0x8b], reg, places[index]),
+        // cold: a routine is assembled once.
+        pointerOp: (opcode, reg, index)=>onStack([0x48, ...opcode], reg, places[index]),
+        // cold: a routine is assembled once.
+        entry: ()=>homes.flatMap(([rex, reg, disp], slot)=>(floated(slot)
+            // cold: with it.
+            ? onStack([...floated(slot)], slot, disp) : onStack([rex, 0x89], reg, disp))),
+        // cold: a routine is assembled once.
+        reload: ()=>homes.flatMap(([rex, reg, disp], slot)=>(floated(slot)
+            // cold: with it.
+            ? [] : onStack([rex, 0x8b], reg, disp))),
+    });
+}
+
 /**
  * A part of a routine whose bytes depend on the process's width, written
  * where the routine reads an argument, checks a pointer argument's upper
@@ -446,11 +501,15 @@ export const getterPrologue = (width = I386)=>prologue('slow', FLAG_SLOW_PATH | 
  *     test ecx, ecx
  *     jz slow                     ; no context current: the host's
  *
- * @param {string} [slow]
+ * A 64-bit process's TEB is behind GS, and the slot where its own layout has it.
+ *
+ * @param {string} [slow] @param {Width} [width]
  * @returns {(number[] | { jcc: number, to: string })[]}
  */
-export const threadPrologue = (slow = 'slow')=>[
-    [0x64, 0x8b, 0x0d, ...imm32(TEB_GL_CONTEXT)],            // mov ecx, fs:[disp]
+export const threadPrologue = (slow = 'slow', width = I386)=>[
+    // cold: a routine is assembled once.
+    width.bits === 64 ? [0x65, 0x8b, 0x0c, 0x25, ...imm32(TEB64_GL_CONTEXT)] // mov ecx, gs:[disp]
+        : [0x64, 0x8b, 0x0d, ...imm32(TEB_GL_CONTEXT)],      // mov ecx, fs:[disp]
     [0x85, 0xc9],                                            // test ecx, ecx
     { jcc: 0x74, to: slow },                                 // jz slow
 ];
@@ -509,6 +568,8 @@ export const dirtyPrologue = (kind, slow, width = I386)=>[
 
 /** Where a thread's block is in its TEB: the slot Windows keeps its GL context in. */
 export const TEB_GL_CONTEXT = 0xbf0;
+/** The same in a 64-bit process's TEB. */
+export const TEB64_GL_CONTEXT = 0x1248;
 
 /**
  * A routine's bytes: its entry (`Width`), its body, then a jump for each of

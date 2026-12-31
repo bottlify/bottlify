@@ -45,6 +45,7 @@ import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { createLeftInstructions } from './left-instructions.js';
 import { openTsc } from './tsc.js';
+import { PagingTimes, TimedPageFile } from './paging-times.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
 import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
@@ -598,12 +599,11 @@ export function halveCounts(words, halvings){
 }
 
 /**
- * The count a start becomes a translation candidate at (`hotThreshold`), held to the
- * highest power of two a count's byte holds: past it no count would ever reach it.
+ * The jumps after which a start is a translation candidate (`hotThreshold`).
  *
  * @param {{ hotThreshold?: number } | undefined} cork
  */
-const hotThresholdOf = cork=>Math.min(cork?.hotThreshold ?? 64, 128);
+const hotThresholdOf = cork=>cork?.hotThreshold ?? 64;
 
 /**
  * An executor's part of what its process's translators may hold of their
@@ -1350,6 +1350,7 @@ export function createCorkHost(config){
         memory: framesMemory, at,
         slots: quietSlots, identity: /** @type {NonNullable<typeof runMemory>} */ (runMemory)
             .identity })) : null;
+    const standing = new PagingTimes();
     const frames = !mapped ? null : openFrames({ memory: framesMemory,
         table: entryWords === 2
             ? new BigInt64Array(reaching(framesMemory, mmuWord * 4 + spaceFrames * 8), mmuWord * 4,
@@ -1359,7 +1360,8 @@ export function createCorkHost(config){
         at: framesAt, nullFrame: engine.nullFrameOf(layout),
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
-        pageFile: config.pageFile ?? null, prefix: framesPrefix(framesAt / 65536),
+        pageFile: config.pageFile ? new TimedPageFile(config.pageFile, standing) : null,
+        prefix: framesPrefix(framesAt / 65536),
         // The space in one run of the memory, where it can be had, a page of it with no
         // memory under it told translated code by a flag.
         window: corkConfig?.flatSpace !== false && entryWords === 1
@@ -1607,6 +1609,7 @@ export function createCorkHost(config){
                 finally
                 {
                     const ms = performance.now() - from;
+                    standing.room(from);
                     roomWaits.count++;
                     roomWaits.ms += ms;
                     roomWaits.most = Math.max(roomWaits.most, ms);
@@ -3145,8 +3148,7 @@ export function createCorkHost(config){
      * runs. @type {(read: (at: number) => number, address: number) => any} */
     const instructionAt = wasmTier === null
         ? (read, address)=>engine.decode(read, address, { bits })
-        : engine.createInstructionReader({ memory, bits, address: layout.address,
-            at: wasmArea + engine.INSTRUCTION_READER_AT });
+        : wasmTier.instructionAt;
     // The wasm tier records offsets in its code block. With JavaScript alone the ring keeps whole
     // addresses, in the host's part of the state page.
     const starts = wasmTier?.starts
@@ -3953,16 +3955,15 @@ export function createCorkHost(config){
         runtime.stored(address, length, guest);
     };
 
-    // Hotness in cork mode, counted by the interpreter itself: a start run
-    // `hotThreshold` times becomes a candidate, and the layer's feed forms it.
-    // A translated start is never interpreted again, so the count stops there.
-    // 64, with the counts halved every `hotDecay` instructions (a rate): a
-    // threshold of 2 made a title's loader, millions of instructions each met
-    // once or twice, translated - Doom 3's demo to 40 G instructions made 180 MB
-    // of wasm and held 150, against 110 and 85 (2 runs an arm), in the same time.
-    // The runtime drains its queue hottest first: the count keeps growing while a
-    // candidate waits and is handed over at every power of two.
-    const hotThreshold = hotThresholdOf(corkConfig);
+    // Hotness, counted by the interpreter itself: a start jumped to `hotThreshold` times is a
+    // candidate, formed by the layer's feed, and told again at every power of two while it
+    // waits, as the queue is drained hottest first. 64, the counts halved every `hotDecay`
+    // instructions: at 2 all a loader met once or twice was translated. A count is a byte, and
+    // its last power of two 128: past it one jump stands for several, as in the interpreter
+    // (`configure` of run_machine.rs).
+    const hotEvery = 2 ** Math.ceil(Math.log2(Math.ceil(hotThresholdOf(corkConfig) / 128)));
+    const hotThreshold = Math.floor(hotThresholdOf(corkConfig) / hotEvery);
+    let hotJumps = 0;
     // One table for this loop and the wasm tier, whose size it is: with two, code each
     // ran was hot in neither. A map grew an entry for every instruction a loader ran
     // once; a slot two addresses share only brings a count to the threshold early.
@@ -4030,6 +4031,11 @@ export function createCorkHost(config){
      * @param {number} address
      */
     const countHot = address=>{
+        hotJumps = (hotJumps + 1) % hotEvery;
+        if (hotJumps !== 0)
+        {
+            return;
+        }
         const slot = (address >>> 2) & HOT_MASK;
         // Saturating: past 255 a start is as hot as it gets.
         if (hotCounts[slot] < 255)
@@ -4779,6 +4785,9 @@ export function createCorkHost(config){
     /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
+        const paced = import.meta.BOTTLIFY_DIAGNOSTICS !== false && runtime.slicePaced?.() === true;
+        const pacedAt = paced ? performance.now() : 0;
+        const tierAt = paced ? wasmTier?.entered() ?? 0 : 0;
         if (sharedAt >= 0)
         {
             // What the process's other executors wrote over code meanwhile.
@@ -5104,6 +5113,11 @@ export function createCorkHost(config){
         {
             runtime.noteSlice?.(sliceAt, clock(), interpreted + tiered, ran,
                 sliceCells[depth + 1]);
+        }
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && paced)
+        {
+            runtime.notePace?.(performance.now() - pacedAt, ran, interpreted
+                + ((wasmTier?.entered() ?? 0) - tierAt >>> 0), trapCrossings - trapsBefore);
         }
         totals[HOT] += ran;
         return ran;
@@ -5543,7 +5557,8 @@ export function createCorkHost(config){
          */
         framesFigures: ()=>frames?.figures() ?? null,
         /** This thread's waits for the frames' pages; null with no frames. */
-        roomWaits: ()=>(frames === null ? null : { ...roomWaits, refused: roomsRefused }),
+        roomWaits: ()=>(frames === null ? null : { ...roomWaits, refused: roomsRefused,
+            standing: standing.figures() }),
         /** And its mappings of files. */
         fileMappings: ()=>(frames === null ? null : { ...mappings }),
         /** The eager flags word. */

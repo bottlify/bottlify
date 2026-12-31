@@ -101,7 +101,8 @@ class CountedByTheApi {
      * read or lowered here -- a binding it made in a command ring that holds
      * the object -- is made first.
      */
-    #settle(){
+    /** @param {boolean} [held]  the program has a reference: no call before moves what it does */
+    #settle(held = false){
         const { unbound } = this.#shared;
         while (unbound.length > 0)
         {
@@ -114,7 +115,7 @@ class CountedByTheApi {
             api.settleGuestRefs?.(pointers);
             return;
         }
-        settles(api, pointers);
+        held || settles(api, pointers);
     }
 
     #finish(){
@@ -228,12 +229,13 @@ class CountedByTheApi {
     /**
      * Told the interface it came through, since DirectDraw's generations count apart. Its
      * pointer goes on the way back: one QueryInterface answered never came through `publish`,
-     * and a program hands it to SetTexture.
+     * and a program hands it to SetTexture. One more of an object the program holds is the same
+     * whatever waits in its device's ring; from none, what is let go there comes first.
      *
      * @param {string | undefined} id
      */
     addRef(id){
-        this.#settle();
+        this.#settle((this.#seat.api.counter?.value ?? 0) > 0);
         if (id !== undefined)
         {
             this.#seat.remember(id);

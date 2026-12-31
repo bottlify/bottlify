@@ -8,6 +8,7 @@
  * Rust produces WGSL. The browser owns native handles and the device queue. */
 import { utf8 } from '../../../../system/text.js';
 import { indexKind } from '../../opengl/kept-ranges.js';
+import { FAR, farther, reach } from './far.mjs';
 
 
 const compare = ['never', 'less', 'equal', 'less-equal',
@@ -708,7 +709,8 @@ export function createDevice(services, s, f, wasm, holder){
             const from = store ? w[i+6] : at;
             if (!store)
             {
-                guest.snapshot(w[i+6], bytes, new Uint8Array(run.memory.buffer, at, bytes), 0);
+                guest.snapshot(given(w[i+6]), bytes,
+                    new Uint8Array(run.memory.buffer, at, bytes), 0);
             }
             const dst = at+prefix;
             if (w[i+8] === 2)
@@ -725,7 +727,7 @@ export function createDevice(services, s, f, wasm, holder){
         else
         {
             data = w[i+13] ? new Uint8Array(run.memory.buffer, w[i+6], bytes)
-                : guest.view(w[i+6], bytes);
+                : guest.view(given(w[i+6]), bytes);
         }
         queue.writeTexture(subresource(t, w[i+1], w[i+11], w[i+12], w[i+2]),
             data,
@@ -933,20 +935,25 @@ export function createDevice(services, s, f, wasm, holder){
         groups.set(id, gpu.createBindGroup({ layout: p.group, entries }));
     }
 
+    /** The address of an offset from the call's own pointer. @param {number} offset */
+    const given = offset=>farther(s[FAR], offset);
+
     /**
      * Retained offsets name the CPU arena. Growing the GPU buffer resets
      * its upload watermark and keeps these bytes until the next arena wrap.
      *
-     * @param {any} w @param {number} i @param {number} first @param {number} mode
+     * @param {any} w @param {number} i @param {number} first
+     * @param {number} mode  how the bytes come: 3 from the program's memory, 4 from there into a
+     *     copy the draw changes, which no later one may take for the list
      */
     function retained(w, i, first, mode){
-        const address = w[i+3];
+        const address = given(w[i+3]);
         const bytes = w[i+1]*(w[i+2] === 0x1401 ? 1 : w[i+2] === 0x1403 ? 2 : 4);
         const to = indexBase + first*4;
         ringIndices.copy = mode === 2 ? indices : null;
         ringIndices.from = first*4;
         const range = services.keep(indexKind(w[i+2]), address, bytes,
-            mode === 3 ? null : ringIndices);
+            mode >= 3 ? null : ringIndices);
         let entry = range.buffer;
         if (range.bytes)
         {
@@ -955,7 +962,7 @@ export function createDevice(services, s, f, wasm, holder){
             {
                 heap = new Uint8Array(run.memory.buffer);
             }
-            if (mode === 3)
+            if (mode >= 3)
             {
                 guest.snapshot(address, bytes, heap, to);
             }
@@ -963,9 +970,12 @@ export function createDevice(services, s, f, wasm, holder){
         }
         else if (!entry)
         {
-            throw new Error('missing retained indices at ' + address);
+            services.unkept?.();
+            services.divergence?.('a draw\'s indices at 0x' + address.toString(16)
+                + ' were neither handed over nor kept', 'loss');
+            return -1;
         }
-        else if (entry.owner === indexOwner && entry.generation === generation)
+        else if (mode !== 4 && entry.owner === indexOwner && entry.generation === generation)
         {
             return entry.first;
         }
@@ -977,10 +987,48 @@ export function createDevice(services, s, f, wasm, holder){
             }
             heap.copyWithin(to, entry.address, entry.address+bytes);
         }
+        if (mode === 4)
+        {
+            // The list lies in its own copy alone from here on.
+            entry.owner = null;
+            return first;
+        }
         entry.owner = indexOwner;
         entry.generation = generation;
         entry.first = first;
         return first;
+    }
+
+    /**
+     * The list of a draw that was not made: kept where the call was handed it (`leave_elements`).
+     *
+     * @param {any} w @param {number} i @param {number} bytes @param {number} mode
+     */
+    function leaveIndices(w, i, bytes, mode){
+        if (services.inThread || !services.keep)
+        {
+            return;
+        }
+        const address = given(w[i+3]);
+        ringIndices.copy = mode === 2 ? indices : null;
+        const range = services.keep(indexKind(w[i+2]), address, bytes,
+            mode >= 3 ? null : ringIndices);
+        if (!range.bytes)
+        {
+            return;
+        }
+        const entry = range.buffer ?? services.retainIndices(range);
+        heap = new Uint8Array(run.memory.buffer);
+        if (mode === 2)
+        {
+            const from = w.byteOffset + (i+4)*4;
+            heap.copyWithin(entry.address, from, from+bytes);
+        }
+        else
+        {
+            guest.snapshot(address, bytes, heap, entry.address);
+        }
+        entry.owner = null;
     }
 
     const offsets = new Uint32Array(1);
@@ -1588,7 +1636,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     {
                         flush();
                     }
-                    if (!wasm.store(plan, s[23], w.byteOffset+4*i, length, op === 4))
+                    if (!wasm.store(plan, s[23], w.byteOffset+4*i, length, op === 4, s[FAR]))
                     {
                         throw new Error('invalid buffer update ' + s[23]);
                     }
@@ -1808,9 +1856,18 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     generation++;
                     break;
                 case 18:
-                    guest.snapshot(w[i+3], mode, indexBytes, length*4);
+                    // The program's own thread lends nothing: its memory is as the call left it.
+                    if (services.inThread)
+                    {
+                        guest.snapshot(given(w[i+3]), mode, indexBytes, length*4);
+                    }
+                    else
+                    {
+                        retained(w, i, length, 4);
+                    }
                     break;
                 case 17: return retained(w, i, length, mode);
+                case 62: leaveIndices(w, i, length, mode); break;
                 case 8: case 9: case 19: case 49: {
                     // Submit draws that may sample the old pixels before a queue write.
                     if ((op === 19 || op === 49) && frame)
@@ -1859,8 +1916,8 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     {
                         try
                         {
-                            guest.snapshot(w[i+3], length, new Uint8Array(run.memory.buffer),
-                                address);
+                            guest.snapshot(given(w[i+3]), length,
+                                new Uint8Array(run.memory.buffer), address);
                         }
                         catch (e){
                             run.give(address);
@@ -1870,21 +1927,21 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     return address;
                 }
                 case 39: run.give(length); break;
-                case 46: return services.allocate?.(length) ?? 0;
-                case 47: services.free?.(length >>> 0); break;
+                case 46: return reach(s, services.allocate?.(length) ?? 0);
+                case 47: services.free?.(farther(mode, length)); break;
                 case 48:
                     if ((mode >>> 0) + length > heap.byteLength)
                     {
                         heap = new Uint8Array(run.memory.buffer);
                     }
-                    guest.setBytes(w[i], heap, mode >>> 0, length);
+                    guest.setBytes(farther(w[i+1], w[i]), heap, mode >>> 0, length);
                     break;
                 case 43:
                     if ((mode >>> 0) + length > heap.byteLength)
                     {
                         heap = new Uint8Array(run.memory.buffer);
                     }
-                    guest.snapshot(w[i], length, heap, mode >>> 0);
+                    guest.snapshot(farther(w[i+1], w[i]), length, heap, mode >>> 0);
                     break;
                 case 11:
                     flush(true, !!mode);

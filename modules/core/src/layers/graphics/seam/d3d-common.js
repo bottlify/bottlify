@@ -68,6 +68,49 @@ export function clearRects(fields, rects, count){
         { x1: 0, y1: 4, x2: 8, y2: 12 }));
 }
 
+/** D3DFMT_X8R8G8B8, which a 32-bit display reports. */
+const DISPLAY_FORMAT = 22;
+
+/**
+ * The display's mode as GetDisplayMode answers it, and its copy in the block of the device asked
+ * last, which answers it in the guest from then on (`SHADOW.MODE`): a program asks thousands of
+ * times a frame. The copy goes as the mode moves, whoever moves it.
+ *
+ * @param {{ screen: () => { width: number, height: number }, rate: () => number,
+ *     onModeSet?: (listener: () => void) => void }} deps
+ */
+export function createDisplayMode({ screen, rate, onModeSet }){
+    /** @type {{ mode: (words: readonly number[] | null) => void } | null} */
+    let told = null;
+    /** What it was told. */
+    const words = [0, 0, 0, DISPLAY_FORMAT];
+    const forget = ()=>{
+        told?.mode(null);
+        told = null;
+    };
+    onModeSet?.(forget);
+    return {
+        /** @param {typeof told} shadow  the device's asked @returns {readonly number[]} */
+        read(shadow){
+            const { width, height } = screen();
+            forget();
+            words[0] = width;
+            words[1] = height;
+            words[2] = rate();
+            told = shadow;
+            told?.mode(words);
+            return words;
+        },
+        /** A device presented, was made or reset: whose rate the display runs at may be another's. */
+        rateMoved(){
+            if (told !== null && rate() !== words[2])
+            {
+                forget();
+            }
+        },
+    };
+}
+
 /**
  * The state a seam keeps of the screen its devices take, and the three things
  * it does with it.

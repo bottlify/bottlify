@@ -85,6 +85,24 @@ test('GetCreationParameters in the guest answers and writes as its JavaScript', 
     }
 });
 
+test('GetDisplayMode in the guest answers and writes as its JavaScript', ()=>{
+    const next = random(9);
+    for (let round = 0; round < 200; round++)
+    {
+        const bytes = new Uint8Array(SHADOW.SIZE + 0x20);
+        const view = new DataView(bytes.buffer);
+        view.setUint32(4, next() % 8 === 0 ? 0 : BLOCK, true);
+        for (let word = 0; word < 4; word++)
+        {
+            view.setUint32(0x10 + SHADOW.MODE + word * 4, next() % 4 === 0 ? 0 : next(), true);
+        }
+        const out = next() % 6 === 0 ? 0 : DATA + SHADOW.SIZE;
+        const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]);
+        same('GetDisplayMode', { stack: [SELF, next() % 6 === 0 ? 1 : 0, out], memory }, HANDED);
+        same('GetDisplayMode8', { stack: [SELF, out], memory }, HANDED);
+    }
+});
+
 test('a query\'s methods in the guest answer and write as their JavaScript', ()=>{
     const next = random(5);
     for (let round = 0; round < 600; round++)

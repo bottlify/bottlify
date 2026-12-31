@@ -97,7 +97,9 @@ flowchart TB
   opens with no more unsent than that holds (`mustSend`, else the batch goes first), and a claim that finds no
   room gives it up for the unsent. What the record itself lent past that and then writes over is copied to a
   place of its own in the run and lent from there (`putApart`). A write that comes only once the call has returned - a lock's, a
-  storage a `DISCARD` left - is claimed at the record's end where it finds no room (`claimAtEnd`). A texture is taken up from what was lent alone
+  storage a `DISCARD` left - is claimed at the record's end where it finds no room (`claimAtEnd`). A Direct3D 9 texture of video memory
+  nobody can lock has no storage in the program's memory (`takesSources`): what updates it is lent
+  and taken up from there, except where Rust draws. A texture is taken up from what was lent alone
   (`handed`, `in-place.js`): in a full bottle a page nothing holds goes to the disk, where the worker cannot
   bring it back from, and one still there may be written since. Rows nobody lent stay as the GPU has them,
   so the recording side lends whatever a level going up is to have of the program: the rows a lock wrote, whole;
@@ -458,7 +460,8 @@ flowchart TB
   after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
-  written it again. Its indices, up to 72 KiB, are copied when no element buffer is bound. The
+  written it again. `glDrawArrays` copies such arrays into its record (`seam/gl-inguest.js`):
+  the run of memory that holds them all, up to a page; more is the host's. The indices, up to 72 KiB, are copied when no element buffer is bound. The
   routines that bind buffers, set pointers and enable arrays keep what the draw's routine
   checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its
   entries (`drawSources`); a draw played under another state is said. The routines also say
@@ -577,7 +580,9 @@ flowchart TB
   blank of the guest's raster, or as many blanks on as the interval says, at the rate of the mode
   the device asked for when the display lists it and 60 Hz otherwise; how often the page shows a
   frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
-  `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown. Only the calls whose result only the renderer knows wait for
+  `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown.
+  A frame the graphics thread holds is counted for its blank as any other, and its call answers
+  at the later of the two. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion
   query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect`, `GetDC` and `CopyRects`
   out of a render target something has drawn into since it was last read back

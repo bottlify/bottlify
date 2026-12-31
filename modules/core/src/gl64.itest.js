@@ -71,6 +71,14 @@ async function draws(t, executable){
     assert.deepEqual(lines.filter(line=>!line.startsWith('ok   ')), [], text);
     assert.equal(lines.length, 18, `every check was reached:\n${text}`);
     assert.equal(code, 0, text);
+    // The thread's context found behind GS: its calls ride the ring, none of them a crossing.
+    const graphics = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'graphics');
+    const bridge = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge');
+    assert.ok(graphics.metrics.seam.openglCommandCalls >= 25,
+        `${graphics.metrics.seam.openglCommandCalls} calls carried by the ring`);
+    assert.deepEqual(bridge.metrics.byFunction.filter((/** @type {string} */ line)=>
+        /!gl(Vertex2f|Begin|End|MatrixMode|LoadIdentity|Viewport|Clear|ClearColor|DepthRange) /
+            .test(line)), [], 'and none of them crossed');
 
     /** @param {number[]} values */
     const reached = values=>gpu.of('writeBuffer').some((/** @type {any} */ call)=>
@@ -83,13 +91,21 @@ async function draws(t, executable){
     assert.ok(gpu.of('draw').length >= 2, 'the clear and the triangles are drawn');
 }
 
-test('a 64-bit program\'s memory past 4 GiB is read by the graphics worker where it lies',
+for (const rust of [false, true])
+{
+    test(`a 64-bit program's memory past 4 GiB is read by the graphics worker where it lies, ${rust
+        ? 'by the renderer in Rust' : 'in JavaScript'}`,
     { timeout: 120000 }, async()=>{
-        const { code, text, divergences, graphics } = await runInGraphicsThread(
-            new Uint8Array(readFileSync(FIXTURE)));
+        // The corners of the triangle drawn from arrays, and its colour.
+        const { code, text, divergences, graphics, seen } = await runInGraphicsThread(
+            new Uint8Array(readFileSync(FIXTURE)),
+            [floatBytes([0.625, -0.625]), floatBytes([0.125, 0.375, 0.875, 1])], 1,
+            { graphics: { rust } });
         assert.deepEqual(divergences, []);
         assert.equal(code, 0, text);
         assert.ok(!text.includes('FAIL'), text);
+        assert.deepEqual(seen, [true, true], 'the triangle reaches the device');
         assert.ok(graphics?.worker?.lent.lent > 0, 'its memory was lent to the worker');
         assert.equal(graphics.worker.lent.unplaced, 0, JSON.stringify(graphics.worker.lent));
     });
+}
