@@ -7226,6 +7226,7 @@ export function createRenderer(options){
     const neverGiven = (record, has)=>{
         if (has === HANDED.NONE && !record.saidMissing)
         {
+            console.log(`HIST-W ${Math.round(performance.now())} NEVER ${record.id} base 0x${(record.base >>> 0).toString(16)} levels ${record.levels} faces ${record.faces} pool ${record.texture.pool} usage ${record.texture.usage} uploads ${record.uploads} by ${new Error().stack?.split('\n').slice(2, 9).map(line=>line.trim().split(' ')[1]).join(' < ')}`);
             record.saidMissing = true;
             divergence?.('Direct3D', `${record.id} (${record.width}x${record.height}, format ${
                 record.format}) was written and is drawn with, and none of it reached the`
@@ -7462,6 +7463,7 @@ export function createRenderer(options){
             if (record.dirtyLevels.size > 0 && !record.texture.destroyed
                 && base < address + length && base + bytes > address)
             {
+                length >= 4096 && console.log(`HIST-W ${Math.round(performance.now())} TAKE ${record.id} base 0x${(base >>> 0).toString(16)} ${bytes} for 0x${(address >>> 0).toString(16)} ${length}`);
                 try
                 {
                     uploadIfDirty(record.texture, false);

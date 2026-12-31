@@ -138,6 +138,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
 
     /** Return the loan if Cellar cannot record its write history.
      * @param {number} lend @param {number} address @param {number} length */
+    const HIST = /** @type {any} */ ((what, address, length, more = '')=>void ((length === null || length >= 4096) && console.log(`HIST-W ${Math.round(performance.now())} ${what} 0x${(address >>> 0).toString(16)} ${length} ${more}`)));
     const markLend = (lend, address, length)=>{
         try
         {
@@ -233,6 +234,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
     /** Lend `one` done: begun by a read, or given back unread.
      * @param {typeof taken[number]} one */
     const endTaken = one=>{
+        HIST('END', one.address, one.length, `lend ${one.lend} ahead ${one.ahead} read ${one.read} in ${one.in} begun ${one.where !== NOT_BEGUN} during ${playedNow}`);
         cover(one, -1);
         if (one.where === NOT_BEGUN)
         {
@@ -729,6 +731,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
          */
         renewed(address, length){
             const from = wholeAddress(address);
+            HIST('RENEWED', from, length);
             asked[0] = from;
             asked[1] = from + length;
             owesCount > 0 && oweNoMore(from, from + length);
@@ -742,6 +745,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
          */
         owed(address, length){
             const at = wholeAddress(address);
+            HIST('OWED', at, length);
             stamps.mark(at, length);
             if (owing === null)
             {
@@ -785,6 +789,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
          */
         ahead(lend, address, length){
             const at = wholeAddress(address);
+            HIST('AHEAD', at, length, `lend ${lend}`);
             markLend(lend, at, length);
             add(lend, at, length, true);
             // One wholly under newer ones is given back, not left holding its slot and its copy.

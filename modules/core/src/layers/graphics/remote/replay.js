@@ -1199,6 +1199,10 @@ export function createRecording(options){
         {
             unlocked.push(range);
         }
+        else
+        {
+            HIST('READONLY', range.address, range.length);
+        }
     };
 
     /**
@@ -1417,10 +1421,12 @@ export function createRecording(options){
      */
     const isTexture = key=>typeof (/** @type {any} */ (key).base) !== 'number';
 
+    const HIST = /** @type {any} */ ((what, address, length, more = '')=>void ((length === null || length >= 4096) && console.log(`HIST-E ${Math.round(performance.now())} ${what} 0x${(address >>> 0).toString(16)} ${length} ${more}`)));
     /** @param {Named} on @param {Locked} range */
     const pend = (on, range)=>{
         const { address, length } = range;
         const found = blockAt(address);
+        HIST('PEND', address, length, `block ${found} run ${runNow} loose ${range.loose}`);
         if (found < 0)
         {
             return;
@@ -1504,6 +1510,7 @@ export function createRecording(options){
      * @param {number} base
      */
     const forgetPending = base=>{
+        HIST('FORGET', base, null);
         // cold: as a block is freed, and only one a lock with no dirty update wrote.
         loose.has(base) && loose.delete(base);
         const owner = pending.owners.get(base);
@@ -1614,6 +1621,7 @@ export function createRecording(options){
             }
         }
         const extent = extentOf(address, length, found);
+        extent > 0 || HIST('SHIP-NOTHING', address, null, `length ${length} block ${found}`);
         if (extent > 0)
         {
             const entry = managed.get(address);
@@ -1625,7 +1633,7 @@ export function createRecording(options){
                 guest.foldRuns(address, extent, keep, null);
                 entry.reload = false;
             }
-            lendBefore(address, extent, shippedLent, 'unlocked');
+            HIST('SHIP', address, extent, `whole ${lendBefore(address, extent, shippedLent, 'unlocked')} why ${locker.why()}`);
         }
     };
 
@@ -2648,6 +2656,7 @@ export function createRecording(options){
                 // every frame would otherwise send the whole frame back.
                 const part = name === 'ReleaseDC' ? '' : partOf(args);
                 const ranges = lockedRanges(target, part);
+                ranges.length === 0 && console.log(`HIST-E ${Math.round(performance.now())} UNLOCK-NOTHING ${name} part ${part} of ${numbers.get(target)}`);
                 if (deferring)
                 {
                     const on = namedKey(keyOf(target));
