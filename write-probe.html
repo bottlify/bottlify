@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><title>write probe</title>
+<body style="background:#222;color:#eee;font:14px monospace"><canvas id="c" width="800" height="600"></canvas><pre id="p"></pre>
+<script type="module">
+// ?writes=each|staged|none &submits=2|1 &minutes=3 : World of Goo's frame, 204 writes of 144 bytes and one of 80 KB.
+// Watch the browser's GPU process while it runs; it stops by itself and says the frames it made.
+const q = new URLSearchParams(location.search), writes = q.get('writes') ?? 'each', submits = Number(q.get('submits') ?? 2), minutes = Number(q.get('minutes') ?? 3);
+const said = document.getElementById('p'), say = text=>{ said.textContent = text; };
+const adapter = await navigator.gpu?.requestAdapter(); if (!adapter) { say('no WebGPU'); throw new Error('no WebGPU'); }
+const d = await adapter.requestDevice(); let errors = 0; d.addEventListener('uncapturederror', e=>{ errors++; say(e.error.message); });
+const canvas = document.getElementById('c'), screen = canvas.getContext('webgpu'), format = 'bgra8unorm';
+screen.configure({ device: d, format, usage: 0x10 | 2, alphaMode: 'opaque' });
+const COUNT = 204, BYTES = 144, bytes = new Uint8Array(COUNT * BYTES), floats = new Float32Array(bytes.buffer);
+for (let k = 0; k < floats.length; k++) floats[k] = Math.sin(k) * 0.9;
+const buffers = Array.from({ length: COUNT }, ()=>d.createBuffer({ size: BYTES, usage: 4 | 8 | 0x10 | 0x20 | 0x80 }));
+const staging = d.createBuffer({ size: COUNT * BYTES, usage: 4 | 8 }), uniforms = d.createBuffer({ size: 80 << 10, usage: 8 | 0x40 }), block = new Uint8Array(80 << 10);
+const target = d.createTexture({ size: [800, 600], format, usage: 0x10 | 1 }), view = target.createView();
+const module = d.createShaderModule({ code: `@vertex fn v(@location(0) p: vec2f) -> @builtin(position) vec4f { return vec4f(p, 0, 1); } @fragment fn f() -> @location(0) vec4f { return vec4f(.3, .6, .9, 1); }` });
+const pipeline = d.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'v', buffers: [{ arrayStride: 8, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }] }, fragment: { module, entryPoint: 'f', targets: [{ format }] } });
+let frames = 0, script = 0; const began = performance.now();
+const tick = ()=>{
+  const t = performance.now(); floats[frames % floats.length] += 1e-4;
+  const e = d.createCommandEncoder();
+  d.queue.writeBuffer(uniforms, 0, block);
+  if (writes === 'each') for (let k = 0; k < COUNT; k++) d.queue.writeBuffer(buffers[k], 0, bytes, k * BYTES, BYTES);
+  if (writes === 'staged') { d.queue.writeBuffer(staging, 0, bytes); for (let k = 0; k < COUNT; k++) e.copyBufferToBuffer(staging, k * BYTES, buffers[k], 0, BYTES); }
+  const pass = e.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
+  pass.setPipeline(pipeline); for (let k = 0; k < COUNT; k++) { pass.setVertexBuffer(0, buffers[k]); pass.draw(18); } pass.end();
+  let last = e; if (submits === 2) { d.queue.submit([e.finish()]); last = d.createCommandEncoder(); }
+  last.copyTextureToTexture({ texture: target }, { texture: screen.getCurrentTexture() }, [800, 600]); d.queue.submit([last.finish()]);
+  script += performance.now() - t; frames++;
+  const seconds = (performance.now() - began) / 1000;
+  if (frames % 60 === 0) say(`writes=${writes} submits=${submits}: ${frames} frames, ${seconds.toFixed(0)} s, script ${(script / frames).toFixed(3)} ms a frame, errors ${errors}`);
+  if (seconds < minutes * 60) requestAnimationFrame(tick); else say(`${said.textContent}\nDONE: read the GPU process now, then leave it 30 s and read again`);
+};
+requestAnimationFrame(tick);
+</script>
