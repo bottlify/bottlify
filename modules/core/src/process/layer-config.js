@@ -33,6 +33,7 @@ async function noSooner(answer, deadline, now){
     const left = deadline - now();
     if (left > 0)
     {
+        // cold: the same frame.
         await new Promise(resolve=>setTimeout(resolve, left));
     }
     return value;

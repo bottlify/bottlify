@@ -723,6 +723,9 @@ unsafe fn reserve(s: &mut State, count: u32) -> Option<()> {
     Some(())
 }
 
+/// The mode of a call the graphics worker plays by itself, not out of a ring:
+/// what it reads of the program's memory is lent for it.
+const LENT: u32 = 3;
 /// What `client_indices` answers for a list neither handed over nor kept: the
 /// host has asked for it again, and this draw of it is lost.
 const LACKED: u32 = u32::MAX;
@@ -797,8 +800,8 @@ unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, tak
     if primitive>PATCHES {return fail(s,0x500);}
     if primitive==PATCHES || !buffer::feedback_accepts(s,primitive) {return fail(s,0x502);}
     if count==0 {return true;}
-    // With no vertex array nothing is drawn, and a client list is not handed over.
-    if s[ELEMENT]==0 && s[VERTEX_MASK]&1==0 {return true;}
+    // With no vertex array nothing is drawn, and a list of the program's memory is not lent.
+    if s[ELEMENT]==0 && mode==LENT && s[VERTEX_MASK]&1==0 {return true;}
     if !buffer::mapped::draw_ready(s,true){return true;}
     let rings=polygon::needed(s,primitive);
     let expanded=if rings || native_order(s,primitive){0}else{
@@ -860,8 +863,6 @@ unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool 
     if (count as i32)<0 || (first as i32)<0 { return fail(s,0x501); }
     if primitive>PATCHES {return fail(s,0x500);}
     if primitive==PATCHES || !buffer::feedback_accepts(s,primitive) {return fail(s,0x502);}
-    // As an elements draw: only a program of shaders draws without a vertex array.
-    if s[VERTEX_MASK]&1==0 && !glsl::running(s) {return true;}
     if count!=0 && !buffer::mapped::draw_ready(s,false){return true;}
     if !native_order(s,primitive) && !polygon::needed(s,primitive) { return immediate::sequence(s,primitive,first,count,false); }
     if count == 0 { return true; }
@@ -1951,6 +1952,10 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             return vao::enable(s,a as usize,op == glEnableVertexAttribArrayARB),
         glDrawArrays if p.len()>=3 => {
             buffer::mapped::refresh_all(s);
+            // With no vertex array nothing is drawn, and the other arrays of the program's
+            // memory are not lent. Asked here: glEnd and lists come to `arrays` with their own.
+            if mode==LENT && s[VERTEX_MASK]&1==0 && !glsl::running(s)
+                && (b as i32)>=0 && (c as i32)>=0 && a<PATCHES {return true;}
             return arrays(s,a,b,c);
         }
         glDrawElements => {
