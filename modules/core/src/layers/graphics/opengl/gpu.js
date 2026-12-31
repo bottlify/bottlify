@@ -420,6 +420,11 @@ const CHECKED_BYTES = 1 << 18;
 const OPEN_CUTS = 8;
 /** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
 const KEPT_SPARE_BYTES = 8 << 20;
+/**
+ * And the frames each waits. Lists whose lengths move every frame ask for one of a size now and
+ * then: given back sooner, one was made and another destroyed several times a second for ever.
+ */
+export const KEPT_SPARE_FRAMES = 1200;
 
 /** The bytes a check compares at once: what the program had is kept as a hash a block. */
 const CHECK_BLOCK = 16;
@@ -7300,14 +7305,14 @@ export function createGpuRenderer(services){
         }
         buffer.sparedIn = stats.frames;
     };
-    /** Gives back the spares that waited as long as a range is kept (`KEPT_FRAMES`) for none. */
+    /** Gives back the spares that waited `KEPT_SPARE_FRAMES` for none. */
     const releaseSpares = ()=>{
         // By their places: an iterator would make an object for each.
         let stay = 0;
         for (let index = 0; index < keptSpares.length; index++)
         {
             const buffer = keptSpares[index];
-            if (stats.frames - buffer.sparedIn < KEPT_FRAMES)
+            if (stats.frames - buffer.sparedIn < KEPT_SPARE_FRAMES)
             {
                 keptSpares[stay++] = buffer;
                 continue;

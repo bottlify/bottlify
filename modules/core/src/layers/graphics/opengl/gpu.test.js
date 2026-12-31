@@ -11,7 +11,7 @@ import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
 import { createGlContext } from './context.js';
-import { STILL_FRAMES, createGpuRenderer, describeSnapshot } from './gpu.js';
+import { KEPT_SPARE_FRAMES, STILL_FRAMES, createGpuRenderer, describeSnapshot } from './gpu.js';
 import { CANONICAL_STRIDE } from './gpu-layout.js';
 import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -696,7 +696,17 @@ test('the device buffers of client ranges no draw reads any more are given back'
     };
     await swap(1);
     assert.ok(held() >= 8);
-    await swap(3 * KEPT_FRAMES);
+    // Lists of those lengths again, long after: each takes the buffer that waited for it.
+    await swap(5 * KEPT_FRAMES);
+    for (let n = 0; n < 8; n++)
+    {
+        context.glDrawElements(GL.TRIANGLES, 1024 + n * 512, GL.UNSIGNED_INT, 0x10000);
+    }
+    await swap(1);
+    assert.equal(gpu.calls.filter(call=>call.op === 'createBuffer'
+        && /^gl-kept-client-range/.test(call.descriptor.label ?? '')
+        && call.descriptor.size >= 4096).length, 8);
+    await swap(KEPT_SPARE_FRAMES + 3 * KEPT_FRAMES);
     assert.equal(held(), 0);
 });
 

@@ -8,15 +8,15 @@ import { GuestSpan } from '../../internal/guest-span.js';
 import { portOver } from '../../../memory/pointers.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LockFlags, SPARES_JUDGED, SPARE_FRAMES, alignOutward, createCarries, createDynamicBuffer }
-    from './buffers.js';
+import { LockFlags, SPARES_AWAITED, SPARES_JUDGED, SPARE_FRAMES, alignOutward, createCarries,
+    createDynamicBuffer } from './buffers.js';
 import { createFakeDevice } from './checked-device.fixture.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../../opengl/allocation-by-file.fixture.js';
 import { bytesAllocatedBy } from '../../opengl/allocation.fixture.js';
 
 /** @param {number} size @param {number} [alignment] */
-function buffer(size, alignment = 4){
+function buffer(size, alignment = 4, /** @type {any} */ frames = undefined){
     const gpu = createFakeDevice();
     const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
         device: gpu.device,
@@ -25,7 +25,7 @@ function buffer(size, alignment = 4){
         usage: 0x2c,
         label: 'vertices',
         alignment,
-    });
+    }, undefined, undefined, frames);
     return { gpu, dynamic };
 }
 
@@ -248,6 +248,83 @@ test('a spare a rename left goes back to the GPU once the buffer has not renamed
     assert.equal(ring.held.spares, 1);
 });
 
+test('a buffer that renames every so many frames takes its spare each time', ()=>{
+    for (const period of [1, 29, 30, 31, 36, 90, SPARES_JUDGED, 250, 1000])
+    {
+        const { gpu, dynamic } = buffer(4096);
+        const frames = (/** @type {number} */ count)=>{
+            for (let frame = 1; frame <= count; frame++)
+            {
+                if (frame % period === 0)
+                {
+                    fill(dynamic, 0, 16, LockFlags.DISCARD);
+                }
+                // One of three renames twice, as a ring that a frame fills over again.
+                if (frame % (3 * period) === 0)
+                {
+                    fill(dynamic, 0, 16, LockFlags.DISCARD);
+                }
+                dynamic.endFrame();
+            }
+        };
+        frames(12 * period);
+        const before = [gpu.count('createBuffer'), gpu.count('destroy')];
+        frames(30 * period);
+        assert.deepEqual([gpu.count('createBuffer'), gpu.count('destroy')], before,
+            `every ${period} frames: made and destroyed in a steady scene`);
+    }
+});
+
+test('a buffer renamed in every draw makes none anew as a frame more is on its way, now and then',
+    ()=>{
+        const frames = { presents: 0, submits: 0 };
+        const { gpu, dynamic } = buffer(256, 4, frames);
+        const run = (/** @type {number} */ count)=>{
+            for (let frame = 0; frame < count; frame++)
+            {
+                frames.presents++;
+                for (let draw = 0; draw < 50; draw++)
+                {
+                    fill(dynamic, 0, 16, LockFlags.DISCARD);
+                }
+                // Two on their way at once, every few hundred frames.
+                frames.submits = frame % 300 === 299 ? frames.submits : frames.presents;
+                dynamic.endFrame();
+            }
+        };
+        run(900);
+        const before = [gpu.count('createBuffer'), gpu.count('destroy')];
+        run(3000);
+        assert.deepEqual([gpu.count('createBuffer'), gpu.count('destroy')], before);
+        assert.ok(dynamic.held.spares <= 150, `${dynamic.held.spares} spares`);
+    });
+
+test('a buffer whose renames are over gives its spares back, however far apart they were', ()=>{
+    /** @param {number[]} gaps  frames before each rename @param {number} wait */
+    const left = (gaps, wait)=>{
+        const { dynamic } = buffer(4096);
+        for (const gap of gaps)
+        {
+            for (let frame = 0; frame < gap; frame++)
+            {
+                dynamic.endFrame();
+            }
+            fill(dynamic, 0, 16, LockFlags.DISCARD);
+        }
+        for (let frame = 0; frame < wait; frame++)
+        {
+            dynamic.endFrame();
+        }
+        return dynamic.held.spares;
+    };
+    // A level's load: one rename long after the buffer was made, or a few close together.
+    assert.equal(left([5000], SPARE_FRAMES), 0, 'one alone');
+    assert.equal(left([5000, 0, 1, 0, 2], SPARE_FRAMES), 0, 'a burst');
+    assert.equal(left([10, 36, 36], 71), 1, 'one every 36 frames is awaited twice as long');
+    assert.equal(left([10, 36, 36], 72), 0);
+    assert.equal(left([10, 5000, 5000], SPARES_AWAITED), 0, 'and none longer than the most');
+});
+
 test('the spares of a buffer renamed all the while are as many as its frames need of late', ()=>{
     const { gpu, dynamic } = buffer(4096);
     /** @param {number} renames */
@@ -265,7 +342,8 @@ test('the spares of a buffer renamed all the while are as many as its frames nee
     {
         frame(3);
     }
-    assert.ok(dynamic.held.spares <= 4, `${dynamic.held.spares} spares for three renames a frame`);
+    // Those its frames take, and a frame's more.
+    assert.ok(dynamic.held.spares <= 7, `${dynamic.held.spares} spares for three renames a frame`);
     const before = made();
     for (let k = 0; k < SPARES_JUDGED * 4; k++)
     {
@@ -273,7 +351,7 @@ test('the spares of a buffer renamed all the while are as many as its frames nee
         frame(k % 10 === 9 ? 6 : 3);
     }
     assert.ok(made() - before <= 4, `${made() - before} made in a steady scene`);
-    assert.ok(dynamic.held.spares <= 7);
+    assert.ok(dynamic.held.spares <= 13);
     assert.equal(dynamic.renames, 40 + SPARES_JUDGED * 6 + SPARES_JUDGED * 4 * 3
         + SPARES_JUDGED * 4 / 10 * 3);
 });
