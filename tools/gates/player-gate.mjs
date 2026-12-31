@@ -11,7 +11,9 @@
  * come back to the engine's thread. The other picture gates take their frames from a sink and
  * never give the canvas away.
  *
- *     node tools/gates/player-gate.mjs [--only NAME] [--seconds 40] [--headed]
+ *     node tools/gates/player-gate.mjs [--only NAME] [--seconds 40] [--headed] [--rust]
+ *
+ * `--rust` has the canvas's side draw OpenGL and Direct3D 9 in Rust (`graphics.rust`).
  *
  * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
  * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them.
@@ -171,8 +173,13 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
         return result.value;
     };
     await cdp.send('Target.setAutoAttach', auto, sessionId);
-    /** The memories of runs a worker still reaches, garbage collected before. @param {string} file */
-    const memories = async file=>{
+    /**
+     * The memories a worker still reaches, garbage collected before: once a run ended all of them,
+     * and while one is on the shared ones, which are runs' - a renderer in Rust has its own.
+     *
+     * @param {string} file @param {boolean} ended
+     */
+    const memories = async(file, ended)=>{
         const session = workers[file];
         if (!session)
         {
@@ -183,7 +190,9 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
         const { objects } = await cdp.send('Runtime.queryObjects',
             { prototypeObjectId: result.objectId }, session);
         const { result: count } = await cdp.send('Runtime.callFunctionOn', { returnByValue: true,
-            objectId: objects.objectId, functionDeclaration: 'function(){ return this.length; }' },
+            objectId: objects.objectId, functionDeclaration: `function(){ return ${ended}
+                ? this.length
+                : this.filter(m=>m.buffer instanceof SharedArrayBuffer).length; }` },
         session);
         await cdp.send('Runtime.releaseObject', { objectId: objects.objectId }, session);
         return count.value;
@@ -277,7 +286,7 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
             {
                 let held = -1;
                 await until(`${file} with the memory of ${runs} runs`, async()=>{
-                    held = await memories(file);
+                    held = await memories(file, ends);
                     return held === runs;
                 }).catch(async e=>{
                     throw new Error(`${e.message}, it holds ${held}${await holders(file)}`);
@@ -480,10 +489,10 @@ export function refuseStaleBuild(root = REPO_ROOT){
 }
 
 /**
- * @param {{ only?: string, seconds?: number, headed?: boolean }} [options]
+ * @param {{ only?: string, seconds?: number, headed?: boolean, rust?: boolean }} [options]
  * @returns {Promise<{ available: boolean, said: string[], failed: string[] }>}
  */
-export async function playerGate({ only, seconds = 40, headed = false } = {}){
+export async function playerGate({ only, seconds = 40, headed = false, rust = false } = {}){
     const names = Object.keys(STILL).filter(name=>!only || name === only);
     if (names.length === 0)
     {
@@ -528,7 +537,8 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
                 for (const way of WAYS)
                 {
                     shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`
-                        + `&concurrency=${concurrency}&cores=${executors}`,
+                        + `&concurrency=${concurrency}&cores=${executors}`
+                        + (rust && way === 'canvas' ? '&rust=1' : ''),
                     ends, seconds, way === 'canvas', later !== null).catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
                     }));
@@ -594,7 +604,8 @@ if (isMain(import.meta.url))
 {
     const argv = process.argv.slice(2);
     const { available, said, failed } = await playerGate({ only: option(argv, '--only', undefined),
-        seconds: number(argv, '--seconds', 40), headed: argv.includes('--headed') });
+        seconds: number(argv, '--seconds', 40), headed: argv.includes('--headed'),
+        rust: argv.includes('--rust') });
     said.forEach(line=>console.log(line));
     if (!available)
     {

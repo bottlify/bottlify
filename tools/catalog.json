@@ -1648,7 +1648,7 @@
    "kind": "gate",
    "browser": true,
    "question": "Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI)",
-   "command": "npm run cdp:player",
+   "command": "npm run cdp:player, npm run cdp:rust (graphics.rust)",
    "tests": []
   },
   {

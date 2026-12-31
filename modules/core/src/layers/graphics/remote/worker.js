@@ -30,7 +30,8 @@
  *                                    are destroyed then
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
- *   bring(api)                       loads what plays an API's roots (`apis.js`), answered
+ *   rust(asked)                      which APIs are played in Rust (`graphics.rust`)
+ *   bring(api, pointerSize)          loads what plays an API's roots (`apis.js`), answered
  *                                    once it is here
  *   debug(fields)                    frame controls and queries, answered on the link
  * and to it, at `debug`, the dumps and snapshots that finish with a frame,
@@ -89,7 +90,7 @@
 
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
-import { PLAYED_APIS } from './apis.js';
+import { PLAYED_APIS, RUST_APIS, drawnInRust } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { deviceLoss } from '../webgpu/loss.js';
@@ -169,7 +170,8 @@ const MAP_READ = 0x01;
  *         & { memory: WebAssembly.Memory, pages?: import('@bottlify/cellar').Pages,
  *             parent?: import('@bottlify/cellar').Link,
  *             link?: import('@bottlify/cellar').MemoryHandle['link'] }>,
- *     handlers?: Record<string, Record<string, (...args: any[]) => unknown>> }} deps
+ *     handlers?: Record<string, Record<string, (...args: any[]) => unknown>>,
+ *     rustParts?: typeof RUST_APIS }} deps
  *     `canvas` makes the canvas a frame is copied into to become a picture; `clockAt` opens
  *     the run's frame clock, ticked here where the run's canvas is; `keptCanvas`, that canvas
  *     where the run before left it here (`leave`);
@@ -181,11 +183,11 @@ const MAP_READ = 0x01;
  *     joined to the run's memory (Cellar's `joined`), which a root that lends reads and an
  *     OpenGL root places its contexts' matrices in, its `parent` the link to the thread that
  *     shows the frames, opened with `handlers` and `GRAPHICS_LINK`; `handlers`, filled here
- *     with what this side answers on it
+ *     with what this side answers on it; `rustParts`, a test's in place of `RUST_APIS`
  */
 export function serveGraphics(scope, deps){
     const { gpu, canvas = (width, height)=>new OffscreenCanvas(width, height),
-        driven = null, hold = null } = deps;
+        driven = null, hold = null, rustParts = RUST_APIS } = deps;
     // A run that never joins this thread leaves its lending roots unplayed, said by each.
     const run = deps.run;
     run?.catch(()=>{});
@@ -216,6 +218,11 @@ export function serveGraphics(scope, deps){
      */
     /** What plays each API's roots, loaded as one is first asked for. */
     const apis = createParts('graphics worker: the API', PLAYED_APIS);
+    const inRust = createParts('graphics worker: the API in Rust', rustParts);
+    /** What the run asked to have drawn in Rust. @type {boolean | 'opengl' | 'direct3d9'} */
+    let rust = false;
+    /** The APIs whose Rust did not load. @type {Record<string, boolean>} */
+    const unloadable = {};
     /** The page's switches of the Direct3D 7 to 9 renderer, as it set them (`debug`).
      * @type {{ digits?: number, srgb?: boolean }} */
     const switched = {};
@@ -234,10 +241,37 @@ export function serveGraphics(scope, deps){
             }
         }
     };
-    /** Loads what plays an API's roots. @param {any} api  one of `PLAYED_APIS`, else refused */
-    const bring = async api=>{
+    /**
+     * Loads what plays an API's roots: the Rust where it is asked for, and the JavaScript where it
+     * is not or where the Rust did not load.
+     *
+     * @param {any} api  one of `PLAYED_APIS`, else refused
+     * @param {number} [pointerSize]  the process's
+     * @returns {Promise<import('./apis.js').PlayedPart>}
+     */
+    const bringPart = async(api, pointerSize = 4)=>{
+        if (!unloadable[api] && drawnInRust(rust, api, pointerSize))
+        {
+            try
+            {
+                // cold: once a library or a root.
+                await inRust.load(api);
+                return inRust.get(api);
+            }
+            catch (e){
+                unloadable[api] = true;
+                tellDisplay('late', [`${api} is drawn in JavaScript: its renderer in Rust did not`
+                    + ` load: ${e instanceof Error ? e.message : String(e)}`]);
+            }
+        }
+        // cold: once a library or a root.
         await apis.load(api);
         setSwitches();
+        return apis.get(api);
+    };
+    /** @param {any} api @param {number} [pointerSize] */
+    const bring = async(api, pointerSize)=>{
+        await bringPart(api, pointerSize);
     };
     /** What one process opened here, to end with it. @returns {Family} */
     const family = ()=>({ ends: new Set(), pending: new Set(), shares: createShares(),
@@ -894,9 +928,11 @@ export function serveGraphics(scope, deps){
         let memory = given;
         /** The RAM's end, held: a length past 2^31 is a number made at each ask. */
         let ramEnd = given?.byteLength ?? 0;
-        const [{ device, backend: shared }] = await Promise.all([
-            /** @type {Promise<any>} */ (opened), bring(api)]);
-        const play = apis.get(api).PLAY[api];
+        const [{ device, backend: shared }, part] = await Promise.all([
+            /** @type {Promise<any>} */ (opened),
+            // A memory64's addresses are past what the Rust holds too.
+            bringPart(api, lending?.entryBytes === 8 ? 8 : options.pointerSize)]);
+        const play = part.PLAY[api];
         // A root brings what was asked of DXT blocks; this device grants it, for every API.
         const blocks = blockTexturesOn(options.compressedTextures === true,
             device.features ?? new Set());
@@ -1074,6 +1110,9 @@ export function serveGraphics(scope, deps){
                 ...granted,
                 cacheLink: undefined,
                 run: here,
+                gpuDevice: device,
+                // Where the calls' ring lies in the run's memory, for a reader of it in place.
+                glRing: places.length ? rings.calls.data.buffer : null,
                 texelCache,
                 // The RGBA its contexts on the processor sample, held as the rooms are.
                 holds: roomServices.holds,
@@ -1096,7 +1135,7 @@ export function serveGraphics(scope, deps){
                 ...granted,
                 cacheLink: undefined,
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
-                ...api === 'd3d9' ? { sharing } : {},
+                ...api === 'd3d9' ? { sharing, gpuDevice: device } : {},
                 ...roomServices,
                 liveDump,
                 backend,
@@ -1181,10 +1220,8 @@ export function serveGraphics(scope, deps){
                 resolve();
             })));
             capture?.close(captured);
-            if (api === 'opengl')
-            {
-                played.root.close();
-            }
+            // OpenGL's, and a device's that holds more than the backend's scope gives back.
+            played.root.close?.();
             backend.giveBack();
             // What it still held let go of here, then every name with it: a frame waiting
             // for its pipelines reads its uniforms and texels from there as it is submitted.
@@ -1299,6 +1336,10 @@ export function serveGraphics(scope, deps){
 
     /** What this side answers on the run's link (`handlers.graphics`). */
     const answers = {
+        /** The APIs this run draws in Rust, said before any is brought. @param {any} asked */
+        rust: asked=>{
+            rust = asked;
+        },
         /** @param {any} data */
         async open(data){
             frames = data.frames ?? 'none';

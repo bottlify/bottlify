@@ -32,7 +32,8 @@ Rust flags to use the standard in-thread JS renderer.
 
 ## Execution
 
-The switches affect only the test server. Both Rust modes disable the JS GL renderer.
+The remote mode is the product's `graphics.rust` (`remote/plays-opengl-rust.js`), which `--rust-gl`
+sets; the direct mode is the test server's alone. Both disable the JS GL renderer.
 Direct mode installs a Rust context at the Win32 OpenGL boundary on the engine
 worker. It does not create a remote graphics worker or a second GL state machine.
 The normal guest ABI, window system, Cellar allocations and browser device remain.
