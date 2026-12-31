@@ -579,7 +579,7 @@ export function createWin32Module(){
             /** Whose call is being answered: what every table takes its caller from. */
             const callerThread = ()=>bridge.callerThread();
             const refusals = createGuestRefusals({ readU32: at=>memory.readU32(at),
-                readPointer: at=>memory.readPointer(at, pointerSize),
+                pointerAt: at=>memory.readPointer(at, pointerSize),
                 threadId: ()=>/** @type {any} */ (callerThread())?.id ?? 0,
                 typeOf: handle=>kernel.handles.typeOf(handle) });
             const filesystem = host.requireApi('filesystem');

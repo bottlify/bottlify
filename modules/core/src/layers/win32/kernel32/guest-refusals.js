@@ -28,10 +28,10 @@ const WHY = Object.freeze(['sleeps', 'the host keeps it, or a thread waits', 'ra
 const [SLEEPS, KEPT, RACED, NOT_OWNER, SEVERAL, PAST, NO_WORD] = WHY.keys();
 
 /**
- * @param {{ readU32: (address: number) => number, readPointer: (address: number) => number,
+ * @param {{ readU32: (address: number) => number, pointerAt: (address: number) => number,
  *     threadId: () => number, typeOf: (handle: number) => string | null }} host
  */
-export function createGuestRefusals({ readU32, readPointer, threadId, typeOf }){
+export function createGuestRefusals({ readU32, pointerAt, threadId, typeOf }){
     /** By the call, how many for each reason. @type {Map<string, number[]>} */
     const counts = new Map();
     /** What the handles with no word were of: a timer, a thread, another process's event.
@@ -80,17 +80,29 @@ export function createGuestRefusals({ readU32, readPointer, threadId, typeOf }){
             }
             const several = name.startsWith('WaitForMultiple');
             by[several && (args[0] !== 1 || args[1] === 0) ? SEVERAL
-                : whyOf(name.startsWith('Wait'), (several ? readPointer(args[1]) : args[0]) >>> 0,
+                : whyOf(name.startsWith('Wait'), (several ? pointerAt(args[1]) : args[0]) >>> 0,
                     table)]++;
         },
-        /** How many by `call: why`, the most first; flat, as a report prints no deeper.
+        /** How many by `call: why`; flat, as a report prints no deeper.
          * @returns {Record<string, number>} */
         diagnostics(){
-            /** @type {[string, number][]} */
-            const all = [...wordless].map(([type, count])=>[`no word: ${type}`, count]);
-            counts.forEach((by, name)=>by.forEach((count, why)=>
-                void (count !== 0 && all.push([`${name}: ${WHY[why]}`, count]))));
-            return Object.fromEntries(all.sort(([, a], [, b])=>b - a));
+            /** @type {Record<string, number>} */
+            const said = {};
+            for (const [type, count] of wordless)
+            {
+                said[`no word: ${type}`] = count;
+            }
+            for (const [name, by] of counts)
+            {
+                for (let why = 0; why < by.length; why++)
+                {
+                    if (by[why] > 0)
+                    {
+                        said[`${name}: ${WHY[why]}`] = by[why];
+                    }
+                }
+            }
+            return said;
         },
     };
 }

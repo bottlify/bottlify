@@ -65,54 +65,57 @@ const slotOf = at=>{
 };
 /** @type {{ at: number, size: number }[]} */
 const live = [];
-for (let turn = 0; turn < turns; turn++)
-{
-    if (live.length < 40 || pick(100) < (turn % 4000 < 2000 ? 65 : 35))
+function play(){
+    for (let turn = 0; turn < turns; turn++)
     {
-        const size = [16, 16, 64, 200, 1000][pick(5)];
-        const area = areaOf(size);
-        const at = locked(()=>{
-            const count = words[area] - 1;
-            if (count < 0)
-            {
-                return 0;
-            }
-            words[area] = count;
-            const cell = words[area + 2 + count * 2] >>> 0;
-            const slot = words[area + 3 + count * 2] >>> 0;
-            halves[placeOf(slot) / 2] = size + 1;
-            return cell;
-        }) || host(1, size);
-        if (at === 0 || Atomics.exchange(mark, (at - BASE) / 8, 1) !== 0)
+        if (live.length < 40 || pick(100) < (turn % 4000 < 2000 ? 65 : 35))
         {
-            ask[3] = at === 0 ? 1 : 2;
-            break;
+            const size = [16, 16, 64, 200, 1000][pick(5)];
+            const area = areaOf(size);
+            const at = locked(()=>{
+                const count = words[area] - 1;
+                if (count < 0)
+                {
+                    return 0;
+                }
+                words[area] = count;
+                const cell = words[area + 2 + count * 2] >>> 0;
+                const slot = words[area + 3 + count * 2] >>> 0;
+                halves[placeOf(slot) / 2] = size + 1;
+                return cell;
+            }) || host(1, size);
+            if (at === 0 || Atomics.exchange(mark, (at - BASE) / 8, 1) !== 0)
+            {
+                ask[3] = at === 0 ? 1 : 2;
+                break;
+            }
+            live.push({ at, size });
         }
-        live.push({ at, size });
-    }
-    else
-    {
-        const [{ at, size }] = live.splice(pick(live.length), 1);
-        Atomics.store(mark, (at - BASE) / 8, 0);
-        const area = areaOf(size);
-        const slot = slotOf(at);
-        const done = locked(()=>{
-            const count = words[area];
-            if (count >= CACHE)
-            {
-                return 0;
-            }
-            halves[placeOf(slot) / 2] = 0;
-            words[area + 2 + count * 2] = at;
-            words[area + 3 + count * 2] = slot;
-            words[area] = count + 1;
-            return 1;
-        });
-        if (done === 0 && host(2, at) !== 1)
+        else
         {
-            ask[3] = 3;
-            break;
+            const [{ at, size }] = live.splice(pick(live.length), 1);
+            Atomics.store(mark, (at - BASE) / 8, 0);
+            const area = areaOf(size);
+            const slot = slotOf(at);
+            const done = locked(()=>{
+                const count = words[area];
+                if (count >= CACHE)
+                {
+                    return 0;
+                }
+                halves[placeOf(slot) / 2] = 0;
+                words[area + 2 + count * 2] = at;
+                words[area + 3 + count * 2] = slot;
+                words[area] = count + 1;
+                return 1;
+            });
+            if (done === 0 && host(2, at) !== 1)
+            {
+                ask[3] = 3;
+                break;
+            }
         }
     }
 }
+play();
 host(3, 0);

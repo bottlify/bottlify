@@ -13,7 +13,7 @@ test('a call the guest did not answer is counted by why, as the words say', ()=>
     /** @type {Map<number, number>} */
     const words = new Map();
     const refusals = createGuestRefusals({ readU32: at=>words.get(at) ?? 0,
-        readPointer: at=>words.get(at) ?? 0, threadId: ()=>7,
+        pointerAt: at=>words.get(at) ?? 0, threadId: ()=>7,
         typeOf: handle=>(handle === 32 ? 'timer' : null) });
     /** A handle whose object's word is `state`. @param {number} handle @param {number} tag
      * @param {number} state */

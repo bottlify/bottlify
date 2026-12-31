@@ -60,18 +60,26 @@ export function createHeapHanded(){
         diagnostics(){
             /** @type {Record<string, string>} */
             const said = {};
-            CALLS.forEach((call, row)=>{
-                // cold: a report's
-                const kinds = [...NAMES, ...HANDED].map((kind, column)=>({ kind,
-                    at: row * KINDS + column })).filter(({ at })=>count[at] > 0);
-                if (kinds.length > 0)
+            for (let row = 0; row < CALLS.length; row++)
+            {
+                const line = lineOf(row * KINDS, count, time, most);
+                if (line !== '')
                 {
-                    said[call] = kinds.sort((a, b)=>time[b.at] - time[a.at]).map(({ kind, at })=>
-                        `${kind} ${count[at]} in ${time[at].toFixed(0)} ms, ${
-                            most[at].toFixed(1)} at most`).join('; ');
+                    said[CALLS[row]] = line;
                 }
-            });
+            }
             return said;
         },
     };
+}
+
+/** A call's kinds, by what they took. @param {number} from  where its own begin
+ * @param {Float64Array} count @param {Float64Array} time @param {Float64Array} most */
+function lineOf(from, count, time, most){
+    // cold: a report's
+    return [...NAMES, ...HANDED].map((kind, column)=>({ kind, at: from + column }))
+        .filter(({ at })=>count[at] > 0) // cold: a report's
+        .sort((a, b)=>time[b.at] - time[a.at]) // cold: a report's
+        .map(({ kind, at })=>`${kind} ${count[at]} in ${time[at].toFixed(0)} ms, ${ // cold: so
+            most[at].toFixed(1)} at most`).join('; ');
 }

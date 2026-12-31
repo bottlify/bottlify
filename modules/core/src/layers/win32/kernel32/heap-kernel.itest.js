@@ -189,7 +189,7 @@ for (const kernel of [true, false])
         const asks = new SharedArrayBuffer(16);
         const mark = new Uint8Array(marks);
         const ask = new Int32Array(asks);
-        const second = new Worker(new URL('heap-second.worker.js', import.meta.url), {
+        const second = new Worker(new URL('heap-second.fixture.js', import.meta.url), {
             workerData: { memory, marks, asks, hcb, placement, seed: 77, turns: 200000 } });
         const failed = new Promise((_, reject)=>second.once('error', reject));
         const pick = picker(5);

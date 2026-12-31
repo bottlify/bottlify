@@ -2853,9 +2853,12 @@ export function createHeapFunctions(host){
     };
     /** An export's handler as its guest routine hands over to it. @param {keyof typeof table} name
      * @returns {(args: number[]) => any} */
-    const handedOver = name=>((name === 'HeapAlloc' || name === 'HeapFree') && host.handed
-        && guestHeap ? timed(/** @type {any} */ (table)[name].handler, name === 'HeapFree' ? 1 : 0,
-            host.handed, guestHeap) : args=>/** @type {any} */ (table)[name].handler(args));
+    const handedOver = name=>{
+        const { handler } = /** @type {any} */ (table)[name];
+        const call = ['HeapAlloc', 'HeapFree'].indexOf(name);
+        return call >= 0 && host.handed && guestHeap
+            ? timed(handler, /** @type {0 | 1} */ (call), host.handed, guestHeap) : handler;
+    };
     /**
      * HeapAlloc's or HeapFree's, counted by why it came and timed (`heap-handed.js`).
      *
