@@ -1048,32 +1048,28 @@ export function createTextureLoader(host){
     };
 
     /**
-     * Writes an area of a surface that will not lock through a system-memory
-     * surface of its own: made on the surface's device, filled, copied onto
-     * the area's corner by UpdateSurface.
+     * A system-memory surface made on a surface's device, for `use` to carry bytes through where
+     * the surface will not lock, and let go of after.
      *
-     * @param {GuestMethod} method @param {number} dest @param {number} destRect
-     * @param {{ format: number, width: number, height: number }} to
-     * @param {number} locked  Room for a D3DLOCKED_RECT.
-     * @param {() => void} fill  Writes the rows into what is locked there.
-     * @returns {Promise<number>}
+     * @param {GuestMethod} method @param {number} surface
+     * @param {{ format: number, width: number, height: number }} of  what is made
+     * @param {(device: number, copy: number, room: number) => Promise<number>} use  `room`: 8 bytes
      */
-    const throughCopy = async(method, dest, destRect, to, locked, fill)=>{
+    const withCopy = async(method, surface, { width, height, format }, use)=>{
         const heap = /** @type {NonNullable<TextureHost['heap']>} */ (host.heap);
-        // The device's pointer, the surface's, and the corner as a POINT.
-        const scratch = heap.allocate(2 * POINTER_BYTES + 8);
+        // The device's pointer, the copy's, and the room.
+        const scratch = heap.allocate(3 * POINTER_BYTES + 8);
         if (scratch === 0)
         {
             return E_OUTOFMEMORY;
         }
         const made = scratch + POINTER_BYTES;
-        const corner = made + POINTER_BYTES;
         let device = 0;
         let copy = 0;
         try
         {
             guest.setPtr(scratch, 0);
-            let answer = await method(dest, SURFACE.GetDevice, [scratch]);
+            let answer = await method(surface, SURFACE.GetDevice, [scratch]);
             device = answer === D3D_OK ? guest.ptr(scratch) : 0;
             if (device === 0)
             {
@@ -1081,13 +1077,40 @@ export function createTextureLoader(host){
             }
             guest.setPtr(made, 0);
             answer = await method(device, DEVICE.CreateOffscreenPlainSurface,
-                [to.width, to.height, to.format, D3DPOOL_SYSTEMMEM, made, 0]);
+                [width, height, format, D3DPOOL_SYSTEMMEM, made, 0]);
             copy = answer === D3D_OK ? guest.ptr(made) : 0;
             if (copy === 0)
             {
                 return answer === D3D_OK ? D3DERR_INVALIDCALL : answer;
             }
-            answer = await method(copy, SURFACE.LockRect, [locked, 0, 0]);
+            return await use(device, copy, made + POINTER_BYTES);
+        }
+        finally
+        {
+            if (copy !== 0)
+            {
+                await method(copy, UNKNOWN_RELEASE, []);
+            }
+            if (device !== 0)
+            {
+                await method(device, UNKNOWN_RELEASE, []);
+            }
+            heap.free(scratch);
+        }
+    };
+
+    /**
+     * Writes an area of a surface that will not lock: into a copy, put onto the area's corner by
+     * UpdateSurface.
+     *
+     * @param {GuestMethod} method @param {number} dest @param {number} destRect
+     * @param {{ format: number, width: number, height: number }} to
+     * @param {number} locked  Room for a D3DLOCKED_RECT.
+     * @param {() => void} fill  Writes the rows into what is locked there.
+     */
+    const throughCopy = (method, dest, destRect, to, locked, fill)=>withCopy(method, dest, to,
+        async(device, copy, corner)=>{
+            const answer = await method(copy, SURFACE.LockRect, [locked, 0, 0]);
             if (answer !== D3D_OK)
             {
                 return answer;
@@ -1102,20 +1125,62 @@ export function createTextureLoader(host){
             }
             guest.set32s(corner, destRect === 0
                 ? [0, 0] : [guest.u32(destRect) | 0, guest.u32(destRect + 4) | 0]);
-            return await method(device, DEVICE.UpdateSurface, [copy, 0, dest, corner]);
-        }
-        finally
+            return method(device, DEVICE.UpdateSurface, [copy, 0, dest, corner]);
+        });
+
+    /**
+     * Reads a surface that will not lock, a render target's: all of it into a copy, by way of a
+     * plain target where it is one of several samples a texel or no target itself, and `take` with
+     * the copy locked.
+     *
+     * @param {GuestMethod} method @param {number} source @param {number} sourceRect
+     * @param {number} scratch @param {() => void} take
+     */
+    const readThroughCopy = async(method, source, sourceRect, scratch, take)=>{
+        const whole = await surfaceArea(method, scratch, source, 0);
+        if (typeof whole === 'number')
         {
-            if (copy !== 0)
-            {
-                await method(copy, UNKNOWN_RELEASE, []);
-            }
-            if (device !== 0)
-            {
-                await method(device, UNKNOWN_RELEASE, []);
-            }
-            heap.free(scratch);
+            return whole;
         }
+        return withCopy(method, source, whole, async(device, copy, room)=>{
+            let answer = await method(device, DEVICE.GetRenderTargetData, [source, copy]);
+            if (answer !== D3D_OK)
+            {
+                guest.setPtr(room, 0);
+                answer = await method(device, DEVICE.CreateRenderTarget,
+                    [whole.width, whole.height, whole.format, 0, 0, 0, room, 0]);
+                const plain = answer === D3D_OK ? guest.ptr(room) : 0;
+                if (plain === 0)
+                {
+                    return answer === D3D_OK ? D3DERR_INVALIDCALL : answer;
+                }
+                try
+                {
+                    answer = await method(device, DEVICE.StretchRect, [source, 0, plain, 0, 0]);
+                    answer = answer === D3D_OK
+                        ? await method(device, DEVICE.GetRenderTargetData, [plain, copy]) : answer;
+                }
+                finally
+                {
+                    await method(plain, UNKNOWN_RELEASE, []);
+                }
+            }
+            answer = answer === D3D_OK ? await method(copy, SURFACE.LockRect,
+                [scratch + SURFACE_DESC_BYTES, sourceRect, D3DLOCK_READONLY]) : answer;
+            if (answer !== D3D_OK)
+            {
+                return answer;
+            }
+            try
+            {
+                take();
+            }
+            finally
+            {
+                await method(copy, SURFACE.UnlockRect, []);
+            }
+            return D3D_OK;
+        });
     };
 
     /**
@@ -1141,8 +1206,8 @@ export function createTextureLoader(host){
     /**
      * The source's rectangle is read through its lock, brought to the
      * destination's format and the size of its rectangle, and written through
-     * the destination's lock. A surface that cannot be locked -- a render
-     * target in the default pool -- is answered as its lock answered.
+     * the destination's lock. A surface that cannot be locked - a render target in the default
+     * pool - is copied to one that can (`readThroughCopy`), as D3DX does.
      *
      * @param {number[]} args
      * @returns {number | Promise<number>}
@@ -1160,15 +1225,24 @@ export function createTextureLoader(host){
                 const locked = scratch + SURFACE_DESC_BYTES;
                 const answer = await method(source, SURFACE.LockRect,
                     [locked, sourceRect, D3DLOCK_READONLY]);
+                const rows = ()=>{
+                    const { pitch, bits } = lockedRect(locked);
+                    return readLevel(guest, work, bits, pitch, from, copy);
+                };
                 if (answer !== D3D_OK)
                 {
-                    host.divergence?.(api, `the source would not lock (0x${answer.toString(16)})`);
-                    return answer;
+                    /** @type {number | Uint8Array} */
+                    let bytes = answer;
+                    const through = await readThroughCopy(method, source, sourceRect, scratch, ()=>{
+                        bytes = rows();
+                    });
+                    through === D3D_OK || host.divergence?.(api, `the source would not lock`
+                        + ` (0x${answer.toString(16)}) nor be copied (0x${through.toString(16)})`);
+                    return bytes;
                 }
                 try
                 {
-                    const { pitch, bits } = lockedRect(locked);
-                    return readLevel(guest, work, bits, pitch, from, copy);
+                    return rows();
                 }
                 finally
                 {

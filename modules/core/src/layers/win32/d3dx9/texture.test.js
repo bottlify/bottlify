@@ -119,6 +119,29 @@ function rig(images = freshSpace('d3dx-images')){
             view.setUint32(out, surface(width, height, format, pool), true);
             return 0;
         }
+        if (self.device && (slot === 32 || slot === 34))
+        {
+            // GetRenderTargetData, which one of several samples refuses, and StretchRect.
+            const [, from, second, third] = args;
+            const source = textures.get(from);
+            const target = textures.get(slot === 32 ? second : third);
+            calls.push([slot === 32 ? 'GetRenderTargetData' : 'StretchRect']);
+            if (source.lost || slot === 32
+                && (source.samples || source.pool !== 0 || target.pool !== 2))
+            {
+                return 0x8876086c;
+            }
+            memory.copyWithin(target.data, source.data,
+                source.data + source.width * source.height * 4);
+            return 0;
+        }
+        if (self.device && slot === 28)
+        {
+            const [, width, height, format, , , , out] = args;
+            calls.push(['CreateRenderTarget', width, height, format]);
+            view.setUint32(out, surface(width, height, format, 0), true);
+            return 0;
+        }
         if (self.device && slot === 30)
         {
             // The source whole onto the destination at the point, both 32-bit.
@@ -351,8 +374,8 @@ test('a colour key clears its texels; an unreadable file is refused and said', a
 });
 
 test('D3DXLoadSurfaceFromSurface copies a whole surface into a rectangle of another, in its'
-    + ' format; a surface that will not lock is answered as its lock was, and said', async()=>{
-    const { textures, calls, diverged, loader, place, surface, memory } = rig();
+    + ' format', async()=>{
+    const { textures, calls, loader, place, surface, memory } = rig();
     const source = surface(2, 2, FMT.X8R8G8B8);
     const dest = surface(4, 2, FMT.A8R8G8B8);
     memory.set([1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 12, 0], textures.get(source).data);
@@ -366,10 +389,39 @@ test('D3DXLoadSurfaceFromSurface copies a whole surface into a rectangle of anot
     ], 'X8R8G8B8 read as opaque, written at the rectangle');
     assert.deepEqual(calls, [['LockRect', 'whole', 0x10], ['UnlockRect'], ['LockRect', 'rect', 0],
         ['UnlockRect']]);
+});
 
+for (const samples of [0, 4])
+{
+    test(`a render target of ${samples} samples, which will not lock, is read through a copy in`
+        + ' system memory, its rectangle alone', async()=>{
+        const { textures, calls, diverged, loader, place, surface, memory } = rig();
+        const target = surface(4, 2, FMT.A8R8G8B8, 0);
+        textures.get(target).samples = samples;
+        memory.set(Array.from({ length: 32 }, (_, k)=>k + 1), textures.get(target).data);
+        const dest = surface(2, 2, FMT.A8R8G8B8);
+        const rect = place([2, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0]);
+        assert.equal(await loader.loadSurface([dest, 0, 0, target, 0, rect, 1, 0]), 0);
+        const at = textures.get(dest).data;
+        assert.deepEqual([...memory.subarray(at, at + 16)],
+            [9, 10, 11, 12, 13, 14, 15, 16, 25, 26, 27, 28, 29, 30, 31, 32]);
+        assert.deepEqual(calls.map(([name])=>name), ['LockRect', 'GetDevice',
+            'CreateOffscreenPlainSurface', 'GetRenderTargetData', ...samples === 0 ? []
+                : ['CreateRenderTarget', 'StretchRect', 'GetRenderTargetData', 'Release'],
+            'LockRect', 'UnlockRect', 'Release', 'Release', 'LockRect', 'UnlockRect']);
+        assert.deepEqual(calls.at(2), ['CreateOffscreenPlainSurface', 4, 2, FMT.A8R8G8B8, 2]);
+        assert.deepEqual(diverged, []);
+    });
+}
+
+test('a surface neither locked nor copied is answered as its lock was, and said', async()=>{
+    const { textures, diverged, loader, surface } = rig();
     const target = surface(2, 2, FMT.A8R8G8B8, 0);
+    textures.get(target).samples = 4;
+    textures.get(target).lost = true;
+    const dest = surface(2, 2, FMT.A8R8G8B8);
     assert.equal(await loader.loadSurface([dest, 0, 0, target, 0, 0, 1, 0]), 0x8876086c);
-    assert.match(diverged.join(' | '), /D3DXLoadSurfaceFromSurface: the source would not lock/);
+    assert.match(diverged.join(' | '), /the source would not lock .* nor be copied/);
 });
 
 test('a destination that will not lock is written through a system-memory surface and'
