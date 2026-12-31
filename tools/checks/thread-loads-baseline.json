@@ -1308,6 +1308,7 @@
   "core/src/layers/graphics/webgpu/internal/depth.js",
   "core/src/layers/graphics/webgpu/internal/device-answers.js",
   "core/src/layers/graphics/webgpu/internal/fixedfunction.js",
+  "core/src/layers/graphics/webgpu/internal/gpu-work.js",
   "core/src/layers/graphics/webgpu/internal/gputime.js",
   "core/src/layers/graphics/webgpu/internal/kept-block.js",
   "core/src/layers/graphics/webgpu/internal/latency.js",

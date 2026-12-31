@@ -28,6 +28,7 @@
  * and those made `KEPT` draws before are deleted: a level's objects come and go as it is walked.
  * With `patches` each draw is of one texture, a corner of it given anew for it: a font's glyphs, or
  * a game's lights.
+ * With `moves` the client array is written before each draw of it, as a game's sprites are.
  * The uploaded draw samples a texture on alternate frames and rewrites its
  * client indices while the preceding draws still need their copies.
  * A GL error ends the stream with its code before that frame is counted.
@@ -88,14 +89,14 @@ const PATCH_EDGE = 16;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
- *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean, priorities?: number,
+ *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean, moves?: boolean, priorities?: number,
  *     reserve?: number, high?: boolean }} [shape]  `priorities`: textures given one before each
  *     draw, a call each
  * @returns {Uint8Array}
  */
 export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
     buffered = false, stream = false, lists = false, makes = false, patches = false,
-    priorities = 0, reserve = 0, high = false } = {})
+    moves = false, priorities = 0, reserve = 0, high = false } = {})
 {
     const f = floatBits;
     return buildExe({
@@ -207,6 +208,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 ...call(iat, 'glBegin', [GL.TRIANGLES]),
                 ...triangle,
                 ...call(iat, 'glEnd'),
+                ...(moves ? [0xff, 0x05, ...u32(at('vertices'))] : []), // inc dword [vertices]
                 ...call(iat, 'glDrawArrays', [GL.TRIANGLES, 0, 6]),
                 0x4b, //                                                dec ebx
             ];

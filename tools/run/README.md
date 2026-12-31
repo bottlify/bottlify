@@ -424,6 +424,8 @@ Reading it:
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
 - Which renderer draws: `drawnBy` on the graphics line, `opengl in Rust: 1`, by the roots each was
   made for; `graphics.rust` asked for and not there means it did not reach the engine or did not load.
+- What the GPU is asked to do: `gpuWork`, frames, passes, submits and writes from the start (take two reports
+  and their difference), and why a frame's commands went before its end, each a pass more.
 - What the GPU holds for the run: `gpuHeld` on the graphics line, in a shipped bundle too - the
   textures and buffers alive, by who holds them, by format (what the program asked for `>` what it
   is kept in), by shape and by kind of buffer. The canvas's own textures are the browser's.

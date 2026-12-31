@@ -6,6 +6,7 @@
 
 /** WebGPU sink for the Rust GL worker. All GL records have already been decoded.
  * Rust produces WGSL. The browser owns native handles and the device queue. */
+import { sentEarly } from '../../webgpu/internal/gpu-work.js';
 import { utf8 } from '../../../../system/text.js';
 import { indexKind } from '../../opengl/kept-ranges.js';
 import { FAR, farther, reach } from './far.mjs';
@@ -314,7 +315,7 @@ export function createDevice(services, s, f, wasm, holder){
     function submitQueries(){
         if (resolves.length)
         {
-            flush();
+            early('queries');
         }
     }
     function end(){
@@ -367,7 +368,7 @@ export function createDevice(services, s, f, wasm, holder){
     /** @param {any} width @param {any} height */
     function resize(width, height){
         // Submit every pass referencing the old attachments before retiring them.
-        flush();
+        early('target resized');
         const draw = acquire(holder?.drawKey, width, height, true);
         const readBack = readTarget(draw);
         if (reader !== target)
@@ -440,6 +441,11 @@ export function createDevice(services, s, f, wasm, holder){
             pass.beginOcclusionQuery(measuring.count++);
         }
         return pass;
+    }
+    /** The frame's commands go now, for `why` (`gpu-work.js`). @param {string} why */
+    function early(why){
+        frame && sentEarly(why);
+        flush();
     }
     function flush(present = false, wrap = false){
         if (immediateEnd > immediateSent)
@@ -695,7 +701,7 @@ export function createDevice(services, s, f, wasm, holder){
             // Earlier draws may still sample the original contents.
             if (frame)
             {
-                flush();
+                early('texture bytes');
             }
             const at = scratch(bytes);
             wasm.fill_texels(at, x*y, w[i+6]);
@@ -1143,7 +1149,7 @@ struct Out {
         end();
         if (transferOffset === 65536)
         {
-            flush();
+            early('transfer parameters full');
         }
         const src = w[i] ? imageView(w[i]) : reader.surface.view;
         const dst = w[i+1] ? imageView(w[i+1]) : surface.view;
@@ -1222,7 +1228,7 @@ struct Out {
                 commands().copyTextureToBuffer(readImage(source, x, top),
                     { buffer, bytesPerRow: pitch, rowsPerImage: rows },
                     [width, height, bytes / (pitch * rows)]);
-                flush();
+                early('pixels read');
                 await buffer.mapAsync(1);
             }
             if (closed)
@@ -1262,7 +1268,7 @@ struct Out {
     const kernels = new Map();
     /** @param {any} w @param {number} i @param {any} indirect */
     function compute(w, i, indirect){
-        flush();
+        early('before compute');
         const key = w[i+5];
         let pipeline = kernels.get(key);
         if (!pipeline)
@@ -1338,7 +1344,7 @@ struct Out {
             computePass.dispatchWorkgroups(w[i], w[i+1], w[i+2]);
         }
         computePass.end();
-        flush();
+        early('after compute');
         for (const native of temporary) native.destroy();
     }
     // WebGPU copies whole words. Keep both windows in one scratch buffer
@@ -1469,7 +1475,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
         }
         const source = storesFor(id).get(id);
         return (async()=>{
-            flush();
+            early('compute read');
             // A partial reply does not refresh the whole CPU mirror. Copy
             // only the aligned window and keep the newer revision on-device.
             const skip = offset & 3;
@@ -1478,7 +1484,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             try
             {
                 commands().copyBufferToBuffer(source, offset-skip, into, 0, bytes);
-                flush();
+                early('compute read copy');
                 await into.mapAsync(1);
                 if (closed)
                 {
@@ -1518,7 +1524,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             end();
             commands().copyTextureToBuffer({ texture: item.surface.texture },
                 { buffer, bytesPerRow: pitch }, [width, height]);
-            flush();
+            early('samples read');
             await buffer.mapAsync(1);
             if (closed)
             {
@@ -1548,7 +1554,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
         if (reader !== next)
         {
             // The blit group retains the view used for glCopyTex(Sub)Image.
-            flush();
+            early('read target changed');
             frameGroup = null;
         }
         if (reader !== target)
@@ -1634,7 +1640,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 3: case 4:
                     if (op === 4 && wasm.buffer_in_use(plan, s[23]))
                     {
-                        flush();
+                        early('buffer updated under draws');
                     }
                     if (!wasm.store(plan, s[23], w.byteOffset+4*i, length, op === 4, s[FAR]))
                     {
@@ -1648,7 +1654,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     {
                         // The Rust list has already drained. Submit commands
                         // using the old groups before releasing their buffer.
-                        flush();
+                        early('parameters grew');
                         groups.clear();
                         params.destroy();
                     }
@@ -1666,6 +1672,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         {
                             // Submit old reads before resetting the upload
                             // watermark. Retained CPU indices are unchanged.
+                            sentEarly('index room grew');
                             flush(false, true);
                             index.destroy();
                         }
@@ -1674,7 +1681,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     }
                     if (!wasm.stage_indices(plan, s[5051]))
                     {
-                        flush();
+                        early('index room full');
                         if (!wasm.stage_indices(plan, s[5051]))
                         {
                             throw new Error('invalid Rust index range');
@@ -1772,7 +1779,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     // buffer through submit. The unfinished primitive moves too.
                     if (immediateAt)
                     {
-                        flush();
+                        early('immediate vertices grew');
                     }
                     const address = run.place(length, { name: 'gl' });
                     if (immediateAt)
@@ -1807,7 +1814,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     }
                     queue.writeBuffer(storesFor(w[i]).get(w[i]), w[i+1], heap, w[i+2], w[i+3]);
                     break;
-                case 45: flush(); break;
+                case 45: early('buffer updated under draws (list)'); break;
                 case 44:
                     recycling.push(storesFor(length).get(length));
                     storesFor(length).delete(length);
@@ -1872,7 +1879,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     // Submit draws that may sample the old pixels before a queue write.
                     if ((op === 19 || op === 49) && frame)
                     {
-                        flush();
+                        early('texture updated under draws');
                     }
                     const kind = op === 49 ? 3 : op === 19 ? 2 : op - 8;
                     if (!wasm.image(s.byteOffset, s[23], w.byteOffset+4*i, kind, bc, maxTexture))

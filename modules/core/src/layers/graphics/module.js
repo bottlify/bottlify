@@ -2185,6 +2185,8 @@ export function createGraphicsModule(){
                         drawnBy: worker ? worker.gpuMemory?.drawnBy
                             ?? 'not said: the worker has not answered'
                             : 'this thread, in JavaScript',
+                        // What the graphics worker's device was asked to do, from the start.
+                        gpuWork: worker?.gpuMemory?.work ?? null,
                         // And what the device that draws holds, on a line a report keeps.
                         gpuHeld: describeHeld(worker ? worker.gpuMemory
                             : instance.ledger?.diagnostics()),
