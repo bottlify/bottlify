@@ -1114,6 +1114,11 @@ export function createRecording(options){
                 numbers.set(proxy, number);
             }
         }
+        else if (crossers.has(own))
+        {
+            // Handed out again, the played side counts one more: what was sent of it is no more so.
+            countsSent.delete(own);
+        }
     };
 
     /**

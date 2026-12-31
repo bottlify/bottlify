@@ -69,8 +69,8 @@ import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImag
 import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing, pointThread } from '../seam/shadow.js';
-import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
-    GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
+import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DEBUG_CALLBACK,
+    GL_DOUBT, GL_POINTERS, GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
 } from '../seam/block.js';
 import { verifyWords } from './block-words.js';
 import { keepStore } from '../seam/routines/proof.js';
@@ -105,6 +105,8 @@ const TAKEN = new Int32Array((GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4
     + GL_POINTERS.COUNT * GL_POINTERS.WORDS);
 /** `GL_REPEATS.STAMP` as it is written. */
 const STAMP = new Int32Array(1);
+/** Whether the context's messages are shown to a callback, on its way into a block. */
+const HEARD = new Int32Array(1);
 /** The most of a shader's source string read to its terminator. */
 const SOURCE_LIMIT = 4 * 1024 * 1024;
 /** How many calls into the host one timed call stands for (`ringMs`, `callMs`). */
@@ -1121,6 +1123,8 @@ export function createOpengl(services){
                 }
                 ring.pointers.fill(0);
             }
+            HEARD[0] = context.debugHeard ? 1 : 0;
+            writeChanged(ring, GL_DEBUG_CALLBACK, HEARD);
             stampRepeats(ring, context);
             ring.wrong = false;
             takeError(ring, context);

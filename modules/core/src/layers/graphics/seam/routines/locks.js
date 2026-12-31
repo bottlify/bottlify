@@ -641,6 +641,9 @@ export function unlockCode(at, trap, width = I386){
     ], {}, width);
 }
 
+/** How many arguments name the level: a cube's face and level, a texture's level, none. */
+const LEVEL_ARGS = Object.freeze({ cube: 2, texture: 1, surface: 0 });
+
 /**
  * The level a texture's or a surface's lock names, its block into ECX
  * (`LEVEL`), from the object's block the prologue left there: a texture's
@@ -654,15 +657,22 @@ export function unlockCode(at, trap, width = I386){
  *     cmp eax, LEVEL_SLOTS
  *     jae slow
  *     mov ecx, [ecx + eax*4 + LOCKS]
+ *   cube:
+ *     mov eax, [esp+8]            ; face
+ *     mov edx, [esp+12]           ; level
+ *     cmp eax, FACE_COUNT; jae slow
+ *     (the level as a texture's)
+ *     shl eax, 4; add eax, edx
+ *     mov ecx, [ecx + eax*4 + FACES]
  *   surface:
  *     mov ecx, [ecx+LEVEL]
- *   both:
+ *   each:
  *     test ecx, ecx
  *     jz slow
  *     test dword [ecx], 1
  *     jnz slow
  *
- * @param {'texture' | 'surface'} find @param {string} slow
+ * @param {'texture' | 'cube' | 'surface'} find @param {string} slow
  * @param {import('./assemble.js').Width} width
  * @returns {(number[] | { jcc: number, to: string })[]}
  */
@@ -676,7 +686,20 @@ const findLevel = (find, slow, width)=>[
             { jcc: 0x73, to: slow },                             // jae slow
             [0x8b, 0x8c, 0x81, ...imm32(TEXTURE.LOCKS)],         // mov ecx, [ecx+eax*4+disp]
         ]
-        : [[0x8b, 0x49, SURFACE.LEVEL]]),                        // mov ecx, [ecx+40]
+        : find === 'cube' ? [
+            width.arg(EAX, 1),                                   // mov eax, [esp+8]
+            [0x83, 0xf8, TEXTURE.FACE_COUNT],                    // cmp eax, 6
+            { jcc: 0x73, to: slow },                             // jae slow
+            width.arg(EDX, 2),                                   // mov edx, [esp+12]
+            [0x3b, 0x51, TEXTURE.LEVEL_COUNT],                   // cmp edx, [ecx+4]
+            { jcc: 0x73, to: slow },                             // jae slow
+            [0x83, 0xfa, TEXTURE.LEVEL_SLOTS],                   // cmp edx, 16
+            { jcc: 0x73, to: slow },                             // jae slow
+            [0xc1, 0xe0, 0x04],                                  // shl eax, 4
+            [0x01, 0xd0],                                        // add eax, edx
+            // cold: once a routine. mov ecx, [ecx+eax*4+disp]
+            [0x8b, 0x8c, 0x81, ...imm32(TEXTURE.FACES)],
+        ] : [[0x8b, 0x49, SURFACE.LEVEL]]),                        // mov ecx, [ecx+40]
     [0x85, 0xc9],                                                // test ecx, ecx
     { jcc: 0x74, to: slow },                                     // jz slow
     [0xf7, 0x01, ...imm32(FLAG_SLOW_PATH)],                      // test dword [ecx], 1
@@ -760,13 +783,13 @@ const findLevel = (find, slow, width)=>[
  *     mov dword [eax+HELD], 0     ; and on to the host
  *
  * @param {number} at @param {number} trap
- * @param {{ find: 'texture' | 'surface', box?: boolean }} kind  a box only for a texture
+ * @param {{ find: 'texture' | 'cube' | 'surface', box?: boolean }} kind  a box only for a texture
  * @param {import('./assemble.js').Width} [width]
  * @returns {Uint8Array}
  */
 export function lockLevelCode(at, trap, { find, box = false }, width = I386){
     // Which arguments the out-pointer, the rectangle or box and the flags are.
-    const out = find === 'texture' ? 2 : 1;
+    const out = LEVEL_ARGS[find] + 1;
     const rect = out + 1;
     const flags = out + 2;
     /** `mov eax, [esi+from]; mov [ecx+to], eax`. @param {number} from @param {number} to */
@@ -889,7 +912,7 @@ export function lockLevelCode(at, trap, { find, box = false }, width = I386){
  * of unlocks, which a level's lock does not keep either.
  *
  * @param {number} at @param {number} trap
- * @param {{ find: 'texture' | 'surface' }} kind
+ * @param {{ find: 'texture' | 'cube' | 'surface' }} kind
  * @param {import('./assemble.js').Width} [width]
  * @returns {Uint8Array}
  */
@@ -919,7 +942,7 @@ export function unlockLevelCode(at, trap, { find }, width = I386){
         [0xc7, 0x41, LEVEL.LOCKED, ...imm32(0)],                 // mov dword [ecx+12], 0
         letHeldGo(EDX),                                          // mov dword [edx+HELD], 0
         [0x31, 0xc0],                                            // xor eax, eax
-        width.ret(find === 'texture' ? 2 : 1),                   // ret 8 or 4
+        width.ret(LEVEL_ARGS[find] + 1),                         // ret 12, 8 or 4
         { label: 'held' },
         letHeldGo(EDX),                                          // mov dword [edx+HELD], 0
     ], {}, width);

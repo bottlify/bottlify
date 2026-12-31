@@ -1449,6 +1449,7 @@
   "core/src/layers/graphics/remote/opengl.js",
   "core/src/layers/graphics/remote/replay.js",
   "core/src/layers/graphics/remote/wire.js",
+  "core/src/layers/graphics/seam/apart.js",
   "core/src/layers/graphics/seam/block.js",
   "core/src/layers/graphics/seam/opengl-libraries.js",
   "core/src/layers/graphics/seam/raster.js",

@@ -382,7 +382,12 @@ flowchart TB
   record into a ring in the device's block in guest memory, a getter reads the value its setter
   wrote there. A texture's `GetSurfaceLevel` and `GetLevelDesc` and a surface's `GetDesc` read
   the pointer and the description the host published once in the texture's and the surface's
-  own blocks. The host makes the ring's calls, in order, through the device's own methods on
+  own blocks. What is bound - textures, streams, indices, and Direct3D 9's shaders, declaration
+  and vertex format - is kept there as the pointers the program gave, and handed out with a
+  reference taken (`seam/routines/bound.js`); a cube map's `LockRect` finds its face's level as a
+  texture's does. A method the ring has nothing to do with is answered with the ring left as it is
+  (`seam/apart.js`), and `getters-contract.itest.js` holds every other one without a routine to a
+  reason. The host makes the ring's calls, in order, through the device's own methods on
   its way into any method of its own (`graphics/seam/shadow.js`, `d3d8/commands.js`), and
   between the engine's turns once the ring holds 16 KiB of records (`drainRings`), so a frame
   reaches the graphics thread in parts while the program builds it - only where no routine

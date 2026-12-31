@@ -109,6 +109,7 @@ import {
     CONSTANT_FILE, SHADER_KIND, createConstantFile, createShader, readPassing, validateShader,
     versionOf,
 } from './shader.js';
+import { BOUND, D3DDMAPSAMPLER } from '../seam/block.js';
 import {
     D3DSBT, applyRecord, captureRecord, createStateBlock, emptyRecord, fillRecord,
 } from './stateblock.js';
@@ -1249,6 +1250,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * @type {Map<number, any>}
      */
     const fvfDeclarations = new Map();
+    /** How often a binding moved that no table of them counts (`ringState`). */
+    let bindingMoves = 0;
     /** @type {any} */
     let vertexShader = null;
     // The recorder must return the mixed-device HRESULT before the worker
@@ -1264,7 +1267,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     /** The record `stageProcessing` answers with. */
     const stages = createStageProcessing(vertexConstants, pixelConstants);
 
-    /** @type {Map<number, { buffer: any, offset: number, stride: number }>} */
+    /** @type {BindingMap<{ buffer: any, offset: number, stride: number }>} */
     const streams = new BindingMap();
     /** @type {Map<number, number>} */
     const streamFrequencies = new Map();
@@ -2018,18 +2021,21 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 refusedSoftwareShader = false;
             }
+            bindingMoves++;
             vertexShader = rebound(vertexShader, value);
         },
         get pixelShader(){
             return pixelShader;
         },
         set pixelShader(value){
+            bindingMoves++;
             pixelShader = rebound(pixelShader, value);
         },
         get indices(){
             return indices;
         },
         set indices(value){
+            bindingMoves++;
             indices = rebound(indices, value);
         },
         get nPatchMode(){
@@ -2276,6 +2282,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     const unbindStreamZero = ()=>{
         const zero = stream(0);
+        bindingMoves++;
         zero.buffer = rebound(zero.buffer, null);
         // Its offset and stride go too (Wine's d3d9 test_draw_indexed).
         zero.offset = 0;
@@ -2283,15 +2290,27 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
     /** Bound, and held as the shaders are. @param {{ declaration: any, fvf: number }} next */
     const bindDeclaration = next=>{
+        bindingMoves++;
         rebound(vertexDeclaration.declaration, next.declaration);
         vertexDeclaration = next;
     };
+    /** The format of what is bound, one the program's own declaration never says it has. */
+    const boundFormat = ()=>vertexDeclaration.fvf
+        || (vertexDeclaration.declaration?.reportedFvf ?? 0);
+    /**
+     * What is bound as the program holds it: the recording device's stand-in for it.
+     * @param {any} object @param {((object: any) => any) | undefined} proxyOf
+     */
+    const boundAs = (object, proxyOf)=>(object ? proxyOf?.(object) ?? object : null);
+
     const unbindShaders = ()=>{
         bindDeclaration(NO_DECLARATION);
+        bindingMoves++;
         vertexShader = rebound(vertexShader, null);
         pixelShader = rebound(pixelShader, null);
     };
     const unbindIndices = ()=>{
+        bindingMoves++;
         indices = rebound(indices, null);
         baseVertexIndex = 0;
     };
@@ -2621,6 +2640,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // What it kept bound goes with it.
         textures.clear();
         streams.clear();
+        bindingMoves++;
         indices = rebound(indices, null);
         unbindShaders();
         recording?.letGo();
@@ -2713,6 +2733,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         streams.clear();
         streamFrequencies.clear();
         textures.clear();
+        bindingMoves++;
         indices = rebound(indices, null);
         baseVertexIndex = 0;
     };
@@ -3144,6 +3165,29 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             write.software(softwareVertexProcessing);
             write.targets(proxyOf && target ? proxyOf(target) : target ?? null,
                 proxyOf && depthStencil ? proxyOf(depthStencil) : depthStencil ?? null);
+            if (write.rebound(bindingMoves + textures.moves + streams.moves))
+            {
+                for (let stage = 0; stage < BOUND.STAGE_COUNT; stage++)
+                {
+                    write.bound(BOUND.STAGES + stage, boundAs(textures.get(stage), proxyOf));
+                }
+                for (let sampler = 0; sampler < BOUND.SAMPLER_COUNT; sampler++)
+                {
+                    write.bound(BOUND.SAMPLERS + sampler,
+                        boundAs(textures.get(D3DDMAPSAMPLER + sampler), proxyOf));
+                }
+                for (let index = 0; index < BOUND.STREAM_COUNT; index++)
+                {
+                    const held = streams.get(index);
+                    write.bound(BOUND.STREAMS + index, boundAs(held?.buffer, proxyOf));
+                    write.streamPlace(index, held?.offset ?? 0, held?.stride ?? 0);
+                }
+                write.bound(BOUND.INDICES, boundAs(indices, proxyOf));
+                write.bound(BOUND.DECLARATION, boundAs(vertexDeclaration.declaration, proxyOf));
+                write.bound(BOUND.VERTEX_SHADER, boundAs(vertexShader, proxyOf));
+                write.bound(BOUND.PIXEL_SHADER, boundAs(pixelShader, proxyOf));
+                write.vertexFormat(boundFormat());
+            }
         },
 
         /**
@@ -3853,6 +3897,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         SetFVF(value){
             const fvf = value >>> 0;
+            // Set again as well: its routine leaves the declaration for the host to say.
+            bindingMoves++;
             if (fvf === 0)
             {
                 return D3D_OK;
@@ -3896,7 +3942,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {{ fvf?: number }} out
          */
         GetFVF(out){
-            out.fvf = vertexDeclaration.fvf || (vertexDeclaration.declaration?.reportedFvf ?? 0);
+            out.fvf = boundFormat();
             return D3D_OK;
         },
 
@@ -3924,6 +3970,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // Set again, it changes nothing a draw reads. A program that sets
             // its declaration before every draw would otherwise move the
             // state's version every draw, and every preparation keyed to it.
+            bindingMoves++;
             if (!recording && vertexDeclaration.declaration === (declaration ?? null))
             {
                 return D3D_OK;
@@ -3975,6 +4022,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             refusedSoftwareShader = false;
+            bindingMoves++;
             vertexShader = rebound(vertexShader, shader ?? null);
             marks.shaders.raise();
             return D3D_OK;
@@ -4009,6 +4057,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.pixelShader = shader ?? null;
                 return D3D_OK;
             }
+            bindingMoves++;
             pixelShader = rebound(pixelShader, shader ?? null);
             marks.shaders.raise();
             return D3D_OK;
@@ -4231,6 +4280,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 // Refused, it has let stream zero's buffer go all the same,
                 // keeping its offset and stride (Wine's d3d9 test_draw_indexed).
+                bindingMoves++;
                 stream(0).buffer = rebound(stream(0).buffer, null);
                 return D3DERR_INVALIDCALL;
             }
@@ -4353,6 +4403,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             // Which buffer the indices come from shapes no preparation.
+            bindingMoves++;
             indices = rebound(indices, buffer ?? null);
             return D3D_OK;
         },
@@ -4404,6 +4455,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 marks.streams.raise();
             }
+            bindingMoves++;
             bound.buffer = rebound(bound.buffer, buffer ?? null);
             if (buffer)
             {

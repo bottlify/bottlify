@@ -85,21 +85,23 @@ import { cursorMoved } from './d3d8.js';
 import { D3D_PRIVATE_DATA, createPrivateData } from './privatedata.js';
 import {
     createShadow, syncedMethods, HOST_MIRRORS, appendCommand, createLevelLocks,
-    levelIndex, createDeviceRings,
+    levelIndex, facePlace, createDeviceRings,
 } from './shadow.js';
 import { compiledAt } from '../../../system/guest-code.js';
-import { POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
+import { APART } from './apart.js';
+import { BOUND, POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, SAMPLER_STATE_MIRROR, TRANSFORM_MIRROR,
     DEPTH_STENCIL_MIRROR, RENDER_TARGET_MIRROR, VIEWPORT_GUARD_9, VIEWPORT_MIRROR, commandCode,
     SCISSOR_MIRROR, SOFTWARE_MIRROR, STRETCH_GUARD, stageStateMirror,
 } from './routines/command.js';
 import {
-    getDeviceCode, getLevelDescCode, getRenderStateCode, getTargetCode, getSamplerStateCode,
-    getSurfaceDescCode,
+    getDeviceCode, getLevelDescCode,
+    getRenderStateCode, getTargetCode, getSamplerStateCode, getSurfaceDescCode,
     getSurfaceLevelCode, getTextureStageStateCode, getTransformCode, getViewportCode,
     getScissorCode,
 } from './routines/getters.js';
+import { BOUND_GETTERS_9, BOUND_MIRRORS, boundGetterCode, getFormatCode } from './routines/bound.js';
 import { I386, X64 } from './routines/assemble.js';
 import {
     lockCode, moveCopyCode, unlockCode, lockLevelCode, unlockLevelCode,
@@ -155,12 +157,21 @@ export const COMMAND_MIRRORS = {
     SetSoftwareVertexProcessing: [...SOFTWARE_MIRROR],
     BeginScene: [...DRAWABLE_MIRRORS.BeginScene],
     EndScene: [...DRAWABLE_MIRRORS.EndScene],
-    SetFVF: [...DRAWABLE_MIRRORS.SetFVF],
-    SetVertexDeclaration: [...DRAWABLE_MIRRORS.SetVertexDeclaration],
-    SetStreamSource: [...DRAWABLE_MIRRORS.SetStreamSource9],
-    SetIndices: [...DRAWABLE_MIRRORS.SetIndices],
-    DrawPrimitiveUP: [...DRAWABLE_MIRRORS.DrawPrimitiveUP],
-    DrawIndexedPrimitiveUP: [...DRAWABLE_MIRRORS.DrawIndexedPrimitiveUP],
+    SetFVF: [...DRAWABLE_MIRRORS.SetFVF,
+        ...BOUND_MIRRORS.SetFVF],
+    SetVertexDeclaration: [...DRAWABLE_MIRRORS.SetVertexDeclaration,
+        ...BOUND_MIRRORS.SetVertexDeclaration],
+    SetStreamSource: [...DRAWABLE_MIRRORS.SetStreamSource9,
+        ...BOUND_MIRRORS.SetStreamSource9],
+    SetIndices: [...DRAWABLE_MIRRORS.SetIndices,
+        ...BOUND_MIRRORS.SetIndices9],
+    DrawPrimitiveUP: [...DRAWABLE_MIRRORS.DrawPrimitiveUP,
+        ...BOUND_MIRRORS.DrawPrimitiveUP],
+    DrawIndexedPrimitiveUP: [...DRAWABLE_MIRRORS.DrawIndexedPrimitiveUP,
+        ...BOUND_MIRRORS.DrawIndexedPrimitiveUP],
+    SetTexture: [...BOUND_MIRRORS.SetTexture9],
+    SetVertexShader: [...BOUND_MIRRORS.SetVertexShader],
+    SetPixelShader: [...BOUND_MIRRORS.SetPixelShader],
     SetRenderTarget: [...RENDER_TARGET_MIRROR],
     SetDepthStencilSurface: [...DEPTH_STENCIL_MIRROR],
     StretchRect: [...STRETCH_GUARD],
@@ -185,6 +196,9 @@ export const HOST_COMMAND_MIRRORS = {
     SetVertexDeclaration: HOST_MIRRORS.declaration,
     SetStreamSource: HOST_MIRRORS.streamSource9,
     SetIndices: HOST_MIRRORS.indices,
+    SetTexture: HOST_MIRRORS.texture9,
+    SetVertexShader: HOST_MIRRORS.vertexShader,
+    SetPixelShader: HOST_MIRRORS.pixelShader,
     SetRenderTarget: HOST_MIRRORS.renderTarget,
     SetDepthStencilSurface: HOST_MIRRORS.depthStencil,
     StretchRect: HOST_MIRRORS.stretch,
@@ -298,7 +312,8 @@ export function createDirect3D9Seam(
     /** The getters a device answers in the guest, as against the calls its ring carries. */
     const GUEST_GETTERS = new Set(['GetRenderState', 'GetTransform', 'GetTextureStageState',
         'GetViewport', 'GetSamplerState', 'GetRenderTarget', 'GetDepthStencilSurface',
-        'GetCreationParameters', 'GetScissorRect', 'GetSoftwareVertexProcessing']);
+        'GetCreationParameters', 'GetScissorRect', 'GetSoftwareVertexProcessing', 'GetFVF',
+        ...Object.keys(BOUND_GETTERS_9)]);
     const { guestsBut, deviceGroup } = createGuestSelection(traps, GUEST_GETTERS);
     const fields = createFields(memory);
     const long = pointerSize === 8;
@@ -417,10 +432,9 @@ export function createDirect3D9Seam(
                 else if (name === 'LockRect' || name === 'LockBox')
                 {
                     levelLocks.hostLock(owners.get(object) ?? owners.get(object.container), object,
-                        levelIndex(args));
+                        levelIndex(args, object));
                 }
-                // The device a resource is of is nothing a call before could change.
-                if (name !== 'GetDevice')
+                if (!APART.has(name))
                 {
                     shadow?.sync(name);
                 }
@@ -765,24 +779,15 @@ export function createDirect3D9Seam(
         return hr;
     };
     /**
-     * A cube face's lock or unlock the host made, told to the face's block as
-     * its surface's own: a lock of the face's surface the guest then tries
-     * finds it held (Wine's test_lockrect_invalid, a cube face locked twice
-     * through two interfaces).
+     * A cube face's lock or unlock the host made, told to the face's block: a lock of the
+     * face's surface the guest then tries finds it held (Wine's test_lockrect_invalid, a cube
+     * face locked twice through two interfaces).
      *
      * @param {any} texture @param {number} face @param {number} level
      * @param {boolean} locked @param {any} hr
      */
-    const noteFace = (texture, face, level, locked, hr)=>{
-        /** @type {{ surface?: any }} */
-        const held = {};
-        if (hr === D3D_OK && texture.GetCubeMapSurface(face >>> 0, level >>> 0, held) === D3D_OK)
-        {
-            noteLevel(held.surface, null, locked, hr);
-            held.surface.release();
-        }
-        return hr;
-    };
+    const noteFace = (texture, face, level, locked, hr)=>noteLevel(texture,
+        facePlace(texture, face, level), locked, hr);
     /** @param {string} name */
     const levelGroup = name=>(name.startsWith('AddDirty') ? 'ring'
         : name.startsWith('Lock') || name.startsWith('Unlock') ? 'locks' : 'levels');
@@ -790,7 +795,7 @@ export function createDirect3D9Seam(
      * A texture's or a surface's lock and unlock as guest code, and a
      * texture's dirty region as a record of the device's ring.
      *
-     * @param {'texture' | 'surface'} find @param {boolean} [box]
+     * @param {'texture' | 'cube' | 'surface'} find @param {boolean} [box]
      */
     const levelGuests = (find, box = false)=>{
         const lock = box ? 'LockBox' : 'LockRect';
@@ -1059,13 +1064,12 @@ export function createDirect3D9Seam(
     };
 
     /**
-     * Its block, where the guest finds the levels and what its locks of them need. A cube's
-     * levels are the host's.
+     * Its block, where the guest finds the levels and what its locks of them need.
      *
      * @param {any} texture @param {ReturnType<typeof createShadow>} shadow
      */
-    const textureState = (texture, shadow)=>(texture.extent
-        ? shadow.attachTexture(texture, publisher.countCell(texture), texture.extent) : 0);
+    const textureState = (texture, shadow)=>shadow.attachTexture(texture,
+        publisher.countCell(texture), texture.extent ?? undefined);
     /**
      * A texture kind's own interface, and the two it derives from over the
      * same methods: their slots are the front of its own.
@@ -1088,7 +1092,8 @@ export function createDirect3D9Seam(
             ...levelGuests('texture') }
             : {}));
     const cubeTextureInterfaces = textureFamily(IID_IDirect3DCubeTexture9,
-        IDIRECT3DCUBETEXTURE9_SLOTS, cubeTextureMethods);
+        IDIRECT3DCUBETEXTURE9_SLOTS, cubeTextureMethods, guestsBut(levelGroup, allocate
+            ? levelGuests('cube') : {}));
 
     /**
      * A box as the guest passed it, or null for none -- the whole volume.
@@ -1423,8 +1428,9 @@ export function createDirect3D9Seam(
                 shadow?.sync('StateBlock.Apply');
                 const hr = block.Apply();
                 // What the block holds is all it changed, and the getters in
-                // the guest read only these of it.
+                // the guest read only these of it; what it bound, they and the draws do.
                 shadow?.remirror(touchedBy(block.record));
+                shadow?.settled();
                 return hr;
             },
         }, allocate
@@ -3180,6 +3186,21 @@ export function createDirect3D9Seam(
         return texture.volume ? volumeTextureInterfaces : textureInterfaces;
     };
 
+    /** What an object bound at a place is handed out as (`BOUND`). @param {number} place
+     * @param {any} object */
+    const boundInterfaces = (place, object)=>(place < BOUND.STREAMS ? textureInterfacesFor(object)
+        : place < BOUND.INDICES ? vertexBufferInterfaces
+            : place === BOUND.INDICES ? indexBufferInterfaces
+                : place === BOUND.DECLARATION ? declarationInterfaces
+                    : place === BOUND.VERTEX_SHADER ? vertexShaderInterfaces
+                        : pixelShaderInterfaces);
+    /**
+     * The pointer a program holds an object by, zero for one it was never handed.
+     * @param {any} object @param {any} interfaces
+     */
+    const handedPointer = (object, interfaces)=>(publisher.adapterFor(object)?.pointers.size
+        ? publisher.publish(object, interfaces, interfaces[0].id) : 0);
+
     /** A device method's failure, said once as a divergence (refusals.js). */
     const refusedLoudly = loudRefusals('Direct3D 9', divergence);
     /** @param {Record<string, any>} methods */
@@ -3203,6 +3224,13 @@ export function createDirect3D9Seam(
                 { depth: false, indexed: true }, routineWidth))),
             GetDepthStencilSurface: builtWide(({ trap })=>placeCode(at=>getTargetCode(at, trap,
                 { depth: true, indexed: false }, routineWidth))),
+            // cold: as the method tables are made.
+            ...Object.fromEntries(Object.entries(BOUND_GETTERS_9).map(([name, getter])=>[name,
+                // cold: with them.
+                builtWide((/** @type {{ trap: number }} */ { trap })=>placeCode(at=>
+                    boundGetterCode(at, trap, getter, routineWidth)))])), // cold: with them
+            // cold: with them.
+            GetFVF: builtWide(({ trap })=>placeCode(at=>getFormatCode(at, trap, routineWidth))),
             TestCooperativeLevel: builtWide(({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.TestCooperativeLevel.at(bits), at, trap))),
             GetCreationParameters: builtWide(({ trap })=>placeCode(at=>compiledAt(
@@ -3728,6 +3756,8 @@ export function createDirect3D9Seam(
                 surfacePointer: surface=>(publisher.adapterFor(surface)?.pointers.size
                     ? publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface9)
                     : 0),
+                boundPointer: (place, object)=>handedPointer(object,
+                    boundInterfaces(place, object)),
                 countCell: surface=>publisher.countCell(surface),
                 name: 'IDirect3DDevice9',
                 commands: { take: records=>{

@@ -41,6 +41,11 @@ export function ringStateOf(device){
         },
         shaders(){},
         scissor(){},
+        rebound: ()=>false,
+        bound(){},
+        streamPlace(){},
+        baseVertex(){},
+        vertexFormat(){},
         software(on){
             state.software = on ? 1 : 0;
         },

@@ -59,6 +59,54 @@ const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
 /** A signed integer a colour parameter is given as, onto 0..1. @param {number} word */
 const normaliseInt = word=>(2 * (word | 0) + 1) / 4294967295;
 
+/** The longest string of a debug mark a record takes, with its terminator. */
+const MESSAGE_BYTES = 256;
+
+/** Strings read before, by a hash of theirs: a program marks its frames alike. */
+const TEXTS = /** @type {string[]} */ (new Array(256).fill(''));
+/** A byte of a record's copy. @param {Uint32Array} words @param {number} at */
+const letterAt = (words, at)=>(words[at >>> 2] >>> ((at & 3) << 3)) & 0xff;
+
+/**
+ * A string a record copied (`CommandShape.text`), as `latin1At` reads it where it lay: the one
+ * read before where it is the same.
+ *
+ * @param {import('../d3d8/commands.js').CommandArgs} c @param {number} length  the argument
+ */
+const textIn = (c, length)=>{
+    const { words } = c;
+    const told = c.argInts[length];
+    const most = told < 0 ? c.bytes : Math.min(told, c.bytes);
+    let end = 0;
+    let hash = 0;
+    for (; end < most; end++)
+    {
+        const letter = letterAt(words, end);
+        if (told < 0 && letter === 0)
+        {
+            break;
+        }
+        hash = Math.imul(hash ^ letter, 0x01000193);
+    }
+    const place = (hash ^ hash >>> 8 ^ end) & 0xff;
+    const known = TEXTS[place];
+    let same = known.length === end;
+    for (let at = 0; same && at < end; at++)
+    {
+        same = known.charCodeAt(at) === letterAt(words, at);
+    }
+    return same ? known : TEXTS[place] = textOf(words, end);
+};
+/** @param {Uint32Array} words @param {number} end */
+const textOf = (words, end)=>{
+    let text = '';
+    for (let at = 0; at < end; at++)
+    {
+        text += String.fromCharCode(letterAt(words, at));
+    }
+    return text;
+};
+
 /**
  * A call of integers alone, made of the record's words where they lie. Each is written out: by
  * a letter an argument and a method's name, decoding cost more than most of the calls do.
@@ -467,6 +515,17 @@ const TABLE = {
         count: { arg: 2, shift: 0, most: GL_RECORD_BYTES },
         make: (context, c)=>context.glBufferSubDataARB(c.arg(0) >>> 0, c.arg(1) | 0,
             c.arg(2) | 0, c.window(c.arg(2))) },
+    // --- the marks a program leaves for a debugger, thousands a frame of one engine's ---
+    glPushDebugGroup: { args: 4, pointer: 3, text: { length: 2, most: MESSAGE_BYTES },
+        mirror: GL_MIRRORS.unheard,
+        make: (context, c)=>void context.glPushDebugGroup(c.arg(0), c.arg(1), textIn(c, 2)) },
+    glPopDebugGroup: direct(0, gl=>void gl.glPopDebugGroup(), GL_MIRRORS.unheard),
+    glDebugMessageInsert: { args: 6, pointer: 5, text: { length: 4, most: MESSAGE_BYTES },
+        mirror: GL_MIRRORS.unheard,
+        make: (context, c)=>void context.glDebugMessageInsert(c.arg(0), c.arg(1), c.arg(2),
+            c.arg(3), textIn(c, 4)) },
+    glObjectLabel: { args: 4, pointer: 3, text: { length: 2, most: MESSAGE_BYTES },
+        make: (context, c)=>context.glObjectLabel(c.arg(0), c.arg(1), textIn(c, 2)) },
     // --- matrices ---
     glLoadIdentity: direct(0, gl=>gl.glLoadIdentity()),
     glPushMatrix: direct(0, gl=>gl.glPushMatrix()),

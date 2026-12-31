@@ -162,13 +162,16 @@ class CountedByTheApi {
     /**
      * Whether an interface whose count went to zero may still be called
      * through the pointer the program kept: an object its device owns
-     * says so, and the bridge then keeps the interface published.
+     * says so, and the bridge then keeps the interface published. One the device has bound is
+     * handed out again at the pointer it always had, and goes on there.
      *
      * @param {string} id
      */
     reachable(id){
         const { api } = this.#seat;
-        return (typeof api.unbound === 'function' && api.refCount > 0)
+        const { counter } = api;
+        return (counter?.held !== undefined && (counter.held > 0 || counter.value > 0))
+            || (typeof api.unbound === 'function' && api.refCount > 0)
             || (typeof api.reachable === 'function' && api.reachable(id) === true);
     }
 

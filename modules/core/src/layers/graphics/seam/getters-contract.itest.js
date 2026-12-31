@@ -39,16 +39,20 @@ import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createGraphicsLibraries } from './exports.js';
+import { APART } from './apart.js';
 import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { IID_IDirect3DDevice8, IID_IDirect3DTexture8 } from './iids.js';
 import {
     IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DSURFACE8_SLOTS,
-    IDIRECT3DTEXTURE8_SLOTS,
+    IDIRECT3DTEXTURE8_SLOTS, IDIRECT3DCUBETEXTURE8_SLOTS, IDIRECT3DINDEXBUFFER8_SLOTS,
+    IDIRECT3DVERTEXBUFFER8_SLOTS, IDIRECT3DVOLUMETEXTURE8_SLOTS,
 } from './vtables.js';
 import {
     IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSTATEBLOCK9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
-    IDIRECT3DTEXTURE9_SLOTS, IID_IDirect3DDevice9, IID_IDirect3DStateBlock9,
-    IID_IDirect3DSurface9, IID_IDirect3DTexture9,
+    IDIRECT3DCUBETEXTURE9_SLOTS, IDIRECT3DINDEXBUFFER9_SLOTS, IDIRECT3DVOLUMETEXTURE9_SLOTS,
+    IDIRECT3DTEXTURE9_SLOTS, IDIRECT3DVERTEXBUFFER9_SLOTS, IID_IDirect3DDevice9,
+    IID_IDirect3DStateBlock9, IID_IDirect3DSurface9, IID_IDirect3DTexture9,
+    IID_IDirect3DVertexBuffer9,
 } from '../d3d9/interfaces.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
@@ -133,10 +137,14 @@ const D3D9 = {
     slots: {
         root: IDIRECT3D9_SLOTS, device: IDIRECT3DDEVICE9_SLOTS, surface: IDIRECT3DSURFACE9_SLOTS,
         texture: IDIRECT3DTEXTURE9_SLOTS, block: IDIRECT3DSTATEBLOCK9_SLOTS,
+        bound: IDIRECT3DVERTEXBUFFER9_SLOTS, vertices: IDIRECT3DVERTEXBUFFER9_SLOTS,
+        indices: IDIRECT3DINDEXBUFFER9_SLOTS, cube: IDIRECT3DCUBETEXTURE9_SLOTS,
+        volumes: IDIRECT3DVOLUMETEXTURE9_SLOTS,
     },
     iids: {
         device: IID_IDirect3DDevice9, surface: IID_IDirect3DSurface9,
         block: IID_IDirect3DStateBlock9, texture: IID_IDirect3DTexture9,
+        bound: IID_IDirect3DVertexBuffer9,
     },
     present: (width, height)=>[width, height, D3DFMT_X8R8G8B8, 1, 0, 0, 1, HWND, 1, 1,
         D3DFMT_D24S8, 0, 0, 0],
@@ -150,7 +158,9 @@ const D3D8 = {
     factory: createDirect3D8,
     slots: {
         root: IDIRECT3D8_SLOTS, device: IDIRECT3DDEVICE8_SLOTS, surface: IDIRECT3DSURFACE8_SLOTS,
-        texture: IDIRECT3DTEXTURE8_SLOTS,
+        texture: IDIRECT3DTEXTURE8_SLOTS, vertices: IDIRECT3DVERTEXBUFFER8_SLOTS,
+        indices: IDIRECT3DINDEXBUFFER8_SLOTS, cube: IDIRECT3DCUBETEXTURE8_SLOTS,
+        volumes: IDIRECT3DVOLUMETEXTURE8_SLOTS,
     },
     iids: { device: IID_IDirect3DDevice8, texture: IID_IDirect3DTexture8 },
     present: (width, height)=>[width, height, D3DFMT_X8R8G8B8, 1, 0, 1, HWND, 1, 1,
@@ -438,17 +448,21 @@ function machine(version, options){
     /** Every object the program was handed, by its place: a name both processes give alike. */
     const known = /** @type {Map<number, string>} */ (new Map());
     /**
-     * The texture bound at a stage, by its name, and how many references are left once the one
-     * GetTexture gave is given back: one bound lives on past the program's own.
+     * What a getter says is bound, by its name, how many references are left once the one it gave
+     * is given back - one bound lives on past the program's own - and the words beside it.
      *
-     * @param {number} stage
+     * @param {string} getter @param {number[]} args  `OUT` among them, and what lies past it
      */
-    const bound = stage=>{
-        const answer = call('device', 'GetTexture', [stage, OUT]);
-        const pointer = answer === hex(D3D_OK) ? host.readU32(OUT) >>> 0 : 0;
-        return pointer === 0 ? `${answer} none` : `${answer} ${known.get(pointer) ?? 'unknown'}, ${
-            run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, [])} left`;
+    const given = (getter, args)=>{
+        const answer = call('device', getter, args);
+        const words = Array.from({ length: 3 }, (_, i)=>host.readU32(OUT + 4 * (i + 1)) >>> 0);
+        const pointer = answer === hex(D3D_OK) && args.includes(OUT) ? host.readU32(OUT) >>> 0 : 0;
+        return `${answer} ${pointer === 0 ? 'none' : `${known.get(pointer) ?? 'unknown'}, ${
+            run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, [])} left`} beside ${
+            words.map(hex)}`;
     };
+    /** The texture bound at a stage. @param {number} stage */
+    const bound = stage=>given('GetTexture', [stage, OUT]);
 
     /** Lets go of a reference to an object held. @param {string} object */
     const release = object=>{
@@ -472,6 +486,14 @@ function machine(version, options){
 
     const lose = ()=>losing.forEach(told=>told());
 
+    /** The methods of an object held that have no routine: every call of one is the host's. */
+    const onHost = (/** @type {string} */ object)=>{
+        const { pointer, kind } = /** @type {{ pointer: number, kind: string }} */ (
+            held.get(object));
+        return version.slots[kind].map(([name])=>name).filter((_, index)=>
+            host.readU32(host.readU32(pointer) + 4 * (3 + index)) >>> 0 < CODE);
+    };
+
     /** The bytes that wait in the device's ring. */
     const ringHead = ()=>host.readU32((host.readU32((held.get('device')?.pointer ?? 0) + 4) >>> 0)
         + SHADOW.COMMAND_HEAD) >>> 0;
@@ -483,8 +505,8 @@ function machine(version, options){
             run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, [])} left`;
     };
 
-    return { call, release, bound, put, lose, held, divergences, made, fellBack, version,
-        ringHead, handedDevice, processing: options.processing };
+    return { onHost, call, release, given, bound, put, lose, held, divergences, made, fellBack,
+        version, ringHead, handedDevice, processing: options.processing };
 }
 
 /** @typedef {ReturnType<typeof machine>} Machine */
@@ -683,6 +705,76 @@ const TEXTURES = {
     drawn: [32, 16, 1, D3DUSAGE_RENDERTARGET, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT],
 };
 const TEXTURE_NAMES = Object.keys(TEXTURES);
+/** What a program binds besides textures, by the name the steps give it. */
+const BOUND_NAMES = ['vertices', 'instances', 'indices', 'declaration', 'vsh', 'psh'];
+/**
+ * The call that makes one of them; Direct3D 8 has the buffers alone as objects.
+ *
+ * @param {Version} version @param {string} name @returns {Step}
+ */
+const createBound = (version, name)=>({
+    label: `create ${name}`,
+    run: m=>{
+        const last = version.nine ? [0] : [];
+        const keep = { keep: name, kind: 'bound' };
+        switch (name)
+        {
+            case 'vertices':
+            case 'instances':
+                return m.call('device', 'CreateVertexBuffer', [96, 0, 0, D3DPOOL_MANAGED, KEPT,
+                    ...last], keep);
+            case 'indices':
+                return m.call('device', 'CreateIndexBuffer', [96, 0, 101, D3DPOOL_MANAGED, KEPT,
+                    ...last], keep);
+            case 'declaration':
+                // A position of three floats, and D3DDECL_END.
+                m.put([0, 0x00000002, 0x000000ff, 0x00000011]);
+                break;
+            default:
+                m.put(name === 'vsh' ? [0xfffe0101, 0x0000ffff] : [0xffff0101, 0x0000ffff]);
+        }
+        return version.nine ? m.call('device', ({ declaration: 'CreateVertexDeclaration',
+            vsh: 'CreateVertexShader', psh: 'CreatePixelShader' })[name] ?? '', [DATA, KEPT], keep)
+            : 'none';
+    },
+});
+/**
+ * The setters of them, each with arguments of its own.
+ *
+ * @param {Version} version @param {Random} rng @returns {[string, (number | string)[]][]}
+ */
+const boundSetters = (version, rng)=>{
+    /** @param {string[]} names */
+    const one = (...names)=>(rng.chance(0.25) ? 0 : `@${rng.pick(names)}`);
+    const stream = rng.chance(0.95) ? rng.int(3) : rng.pick([15, 16, 0xffffffff]);
+    const stride = rng.pick([0, 12, 16, 24]);
+    return version.nine
+        ? [['SetStreamSource', [stream, one('vertices', 'instances'), 4 * rng.int(4), stride]],
+            ['SetStreamSource', [stream, one('vertices', 'instances'), 4 * rng.int(4), stride]],
+            ['SetIndices', [one('indices')]], ['SetVertexDeclaration', [one('declaration')]],
+            ['SetFVF', [rng.pick([0, 0x002, 0x112, 0x142, 0x400])]],
+            ['SetVertexShader', [one('vsh')]], ['SetPixelShader', [one('psh')]]]
+        : [['SetStreamSource', [stream, one('vertices', 'instances'), stride]],
+            ['SetIndices', [one('indices'), rng.int(8)]]];
+};
+/**
+ * And their getters: one for each, with every pointer beside the object's given or none.
+ *
+ * @param {Version} version @param {number} index  a stream, or a stage from it
+ * @param {boolean} alone  no pointer beside @param {boolean} none  not the object's either
+ * @returns {[string, number[]][]}
+ */
+const boundGetters = (version, index, alone, none)=>{
+    const out = none ? 0 : OUT;
+    const beside = (/** @type {number} */ at)=>(alone ? 0 : OUT + 4 * at);
+    return version.nine
+        ? [['GetTexture', [index, out]], ['GetTexture', [(256 + index) >>> 0, out]],
+            ['GetStreamSource', [index, out, beside(1), beside(2)]], ['GetIndices', [out]],
+            ['GetVertexDeclaration', [out]], ['GetFVF', [none ? 0 : OUT + 4]],
+            ['GetVertexShader', [out]], ['GetPixelShader', [out]]]
+        : [['GetTexture', [index, out]], ['GetStreamSource', [index, out, beside(1)]],
+            ['GetIndices', [out, beside(1)]]];
+};
 /** Levels past any of them, and past the table a texture's block holds. */
 const EDGE_LEVELS = [5, 6, 15, 16, 17, 0xffffffff];
 
@@ -757,7 +849,9 @@ const sweep = (version, states)=>{
     return {
         label: 'every getter',
         run: m=>[...steps.map(step=>`${step.label} = ${step.run(m)}`),
-            ...Array.from({ length: 8 }, (unused, stage)=>`texture ${stage} = ${m.bound(stage)}`)],
+            ...Array.from({ length: 18 }, (unused, index)=>
+                boundGetters(version, index, false, false)
+                    .map(([name, args])=>`${name} ${index} = ${m.given(name, args)}`)).flat()],
     };
 };
 
@@ -780,6 +874,7 @@ const setup = version=>[
     ...acquire(version, 'zbuffer'),
     ...acquire(version, 'back'),
     ...TEXTURE_NAMES.map(name=>createTexture(version, name)),
+    ...BOUND_NAMES.map(name=>createBound(version, name)),
     ...acquire(version, 'level'),
     stateBlock(version, 'all', 1),
 ];
@@ -960,7 +1055,7 @@ function randomStep(version, states, rng, skip){
         ['GetSoftwareVertexProcessing', version.nine ? 6 : 0, ()=>({
             label: 'GetSoftwareVertexProcessing()',
             run: m=>m.call('device', 'GetSoftwareVertexProcessing', []) })],
-        ['GetDevice', 4, ()=>{
+        ['GetDevice', 9, ()=>{
             const [kind, name] = rng.pick([['texture', rng.pick(TEXTURE_NAMES)],
                 ['surface', rng.pick(SURFACES)]]);
             const missing = none();
@@ -985,6 +1080,34 @@ function randomStep(version, states, rng, skip){
         ['GetTexture', 4, ()=>{
             const at = rng.int(8);
             return { label: `GetTexture(${at})`, run: m=>m.bound(at) };
+        }],
+        ['SetBound', 16, ()=>{
+            const [name, args] = rng.pick(boundSetters(version, rng));
+            const how = through('SetBound');
+            return { label: `${name}(${args.join(', ')})${how.host ? ' host' : ''}`,
+                run: m=>m.call('device', name, args, how) };
+        }],
+        ['GetBound', 16, ()=>{
+            const [name, args] = rng.pick(boundGetters(version, rng.chance(0.9) ? rng.int(3)
+                : rng.pick([15, 16, 255, 0xffffffff]), rng.chance(0.2), none()));
+            return { label: `${name}(${args.map(hex).join(', ')})`,
+                run: m=>m.given(name, args) };
+        }],
+        ['CreateBound', 2, ()=>createBound(version, rng.pick(BOUND_NAMES))],
+        ['release bound', 2, ()=>{
+            const name = rng.pick(BOUND_NAMES);
+            return { label: `${name}.Release`, run: m=>m.release(name) };
+        }],
+        ['DrawPrimitiveUP', 2, ()=>{
+            const indexed = rng.chance(0.5);
+            const primitives = rng.pick([0, 1, 1, 1]);
+            const last = [DATA, 16];
+            return { label: `BeginScene, Draw${indexed ? 'Indexed' : ''}PrimitiveUP, EndScene`,
+                run: m=>[m.call('device', 'BeginScene', []), indexed
+                    ? m.call('device', 'DrawIndexedPrimitiveUP',
+                        [4, 0, 3, primitives, DATA, 101, ...last])
+                    : m.call('device', 'DrawPrimitiveUP', [4, primitives, ...last]),
+                m.call('device', 'EndScene', [])] };
         }],
         ['release texture', 2, ()=>{
             const texture = rng.pick(TEXTURE_NAMES);
@@ -1261,7 +1384,7 @@ function gate(version, options, seeds, length, skip){
 const KNOWN = new Set();
 
 const SEEDS = Array.from({ length: 12 }, (unused, i)=>1 + i);
-const LENGTH = 480;
+const LENGTH = 720;
 
 /**
  * Asserts the gate found nothing, and that it reached what it is for: each
@@ -1302,6 +1425,11 @@ function passed(version, { wrong, split }){
             assert.ok(split('device', name).guest > 20,
                 `${name}: ${split('device', name).guest} in the guest`);
         }
+        for (const name of ['GetVertexDeclaration', 'GetFVF', 'GetVertexShader', 'GetPixelShader'])
+        {
+            const at = split('device', name);
+            assert.ok(at.guest > 50, `${name}: ${at.guest} in the guest, ${at.host} not`);
+        }
         const { guest } = split('surface', 'GetDesc');
         assert.ok(guest > 10, `GetDesc: ${guest} in the guest`);
         for (const name of ['Capture', 'Apply'])
@@ -1309,6 +1437,11 @@ function passed(version, { wrong, split }){
             assert.ok(split('block', name).guest > 10,
                 `${name} taken in the ring: ${split('block', name).guest}`);
         }
+    }
+    for (const name of ['GetTexture', 'GetStreamSource', 'GetIndices'])
+    {
+        const at = split('device', name);
+        assert.ok(at.guest > 50, `${name}: ${at.guest} in the guest, ${at.host} not`);
     }
     const setters = ['SetRenderState', 'SetTransform', 'SetTextureStageState', 'SetViewport',
         'SetTexture', ...(version.nine ? ['SetSamplerState']
@@ -1369,6 +1502,172 @@ test('a resource names its device in the guest from the second call on, the ring
     }
 });
 
+test('what is bound is handed out in the guest as soon as it is set, the ring left as it is', ()=>{
+    for (const version of [D3D9, D3D8])
+    {
+        const m = machine(version, { guestCode: true });
+        setup(version).forEach(step=>step.run(m));
+        const texture = version.nine ? 257 : 7;
+        m.call('device', 'SetTexture', [texture, '@packed']);
+        m.call('device', 'SetTexture', [0, '@texture']);
+        m.call('device', 'SetStreamSource', version.nine ? [3, '@vertices', 8, 12]
+            : [3, '@vertices', 12]);
+        m.call('device', 'SetIndices', version.nine ? ['@indices'] : ['@indices', 5]);
+        if (version.nine)
+        {
+            m.call('device', 'SetVertexDeclaration', ['@declaration']);
+            m.call('device', 'SetVertexShader', ['@vsh']);
+            m.call('device', 'SetPixelShader', ['@psh']);
+        }
+        const waiting = m.ringHead();
+        assert.ok(waiting > 0, 'the setters wait in the ring');
+        /** @type {[string, number[], string][]} */
+        const asked = [
+            ['GetTexture', [texture, OUT], 'packed'], ['GetTexture', [0, OUT], 'texture'],
+            ['GetTexture', [1, OUT], 'none'],
+            ['GetStreamSource', [3, OUT, OUT + 4, ...version.nine ? [OUT + 8] : []], 'vertices'],
+            ['GetIndices', version.nine ? [OUT] : [OUT, OUT + 4], 'indices'],
+            ...version.nine ? /** @type {[string, number[], string][]} */ ([
+                ['GetVertexDeclaration', [OUT], 'declaration'],
+                ['GetVertexShader', [OUT], 'vsh'], ['GetPixelShader', [OUT], 'psh'],
+            ]) : [],
+        ];
+        for (const [name, args, held] of asked)
+        {
+            assert.match(m.given(name, args), new RegExp(`^00000000 ${held}`), name);
+        }
+        assert.match(m.given(asked[3][0], asked[3][1]), version.nine ? /beside 00000008,0000000c/
+            : /beside 0000000c/);
+        assert.equal(m.ringHead(), waiting, `${version.dll}: none of them played the ring`);
+    }
+});
+
+test('an object let go of while bound is handed out again at the pointer it had', ()=>{
+    for (const version of [D3D9, D3D8])
+    {
+        for (const guestCode of [true, false])
+        {
+            const m = machine(version, { guestCode });
+            setup(version).forEach(step=>step.run(m));
+            m.call('device', 'SetTexture', [2, '@packed']);
+            m.call('device', 'SetIndices', version.nine ? ['@indices'] : ['@indices', 0]);
+            m.release('packed');
+            m.release('indices');
+            for (let asked = 0; asked < 2; asked++)
+            {
+                assert.match(m.given('GetTexture', [2, OUT]), /^00000000 packed #\d+, 0 left/);
+                assert.match(m.given('GetIndices', version.nine ? [OUT] : [OUT, 0]),
+                    /^00000000 indices #\d+, 0 left/);
+            }
+        }
+    }
+});
+
+test('a surface handed out again after a Reset was refused is held once by the played device too',
+    async()=>{
+        for (const version of [D3D9, D3D8])
+        {
+            const [create] = setup(version);
+            const [depth] = acquire(version, 'depth');
+            const m = machine(version, { guestCode: true, recorded: await recordedRuns(1) });
+            const reset = (/** @type {number} */ side)=>{
+                m.put(version.present(side, side));
+                return m.call('device', 'Reset', [DATA]);
+            };
+            create.run(m);
+            depth.run(m);
+            createTexture(version, 'drawn').run(m);
+            m.release('depth');
+            assert.notEqual(reset(64), hex(D3D_OK), 'a target of the program\'s stands in its way');
+            m.call('device', 'BeginStateBlock', []);
+            depth.run(m);
+            m.release('drawn');
+            m.release('depth');
+            const said = m.divergences.length;
+            assert.equal(reset(32), hex(D3D_OK), version.dll);
+            assert.deepEqual(m.divergences.slice(said), [], `${version.dll}: the played device`
+                + ' holds nothing the program does not');
+        }
+    });
+
+/**
+ * What each method without a routine, and not one the ring is nothing to (`apart.js`), has the
+ * ring played for. A method in neither list is one nobody asked about: every call of it plays the
+ * ring, and a program that makes it in its frame's loop pays the ring's price each time.
+ *
+ * @type {Record<string, string[]>}
+ */
+const PLAYS = {
+    'reads what a setter in the ring set': ['GetMaterial', 'GetLight', 'GetLightEnable',
+        'GetClipPlane', 'GetStreamSourceFreq', 'GetVertexShaderConstantF',
+        'GetVertexShaderConstantI', 'GetVertexShaderConstantB', 'GetPixelShaderConstantF',
+        'GetPixelShaderConstantI', 'GetPixelShaderConstantB', 'GetVertexShaderConstant',
+        'GetPixelShaderConstant', 'MultiplyTransform', 'ValidateDevice', 'CreateStateBlock',
+        'EndStateBlock', 'GetClipStatus', 'GetCurrentTexturePalette', 'GetPaletteEntries',
+        'GetInfo'],
+    'reads or writes what a draw in the ring drew or reads': ['UpdateSurface', 'UpdateTexture',
+        'GetRenderTargetData', 'GetFrontBufferData', 'GetFrontBuffer', 'ColorFill', 'GetDC',
+        'ReleaseDC', 'GenerateMipSubLevels', 'SetLOD', 'SetAutoGenFilterType', 'ProcessVertices',
+        'SetCursorProperties', 'SetPaletteEntries', 'AddDirtyRect',
+        'SetCurrentTexturePalette', 'SetNPatchMode',
+        'SetClipStatus'],
+    'a draw or the frame\'s end': ['Present', 'DrawRectPatch', 'DrawTriPatch', 'DeletePatch',
+        'SetGammaRamp', 'SetDialogBoxMode'],
+    'ends or lets go of what the ring may name': ['Reset', 'EvictManagedResources',
+        'ResourceManagerDiscardBytes', 'GetAvailableTextureMem', 'DeleteStateBlock',
+        'DeleteVertexShader', 'DeletePixelShader'],
+    'every call after it is recorded on the host': ['BeginStateBlock'],
+    'reads a shader by its handle, which one before may have deleted': ['GetVertexShaderFunction',
+        'GetVertexShaderDeclaration', 'GetPixelShaderFunction'],
+    'makes an object, which takes memory the ring may give back': ['CreateAdditionalSwapChain',
+        'CreateTexture', 'CreateVolumeTexture', 'CreateCubeTexture', 'CreateVertexBuffer',
+        'CreateIndexBuffer', 'CreateRenderTarget', 'CreateDepthStencilSurface',
+        'CreateOffscreenPlainSurface', 'CreateImageSurface', 'CreateVertexDeclaration',
+        'CreateVertexShader', 'CreatePixelShader', 'CreateQuery'],
+};
+
+test('every method that has no routine either leaves the ring as it is or says why it plays it',
+    ()=>{
+        const said = new Set(Object.values(PLAYS).flat());
+        const met = new Set();
+        for (const version of [D3D9, D3D8])
+        {
+            const m = machine(version, { guestCode: true });
+            setup(version).forEach(step=>step.run(m));
+            const last = [D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, KEPT, ...version.nine ? [0] : []];
+            m.call('device', 'CreateCubeTexture', [8, 2, 0, ...last],
+                { keep: 'cube', kind: 'cube' });
+            m.call('device', 'CreateVolumeTexture', [8, 8, 4, 2, 0, ...last],
+                { keep: 'volumes', kind: 'volumes' });
+            for (const name of ['vertices', 'indices'])
+            {
+                /** @type {{ kind: string }} */ (m.held.get(name)).kind = name;
+            }
+            for (const [object, kind] of [['device', 'device'], ['packed', 'texture'],
+                ['back', 'surface'], ['cube', 'cube'], ['volumes', 'volumes'],
+                ['vertices', 'vertices'], ['indices', 'indices']])
+            {
+                for (const name of m.onHost(object))
+                {
+                    met.add(name);
+                    assert.ok(APART.has(name) !== said.has(name),
+                        `${version.dll}: a ${kind}'s ${name} is in one list and one alone`);
+                    if (!APART.has(name))
+                    {
+                        continue;
+                    }
+                    m.call('device', 'SetRenderState', [34, 0x123456 + met.size]);
+                    const waiting = m.ringHead();
+                    assert.ok(waiting > 0, 'a call waits in the ring');
+                    const [, args] = version.slots[kind].find(([slot])=>slot === name) ?? [];
+                    m.call(object, name, new Array(args).fill(0));
+                    assert.equal(m.ringHead(), waiting, `${version.dll}: ${name} played the ring`);
+                }
+            }
+        }
+        assert.deepEqual([...said].filter(name=>!met.has(name)), [], 'no method said for nothing');
+    });
+
 test('a device recorded for a graphics worker answers its getters as the device does',
     async()=>{
         // The recorded device answers plain getters on the program's side and the
@@ -1376,8 +1675,8 @@ test('a device recorded for a graphics worker answers its getters as the device 
         // program held itself would.
         for (const version of [D3D9, D3D8])
         {
-            passed(version, gate(version, { guestCode: true, recorded: await recordedRuns(8) },
-                SEEDS.slice(0, 8), LENGTH, KNOWN));
+            passed(version, gate(version, { guestCode: true,
+                recorded: await recordedRuns(SEEDS.length) }, SEEDS, LENGTH, KNOWN));
         }
     });
 
