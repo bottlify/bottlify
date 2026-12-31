@@ -167,8 +167,9 @@ const remoteRegistry = asked=>{
  *     windows are answered across this link are kept: a link that ends
  *     without each saying so is detached by the run, or this thread would
  *     ask a gone process about its windows and block on it for good
+ * @param {Set<number>} [lent]  the same of the processes with change words (`volumeHandlers`)
  */
-export function systemHandlers(system, askBack, attached){
+export function systemHandlers(system, askBack, attached, lent){
     const registry = answering(system.registry, REGISTRY);
     // Hand the decoded array to the hive. Shared data is copied there once,
     // including any terminator needed by the string type.
@@ -198,7 +199,7 @@ export function systemHandlers(system, askBack, attached){
             } },
         ids: { take: (/** @type {'thread' | 'process'} */ name, /** @type {number} */ step)=>
             takeId(system.ids, name, step) },
-        ...volumeHandlers(system.volume),
+        ...volumeHandlers(system.volume, lent),
         // The run's bundle fetches for every process: a block one process
         // misses is fetched into the run's cache once, and answered when in.
         bundle: {
