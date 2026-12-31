@@ -475,14 +475,23 @@ const TABLE = {
         w[at + 1], w[at + 2] >>> 0, asBoolean(w[at + 3]), w[at + 4], w[at + 5] >>> 0),
     GL_MIRRORS.attribPointer),
     // --- draws from buffer objects, their indices copied ---
-    glDrawArrays: { args: 3, arrays: true,
+    // And from the program's memory: the run of it that holds the vertices, by its address and
+    // its bytes, copied (`seam/gl-inguest.js`).
+    glDrawArrays: { args: 5, given: 3, arrays: true,
         make: (context, c)=>{
             if (context.passedOn(c.arg(0) >>> 0, Math.min(c.arg(1) | 0, c.arg(2) | 0)))
             {
                 return;
             }
-            context.ringArrays('glDrawArrays');
-            context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
+            const bytes = c.arg(4);
+            if (bytes === 0)
+            {
+                context.ringArrays('glDrawArrays');
+                context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
+                return;
+            }
+            context.drawCarried(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0, c.arg(3) >>> 0,
+                c.window(bytes));
         } },
     glDrawElements: { args: 4, kept: true,
         elements: { count: 1, type: 2, indices: 3, most: GL_RECORD_BYTES },

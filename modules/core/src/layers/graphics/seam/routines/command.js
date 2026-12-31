@@ -294,6 +294,8 @@ export const RECT_BYTES = 16;
  *     ring may have changed (`FLAG_DRAW_STALE`), and waits for the host when it may have
  * @property {boolean} [draws]  a draw: a lock in the guest that may overwrite
  *     what it reads waits for the host to make it
+ * @property {number} [given]  how many of the record's arguments the call has, where the record
+ *     has more: the rest are zero here (`gl-inguest.js` writes them)
  * @property {boolean} [arrays]  an OpenGL draw by the arrays: taken only while no array
  *     enabled is the program's memory (`GL_BLOCK`), which the host would read late
  * @property {{ count: number, type: number, indices: number, most: number }} [elements]
@@ -557,7 +559,8 @@ function touchedFirst(shape, sizes, argIndex, width){
  * @returns {Uint8Array}
  */
 export function commandCode(at, trap, shape, width = I386){
-    const { slot, args, pointer = -1, second = -1, bytes = 0, count, choose, vertices, mirror = [],
+    const { slot, args, given = args, pointer = -1, second = -1, bytes = 0, count, choose,
+        vertices, mirror = [],
         indexedVertices: indexed, elements, text, arrays = elements !== undefined,
         draws = false, thread = false, self = false, stale = false, staleDraws = false,
         nullable = false, fresh = false, rects = [] } = shape;
@@ -592,7 +595,7 @@ export function commandCode(at, trap, shape, width = I386){
     }
     // What the routine pops: the record's arguments, the object's own pointer
     // among them when it is the first.
-    const popped = self ? args - 1 : args;
+    const popped = self ? args - 1 : given;
     // An argument's place on the stack, past the object's own when the record names it first.
     const shift = self ? 1 : 0;
     if (pointer >= 0 && !count && !choose && !vertices && !text && !shape.fvfVertices
@@ -911,7 +914,8 @@ export function commandCode(at, trap, shape, width = I386){
         for (let arg = 0; arg < args; arg++)
         {
             parts.push(
-                argAt([0x8b], EDX, argIndex(arg)),               // mov edx, [esp+entry+4i]
+                arg < given ? argAt([0x8b], EDX, argIndex(arg))  // mov edx, [esp+entry+4i]
+                    : [0x31, 0xd2],                              // xor edx, edx
                 [0x89, 0x50, COMMAND.ARGS + 4 * arg]);           // mov [eax+8+4i], edx
         }
         parts.push(...wholeCode(header), ...flagged(ECX, 0));

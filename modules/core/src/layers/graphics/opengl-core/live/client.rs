@@ -205,7 +205,14 @@ pub(super) fn record(i: usize) -> (usize, usize) {
 // The rows of client array `i`, whose binding has the origin of its pointer.
 unsafe fn snapshot(s: &State, i: usize, from: u32, bytes: u32, to: u32) {
     let binding = s[ARRAYS + 128 + 8 * i + 4] as usize;
-    read_guest(s[ARRAYS + 128 + 8 * binding + 7], from, bytes, to);
+    let origin = s[ARRAYS + 128 + 8 * binding + 7];
+    let into = from.wrapping_sub(s[CARRIED]);
+    if origin == 0 && into as u64 + bytes as u64 <= s[CARRIED + 1] as u64 {
+        core::ptr::copy_nonoverlapping((s[CARRIED + 2] + into) as *const u8, to as *mut u8,
+            bytes as usize);
+        return;
+    }
+    read_guest(origin, from, bytes, to);
 }
 
 // Rebase indices in WASM for WebKit index validation. Keep shared

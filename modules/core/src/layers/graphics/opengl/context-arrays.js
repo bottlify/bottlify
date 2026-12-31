@@ -17,7 +17,7 @@
  * reach identical pixels.
  */
 
-import { ByteWindow, checkedSpan, putBytes, sourceAt } from '../../../system/byte-source.js';
+import { ByteWindow, GuestSpan, checkedSpan, putBytes, sourceAt } from '../../../system/byte-source.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { Mark } from '../internal/mark.js';
 import { GL } from './constants.js';
@@ -494,7 +494,40 @@ export function installArrayCalls(context, kernel){
             return (at, length)=>bufferRange(buffer, at, length);
         }
         const memory = kernel.memory();
-        return memory ? (at, length)=>sourceAt(memory.guest, at, length) : null;
+        return memory ? (at, length)=>inRecord(at, length)
+            ?? sourceAt(memory.guest, at, length) : null;
+    };
+
+    /**
+     * The run of the program's memory the record of the draw being made carries
+     * (`drawCarried`): the program may have written there since.
+     */
+    const carried = { at: 0, length: 0, source: /** @type {ByteSource | null} */ (null), from: 0 };
+    /** @param {number} at @param {number} length @returns {ByteSource | null} */
+    const inRecord = (at, length)=>{
+        const start = at - carried.at;
+        return carried.source !== null && start >= 0 && start + length <= carried.length
+            // cold: a vertex gathered here is numbers and objects of its own already.
+            ? carried.source.subarray(carried.from + start, carried.from + start + length) : null;
+    };
+    /** A draw's array in the record, read before the next is asked for: filled again by each. */
+    const PART = new GuestSpan(/** @type {any} */ (null), 0, 0);
+    /** `inRecord` for a whole draw. @param {number} at @param {number} length */
+    const partOfRecord = (at, length)=>{
+        const { source } = carried;
+        if (!(source instanceof Uint8Array))
+        {
+            return inRecord(at, length);
+        }
+        const start = at - carried.at;
+        if (start < 0 || start + length > carried.length)
+        {
+            return null;
+        }
+        PART.within = source;
+        PART.place = carried.from + start;
+        PART.length = length;
+        return PART;
     };
 
     /**
@@ -866,8 +899,9 @@ export function installArrayCalls(context, kernel){
         request.baseInstance = instancing.baseInstance;
         request.drawID = drawID;
         request.captured = captured;
-        request.lock = locked;
-        request.keep = kernel.keep;
+        // What the record carries is this draw's alone.
+        request.lock = carried.source ? null : locked;
+        request.keep = carried.source ? null : kernel.keep;
         try
         {
             return kernel.drawArrays(request);
@@ -887,6 +921,11 @@ export function installArrayCalls(context, kernel){
     // the share group's buffers as they are when the draw reads them.
     /** @param {number} at @param {number} n @returns {ByteSource} */
     const readGuest = (at, n)=>{
+        const given = partOfRecord(at, n);
+        if (given)
+        {
+            return given;
+        }
         const guest = kernel.memory()?.guest;
         if (!guest)
         {
@@ -2018,6 +2057,7 @@ export function installArrayCalls(context, kernel){
         return sources;
     }
     Object.defineProperty(context, 'drawSources', { get: drawSources });
+    Object.defineProperty(context, 'pointerWords', { get: ()=>pointerWords() });
     const currentProgram = record(GL.CURRENT_PROGRAM);
     const drawFramebuffer = record(GL.FRAMEBUFFER_BINDING);
     const readFramebuffer = record(GL.READ_FRAMEBUFFER_BINDING);
@@ -2057,14 +2097,72 @@ export function installArrayCalls(context, kernel){
         client |= clientBit(GL_ARRAY_BIT.EDGE_FLAG, pointers.edgeFlag);
         enabled |= enabledBit(GL_ARRAY_BIT.INDEX, record(GL.INDEX_ARRAY).values[0]);
         client |= clientBit(GL_ARRAY_BIT.INDEX, pointers.index);
+        // An element for so many instances is read apart from the vertices a draw names.
+        for (let bit = 0; bit < GL_ARRAY_BIT.GENERICS; bit++)
+        {
+            if ((aliasRecord(bit) ?? generic[bit])?.divisor)
+            {
+                enabled |= 1 << GL_ARRAY_BIT.HOST;
+                client |= 1 << GL_ARRAY_BIT.HOST;
+            }
+        }
         sources[3] = enabled;
         sources[4] = client;
     }
+
+    /** What `pointerWords` answers, and the version of the arrays it was made of. */
+    const pointed = new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS);
+    let pointedAt = -1;
+    /**
+     * Each enabled array of the program's memory as the call that would set it so leaves the
+     * block's words of it (`GL_POINTERS`); zeroes for the rest, and for one no such call sets.
+     */
+    const pointerWords = ()=>{
+        readSources();
+        if (pointedAt === shapes.version)
+        {
+            return pointed;
+        }
+        pointedAt = shapes.version;
+        pointed.fill(0);
+        const read = sources[3] & sources[4];
+        for (let bit = 0; bit < GL_ARRAY_BIT.GENERICS; bit++)
+        {
+            const alias = (read >>> bit & 1) === 0 ? null : aliasRecord(bit);
+            const array = alias ?? kernel.side.programs?.attribArrays[bit];
+            if ((read >>> bit & 1) === 0 || !array || array.pointer >= 2 ** 32 || array.integer
+                || array.literalStride !== undefined)
+            {
+                continue;
+            }
+            const at = bit * GL_POINTERS.WORDS;
+            const args = at + GL_POINTERS.ARGUMENTS;
+            if (!alias)
+            {
+                pointed.set([GL_POINTERS.KIND.GENERIC, bit, array.size, array.type,
+                    array.normalised ?? 0, array.stride, array.pointer], at);
+                continue;
+            }
+            const kind = bit >= GL_ARRAY_BIT.TEXTURE ? GL_POINTERS.KIND.TEXTURE : KIND_OF.get(bit);
+            const spec = kind && ARRAYS[POINTER_NAMES[kind]];
+            if (spec && spec.types.includes(array.type) && (array.normalised ?? 0)
+                === (spec.normalised ? 1 : 0) && (!spec.sizes || spec.sizes.includes(array.size)))
+            {
+                pointed[at] = kind;
+                pointed.set(spec.sizes ? [array.size, array.type, array.stride, array.pointer]
+                    : [array.type, array.stride, array.pointer], args);
+            }
+        }
+        return pointed;
+    };
 
     /** The conventional array of a pointer call's kind. */
     const POINTER_NAMES = /** @type {Record<number, string>} */ ({
         [GL_POINTERS.KIND.VERTEX]: 'vertex', [GL_POINTERS.KIND.NORMAL]: 'normal',
         [GL_POINTERS.KIND.COLOR]: 'color', [GL_POINTERS.KIND.TEXTURE]: 'texCoord' });
+    /** And a conventional array's kind by its bit, but a unit's coordinates. */
+    const KIND_OF = new Map([[GENERIC_OF.vertex, GL_POINTERS.KIND.VERTEX],
+        [GENERIC_OF.normal, GL_POINTERS.KIND.NORMAL], [GENERIC_OF.color, GL_POINTERS.KIND.COLOR]]);
     /** @param {number} bit  of `GL_ARRAY_BIT` @param {number} on */
     const enableArray = (bit, on)=>{
         if (bit >= GL_ARRAY_BIT.GENERICS)
@@ -2415,6 +2513,28 @@ export function installArrayCalls(context, kernel){
         /** @param {number} mode @param {number} first @param {number} count */
         glDrawArrays(mode, first, count){
             drawArraysWith('glDrawArrays', mode, first, count, ONE_INSTANCE);
+        },
+
+        /**
+         * glDrawArrays from the program's memory as it was when the command ring took it.
+         *
+         * @param {number} mode @param {number} first @param {number} count
+         * @param {number} at  the address of the run the record carries
+         * @param {ByteWindow} bytes  the run, in the records
+         */
+        drawCarried(mode, first, count, at, bytes){
+            carried.at = at;
+            carried.length = bytes.length;
+            carried.source = bytes.source;
+            carried.from = bytes.from;
+            try
+            {
+                context.glDrawArrays(mode, first, count);
+            }
+            finally
+            {
+                carried.source = PART.within = null;
+            }
         },
 
         /**

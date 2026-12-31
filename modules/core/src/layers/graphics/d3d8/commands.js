@@ -156,6 +156,7 @@ export function commandRefusals(report){
  *
  * @typedef {Object} CommandEntry
  * @property {number} args
+ * @property {number} [given]  how many of them the call has, where the record has more
  * @property {number} [inline] trailing argument words read as the vector a pointer would name
  * @property {readonly number[]} [objects]
  * @property {number} [pointer]

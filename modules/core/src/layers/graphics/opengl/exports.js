@@ -1092,18 +1092,6 @@ export function createOpengl(services){
             }
         }
     };
-    /** Whether `count` words of a block are zero already, as far as can be seen in place.
-     * @param {{ reader: CommandReader }} ring @param {number} byte @param {number} count */
-    const isZero = ({ reader }, byte, count)=>{
-        const words = reader.blockInPlace();
-        const from = (words?.at ?? 0) + (byte >>> 2);
-        let zero = words !== null;
-        for (let k = 0; k < count && zero; k++)
-        {
-            zero = words?.words[from + k] === 0;
-        }
-        return zero;
-    };
     /**
      * Writes what a draw's routine checks (`GL_BLOCK`) into the block of the
      * calling thread's context as the context holds it, after each entry into
@@ -1119,11 +1107,9 @@ export function createOpengl(services){
             {
                 writeChanged(ring, GL_BOUND.ACTIVE_UNIT, context.boundWords);
                 // Said by the context's own arrays now: what a routine keeps next is new.
-                if (!isZero(ring, GL_POINTERS.AT, ring.pointers.length))
-                {
-                    guest.fill(ring.block + GL_POINTERS.AT, 0, ring.pointers.byteLength);
-                }
-                ring.pointers.fill(0);
+                const pointers = context.pointerWords;
+                writeChanged(ring, GL_POINTERS.AT, pointers);
+                ring.pointers.set(pointers);
             }
             HEARD[0] = context.debugHeard ? 1 : 0;
             writeChanged(ring, GL_DEBUG_CALLBACK, HEARD);

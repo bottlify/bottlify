@@ -1469,6 +1469,8 @@
   "core/src/layers/graphics/remote/wire.js",
   "core/src/layers/graphics/seam/apart.js",
   "core/src/layers/graphics/seam/block.js",
+  "core/src/layers/graphics/seam/gl-inguest.calls.js",
+  "core/src/layers/graphics/seam/gl-inguest.js",
   "core/src/layers/graphics/seam/opengl-libraries.js",
   "core/src/layers/graphics/seam/raster.js",
   "core/src/layers/graphics/seam/ring-tally.js",
