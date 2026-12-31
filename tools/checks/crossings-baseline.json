@@ -286,6 +286,13 @@
     "reason": "deep copy in a diagnostics snapshot, a report"
    }
   },
+  "core/src/layers/graphics/webgpu/internal/shown-bitmaps.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "in Safari each frame goes to the page as an ImageBitmap, which only a message carries, and the page says it took it, which wakes no thread of its own: a frame each, 110 MB of surfaces a tab less"
+   }
+  },
   "core/src/layers/kernel/internal/sync.js": {
    "JSON.stringify": {
     "count": 1,

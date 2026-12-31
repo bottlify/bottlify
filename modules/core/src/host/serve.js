@@ -20,6 +20,7 @@
  * worker at all; `engine.worker.js` is the two lines that bind it to a real one.
  */
 
+import { goesBy } from '../layers/graphics/webgpu/internal/shown-bitmaps.js';
 import { enginePacing } from './engine-pacing.js';
 import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
 import { linkable, openEngineEnd, placePageLink } from './page-link.js';
@@ -537,13 +538,15 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * @param {import('./messages.js').StartOptions} options
          * @param {any} canvas   Absent, the one a previous start was given;
          *     none at all is a run without a display, as a headless test wants.
+         * @param {any} [pictures]  the port by which its pictures go to the page
          * @returns {Promise<import('./messages.js').Started>}
          */
-        async start(options, canvas){
+        async start(options, canvas, pictures = null){
             // Before anything waits: what is held then is held for the run in Safari.
             options = lendingFile(options);
             if (canvas)
             {
+                pictures && goesBy(canvas, pictures);
                 // Another canvas: a worker that has the one before is of no use to it.
                 drawing?.terminate();
                 drawing = drawingRun = drawingLink = shownSize = null;

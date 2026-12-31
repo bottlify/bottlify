@@ -562,6 +562,9 @@
   "src/layers/graphics/webgpu/internal/reference.js": {
    "block copied (TypedArray.from)": 1
   },
+  "src/layers/graphics/webgpu/internal/shown-bitmaps.js": {
+   "cloned to another thread (postMessage)": 2
+  },
   "src/layers/graphics/webgpu/internal/textures.js": {
    "block into block (.set)": 2
   },
