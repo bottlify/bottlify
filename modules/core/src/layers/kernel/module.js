@@ -1510,13 +1510,9 @@ export function createKernelModule(){
                 },
 
                 /** Has a handle's word name a file's row (`placeWords`).
-                 * @param {number} handle @param {number} row */
-                giveHandleWord(handle, row){
-                    if (live())
-                    {
-                        handleWords.give(handle, row);
-                    }
-                },
+                 * @param {number} handle @param {number} row
+                 * @returns {number | null} where the word is */
+                giveHandleWord: (handle, row)=>(live() ? handleWords.give(handle, row) : null),
 
                 /** Whether another process of the run may be at work now. */
                 othersRunning: ()=>state?.othersRunning?.() ?? false,

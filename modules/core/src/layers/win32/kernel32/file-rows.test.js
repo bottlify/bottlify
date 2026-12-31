@@ -9,6 +9,9 @@ import assert from 'node:assert/strict';
 import { GENERATION, HOST, LENGTH, PLACE, SIZE_LOW } from './file-guest.js';
 import { WINDOW_BYTES, createFileRows, watchWriters } from './file-rows.js';
 
+/** Where the handles' words are. */
+const TABLE = 0x100000;
+
 /** Rows over a memory of words, and files of so many bytes. @param {{ alone?: boolean }} [how] */
 function world({ alone = true } = {}){
     const words = new Map();
@@ -40,19 +43,23 @@ function world({ alone = true } = {}){
             return was;
         },
         copy(){}, allocate: bytes=>(end += bytes) - bytes, files: ()=>/** @type {any} */ (volume),
-        giveWord: (handle, row)=>void given.set(handle, row), alone: ()=>alone });
+        giveWord(handle, row){
+            given.set(handle, row);
+            words.set(TABLE + handle, row);
+            return TABLE + handle;
+        }, alone: ()=>alone });
     /** @param {string} path @param {any} [more] */
     const open = (path, more = {})=>({ node: volume.open(path, { write: more.write }), position: 0,
         terms: { shareWrite: true }, ...more });
     /** A read of the host's, as ReadFile makes one: whether the guest has the next.
-     * @param {any} file @param {number} at @param {number} [count] */
-    const read = (file, at, count = 64)=>{
+     * @param {any} file @param {number} at @param {number} [count] @param {number} [handle] */
+    const read = (file, at, count = 64, handle = 4)=>{
         given.clear();
         rows.taken(file);
         const got = rows.read(file, at, count, 0x9000);
         file.position = at + (got < 0 ? count : got);
-        got >= 0 && rows.give(4, file);
-        return given.has(4);
+        got >= 0 && rows.give(handle, file);
+        return given.has(handle);
     };
     return { guest, rows, given, volume, open, read, view(/** @type {boolean} */ is){
         viewed = is;
@@ -150,4 +157,28 @@ test('more opens than rows: the one longest unused gives its row up, its file po
     guest.set32(given.get(4) + PLACE, 500);
     rows.takeAll();
     assert.equal(files[19].position, 19 + 36 + 500, 'the last had a row still');
+});
+
+test('a row that goes to another file is named by none of its handles any more, and a word that is'
+    + ' another object\'s by then is left as it is', ()=>{
+    const { rows, open, guest, given, read } = world();
+    const files = Array.from({ length: 17 }, (_, k)=>open(`C:\\${k}`));
+    const had = files.map((file, k)=>{
+        read(file, 0, 64, 4 * k + 4);
+        assert.equal(read(file, 64, 64, 4 * k + 4), true);
+        const row = given.get(4 * k + 4);
+        if (k === 0)
+        {
+            // A duplicate has the same open; a third is closed, its number an event's by now.
+            read(file, 128, 64, 0x200);
+            read(file, 192, 64, 0x204);
+            guest.set32(TABLE + 0x204, 0x5001);
+        }
+        return row;
+    });
+    assert.equal(had[16], had[0], 'the seventeenth has the first\'s row');
+    const word = (/** @type {number} */ handle)=>guest.u32(TABLE + handle);
+    assert.deepEqual([4, 0x200, 0x204, 4 * 17].map(word), [0, 0, 0x5001, had[0]]);
+    rows.takeAll();
+    assert.deepEqual(files.map((_, k)=>word(4 * k + 4)), files.map(()=>0));
 });

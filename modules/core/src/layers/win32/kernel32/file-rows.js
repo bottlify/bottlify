@@ -26,8 +26,8 @@ const UNBUFFERED = 0x8;
 /** @typedef {{ node: Node, position: number, write?: boolean, overlapped?: boolean,
  *     mode?: number, terms?: { shareWrite?: boolean } }} File */
 /** @typedef {{ at: number, window: number, file: File | null, key: string, base: number,
- *     length: number, given: boolean, used: number, near: number }} Row  `near`: where it was
- *     last read */
+ *     length: number, given: boolean, used: number, near: number, words: number[] }} Row  `near`:
+ *     where it was last read. `words`: where the words of handles are that were had to name it */
 
 const nothing = ()=>{};
 
@@ -41,12 +41,14 @@ const keyOf = node=>node.key ?? node.path ?? '';
  *     hasWritableView?: (node: any) => boolean }} Files
  */
 /**
- * `allocate`: 0 where there is no room. `giveWord`: has a handle's word name a row. `alone`:
- * whether no other process of the run may write a file, or share an open and its file pointer.
+ * `allocate`: 0 where there is no room. `giveWord`: has a handle's word name a row, and says where
+ * that word is, null for a handle past the table. `alone`: whether no other process of the run may
+ * write a file, or share an open and its file pointer.
  *
  * @param {{ guest: import('../common/guest.js').Guest, files: () => Files, alone: () => boolean,
  *     compareExchange: (address: number, expected: number, value: number) => number,
- *     allocate: (bytes: number) => number, giveWord: (handle: number, address: number) => void,
+ *     allocate: (bytes: number) => number,
+ *     giveWord: (handle: number, address: number) => number | null,
  *     copy: (to: number, from: number, length: number) => void }} host
  */
 export function createFileRows({ guest, compareExchange, allocate, files, copy, giveWord, alone }){
@@ -78,7 +80,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             guest.set32(row + WINDOW, windows + k * WINDOW_BYTES);
             // cold: once a row
             return { at: row, window: windows + k * WINDOW_BYTES, file: null, key: '', base: 0,
-                length: 0, given: false, used: 0, near: 0 };
+                length: 0, given: false, used: 0, near: 0, words: [] };
         });
     };
     /** The host's from now on, its open's pointer as the guest left it. @param {Row} row */
@@ -100,6 +102,16 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
     /** @param {Row} row */
     const leave = row=>{
         take(row);
+        // The row is another file's next: a handle that named it still would read that one, and
+        // move its pointer. One closed since may have a word of another object's by now.
+        for (let k = 0; k < row.words.length; k++)
+        {
+            if (guest.u32(row.words[k]) === row.at)
+            {
+                guest.set32(row.words[k], 0);
+            }
+        }
+        row.words.length = 0;
         row.file = null;
         row.length = 0;
         row.key = '';
@@ -243,7 +255,11 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             compareExchange(at + GENERATION, generation, (generation + 1) >>> 0);
             row.given = true;
             counts.given++;
-            giveWord(handle, at);
+            const word = giveWord(handle, at);
+            if (word !== null && !row.words.includes(word))
+            {
+                row.words.push(word);
+            }
         },
         /** The open's last handle closed. @param {File} file */
         closed(file){
