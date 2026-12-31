@@ -74,7 +74,7 @@ const RING_STARTS = 256;
  * the tier's runs from translated code have retired and the instructions read. */
 const TURN_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
 /** Where a turn's words lie from their start (`run_turn.rs`): what translated code retired in all
- * and what the counter counted, 64 bits each; what the last turn retired, and whether anything ran
+ * and what the counter counted, a double each; what the last turn retired, and whether anything ran
  * between the one before and it; how many turns there were. */
 export const Turn = Object.freeze({ TRANSLATED: 0, ALL: 8, LAST: 16, RETIRED: 24, MOVED: 28,
     TURNS: 32 });

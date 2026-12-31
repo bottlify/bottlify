@@ -152,7 +152,7 @@ export function createRuntimeBy(emitter, env){
     /** A word of theirs. @param {number} word  of `Turn` */
     const turnWord = word=>view().getUint32((turns?.at ?? 0) + word, true);
     /** @param {number} word */
-    const turnSum = word=>(turns === null ? 0 : turnWord(word) + turnWord(word + 4) * 2 ** 32);
+    const turnSum = word=>(turns === null ? 0 : view().getFloat64(turns.at + word, true));
     join(rt, { get corkRetired(){ return translated.retired + turnSum(Turn.TRANSLATED); },
         /** How many turns were made in wasm. */
         turnsMade: ()=>(turns === null ? 0 : turnWord(Turn.TURNS)),
