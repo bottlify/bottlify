@@ -163,13 +163,14 @@ export function regionsOf(smaps){
  * since the collection before, at the most, so what garbage stood; `alive`: the cells a full
  * collection found last. What was made since the last collection is in neither: it is seen only
  * when one comes. What the engine counts beside cells (a buffer at its whole length, once
- * for every length the program's memory has had) is in neither.
+ * for every length the program's memory has had) is in neither. `at`: the second of each. WebKit
+ * lets go of wasm a better compile replaced once every heap of the process has collected since.
  *
  * @param {string[]} log  its lines, each with the second it came at before it
  */
 export function collectionsOf(log){
     /** @type {Map<string, { count: number, full: number, alive: number, made: number,
-     *     pauses: number, longest: number, isFull: boolean, seen: number }>} */
+     *     pauses: number, longest: number, isFull: boolean, seen: number, at: number[] }>} */
     const heaps = new Map();
     let made = 0;
     for (const line of log)
@@ -185,9 +186,10 @@ export function collectionsOf(log){
         if (at[2] !== undefined)
         {
             heap ??= { count: 0, full: 0, alive: 0, made: 0, pauses: 0, longest: 0,
-                isFull: false, seen: 0 };
+                isFull: false, seen: 0, at: [] };
             heaps.set(at[1], heap);
             heap.count++;
+            heap.at.push(Number.parseFloat(line));
             heap.isFull = at[2] === 'FullCollection';
             heap.full += heap.isFull ? 1 : 0;
             heap.made = Math.max(heap.made, made);
@@ -212,8 +214,8 @@ export function collectionsOf(log){
             heap.alive = heap.seen;
         }
     }
-    return [...heaps].map(([heap, { count, full, alive, made: most, pauses, longest }])=>
-        ({ heap, count, full, alive, made: most, pauses, longest }))
+    return [...heaps].map(([heap, { count, full, alive, made: most, pauses, longest, at }])=>
+        ({ heap, count, full, alive, made: most, pauses, longest, at }))
         .sort((a, b)=>b.alive - a.alive);
 }
 
@@ -531,7 +533,8 @@ if (isMain(import.meta.url))
             console.log(`heap ${heap.heap}: ${heap.count} collections, ${heap.full} full; ${
                 (heap.alive / MB).toFixed(1)} MB of cells alive at the last full one, ${
                 (heap.made / MB).toFixed(1)} made between two at the most; pauses ${
-                Math.round(heap.pauses)} ms in all, ${Math.round(heap.longest)} the longest`);
+                Math.round(heap.pauses)} ms in all, ${Math.round(heap.longest)} the longest; at ${
+                heap.at.map(Math.round).join(' ')} s`);
         }
         console.log(run.losses.length > 0 ? `losses: ${run.losses.join('; ')}` : 'no losses');
     }

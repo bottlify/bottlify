@@ -40,8 +40,9 @@ test('the engine\'s log is read heap by heap: what stood between two, what a ful
     '3.0 [GC<0xa>: START M 100kb => EdenCollection, v=70kb => 90kb, p=1.000000ms (max 2.0) END]',
     '3.1 something else'];
     assert.deepEqual(collectionsOf(log), [
-        { heap: '0xa', count: 2, full: 1, alive: 50 * 1024, made: 8000, pauses: 5, longest: 2.5 },
-        { heap: '0xb', count: 1, full: 0, alive: 0, made: 0, pauses: 0.5, longest: 0.5 }]);
+        { heap: '0xa', count: 2, full: 1, alive: 50 * 1024, made: 8000, pauses: 5, longest: 2.5,
+            at: [1, 3] },
+        { heap: '0xb', count: 1, full: 0, alive: 0, made: 0, pauses: 0.5, longest: 0.5, at: [2] }]);
 });
 
 test('a memory\'s pages of zeros are counted among those in, and pages never touched are not',
