@@ -11,8 +11,10 @@
  * module, and one with another stamp, or none, is not loaded.
  */
 
-/** The module's section with it. */
-const SECTION = 'bottlify.commands';
+import { utf8 } from '../../../system/text.js';
+
+/** The module's section with it (`scripts/stamped.mjs` writes it). */
+export const SECTION = 'bottlify.commands';
 
 /**
  * @param {{ COMMANDS: Record<string, unknown>, commandSlot: (name: string) => number }} set
@@ -31,25 +33,13 @@ export function stampOf({ COMMANDS, commandSlot }){
     return `${Object.keys(COMMANDS).length}:${(hash >>> 0).toString(16)}`;
 }
 
-/** A module's bytes with the stamp after them. @param {Uint8Array} wasm @param {string} stamp */
-export function stamped(wasm, stamp){
-    const text = new TextEncoder().encode(stamp);
-    const name = new TextEncoder().encode(SECTION);
-    const body = [name.length, ...name, ...text];
-    if (body.length > 127)
-    {
-        throw new Error('a stamp fits a length of one byte');
-    }
-    return Uint8Array.from([...wasm, 0, body.length, ...body]); // cold: as a renderer is built.
-}
-
 /**
  * @param {WebAssembly.Module} module @param {string} stamp
  * @returns {WebAssembly.Module} the module, of the same table
  */
 export function ofTable(module, stamp){
-    const [held] = WebAssembly.Module.customSections(module, SECTION);
-    const built = held ? new TextDecoder().decode(held) : 'none';
+    const held = WebAssembly.Module.customSections(module, SECTION)[0];
+    const built = held ? utf8.decode(new Uint8Array(held)) : 'none';
     if (built !== stamp)
     {
         throw new Error(`the renderer was built with another command table (${built}, the ring's`
