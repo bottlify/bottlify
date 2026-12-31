@@ -3740,3 +3740,22 @@ answered back as Windows answers it, and the links of EM_AUTOURLDETECT are found
 draws all its text in its one font, from the left. What an RTF stream says of formats is read past.
 Each is said as a divergence. Drawing them takes lines of more than one height in the edit both
 controls share. *2026-12-25.*
+
+**A370. A file read in small pieces is read by the guest itself, from 16 KB of it in its memory.**
+ReadFile, SetFilePointer, GetFileSize and their Ex forms were a call of the host each: The Sims 2
+made 473 695 reads on its way to a house, 362 713 of 1 KB or less. An open handle, one that may
+write too, has a window from its second read near another on (`kernel32/file-rows.js`); a read
+whole in it and a seek within it are guest code (`file-guest.js`). Any write or cut of the file, by
+any handle, empties the window; the host takes the file pointer back before it does anything with
+the open. Her reads by size, a tenth of them, runs of 5 by turns in node: 1798 and 1805 ms before,
+744 and 723 after, 32 bits; 2195 and 2339 before, 828 and 889 after, 64 bits. On Doom 3's demo the
+host's own time in the two calls, two runs: 1824 ms before, 1173 and 1194 after (one before).
+
+What differs from the host's answers, and is left so: into a page made read-only the guest writes
+(A248: every store of the program's does), where Windows and the host answer ERROR_NOACCESS - to
+be looked at again when such a page refuses a store; and the bytes of the buffer past the count,
+where another thread moved the pointer meanwhile, may be the window's.
+
+Not yet: a run of more than one process has none of it, a game its launcher starts included, as
+another process may write the file with no word to this one's guest; nor has a file a view of the
+program's writes. *2026-12-31.*

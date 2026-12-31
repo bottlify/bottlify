@@ -65,6 +65,7 @@ export const LONG = new Map([
     ['layers/win32/msvcrt/inguest-bits.js', {}],
     ['layers/win32/kernel32/inguest.js', {}],
     ['layers/win32/kernel32/sync-guest.js', {}],
+    ['layers/win32/kernel32/file-guest.js', {}],
     ['layers/win32/user32/inguest.js', {}],
     ['layers/audio/dsound/inguest.js', {}],
     ['layers/win32/d3dx9/constants-setters.js', {}],
@@ -285,6 +286,12 @@ export function render(from, functions, refused, binary = false){
         if (fn.host !== undefined)
         {
             lines.push(`        host: ${fn.host},`);
+        }
+        if (fn.faults !== undefined)
+        {
+            lines.push(`        faults: [${fn.faults.map(({ from: first, to, at, args, heard })=>
+                `{ from: ${first}, to: ${to}, at: ${at}, args: ${args}, heard: '${heard}' }`)
+                .join(', ')}],`);
         }
         if (fn.leaf !== undefined)
         {

@@ -423,9 +423,12 @@ const THREAD_BLOCK = 'teb';
 /** `tscLow()`, the low dword of the time-stamp counter (`rdtsc`): differences of it wrap. */
 const TIME_STAMP = 'tscLow';
 
+/** `exchangePair(address, low, high, nextLow, nextHigh)`: `lock cmpxchg8b`, whether it stored. */
+const EXCHANGE_PAIR = 'exchangePair';
+
 const HELPERS = new Set([...Object.keys(LOADS), ...Object.keys(STORES), POINTER_LOAD,
     POINTER_STORE, THREAD_BLOCK, 'call', 'callStd', 'copyUp', 'copyDown', 'fill', 'host',
-    'compareExchange', TIME_STAMP,
+    'compareExchange', EXCHANGE_PAIR, TIME_STAMP,
     ...X87_WORDS, ...FLOAT_BITS, ...INT64_PARTS, POINTER_BYTES]);
 
 const TABLE_KINDS = /** @type {const} */ ([
@@ -1146,7 +1149,7 @@ class FunctionCompiler {
 
     /**
      * Refuses a plain store to a word the function takes with
-     * `compareExchange`: on a host that reorders stores another executor may
+     * `compareExchange` or `exchangePair`: on a host that reorders stores another executor may
      * see the word let go before what was written under it.
      */
     checkExchanged(){
@@ -1167,9 +1170,12 @@ class FunctionCompiler {
             else if (node.type === 'CallExpression' && node.arguments.length > 0)
             {
                 const { name } = node.callee;
-                if (name === 'compareExchange')
+                if (name === 'compareExchange' || name === EXCHANGE_PAIR)
                 {
-                    taken.add(this.addressOf(node.arguments[0], names));
+                    const [low] = node.arguments;
+                    taken.add(this.addressOf(low, names));
+                    name === EXCHANGE_PAIR && taken.add(this.addressOf({ type: 'BinaryExpression',
+                        operator: '+', left: low, right: { type: 'Literal', value: 4 } }, names));
                 }
                 else if (Object.hasOwn(STORES, name) || name === POINTER_STORE)
                 {
@@ -1186,10 +1192,46 @@ class FunctionCompiler {
             {
                 const written = this.scope.text.slice(...node.arguments[0].range)
                     .replace(/\s+/g, ' ');
-                this.fail(node, `${written} is taken with compareExchange: a plain store to it `
+                this.fail(node, `${written} is taken with an exchange: a plain store to it `
                     + 'may be seen before the stores made ahead of it');
             }
         }
+    }
+
+    /**
+     * What `@faults host` in the comment asks for: an access violation anywhere in the function
+     * begins the call anew at the host's, as it was made. The way there is the jump to the trap,
+     * past the frame's taking down; a parameter written over would be another call.
+     *
+     * @param {number | undefined} jump  where the trap's place in that jump is
+     */
+    faultsOf(jump){
+        if (!/@faults\s+host\b/.test(this.doc))
+        {
+            return {};
+        }
+        const names = new Set(this.node.params.slice(1).map((/** @type {any} */ { name })=>name));
+        const visit = (/** @type {any} */ node)=>{
+            if (node === null || typeof node !== 'object')
+            {
+                return;
+            }
+            const to = node.type === 'AssignmentExpression' ? node.left
+                : node.type === 'UpdateExpression' ? node.argument : null;
+            if (to?.type === 'Identifier' && names.has(to.name))
+            {
+                this.fail(node, `${to.name} is written, and @faults host begins the call anew`);
+            }
+            Object.values(node).forEach(visit);
+        };
+        visit(this.node.body);
+        if (jump === undefined || this.callees.size > 0 || this.calls)
+        {
+            this.fail(this.node, '@faults host is of a function that answers host() and calls'
+                + ' no other');
+        }
+        return { faults: [{ from: 0, to: jump - 1, at: jump - 1,
+            args: this.long ? Math.min(4, names.size) : 0, heard: 'unheard' }] };
     }
 
     /** @returns {CompiledFunction} */
@@ -1507,6 +1549,7 @@ class FunctionCompiler {
             name, convention, params: types, returns: this.declaredReturns, uses, code,
             sig: prototypeOf(doc, { name, params: types, returns: this.declaredReturns }),
             ...this.hostUsed ? { host: /** @type {number} */ (out.offsets.get('hostJump')) } : {},
+            ...this.faultsOf(out.offsets.get('hostJump')),
             ...placedTables(out.placed, this.calledAt(out)),
         };
     }
@@ -1704,6 +1747,7 @@ class FunctionCompiler {
         return {
             name, convention, params: types, returns: this.declaredReturns, uses, code,
             ...this.hostUsed ? { host: /** @type {number} */ (out.offsets.get('hostJump')) } : {},
+            ...this.faultsOf(out.offsets.get('hostJump')),
             ...placedTables(out.placed, this.calledAt(out)),
             // No stack moved and nothing the caller keeps changed: what an
             // unwinder with no unwind data for the code takes it to be.
@@ -2799,6 +2843,11 @@ class FunctionCompiler {
                 if (name === 'compareExchange' && this.helpers.has(name))
                 {
                     this.compareExchange(node);
+                    return;
+                }
+                if (name === EXCHANGE_PAIR && this.helpers.has(name))
+                {
+                    this.exchangePair(node);
                     return;
                 }
                 if (name === 'host' && this.helpers.has(name))
@@ -4856,6 +4905,10 @@ class FunctionCompiler {
             {
                 return this.compareExchange(node);
             }
+            if (name === EXCHANGE_PAIR)
+            {
+                return this.exchangePair(node);
+            }
             if (name === TIME_STAMP)
             {
                 this.arity(node, 0);
@@ -5669,7 +5722,8 @@ class FunctionCompiler {
                             : name === 'call' || name === 'callStd' ? Infinity
                                 : Object.hasOwn(LOADS, name) || Object.hasOwn(STORES, name)
                                     || name === POINTER_LOAD || name === 'fill'
-                                    || name === 'compareExchange' ? 1 : 0;
+                                    || name === 'compareExchange'
+                                    || name === EXCHANGE_PAIR ? 1 : 0;
                     /** @type {any[]} */ (node.arguments).forEach((argument, i)=>{
                         visit(argument, i < addresses ? 'pointer' : 'value');
                     });
@@ -5981,6 +6035,50 @@ class FunctionCompiler {
         a.emit(0x5a);                                                      // pop edx
         this.grew(-this.word);
         this.unhold(ECX);                                                  // pop ecx: the value
+        return { where: 'eax', type: 'u32' };
+    }
+
+    /**
+     * exchangePair(address, low, high, nextLow, nextHigh): `lock cmpxchg8b` of the quadword at
+     * the address, 1 where it held the first two and the next two were stored, else 0. All five
+     * are made on the stack first, as the instruction takes four registers and an address in a
+     * fifth; those a variable may have are put back. The same instruction in long mode.
+     *
+     * @param {any} node @returns {Value}
+     */
+    exchangePair(node){
+        const { a, word } = this;
+        this.arity(node, 5);
+        node.arguments.forEach((/** @type {any} */ argument, /** @type {number} */ i)=>{
+            if (i === 0 && this.long && this.isPointer(argument))
+            {
+                this.pointerToRax(argument);
+            }
+            else
+            {
+                const made = i === 0 ? this.pointerValue(argument) : this.expr(argument);
+                this.integer(made, argument, 'intish');
+                this.toEax(made, argument);
+            }
+            a.emit(0x50);                                                  // push eax
+            this.grew(word);
+        });
+        this.pushedAny = true;
+        a.emit(0x53, 0x52, 0x56);                                          // push ebx; edx; esi
+        a.emit(0x8b, 0x4c, 0x24, 3 * word);                                // mov ecx, nextHigh
+        a.emit(0x8b, 0x5c, 0x24, 4 * word);                                // mov ebx, nextLow
+        a.emit(0x8b, 0x54, 0x24, 5 * word);                                // mov edx, high
+        a.emit(0x8b, 0x44, 0x24, 6 * word);                                // mov eax, low
+        // The address whole in long mode: a 32-bit operation left its upper half zero.
+        this.long && a.emit(0x48);
+        a.emit(0x8b, 0x74, 0x24, 7 * word);                                // mov (r|e)si, address
+        a.emit(0xf0, 0x0f, 0xc7, 0x0e);                                    // lock cmpxchg8b [esi]
+        a.emit(0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0);                        // sete al; movzx eax, al
+        a.emit(0x5e, 0x5a, 0x5b);                                          // pop esi; edx; ebx
+        this.long && a.emit(0x48);
+        a.emit(0x83, 0xc4, 5 * word);                                      // add (r|e)sp, the five
+        this.grew(-5 * word);
+        this.loaded = null;
         return { where: 'eax', type: 'u32' };
     }
 

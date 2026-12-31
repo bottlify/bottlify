@@ -369,6 +369,13 @@ export function createFileViews(){
         view.address + Math.max(0, offset - view.offset),
         view.address + Math.min(view.length, offset + length - view.offset)]);
 
+    /** What `writable` asks after, kept for the next. */
+    const asked = { node: /** @type {any} */ (null), writable: false };
+    /** @param {any} _with @param {FileView} view */
+    const askWritable = (_with, view)=>{
+        asked.writable ||= view.writes !== undefined && sameFile(view.node, asked.node);
+    };
+
     return {
         /** @param {FileView} view */
         attach(view){
@@ -403,6 +410,15 @@ export function createFileViews(){
          */
         settle: (node, offset, length)=>(views.size === 0 ? null
             : settleRange(node, offset, length)),
+
+        /** Whether a view of a file is there whose writes reach it. @param {any} node */
+        writable(node){
+            asked.node = node;
+            asked.writable = false;
+            views.size > 0 && views.forEach(askWritable);
+            asked.node = null;
+            return asked.writable;
+        },
 
         /**
          * After a handle wrote [offset, end) of a file: its views show it.

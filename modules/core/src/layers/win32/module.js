@@ -34,6 +34,8 @@ import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
 import { createHeapHanded } from './kernel32/heap-handed.js';
 import { createFileReads } from './kernel32/file-reads.js';
+import { createFileRows, watchWriters } from './kernel32/file-rows.js';
+import { createHandleTablePlace } from './kernel32/handle-table.js';
 import { createGuestRefusals } from './kernel32/guest-refusals.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
 import { guestHeld } from './kernel32/guest-held.js';
@@ -1305,8 +1307,24 @@ export function createWin32Module(){
             // Every file call's volume, with the engine's libraries standing in
             // their folders as files of their images (A41).
             // The volume as its files have it, no library of the engine's in it.
-            const filesOnly = createVolume(filesystem, config?.fetchBlocks ?? null,
-                memory.outsideFrames, memory.makeRuns);
+            const fileRows = createFileRows({ guest,
+                compareExchange: (address, expected, value)=>
+                    memory.compareExchangeU32(address, expected, value),
+                allocate: bytes=>heap.allocate(bytes), files: ()=>volume,
+                copy: (to, from, length)=>memory.copyBytes(to, from, length),
+                giveWord: (handle, row)=>kernel.giveHandleWord(handle, row),
+                // Nor any where the guest has no words to find one by.
+                alone: ()=>!kernel.othersRunning() && handleTable() !== null });
+            const filesOnly = watchWriters(createVolume(filesystem, config?.fetchBlocks ?? null,
+                memory.outsideFrames, memory.makeRuns), fileRows);
+            const handleTable = createHandleTablePlace({ guest, kernel,
+                allocate: bytes=>heap.allocate(bytes), handleWords: config?.handleWords });
+            /** Another process begins, which may share a file of this one's.
+             * @param {any} request */
+            const spawned = request=>{
+                fileRows.takeAll();
+                config?.spawned?.(request);
+            };
             // The constant tables (code pages, string types), one of each for the
             // run, leaving only when their room is wanted: each costs a make.
             const tables = runTables(host.requireApi('cache').space('tables', { idle: 'stay' }));
@@ -2228,7 +2246,8 @@ export function createWin32Module(){
                 /** @param {number} bytes @param {any} [options] */
                 allocate: (bytes, options)=>allocator.allocate(bytes, options),
                 /** @param {number} bytes */
-                allocateCode: bytes=>placeCode(bytes),
+                /** @param {number} bytes @param {import('./kernel32/code-arena.js').Faults} [faults] */
+                allocateCode: (bytes, faults)=>placeCode(bytes, true, faults),
                 /** @param {number} bytes */
                 allocateTable: bytes=>placeTable(bytes),
                 /** @param {number} address */
@@ -2779,7 +2798,7 @@ export function createWin32Module(){
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
                 currentThread: callerThread,
-                routineOf: address=>modules.routineOf?.(address) ?? null,
+                routineOf: address=>modules.routineOf?.(address) ?? placeCode.placeOf(address),
                 instructionAt: cpuRegisters.instructionAt,
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
@@ -3480,7 +3499,7 @@ export function createWin32Module(){
                 spawned: request=>{
                     // A child of a process in a job is in the job too.
                     jobEvents?.started(request);
-                    config?.spawned?.(request);
+                    spawned(request);
                 },
                 currentDirectory: ()=>filesystem.currentDirectory(),
             });
@@ -4147,6 +4166,7 @@ export function createWin32Module(){
                         modules: ()=>modules.list?.() ?? [],
                         divergence: config?.divergence,
                         handleWords: config?.handleWords,
+                        handleTable,
                         refusals,
                         threadBlock: threadMade,
                         /** @param {number} handle */
@@ -4447,7 +4467,7 @@ export function createWin32Module(){
                         divergence: config?.divergence,
                     }),
                     ...createMappingFunctions({
-                        guest, run: config?.run,
+                        guest, run: config?.run, fileRows,
                         globalPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
                             PRIVILEGE_STATE]('SeCreateGlobalPrivilege'),
                         // A child's views, unmapped where the child runs.
@@ -4694,7 +4714,7 @@ export function createWin32Module(){
                         /** @param {string} path */
                         stat: path=>volume.stat(path),
                         imagePath: ()=>modules.imagePath(),
-                        spawned: request=>config?.spawned?.(request),
+                        spawned,
                         breakawayRefused: ()=>jobEvents?.refusesBreakaway() ?? false,
                         jobsListed: listed=>jobEvents?.listed(listed) ?? null,
                         spawner,
@@ -4782,6 +4802,10 @@ export function createWin32Module(){
                             libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
                             .find(([key])=>key.toUpperCase() === name.toUpperCase())?.[1],
                         fileReads,
+                        fileRows,
+                        handleTable,
+                        /** @param {number} bytes @param {import('./kernel32/code-arena.js').Faults} [faults] */
+                        allocateCode: (bytes, faults)=>heap.allocateCode(bytes, faults),
                         openRefused: record=>{
                             refusedOpens.push(record);
                             if (refusedOpens.length > REFUSED_OPENS_KEPT)
@@ -7959,6 +7983,9 @@ export function createWin32Module(){
                 /** HeapAlloc and HeapFree the guest handed over, by why and how long. */
                 heapHanded: ()=>heapHanded.diagnostics(),
                 fileReads: ()=>fileReads.diagnostics(),
+                fileRows: ()=>fileRows.diagnostics(),
+                /** The guest reads files by itself, or not: a diagnosis. @param {boolean} on */
+                fileRowsOn: on=>fileRows.turn(on),
                 /** The program rests: what can be let go of meanwhile, a little. */
                 rests: ()=>allocator.giveBackOld?.(),
                 /** The run's constant tables this process made, read from the cache and kept. */
@@ -8307,6 +8334,9 @@ export function createWin32Module(){
                     },
                     get fileReads(){
                         return current ? current.fileReads() : null;
+                    },
+                    get fileRows(){
+                        return current ? current.fileRows() : null;
                     },
                     get heapReserve(){
                         return current ? current.heap().reserve() : null;

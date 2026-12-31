@@ -33,6 +33,8 @@ import { ERROR_DISK_FULL, ERROR_IO_DEVICE, diskFull, guestPut, guestTarget,
 import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
+import { COMPILED as FILE_CODE } from './file-guest.calls.js';
+import { placeCompiled } from '../../../system/guest-code.js';
 import {
     FILE_IMPLIED, SYNCHRONIZE, allows, asksMaximum, fileRights, mappedAccess, openedRights,
 } from './access.js';
@@ -730,6 +732,9 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(name: string) => string | undefined} [environmentVariable]
  *           The process's variable of that name, any case, as it stands now.
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
+ * @property {import('./file-rows.js').FileRows} [fileRows]  the opens the guest reads by itself
+ * @property {() => number | null} [handleTable]  the handles' words (`handle-table.js`)
+ * @property {(bytes: number, faults?: import('./code-arena.js').Faults) => number} [allocateCode]
  * @property {ReturnType<typeof import('./file-reads.js').createFileReads>} [fileReads]  told of
  *     each ReadFile and each write of a file, for a report
  * @property {(record: { path: string, error: number, access: number, share: number,
@@ -1666,7 +1671,10 @@ export function createFileFunctions(host){
     const object = (handle, type)=>{
         try
         {
-            return host.handles.resolve(handle >>> 0, type);
+            const found = host.handles.resolve(handle >>> 0, type);
+            // Every call on a file begins here: its file pointer is the host's from now on.
+            host.fileRows?.taken(found);
+            return found;
         }
         catch (e){
             void e;
@@ -4192,6 +4200,34 @@ export function createFileFunctions(host){
         });
     };
 
+    /** Where each of the guest's own routines went, once bound. @type {Map<string, number>} */
+    const placedRoutines = new Map();
+    /**
+     * An export's guest code (`file-guest.js`), placed once; its trap alone where the guest
+     * reads no file by itself.
+     *
+     * @param {keyof typeof FILE_CODE} name
+     */
+    const inGuest = name=>({ // cold: once an export
+        guestLong: true,
+        guest: (/** @type {import('./sync.js').GuestBuilder} */ builder)=>{
+            const already = placedRoutines.get(name);
+            if (already !== undefined)
+            {
+                return already;
+            }
+            const trap = builder.register(`KERNEL32.dll!${name}`, // cold: once an export
+                { .../** @type {any} */ (table)[name], guest: undefined });
+            const words = host.fileRows && host.allocateCode ? host.handleTable?.() ?? null : null;
+            const at = words === null ? trap : placeCompiled(
+                FILE_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
+                { allocateCode: /** @type {any} */ (host).allocateCode, guest },
+                { HANDLE_WORDS: words });
+            placedRoutines.set(name, at);
+            return at;
+        },
+    });
+
     /** Where a ReadFile's bytes go, none being read: kept for the next.
      * @type {ReturnType<typeof guestTarget> | null} */
     let idleTarget = null;
@@ -4226,6 +4262,7 @@ export function createFileFunctions(host){
             if (type === 'file' && closed?.terms && !host.handles.holds?.(closed))
             {
                 host.fileReads?.closed(closed);
+                host.fileRows?.closed(closed);
                 closed.write && host.fileReads?.writer(closed.node, -1);
             }
             // A directory's hold goes with the last handle of its open.
@@ -6206,12 +6243,14 @@ export function createFileFunctions(host){
          */
         ReadFile: {
             sig: 'BOOL ReadFile(HANDLE, LPVOID, DWORD, LPDWORD lpNumberOfBytesRead, LPOVERLAPPED)',
+            ...inGuest('ReadFile'),
             /** @param {number[]} args */
             handler: ([handle, buffer, length, read, overlapped])=>{
                 const since = performance.now();
+                const moved = wholeAddress(read);
                 // Zeroed before anything is checked, as Windows documents: a
                 // caller that reads the count after a failure reads 0.
-                writeDwordIf(wholeAddress(read), 0);
+                writeDwordIf(moved, 0);
                 if (isStandardHandle(handle >>> 0))
                 {
                     return fail(ERROR_INVALID_HANDLE);
@@ -6244,6 +6283,15 @@ export function createFileFunctions(host){
                     ? host.ports.offsetOf(pointer)
                     : file.position;
                 const count = length >>> 0;
+                const held = pointer === 0 ? host.fileRows?.read(file, at, count, into) ?? -1 : -1;
+                if (held >= 0)
+                {
+                    transferred(handle, file, at, held, moved, 0);
+                    host.fileRows?.give(handle, file);
+                    host.fileReads?.read(file, at, count, into, performance.now() - since, false,
+                        held);
+                    return 1;
+                }
                 // One a parked read still fills is not handed back: the next makes its own.
                 const to = idleTarget ?? guestTarget(guest);
                 idleTarget = null;
@@ -6266,13 +6314,13 @@ export function createFileFunctions(host){
                 let answer;
                 if (typeof reading !== 'number')
                 {
-                    answer = readParked(reading, handle, file, at, count, wholeAddress(read),
+                    answer = readParked(reading, handle, file, at, count, moved,
                         pointer);
                 }
                 else
                 {
                     idleTarget = to;
-                    answer = transferred(handle, file, at, reading, wholeAddress(read), pointer,
+                    answer = transferred(handle, file, at, reading, moved, pointer,
                         reading === 0 && count !== 0);
                 }
                 host.fileReads?.read(file, at, count, into,
@@ -6554,6 +6602,7 @@ export function createFileFunctions(host){
         SetFilePointer: {
             sig: 'DWORD SetFilePointer(HANDLE, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, '
                 + 'DWORD dwMoveMethod)',
+            ...inGuest('SetFilePointer'),
             noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, distance, highPointer, method])=>{
@@ -6594,6 +6643,7 @@ export function createFileFunctions(host){
         SetFilePointerEx: {
             sig: 'BOOL SetFilePointerEx(HANDLE, LARGE_INTEGER liDistanceToMove, '
                 + 'PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)',
+            ...inGuest('SetFilePointerEx'),
             /** @param {number[]} args */
             handler: ([handle, distanceLow, distanceHigh, newPointer, method])=>{
                 const file = object(handle, 'file');
@@ -6669,6 +6719,7 @@ export function createFileFunctions(host){
          */
         GetFileSize: {
             sig: 'DWORD GetFileSize(HANDLE, LPDWORD lpFileSizeHigh)',
+            ...inGuest('GetFileSize'),
             noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, highPointer])=>{
@@ -6686,6 +6737,7 @@ export function createFileFunctions(host){
 
         GetFileSizeEx: {
             sig: 'BOOL GetFileSizeEx(HANDLE, PLARGE_INTEGER lpFileSize)',
+            ...inGuest('GetFileSizeEx'),
             /** @param {number[]} args */
             handler: ([handle, pointer])=>{
                 const file = object(handle, 'file');

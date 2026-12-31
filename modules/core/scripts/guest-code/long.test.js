@@ -409,6 +409,9 @@ const HELD_ELSEWHERE = Object.freeze({
     // A handle's word read through a table its binding places (HANDLE_WORDS).
     'layers/win32/kernel32/sync-guest.js': 'the handle table laid out: '
         + 'kernel32/sync-guest.test.js',
+    // And a file's row it names.
+    'layers/win32/kernel32/file-guest.js': 'the table and its rows laid out: '
+        + 'kernel32/file-guest.test.js',
     // A mutex's block, and kernel32's exports called through tables the binding places.
     'layers/win32/msvcrt/inguest-threads.js': 'a mutex laid out: '
         + 'msvcrt/inguest-threads.test.js',

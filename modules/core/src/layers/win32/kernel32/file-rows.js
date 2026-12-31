@@ -1,0 +1,324 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The open files the guest reads by itself (`file-guest.js`): a few rows in its memory, each a
+ * window of a file and an open's file pointer. An open has one from a near read of the host's until
+ * the host does anything else with it, which takes the row, and the pointer, first (`taken`). A
+ * file being written, by whatever handle, has its windows emptied (`watchWriters`); one that a view
+ * of the program's writes with no call has none.
+ */
+
+import { BASE_HIGH, BASE_LOW, GENERATION, HOST, LENGTH, PLACE, SIZE_HIGH, SIZE_LOW, WINDOW }
+    from './file-guest.js';
+import { guestTarget } from './vfs.js';
+
+const ROWS = 16;
+const ROW_BYTES = 32;
+export const WINDOW_BYTES = 16384;
+/** FILE_NO_INTERMEDIATE_BUFFERING, of a handle's mode. */
+const UNBUFFERED = 0x8;
+
+/** @typedef {{ key?: string, path?: string }} Node  the volume's record of an open file */
+/** @typedef {{ node: Node, position: number, write?: boolean, overlapped?: boolean,
+ *     mode?: number, terms?: { shareWrite?: boolean } }} File */
+/** @typedef {{ at: number, window: number, file: File | null, key: string, base: number,
+ *     length: number, given: boolean, used: number, near: number }} Row  `near`: where it was
+ *     last read */
+
+const nothing = ()=>{};
+
+/** What every open of a file has the same. @param {Node} node */
+const keyOf = node=>node.key ?? node.path ?? '';
+
+/**
+ * @typedef {{ readInto: (node: any, at: number, length: number, put: any) =>
+ *         number | Promise<number>,
+ *     sizeOf?: (node: any) => number | undefined,
+ *     hasWritableView?: (node: any) => boolean }} Files
+ */
+/**
+ * `allocate`: 0 where there is no room. `giveWord`: has a handle's word name a row. `alone`:
+ * whether no other process of the run may write a file, or share an open and its file pointer.
+ *
+ * @param {{ guest: import('../common/guest.js').Guest, files: () => Files, alone: () => boolean,
+ *     compareExchange: (address: number, expected: number, value: number) => number,
+ *     allocate: (bytes: number) => number, giveWord: (handle: number, address: number) => void,
+ *     copy: (to: number, from: number, length: number) => void }} host
+ */
+export function createFileRows({ guest, compareExchange, allocate, files, copy, giveWord, alone }){
+    /** @type {Row[] | null} */
+    let rows = null;
+    let uses = 0;
+    /** `far`: a read by itself; `waits`: its bytes were not here; `beside`: another process of
+     * the run is there; `viewed`: a view of the program's writes the file. */
+    const counts = { given: 0, filled: 0, taken: 0, emptied: 0, far: 0, waits: 0,
+        beside: 0, viewed: 0 };
+    const target = guestTarget(guest);
+    /** Whether the rows are given at all: for a diagnosis, and the gate's other arm. */
+    let on = true;
+
+    /** cold: once. @returns {Row[]} */
+    const place = ()=>{
+        const at = allocate(ROWS * ROW_BYTES + 8);
+        const windows = at === 0 ? 0 : allocate(ROWS * WINDOW_BYTES);
+        if (windows === 0)
+        {
+            return []; // cold: once
+        }
+        // The pair is exchanged at an address of whole eights.
+        const first = Math.ceil(at / 8) * 8;
+        return Array.from({ length: ROWS }, (_, k)=>{ // cold: once
+            const row = first + k * ROW_BYTES;
+            guest.fill(row, 0, ROW_BYTES);
+            guest.set32(row + GENERATION, HOST);
+            guest.set32(row + WINDOW, windows + k * WINDOW_BYTES);
+            // cold: once a row
+            return { at: row, window: windows + k * WINDOW_BYTES, file: null, key: '', base: 0,
+                length: 0, given: false, used: 0, near: 0 };
+        });
+    };
+    /** The host's from now on, its open's pointer as the guest left it. @param {Row} row */
+    const take = row=>{
+        if (!row.given)
+        {
+            return;
+        }
+        row.given = false;
+        counts.taken++;
+        const generation = guest.u32(row.at + GENERATION);
+        // No guest changes it: an exchange under way there finds it another and fails.
+        compareExchange(row.at + GENERATION, generation, (generation | HOST) >>> 0);
+        if (row.file !== null)
+        {
+            row.file.position = row.base + guest.u32(row.at + PLACE);
+        }
+    };
+    /** @param {Row} row */
+    const leave = row=>{
+        take(row);
+        row.file = null;
+        row.length = 0;
+        row.key = '';
+    };
+    /** @param {File} file */
+    const rowOf = file=>{
+        if (rows !== null)
+        {
+            for (let k = 0; k < rows.length; k++)
+            {
+                if (rows[k].file === file)
+                {
+                    return rows[k];
+                }
+            }
+        }
+        return null;
+    };
+    const oldest = ()=>{
+        const all = /** @type {Row[]} */ (rows);
+        let found = all[0];
+        for (let k = 1; k < all.length; k++)
+        {
+            found = all[k].used < found.used ? all[k] : found;
+        }
+        return found;
+    };
+    /** Whether an open may have a row, the reads that may not for another's sake counted.
+     * @param {File} file */
+    const mayRead = file=>{
+        if (!on || file.overlapped === true || ((file.mode ?? 0) & UNBUFFERED) !== 0
+            || file.terms === undefined)
+        {
+            return false;
+        }
+        const isAlone = alone();
+        const isViewed = isAlone && (files().hasWritableView?.(file.node) ?? false);
+        counts.beside += isAlone ? 0 : 1;
+        counts.viewed += isViewed ? 1 : 0;
+        return isAlone && !isViewed;
+    };
+
+    /**
+     * The window from `at` on, as much of it as is here: a read that would wait is not waited for.
+     *
+     * @param {Row} row @param {File} file @param {number} at
+     */
+    const fill = (row, file, at)=>{
+        row.length = 0;
+        target.aim(row.window);
+        const read = files().readInto(file.node, at, WINDOW_BYTES, target.put);
+        if (typeof read !== 'number')
+        {
+            // What comes later is the cache's, and nobody's here.
+            read.catch(nothing);
+            return false;
+        }
+        counts.filled++;
+        row.base = at;
+        row.length = read;
+        return read > 0;
+    };
+
+    return {
+        /** The open is the host's again before the host does anything with it. @param {File} file */
+        taken(file){
+            const row = rowOf(file);
+            row !== null && take(row);
+        },
+        /**
+         * A ReadFile of the host's by way of a window, which the guest's next ones may be from.
+         *
+         * @param {File} file @param {number} at @param {number} count @param {number} to
+         * @returns {number} how many bytes went to the buffer, or -1: read as if there were none
+         */
+        read(file, at, count, to){
+            if (count > WINDOW_BYTES || count === 0 || !mayRead(file))
+            {
+                return -1;
+            }
+            rows ??= place();
+            if (rows.length === 0)
+            {
+                return -1;
+            }
+            let row = rowOf(file);
+            if (row === null)
+            {
+                row = oldest();
+                leave(row);
+                row.file = file;
+                row.key = keyOf(file.node);
+                row.near = -Infinity;
+            }
+            row.used = ++uses;
+            const held = row.length > 0 && at >= row.base && at + count <= row.base + row.length;
+            const isNear = Math.abs(at - row.near) <= WINDOW_BYTES;
+            row.near = at;
+            if (!held && !isNear)
+            {
+                // A read by itself: a window for it alone would cost more than it.
+                counts.far++;
+                row.length = 0;
+                return -1;
+            }
+            if (!held && !fill(row, file, at))
+            {
+                counts.waits++;
+                return -1;
+            }
+            const read = Math.min(count, row.base + row.length - at);
+            copy(to, row.window + at - row.base, read);
+            return read;
+        },
+        /**
+         * The open's next reads are the guest's, from its file pointer on, where a window has it.
+         * @param {number} handle @param {File} file
+         */
+        give(handle, file){
+            const row = rowOf(file);
+            const { position } = file;
+            if (row === null || row.length === 0 || position < row.base
+                || position > row.base + row.length)
+            {
+                return;
+            }
+            const size = files().sizeOf?.(file.node);
+            if (size === undefined)
+            {
+                return;
+            }
+            const { at } = row;
+            guest.set32(at + PLACE, position - row.base);
+            guest.set32(at + BASE_LOW, row.base >>> 0);
+            guest.set32(at + BASE_HIGH, Math.floor(row.base / 2 ** 32));
+            guest.set32(at + LENGTH, row.length);
+            guest.set32(at + SIZE_LOW, size >>> 0);
+            guest.set32(at + SIZE_HIGH, Math.floor(size / 2 ** 32));
+            const generation = guest.u32(at + GENERATION);
+            // Last, by a locked exchange: whoever reads it even reads the rest as it is now.
+            compareExchange(at + GENERATION, generation, (generation + 1) >>> 0);
+            row.given = true;
+            counts.given++;
+            giveWord(handle, at);
+        },
+        /** The open's last handle closed. @param {File} file */
+        closed(file){
+            const row = rowOf(file);
+            row !== null && leave(row);
+        },
+        /** A file is about to be written, or cut: no window of it holds from here on.
+         * @param {Node} node */
+        written(node){
+            if (rows === null)
+            {
+                return;
+            }
+            const key = keyOf(node);
+            for (let k = 0; k < rows.length; k++)
+            {
+                if (rows[k].file !== null && rows[k].key === key)
+                {
+                    take(rows[k]);
+                    rows[k].length = 0;
+                    counts.emptied++;
+                }
+            }
+        },
+        /** Every row is the host's: another process may write from here on. */
+        takeAll(){
+            rows?.forEach(leave); // cold: as a process starts
+        },
+        /** @param {boolean} wanted */
+        turn(wanted){
+            on = wanted;
+            rows?.forEach(leave); // cold: a diagnosis
+        },
+        diagnostics: ()=>counts,
+    };
+}
+
+/** @typedef {ReturnType<typeof createFileRows>} FileRows */
+
+/** cold: a write that waits. @param {Promise<any>} done @param {FileRows} rows @param {Node} node */
+const emptiedAfter = (done, rows, node)=>done.finally(()=>rows.written(node));
+
+/** A change of a volume's that tells the rows of it. @param {any} volume @param {Function} change
+ * @param {FileRows} rows */
+const watched = (volume, change, rows)=>(/** @type {any[]} */ ...args)=>{
+    rows.written(args[0]);
+    const done = change.apply(volume, args);
+    return typeof done?.then === 'function' ? emptiedAfter(done, rows, args[0]) : done;
+};
+
+/**
+ * Has a volume tell the rows of every write of a file and every cut, whoever's: as it begins, and
+ * again as one that waited is done, since a read beside it may have had a window filled.
+ *
+ * @template {{ open: Function, write: Function, truncate: Function, writeOrFetch?: Function,
+ *     rename?: Function }} V
+ * @param {V} volume @param {FileRows} rows @returns {V}
+ */
+export function watchWriters(volume, rows){
+    const { open, rename, write, truncate, writeOrFetch } = volume;
+    volume.write = watched(volume, write, rows);
+    volume.truncate = watched(volume, truncate, rows);
+    volume.writeOrFetch = writeOrFetch && watched(volume, writeOrFetch, rows);
+    volume.open = (/** @type {string} */ path, /** @type {any} */ mode)=>{
+        const node = open.call(volume, path, mode);
+        node && mode?.truncate && rows.written(node);
+        return node;
+    };
+    if (rename)
+    {
+        // An open goes by its file's new name from then on.
+        volume.rename = (/** @type {any[]} */ ...args)=>{
+            rows.takeAll();
+            return rename.apply(volume, args);
+        };
+    }
+    return volume;
+}
