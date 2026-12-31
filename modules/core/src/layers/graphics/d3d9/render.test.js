@@ -3101,7 +3101,8 @@ test('a DXT1 texture with no storage, on a device of ASTC, given the fourth colo
     // Three stops, the last texel of the fourth; and one red all over.
     const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0, 0, 0, 0xc0);
     const red = Uint8Array.of(0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0);
-    const h = harness({ services: { astcTextures: true, takesSources: true } });
+    const h = harness({ services: /** @type {any} */ ({ astcTextures: true,
+        takesSources: true }) });
     const { device, gpu } = h;
     const [from, to] = [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT].map(pool=>{
         /** @type {{ texture?: any }} */
