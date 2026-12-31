@@ -86,6 +86,8 @@ import { createGlCompute, createGlMemory } from './gpu-compute.js';
 import { IMAGE_FORMATS } from './glsl-storage.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { letGoOf } from '../internal/held-bytes.js';
+import { HighestIndices } from '../internal/highest-indices.js';
+import { drewPast } from '../webgpu/internal/gpu-work.js';
 import { createLevelSpill } from './level-spill.js';
 
 /** The formats an image unit binds a texture's storage in: WebGPU's storage formats. */
@@ -7518,6 +7520,39 @@ export function createGpuRenderer(services){
         return true;
     };
 
+    const highest = new HighestIndices();
+    /**
+     * Whether a draw's indices name a vertex that starts past the end of a buffer object it is
+     * read from.
+     *
+     * @param {DrawRequest} request @param {readonly import('./gpu-layout.js').DrawSlot[]} slots
+     * @param {number} max  the highest vertex, where the indices were read
+     * @param {boolean} whole  they were not
+     */
+    const indexPast = (request, slots, max, whole)=>{
+        let most = Infinity;
+        for (let k = 0; k < slots.length; k++)
+        {
+            const { buffer, divisor, base, stride } = slots[k];
+            if (buffer !== 0 && divisor === 0 && stride > 0)
+            {
+                const { size } = /** @type {any} */ (request.bufferObject(buffer));
+                most = Math.min(most, Math.ceil((size - base) / stride) - 1);
+            }
+        }
+        if (!whole)
+        {
+            return max > most;
+        }
+        const { buffer, type, offset } = /** @type {NonNullable<DrawRequest['indices']>} */ (
+            request.indices);
+        const bytes = buffer?.data;
+        const size = type === GL.UNSIGNED_INT ? 4 : type === GL.UNSIGNED_SHORT ? 2 : 1;
+        return buffer !== null && bytes instanceof Uint8Array
+            && highest.past(buffer, buffer.version, stats.frames, bytes, size, offset,
+                request.count, most - (request.baseVertex ?? 0));
+    };
+
     /**
      * Where a draw's slot is bound: instanced, a copy of client memory, or its buffer object.
      * @param {object} context @param {DrawRequest} request
@@ -7773,6 +7808,10 @@ export function createGpuRenderer(services){
         {
             slots[index] = slotBound(context, request, layout.slots[index], from, index,
                 lock, instances, baseInstance, min, max, checks, whole);
+        }
+        if (request.indices && indexPast(request, layout.slots, max, whole))
+        {
+            drewPast('OpenGL', diverge);
         }
         const drawn = scene();
         // A geometry shader reads each primitive's vertices whole, adjacent

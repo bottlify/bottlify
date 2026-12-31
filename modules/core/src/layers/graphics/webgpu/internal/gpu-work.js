@@ -22,6 +22,18 @@ export function sentEarly(why){
     early.set(why, (early.get(why) ?? 0) + 1);
 }
 
+/** Draws with an index past the end of the vertices bound, by the API's name, in this thread. Every
+ * other device reads zeros there; Safari 26 leaves out each draw after it in the pass, with no
+ * word (`tools/run/webkit-probe/index-order.html`, row d). @type {Map<string, number>} */
+const past = new Map();
+
+/** One such draw. @param {string} api @param {(detail: string) => void} say  tells it once */
+export function drewPast(api, say){
+    past.set(api, (past.get(api) ?? 0) + 1);
+    say('a draw had an index past the end of its vertices: in Safari the draws after it in the pass'
+        + ' are lost');
+}
+
 /** Counts a device's work from here on. @param {any} device */
 export function countWork(device){
     const sums = new Float64Array(5);
@@ -71,10 +83,12 @@ export function countWork(device){
     }
     /** On a line, from the start: two reports' difference is what was done between them. */
     const describeWork = ()=>{
-        const reasons = [...early].map(([why, times])=>`${why} ${times}`).join(', ') || 'none';
+        const told = (/** @type {Map<string, number>} */ counts)=>
+            [...counts].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
         return `${sums[PASSES]} passes, ${sums[SUBMITS]} submits, ${sums[WRITES]} writeBuffer of ${
             (sums[WRITTEN] / 2 ** 20).toFixed(1)} MB, ${sums[TEXTURES]} writeTexture; sent before a`
-            + ` frame's end: ${reasons}`;
+            + ` frame's end: ${told(early)}; draws with an index past their vertices:`
+            + ` ${told(past)}`;
     };
     return describeWork;
 }

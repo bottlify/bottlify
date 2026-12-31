@@ -4823,3 +4823,45 @@ test('buffers written now and then over hundreds of frames: every draw has the v
     }
     assert.ok(whole > 1000 && renames > 50, `${whole} read whole, ${renames} renamed`);
 });
+
+test('a draw with an index past the end of its buffer object is told of, its indices read for the'
+    + ' draw or, long unwritten, for this alone', async()=>{
+    for (const still of [false, true])
+    {
+        for (const [last, base, told] of [[2, 0, 0], [3, 0, 1], [2, 1, 1]])
+        {
+            const r = rig();
+            const { context } = r;
+            /** @param {number} target @param {number} bytes @param {number} from */
+            const put = (target, bytes, from)=>{
+                const [name] = context.glGenBuffersARB(1);
+                context.glBindBufferARB(target, name);
+                context.glBufferDataARB(target, bytes, from, GL.STATIC_DRAW);
+            };
+            triangle(r, 0x1000);
+            put(GL.ARRAY_BUFFER, 3 * STRIDE, 0x1000);
+            context.glEnableClientState(GL.VERTEX_ARRAY);
+            context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+            // The buffer's end names a vertex far past: no draw reaches it.
+            r.words(0x2000, [0, 1, 2, 0, 1, last, 999]);
+            put(GL.ELEMENT_ARRAY_BUFFER, 28, 0x2000);
+            const draw = async()=>{
+                context.glDrawElementsBaseVertex(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 12, base);
+                await r.swap();
+            };
+            if (still)
+            {
+                context.glDrawArrays(GL.TRIANGLES, 0, 3);
+                for (let k = 0; k <= STILL_FRAMES; k++)
+                {
+                    await r.swap();
+                }
+                await draw();
+                assert.ok(r.renderer.diagnostics().rangesWhole > 0, 'its indices are not read');
+            }
+            await draw();
+            assert.equal(r.divergences.filter(said=>/index past the end/.test(said)).length,
+                told, `last ${last}, base ${base}, still ${still}`);
+        }
+    }
+});
