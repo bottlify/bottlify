@@ -109,6 +109,18 @@ pub fn leb_length(value: u32) -> usize {
     }
 }
 
+/// The number at the start of `bytes`.
+pub fn number(bytes: &[u8]) -> u32 {
+    let (mut value, mut at) = (0, 0);
+    loop {
+        value |= (bytes[at] as u32 & 0x7f) << (7 * at);
+        if bytes[at] < 0x80 {
+            return value;
+        }
+        at += 1;
+    }
+}
+
 pub fn signed_length(low: i32, high: i32) -> usize {
     let sign = high >> 31;
     let bits = if high == sign { 32 - (low ^ sign).leading_zeros() }
@@ -132,6 +144,54 @@ pub fn table_start(depths: &[i32], fallback: i32, end: usize) -> usize {
         first += 1;
     }
     if first > 4 { first } else { 0 }
+}
+
+/// A bit for each place in a body.
+#[derive(Clone, Copy)]
+pub struct Marks(T<u64>);
+
+impl Marks {
+    const NONE: Marks = Marks(T::none());
+
+    fn new(arena: &mut Arena, places: usize) -> Self {
+        // One word more than the places have: what is taken over may reach into it.
+        Marks(arena.table(places / 64 + 2, 0))
+    }
+
+    #[inline(always)]
+    fn mark(&mut self, place: usize) {
+        self.0[place / 64] |= 1 << (place % 64);
+    }
+
+    fn clear(&mut self, place: usize) {
+        self.0[place / 64] &= !(1 << (place % 64));
+    }
+
+    /// Those of `other` over `count` places from `from`, at `to`, where there are none yet.
+    fn take(&mut self, other: &Marks, from: usize, count: usize, to: usize) {
+        let mut done = 0;
+        while done < count {
+            let (word, bit) = ((from + done) / 64, (from + done) % 64);
+            let some = (count - done).min(64 - bit);
+            let marks = other.0[word] >> bit & (u64::MAX >> (64 - some));
+            let (at, shift) = ((to + done) / 64, (to + done) % 64);
+            self.0[at] |= marks << shift;
+            self.0[at + 1] |= (marks >> 1) >> (63 - shift);
+            done += some;
+        }
+    }
+
+    /// Each place marked below `end`, in order.
+    #[inline(always)]
+    pub fn each(&self, end: usize, mut then: impl FnMut(usize)) {
+        for (k, &word) in self.0.items()[..end / 64 + 1].iter().enumerate() {
+            let mut left = word;
+            while left != 0 {
+                then(64 * k + left.trailing_zeros() as usize);
+                left &= left - 1;
+            }
+        }
+    }
 }
 
 /// The words of the locals a function may have, two bits each: read, written.
@@ -174,6 +234,10 @@ pub struct Body {
     leap_depth: u32,
     pub depth: u32,
     touched: T<u64>,
+    /// A bit a byte of the code: a local's number begins there.
+    pub named: Marks,
+    /// By local, how often the code and its draft name it.
+    pub times: T<u32>,
     /// What the block being written writes, and what it reads before it writes it: a word of
     /// the emitter's each, or none. `must` is what every way through the segment writes.
     pub written: T<Locals>,
@@ -204,7 +268,7 @@ impl Body {
             bytes: T::none(), size: 0, span_start: 0, span_hint: 0, span_call: 0,
             set_end: NOWHERE, set_local: 0, set_constant: None, constant_end: NOWHERE,
             constant: None, push_at: 0, push_end: NOWHERE, if_end: NOWHERE, leap_end: NOWHERE,
-            leap_depth: 0, depth: 0, touched: T::none(), written: T::none(), exposed: T::none(),
+            leap_depth: 0, depth: 0, touched: T::none(), named: Marks::NONE, times: T::none(), written: T::none(), exposed: T::none(),
             must: 0, must_depth: u32::MAX, ranged: false, wide: None,
             hints: Vek::none(), calls: Vek::none(),
         }
@@ -217,7 +281,8 @@ impl Body {
 
     pub fn new(arena: &mut Arena, room: usize, marks: usize) -> Self {
         let bytes = arena.room(room);
-        Body::with(arena, bytes, marks)
+        let times = arena.table(TOUCHED * 32, 0);
+        Body::with(arena, bytes, marks, times)
     }
 
     /// A body its draft, `self`, is written over into, `room` bytes at most. Where the draft's
@@ -225,19 +290,22 @@ impl Body {
     /// what is written never passes what is still to be read.
     pub fn follow(&mut self, arena: &mut Arena, room: usize, marks: usize) -> Self {
         if room > self.bytes.len() {
-            return Body { wide: self.wide, ..Body::new(arena, room, marks) };
+            let bytes = arena.room(room);
+            return Body { wide: self.wide, ..Body::with(arena, bytes, marks, self.times) };
         }
         let from = room - self.size;
         self.bytes.items_mut().copy_within(..self.size, from);
         let shared = self.bytes.part(0, room);
         self.bytes = self.bytes.part(from, self.size);
-        Body { wide: self.wide, ..Body::with(arena, shared, marks) }
+        Body { wide: self.wide, ..Body::with(arena, shared, marks, self.times) }
     }
 
-    fn with(arena: &mut Arena, bytes: T<u8>, marks: usize) -> Self {
+    fn with(arena: &mut Arena, bytes: T<u8>, marks: usize, times: T<u32>) -> Self {
         Body {
             bytes,
             touched: arena.table(TOUCHED, 0),
+            named: Marks::new(arena, bytes.len()),
+            times,
             hints: arena.list(marks),
             calls: arena.list(marks),
             ..Body::none()
@@ -340,6 +408,7 @@ impl Body {
     pub fn span(&mut self, source: &mut Body, end: usize) {
         let start = source.span_start;
         let shift = self.size.wrapping_sub(start);
+        self.named.take(&source.named, start, end - start, self.size);
         self.take(source.bytes.part(start, end - start));
         while source.span_hint < source.hints.n && (source.hints[source.span_hint] as usize) < end {
             self.hints.push(source.hints[source.span_hint].wrapping_add(shift as u32));
@@ -437,7 +506,7 @@ impl Body {
             return self;
         }
         self.push_at = self.size;
-        self.byte(0x20).u32(local);
+        self.name(0x20, local);
         self.push_end = self.size;
         self
     }
@@ -445,7 +514,7 @@ impl Body {
     pub fn set(&mut self, local: u32) -> &mut Self {
         self.touch(local, 3);
         self.set_constant = if self.constant_end == self.size { self.constant } else { None };
-        self.byte(0x21).u32(local);
+        self.name(0x21, local);
         self.set_end = self.size;
         self.set_local = local;
         self
@@ -453,7 +522,15 @@ impl Body {
 
     pub fn tee(&mut self, local: u32) -> &mut Self {
         self.touch(local, 3);
-        self.byte(0x22).u32(local)
+        self.name(0x22, local)
+    }
+
+    #[inline(always)]
+    fn name(&mut self, opcode: u8, local: u32) -> &mut Self {
+        self.byte(opcode);
+        self.named.mark(self.size);
+        self.times[local] += 1;
+        self.u32(local)
     }
 
     /// Takes the last push off, where it is the last thing written: its bytes and how many.
@@ -465,10 +542,23 @@ impl Body {
         let count = self.size - self.push_at;
         out[..count].copy_from_slice(&self.bytes.items()[self.push_at..self.size]);
         self.size = self.push_at;
+        if out[0] == 0x20 {
+            self.named.clear(self.size + 1);
+            self.times[number(&out[1..])] -= 1;
+        }
         self.set_end = NOWHERE;
         self.constant_end = NOWHERE;
         self.push_end = NOWHERE;
         (out, count)
+    }
+
+    /// A push taken off, written again.
+    pub fn put_back(&mut self, (push, count): ([u8; 6], usize)) {
+        if count > 0 && push[0] == 0x20 {
+            self.named.mark(self.size + 1);
+            self.times[number(&push[1..])] += 1;
+        }
+        self.raw(&push[..count]);
     }
 
     /// The value of a global.

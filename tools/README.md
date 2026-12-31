@@ -1335,7 +1335,7 @@ From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run p
 
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
-[`translator/emit-bytes.mjs`](translator/emit-bytes.mjs): `node tools/translator/emit-bytes.mjs [--bits 32|64] [--space GIB] [--warm N] [--top N] [workload...]`
+[`translator/emit-bytes.mjs`](translator/emit-bytes.mjs): `node tools/translator/emit-bytes.mjs [--bits 32|64] [--space GIB] [--warm N] [--top N] [--cork JSON] [--weights FILE] [workload... | --stretch FILE | --exe FILE [--args TEXT]]`
 
 ```
 32-bit in a space game-pc24 game-sse game-x87 lua-x87: written 3832096 B, made 3910254 B; guest code in live regions 114130 B (55228 distinct): 34.3 wasm B a guest byte, 70.8 a distinct one
@@ -1344,7 +1344,25 @@ From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run p
   integer work        791642  20.7%    6.94 a guest byte;  integer.js:callAndReturn 3.1%, integer.js:readOp 3.0%, integer.js:linkedCall 2.2%, integer.js:emitAddress 1.8%
 ```
 
-From `emit-bytes.mjs --bits 32 --space 2 --top 4 lua game (CACHE_VERSION 215), node 24.22.3, Linux x64`. Each byte the emitter writes goes to the innermost function of its call stack that says what it is for (a state field's base goes with the field's read or write); a function of region.js that says nothing passes it on to its caller. "written" close to "made" says the parts add up to the modules: the difference is the module's own sections and the bytes rewritten. The share is of what was written; "a guest byte" divides by the guest code the live regions hold. The functions after each part are its largest, each with its share of the whole. "in a space" is what a Windows process runs, each access through the frame table: about a third more bytes than "flat" (25.8 a guest byte for the same run), so weigh a change there.
+From `emit-bytes.mjs --bits 32 --space 2 --top 4 lua game (CACHE_VERSION 215), node 24.22.3, Linux x64`. Each byte the emitter writes goes to the innermost function of its call stack that says what it is for (a state field's base goes with the field's read or write); a function of region.js that says nothing passes it on to its caller. "written" close to "made" says the parts add up to the modules: the difference is the module's own sections and the bytes rewritten. The share is of what was written; "a guest byte" divides by the guest code the live regions hold. The functions after each part are its largest, each with its share of the whole. "in a space" is what a Windows process runs, each access through the frame table: about a third more bytes than "flat" (25.8 a guest byte for the same run), so weigh a change there. With --weights (`jsc-code.mjs --weights`) each instruction counts for the machine code JavaScriptCore's baseline compiler makes of one on average, and the shares are of that.
+
+### What machine code does JavaScriptCore's baseline compiler (BBQ) make of a run's translated modules, by wasm instruction?
+
+[`translator/jsc-code.mjs`](translator/jsc-code.mjs): `node tools/translator/jsc-code.mjs REPORT.json SEED [--jsc PATH] [--top 30] [--weights FILE]`
+
+```
+947 modules of 954; 4681 functions, 27.51 MiB of wasm, 70.23 of BBQ's machine code: 2.55 bytes a byte
+  GetLocal                       16.07  22.9 %    3632182 of 4.6 bytes
+  SetLocal                        8.12  11.6 %    1571123 of 5.4 bytes
+  Call                            5.89   8.4 %      62442 of 98.9 bytes
+  I32Load                         4.84   6.9 %     454531 of 11.2 bytes
+  I32Store                        3.65   5.2 %     370219 of 10.3 bytes
+  TeeLocal                        2.96   4.2 %     674413 of 4.6 bytes
+  If                              2.70   3.8 %     344241 of 8.2 bytes
+  (a local zeroed at entry)       2.53   3.6 %
+```
+
+From `the live modules of a Doom 3 demo run translated as for Safari (regions of 16 blocks, memory through the frame table), jsc 2.52.6, Linux x64, 2026-12-31`. The engine prints its code under each instruction as it compiles, so this is a count, not an estimate; every function is compiled once, by BBQ alone. A run in Safari holds less of it (functions never entered enough stay in the interpreter) and more (what the optimising compiler replaced waits for a collection), so read the shares and bytes an instruction, not the sum. The machine's own code: arm64 differs from x64. An instruction of 0 bytes was folded into the one that takes its value. The late paths are what lies past a function's end: slow ways and the calls that tier it up.
 
 ### How many times over does a run's translated code hold the same guest code, by executor's layout and over all?
 

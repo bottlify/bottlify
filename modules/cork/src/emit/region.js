@@ -51,6 +51,7 @@ import { FrameFallback } from './module-options.js';
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/flag-bits.js';
 import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
     from '../decode/flag-word.js';
+import { numberLocals } from '../wasm/numbering.js';
 import { EMPTY, LocalTypes, RANGE_GLOBAL, leb128Length, signedLength, tableEnd, tableStart }
     from '../wasm/encoder.js';
 import { ValType } from '../wasm/types.js';
@@ -1828,8 +1829,6 @@ export class RegionEmitter extends Reused {
         {
             this.localTypes.push(this.width.locals[k]);
         }
-        /** The v128 scratch locals the code names, as bits (`vecTempLocal`). */
-        this.vecTemps = 0;
         this.entryTop = entryTop;
         for (let k = 0; k < 3; k++)
         {
@@ -2254,7 +2253,6 @@ export class RegionEmitter extends Reused {
 
     /** One of the three v128 scratch locals. @param {number} which */
     vecTempLocal(which){
-        this.vecTemps |= 1 << which;
         return Local.vec + which;
     }
 
@@ -2407,25 +2405,14 @@ export class RegionEmitter extends Reused {
         }
         this.epilogue();
         this.fillDeferred();
-        this.dropVecTemps();
+        // A test's marks name a local by the number it was written under (`leftUnwritten`).
+        if (import.meta.BOTTLIFY_DIAGNOSTICS === false || !this.context.markUnwritten)
+        {
+            numberLocals(STATE_PARAMS, this.localTypes, this.b.buffer, this.b.length);
+        }
         return this.context.m.function(
             this.context.regionType, this.localTypes, this.b,
             this.selfIndex >= 0 ? { at: this.selfIndex } : undefined);
-    }
-
-    /**
-     * The v128 scratch locals the code never named are declared i32, each in its place. WebKit
-     * compiles a function with a v128 anywhere ahead of its first run, used or not: 4.9 bytes
-     * of a tab a byte of it, where one its interpreter takes costs 1.2.
-     */
-    dropVecTemps(){
-        for (let which = 0; which < 3; which++)
-        {
-            if ((this.vecTemps & 1 << which) === 0)
-            {
-                this.localTypes.set(Local.vec + which - STATE_PARAMS, ValType.i32);
-            }
-        }
     }
 
     // --- control structure bookkeeping ---

@@ -108,8 +108,8 @@ impl Emitter<'_> {
     /// Adds the frame's delta to the address on the stack, under the value to store of the type
     /// `above`.
     pub fn framed(&mut self, above: Option<u8>, displacement: u32) {
-        let (lifted, count) = if above.is_some() && self.armed >= 0 { self.b.lift() } else { ([0; 6], 0) };
-        let top = above.filter(|_| count == 0).map(|kind| self.roster.scratch(kind, false));
+        let lifted = if above.is_some() && self.armed >= 0 { self.b.lift() } else { ([0; 6], 0) };
+        let top = above.filter(|_| lifted.1 == 0).map(|kind| self.roster.scratch(kind, false));
         if let Some(top) = top {
             self.b.set(top);
         }
@@ -117,7 +117,7 @@ impl Emitter<'_> {
         if let Some(top) = top {
             self.b.get(top);
         }
-        self.b.raw(&lifted[..count]);
+        self.b.put_back(lifted);
     }
 
     /// The same under the two values a compare-exchange takes.

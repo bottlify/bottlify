@@ -123,13 +123,11 @@ pub struct SimdState {
     low_locals: [i32; 32],
     /// A fused compare's operands, kept while other instructions use the scratch floats.
     compared: [i32; 4],
-    /// The scratch vectors named, as bits.
-    scratch: u8,
 }
 
 impl SimdState {
     const NONE: SimdState = SimdState { locals: Registers::NONE, written: Registers::NONE,
-        lows: [-1; 16], owed: Registers::NONE, low_locals: [-1; 32], compared: [-1; 4], scratch: 0 };
+        lows: [-1; 16], owed: Registers::NONE, low_locals: [-1; 32], compared: [-1; 4] };
 
     /// Whether the region names any vector register.
     pub fn any(&self) -> bool {
@@ -256,12 +254,6 @@ impl Emitter<'_> {
         self.simd = SimdState { locals, ..SimdState::NONE };
     }
 
-    /// The scratch vectors named, by their place.
-    pub fn scratch_named(&self) -> impl Iterator<Item = usize> + use<> {
-        let named = self.simd.scratch;
-        (0..3).filter(move |which| named >> which & 1 != 0)
-    }
-
     fn vector_state(&mut self, opcode: u32, local: u32, r: u8) {
         let offset = self.cfg.state + self.cfg.at().xmm + 16 * r as u32;
         let b = self.push_state();
@@ -383,8 +375,7 @@ impl Emitter<'_> {
 
     // --- The operands.
 
-    pub fn scratch(&mut self, which: u32) -> u32 {
-        self.simd.scratch |= 1 << which;
+    pub fn scratch(&self, which: u32) -> u32 {
         local::VECTORS + which
     }
 

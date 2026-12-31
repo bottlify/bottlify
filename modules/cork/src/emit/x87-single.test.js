@@ -206,13 +206,13 @@ test('a region compiled for single rounds with no test of its own and leaves whe
     assert.equal(exit.regions, 3);
     assert.equal(view.getFloat64(m.layout.ramBase + DATA + 8, true), Math.fround(1 / 3));
     assert.equal(view.getFloat64(m.layout.ramBase + DATA + 16, true), 1 / 3);
-    // local.get x87Control; i32.const 0x300; i32.and; (i32.eqz;) if: a test of single set,
-    // or of another set.
-    const single = [0x20, 0x23, 0x41, 0x80, 0x06, 0x71, 0x45, 0x04];
-    const other = [0x20, 0x23, 0x41, 0x80, 0x06, 0x71, 0x04];
-    /** @param {Uint8Array} bytes @param {number[]} pattern */
+    // local.get of the control word, whatever its number; i32.const 0x300; i32.and; (i32.eqz;)
+    // if: a test of single set, or of another set.
+    const single = [0x20, null, 0x41, 0x80, 0x06, 0x71, 0x45, 0x04];
+    const other = [0x20, null, 0x41, 0x80, 0x06, 0x71, 0x04];
+    /** @param {Uint8Array} bytes @param {(number | null)[]} pattern */
     const count = (bytes, pattern)=>bytes.reduce((n, _, i)=>n
-        + (pattern.every((byte, k)=>bytes[i + k] === byte) ? 1 : 0), 0);
+        + (pattern.every((byte, k)=>byte === null || bytes[i + k] === byte) ? 1 : 0), 0);
     // fld dword [DATA]; fdiv dword [DATA+4]; fmul dword [DATA+4]; fstp qword [DATA+8]; hlt
     m.write(CODE, [...divide, 0xd8, 0x0d, ...at(DATA + 4), 0xdd, 0x1d, ...at(DATA + 8), 0xf4]);
     const narrow = m.translate(CODE, { narrow: true }).bytes;

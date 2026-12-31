@@ -11,7 +11,7 @@
 use crate::arena::{Arena, Vek, T};
 use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, RangeAt, Wide,
     EMPTY,
-    F64, I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128, LOAD_I64, STORE_I64};
+    F64, I32, I64, LOAD, LOAD_8U, STORE, STORE_8, LOAD_I64, STORE_I64};
 use crate::config::Config;
 use crate::counts::mechanism;
 use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, ZF, Operand};
@@ -22,6 +22,7 @@ use crate::memory::{aligns_any, reads_alone, stores_any};
 use crate::integer::StackRun;
 use crate::mmx::Mmx;
 use crate::module::Module;
+use crate::numbering;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
     Selected, Sources, Values, WindowPlan, looks_at_budget, moves_stack,
     reaches_host};
@@ -1526,10 +1527,11 @@ impl<'a> Emitter<'a> {
         }
         self.b.get(local::T0);
         self.fill_deferred();
-        for which in self.scratch_named() {
-            self.roster.set(local::VECTORS + which as u32, V128);
-        }
-        self.module.function(self.arena, self.roster.kinds().items(), self.b);
+        let mut kinds = self.roster.kinds().t;
+        let count = self.roster.kinds().n;
+        let kept = numbering::number_locals(self.arena, PARAMS as usize,
+            &mut kinds.items_mut()[..count], &mut self.b);
+        self.module.function(self.arena, &kinds.items()[..kept], self.b);
     }
 
     /// Goes on to the next region where the run may: back into the region's own from a copy, else

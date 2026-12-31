@@ -102,7 +102,7 @@
    "wasm/encoder.js toBytes": 176,
    "wasm/encoder.js useImports": 88
   },
-  "room": 17375,
+  "room": 17992,
   "rooms": {
    "emit/memory.js planLoop": 1904,
    "emit/region.js shapedBlocks": 312,
@@ -111,8 +111,7 @@
    "region.js returnsOf": 1539,
    "region.js run": 767,
    "region.js tableOf": 1450,
-   "wasm/encoder.js appendUnsigned": 4163,
-   "wasm/encoder.js declarations": 43,
+   "wasm/encoder.js appendUnsigned": 4823,
    "wasm/encoder.js defined": 1041,
    "wasm/encoder.js exportFunction": 293,
    "wasm/encoder.js exportGlobal": 748,
@@ -227,7 +226,7 @@
    "wasm/encoder.js toBytes": 144,
    "wasm/encoder.js useImports": 72
   },
-  "room": 24146,
+  "room": 25948,
   "rooms": {
    "emit/memory.js planLoop": 2193,
    "emit/memory.js rangesOf": 187,
@@ -237,7 +236,8 @@
    "region.js copy": 748,
    "region.js returnsOf": 703,
    "region.js run": 622,
-   "wasm/encoder.js appendUnsigned": 12284,
+   "wasm/encoder.js appendUnsigned": 13666,
+   "wasm/encoder.js declarations": 420,
    "wasm/encoder.js defined": 905,
    "wasm/encoder.js exportFunction": 293,
    "wasm/encoder.js exportGlobal": 612,

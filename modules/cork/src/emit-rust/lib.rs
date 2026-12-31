@@ -42,6 +42,7 @@ mod long;
 mod memory;
 mod mmx;
 mod module;
+mod numbering;
 mod packed;
 mod places;
 mod plan;
