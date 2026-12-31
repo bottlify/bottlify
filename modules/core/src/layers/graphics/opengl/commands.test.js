@@ -140,15 +140,15 @@ function compared({ bytes, log, table, context }, named, wordAt){
         // A parameter vector is tried with a parameter of each size it takes,
         // and data counted in bytes with a count that is not whole dwords --
         // and, where the pointer may be null, with none.
-        const { choose, count } = entry;
+        const { choose, count, text } = entry;
         const choices = choose
             ? [...choose.cases.map(([value])=>value), GL.OBJECT_PLANE]
-            : entry.nullable ? [DATA, 0] : [undefined];
+            : entry.nullable ? [DATA, 0] : text ? [10, 0xffffffff] : [undefined];
         for (const choice of choices)
         {
             const args = Array.from({ length: entry.args }, (unused, i)=>(i === entry.pointer
                 ? (entry.nullable ? /** @type {number} */ (choice) : DATA)
-                : choose && i === choose.arg ? /** @type {number} */ (choice)
+                : i === choose?.arg || i === text?.length ? /** @type {number} */ (choice)
                     : count && i === count.arg ? 10
                         : count && i === entry.second ? DATA + (10 << count.shift - 1)
                             : wordAt(i)));
@@ -156,7 +156,8 @@ function compared({ bytes, log, table, context }, named, wordAt){
                 ? choose.cases.find(([value])=>value === choice)?.[1] ?? choose.otherwise
                 : count ? (args[entry.pointer ?? 0] === 0 ? 0 : args[count.arg] * (count.times ?? 1)
                     << count.shift)
-                    : entry.bytes ?? 0;
+                    : text ? choice === 10 ? 10 : bytes.indexOf(0, DATA) + 1 - DATA
+                        : entry.bytes ?? 0;
             log.length = 0;
             table[name].handler(args);
             // The entry point hands the context the program's address, the
@@ -465,11 +466,13 @@ test('no call the ring carries leaves anything for the collector on its way to t
         } });
         const names = Object.keys(GL_COMMANDS.COMMANDS);
         const heads = new Map(names.map(name=>{
-            const { count, elements } = GL_COMMANDS.COMMANDS[name];
+            const { count, elements, text } = GL_COMMANDS.COMMANDS[name];
             // As many elements as the copy above holds.
             return [name, count ? Array.from({ length: count.arg + 1 },
                 ()=>64 / (count.times ?? 1) >> count.shift)
-                : elements ? Array.from({ length: elements.count + 1 }, ()=>8) : []];
+                : elements || text
+                    ? Array.from({ length: (elements?.count ?? text?.length ?? 0) + 1 }, ()=>8)
+                    : []];
         }));
         // Every call first, so its sites have met every method, as a game's have.
         for (let round = 0; round < 30; round++)

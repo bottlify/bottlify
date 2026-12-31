@@ -18,8 +18,8 @@ import {
     saveOf, takeHeld, testPointerOf, threadPrologue, wholeCode,
 } from './assemble.js';
 import {
-    COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE,
-    FLAG_SLOW_PATH, FLAG_STALE, GL_ARRAY_BIT, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
+    COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH,
+    FLAG_STALE, GL_ARRAY_BIT, GL_BLOCK, GL_BOUND, GL_DEBUG_CALLBACK, GL_DOUBT, GL_POINTERS,
     GL_TEXTURE_SLOTS, GL_UNITS, GL_UNIT_WORDS, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT,
     WORLD_TYPE,
 } from '../block.js';
@@ -225,6 +225,9 @@ export const RECT_BYTES = 16;
  * @property {{ arg: number, shift: number, most: number, times?: number }} [count]  the
  *     argument counting its elements, `times << shift` bytes each (`times` one where none is
  *     given), at most `most` of them
+ * @property {{ length: number, most: number }} [text]  or else the pointer is a string's, as
+ *     long as that argument says or, of one less than zero, to its terminator, which is copied
+ *     with it: at most `most` bytes, a longer one the host's
  * @property {number} [second]  another pointer, of a function: as many bytes from it, copied
  *     after the first's. `count` counts both: an element's size is one of each
  * @property {{ type: number, fvf: number, count: number, most: number }} [fvfVertices]
@@ -553,7 +556,7 @@ function touchedFirst(shape, sizes, argIndex, width){
  */
 export function commandCode(at, trap, shape, width = I386){
     const { slot, args, pointer = -1, second = -1, bytes = 0, count, choose, vertices, mirror = [],
-        indexedVertices: indexed, elements, arrays = elements !== undefined,
+        indexedVertices: indexed, elements, text, arrays = elements !== undefined,
         draws = false, thread = false, self = false, stale = false, staleDraws = false,
         nullable = false, fresh = false, rects = [] } = shape;
     if (rects.length > 0 && (pointer >= 0 || self || thread))
@@ -571,7 +574,8 @@ export function commandCode(at, trap, shape, width = I386){
     const header = COMMAND.ARGS + 4 * args;
     // A copy counted in bytes need not be whole dwords: the record is rounded
     // up and the tail copied a byte at a time, never read past.
-    const ragged = (count !== undefined && count.shift < 2) || elements !== undefined;
+    const ragged = (count !== undefined && count.shift < 2) || elements !== undefined
+        || text !== undefined;
     /** ESI = the record's length, the copy's bytes in EDX: whole dwords, or rounded up. */
     const recordLength = ragged
         ? [[0x8d, 0xb2, ...imm32(header + 3)], [0x83, 0xe6, 0xfc]] // lea esi, [edx+h+3]; and -4
@@ -589,7 +593,7 @@ export function commandCode(at, trap, shape, width = I386){
     const popped = self ? args - 1 : args;
     // An argument's place on the stack, past the object's own when the record names it first.
     const shift = self ? 1 : 0;
-    if (pointer >= 0 && !count && !choose && !vertices && !shape.fvfVertices
+    if (pointer >= 0 && !count && !choose && !vertices && !text && !shape.fvfVertices
         && (bytes <= 0 || (bytes & 3) !== 0))
     {
         throw new Error(`shadow: a command copies whole dwords, not ${bytes} bytes`);
@@ -789,6 +793,24 @@ export function commandCode(at, trap, shape, width = I386){
             { jcc: 0x75, to: 'out', near: true },                // jne out
             { label: 'sized' },
             [0x81, 0xfa, ...imm32(most)],                        // cmp edx, most
+            { jcc: 0x77, to: 'out', near: true });               // ja out
+    }
+    else if (text)
+    {
+        // EAX is the string: its bytes are looked at here, with nothing held or written yet.
+        sizes.push(
+            argAt([0x8b], EDX, argIndex(text.length)),           // mov edx, [esp+length]
+            [0x85, 0xd2],                                        // test edx, edx
+            { jcc: 0x79, to: 'told' },                           // jns told
+            [0x31, 0xd2],                                        // xor edx, edx
+            { label: 'letter' },
+            [0x83, 0xc2, 0x01],                                  // add edx, 1
+            [0x81, 0xfa, ...imm32(text.most)],                   // cmp edx, most
+            { jcc: 0x77, to: 'out', near: true },                // ja out
+            [0x80, 0x7c, 0x10, 0xff, 0x00],                      // cmp byte [eax+edx-1], 0
+            { jcc: 0x75, to: 'letter' },                         // jne letter
+            { label: 'told' },
+            [0x81, 0xfa, ...imm32(text.most)],                   // cmp edx, most
             { jcc: 0x77, to: 'out', near: true });               // ja out
     }
     else if (count)
@@ -1773,6 +1795,11 @@ const enableMirror = (bit, on)=>[
  * (`drawSources`), so a call it made or refused is accounted for there.
  */
 export const GL_MIRRORS = Object.freeze({
+    /** A message with a function of the program's to show it to is the host's, which calls it. */
+    unheard: Object.freeze([
+        [0x83, 0xb9, ...imm32(GL_DEBUG_CALLBACK), 0x00],         // cmp dword [ecx+disp], 0
+        { jcc: 0x75, to: 'out', near: true },                    // jne out
+    ]),
     /** The array and element buffer bindings; another target changes neither. */
     bind: Object.freeze([
         argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
