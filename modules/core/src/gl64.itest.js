@@ -71,6 +71,14 @@ async function draws(t, executable){
     assert.deepEqual(lines.filter(line=>!line.startsWith('ok   ')), [], text);
     assert.equal(lines.length, 18, `every check was reached:\n${text}`);
     assert.equal(code, 0, text);
+    // The thread's context found behind GS: its calls ride the ring, none of them a crossing.
+    const graphics = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'graphics');
+    const bridge = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge');
+    assert.ok(graphics.metrics.seam.openglCommandCalls >= 25,
+        `${graphics.metrics.seam.openglCommandCalls} calls carried by the ring`);
+    assert.deepEqual(bridge.metrics.byFunction.filter((/** @type {string} */ line)=>
+        /!gl(Vertex2f|Begin|End|MatrixMode|LoadIdentity|Viewport|Clear|ClearColor|DepthRange) /
+            .test(line)), [], 'and none of them crossed');
 
     /** @param {number[]} values */
     const reached = values=>gpu.of('writeBuffer').some((/** @type {any} */ call)=>

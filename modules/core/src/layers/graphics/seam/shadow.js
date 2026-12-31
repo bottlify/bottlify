@@ -66,7 +66,7 @@ import { D3DCREATE_MIXED_VERTEXPROCESSING, RECT_BYTES, usagesOf } from './routin
 import { indexedBytes } from '../d3d8/commands.js';
 import { APART } from './apart.js';
 import { ringTally } from './ring-tally.js';
-import { TEB_GL_CONTEXT } from './routines/assemble.js';
+import { TEB64_GL_CONTEXT, TEB_GL_CONTEXT } from './routines/assemble.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
 import { transformInto } from './structs.js';
 
@@ -111,7 +111,8 @@ export function pointThread(guest, teb, block){
     const ready = block === 0 || (guest.u32(block + SHADOW.COMMANDS) !== 0
         && guest.u32(block + SHADOW.COMMAND_BYTES) !== 0
         && (guest.u32(block + SHADOW.FLAGS) & FLAG_SLOW_PATH) === 0);
-    guest.set32(teb + TEB_GL_CONTEXT, ready ? block : 0);
+    const at = teb + (guest.pointerSize === 8 ? TEB64_GL_CONTEXT : TEB_GL_CONTEXT);
+    guest.set32(at, ready ? block : 0);
     return ready;
 }
 

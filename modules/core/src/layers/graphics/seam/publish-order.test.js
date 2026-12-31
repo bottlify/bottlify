@@ -128,8 +128,9 @@ for (const [label, width, mode] of WIDTHS)
             const lengths = stores(code, mode)
                 .filter(store=>records.includes(store.mem.base) && store.mem.index < 0
                     && store.mem.disp === COMMAND.BYTES);
-            // A parameter's routine writes its record by two roads (`repeatCode`).
-            assert.equal(lengths.length, /Parameter4f/.test(name) ? 2 : 1,
+            // A parameter's routine writes its record by two roads where it leaves out what the
+            // context holds already (`repeatCode`), which a 64-bit process's does not.
+            assert.equal(lengths.length, width === I386 && /Parameter4f/.test(name) ? 2 : 1,
                 `${name}: a store of the length for each road to a record`);
             assert.ok(lengths.every(store=>store.op === 'xchg'),
                 `${name}: the length is published with xchg`);
