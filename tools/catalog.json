@@ -53,7 +53,7 @@
    "kind": "instrument",
    "browser": true,
    "question": "Does the Rust Direct3D 9 draw the same bytes as the JavaScript device, scene by scene?",
-   "command": "node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs",
+   "command": "node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] [--software]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs",
    "tests": [
     "tools/run/d3d9-core.test.mjs",
     "tools/run/rust-d3d9-ati.test.mjs",
@@ -3223,6 +3223,15 @@
    "question": "What a thread did with its time by its CPU profile: worked, waited in a spin, slept in a wait, by who asked for it, or was idle. In every profile's report; a wait under a name it does not know fails its test.",
    "tests": [
     "tools/lib/thread-time.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/known-differences.mjs",
+   "category": "lib",
+   "kind": "library",
+   "question": "Which scenes the Rust and the JavaScript Direct3D 9 are known to draw apart, on which adapter and by how much, so that `d3d9-compare.mjs` fails on any other",
+   "tests": [
+    "tools/lib/known-differences.test.js"
    ]
   },
   {

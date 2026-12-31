@@ -104,7 +104,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
         const image = { id, width, height, d, gpu: null, view: null, kind, levels, faces,
             gpuLevels, autoGen, mipFilter,
-            usage, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
+            usage, pool, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
             none: fmt === 1280070990,
             gpuFormat: meta[8], outputUnit: meta[12] ? core.converted_unit(meta[12]) : 0,
             unit: meta[10], block: meta[9], convert: meta[12], refs: 1, lod: 0,
@@ -1150,6 +1150,32 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             destroyTexture(superseded.pop());
         }
     }
+    /**
+     * A device's images on the GPU by their kind, for a report: how many, how many a command read
+     * in the last sixty submits, and how many have a surface of theirs held.
+     */
+    function held(){
+        /** @type {Map<string, number[]>} */
+        const kinds = new Map();
+        for (const t of [...images.values(), ...surfaces.values()])
+        {
+            if (!t.gpu || t.parent || t === fallback.color || t === fallback.depth)
+            {
+                continue;
+            }
+            const kind = `${t.format} ${t.gpu.width}x${t.gpu.height}m${t.gpuLevels - t.base}`
+                + ` pool ${t.pool} usage ${t.usage}`;
+            const counts = kinds.get(kind) ?? [0, 0, 0];
+            counts[0]++;
+            counts[1] += Number(kept - t.read <= 60);
+            counts[2] += Number(t.refs > 1);
+            kinds.set(kind, counts);
+        }
+        const most = [...kinds].sort((a, b)=>b[1][0] - a[1][0]).slice(0, 12);
+        return `a device holds ${most.map(([kind, [count, lately, surfaced]])=>
+            `${kind}: ${count}, read lately ${lately}, by a surface ${surfaced}`).join(', ')
+            || 'no image'}`;
+    }
     function dispose(){
         submitted();
         for (const t of blanks.values())
@@ -1175,7 +1201,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         layouts.clear();
         samplers.clear();
     }
-    return { api, fixedBinding, binding, dispose, submitted, takenOut,
+    return { api, fixedBinding, binding, dispose, held, submitted, takenOut,
         /** @param {any} next @param {any} z */
         reset(next, z){
             for (const [id, t] of surfaces)

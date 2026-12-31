@@ -11,6 +11,7 @@ import { commandSlot } from '../d3d9/commands.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { testScratch } from '../../cache/testing.fixture.js';
+import { spentLine } from './adapter.mjs';
 import { createHere } from './live/twin.fixture.mjs';
 
 const POSITION_COLOUR = 0x42;
@@ -220,6 +221,87 @@ for (const left of ['discarded', 'let go of'])
         assert.deepEqual(bound, (left === 'discarded' ? [0, 1, 2] : [0]).map(whole));
     });
 }
+
+test('runs of calls into the same targets are one pass, whatever the targets are', ()=>{
+    const SIZE = 64, COLOUR = 21, COLOUR_B = 22, DEPTH = 23, PICTURE = 24, LEVEL = 25;
+    const D24S8 = 75, AS_TARGET = 1;
+    for (const [what, colours, depth] of /** @type {[string, number[], number | null][]} */ ([
+        ['the device\'s own', [], null],
+        ['a depth surface of the program\'s', [], DEPTH],
+        ['a plain target', [COLOUR], null],
+        ['a plain target, its own depth', [COLOUR], DEPTH],
+        ['a plain target with no depth', [COLOUR], 0],
+        ['a texture\'s level, its own depth', [LEVEL], DEPTH],
+        ['two targets', [COLOUR, COLOUR_B], DEPTH],
+    ]))
+    {
+        const gpu = createFakeDevice();
+        const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), SIZE, SIZE,
+            { recordedPackets: true, batchSubmits: true });
+        const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
+            const words = Uint32Array.from(calls.flat());
+            probe.input.set(new Uint8Array(words.buffer));
+            assert.equal(probe.replay(words.byteLength, objects), calls.length);
+        };
+        probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
+        probe.lock(BUFFER, 0, 96, 0).fill(1);
+        probe.unlock(BUFFER);
+        probe.createRenderTarget(COLOUR, SIZE, SIZE, A8R8G8B8);
+        probe.createRenderTarget(COLOUR_B, SIZE, SIZE, A8R8G8B8);
+        probe.createDepthStencilSurface(DEPTH, SIZE, SIZE, D24S8);
+        probe.createTexture(PICTURE, SIZE, SIZE, 1, AS_TARGET, A8R8G8B8, 0);
+        probe.getSurfaceLevel(LEVEL, PICTURE, 0);
+        colours.forEach((id, slot)=>play([id], record('SetRenderTarget', slot, 0)));
+        if (depth !== null)
+        {
+            play([depth], record('SetDepthStencilSurface', 0));
+        }
+        play([BUFFER], record('SetFVF', POSITION_COLOUR), record('SetStreamSource', 0, 0, 0, 16));
+        for (let run = 0; run < 8; run++)
+        {
+            play([], record('DrawPrimitive', TRIANGLES, 0, 1));
+        }
+        probe.flush();
+        const passes = gpu.calls.filter((/** @type {any} */ one)=>one.op === 'beginRenderPass');
+        assert.equal(passes.length, 1, what);
+        assert.deepEqual(gpu.errors, [], what);
+    }
+});
+
+test('a report says what ended each pass, and what images a device holds and still reads', ()=>{
+    const gpu = createFakeDevice();
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { recordedPackets: true, batchSubmits: true });
+    const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
+        const words = Uint32Array.from(calls.flat());
+        probe.input.set(new Uint8Array(words.buffer));
+        assert.equal(probe.replay(words.byteLength, objects), calls.length);
+    };
+    const cleared = ()=>Number(/ Clear (\d+)/.exec(spentLine())?.[1] ?? 0);
+    const before = cleared();
+    probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
+    probe.lock(BUFFER, 0, 96, 0).fill(1);
+    probe.unlock(BUFFER);
+    probe.createRenderTarget(TEXTURE, 32, 16, A8R8G8B8);
+    probe.createRenderTarget(INDICES, 8, 8, A8R8G8B8);
+    play([BUFFER], record('SetFVF', POSITION_COLOUR), record('SetStreamSource', 0, 0, 0, 16),
+        record('DrawPrimitive', TRIANGLES, 0, 1), record('Clear', 0, 0, 1, 0, 0, 0));
+    probe.flush();
+    assert.equal(cleared() - before, 1);
+    const kind = /a device holds [^;]*bgra8unorm 32x16m1 pool 0 usage 1: 1, read lately (\d)/;
+    play([TEXTURE, 0], record('SetRenderTarget', 0, 0), record('SetDepthStencilSurface', 0),
+        record('DrawPrimitive', TRIANGLES, 0, 1));
+    assert.equal(kind.exec(spentLine())?.[1], '1');
+    play([INDICES], record('SetRenderTarget', 0, 0));
+    for (let k = 0; k < 62; k++)
+    {
+        play([], record('Clear', 0, 0, 1, k, 0, 0));
+        probe.flush();
+    }
+    assert.equal(kind.exec(spentLine())?.[1], '0', 'held, and read by nothing for sixty submits');
+    probe.destroy();
+    assert.doesNotMatch(spentLine(), kind);
+});
 
 test('bytes of a buffer let go of before anything was drawn from it go nowhere', ()=>{
     const gpu = createFakeDevice();
