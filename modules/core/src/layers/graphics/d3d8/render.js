@@ -7457,10 +7457,8 @@ export function createRenderer(options){
         // cold: only of what could not be lent.
         for (const record of roster)
         {
-            const { base, width, height, depth = 1, levels, faces, format } = record;
-            const bytes = faces * (chainBytes(format, width, height, depth, levels) + 16);
-            if (record.dirtyLevels.size > 0 && !record.texture.destroyed
-                && base < address + length && base + bytes > address)
+            if (record.dirtyLevels.size > 0 && record.base < address + length
+                && record.base + record.bytes > address && !record.texture.destroyed)
             {
                 try
                 {
@@ -12037,7 +12035,12 @@ export function createRenderer(options){
             const target = ((desc.usage ?? 0) & (D3DUSAGE.RENDERTARGET | D3DUSAGE.DEPTHSTENCIL))
                 !== 0 || FORMAT_INFO[desc.format]?.depth === true;
             const entry = {
-                gpu: null, dirty: !target, base: 0, levels, faces, texture, gpuLevels,
+                gpu: null, dirty: !target, base: 0,
+                // Where `takeUpAt` looks for it, over every texture there is: counted once, as a
+                // level's first frame asks thousands of times.
+                bytes: faces * (chainBytes(desc.format, desc.width, desc.height, desc.depth ?? 1,
+                    levels) + 16),
+                levels, faces, texture, gpuLevels,
                 autogen: gpuLevels > levels,
                 volume: texture.volume === true,
                 // A render-target texture is written by the GPU as well as
