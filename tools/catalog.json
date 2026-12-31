@@ -159,6 +159,7 @@
     "tools/run/d3d9-moves-compare.mjs",
     "tools/run/d3d9-moves-page.mjs",
     "tools/run/d3d9-multiply-scenes.mjs",
+    "tools/run/d3d87-page.mjs",
     "tools/run/d3d9-page.mjs",
     "tools/run/d3d9-post-many-compare.mjs",
     "tools/run/d3d9-post-many-page.mjs",

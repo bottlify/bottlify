@@ -12,10 +12,13 @@ import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 
+const legacy = process.argv.includes('--legacy');
+const page = legacy ? './d3d87-page.mjs' : './d3d9-page.mjs';
 const batchSubmits = process.argv.includes('--batch-submits');
 const run = "import('/compare.js').then(m=>m.run(" + batchSubmits + '))';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
-    entryPoints: [fileURLToPath(new URL('./d3d9-page.mjs', import.meta.url))] });
+    external: ['node:fs/promises'],
+    entryPoints: [fileURLToPath(new URL(page, import.meta.url))] });
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
 /** @type {Map<string, any[]>} */
