@@ -1007,6 +1007,11 @@ class Dispatcher {
             bytes = this.memory.window(address, span);
         }
         catch (e){
+            // Out on the disk, read for a report: what else the report says is told all the same.
+            if (/** @type {any} */ (e)?.name === 'NotInMemory')
+            {
+                return 'not read: its page is not in memory';
+            }
             if (!isGuestRaise(e))
             {
                 throw e;
