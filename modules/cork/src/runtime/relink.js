@@ -1092,6 +1092,20 @@ export function createRelink(state){
      * @param {RegionRecord} record */
     const isCold = record=>rt.entered.coldFor(record.entry, COLD_WINDOWS)
         && rt.goneRegions.times(record) === 0;
+    /** The guest code of a module's regions as it is summed, and of those that run; -Infinity in
+     * all where one is not to be moved. */
+    const guestIn = { all: 0, hot: 0 };
+    /** @param {RegionRecord} record */
+    const addGuest = record=>{
+        if (record.linked !== true || record.staysPut === true)
+        {
+            guestIn.all = -Infinity;
+            return;
+        }
+        const bytes = rt.facts.guestBytes(record.facts);
+        guestIn.all += bytes;
+        guestIn.hot += isCold(record) ? 0 : bytes;
+    };
     /** The share of a module's code that is cold or no region's, by the guest code of its regions;
      * 0 where it may not be gathered anew. @param {Held} held */
     const goneShare = held=>{
@@ -1099,24 +1113,12 @@ export function createRelink(state){
         {
             return 0;
         }
-        let all = 0, hot = 0;
-        // cold: once a window, and as a module is thinned
-        for (const record of held.records)
-        {
-            if (record.linked !== true || record.staysPut === true)
-            {
-                return 0;
-            }
-            let bytes = 0;
-            for (const [start, end] of rt.facts.spans(record.facts))
-            {
-                bytes += end - start;
-            }
-            all += bytes;
-            hot += isCold(record) ? 0 : bytes;
-        }
-        // With nothing that runs it goes by itself (`evictCold`).
-        return hot === 0 ? 0 : 1 - hot / all * Math.min(1, held.records.size / held.functions);
+        guestIn.all = guestIn.hot = 0;
+        held.records.forEach(addGuest);
+        const { all, hot } = guestIn;
+        // With nothing that runs it goes by itself (`evictCold`), and one not gathered not at all.
+        return hot === 0 || all < 0 ? 0
+            : 1 - hot / all * Math.min(1, held.records.size / held.functions);
     };
     /** What was held as the last of them began, -1 where its answer was looked at. */
     let thinFrom = -1;

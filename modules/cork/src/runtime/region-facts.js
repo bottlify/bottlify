@@ -15,8 +15,8 @@ import { Tables } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT } from './paged-words.js';
 import { CLOSED as RECORD_CLOSED, LABELS as RECORD_LABELS, countOf, placeOf }
     from './record-words.js';
-import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, hashOfWords, holdsIn, listOf, one, pagesBy,
-    partAt, spansOf } from './region-words.js';
+import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, endAt, hashOfWords, holdsIn, listOf, one,
+    pagesBy, partAt, spansOf } from './region-words.js';
 import { SUMMARY_PARTS } from './summary-words.js';
 import { createWordRuns } from './word-runs.js';
 
@@ -133,6 +133,17 @@ export function createRegionFacts(run){
         spans(facts){
             const at = facts & PAGE_MASK;
             return spansOf(wordsAt(facts), at, at + HEADER);
+        },
+        /** The guest bytes in its blocks, those in two of them twice. @param {number} facts */
+        guestBytes(facts){
+            const words = wordsAt(facts);
+            const at = facts & PAGE_MASK;
+            let bytes = 0;
+            for (let k = at + HEADER, end = k + 2 * words[at + BLOCKS]; k < end; k += 2)
+            {
+                bytes += endAt(words, k) - words[k];
+            }
+            return bytes;
         },
         /** @param {number} facts */
         blocks: facts=>wordsAt(facts)[(facts & PAGE_MASK) + BLOCKS],

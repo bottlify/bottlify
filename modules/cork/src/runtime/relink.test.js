@@ -150,7 +150,7 @@ test('a cold module there is no room to gather anew is weighed once a window, no
         nowMs: ()=>now, regions: new Set(), counts: {}, heldModules: new Map([[0, held]]),
         // The first alone runs.
         entered: { coldFor: (/** @type {number} */ entry)=>entry > 0 }, goneRegions: { times: ()=>0 },
-        facts: { spans: ()=>(spans++, [[0, 16]]) } });
+        facts: { guestBytes: ()=>(spans++, 16) } });
         const looks = ()=>{
             const before = spans;
             for (let k = 0; k < 50; k++)
@@ -167,3 +167,24 @@ test('a cold module there is no room to gather anew is weighed once a window, no
         assert.equal(looks(), once);
         assert.equal(held.records.size, 8, 'nothing let go for a module that did not come');
     });
+
+test('the modules held are weighed for what of them is cold with nothing made', async()=>{
+    const held = Array.from({ length: 100 }, (_, i)=>({ functions: 12, since: 0, bytes: 100,
+        records: new Set(Array.from({ length: 12 }, (_unused, k)=>({ entry: i * 12 + k,
+            linked: true, facts: k }))) }));
+    let now = 0;
+    const { relinkStep } = createRelink({ settings: { mergeAfter: 0, relinkAfter: 0, deadShare: 0,
+        coldShare: 0.75, enteredMs: 1000, relinkRegions: 512, relinkLive: 40 }, codeShared: null,
+    table: null, layout: {}, corkRetired: 0, modulePublishedAt: 0, translatorReady: ()=>true,
+    holding: ()=>false, nowMs: ()=>now, regions: new Set(), counts: {},
+    heldModules: new Map(held.map((one, i)=>[i, one])),
+    // Half of each runs: none is thinned.
+    entered: { coldFor: (/** @type {number} */ entry)=>(entry & 1) === 0 },
+    goneRegions: { times: ()=>0 },
+    facts: { guestBytes: (/** @type {number} */ facts)=>16 + facts } });
+    const bytes = await bytesPerCall(()=>{
+        now += 5000;
+        assert.equal(relinkStep(null), false);
+    }, { calls: 2000 });
+    assert.ok(bytes < 200, `${bytes.toFixed(0)} bytes a window for ${held.length} modules`);
+});
