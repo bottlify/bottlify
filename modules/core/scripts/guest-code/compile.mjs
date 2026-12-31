@@ -1198,6 +1198,42 @@ class FunctionCompiler {
         }
     }
 
+    /**
+     * What `@faults host` in the comment asks for: an access violation anywhere in the function
+     * begins the call anew at the host's, as it was made. The way there is the jump to the trap,
+     * past the frame's taking down; a parameter written over would be another call.
+     *
+     * @param {number | undefined} jump  where the trap's place in that jump is
+     */
+    faultsOf(jump){
+        if (!/@faults\s+host\b/.test(this.doc))
+        {
+            return {};
+        }
+        const names = new Set(this.node.params.slice(1).map((/** @type {any} */ { name })=>name));
+        const visit = (/** @type {any} */ node)=>{
+            if (node === null || typeof node !== 'object')
+            {
+                return;
+            }
+            const to = node.type === 'AssignmentExpression' ? node.left
+                : node.type === 'UpdateExpression' ? node.argument : null;
+            if (to?.type === 'Identifier' && names.has(to.name))
+            {
+                this.fail(node, `${to.name} is written, and @faults host begins the call anew`);
+            }
+            Object.values(node).forEach(visit);
+        };
+        visit(this.node.body);
+        if (jump === undefined || this.callees.size > 0 || this.calls)
+        {
+            this.fail(this.node, '@faults host is of a function that answers host() and calls'
+                + ' no other');
+        }
+        return { faults: [{ from: 0, to: jump - 1, at: jump - 1,
+            args: this.long ? Math.min(4, names.size) : 0, heard: 'unheard' }] };
+    }
+
     /** @returns {CompiledFunction} */
     compile(){
         this.checkExchanged();
@@ -1513,6 +1549,7 @@ class FunctionCompiler {
             name, convention, params: types, returns: this.declaredReturns, uses, code,
             sig: prototypeOf(doc, { name, params: types, returns: this.declaredReturns }),
             ...this.hostUsed ? { host: /** @type {number} */ (out.offsets.get('hostJump')) } : {},
+            ...this.faultsOf(out.offsets.get('hostJump')),
             ...placedTables(out.placed, this.calledAt(out)),
         };
     }
@@ -1710,6 +1747,7 @@ class FunctionCompiler {
         return {
             name, convention, params: types, returns: this.declaredReturns, uses, code,
             ...this.hostUsed ? { host: /** @type {number} */ (out.offsets.get('hostJump')) } : {},
+            ...this.faultsOf(out.offsets.get('hostJump')),
             ...placedTables(out.placed, this.calledAt(out)),
             // No stack moved and nothing the caller keeps changed: what an
             // unwinder with no unwind data for the code takes it to be.

@@ -2225,7 +2225,8 @@ export function createWin32Module(){
                 /** @param {number} bytes @param {any} [options] */
                 allocate: (bytes, options)=>allocator.allocate(bytes, options),
                 /** @param {number} bytes */
-                allocateCode: bytes=>placeCode(bytes),
+                /** @param {number} bytes @param {import('./kernel32/code-arena.js').Faults} [faults] */
+                allocateCode: (bytes, faults)=>placeCode(bytes, true, faults),
                 /** @param {number} bytes */
                 allocateTable: bytes=>placeTable(bytes),
                 /** @param {number} address */
@@ -2776,7 +2777,7 @@ export function createWin32Module(){
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
                 currentThread: callerThread,
-                routineOf: address=>modules.routineOf?.(address) ?? null,
+                routineOf: address=>modules.routineOf?.(address) ?? placeCode.placeOf(address),
                 instructionAt: cpuRegisters.instructionAt,
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),

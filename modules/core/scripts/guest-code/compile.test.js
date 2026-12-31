@@ -1530,6 +1530,33 @@ test('a plain store to either dword a pair is taken by is refused', ()=>{
     }
 });
 
+test('@faults host: a fault anywhere in the function begins the call anew at its jump to the trap;'
+    + ' no parameter may be written, nor another function called', async()=>{
+    const source = (/** @type {string} */ body)=>`
+/**
+ * @guestCode stdcall
+ * @faults host
+ * @param {Guest} guest @param {ptr} to @param {ptr} from @param {u32} count
+ * @returns {u32}
+ */
+export function taken({ copyUp, host }, to, from, count){
+    ${body}
+}
+`;
+    const whole = 'if (count > 64)\n    {\n        return host();\n    }\n'
+        + '    copyUp(to, from, count);\n    return 1;';
+    const { compiled, long } = await load(source(whole));
+    for (const [made, args] of /** @type {[any, number][]} */ ([[compiled.taken, 0],
+        [long.taken, 3]]))
+    {
+        const at = made.host - 1;
+        assert.equal(made.code[at], 0xe9, 'the jump itself');
+        assert.deepEqual(made.faults, [{ from: 0, to: at, at, args, heard: 'unheard' }]);
+    }
+    refused(source('count = 1;\n    return host();'), /count is written, and @faults host/);
+    refused(source('copyUp(to, from, count);\n    return 1;'), /answers host\(\)/);
+});
+
 test('pointerBytes: 4 in the i386 and 8 in the x86-64, a constant of each; an if on it keeps only'
     + ' the way it takes', async()=>{
     const source = (/** @type {string} */ condition)=>`

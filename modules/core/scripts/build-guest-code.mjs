@@ -285,6 +285,12 @@ export function render(from, functions, refused, binary = false){
         {
             lines.push(`        host: ${fn.host},`);
         }
+        if (fn.faults !== undefined)
+        {
+            lines.push(`        faults: [${fn.faults.map(({ from: first, to, at, args, heard })=>
+                `{ from: ${first}, to: ${to}, at: ${at}, args: ${args}, heard: '${heard}' }`)
+                .join(', ')}],`);
+        }
         if (fn.leaf !== undefined)
         {
             lines.push(`        leaf: ${fn.leaf},`);

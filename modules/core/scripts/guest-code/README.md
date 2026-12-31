@@ -85,6 +85,10 @@ export function D3DXVec2Normalize({ f32, setF32 }, out, v){ ... }
   undone, so the code goes to the host before it writes. A structure is written in the guest
   only where no byte of it can fault - `GetCursorPos`: the calling thread's own stack, by the
   bounds in its block - and any other pointer is the host's to judge.
+- **A fault that is not the program's**: `@faults host` in the comment has an access violation
+  anywhere in the function begin the call anew at the host's handler, as it was made
+  (`kernel32/routine-faults.js`): what may be written there is then the host's to say. It is
+  refused in a function that writes a parameter or calls another.
 - **The x87 environment**: `controlWord()`, `statusWord()`, `setControlWord()` and
   `clearExceptions()`.
 
