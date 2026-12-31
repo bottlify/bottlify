@@ -782,6 +782,7 @@ export function createDeviceRings(ringAt){
 /**
  * @typedef {Object} ShadowTexture
  * @property {number} levels
+ * @property {boolean} [cube]
  *
  * @typedef {Object} ShadowLevel  A level the guest locks (`attachLevel`).
  * @property {{ refCount: number, destroyed?: boolean }} level  the surface or volume

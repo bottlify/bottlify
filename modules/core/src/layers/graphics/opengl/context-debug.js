@@ -112,7 +112,8 @@ const SEVERITIES = new Set([DEBUG.SEVERITY_HIGH, DEBUG.SEVERITY_MEDIUM, DEBUG.SE
  *     ids: ReadonlySet<number> | null, enabled: boolean }} DebugRule
  */
 
-/** @returns {DebugMessage} a group's, to be written by each pushed at its depth */
+/** @returns {DebugMessage} a group's, to be written by each pushed at its depth.
+ * cold: once a depth. */
 const newGroup = ()=>({ source: 0, type: DEBUG.TYPE_PUSH_GROUP, id: 0,
     severity: DEBUG.SEVERITY_NOTIFICATION, text: '' });
 

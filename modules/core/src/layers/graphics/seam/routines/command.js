@@ -798,6 +798,8 @@ export function commandCode(at, trap, shape, width = I386){
     else if (text)
     {
         // EAX is the string: its bytes are looked at here, with nothing held or written yet.
+        // cold: a routine is assembled once.
+        const most = [0x81, 0xfa, ...imm32(text.most)];
         sizes.push(
             argAt([0x8b], EDX, argIndex(text.length)),           // mov edx, [esp+length]
             [0x85, 0xd2],                                        // test edx, edx
@@ -805,12 +807,12 @@ export function commandCode(at, trap, shape, width = I386){
             [0x31, 0xd2],                                        // xor edx, edx
             { label: 'letter' },
             [0x83, 0xc2, 0x01],                                  // add edx, 1
-            [0x81, 0xfa, ...imm32(text.most)],                   // cmp edx, most
+            most,                                                // cmp edx, most
             { jcc: 0x77, to: 'out', near: true },                // ja out
             [0x80, 0x7c, 0x10, 0xff, 0x00],                      // cmp byte [eax+edx-1], 0
             { jcc: 0x75, to: 'letter' },                         // jne letter
             { label: 'told' },
-            [0x81, 0xfa, ...imm32(text.most)],                   // cmp edx, most
+            most,                                                // cmp edx, most
             { jcc: 0x77, to: 'out', near: true });               // ja out
     }
     else if (count)
