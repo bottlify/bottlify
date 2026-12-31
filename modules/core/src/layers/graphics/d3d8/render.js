@@ -60,7 +60,7 @@ import {
     isCompressed, surfaceBytes, surfacePitch,
 } from './constants.js';
 import { FVF, POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { D3DLOCK_NO_DIRTY_UPDATE, chainBytes, levelExtent } from '../d3d9/resources.js';
+import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../d3d9/resources.js';
 import { D3DRS as D3DRS9, sampledOnes } from '../d3d9/constants.js';
 import { resourceId } from '../webgpu/internal/bindings.js';
 import { KeptBlock, UniformBlock } from '../webgpu/internal/kept-block.js';
@@ -6337,6 +6337,8 @@ export function createRenderer(options){
         {
             top.volume.release();
             entry.base = top.volume.base;
+            // The top level's: each lies by itself, and one lower is read at the draw to come.
+            entry.bytes = top.volume.slicePitch * levelExtent(entry.depth, 0);
         }
     };
 
@@ -7089,7 +7091,7 @@ export function createRenderer(options){
         const depth = levelExtent(record.depth, level);
         // Handed over whole or not at all: not, nobody wrote it since the GPU had it.
         const has = handed?.(volume.base, volume.slicePitch * depth) ?? HANDED.ALL;
-        if (has === HANDED.NONE && !record.dirtyLevels.unsent(place))
+        if (has === HANDED.NONE && (early || !record.dirtyLevels.unsent(place)))
         {
             return;
         }
@@ -7102,6 +7104,7 @@ export function createRenderer(options){
         record.format);
         tookIn?.(volume.base, volume.slicePitch * depth);
         (record.written ??= new Set()).add(level);
+        early && record.dirtyLevels.sent(place);
     };
 
     /**
@@ -7113,6 +7116,10 @@ export function createRenderer(options){
      */
     const nobodyWrote = (levels, place, has)=>has === HANDED.NONE && levels.fresh(place)
         && levels.unsent(place);
+
+    /** Whether what goes up is taken ahead of the draw that reads it (`takeUpAt`): what nobody
+     * handed over yet is left for that draw, which its bytes go with. */
+    let early = false;
 
     /** What a level is asked for into. */
     const volumeHeld = { volume: /** @type {any} */ (null) };
@@ -7326,6 +7333,7 @@ export function createRenderer(options){
             // further still -- follows the same choice.
             const keepsBlocks = keepsBlocksOf(gpuFormat);
             const { dirtyLevels } = record;
+            early = !drawn;
             try
             {
                 for (let subresource = dirtyLevels.next(0); subresource >= 0;
@@ -7346,6 +7354,12 @@ export function createRenderer(options){
                     // there, which is what a real device does with such a level.
                     const base = texture.levelBase(face, level);
                     const pitch = texture.levelPitch(level);
+                    if (early && !record.anew && handed?.(base, isCompressed(record.format)
+                        ? surfaceBytes(record.format, width, height) : height * pitch)
+                        === HANDED.NONE)
+                    {
+                        continue;
+                    }
                     const part = dirtyLevels.part(subresource);
                     if (part && isCompressed(record.format) && part.bottom > part.top
                         && part.bottom <= height && !dumpDraws)
@@ -7369,6 +7383,7 @@ export function createRenderer(options){
                         tookIn?.(start, rows * stride);
                         level === 0 && markMips(record);
                         (record.written ??= new Set()).add(level);
+                        early && dirtyLevels.sent(subresource);
                         continue;
                     }
                     const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
@@ -7402,6 +7417,7 @@ export function createRenderer(options){
                             markMips(record);
                         }
                         (record.written ??= new Set()).add(level);
+                        early && dirtyLevels.sent(subresource);
                         continue;
                     }
                     const bytes = isCompressed(record.format)
@@ -7427,17 +7443,18 @@ export function createRenderer(options){
                         markMips(record);
                     }
                     (record.written ??= new Set()).add(level);
+                    early && dirtyLevels.sent(subresource);
                 }
             }
             finally
             {
                 texelsIn = guest;
+                early = false;
             }
             record.anew = false;
             if (!drawn)
             {
                 // Its first draw takes what is written until then, marked or not.
-                dirtyLevels.sent();
                 return record.gpu;
             }
             dirtyLevels.clear();
@@ -12036,10 +12053,9 @@ export function createRenderer(options){
                 !== 0 || FORMAT_INFO[desc.format]?.depth === true;
             const entry = {
                 gpu: null, dirty: !target, base: 0,
-                // Where `takeUpAt` looks for it, over every texture there is: counted once, as a
-                // level's first frame asks thousands of times.
-                bytes: faces * (chainBytes(desc.format, desc.width, desc.height, desc.depth ?? 1,
-                    levels) + 16),
+                // Its storage from there, to the byte: another's lies right after it. Counted
+                // once, as `takeUpAt` asks every texture thousands of times a level's first frame.
+                bytes: 0,
                 levels, faces, texture, gpuLevels,
                 autogen: gpuLevels > levels,
                 volume: texture.volume === true,
@@ -12191,6 +12207,9 @@ export function createRenderer(options){
                 texture.GenerateMipSubLevels = ()=>markMips(entry);
             }
             entry.base = texture.levelBase(0, 0);
+            entry.bytes = texture.levelBase(faces - 1, levels - 1) - entry.base
+                + surfaceBytes(desc.format, levelExtent(desc.width, levels - 1),
+                    levelExtent(desc.height, levels - 1));
         },
 
         /**
