@@ -344,6 +344,7 @@ export async function createRemoteApp(wiring){
         keeperEnd = null;
         const failed = pageLoss('the log keeper took no block');
         keeperLink.call('keeper', 'attach', block).catch(failed);
+        // cold: once a run.
         for (const handed of tables)
         {
             keeperLink.call('keeper', 'process', handed).catch(failed);
@@ -459,6 +460,7 @@ export async function createRemoteApp(wiring){
             };
             /** @param {number} id @param {unknown} places  null as it goes */
             const process = async(id, places)=>{
+                // cold: as a process comes or goes.
                 places ? tables.set(id, places) : tables.delete(id);
                 if (keeperEnd === null)
                 {
