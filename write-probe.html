@@ -11,7 +11,7 @@ const said = document.getElementById('p'), say = text=>{ said.textContent = text
 const stamps = q.get('stamps') === '1', done = q.get('done') === '1', binds = q.get('binds') === '1';
 const adapter = await navigator.gpu?.requestAdapter(); if (!adapter) { say('no WebGPU'); throw new Error('no WebGPU'); }
 if (stamps && !adapter.features.has('timestamp-query')) { say('this browser has no timestamp-query: our timer is off here too'); throw new Error('no timestamp-query'); }
-const d = await adapter.requestDevice({ requiredFeatures: stamps ? ['timestamp-query'] : [] }); let errors = 0; d.addEventListener('uncapturederror', e=>{ errors++; say(e.error.message); });
+const d = await adapter.requestDevice({ requiredFeatures: stamps ? ['timestamp-query'] : [] }); let errors = 0; globalThis.held = [navigator.gpu, adapter, d]; addEventListener('unhandledrejection', ()=>{ errors++; }); d.addEventListener('uncapturederror', e=>{ errors++; say(e.error.message); });
 const canvas = document.getElementById('c'), screen = canvas.getContext('webgpu'), format = 'bgra8unorm';
 screen.configure({ device: d, format, usage: 0x10 | 2, alphaMode: 'opaque' });
 const COUNT = 204, BYTES = 144, bytes = new Uint8Array(COUNT * BYTES), floats = new Float32Array(bytes.buffer);
