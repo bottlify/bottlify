@@ -1454,16 +1454,17 @@ export function createPictureObjects(host){
      */
     const readPicture = async(stream, limit, thread, report = false)=>{
         const file = new PictureBlock(host);
+        let size = limit;
         let state = null;
         try
         {
-            if (!file.reserve(limit > READ_PIECE ? 4096 : limit))
+            if (!file.reserve(size > READ_PIECE ? 4096 : size))
             {
                 return null;
             }
             for (;;)
             {
-                if (!await readStream(stream, Math.min(SAVED_HEADER, limit), thread, file))
+                if (!await readStream(stream, Math.min(SAVED_HEADER, size), thread, file))
                 {
                     return null;
                 }
@@ -1471,14 +1472,14 @@ export function createPictureObjects(host){
                 {
                     break;
                 }
-                limit = guest.u32(file.start + 4);
-                if (limit === 0)
+                size = guest.u32(file.start + 4);
+                if (size === 0)
                 {
                     return made(PICTYPE.NONE, 0);
                 }
                 file.used = 0;
             }
-            if (limit > file.used && !await readStream(stream, limit, thread, file))
+            if (size > file.used && !await readStream(stream, size, thread, file))
             {
                 return null;
             }

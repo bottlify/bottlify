@@ -1884,6 +1884,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-kept-arguments.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No async function gives a parameter another value to let go of what it was handed where V8 keeps that through every wait: with a default, a rest or a pattern among the parameters, or where it asks `arguments`",
+   "command": "node tools/checks/check-kept-arguments.mjs",
+   "tests": [
+    "tools/checks/check-kept-arguments.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-caller-after-wait.mjs",
    "category": "checks",
    "kind": "check",

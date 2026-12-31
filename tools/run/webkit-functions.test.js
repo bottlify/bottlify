@@ -17,7 +17,7 @@ const HEAP = 0x7f1000000000;
 const HANDLE = 0x7f1800000000;
 const MACHINE = 0x7f2000000000;
 const RECORDS = 0x7f3000000000;
-const TABLES = { FTL: 0x7f4000000010, DFG: 0x7f4000000110 };
+const TABLES = { FTL: 0x7f4000000010, DFG: 0x7f4000000110, Baseline: 0x7f4000000210 };
 /** Structures' ids by class, as a cell's first word names them. */
 const [CODE, MADE, SOURCE] = [0x1010, 0x1020, 0x1030];
 const classes = new Map([[CODE, 'FunctionCodeBlock'], [MADE, 'FunctionExecutable'],
@@ -112,7 +112,7 @@ test('a function has its name, its place, its exits, and whether its code is the
         layHeap(to, RECORDS, newer);
         assert.deepEqual(functionsOf(to.pages, classes, TABLES), [{ heap: MACHINE.toString(16),
             tier: 'FTL', name: 'drawAll', used: !newer, at: 500, exits: 10, variables: 120,
-            bytes: exitBytes(10, 120) }]);
+            bytes: exitBytes(10, 120), code: 0, beside: 0 }]);
     }
 });
 
@@ -136,6 +136,27 @@ test('DFG\'s record is weighed with what it alone points at, and no step further
         'another allocator heads nothing: no weight is made up');
 });
 
+test('Baseline\'s function is told with its machine code and what the function points at', ()=>{
+    const to = memory();
+    const record = RECORDS + 256;
+    to.chunk(record, 128);
+    to.quad(record, TABLES.Baseline);
+    // Where it is entered, and the handle that holds from where to where it lies.
+    const code = 0x7f6000001000;
+    to.quad(record + 16, code + 64);
+    to.quad(record + 24, RECORDS + 1024);
+    to.chunk(RECORDS + 1024, 64);
+    to.quad(RECORDS + 1024 + 32, code);
+    to.quad(RECORDS + 1024 + 40, code + 3000);
+    layHeap(to, record);
+    to.quad(HEAP + 20 * 16 + 96, RECORDS + 4096);
+    to.chunk(RECORDS + 4096, 256);
+    to.quad(RECORDS + 4096, 1);
+    const [row] = functionsOf(to.pages, classes, TABLES);
+    assert.deepEqual([row.tier, row.bytes, row.code, row.beside],
+        ['Baseline', 128 + 64, 3000, 256]);
+});
+
 test('a function\'s file is the comment above the nearest declaration past its place', ()=>{
     const text = `${' '.repeat(490)}\n// src/layers/graphics/opengl/gpu.js\nvar drawAll = ()=>{};\n`
         + `// ../cork/src/runtime/runtime.js\nvar b$1 = 1;\n${' '.repeat(20000)}\n`
@@ -151,14 +172,15 @@ test('a function\'s file is the comment above the nearest declaration past its p
 });
 
 test('the report sums functions, and says where nothing was weighed', ()=>{
-    const row = { heap: '7f20', name: 'drawAll', at: 500, used: true, exits: 10, variables: 120 };
-    const rows = [{ ...row, tier: /** @type {const} */ ('FTL'), bytes: 3 << 20 },
+    const row = { heap: '7f20', name: 'drawAll', at: 500, used: true, exits: 10, variables: 120,
+        code: 0, beside: 0 };
+    const rows = [{ ...row, tier: /** @type {const} */ ('FTL'), bytes: 2 << 20, code: 1 << 20 },
         { ...row, tier: /** @type {const} */ ('FTL'), bytes: 1 << 20, used: false },
         { ...row, tier: /** @type {const} */ ('DFG'), exits: 0, variables: 0, bytes: 0 }];
     assert.deepEqual(summed(rows, ({ tier })=>tier).map(([tier, sum])=>[tier, sum.count]),
         [['FTL', 2], ['DFG', 1]]);
     const said = report(rows, 5, false);
-    assert.match(said, /^FTL: 2 functions, 4\.00 MB, of replaced code 1\.00; 20 exits$/m);
+    assert.match(said, /^FTL: 2 functions, 4\.00 MB, of it machine code 1\.00 and beside.*0\.00; of replaced code 1\.00 in 1; 20 exits$/m);
     assert.match(said, / 4\.00 MB +2 {2}7f20 drawAll {2}20 exits x 12 variables$/m);
     assert.match(said, /^DFG: 1 functions, bytes not measured \(Malloc=1\)$/m);
 });

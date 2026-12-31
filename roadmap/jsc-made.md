@@ -390,3 +390,29 @@ nothing, never. A collection by what was allocated does not come either: of comp
 the instructions and not the tables beside them, which are the larger part, and we allocate little.
 So whether a run holds one generation of our functions or ten is how its last full collection of the load went.
 That this is what differs between two runs on a Mac is not measured.
+
+### Tried: the drop made by hand
+
+The same drop, asked for by gdb in WebKitGTK (`MemoryPressureHandler::triggerMemoryPressureEvent`) while Doom 3's
+demo played: 2026-12-31, one run of 420 s, a bottle of 1024 MB, one executor, a build with names, the system's malloc.
+`webkit-functions.mjs` before it, and 67 s after. Bytes are of the records a function has, an underestimate, and
+leave out machine code; a third of a megabyte or more told of one function is likelier read wrong, 7 to 10 MB in all.
+
+| by part | before, functions | MB | in play again | MB | not again |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| graphics | 1511 | 27.8 | 1001 | 18.0 | 518 |
+| Cellar | 1127 | 11.9 | 662 | 4.4 | 467 |
+| cork | 716 | 9.1 | 605 | 3.5 | 115 |
+| no file found | 949 | 9.0 | 491 | 3.8 | 474 |
+| win32 | 588 | 6.5 | 144 | 0.8 | 445 |
+| cpu | 237 | 4.6 | 142 | 2.4 | 95 |
+| kernel | 157 | 2.3 | 124 | 2.8 | 37 |
+| all | 6189 | 79.0 | 3508 | 39.1 | 2612 |
+
+So a generation in play is half of the one the load leaves, and the graphics' OpenGL is nearly half of that. The rows
+of `all` hold smaller parts too. `in play again` counts functions first met after the drop as well; `not again` is
+those of before that did not come back. Here the engine's thread collected in the
+second of three drops of the four (at 181, 248 and 300 s), so generations did not pile up: whether they do is the timer's, as above.
+
+What a drop costs in frames, ten seconds at a time: 281 to 293 before; 235 in the ten after the first, 210 and 176
+after the third and the fourth. gdb stops the tab too, for a second or less, so some of it is its own.
