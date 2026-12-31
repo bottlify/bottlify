@@ -1694,14 +1694,11 @@ export function createProbeSync(device, compiledModule, width, height,
         stats.draws++;
     }
     function submit(){
-        // Share a pass across short packets targeting the back buffer or
-        // one texture level. Arena offsets stay disjoint until submission.
-        // bindings, separateReads and clear still split on a hazard.
-        if (packed && pass && active && !active.copies && slots.length === 1
-            && (slots[0]?.gpu === texture || slots[0]?.parent)
-            && (!active.z || active.z.gpu === depth)
-            && !queries.counting() && !queries.pending() && !(managed && state[managed])
-            && !directUp)
+        // A pass goes on over the runs of calls, as every pass begun costs a tiled GPU the load
+        // and the store of its targets. Arena offsets stay disjoint until submission; what
+        // changes, reads, copies or lets go of a target ends the pass itself.
+        if (packed && pass && active && !active.copies && !directUp
+            && !queries.counting() && !queries.pending() && !(managed && state[managed]))
         {
             return;
         }
