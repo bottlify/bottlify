@@ -12291,8 +12291,14 @@ export function createRenderer(options){
                 const { usedIn } = tracked;
                 try
                 {
-                    // What waited goes first: between that and this may be what nobody handed over.
-                    tracked.dirtyLevels.size > 0 && uploadIfDirty(resource.container ?? resource);
+                    // A part of it that waited goes first: between that and this may be what
+                    // nobody handed over.
+                    if (tracked.dirtyLevels.part((surfaceFaces.get(resource) ?? 0)
+                        * tracked.levels + (surfaceLevels.get(resource) ?? 0)) !== null)
+                    {
+                        uploadIfDirty(resource.container ?? resource);
+                        tracked.usedIn = usedIn;
+                    }
                     this.markDirty(resource, part);
                     uploadIfDirty(resource.container ?? resource);
                     // No draw has read it for that: the next update need not wait its turn.
