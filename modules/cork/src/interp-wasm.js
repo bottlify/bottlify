@@ -244,17 +244,21 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     const build = buildOf(layout);
     const { SOURCE_SHA256: source } = bytesOf(build);
     const key = `${build}${shared ? 's' : ''}`;
+    /** @param {number} register @param {number} value */
+    const answerIn = (register, value)=>{
+        const at = layout.regs + register * (long ? 8 : 4);
+        view.setUint32(at, value, true);
+        long && view.setUint32(at + 4, 0, true);
+    };
     /** `cpuid` of the leaf in eax and the subleaf in ecx, into the registers where they lie. */
     const answerCpuid = ()=>{
-        const width = long ? 8 : 4;
-        const at = (/** @type {number} */ r)=>layout.regs + r * width;
-        const { eax, ebx, ecx, edx } = cpuidLeaf(view.getUint32(at(0), true),
-            view.getUint32(at(1), true), topologyOf(layout, playing()));
-        for (const [r, value] of [[0, eax], [1, ecx], [2, edx], [3, ebx]])
-        {
-            view.setUint32(at(r), value, true);
-            long && view.setUint32(at(r) + 4, 0, true);
-        }
+        // A program that times itself asks at every reading: no list is made of the answer.
+        const answer = cpuidLeaf(view.getUint32(layout.regs, true),
+            view.getUint32(layout.regs + (long ? 8 : 4), true), topologyOf(layout, playing()));
+        answerIn(0, answer.eax);
+        answerIn(1, answer.ecx);
+        answerIn(2, answer.edx);
+        answerIn(3, answer.ebx);
     };
     const instantiate = ()=>{
         const { data, stack, records, count } = placesOf(area + OWN_AT);

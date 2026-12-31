@@ -12,7 +12,7 @@
  */
 
 import { hashOfSources, placeOf, HEADER, SOURCES, PAST, BYTES } from './summary-words.js';
-import { BLOCKS, FORMABLE, OWN, PAGES, PAGE_BITS, READ, WIDTHS, pagesBy, partAt, tableAt,
+import { BLOCKS, FORMABLE, OWN, PAGES, PAGE_BITS, READ, WIDTHS, pagesBy, partAt, tableStart,
     wordsHashTo } from './region-words.js';
 
 /** What publishing asks of a region (`region-words.js`, the places above).
@@ -236,7 +236,8 @@ export function regionOfSummary(entry, hash, summary, from, into = undefined){
 export function sourcesOf(summary, bytesOf){
     const from = placeOf(summary, SOURCES);
     return Array.from({ length: summary[SOURCES] }, (_, i)=>{
-        const [start, length] = tableAt(summary, from + PAST[0] * i);
-        return { start, bytes: bytesOf(start, start + length) };
+        const at = from + PAST[0] * i;
+        const start = tableStart(summary, at);
+        return { start, bytes: bytesOf(start, start + summary[at + 2]) };
     });
 }

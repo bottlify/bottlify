@@ -58,9 +58,11 @@ export function listOf(words, at, count, width, make){
 export const one = (words, at)=>words[at];
 /** @param {Uint32Array} words @param {number} at @returns {[number, number]} */
 const span = (words, at)=>[words[at], endAt(words, at)];
+/** @param {Uint32Array} words @param {number} at @returns {number} */
+export const tableStart = (words, at)=>words[at] + (words[at + 1] | 0) * 2 ** 32;
 /** An address of two words and a length.
  * @param {Uint32Array} words @param {number} at @returns {[number, number]} */
-export const tableAt = (words, at)=>[words[at] + (words[at + 1] | 0) * 2 ** 32, words[at + 2]];
+export const tableAt = (words, at)=>[tableStart(words, at), words[at + 2]];
 
 /**
  * Whether an address lies in one of the blocks: a binary search, as they are in address order.

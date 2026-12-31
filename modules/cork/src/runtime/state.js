@@ -254,10 +254,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     };
     /** A copy of the guest's bytes `[start, end)`. @param {number} start @param {number} end */
     const bytesAt = (start, end)=>{
-        const copy = guestBytes(start, end)?.slice() ?? null;
-        if (copy !== null)
+        const from = placeOfBytes(start, end);
+        if (from >= 0)
         {
-            return copy;
+            return /** @type {Uint8Array} */ (cachedBytes).slice(from, from + end - start);
         }
         const bytes = new Uint8Array(end - start);
         for (let i = 0; i < bytes.length; i++)
