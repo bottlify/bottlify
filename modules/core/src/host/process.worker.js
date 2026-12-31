@@ -248,6 +248,8 @@ export async function serveProcess(start, here, handlers, link, built, loans, in
             : null),
         // What the processes on this thread made their processors do (`accounts.js`).
         accounts: ()=>(app ? app.accounts() : null),
+        // What they did till now, for a stop of the frames (`work-now.js`).
+        work: ()=>(app ? app.debug.work() : null),
         // Bytes of its memory: what a tool reads of a loop a profile named.
         read: (/** @type {number} */ address, /** @type {number} */ length)=>
             (app ? app.debug.read(address, length) : null),

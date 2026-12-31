@@ -11,7 +11,7 @@ import { placeSleeps } from '../system/sleeps.js';
 import { watchStalls } from './stall-watch.js';
 
 /** A watch over a run whose frames and clock the test moves.
- * @param {() => Promise<any>} [work] */
+ * @param {(limit?: number) => Promise<any>} [work] */
 async function watched(work){
     const run = await createMemory({ memory: { hot: 4 << 20 }, threads: 2 });
     const at = placeSleeps(run);
@@ -66,21 +66,22 @@ test('the line that ends a stop says what the program did in it', async()=>{
     let asked = 0;
     const { said, goOn, close } = await watched(async()=>{
         asked++;
-        return { at: asked * 1000, instructions: asked * 5e6, interpreted: asked * 1e6,
+        return { processes: [{ id: 4, image: 'C:\\Game\\game.exe',
+            at: asked * 1000, instructions: asked * 5e6, interpreted: asked * 1e6,
             waiting: asked * 10, roomMs: asked * 2,
             threads: [[1, 'main', asked * 4e6], [2, 'loader', asked * 1e6], [3, 'idle', 7]],
             calls: [['KERNEL32.dll!ReadFile', asked * 300], ['A', asked * 20], ['B', asked],
-                ['C', asked * 100], ['D', 5]] };
+                ['C', asked * 100], ['D', 5]] }] };
     });
     await goOn(2000, 50);
     assert.equal(asked, 0, 'nothing is asked of a program at play');
     await goOn(1000);
     await goOn(50, 50);
     assert.equal(asked, 2);
-    assert.equal(said.at(-1), 'frames go on after 1050 ms: no thread had slept through it. In'
-        + ' 1000 ms of it: 5.0 M instructions, 1.0 M interpreted; main 4.0 M, loader 1.0 M;'
-        + ' 20 addresses wait for a translation, 10 at its start; 421 host calls:'
-        + ' KERNEL32.dll!ReadFile 300, C 100, A 20; 2 ms waited for pages');
+    assert.equal(said.at(-1), 'frames go on after 1050 ms: no thread had slept through it.'
+        + ' game.exe (4) in 1000 ms of it: 5.0 M instructions, 1.0 M interpreted;'
+        + ' main 4.0 M, loader 1.0 M; 20 addresses wait for a translation, 10 at its start;'
+        + ' 421 host calls: KERNEL32.dll!ReadFile 300, C 100, A 20; 2 ms waited for pages');
     close();
 });
 
@@ -90,5 +91,41 @@ test('where what it did is not told, the line says why', async()=>{
     await goOn(1000);
     await goOn(50, 50);
     assert.match(said.at(-1) ?? '', /slept through it\. What it did is not measured: gone$/);
+    close();
+});
+
+test('a program none of whose counts grew is not told as one that did nothing', async()=>{
+    const { said, goOn, close } = await watched(async()=>({ processes: [
+        { id: 4, image: 'C:\\Game\\game.exe', at: performance.now(), instructions: 5e6,
+            interpreted: 0, waiting: 0, roomMs: 0, threads: [[1, 'main', 5e6]], calls: [['A', 3]] },
+        { id: 8, image: 'C:\\Game\\helper.exe', why: 'the process is over' }] }));
+    await goOn(2000, 50);
+    await goOn(1000);
+    await goOn(50, 50);
+    assert.match(said.at(-1) ?? '', /What it did is not measured: nothing counted grew in \d+ ms: game\.exe \(4\) has 1 threads and 5\.0 M instructions so far; helper\.exe \(8\) not measured, the process is over$/);
+    close();
+});
+
+test('each process says for itself what it did, the one that ran most first', async()=>{
+    let asked = 0;
+    /** @type {(number | undefined)[]} */
+    const limits = [];
+    /** @param {number} id @param {string} image @param {number} ran */
+    const one = (id, image, ran)=>
+        ({ id, image: `C:\\Game\\${image}`, at: asked * 1000, instructions: asked * ran,
+            interpreted: 0, waiting: 0, roomMs: 0, threads: [[1, 'main', asked * ran]],
+            calls: [] });
+    const { said, goOn, close } = await watched(async limit=>{
+        limits.push(limit);
+        asked++;
+        return { processes: [one(4, 'launcher.exe', 0), one(8, 'helper.exe', 2e6),
+            one(12, 'game.exe', 9e6)] };
+    });
+    await goOn(2000, 50);
+    await goOn(1000);
+    await goOn(50, 50);
+    assert.match(said.at(-1) ?? '', /\. game\.exe \(12\) in 1000 ms of it: 9\.0 M instructions.*\. helper\.exe \(8\) in 1000 ms of it: 2\.0 M .*\. launcher\.exe \(4\) in 1000 ms of it: nothing counted grew$/);
+    assert.equal(limits[0], undefined, 'the first answer may come as late as the stop ends');
+    assert.ok(Number(limits[1]) > 0, 'the last is waited for no longer than so');
     close();
 });

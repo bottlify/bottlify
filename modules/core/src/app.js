@@ -98,6 +98,7 @@ import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { createAccounts } from './process/accounts.js';
+import { workOfAll } from './process/work-now.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
 import { processSound } from './process/sound.js';
@@ -4887,6 +4888,7 @@ async function startApp(options, onFailure){
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
      *     ask: () => Promise<import('./process/accounts.js').RunAccount | null>,
+     *     work: () => Promise<{ processes: import('./process/work-now.js').ProcessWork[] } | null>,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,
      *     standing: (journal: number) => Promise<{ image: string, diagnostics: any }[]
      *         | null> }>}
@@ -5210,6 +5212,15 @@ async function startApp(options, onFailure){
          */
         // cold: for a report
         accounts: ()=>accounts.read(accountables(), [...standingAcross]),
+        /** What each process of the run did till now (`work-now.js`), whichever the facade speaks
+         * for: that is the child started last, which may sleep while the program works.
+         * @param {number} [limit]  ms a process in a worker of its own is waited for */
+        // cold: as frames stop
+        work: limit=>workOfAll([...new Set([mainLine.current, current, ...processes.values()])]
+            // cold: the same
+            .map(made=>({ id: processIds.get(made) ?? programId,
+                image: images.get(made) || imagePath, work: ()=>made.debug.work() })), // cold: so
+        [...standingAcross], limit),
         /** The same as this thread ends with its processes: asked before they are taken down,
          * told by what it returns, after. */
         lastAccounts: ()=>accounts.leave(accountables()),

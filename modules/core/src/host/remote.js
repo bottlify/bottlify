@@ -437,7 +437,7 @@ export async function createRemoteApp(wiring){
             leaving = ()=>sayLeaving(memory, message.leaving);
             watching?.();
             watching = message.sleeps ? watchStalls({ memory, at: message.sleeps,
-                work: ()=>request('debug.work', []),
+                work: limit=>request('debug.work', [limit]),
                 shown: framesByClock(memory, message.sleeps), say: line=>{
                     console.warn(`stall: ${line}`);
                     request('note', ['stall', line]).catch(()=>{});

@@ -544,9 +544,9 @@ test('what a program did till now is told by thread, interpreter and function', 
         const app = await createApp({ executable: buildInterlockedExe() });
         try
         {
-            const before = app.debug.work();
+            const [before] = (await app.debug.work()).processes;
             assert.equal(await app.run({ timeoutMs: 30000 }), 0);
-            const after = app.debug.work();
+            const [after] = (await app.debug.work()).processes;
             assert.ok(after.at > before.at && after.instructions > before.instructions);
             assert.ok(after.interpreted > 0 && after.interpreted <= after.instructions);
             const byThread = after.threads.reduce((/** @type {number} */ sum,

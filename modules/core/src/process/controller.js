@@ -1095,7 +1095,8 @@ export function processController(deps){
             /**
              * What the program did till now, to be held against a later answer: instructions by
              * thread, those interpreted, and how often it called each function of the host. A
-             * fraction of a millisecond; a page's watch asks it as frames stop (`sleeps`).
+             * fraction of a millisecond. This process alone: `app.debug.work` asks each of the
+             * run's (`work-now.js`), as a page's watch does when frames stop (`sleeps`).
              */
             // cold: as frames stop.
             work: ()=>({ at: performance.now(), ...core.api('cpu').worked(),
