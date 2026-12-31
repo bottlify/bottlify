@@ -93,7 +93,10 @@ built: its import slots as the file left them are taken by the loader before it 
 does not hold, is kept as a number for NtQuerySection. What a mapping does not hold (a section's raw
 data past its virtual size, an overlay, the certificate table) is read from the file system when
 asked, never from a kept file. `watchBuffers` lists a program file only while it is held
-(`loader`, `program file`); a listing of it after the process is built is a copy kept. A second
+(`loader`, `program file`); a listing of it after the process is built is a copy kept. The file
+goes through a start as a `LentFile`, which is emptied then: the options it comes in are copied on
+the way, and JavaScriptCore keeps what an async function held over an `await` as long as anything
+made in it, so clearing the last copy left five behind in Safari. A second
 `run()` of the same root program finds none to hand over and says so (a divergence, `did not
 start`): one run, one process of the root.
 *2026-09-07, `ea288f16`; withdrawn for libraries 2026-11-30; for the program 2026-11-30.*
