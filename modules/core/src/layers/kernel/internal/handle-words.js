@@ -8,8 +8,8 @@
  * Where the guest finds a handle's object without asking the host.
  *
  * Each handle has a word in a table in guest memory: the address of the
- * object's own word (`sync-words.js`), its kind in the two low bits, or
- * nothing. The state is in the object's word alone, so a change of it writes
+ * object's own word (`sync-words.js`), its kind in the two low bits - none
+ * for a file's row - or nothing. The state is in the object's word alone, so a change of it writes
  * nothing here; the kernel writes a handle's word as it opens and closes.
  */
 
@@ -94,6 +94,18 @@ export function createHandleWords(write, own){
                 && own(object))
             {
                 write(address, (object.word | TAGS[type]) >>> 0);
+            }
+        },
+
+        /**
+         * A handle's word names a row of its open file's (`win32/kernel32/file-rows.js`), whose
+         * address has no kind in its low bits. @param {number} handle @param {number} row
+         */
+        give(handle, row){
+            const address = wordOf(handle);
+            if (address !== null)
+            {
+                write(address, row);
             }
         },
 

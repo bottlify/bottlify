@@ -101,6 +101,10 @@ flowchart TD
   its way is waited for, and a read of a bottle on this device that wants one waits for that
   request's commit of that block alone (Cellar's `waitForAsync`, woken by the commit), not for the
   wider read behind it; where that request ends without it, the read fetches it itself.
+- **Small reads are the guest's own:** an open handle read twice near the same place has 16 KB of its
+  file in the program's memory ([`file-rows.js`](../../modules/core/src/layers/win32/kernel32/file-rows.js)),
+  and `ReadFile`, `SetFilePointer` and `GetFileSize` answer from there with no call of the host, till
+  the file is written or another process runs (`roadmap/decisions.md` A370).
 - **The block cache does not keep the bundle in memory:** a program can be larger than a gigabyte.
   What is hot is under the keeper's budget; the rest is on the disk, or fetched again.
 - **Synchronous handles** (`createSyncAccessHandle`) exist only in a worker. In return, a read from

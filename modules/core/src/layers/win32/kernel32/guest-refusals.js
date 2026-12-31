@@ -44,7 +44,7 @@ export function createGuestRefusals({ readU32, pointerAt, threadId, typeOf }){
             return PAST;
         }
         const word = readU32(table + (handle >>> 2) * 4);
-        if (word < 4)
+        if (word < 4 || (word & 3) === 0)
         {
             const type = typeOf(handle) ?? 'none';
             wordless.set(type, (wordless.get(type) ?? 0) + 1);

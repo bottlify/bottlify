@@ -520,6 +520,7 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *           this process's name in it (`shared-views.js`).
  * @property {import('../../../system/walked.js').Walked<import('./heap.js').ViewRegion>}
  *     [viewRegions]  Every view of this process, for VirtualQuery and VirtualProtect.
+ * @property {import('./file-rows.js').FileRows} [fileRows]  the opens the guest reads by itself
  * @property {(address: number, length: number) =>
  *     ({ take: (address: number, length: number) => number[] } | null)} [watchWrites]
  *           The engine's watch over a range's writes (the memory layer's): a view
@@ -1650,6 +1651,8 @@ export function createMappingFunctions(host){
                                 lost: (/** @type {string} */ detail)=>
                                     host.divergence?.('MapViewOfFile', detail, 'loss') };
                             fileViews.attach(view.file);
+                            // Written with no call from here on: no window of the file holds.
+                            writable && host.fileRows?.written(node);
                         }
                         view.region = region;
                         host.viewRegions?.add(region);

@@ -460,7 +460,8 @@ flowchart TB
   after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
-  written it again. Its indices, up to 72 KiB, are copied when no element buffer is bound. The
+  written it again. `glDrawArrays` copies such arrays into its record (`seam/gl-inguest.js`):
+  the run of memory that holds them all, up to a page; more is the host's. The indices, up to 72 KiB, are copied when no element buffer is bound. The
   routines that bind buffers, set pointers and enable arrays keep what the draw's routine
   checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its
   entries (`drawSources`); a draw played under another state is said. The routines also say
@@ -579,7 +580,9 @@ flowchart TB
   blank of the guest's raster, or as many blanks on as the interval says, at the rate of the mode
   the device asked for when the display lists it and 60 Hz otherwise; how often the page shows a
   frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
-  `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown. Only the calls whose result only the renderer knows wait for
+  `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown.
+  A frame the graphics thread holds is counted for its blank as any other, and its call answers
+  at the later of the two. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion
   query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect`, `GetDC` and `CopyRects`
   out of a render target something has drawn into since it was last read back

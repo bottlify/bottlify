@@ -20,7 +20,7 @@
 
 import { I386 } from './assemble.js';
 import { commandCode } from './command.js';
-import { glCommandCode } from './gl-command.js';
+import { laidCode } from './gl-command.js';
 import {
     getLevelDescCode, getRenderStateCode, getSamplerStateCode, getShaderCode, getSurfaceDescCode,
     getDeviceCode,
@@ -117,11 +117,12 @@ function allFor(width){
     commands('Direct3D 9', D3D9_COMMANDS, d3d9Slot);
     commands('Direct3D 8', D3D8_COMMANDS.COMMANDS, D3D8_COMMANDS.commandSlot);
     commands('Direct3D 7', D3D7_COMMANDS.COMMANDS, D3D7_COMMANDS.commandSlot);
-    // OpenGL's are functions, their arguments laid by their own types (`gl-command.js`).
+    // OpenGL's are functions, their arguments laid by their own types (`gl-command.js`); what
+    // one goes on to is the compiler's, and held to its rules.
     for (const name of Object.keys(GL_COMMANDS.COMMANDS))
     {
         routines.push({ name: `OpenGL ${name}`, command: true,
-            code: glCommandCode(AT, TRAP, name, width.bits) });
+            code: laidCode(AT, TRAP, name, width.bits) });
     }
     return routines;
 }

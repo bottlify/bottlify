@@ -104,3 +104,46 @@ test('under the queue a program faster than the display keeps its rate, and a sl
         assert.ok(Math.abs(framesPerSecond(60, 2, 8) - 15) < 1, 'FOUR, every fourth');
         assert.ok(framesPerSecond(120, 2, 0x80000000) > 400, 'IMMEDIATE, unpaced');
     });
+
+test('a frame the device holds is marked as any other: the display\'s rate, whichever it holds',
+    async()=>{
+        for (const [holds, label] of /** @type {[(frame: number) => boolean, string][]} */ ([
+            [()=>false, 'none'], [()=>true, 'every one'],
+            [frame=>frame % 3 !== 0, 'two of three']]))
+        {
+            const c = clocked();
+            c.at(0.3);
+            /** As the assembling caller has it: a held answer no sooner than the moment. */
+            const presents = createPresentQueue(c.raster, async(deadline, answer)=>{
+                const value = await answer;
+                c.advance(Math.max(0, deadline - c.now()));
+                return value;
+            });
+            // Each made in a millisecond, and held for three where it is.
+            for (let frame = 0; frame < 300; frame++)
+            {
+                c.advance(1);
+                const at = c.now();
+                const answer = holds(frame) ? Promise.resolve().then(()=>{
+                    c.advance(3);
+                    return 7;
+                }) : 7;
+                assert.equal(await presents.held(answer, at, 1), 7, 'answered as the device did');
+            }
+            const rate = 300 / (c.now() / 1000);
+            assert.ok(rate > 59 && rate < 61.5, `${label} held: ${rate} frames a second at 60`);
+            assert.equal(presents.diagnostics().presents, 300);
+        }
+    });
+
+test('at once, a held frame waits for the device alone, and with no one to wait none is held', ()=>{
+    const c = clocked();
+    const answer = Promise.resolve(1);
+    const never = ()=>assert.fail('a wait for the display');
+    const immediate = createPresentQueue(c.raster, never);
+    for (let frame = 0; frame < 9; frame++)
+    {
+        assert.equal(immediate.held(answer, c.now(), 0x80000000), answer, 'the device\'s own');
+        assert.equal(createPresentQueue(c.raster).held(answer, c.now(), 1), answer);
+    }
+});

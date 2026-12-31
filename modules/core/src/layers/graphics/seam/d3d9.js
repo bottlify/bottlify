@@ -281,8 +281,9 @@ const MAX_SHADER_DWORDS = 1 << 16;
  *     current mode's. REFRESH_HZ when none is given.
  * @param {(listener: () => void) => void} [deps.onModeSet]  Has it told each time the display's
  *     mode is set, whoever sets it.
- * @param {(deadline: number, result: number) => any} [deps.waitUntil]  Stops the calling
- *     thread until that time of `now`'s clock, where its call answers `result`: how a
+ * @param {(deadline: number, result: number | Promise<number>) => any} [deps.waitUntil]
+ *     Stops the calling thread
+ *     until that time of `now`'s clock, where its call answers `result`: how a
  *     Present waits for the blank its interval names. Absent, a Present answers at once.
  * @param {() => void} [deps.presented]  Told of every frame a device presents.
  * @param {Set<string>} [deps.traps]  Guest routines kept as traps, by name or group
@@ -372,14 +373,13 @@ export function createDirect3D9Seam(
     const raster = createRaster({
         now, refresh: modeRefresh, height: ()=>screen().height,
     });
-    const presents = createPresentQueue(raster);
+    const presents = createPresentQueue(raster, waitUntil);
     /**
      * A Present's answer, once its frame has room in the queue of frames
      * waiting for their blanks (`createPresentQueue`): Direct3D beat-syncs
      * presentation to the retrace for every interval but IMMEDIATE, and a
      * program that steps its world once a frame keeps the display's time only
-     * under that queue. An answer still to come -- the device holding the call
-     * while the GPU catches up -- already waited.
+     * under that queue. A refused one shows nothing.
      *
      * Paced by the presenting device's own interval and mode: a program may make a
      * second device - a first start probing its card, IMMEDIATE - and let it go,
@@ -392,16 +392,12 @@ export function createDirect3D9Seam(
     const pacedPresent = (hr, device)=>{
         presenting = parametersOf.get(device) ?? presenting;
         displayMode.rateMoved();
-        if (typeof hr !== 'number' || hr === D3D_OK)
-        {
-            presented?.();
-        }
-        if (!waitUntil || typeof hr !== 'number' || hr !== D3D_OK)
+        if (typeof hr === 'number' && hr !== D3D_OK)
         {
             return hr;
         }
-        const wait = presents.present(now(), presenting?.presentationInterval ?? 0);
-        return wait > 0 ? waitUntil(now() + wait, hr) : hr;
+        presented?.();
+        return presents.held(hr, now(), presenting?.presentationInterval ?? 0);
     };
 
     /**

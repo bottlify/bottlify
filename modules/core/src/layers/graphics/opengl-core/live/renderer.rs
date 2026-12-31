@@ -24,7 +24,10 @@ extern "C" {
 // pointer the call was given.
 const EDGE_FAR: usize = FAR + 1; // of the two arrays that have no binding
 const INDEX_FAR: usize = FAR + 2;
-const _: () = assert!(PLANES + 32 <= FAR && INDEX_FAR < CURRENT_NORMAL);
+// The run of the program's memory the record of the draw being made carries:
+// its address, its bytes, and where they lie.
+const CARRIED: usize = FAR - 3;
+const _: () = assert!(PLANES + 32 <= CARRIED && INDEX_FAR < CURRENT_NORMAL);
 
 unsafe fn read_guest(origin: u32, from: u32, bytes: u32, to: u32) {
     emit(43, [from, origin].as_ptr(), bytes, to);
@@ -1548,6 +1551,15 @@ mod lists {
 }
 
 unsafe fn apply(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
+    if op != glDrawArrays || p.len() < 5 || p[4] == 0 { return apply_call(s, op, p, mode); }
+    if (p.len() - 5) * 4 < p[4] as usize { return false; }
+    s[CARRIED..CARRIED + 3].copy_from_slice(&[p[3], p[4], p[5..].as_ptr() as u32]);
+    let done = apply_call(s, op, p, mode);
+    s[CARRIED + 1] = 0;
+    done
+}
+
+unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
     let op = match op {
         glPolygonOffsetClampEXT => glPolygonOffsetClamp,
         glBlendColorEXT => glBlendColor,

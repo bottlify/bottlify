@@ -27,11 +27,21 @@ import { createParts } from './parts.js';
  */
 
 /**
+ * A stretch of a routine whose access violation is not the program's: it goes on at `at`, with
+ * the registers it was called with, those of its `args` first arguments too. `heard`: `handled`
+ * once the vectored handlers have heard of it, `unheard` before anyone does.
+ *
+ * @typedef {{ from: number, to: number, at: number, args: number,
+ *     heard: 'handled' | 'unheard' }} FaultStretch
+ */
+
+/**
  * The function at one width: `host`, where the jump to the host's trap takes its target
  * (a `jmp rel32`'s displacement, or a `mov eax`'s address); `tables`, the addresses the
- * placing fills in.
+ * placing fills in; `faults`, where an access violation is no fault of the program's.
  *
  * @typedef {GuestCall & { code: Uint8Array, host?: number, leaf?: boolean,
+ *     faults?: readonly FaultStretch[],
  *     tables?: Readonly<Record<string, number | readonly number[]>> }} CompiledGuestCode
  */
 
@@ -151,13 +161,14 @@ export function compiledAt(compiled, at, trap, addresses = {}){
  *
  * @param {CompiledGuestCode | undefined} compiled
  * @param {number} trap
- * @param {{ allocateCode: (bytes: number) => number,
+ * @param {{ allocateCode: (bytes: number, faults?: CompiledGuestCode['faults']) => number,
  *     guest: { setBytes: (address: number, bytes: Uint8Array) => void } }} into
  * @param {Readonly<Record<string, number>>} [addresses]
  * @returns {number} where it lies, or `trap` where there is no room for it
  */
 export function placeCompiled(compiled, trap, { allocateCode, guest }, addresses){
-    const at = compiled === undefined ? 0 : allocateCode(compiled.code.length);
+    const at = compiled === undefined ? 0
+        : allocateCode(compiled.code.length, compiled.faults);
     if (at === 0)
     {
         return trap;

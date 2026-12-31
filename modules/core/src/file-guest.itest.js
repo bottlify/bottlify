@@ -1,0 +1,358 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The files the guest reads by itself (`kernel32/file-guest.js`) against the host alone: seeded
+ * programs of either width down both roads, compared by all a program can see - each answer, the
+ * last error, the counts and the buffers. What ends a window is in them: a writer of the file, a
+ * cut, a mapping, a lock, a handle closed and its number given again, a duplicate, a buffer that
+ * reaches a closed page.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from './app.js';
+import { countedBundle, patterned, programOf, wordsOf }
+    from '../../../tools/fixtures/file-programs.mjs';
+import { at, held, widthProgram } from '../../../tools/fixtures/width-program.mjs';
+
+const [READ, WRITE] = [0x80000000, 0x40000000];
+const [PAGE_NOACCESS, PAGE_READWRITE, COMMIT] = [1, 4, 0x3000];
+/** Four pages the reads go to, the last of them closed. */
+const AREA = 0x20000000;
+const OPEN_BYTES = 0x3000;
+const SIZES = { 'a.bin': 100_000, 'b.bin': 40_001, 'c.bin': 7 };
+const JOURNAL = 'C:\\journal.bin';
+const SEEDS = 24;
+
+/** @param {number} seed */
+const drawsOf = seed=>{
+    let state = seed * 7919 + 1;
+    return (/** @type {number} */ below)=>{
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return Math.floor(state / 2 ** 32 * below);
+    };
+};
+
+/**
+ * @param {number} seed @param {32 | 64} bits
+ * @returns {{ steps: any[], reads: number }}
+ */
+function stepsOf(seed, bits){
+    const draw = drawsOf(seed);
+    /** @type {any[]} */
+    const steps = [];
+    const text = (/** @type {string} */ name)=>({ text: `C:\\${name}` });
+    /** @param {string} call @param {any[]} args */
+    const told = (call, args)=>{
+        steps.push({ call: 'SetLastError', with: [123] }, { call, with: args, into: 'answer' },
+            { note: 'answer' }, { call: 'GetLastError', with: [], into: 'error' },
+            { note: 'error' });
+    };
+    /** The handles by name: which file, null for none. @type {Record<string, string | null>} */
+    const open = { h0: null, h1: null, h2: null, w: null, twin: null };
+    const names = Object.keys(SIZES);
+    /** Those that let no writer in. @type {Set<string>} */
+    const alone = new Set();
+    const opened = (/** @type {string} */ handle, /** @type {string} */ name)=>{
+        const writes = handle === 'w';
+        const shared = writes || draw(4) > 0;
+        shared ? alone.delete(handle) : alone.add(handle);
+        // Mostly as fopen has it, writers let in.
+        steps.push({ call: 'CreateFileA', with: [text(name), writes ? WRITE + READ : READ,
+            shared ? 3 : 1, 0, 3, 0, 0], into: handle }, { note: handle });
+        open[handle] = name;
+    };
+    const closed = (/** @type {string} */ handle)=>{
+        told('CloseHandle', [{ of: handle }]);
+        open[handle] = null;
+    };
+    steps.push({ call: 'VirtualAlloc', with: [AREA, 4 * 4096, COMMIT, PAGE_READWRITE],
+        into: 'area' },
+    { call: 'VirtualProtect', with: [AREA + OPEN_BYTES, 4096, PAGE_NOACCESS, { to: 'v:old' }] });
+    steps.push({ call: 'GetCurrentProcess', with: [], into: 'self' });
+    opened('h0', 'a.bin');
+    opened('h1', draw(2) ? 'a.bin' : 'b.bin');
+    let reads = 0;
+    for (let turn = 0; turn < 90; turn++)
+    {
+        const live = Object.keys(open).filter(one=>open[one] !== null);
+        const handle = live[draw(live.length)] ?? 'h0';
+        const of = { of: handle };
+        const what = draw(46);
+        if (what < 18)
+        {
+            const count = [1, 4, 4, 12, 64, 500, 500, 4096, 9000, 20_000, 0][draw(11)];
+            // Now and then up to the closed page, or into it.
+            const to = draw(12) === 0 ? AREA + OPEN_BYTES - draw(3) * 4 : AREA + draw(64) * 4;
+            const fits = Math.min(count, AREA + OPEN_BYTES - to);
+            reads++;
+            told('ReadFile', [of, to, count, { to: 'v:count' }, 0]);
+            steps.push({ note: 'count' });
+            fits > 3 && steps.push({ sweep: 'area', at: to - AREA, stride: 4, count: fits >> 2 });
+        }
+        else if (what < 27)
+        {
+            const size = SIZES[/** @type {keyof typeof SIZES} */ (open[handle] ?? 'a.bin')];
+            const method = draw(3);
+            const by = method === 0 ? [0, draw(size), draw(size + 40), 4, -5][draw(5)]
+                : method === 1 ? [0, 0, -draw(300), draw(300), -draw(size), draw(size)][draw(6)]
+                    : [0, -draw(size), -draw(200), 7, -size - 1][draw(5)];
+            if (draw(3) === 0)
+            {
+                // An int answered, which a 64-bit caller finds sign-extended.
+                steps.push({ call: 'MulDiv', with: [by >>> 0, 1, 1], into: 'by' });
+                told('SetFilePointerEx', bits === 64 ? [of, { of: 'by' }, { to: 'v:moved' }, method]
+                    : [of, by >>> 0, by < 0 ? 0xffffffff : 0, { to: 'v:moved' }, method]);
+                steps.push({ note: 'moved' });
+            }
+            else
+            {
+                told('SetFilePointer', [of, by >>> 0, 0, method]);
+            }
+        }
+        else if (what < 30)
+        {
+            told(...draw(2) ? /** @type {[string, any[]]} */ (['GetFileSize', [of, draw(2) ? 0
+                : { to: 'v:high' }]]) : /** @type {[string, any[]]} */ (['GetFileSizeEx',
+                [of, { to: 'v:high' }]]));
+            steps.push({ note: 'high' });
+        }
+        else if (what === 30)
+        {
+            told('GetFileType', [of]);
+        }
+        else if (what < 33)
+        {
+            const free = ['h0', 'h1', 'h2'].filter(one=>open[one] === null)[0];
+            free ? opened(free, names[draw(3)]) : closed(['h0', 'h1', 'h2'][draw(3)]);
+        }
+        else if (what < 36)
+        {
+            if (open.w === null)
+            {
+                opened('w', names[draw(2)]);
+            }
+            else if (draw(3) > 0)
+            {
+                told('SetFilePointer', [{ of: 'w' }, draw(30_000) * 4, 0, 0]);
+                told('WriteFile', [{ of: 'w' }, AREA, 4 + draw(2000), { to: 'v:count' }, 0]);
+                draw(4) === 0 && told('SetEndOfFile', [{ of: 'w' }]);
+            }
+            else
+            {
+                closed('w');
+            }
+        }
+        else if (what === 36)
+        {
+            if (open.twin === null)
+            {
+                told('DuplicateHandle', [{ of: 'self' }, of, { of: 'self' }, { to: 'v:twin' }, 0, 0,
+                    2]);
+                open.twin = open[handle];
+            }
+            else
+            {
+                closed('twin');
+            }
+        }
+        else if (what === 37)
+        {
+            told('LockFile', [of, draw(1000), 0, 16, 0]);
+        }
+        else if (what === 38)
+        {
+            told('WaitForSingleObject', [of, 0]);
+        }
+        else if (what === 39)
+        {
+            told('FlushFileBuffers', [of]);
+        }
+        else if (open.w === null)
+        {
+            // Read, written at that place by a call or through a mapping, and read again there,
+            // with the writer gone or still there.
+            const name = names[draw(2)];
+            const place = draw(9000) * 4;
+            const reader = ['h0', 'h1', 'h2'].find(one=>open[one] === name);
+            if (reader === undefined || Object.keys(open).some(one=>open[one] === name
+                && (alone.has(one) || one === 'twin')))
+            {
+                continue;
+            }
+            const look = ()=>{
+                told('SetFilePointer', [{ of: reader }, place, 0, 0]);
+                told('ReadFile', [{ of: reader }, AREA, 64, { to: 'v:count' }, 0]);
+                steps.push({ note: 'count' }, { sweep: 'area', at: 0, stride: 4, count: 16 });
+            };
+            look();
+            opened('w', name);
+            look();
+            if (draw(2))
+            {
+                steps.push({ poke: 'area', at: 256, value: draw(2 ** 31) });
+                told('SetFilePointer', [{ of: 'w' }, place + draw(8) * 4, 0, 0]);
+                told('WriteFile', [{ of: 'w' }, AREA + 256, 4, { to: 'v:count' }, 0]);
+            }
+            else
+            {
+                steps.push({ call: 'CreateFileMappingA', into: 'map',
+                    with: [{ of: 'w' }, 0, PAGE_READWRITE, 0, 0, 0] },
+                { call: 'MapViewOfFile', with: [{ of: 'map' }, 2, 0, 0, 0], into: 'view' },
+                { poke: 'view', at: place + draw(8) * 4, value: draw(2 ** 31) });
+                look();
+                steps.push({ call: 'UnmapViewOfFile', with: [{ of: 'view' }] },
+                    { call: 'CloseHandle', with: [{ of: 'map' }] });
+            }
+            draw(2) && look();
+            closed('w');
+            // By the host, which gives the window, and by the guest from it.
+            look();
+            look();
+        }
+    }
+    return { steps, reads };
+}
+
+/** The step a word of the journal is of, and the calls before it.
+ * @param {any[]} steps @param {number} word */
+function notedBy(steps, word){
+    let noted = -1;
+    const step = steps.findIndex(one=>('call' in one || 'poke' in one ? false : ++noted === word));
+    return steps.slice(Math.max(0, step - 14), step + 1).filter(one=>one.call !== 'SetLastError'
+        && one.call !== 'GetLastError');
+}
+
+/** @param {Uint8Array} executable @param {boolean} guest */
+async function run(executable, guest){
+    const { bundle, cleanup } = await countedBundle(Object.fromEntries(
+        Object.entries(SIZES).map(([name, size])=>[name, patterned(size)])));
+    const app = await createApp({ executable, bundle, exitNotice: false,
+        ...guest ? {} : { win32: { handleWords: false } } });
+    try
+    {
+        await app.run({ timeoutMs: 60_000 });
+        return { words: wordsOf(await app.files.read(JOURNAL)),
+            // The host's own count of the reads that came to it.
+            reads: Number(/ of (\d+)/.exec(JSON.stringify(await app.diagnostics('win32')))?.[1]
+                ?? 0) };
+    }
+    finally
+    {
+        await app.dispose();
+        await cleanup();
+    }
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`seeded programs read, seek and write files by the guest as by the host alone, at ${bits}`
+        + ' bits', { timeout: 300_000 }, async()=>{
+        const came = { guest: 0, host: 0 };
+        for (let seed = 1; seed <= SEEDS; seed++)
+        {
+            const { steps } = stepsOf(seed, bits);
+            const executable = programOf(bits, steps);
+            const guest = await run(executable, true);
+            const host = await run(executable, false);
+            assert.ok(guest.words && host.words, `seed ${seed}: it ran to its end`);
+            const word = guest.words.findIndex((one, k)=>one !== host.words?.[k]);
+            assert.equal(word, -1, `seed ${seed}: word ${word}: ${
+                guest.words[word]} by the guest, ${host.words[word]} by the host, at ${
+                JSON.stringify(notedBy(steps, word))}`);
+            came.guest += guest.reads;
+            came.host += host.reads;
+        }
+        assert.ok(came.host > SEEDS * 20 && came.host - came.guest > SEEDS * 4,
+            `${came.guest} reads of ${came.host} came to the host: the guest answers the rest`);
+    });
+}
+
+const RECORDS = 6000;
+const RECORD = 64;
+const READERS = [0, 1, 2];
+
+/**
+ * Threads that share one handle, each taking the file's next record till there is none and
+ * counting it by its number, while the main one has the host take the file back, again and again.
+ *
+ * @param {32 | 64} bits
+ */
+const sharing = bits=>widthProgram(bits, {
+    imports: { 'KERNEL32.dll': ['CreateFileA', 'ReadFile', 'WriteFile', 'CreateThread',
+        'CloseHandle', 'WaitForSingleObject', 'GetFileType', 'SetFilePointer', 'GetFileSize',
+        'ExitProcess'] },
+    data: { file: 8, out: 8, wrote: 8, turns: 8, seen: RECORDS * 4, ...Object.fromEntries(
+        READERS.flatMap(who=>[[`into${who}`, RECORD], [`got${who}`, 8], [`thread${who}`, 8]])) },
+    text: { name: 'C:\\records.bin', outName: 'C:\\seen.bin' },
+    routines: Object.fromEntries(READERS.map(who=>[`reads${who}`, { args: 1, body: w=>{
+        w.label('next');
+        w.call('ReadFile', [held('file'), at(`into${who}`), RECORD, at(`got${who}`), 0]);
+        w.compare(`got${who}`, 0, RECORD);
+        w.jump('jnz', 'done');
+        w.address('seen');
+        // mov ecx, eax; the record's number in eax; lock inc dword [ecx + eax * 4]
+        w.put(...w.long ? [0x48] : [], 0x89, 0xc1);
+        w.load(`into${who}`);
+        w.put(0xf0, 0xff, 0x04, 0x81);
+        w.jump('jmp', 'next');
+        w.label('done');
+    } }])),
+}, w=>{
+    w.call('CreateFileA', [at('name'), READ, 3, 0, 3, 0, 0]);
+    w.keep('file');
+    for (const who of READERS)
+    {
+        w.call('CreateThread', [0, 0, at(`reads${who}`), 0, 0, 0]);
+        w.keep(`thread${who}`);
+    }
+    w.store('turns', 0, 400);
+    w.label('again');
+    w.call('GetFileType', [held('file')]);
+    w.call('SetFilePointer', [held('file'), 0, 0, 1]);
+    w.call('GetFileSize', [held('file'), 0]);
+    w.add('turns', -1);
+    w.jump('jnz', 'again');
+    READERS.forEach(who=>w.call('WaitForSingleObject', [held(`thread${who}`), 0xffffffff]));
+    w.call('CreateFileA', [at('outName'), WRITE, 0, 0, 2, 0, 0]);
+    w.keep('out');
+    w.call('WriteFile', [held('out'), at('seen'), RECORDS * 4, at('wrote'), 0]);
+    w.call('CloseHandle', [held('out')]);
+    w.exit();
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    for (const cores of [1, 2, 4])
+    {
+        test(`threads that share a handle have each record of its file once, at ${bits} bits on ${
+            cores} executors`, { timeout: 120_000 }, async()=>{
+            const words = new Uint32Array(RECORDS * RECORD / 4);
+            for (let k = 0; k < RECORDS; k++)
+            {
+                words[k * RECORD / 4] = k;
+            }
+            const { bundle, cleanup } = await countedBundle({
+                'records.bin': new Uint8Array(words.buffer) });
+            const app = await createApp({ executable: sharing(bits), bundle, exitNotice: false,
+                cpu: { cores } });
+            try
+            {
+                await app.run({ timeoutMs: 90_000 });
+                const seen = wordsOf(await app.files.read('C:\\seen.bin'));
+                assert.equal(seen?.length, RECORDS);
+                assert.deepEqual(seen?.map((times, k)=>[k, times]).filter(([, times])=>times !== 1)
+                    .slice(0, 8), [], 'the records not had once, and how often each was');
+            }
+            finally
+            {
+                await app.dispose();
+                await cleanup();
+            }
+        });
+    }
+}
