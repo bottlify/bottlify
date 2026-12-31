@@ -1551,6 +1551,14 @@ export function createFilesystemModule(){
                  */
                 write: (handle, bytes, urgent)=>
                     live() ? state.files.write(handle, bytes, urgent) : 0,
+                /**
+                 * The first `size` bytes of one open file written over another on its drive, by
+                 * the drive itself (`tree.js`): false where that did not do it whole.
+                 *
+                 * @param {any} from @param {any} to @param {number} size
+                 */
+                copyWithin: (from, to, size)=>live() && from.tree === to.tree
+                    && from.tree.copyWithin(from.components, to.components, size) === true,
                 /** @param {any} handle @param {number} offset @param {string} [from] */
                 seek: (handle, offset, from)=>{
                     if (live())

@@ -648,6 +648,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *           write, or a promise when what it changes must be made of blocks
  *           not resident yet -- see WriteFile.
  * @property {(node: any, size: number) => void} truncate
+ * @property {(from: any, to: any, size: number) => boolean} [copyWithin]  the first bytes of one
+ *           over the other's, by the volume; false where it did not do it whole
  * @property {(node: any, size: number) => void | Promise<void>} [truncateOrFetch]
  *           truncate, or a promise when what it changes must be made of blocks
  *           not resident yet -- as writeOrFetch.
@@ -2636,7 +2638,10 @@ export function createFileFunctions(host){
             files.close(output);
             return fail(ERROR_USER_MAPPED_FILE);
         }
-        files.truncate(output, 0);
+        if ((present?.size ?? 0) > 0)
+        {
+            files.truncate(output, 0);
+        }
         // A chunk at a time: the files a game copies are the ones it
         // shipped, and holding one of those whole is a copy that works
         // in a test and runs out of memory on a real install. A chunk of a
@@ -2679,7 +2684,10 @@ export function createFileFunctions(host){
         /** @param {boolean} parked */
         const finish = parked=>{
             closeBoth();
-            files.setAttributes?.(destination, entry.attributes ?? null);
+            if ((entry.attributes ?? null) !== (present?.attributes ?? null))
+            {
+                files.setAttributes?.(destination, entry.attributes ?? null);
+            }
             if (entry.modified)
             {
                 files.setModified?.(destination, entry.modified);
@@ -2805,6 +2813,11 @@ export function createFileFunctions(host){
             }
             return finish(parked);
         };
+        // With nobody to be told of its chunks, by the volume alone, where it can.
+        if (progress === undefined && files.copyWithin?.(input, output, entry.size) === true)
+        {
+            return finish(false);
+        }
         return after(told(0, CALLBACK_STREAM_SWITCH), 0, false);
     };
 

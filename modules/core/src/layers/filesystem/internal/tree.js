@@ -250,6 +250,9 @@ const FIRST_FILE_ID = 64;
 const CHANGES = /** @type {const} */ (['setModified', 'replace', 'write', 'truncate', 'createFile',
     'createDirectory', 'moveFile', 'removeFile', 'removeDirectory', 'link', 'setReparse',
     'setAttributes', 'restoreLinks']);
+/** How much of a file `copyWithin` reads at once, and why it may not go on. */
+const COPIED_AT_ONCE = 1 << 20;
+const NOT_WHOLE = new Set(['BLOCK_MISS', 'PIECE_AWAY', ErrorCode.DISK_FULL]);
 /** Those that change what a file holds, and those after which a name may be another file's. */
 const CONTENTS = new Set(['replace', 'write', 'truncate']);
 const NAMES = new Set(['moveFile', 'removeFile', 'removeDirectory', 'link', 'setReparse',
@@ -1090,6 +1093,36 @@ export function createOverlay({
             return node.inSource && source
                 ? readFromInto(source, node.sourcePath, offset, length, put)
                 : 0;
+        },
+
+        /**
+         * The first `size` bytes of a file written over another's, each piece from where the
+         * store holds it: a process in another worker asks this once, and no byte crosses. False
+         * where it was not done whole, for what is not here yet or for want of room: the caller
+         * goes over it by reads and writes, which wait for either.
+         *
+         * @param {string[]} from @param {string[]} to @param {number} size
+         * @returns {boolean}
+         */
+        copyWithin(from, to, size){
+            let at = 0;
+            const put = (/** @type {Uint8Array} */ piece, /** @type {number} */ offset)=>
+                overlay.write(to, at + offset, piece);
+            try
+            {
+                for (; at < size; at += COPIED_AT_ONCE)
+                {
+                    overlay.readInto(from, at, Math.min(COPIED_AT_ONCE, size - at), put);
+                }
+                return true;
+            }
+            catch (e){
+                if (!NOT_WHOLE.has(/** @type {any} */ (e)?.code))
+                {
+                    throw e;
+                }
+                return false;
+            }
         },
 
         /**
