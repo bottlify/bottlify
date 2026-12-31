@@ -945,10 +945,6 @@ export function createDiagnostics(state){
             ...nanFirst(view(), layout),
             stalls: [...stalls],
             ...stretches === null ? {} : { stretches: stretches.report() },
-            // Where the program is and how fast, by region, since the look before this one, and
-            // when each one's module came to be held; and what modules came and went.
-            regionPace: lookAtPace(),
-            moduleFlow: rt.moduleFlow(),
             ...settings.timings === true
                 ? { heldOver: HELD_MS, held: Object.fromEntries(
                     Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
@@ -1025,6 +1021,10 @@ export function createDiagnostics(state){
         const blocks = profiled && blockCounts(view(), layout, profiled);
         return {
             ...counted,
+            // Where the program is and how fast, by region, since the whole look before this one,
+            // and when each one's module came to be held; and what modules came and went.
+            regionPace: lookAtPace(),
+            moduleFlow: rt.moduleFlow(),
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && blocks && profiled
                 ? { blockCounts: blocks, topBlocks: topBlocks(blocks, profiled),
                     // Each region's guest bytes, blocks and whether it was batched as a
