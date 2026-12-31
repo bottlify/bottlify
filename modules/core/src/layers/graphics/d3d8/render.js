@@ -85,6 +85,7 @@ import { storedToHalves } from '../d3d9/half.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { Mark } from '../internal/mark.js';
 import { DirtyLevels } from './dirty-levels.js';
+import { HANDED } from '../internal/handed.js';
 import { FrameCommands, blankBindings } from './frame-commands.js';
 import { WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
@@ -1523,6 +1524,9 @@ const NO_TEXELS = {
         return seed;
     },
 };
+
+/** Where `handedTexels` reads a piece of a level, filled again for each. */
+const PIECE = new Uint8Array(4096);
 
 /** A copy as WebGPU is told it, filled again for each. */
 const COPIED = {
@@ -3435,6 +3439,10 @@ const CLEAR_STRIDE = 20;
  *     as `remote/in-place.js` has it.
  *     The same bytes without the copy, for a reader that is done with them
  *     before the guest runs again. Absent, a copy is read.
+ * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
+ *     [readHanded]  what of a range is, zeros between
+ * @property {(base: number, length: number) => number} [handed]
+ *     How much of a range is there to be read (`remote/in-place.js`, `HANDED`).
  * @property {(base: number, length: number) => void} [tookIn]
  *     Told the range it has copied and reads no more during this call
  *     (`remote/in-place.js`): the program may store there.
@@ -3587,6 +3595,23 @@ export function createRenderer(options){
         ? createDynamicVerify(guest) : null;
     // The probe reads the program's memory after the draw did, as the run was lent it.
     const tookIn = verify ? undefined : options.tookIn;
+    const { handed, readHanded } = options;
+    /** The program's memory as far as a call was handed it, zeros where it was not. @type {typeof NO_TEXELS} */
+    const handedTexels = {
+        contiguous: ()=>null,
+        snapshot: (address, length, into, at = 0)=>
+            /** @type {NonNullable<typeof readHanded>} */ (readHanded)(address, length, into, at),
+        foldBytes(address, length, take, seed){
+            for (let done = 0; done < length; done += PIECE.length)
+            {
+                const size = Math.min(PIECE.length, length - done);
+                handedTexels.snapshot(address + done, size, PIECE);
+                // cold: a level's first upload, of which the program has written a part.
+                seed = take(seed, done, size === PIECE.length ? PIECE : PIECE.subarray(0, size));
+            }
+            return seed;
+        },
+    };
     /** The vertices the draw being verified reads, numbered as stream zero's. @type {{ first: number, count: number } | null} */
     let verifySpan = null;
     /**
@@ -7047,10 +7072,10 @@ export function createRenderer(options){
      * is never in blocks and never drawn into, so it is widened like any
      * texture and goes up out of the frame's order.
      *
-     * @param {any} record @param {number} level @param {number} width @param {number} height
-     * @param {boolean} ordered
+     * @param {any} record @param {number} place @param {number} level @param {number} width
+     * @param {number} height @param {boolean} ordered
      */
-    const uploadVolumeLevel = (record, level, width, height, ordered)=>{
+    const uploadVolumeLevel = (record, place, level, width, height, ordered)=>{
         if (record.texture.GetVolumeLevel(level, volumeHeld) !== D3D_OK || !volumeHeld.volume)
         {
             return;
@@ -7058,12 +7083,29 @@ export function createRenderer(options){
         const { volume } = volumeHeld;
         volumeHeld.volume = null;
         volume.release();
+        const depth = levelExtent(record.depth, level);
+        // Handed over whole or not at all: not, nobody wrote it since the GPU had it.
+        const has = handed?.(volume.base, volume.slicePitch * depth) ?? HANDED.ALL;
+        if (has === HANDED.NONE && !record.dirtyLevels.unsent(place))
+        {
+            return;
+        }
+        texelsIn = has === HANDED.NONE || nobodyWrote(record.dirtyLevels.fresh(place), has)
+            ? NO_TEXELS : guest;
         uploadTexels(record.gpu, partOf(
             gpuFormatOf(record.format, record.width, record.height, false, float32), level, width,
             height, 0, 0, 0, levelExtent(record.depth, level)), ordered, volume.base,
         record.format);
         (record.written ??= new Set()).add(level);
     };
+
+    /**
+     * Whether a level marked by no unlock was written by none, whatever its lock asked: the
+     * zeros it was made with, not read where the memory may be somebody else's by now.
+     *
+     * @param {boolean} fresh @param {number} has  `HANDED`
+     */
+    const nobodyWrote = (fresh, has)=>fresh && has === HANDED.NONE;
 
     /** What a level is asked for into. */
     const volumeHeld = { volume: /** @type {any} */ (null) };
@@ -7081,9 +7123,12 @@ export function createRenderer(options){
         {
             const level = subresource % record.levels;
             const base = texture.levelBase(Math.floor(subresource / record.levels), level);
-            if (!(tookIn && dirtyLevels.fresh(subresource)) && hasFourthColour(texelsFrom(base,
-                record.format, levelExtent(record.width, level),
-                levelExtent(record.height, level), undefined, false, 4, true)))
+            const held = surfaceBytes(record.format, levelExtent(record.width, level),
+                levelExtent(record.height, level));
+            if (!nobodyWrote(dirtyLevels.fresh(subresource), handed?.(base, held) ?? HANDED.ALL)
+                && hasFourthColour(texelsFrom(base,
+                    record.format, levelExtent(record.width, level),
+                    levelExtent(record.height, level), undefined, false, 4, true)))
             {
                 return true;
             }
@@ -7104,7 +7149,88 @@ export function createRenderer(options){
             record.dirty = true;
             contents.raise();
             record.dirtyLevels.addAll();
+            // The GPU has none of it: read where it lies, whatever was handed over.
+            record.anew = true;
         }
+    };
+
+    /**
+     * Whether each of the rows was handed over, whatever of what lies between them: a copy's are
+     * told one by one.
+     *
+     * @param {number} start @param {number} rows @param {number} stride @param {number} across
+     */
+    const rowsHanded = (start, rows, stride, across)=>{
+        for (let row = 0; row < rows; row++)
+        {
+            if (/** @type {NonNullable<typeof handed>} */ (handed)(start + row * stride, across)
+                !== HANDED.ALL)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    /**
+     * The rows of an upload that were handed over, each run of them alone. A row nobody handed
+     * over, its page out on the disk, was not written since the GPU had it and stays as it is
+     * there: read, it would go up as zeros.
+     *
+     * @param {any} record @param {import('./frame-commands.js').Upload} whole  read here
+     * @param {boolean} ordered @param {number} start  its first row's
+     * @param {number} stride  between rows, of blocks where it is in them
+     * @param {number} across  the bytes of a row
+     */
+    // cold: a texture written in parts, some of its memory out on the disk
+    const uploadHanded = (record, whole, ordered, start, stride, across)=>{
+        const { width, height, mipLevel } = whole;
+        const layer = whole.layer ?? 0;
+        const left = whole.x ?? 0;
+        const top = whole.y ?? 0;
+        const deep = isCompressed(record.format) ? 4 : 1;
+        const rows = Math.ceil(height / deep);
+        const there = (/** @type {number} */ row)=>
+            /** @type {NonNullable<typeof handed>} */ (handed)(start + row * stride, across)
+                !== HANDED.NONE;
+        for (let row = 0; row < rows;)
+        {
+            let end = row;
+            while (end < rows && there(end))
+            {
+                end++;
+            }
+            if (end > row)
+            {
+                const y = row * deep;
+                uploadTexels(record.gpu, partOf(record.gpu.format, mipLevel, width,
+                    Math.min(end * deep, height) - y, layer, left, top + y), ordered,
+                start + row * stride, record.format, deep === 4 ? undefined : stride,
+                keepsBlocksOf(record.gpu.format));
+            }
+            row = end + 1;
+        }
+    };
+    /**
+     * A whole level of which not all was handed over. One the GPU was never given is the zeros it
+     * was made with but for what was.
+     *
+     * @param {any} record @param {number} place @param {number} level @param {number} width
+     * @param {number} height @param {number} face @param {boolean} ordered
+     * @param {number} base @param {number} pitch
+     */
+    const uploadPartly = (record, place, level, width, height, face, ordered, base, pitch)=>{
+        const { format } = record;
+        const whole = partOf(record.gpu.format, level, width, height, face, 0, 0);
+        if (record.dirtyLevels.unsent(place))
+        {
+            texelsIn = handedTexels;
+            uploadTexels(record.gpu, whole, ordered, base, format, pitch,
+                keepsBlocksOf(record.gpu.format));
+            return;
+        }
+        const stride = isCompressed(format) ? surfaceBytes(format, width, 4) : pitch;
+        uploadHanded(record, whole, ordered, base, stride, isCompressed(format) ? stride
+            : width * (FORMAT_INFO[format]?.bytesPerPixel ?? 0));
     };
 
     /**
@@ -7180,14 +7306,14 @@ export function createRenderer(options){
                 for (let subresource = dirtyLevels.next(0); subresource >= 0;
                     subresource = dirtyLevels.next(subresource + 1))
                 {
-                    texelsIn = tookIn && dirtyLevels.fresh(subresource) ? NO_TEXELS : guest;
                     const level = subresource % record.levels;
                     const face = Math.floor(subresource / record.levels);
                     const width = levelExtent(record.width, level);
                     const height = levelExtent(record.height, level);
                     if (record.volume)
                     {
-                        uploadVolumeLevel(record, level, width, height, ordered);
+                        texelsIn = guest;
+                        uploadVolumeLevel(record, subresource, level, width, height, ordered);
                         continue;
                     }
                     // The level's own storage, made if the program never touched
@@ -7208,9 +7334,20 @@ export function createRenderer(options){
                         const across = part.right - part.left;
                         const rows = part.bottom - part.top;
                         const start = base + part.top * pitch + part.left * texel;
-                        uploadTexels(record.gpu,
-                            partOf(gpuFormat, level, across, rows, face, part.left, part.top),
-                            ordered, start, record.format, pitch);
+                        if (!record.anew && handed
+                            && handed(start, (rows - 1) * pitch + across * texel)
+                            < HANDED.ALL
+                            && !rowsHanded(start, rows, pitch, across * texel))
+                        {
+                            uploadHanded(record, partOf(gpuFormat, level, across, rows, face,
+                                part.left, part.top), ordered, start, pitch, across * texel);
+                        }
+                        else
+                        {
+                            uploadTexels(record.gpu,
+                                partOf(gpuFormat, level, across, rows, face, part.left, part.top),
+                                ordered, start, record.format, pitch);
+                        }
                         tookIn?.(start, (rows - 1) * pitch + across * texel);
                         if (level === 0)
                         {
@@ -7219,12 +7356,24 @@ export function createRenderer(options){
                         (record.written ??= new Set()).add(level);
                         continue;
                     }
-                    uploadTexels(record.gpu,
-                        partOf(gpuFormat, level, width, height, face, 0, 0),
-                        ordered, base, record.format, pitch, keepsBlocks,
-                        face === 0 && !keepsBlocks ? record : null);
-                    tookIn?.(base, isCompressed(record.format)
-                        ? surfaceBytes(record.format, width, height) : height * pitch);
+                    const bytes = isCompressed(record.format)
+                        ? surfaceBytes(record.format, width, height) : height * pitch;
+                    const has = record.anew ? HANDED.ALL : handed?.(base, bytes) ?? HANDED.ALL;
+                    texelsIn = nobodyWrote(dirtyLevels.fresh(subresource), has) ? NO_TEXELS
+                        : guest;
+                    if (texelsIn === guest && has < HANDED.ALL)
+                    {
+                        uploadPartly(record, subresource, level, width, height, face, ordered,
+                            base, pitch);
+                    }
+                    else
+                    {
+                        uploadTexels(record.gpu,
+                            partOf(gpuFormat, level, width, height, face, 0, 0),
+                            ordered, base, record.format, pitch, keepsBlocks,
+                            face === 0 && !keepsBlocks ? record : null);
+                    }
+                    tookIn?.(base, bytes);
                     if (level === 0)
                     {
                         markMips(record);
@@ -7238,6 +7387,7 @@ export function createRenderer(options){
             }
             dirtyLevels.clear();
             record.dirty = false;
+            record.anew = false;
         }
         record.usedIn = counters.frames;
         return record.gpu;
