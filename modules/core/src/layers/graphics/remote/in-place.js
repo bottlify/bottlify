@@ -83,7 +83,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
     };
     /** @param {number} from @param {number} to */
     const mayOwe = (from, to)=>{
-        const last = owesCount > 0 ? Math.floor((to - 1) / FRAME) : -1;
+        const last = Math.floor((to - 1) / FRAME);
         for (let frame = Math.floor(from / FRAME); frame <= last; frame++)
         {
             if (owesOver[frame % COVERS] > 0)
@@ -100,7 +100,9 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
         coverOwed(from, to, 1);
     };
     /**
-     * The bytes from `from` to `to` owed no more: taken in, or another object's now.
+     * The bytes from `from` to `to` owed no more: taken in, or another object's now. Asked only
+     * where some are (`owesCount`): past 2 GiB each address handed over is a number on the heap.
+     *
      * @param {number} from @param {number} to
      */
     const oweNoMore = (from, to)=>{
@@ -317,7 +319,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
     const tookIn = (base, length)=>{
         const from = wholeAddress(base);
         const to = from + length;
-        oweNoMore(from, to);
+        owesCount > 0 && oweNoMore(from, to);
         if (!mayReach(Math.floor(from / FRAME), Math.floor((to - 1) / FRAME)))
         {
             return;
@@ -602,7 +604,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
             }
             next = unlent[k] > at ? Math.min(next, unlent[k]) : next;
         }
-        const owed = mayOwe(at, end) ? owesCount : 0;
+        const owed = owesCount > 0 && mayOwe(at, end) ? owesCount : 0;
         for (let k = 0; k < owed; k += 2)
         {
             if (owes[k] <= at && owes[k + 1] > at)
@@ -729,7 +731,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
             const from = wholeAddress(address);
             asked[0] = from;
             asked[1] = from + length;
-            oweNoMore(from, from + length);
+            owesCount > 0 && oweNoMore(from, from + length);
             endWhere(aheadReaches);
         },
         /**

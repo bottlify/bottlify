@@ -4884,6 +4884,58 @@ test('Direct3D 9: textures hold the same whichever lends were refused, by seeds'
     }
 });
 
+/**
+ * A texture written, drawn with, written over behind its device's back and drawn with again, every
+ * lend refused: what each texture then holds and what was said to be lost.
+ *
+ * @param {string} way @param {object} [caps]
+ */
+async function writtenOn(way, caps = {}){
+    const run = runner(await rig(9, way, { refuses: 1, ...caps }));
+    const stop = serveWhileWaiting(run.on.meanwhile);
+    try
+    {
+        const { device, vertices, indices } = await device9(run);
+        await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+        await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+        await run.call('SetIndices', ()=>device.SetIndices(indices));
+        const written = await makeTexture(run, device, 'written', { levels: 1, seed: 4 });
+        await run.call('BeginScene', ()=>device.BeginScene());
+        await drawQuad9(run, device, 'first', written, 0);
+        await fillLevel(run, written, 'unsaid', 0, 90, { flags: NO_DIRTY_UPDATE });
+        await drawQuad9(run, device, 'second', written, 0);
+        await run.call('EndScene', ()=>device.EndScene());
+        await run.call('Present', ()=>device.Present());
+        await run.look('end');
+    }
+    finally
+    {
+        stop();
+    }
+    await turns(12);
+    const held = run.on.textures.map(texture=>heldBy(texture).join(' '));
+    run.on.close();
+    return { held, lost: [...run.on.losses, ...run.on.memory.missed] };
+}
+
+test('the program writes on after a refused lend, and what was drawn before is what it wrote'
+    + ' before', async()=>{
+    const direct = await writtenOn('direct');
+    assert.ok(direct.held.some(lines=>lines.length > 0), 'something was drawn with');
+    for (const way of ['held', 'ring'])
+    {
+        assert.deepEqual(await writtenOn(way), { held: direct.held, lost: [] }, way);
+    }
+});
+
+test('a refused lend whose page is out on the disk is said to be lost', async()=>{
+    for (const way of ['held', 'ring'])
+    {
+        const { lost } = await writtenOn(way, { putOut: true });
+        assert.ok(lost.length > 0, `${way}: nothing said`);
+    }
+});
+
 test('a texture written and drawn with, nothing of which came, is said once', async()=>{
     const run = runner(await rig(9, 'held', { unsaid: true, putOut: true }));
     const { device, vertices, indices } = await device9(run);

@@ -694,7 +694,8 @@ function ringed(t, methods, run = null){
     // These calls read no guest memory: a lend would be a mistake of the test's.
     const unlent = ()=>assert.fail('no call here reads guest memory');
     const player = createPlayer({ root: { refCount: 1, ...methods },
-        lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent, takeUpOwed: ()=>{} } });
+        lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent,
+            takeUpOwed: ()=>{} } });
     const sent = createSender({ rings, run, later: ()=>{} });
     const receiver = createReceiver({ played: player, rings, run });
     // Open rings keep their waits, and the process, alive: closed however the test ends.
@@ -1214,7 +1215,8 @@ test('a played side with no memory to read a record tells the sender so', async 
     const unlent = ()=>assert.fail('no guest data');
     const receiver = createReceiver({ rings, run, played: /** @type {any} */ (createPlayer({
         root: { refCount: 1, Fill: ()=>0 },
-        lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent, takeUpOwed: ()=>{} } })) });
+        lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent,
+            takeUpOwed: ()=>{} } })) });
     /** @type {string[]} */
     const failed = [];
     const sent = createSender({ rings, run, on: { failed: message=>failed.push(message) },
@@ -1255,7 +1257,8 @@ test('a deferred answer owns its arguments even when gathered outside the ring',
         Fill: (/** @type {Uint8Array} */ out)=>new Promise(resolve=>{
             outputs.push(out);
             finish.push(()=>resolve(0));
-        }) }, lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent, takeUpOwed: ()=>{} } });
+        }) }, lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent,
+        takeUpOwed: ()=>{} } });
     const receiver = createReceiver({ rings, run, serve: false,
         played: /** @type {any} */ (player) });
     const sent = createSender({ rings, run, whileFull: ()=>receiver.take(), later: ()=>{} });
@@ -1485,7 +1488,8 @@ test('one stalled root queues only its reply suffix while another still presents
         const rings = ownRings({ calls: 4096, replies });
         const unlent = ()=>assert.fail('no guest data');
         const player = createPlayer({ root: { refCount: 1, Present: ()=>0 },
-            lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent, takeUpOwed: ()=>{} } });
+            lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent,
+                takeUpOwed: ()=>{} } });
         const receiver = createReceiver({ rings, run, serve: false,
             played: /** @type {any} */ (player) });
         const sent = createSender({ rings, run, serve: false, on: {

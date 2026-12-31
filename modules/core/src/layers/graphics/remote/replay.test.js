@@ -352,7 +352,8 @@ test('a lend made ahead of the call that reads it is only noted: nothing of the 
     /** @type {number[][]} */
     const ahead = [];
     const unbegun = ()=>assert.fail('begun before a read reached it');
-    const player = createPlayer({ root, lend: { take: unbegun, inPlace: unbegun, owed: unbegun, takeUpOwed: ()=>{},
+    const player = createPlayer({ root, lend: { take: unbegun, inPlace: unbegun,
+        owed: unbegun, takeUpOwed: ()=>{},
         ahead: (slot, address, length)=>void ahead.push([slot, address, length]) } });
     const writer = writerOverRing();
     writer.u8(OP.LENT);
@@ -2052,7 +2053,8 @@ test('a played call takes the recorded call\'s addresses and its services\' answ
     // These calls read no guest memory: a lend would be a mistake of the test's.
     const unlent = ()=>assert.fail('no call here reads guest memory');
     player = createPlayer({ root,
-        lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent, takeUpOwed: ()=>{} } });
+        lend: { ahead: unlent, take: unlent, inPlace: unlent, owed: unlent,
+            takeUpOwed: ()=>{} } });
     const writer = writerOverRing();
     /** @param {number} count @param {number[]} allocs @param {any[]} replies */
     const make = (count, allocs, replies)=>{
