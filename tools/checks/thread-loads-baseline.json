@@ -1616,6 +1616,7 @@
   "cork/src/wasm/encoder.js",
   "cork/src/wasm/local-set.js",
   "cork/src/wasm/need-simd.js",
+  "cork/src/wasm/numbering.js",
   "cork/src/wasm/simd.js",
   "cork/src/wasm/types.js",
   "cork/src/whole.js"

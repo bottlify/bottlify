@@ -12,6 +12,7 @@ and the JavaScript emits it.
 | --- | --- |
 | `arena.rs` | the room every table is taken from: `T` and `Vek` are copied handles, not owners |
 | `body.rs` | a function's bytes, with the peepholes of `Body` in `wasm/encoder.js` |
+| `numbering.rs` | a whole function's locals numbered again by how often the code names them (`wasm/numbering.js`) |
 | `config.rs` | what a module is emitted under: the options and the addresses, as words |
 | `width.rs` | what depends on the guest's width: registers, their locals, where the state's fields lie |
 | `decode.rs`, `tables.rs` | the decoder; its tables, and the state's fields, are generated from the JavaScript's |

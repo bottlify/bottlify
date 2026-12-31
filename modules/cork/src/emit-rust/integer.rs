@@ -264,11 +264,7 @@ impl Emitter<'_> {
             op if STRINGS.contains(&op) => self.string(&one),
             other if other == IMUL || REST.contains(&other) => self.rest(&one, live),
             other if RARE.contains(&other) => self.rare(&one, live),
-            _ => {
-                // Looked for among the vectors' last, whose scratch is named by then.
-                (0..3).for_each(|which| _ = self.scratch(which));
-                self.refuse(Refused::NoLowering);
-            }
+            _ => self.refuse(Refused::NoLowering),
         }
     }
 

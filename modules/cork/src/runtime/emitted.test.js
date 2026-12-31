@@ -370,6 +370,8 @@ const EMITTED = {
     317: '87a26be657c8d820',
     // A loop's vectors looked at ahead of it (`Stream.align`).
     318: '280ac082396038ff',
+    // A function's locals numbered by how often it names them, those it never does left out.
+    319: '3b59afe641104cbb',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };
