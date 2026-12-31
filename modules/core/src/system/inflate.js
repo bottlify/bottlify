@@ -12,8 +12,9 @@
 
 import { INFLATE_32, INFLATE_64 } from './inflate.bytes.js';
 
-/** What the tables take: two of 2048 short codes, 16 counts and 288 symbols, and 320 lengths. */
-export const ROOM_BYTES = 2 * (2048 * 4 + (16 + 288) * 2) + 320;
+/** What the tables take: two of 2048 short codes, 16 counts, 288 symbols and 16 next ones, and 320
+ * lengths. */
+export const ROOM_BYTES = 2 * (2048 * 4 + (16 + 288) * 2 + 16 * 4) + 320;
 
 /**
  * Over a shared memory of either width. The places are bytes from the memory's start, and `room`
