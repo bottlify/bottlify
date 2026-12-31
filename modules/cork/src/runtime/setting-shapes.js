@@ -100,6 +100,7 @@ const SHAPE = {
     relinkPauseMs: 'number',
     relinkCold: 'number',
     deadShare: 'number',
+    coldShare: 'number',
     relinkUnrun: 'boolean',
     summaries: 'boolean',
     dispatch: 'boolean',

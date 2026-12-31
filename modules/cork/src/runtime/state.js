@@ -303,15 +303,17 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A module some running region's function is in (`cacheBytes`): its wasm
  * bytes, those regions, the translated instructions (`corkRetired`) and the
  * time (`ranAt`) when one of its functions was last seen entered (its
- * `entered`, read by `readMarks`), and until when one brought back after an
- * eviction is kept whatever that says; `wentTimes`, the most times one of its regions had been
+ * `entered`, read by `readMarks`), `since` when it is held, and until when one brought back after
+ * an eviction is kept whatever that says; `wentTimes`, the most times one of its regions had been
  * let go as it came; `charged`, its bytes taken from the
  * host's bound (`charge`); `functions`, the region functions it exports; `taken`, whether
- * it was read from the store or another runtime (`noteTaken`).
+ * it was read from the store or another runtime (`noteTaken`); `thinned`, whether what runs of it
+ * was sent to be gathered anew (`thinStep`).
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number, functions: number,
  *     records: Set<RegionRecord>, ran: number, ranAt: number,
- *     keepUntil: number, wentTimes: number, charged: number, sharedKey?: string, wholeKey?: string,
+ *     keepUntil: number, wentTimes: number, since: number, thinned?: boolean,
+ *     charged: number, sharedKey?: string, wholeKey?: string,
  *     elsewhere: boolean,
  *     taken: boolean,
  *     entered: WebAssembly.Global }} Held

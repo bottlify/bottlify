@@ -137,6 +137,7 @@ default is the product's.
 | `relinkAfter` | 160 | Regions published before the running ones are gathered into large modules (0: never); not one the run had let go of and its store gave back. |
 | `relinkQuiet` | 2^30 | Instructions of translated code since the last batch module before the running regions are gathered. |
 | `relinkWait` | 2^32 | Instructions of translated code a relink that has enough waits for such a quiet; then it begins without one. |
+| `coldShare` | 0.75 | The share of a gathered module's code not entered for three windows of `enteredMs`, or in no region any more, from which on what runs of it is gathered anew and the rest let go (0: never). A region that was let go and came back is not cold. |
 | `deadShare` | 0.25 | The share of a gathered module's functions no region has any more from which on its other regions are gathered anew without them, the program quiet (0: never). |
 | `relinkRegions` | 512 | Regions in each gathered module. |
 | `relinkLive` | 40 | Regions the program runs in a module a relink builds, and so moved at once. |
