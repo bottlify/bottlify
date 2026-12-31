@@ -20,9 +20,9 @@ import assert from 'node:assert/strict';
 import { createTestMachine } from '../../../../../cork/src/testing/machine.js';
 import { ALIGNMENT_64, createHeapAllocator } from './heap.js';
 import {
-    CACHE, CONTROL, HEAP_MAGIC, RECORD, SLAB, SMALL_LIMIT, callocCode, createGuestHeap, freeCode,
-    heapAllocCode, heapFreeCode, heapReAllocCode, heapSizeCode, mallocCode, msizeCode,
-    reallocCode,
+    CACHE, CONTROL, GUEST_HEAP, HEAP_MAGIC, RECORD, SLAB, SMALL_LIMIT, callocCode,
+    createGuestHeap, freeCode, heapAllocCode, heapFreeCode, heapReAllocCode, heapSizeCode,
+    mallocCode, msizeCode, reallocCode,
 } from './guest-heap.js';
 import {
     callocLongCode, freeLongCode, heapAllocLongCode, heapFreeLongCode, heapReAllocLongCode,
@@ -307,12 +307,42 @@ both('a block allocated in the guest is sized, resized in place and freed in the
         'a null pointer is TRUE');
 });
 
+test('slabs are taken of the arena four at a time, and given back when all four are', ()=>{
+    const bytes = new Uint8Array(4 << 20);
+    const { backend, guest, heap, other, allocator } = heapsOver(heapMemory(()=>bytes,
+        ()=>new DataView(bytes.buffer)));
+    const FOUR = SLAB * 4;
+    /** Where the arena's blocks as long as four slabs are. */
+    const fours = ()=>backend.owned(GUEST_HEAP).filter(at=>backend.block(at)?.size === FOUR);
+    const slabs = ()=>guest.diagnostics().slabs;
+    /** Blocks of 4000 bytes, four to a slab, until so many slabs hold them.
+     * @param {number} owner @param {number} until */
+    const fill = (owner, until)=>{
+        while (slabs() < until)
+        {
+            assert.notEqual(allocator.allocate(4000, { owner }), 0);
+        }
+    };
+    fill(heap, 3);
+    fill(other, 5);
+    assert.equal(fours().length, 2);
+    assert.ok(fours().every(at=>at % FOUR === 0));
+    assert.ok(guest.destroyHeap(heap));
+    assert.equal(slabs(), 2);
+    // The two left are of either four; three let go are taken again before the arena is asked.
+    fill(other, 5);
+    assert.equal(fours().length, 2);
+    assert.ok(guest.destroyHeap(other));
+    assert.equal(slabs(), 0);
+    assert.deepEqual(fours(), []);
+});
+
 test('at 64 bits every block starts on 16 bytes, the guest\'s and the host\'s, malloc\'s and'
     + ' HeapAlloc\'s', ()=>{
     const w = world64();
     /** @type {number[]} */
     const seen = [];
-    for (let size = 0; size <= SMALL_LIMIT + 0x200; size += 7)
+    for (let size = 0; size <= SMALL_LIMIT + 0x200; size += size < 1024 ? 7 : 61)
     {
         for (const name of ['HeapAlloc', 'malloc'])
         {
@@ -340,7 +370,7 @@ both('what the guest\'s path does not take goes to the host', w=>{
     assert.equal(w.call('HeapFree', [w.other, 0, block.eax]).handed, true, 'another heap\'s');
     assert.equal(w.call('HeapSize', [w.other, 0, block.eax]).handed, true);
     assert.equal(w.call('HeapFree', [w.heap, 0, block.eax + 4]).handed, true, 'inside a cell');
-    const large = w.allocator.allocate(4096, { owner: w.heap });
+    const large = w.allocator.allocate(2 * SMALL_LIMIT, { owner: w.heap });
     assert.equal(w.call('HeapFree', [w.heap, 0, large]).handed, true, 'a block of the host\'s');
     assert.equal(w.call('free', [0x20]).handed, true, 'below the arena');
     assert.deepEqual(w.call('free', [0]), { eax: 0, handed: false });
@@ -511,7 +541,7 @@ both('thousands of random calls from both sides keep every block whole and apart
     let guestCalls = 0;
     let hostCalls = 0;
     const heaps = [w.heap, w.other];
-    const sizeOf = ()=>(random(10) === 0 ? 1025 + random(3000) : random(10) < 7
+    const sizeOf = ()=>(random(8) === 0 ? 1025 + random(7000) : random(10) < 7
         ? random(129) : random(1025));
     /** @param {number} address @param {number} size @param {number} fill */
     const paint = (address, size, fill)=>{
