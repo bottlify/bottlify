@@ -14,7 +14,8 @@
  * What is made from sources alone is simply made. A baseline is not: most checks' `--write`
  * records what it finds, so a defect the merge brought would be approved unseen. Each is merged
  * by what either side changed in it, then only lowered to what the tree has; more than both
- * sides allow is told and stays red. What a person judges (JUDGED) is left as it is and named.
+ * sides allow, by the check's own judgement, is told and stays red. What a person judges
+ * (JUDGED) is left as it is and named.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -285,9 +286,19 @@ export async function afterMerge(say, where = {}){
         const indent = /\n( +)/.exec(text)?.[1].length ?? 1;
         /** @type {string[]} */
         const over = [];
-        const held = heldTo(JSON.parse(text), allowed[file], over);
+        const found = JSON.parse(text);
+        let held = heldTo(found, allowed[file], over);
         if (over.length > 0)
         {
+            // A name neither side has may be a function renamed, which some checks let be: the
+            // check says so itself, of what is allowed.
+            writeFileSync(path, `${JSON.stringify(allowed[file], null, indent)}\n`);
+            const [judgement] = await runChecks([baselines[file]], 1, ()=>{}, root);
+            if (judgement.failed === null)
+            {
+                over.length = 0;
+                held = found;
+            }
             writeFileSync(path, `${JSON.stringify(held, null, indent)}\n`);
         }
         const moved = changes(readAt(mine, file), held);
