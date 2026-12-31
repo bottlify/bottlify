@@ -93,8 +93,10 @@ for (const spec of specs)
     const entry = join(tree.root, '.stand-arm.js');
     writeFileSync(entry, [
         `export { createCorkHost } from './modules/core/src/layers/cpu/internal/cork-host.js';`,
-        ...existsSync(join(tree.root, 'modules/core/src/layers/cache/account.js'))
-            ? [`export { createRunAccount } from './modules/core/src/layers/cache/account.js';`] : [],
+        // The account `arm.js` gives: `createRunAccount` itself asks for the run it lies in.
+        ...existsSync(join(tree.root, 'modules/core/src/layers/cpu/testing.fixture.js'))
+            ? [`export { testAccount as createRunAccount } from ${
+                `'./modules/core/src/layers/cpu/testing.fixture.js';`}`] : [],
         `export * as engine from './modules/cork/src/index.js';`,
         // A tree that translates in a workspace (`emit/workspace.js`) places its own.
         ...existsSync(join(tree.root, 'modules/cork/src/testing/workspace.fixture.js'))
