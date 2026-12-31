@@ -462,15 +462,20 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             : where === IN_PIECES ? -1 : placed(address, length);
     };
 
-    /** @param {number} signed @param {number} length */
-    const window = (signed, length)=>{
+    /** @type {import('../../../system/port.js').PortMemory['window']} */
+    const window = (signed, length, _pitch, _row, scratch)=>{
         const address = wholeAddress(signed);
         const at = runAt(address, length);
         if (at >= 0)
         {
             return borrower.memory(at + length).subarray(at, at + length);
         }
-        return copyOf(address, length);
+        const out = scratch?.(length);
+        if (out && out.byteLength !== length)
+        {
+            throw new RangeError('graphics window needs an exact scratch span');
+        }
+        return copyOf(address, length, out);
     };
 
     /**

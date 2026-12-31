@@ -1573,6 +1573,14 @@ export function levelExtent(size, level){
 /** A dirty region that is all of a face: what a texture starts with. */
 const ALL = Symbol('all of it');
 
+/**
+ * Optional played-device implementation. A negative level marks an
+ * explicit AddDirty call. A null result refuses it without changing held.
+ * @template T
+ * @typedef {(width: number, height: number, depth: number, faces: number, face: number,
+ *     level: number, held: T | null, area: T | null) => T | null} DirtyMerger
+ */
+
 /** @param {LockRectangle} rect @param {number} width @param {number} height */
 const rectWithin = (rect, width, height)=>rect.left >= 0 && rect.top >= 0
     && rect.left < rect.right && rect.top < rect.bottom
@@ -1606,6 +1614,13 @@ class ResourceTexture {
      * @type {(LockRectangle | typeof ALL | null)[]}
      */
     #dirty;
+    /** @type {DirtyMerger<LockRectangle | typeof ALL> | undefined} */
+    #mergeDirty;
+
+    /** @param {DirtyMerger<LockRectangle | typeof ALL>} merge */
+    useDirtyMerger(merge){
+        this.#mergeDirty = merge;
+    }
     #priority = 0;
     /** The most detailed level a managed texture lets a sample reach. */
     #lod = 0;
@@ -1740,6 +1755,16 @@ class ResourceTexture {
         const { width, height } = this.#how;
         const face = Math.floor(place / this.levels);
         const level = place % this.levels;
+        if (this.#mergeDirty)
+        {
+            const held = this.#dirty[face];
+            if (held !== ALL)
+            {
+                this.#dirty[face] = this.#mergeDirty(width, height, 0, this.#faces, face,
+                    level, held, rect);
+            }
+            return;
+        }
         const part = rect && rectWithin(rect, levelExtent(width, level),
             levelExtent(height, level)) ? rect : null;
         this.#addDirty(face, part && {
@@ -1916,6 +1941,18 @@ class ResourceTexture {
      * @param {number} [face]
      */
     AddDirtyRect(rect, face = 0){
+        if (this.#mergeDirty)
+        {
+            const held = this.#dirty[face];
+            const next = this.#mergeDirty(this.#how.width, this.#how.height, 0, this.#faces,
+                face, -1, held, rect);
+            if (!next)
+            {
+                return D3DERR_INVALIDCALL;
+            }
+            this.#dirty[face] = next;
+            return D3D_OK;
+        }
         if (face < 0 || face >= this.#faces
             || (rect && !rectWithin(rect, this.#how.width, this.#how.height)))
         {
@@ -2238,6 +2275,8 @@ export function createVolumeTexture(options){
      * @type {LockBox | null}
      */
     let dirty = whole();
+    /** @type {DirtyMerger<LockBox> | undefined} */
+    let mergeDirty;
     /** @param {LockBox} box */
     const addDirty = box=>{
         dirty = dirty
@@ -2275,14 +2314,20 @@ export function createVolumeTexture(options){
             base: bases[level],
             count,
             // A level's box is a box of the top level scaled up.
-            dirtied: box=>addDirty(box
-                ? {
+            dirtied: box=>{
+                if (mergeDirty)
+                {
+                    dirty = mergeDirty(options.width, options.height, options.depth, 1, 0,
+                        level, dirty, box);
+                    return;
+                }
+                addDirty(box ? {
                     left: box.left << level, top: box.top << level, front: box.front << level,
                     right: Math.min(options.width, box.right << level),
                     bottom: Math.min(options.height, box.bottom << level),
                     back: Math.min(options.depth, box.back << level),
-                }
-                : whole()),
+                } : whole());
+            },
         });
         volume.container = texture;
         volumes.set(level, volume);
@@ -2303,6 +2348,10 @@ export function createVolumeTexture(options){
         type: D3DRTYPE.VOLUMETEXTURE,
         ...createPriority(options.pool),
         ...createAutoGenFilter(),
+        /** @param {DirtyMerger<LockBox>} merge */
+        useDirtyMerger(merge){
+            mergeDirty = merge;
+        },
 
         /**
          * As a texture's: a managed texture's alone, the last level at most.
@@ -2330,6 +2379,17 @@ export function createVolumeTexture(options){
          * @param {LockBox | null} box
          */
         AddDirtyBox(box){
+            if (mergeDirty)
+            {
+                const next = mergeDirty(options.width, options.height, options.depth, 1, 0,
+                    -1, dirty, box);
+                if (!next)
+                {
+                    return D3DERR_INVALIDCALL;
+                }
+                dirty = next;
+                return D3D_OK;
+            }
             if (box && !boxWithin(box, options.width, options.height, options.depth))
             {
                 return D3DERR_INVALIDCALL;

@@ -69,8 +69,85 @@ const COLLECTED = Object.freeze({ createBindGroup: 'bind group', createSampler: 
 const HELD = Symbol('held');
 /** The same where nothing is named: the bytes, a texture's below zero, 0 once gone. */
 const BYTES = Symbol('bytes');
+const USAGE = Symbol('usage');
 const DESTROY = Symbol('destroy');
 const CREATE_VIEW = Symbol('createView');
+
+/**
+ * What a write to the queue is for, by what its buffer may be bound as: `buffer objects` as both
+ * vertices and indices, as OpenGL's are; `shared` as those and uniforms, an arena of several
+ * kinds; `staging` as nothing. `mapped`: the bytes of buffers made mapped, which no write brings.
+ *
+ * @typedef {'uniforms' | 'indices' | 'vertices' | 'buffer objects' | 'shared' | 'staging'
+ *     | 'mapped' | 'textures'} UploadKind
+ */
+/** @type {readonly UploadKind[]} */
+export const UPLOAD_KINDS = Object.freeze(['uniforms', 'indices', 'vertices', 'buffer objects',
+    'shared', 'staging', 'mapped', 'textures']);
+const INDEX = 0x10;
+const VERTEX = 0x20;
+const UNIFORM = 0x40;
+const STORAGE = 0x80;
+
+/** @param {number} usage  a buffer's @returns {UploadKind} */
+export function uploadKindOf(usage){
+    const both = (usage & (INDEX | VERTEX)) === (INDEX | VERTEX);
+    if ((usage & STORAGE) === 0 && both && (usage & UNIFORM) !== 0)
+    {
+        return 'shared';
+    }
+    return both ? 'buffer objects' : (usage & INDEX) !== 0 ? 'indices'
+        : (usage & VERTEX) !== 0 ? 'vertices'
+            : (usage & (UNIFORM | STORAGE)) !== 0 ? 'uniforms' : 'staging';
+}
+
+/**
+ * What the program's thread sends the GPU process, by kind: the calls, each a message and a copy
+ * of its own there, and their bytes, from the first asking on. Copies on the GPU are none of it.
+ *
+ * @param {any} device @param {(buffer: any) => number} usageOf
+ */
+function countUploads(device, usageOf){
+    const kinds = /** @type {Record<UploadKind, { calls: number, bytes: number }>} */ (
+        // cold: once a device.
+        Object.fromEntries(UPLOAD_KINDS.map(kind=>[kind, { calls: 0, bytes: 0 }])));
+    const sent = { kinds, submits: 0,
+        /** @param {UploadKind} kind @param {number} bytes */
+        add: (kind, bytes)=>{
+            kinds[kind].calls++;
+            kinds[kind].bytes += bytes;
+        } };
+    const { queue } = device;
+    if (!queue?.writeBuffer)
+    {
+        return sent;
+    }
+    const writeBuffer = queue.writeBuffer.bind(queue);
+    /**
+     * @param {any} buffer @param {number} at @param {any} data @param {number} [from]
+     * @param {number} [size]
+     */
+    queue.writeBuffer = (buffer, at, data, from = 0, size = -1)=>{
+        // A typed array's offset and size are in its elements.
+        const each = data.BYTES_PER_ELEMENT ?? 1;
+        const bytes = size < 0 ? data.byteLength - from * each : size * each;
+        sent.add(uploadKindOf(usageOf(buffer)), bytes);
+        return size < 0 ? writeBuffer(buffer, at, data, from)
+            : writeBuffer(buffer, at, data, from, size);
+    };
+    const writeTexture = queue.writeTexture?.bind(queue);
+    /** @param {any} to @param {any} data @param {any} layout @param {any} size */
+    queue.writeTexture = (to, data, layout, size)=>{
+        sent.add('textures', textureBytes({ size, format: to.texture.format }));
+        return writeTexture(to, data, layout, size);
+    };
+    const submit = queue.submit?.bind(queue);
+    queue.submit = (/** @type {any} */ commands)=>{
+        sent.submits++;
+        return submit(commands);
+    };
+    return sent;
+}
 
 /** How many of the last things made are kept, of each kind. */
 const RECENT = 12;
@@ -371,12 +448,19 @@ function openLedger(device, named){
         return count(this[CREATE_VIEW](view), 'view');
     }
 
+    // cold: once a device.
+    const uploads = named ? countUploads(device, buffer=>buffer[USAGE] ?? 0) : null;
     const createBuffer = device.createBuffer.bind(device);
     device.createBuffer = (/** @type {any} */ descriptor)=>{
         const bytes = descriptor.size;
         const buffer = createBuffer(descriptor);
         made.buffers++;
         made.bufferBytes += bytes;
+        if (uploads)
+        {
+            buffer[USAGE] = descriptor.usage;
+            descriptor.mappedAtCreation && uploads.add('mapped', bytes);
+        }
         if (named && bytes >= LARGE)
         {
             note('allocated', 'buffer', descriptor, `${bytes} bytes`);
@@ -465,6 +549,10 @@ function openLedger(device, named){
             textureFormats: byFormat(shapes),
             heaviestShapes: lines(shapes, 24),
             made: { ...made },
+            // cold: for a report.
+            sentByKind: uploads && { submits: uploads.submits, ...Object.fromEntries(
+                // cold: the same.
+                UPLOAD_KINDS.map(kind=>[kind, { ...uploads.kinds[kind] }])) },
             byCollector: Object.fromEntries(Object.entries(byCollector).map(([kind, one])=>
                 [kind, { ...one, alive: one.made - one.taken }])),
             droppedWithoutDestroy: { ...total(dropped.values()), kinds: heaviestKinds(dropped) },

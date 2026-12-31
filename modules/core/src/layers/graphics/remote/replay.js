@@ -210,6 +210,7 @@ const READ_IN_PLACE = 2 ** 52;
 
 /** D3DPOOL_SYSTEMMEM, the same number in both versions of the API. */
 const D3DPOOL_SYSTEMMEM = 2;
+const D3DPOOL_MANAGED = 1;
 
 /** D3DLOCK_READONLY, the same number in both versions of the API. */
 const LOCK_READ_ONLY = 0x10;
@@ -872,6 +873,11 @@ export function createRecording(options){
     // Nested device calls belong to the outer record. Keep its addresses
     // and its address/length pairs across calls, never views into guest memory.
     const allocs = new NumberList();
+    // A managed texture can be sampled again without another lock after
+    // EvictManagedResources. Track its allocations until the device frees
+    // them, including all faces of a cube and the separate volume levels.
+    /** @type {Map<number, { device: object, texture: object, reload: boolean }>} */
+    const managed = new Map();
     const writes = new NumberList();
     const reads = new NumberList();
     /** What the call hands over of the program's as its place (`placesFrom`). */
@@ -1471,6 +1477,8 @@ export function createRecording(options){
         return on.applies;
     };
 
+    const keep = ()=>null;
+
     /** @param {number | null} length @param {number} address */
     const shipRange = (length, address)=>{
         pending.owners.delete(address);
@@ -1488,6 +1496,15 @@ export function createRecording(options){
         const extent = extentOf(address, length, found);
         if (extent > 0)
         {
+            const entry = managed.get(address);
+            if (entry?.reload)
+            {
+                // A worker cannot fault in a cold guest frame. Visit the range
+                // on the recording thread before splitting it into physical
+                // runs and lending it, without allocating a contiguous copy.
+                guest.foldRuns(address, extent, keep, null);
+                entry.reload = false;
+            }
             lendBefore(address, extent, shippedLent, 'unlocked');
         }
     };
@@ -1584,6 +1601,7 @@ export function createRecording(options){
         }
         const length = extentOf(address, null, found);
         forgetPending(address);
+        managed.delete(address); // cold: as a texture is let go of
         blocks.starts.splice(found, 1);
         blocks.ends.splice(found, 1);
         if (unanswered.size === 0)
@@ -2279,9 +2297,14 @@ export function createRecording(options){
         const paced = PACED.has(name);
         const mayAnswer = answers.has(name);
         const making = handsOut(name);
+        const evicts = name === 'EvictManagedResources';
+        const textureOut = name === 'CreateTexture' ? 6 : name === 'CreateCubeTexture' ? 5
+            : name === 'CreateVolumeTexture' ? 7 : -1;
         const creating = name.startsWith('Create') || name.startsWith('OpenShared');
         const copies = COPIES[name];
         const pure = PURE_GETTERS.has(name);
+        const subData = name === 'glGetBufferSubDataARB';
+        const namedBuffer = name === 'namedBuffer';
         const referring = name === 'addRef' || name === 'release';
         const renews = counting.renews.has(name);
         const polls = name === counting.poll;
@@ -2325,7 +2348,10 @@ export function createRecording(options){
             }
             /** What the device is given: its own objects rather than their proxies. */
             let applied = args;
-            if (depth > 0 || pure)
+            // bufferStore already fetched this getter's reply. Replaying the
+            // getter would send the bytes back and issue a second GPU read.
+            if (depth > 0 || pure || (subData && args[3])
+                || (namedBuffer && args[0] === 'glGetBufferSubDataARB' && args[2][2]))
             {
                 if (running)
                 {
@@ -2626,6 +2652,33 @@ export function createRecording(options){
             }
             const numbered = next;
             bindAll(result, making ? args : NOTHING, bind);
+            if (textureOut >= 0 && result === 0 && allocs.length
+                && typeof target.EvictManagedResources === 'function')
+            {
+                const texture = args[textureOut]?.texture;
+                if (texture?.pool === D3DPOOL_MANAGED)
+                {
+                    const owner = raws.get(texture) ?? texture;
+                    for (let i = 0; i < allocs.length; i++)
+                    {
+                        managed.set(allocs.at(i),
+                            { device: target, texture: owner, reload: false });
+                    }
+                }
+            }
+            if (evicts && result === 0)
+            {
+                // Defer each transfer until the next draw that can sample it.
+                // cold: as the program evicts
+                for (const [address, entry] of managed)
+                {
+                    if (entry.device === target)
+                    {
+                        entry.reload = true;
+                        pend(namedKey(entry.texture), { address, length: null });
+                    }
+                }
+            }
             if (next !== numbered)
             {
                 madeBy = name;

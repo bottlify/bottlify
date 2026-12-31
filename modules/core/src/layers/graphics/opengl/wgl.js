@@ -598,7 +598,9 @@ export function createWgl(options){
                 fail(WIN32_ERROR.INVALID_HANDLE);
                 return false;
             }
-            destination.pasteAttribs(source.copyAttribs(mask >>> 0));
+            // One recorded call carries a context reference and a mask. Each side
+            // snapshots its own source, never the model's Maps or another device's objects.
+            destination.pasteAttribs(source, mask >>> 0);
             return true;
         },
 

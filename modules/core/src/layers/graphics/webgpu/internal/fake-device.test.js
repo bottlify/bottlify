@@ -136,7 +136,7 @@ test('a queue write needs only its log snapshot, and quiet writes need none', ()
             buffer.bytes.fill(0);
             texture.bytes.fill(0);
             assert.deepEqual([...gpu.of('writeBuffer')[0].bytes], [9, 8, 7, 6]);
-            assert.deepEqual([...gpu.of('writeTexture')[0].bytes.subarray(4, 8)], [9, 8, 7, 6]);
+            assert.deepEqual([...gpu.of('writeTexture')[0].bytes], [9, 8, 7, 6]);
         }
     }
 });
@@ -168,4 +168,38 @@ test('an empty device takes what a real one takes and holds no bytes but a mappe
     late.copyBufferToBuffer(filled, 0, read, 0, 64);
     queue.submit([late.finish()]);
     assert.equal(errors.length, 1, 'a destroyed buffer is still refused');
+});
+
+test('sequence origins and dictionary origins select the same row, column and layer', ()=>{
+    const { device, queue, errors } = createFakeDevice();
+    const texture = device.createTexture({ size: [4, 4, 3], format: 'rgba8unorm', usage: 3 });
+    const data = new Uint8Array([9, 8, 7, 6, 1, 2, 3, 4]);
+    queue.writeTexture({ texture, origin: [2, 1, 1] }, data,
+        { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, 2]);
+    const read = device.createBuffer({ size: 1024, usage: 9 });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture, origin: { x: 2, y: 1, z: 1 } },
+        { buffer: read, bytesPerRow: 256 }, [1, 1]);
+    const origin = [2, 1, 2];
+    encoder.copyTextureToBuffer({ texture, origin },
+        { buffer: read, offset: 256, bytesPerRow: 256 }, [1, 1]);
+    origin.fill(0);
+    encoder.copyTextureToBuffer({ texture }, { buffer: read, offset: 512, bytesPerRow: 256 },
+        [1, 1]);
+    queue.submit([encoder.finish()]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual([...read.bytes.slice(0, 4)], [9, 8, 7, 6]);
+    assert.deepEqual([...read.bytes.slice(256, 260)], [1, 2, 3, 4]);
+    assert.deepEqual([...read.bytes.slice(512, 516)], [0, 0, 0, 0]);
+});
+
+test('a texture\'s write is kept as its rows alone, wherever in the memory given they lie', ()=>{
+    const { device, queue, calls } = createFakeDevice();
+    const texture = device.createTexture({ size: { width: 2, height: 2 }, format: 'rgba8unorm',
+        usage: 2 });
+    const memory = new Uint8Array(1 << 16).map((_, k)=>k);
+    queue.writeTexture({ texture }, memory, { offset: 512, bytesPerRow: 8 }, [2, 2]);
+    const kept = calls.at(-1);
+    assert.deepEqual([...kept.bytes], [...memory.subarray(512, 528)]);
+    assert.deepEqual([kept.from, kept.layout.offset], [512, 0]);
 });

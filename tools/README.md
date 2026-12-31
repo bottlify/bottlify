@@ -91,6 +91,20 @@ frame audit: 0 of 3890 entries disagree with their frame
 
 From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out). Separate frames line from Node 26.15.0, image-frames.fixture.js host with 64 MiB RAM, three pages mapped, one discarded and read, one of two source pages read; the frame audit line from a Doom 3 demo run (3f84befac918afe335547b36, --memory 512, 300 s) on core e108ce089 with Cellar 1a915de, 2026-12-19; the relinked functions line from 40 seeded functions in batches of 3, one translation worker, a store in a run's cache (as stored-functions.test.js runs them), Node 24.22.3 x64, 2026-12-22; the module lives line from the second of two executors meeting new code every turn while the first relinks (shared-code.test.js, no collection run), Node 26.15.0, 2026-12-19; the store modules line from the same pieces in 6 waves run by a process over a link to a store that keeps its modules (store-link.test.js), Node 26.15.0, 2026-12-19; the page file line from a 32-bit program writing a word into each MiB of a 20 MiB file of its bundle (tools/fixtures/file-programs.mjs, createApp on one thread), Node 24.22.3 x64, 2026-12-24`. LOUD FIRST: `!!! oneRun: false, THE SLOW ROAD` is a bottle too small for one run (the line names the size), whose 32-bit code reads the frame table at each access (up to 1.45 times slower, 2026-12-24); its speed is not to be set beside a larger bottle's. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now. The frame audit line is Cellar's frames.audit at the run's end: entries that map a page not their frame's, or a frame away read with no check; any above 0 is a frame reading another's bytes or a page given back, named with its kind, bits, place and owner. The relinked functions line (cork section) counts a relink's or merge's regions as taken from the store's modules, or emitted again and why (no store to read: its records do not lie in the run's cache; no record or no module: gone, or still on the disk past the wait; other code, other options, another module since: the record is no longer of what runs), and how long relinks were held for records on the disk. The module lives line counts the translator's wasm instances and compiled modules made and collected: alive past held is code a relink replaced that something still keeps; it falls only after a collection, so a report read early overstates it; held by kind splits the held modules into batch (no relink gathered them), relinked here and adopted from another executor's relink, with their regions: many batch modules of a region or two are code no relink reached. The store modules line is what the run's thread keeps compiled for its processes (app.storeModules()): the retired count includes modules the holder dropped on request after replacement or eviction. A module another runtime still uses can stay charged until its last release. The page file line is what the programs wrote to their files: held is memory no disk relieves (its peak is what to look at when the cache ran out of room), in the cache is what may go to the disk; a refusal, a full disk or a piece not brought back ends the line with its reason.
 
+### Does the Rust Direct3D 9 draw the same bytes as the JavaScript device, scene by scene?
+
+[`run/d3d9-compare.mjs`](run/d3d9-compare.mjs): `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs`
+
+Needs the shared browser, a GPU or a phone: no sample yet from this
+machine's data. Run `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs` and put what it prints here.
+
+### Where does a recorded Direct3D 9 frame part between the JavaScript device and the Rust one?
+
+[`run/d3d9-capture-compare.mjs`](run/d3d9-capture-compare.mjs): `node tools/run/d3d9-capture-compare.mjs CAPTURE.gz FRAME [pair.png] [--passes]; what a recording asks for: node tools/run/d3d9-audit.mjs CAPTURE.gz; which of its shaders translate: node tools/run/d3d9-coverage.mjs CAPTURE.gz [--chrome]`
+
+Needs the shared browser, a GPU or a phone: no sample yet from this
+machine's data. Run `node tools/run/d3d9-capture-compare.mjs CAPTURE.gz FRAME [pair.png] [--passes]; what a recording asks for: node tools/run/d3d9-audit.mjs CAPTURE.gz; which of its shaders translate: node tools/run/d3d9-coverage.mjs CAPTURE.gz [--chrome]` and put what it prints here.
+
 ### Where is a Chromium whose native frames have names - the Electron release with public breakpad symbols - and is it fetched?
 
 [`run/electron-sym.mjs`](run/electron-sym.mjs): `node tools/run/electron-sym.mjs [fetch]  (then CDP_TEST_CHROME=tools/lib/electron-sym/chromium-sym.mjs node tools/run/game.mjs <id> --native-heap S ...)`
@@ -1470,9 +1484,59 @@ From `node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c
 
 From `undefined`. One line per arm and size: usUpload is the renderer time per upload (wall clock of a run, waits for the ring included), msFrame a frame of uploads, jsBytesUpload the bytes V8 allocated an upload during the run (sampled every 64 bytes, collected objects included, the frame's awaits shared out), min/median/max over the rounds. Every upload is read back and compared; a mismatch throws. Arms: a a queue write of a view a part, b a mapped ring of GPUBuffers, c a queue write by offsets into one view.
 
+### What does the OpenGL graphics worker do per draw on the same captured calls in Chrome, Safari and Node?
+
+[`bench/gl-core-stand.mjs`](bench/gl-core-stand.mjs): `node tools/bench/gl-core-stand.mjs [--capture FILE] [--only triangle|random|doom|capture] [--seed 17] [--runs 3] [--chrome [--diagnostics] | --safari PORT] [--json]`
+
+```
+{
+  "frames": 128,
+  "glDrawsPerFrame": 1,
+  "gpuPerFrame": {
+    "draws": 3,
+    "bindings": 3,
+    "bufferWrites": 1,
+    "bufferBytes": 32,
+    "textureBytes": 0
+  },
+  "usPerGLDraw": {
+    "values": [
+      46.7968862503767,
+      48.20311814546585,
+      46.13283835351467
+    ],
+    "median": 46.7968862503767,
+    "min": 46.13283835351467,
+    "max": 48.20311814546585
+  },
+  "sampledGraphicsBytesPerFrame": {
+    "values": [
+      580.59375,
+      588.15625,
+      543.125
+    ],
+    "median": 580.59375,
+    "min": 543.125,
+    "max": 588.15625
+  },
+  "workerHeapAfterGC": {
+    "values": [
+      7723620,
+      7723660,
+      7724140
+    ],
+    "median": 7723660,
+    "min": 7723620,
+    "max": 7724140
+  }
+}
+```
+
+From `node tools/bench/gl-core-stand.mjs --chrome --capture FILE --json (triangle fields only), Apple M1, Chrome 159.0.8154.113, Bottlify 7cb5c8bb28 with this probe, Cellar 66bd55d, 2026-12-27`. Build first (npm run build). --chrome starts a fresh headless Chrome with the project V8 defaults and engine diagnostics switched off as for release. --chrome --diagnostics enables them for comparison with the source runs. --safari PORT uses a running safaridriver -p PORT. --capture adds the marked game.mjs recording to the three generated scenes. Each stream has two checked replays with identical GPU commands and complete memory, then three fresh timed replays and three separate splits. Times are worker microseconds per GL draw call (including rejected calls), with a fake GPU and no engine thread. Renderer time covers synchronous drawing, clear, blit and present. The rest includes state, dispatch and waiting. Node and Chrome sample graphics allocations including garbage on separate runs (256-byte interval, fake device and capture files excluded). Chrome maps the worker profile to the source files, checks a deliberate allocation and excludes it. allocationProfiles contains bytes per window by site. workerHeapAtMark and workerHeapAfterGC cover the whole worker after forced GC at each boundary. workerHeapBeforeGC is taken after the profiler stops and before the final forced collection. Node reports the whole process JS heap after GC. These heap readings include the open replay. Missing measurements are null. Chunk sizes include shader translation. The hashes of commands and of queue write payloads are separate. Compare counts and bytes across runtimes before reading the times.
+
 ### What does a draw cost the engine's thread, and the graphics worker, when an OpenGL context's command ring is played for the worker, in time and in bytes allocated, and how many holds of the run's cache does a frame ask for?
 
-[`bench/gl-ring-draws.mjs`](bench/gl-ring-draws.mjs): `node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1] [--fresh 0]`
+[`bench/gl-ring-draws.mjs`](bench/gl-ring-draws.mjs): `node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1] [--fresh 0] [--capture FILE [--scene triangle|random --seed N]]`
 
 ```
 remote, state doom, 690 draws a frame of 300 indices, 64 a ring run, 3000 other ranges kept, 24 frames (median of the last 21); node 26.15.0
@@ -1866,6 +1930,10 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`run/test-jsc.mjs`](run/test-jsc.mjs) - Does what is only copied keep a NaN's bits on JavaScriptCore, Safari's engine, run cold, and does what a test's name says holds there too: every test named so, under Bun? (`npm run test:jsc [-- <test file> ...]  (Bun on the PATH, or BUN=<path>)`)
 - [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. Figures for sites of few large copies from before 2a74fe980 are not to be cited: one copy could be counted as 256. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
 
+### `read/`
+
+- [`read/rust-d3d9-replay.mjs`](read/rust-d3d9-replay.mjs) - Does the Rust Direct3D 9 take every command of a recording? (`node tools/read/rust-d3d9-replay.mjs CAPTURE.gz [directory-with-adapter-and-wasm]; the recording's counts and layouts: node tools/read/d3d9-census.mjs CAPTURE.gz`)
+
 ### `translator/`
 
 - [`translator/translator-bench-setup.mjs`](translator/translator-bench-setup.mjs) - Where do translator-bench's QEMU and programs come from? (`node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]`)
@@ -1894,6 +1962,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/sound-gate.mjs`](gates/sound-gate.mjs) - Does the player page play a program's sound after a press as a person's: does the audio thread take its blocks, and is what goes to the loudspeaker no silence? (CI) (`npm run cdp:sound`)
 - [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
+- [`gates/gl-core-gate.mjs`](gates/gl-core-gate.mjs) - How do the existing GL context and an isolated Rust/Wasm subset compare in Chrome on the same ring bytes? (`node tools/gates/gl-core-gate.mjs [--adapter hardware] [--capture FILE]`)
 - [`gates/gl-stages-gate.mjs`](gates/gl-stages-gate.mjs) - Do the fixed stages act beside an OpenGL program as the specification has them? (`npm run cdp:stages`)
 - [`gates/gl-texel-gate.mjs`](gates/gl-texel-gate.mjs) - Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded? (`npm run cdp:texels`)
 - [`gates/kept-textures-gate.mjs`](gates/kept-textures-gate.mjs) - Does every draw show the textures bound at it, by its pixels, where one binding, texel or shader changed since the draw before (Direct3D 8 and 9, OpenGL by ARB programs and by GLSL)? (`npm run cdp:kept`)

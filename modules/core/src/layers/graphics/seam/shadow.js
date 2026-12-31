@@ -870,6 +870,7 @@ export function createShadow(deps){
     let address = 0;
     let refused = 0;
     let slow = false;
+    let hostDraws = 0;
     /** The guest's lock and unlock counts, as the last entry that settled a buffer read them. */
     let lockCalls = 0;
     let unlockCalls = 0;
@@ -2008,6 +2009,10 @@ export function createShadow(deps){
             if (address !== 0)
             {
                 guest.fill(address, 0, SHADOW.SIZE);
+                if (hostDraws)
+                {
+                    guest.set32(address + SHADOW.FLAGS, FLAG_DRAW_STALE);
+                }
                 mirrorCreation();
                 mirror();
                 // Pages of its own, as the block's are: the routines write it
@@ -2145,13 +2150,34 @@ export function createShadow(deps){
          */
         stale: ()=>address !== 0 && (guest.u32(address + SHADOW.FLAGS) & FLAG_STALE) !== 0,
 
+        // Some draws have a synchronous HRESULT which cannot be predicted
+        // from the ordinary declaration and stream mirrors. Keep setters
+        // and getters on their fast paths; only fresh draws go to the host.
+        /** @param {boolean} add */
+        guardDraws(add){
+            hostDraws += add ? 1 : -1;
+            if (address !== 0)
+            {
+                holding(()=>{
+                    const flags = guest.u32(address + SHADOW.FLAGS);
+                    if (hostDraws)
+                    {
+                        guest.set32(address + SHADOW.FLAGS, flags | FLAG_DRAW_STALE);
+                    }
+                    else if (!(flags & FLAG_STALE))
+                    {
+                        guest.set32(address + SHADOW.FLAGS, flags & ~FLAG_DRAW_STALE);
+                    }
+                });
+            }
+        },
         /** What the block mirrors is the device's again. */
         fresh(){
             if (address !== 0)
             {
                 holding(()=>guest.set32(address + SHADOW.FLAGS,
                     guest.u32(address + SHADOW.FLAGS) & ~(FLAG_STALE
-                        | FLAG_DRAW_STALE)));
+                        | (hostDraws ? 0 : FLAG_DRAW_STALE))));
             }
         },
 

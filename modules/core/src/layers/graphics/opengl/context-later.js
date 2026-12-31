@@ -282,7 +282,7 @@ export function installLaterCalls(context, kernel){
                 return;
             }
             // A limit of the state table's or one a later layer answers (`kernel.side.queries`).
-            if (first + count > (context.glGetIntegerv(limit)?.[0] ?? 0))
+            if (first < 0 || count < 0 || first + count > (context.glGetIntegerv(limit)?.[0] ?? 0))
             {
                 setError(GL.INVALID_OPERATION);
                 return;
@@ -295,16 +295,9 @@ export function installLaterCalls(context, kernel){
                     setError(GL.INVALID_OPERATION);
                     continue;
                 }
-                if (ranges && name !== 0)
-                {
-                    // An offset or size refused is glBindBufferRange's error.
-                    context.glBindBufferRange(target, first + k, name, ranges.offsets[k],
-                        ranges.sizes[k]);
-                }
-                else
-                {
-                    context.glBindBufferBase(target, first + k, name);
-                }
+                const range = name !== 0 && ranges;
+                kernel.side.bindIndexedPoint(target, first + k, name,
+                    range ? range.offsets[k] : 0, range ? range.sizes[k] : null, false);
             }
         },
 

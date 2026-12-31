@@ -26,7 +26,9 @@
  *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
  *                                  [--placement spread|concentrate]
- *                                  [--graphics-worker] [--fake-gpu] [--journal-calls]
+ *                                  [--graphics-worker] [--rust-gl | --rust-gl-direct]
+ *                                  [--rust-gl-page] [--rust-gl-yield-ms N] [--rust-gl-compact]
+ *                                  [--fake-gpu] [--journal-calls]
  *                                  [--command-line STRING] [--args STRING] [--windows NAME]
  *                                  [--gpu sm1|sm2|sm3|sm4|sm5|host]
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
@@ -34,6 +36,7 @@
  *                                  [--prefetch]
  *                                  [--cpu-profile SECONDS] [--heap-profile [old] [--heap-only]]
  *                                  [--as-shipped]
+ *                                  [--rust-d3d9-bytecode | --rust-d3d9 [--rust-d3d9-page]]
  *                                  [--profile-load]  (the window ends as the load does)
  *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
@@ -278,6 +281,61 @@ function parse(argv){
     const corkGiven = settingsOf(argv, '--cork-config');
     const cork = corkGiven ? { ...mode.cork, ...corkGiven } : mode.cork;
     const ranges = parseWriteWatches(argv);
+    if (argv.includes('--rust-gl-page') && (!argv.includes('--rust-gl-direct')
+        || argv.includes('--steam-ticket')
+        || argv.includes('--steam')))
+    {
+        throw new Error('game: --rust-gl-page requires --rust-gl-direct without Steam');
+    }
+    const rustBytecode = argv.includes('--rust-d3d9-bytecode');
+    // One switch for the graphics in Rust; the two it turns on are for a tool that wants one.
+    const rustGraphics = argv.includes('--rust-graphics');
+    const rustD3d9 = rustGraphics || argv.includes('--rust-d3d9');
+    const rustGl = rustGraphics || argv.includes('--rust-gl');
+    const rustD3d9Page = argv.includes('--rust-d3d9-page');
+    if (rustD3d9Page && (!rustD3d9
+        || argv.includes('--steam-ticket') || argv.includes('--steam')))
+    {
+        throw new Error('game: --rust-d3d9-page requires --rust-d3d9 without Steam');
+    }
+    if (rustD3d9 && (rustBytecode || !argv.includes('--worker')
+        || !argv.includes('--graphics-worker') || !argv.includes('--coi')
+        || argv.includes('--fake-gpu')))
+    {
+        throw new Error('game: --rust-d3d9 requires --worker --graphics-worker --coi'
+            + ' and a real GPU, without --rust-d3d9-bytecode');
+    }
+    const rustTest = rustBytecode || rustD3d9;
+    if (rustTest && (['--as-shipped', '--rust-gl-direct'].some(v=>argv.includes(v))
+        || (rustBytecode && rustGl)))
+    {
+        throw new Error('game: the Rust Direct3D 9 goes with --rust-gl alone');
+    }
+    const compactGl = argv.includes('--rust-gl-compact');
+    if (compactGl && !argv.includes('--rust-gl-page'))
+    {
+        throw new Error('game: --rust-gl-compact requires --rust-gl-page');
+    }
+    const yieldMs = number('--rust-gl-yield-ms', 0);
+    if (argv.includes('--rust-gl-yield-ms') && (!argv.includes('--rust-gl-direct')
+        || !Number.isFinite(yieldMs) || yieldMs <= 0))
+    {
+        throw new Error('game: --rust-gl-yield-ms requires --rust-gl-direct and positive ms');
+    }
+    const playGl = (argv.includes('--headed') || argv.includes('--rust-gl-page'))
+        && argv.includes('--rust-gl-direct')
+        && !argv.includes('--turns') && !argv.includes('--run-seconds');
+    if (argv.includes('--rust-gl-direct') && (!argv.includes('--worker')
+        || argv.includes('--graphics-worker') || rustGl
+        || !argv.includes('--coi') || argv.includes('--fake-gpu') || argv.includes('--as-shipped')))
+    {
+        throw new Error('game: --rust-gl-direct requires --worker --coi and an in-thread GPU');
+    }
+    if (rustGl && (!argv.includes('--worker') || !argv.includes('--graphics-worker')
+        || !argv.includes('--coi') || argv.includes('--fake-gpu') || argv.includes('--as-shipped')))
+    {
+        throw new Error('game: --rust-gl requires --worker --graphics-worker --coi and a real GPU');
+    }
     if (argv.includes('--graphics-worker') && !argv.includes('--worker'))
     {
         // The graphics worker is lent the memory over the link of an engine in a worker.
@@ -289,7 +347,8 @@ function parse(argv){
         id,
         // A run given a time is bounded by that time: the turn cap alone ended a
         // loading title's run within seconds of the minutes it was given.
-        turns: number('--turns', argv.includes('--run-seconds') ? Number.MAX_SAFE_INTEGER : 200000),
+        turns: number('--turns', playGl || argv.includes('--run-seconds')
+            ? Number.MAX_SAFE_INTEGER : 200000),
         // The arguments the title believes it was started with, so a run can
         // set one cvar (`+set logFile 1`) without editing its files.
         // A disc image mounted as D: for the run, as the disc a program was
@@ -470,6 +529,7 @@ function parse(argv){
             : null,
         // The instruments a shipped bundle leaves out are left out here too (`shippedScript`):
         // what a run costs or makes is then a player's, and the report says less.
+        rustBytecode, rustD3d9, rustD3d9Page,
         asShipped: argv.includes('--as-shipped'),
         // V8 flags for the browser ("--no-liftoff", "--liftoff-only"): how a run
         // depends on the wasm tiers.
@@ -520,7 +580,8 @@ function parse(argv){
         // how it is doing while it runs. A run timed by `--run-seconds` answers
         // only once its time is up, so the wait is at least that and the
         // report's read-back after it.
-        waitMs: number('--wait', Math.max(900, number('--run-seconds', 0) + 300)) * 1000,
+        waitMs: number('--wait', playGl ? Infinity
+            : Math.max(900, number('--run-seconds', 0) + 300)) * 1000,
         calls: number('--calls', 40),
         // Every host call written to a file. The ring in a report holds the end
         // of a run, and what a program decided it decided long before that.
@@ -786,6 +847,10 @@ function parse(argv){
         // It has the canvas and shows there, as the player's does; on SwiftShader, which
         // loses `mapAsync` beside a canvas but for some flags, its frames are sent back as
         // bytes. `canvas`, `bitmap` or `pixels` after the flag names the way.
+        rustGl: rustGl || argv.includes('--rust-gl-direct'),
+        yieldMs, compactGl,
+        rustGlPage: argv.includes('--rust-gl-page'),
+        directGl: argv.includes('--rust-gl-direct'),
         graphicsWorker: argv.includes('--graphics-worker')
             && (/^(canvas|bitmap|pixels)$/.exec(argv[argv.indexOf('--graphics-worker') + 1]
                 ?? '')?.[0]
@@ -2631,6 +2696,42 @@ function describe(result, context, calls, symbols){
 }
 
 /**
+ * Several sets of the test server's hooks as one: a script goes through each, a request is
+ * answered by the first that knows it.
+ *
+ * @param {{ script?: (path: string, code: string) => string,
+ *     answer?: (url: URL, body: string | null) => any }[]} sets
+ */
+function hooked(sets){
+    const [scripts, answers] = [sets.flatMap(({ script })=>script ?? []),
+        sets.flatMap(({ answer })=>answer ?? [])];
+    return {
+        ...scripts.length === 0 ? {} : {
+            /** @param {string} path @param {string} code */
+            script(path, code){
+                for (const script of scripts)
+                {
+                    code = script(path, code);
+                }
+                return code;
+            } },
+        ...answers.length === 0 ? {} : {
+            /** @param {URL} url @param {string | null} body */
+            answer(url, body){
+                for (const answer of answers)
+                {
+                    const found = answer(url, body);
+                    if (found)
+                    {
+                        return found;
+                    }
+                }
+                return null;
+            } },
+    };
+}
+
+/**
  * Runs the scenario end to end.
  *
  * @param {ReturnType<typeof parse>} options
@@ -2713,11 +2814,102 @@ export async function game(options){
         ...options.steamAccount && options.steamSession && steamAppOf(manifest)
             ? await steam.ownershipTickets(options.steamSession, [steamAppOf(manifest)]) : {} }
         : {};
+    let automatic = '';
+    const compactDir = join(entryDirectory, 'compact');
     const server = await serveStatic({
-        ...options.asShipped ? { script: shippedScript } : {},
+        ...hooked([options.rustD3d9
+            ? (await import('./rust-d3d9-live.mjs')).workerHooks(()=>automatic) : {},
+        options.rustBytecode ? (await import('./rust-d3d9-bytecode.mjs')).bytecodeHooks : {},
+        options.asShipped ? { script: shippedScript } : {},
+        options.rustGl ? {
+            script(path, code){
+                if (options.compactGl && path.endsWith('/test/page/game/harness.js'))
+                {
+                    const open = 'const app = await createApp({';
+                    if (!code.includes(open))
+                    {
+                        throw new Error('game: compact cache hook is missing');
+                    }
+                    return code.replace(open, open + ' cache: { hotMost: { blocks: 8 << 20 } },');
+                }
+                if (options.compactGl && path.endsWith('/test/page/game/game.js'))
+                {
+                    const worker = "new URL('./worker.js', import.meta.url)";
+                    if (!code.includes(worker))
+                    {
+                        throw new Error('game: compact worker hook is missing');
+                    }
+                    code = code.replace(worker, "new URL('/compact/worker.js', import.meta.url)");
+                }
+                if (path.endsWith('/layers/graphics/remote/plays-opengl.js'))
+                {
+                    return "export * from '../opengl-core/live/entry.mjs';";
+                }
+                if (path.endsWith('/test/page/game/game.js'))
+                {
+                    return "import '/rust-gl/rust-gl-page.mjs';\n"
+                        + code + automatic;
+                }
+                let patched;
+                if (options.yieldMs && path.endsWith('/host/engine-pacing.js'))
+                {
+                    // Only this test server changes the engine worker's periodic yield.
+                    patched = code.replace('threaded ? WORKER_YIELD_MS :',
+                        'threaded ? ' + options.yieldMs + ' :');
+                }
+                else if (options.directGl && path.endsWith('/layers/graphics/module.js'))
+                {
+                    patched = code.replace("apiCode.get('opengl').createOpengl({",
+                        "apiCode.get('opengl').createOpengl({ gpuDevice: device.device,");
+                }
+                else if (options.directGl && path.endsWith('/layers/graphics/opengl/exports.js'))
+                {
+                    const direct = code.replace(': createOpenglRoot(rootServices);',
+                        ': directRoot(rootServices, services.gpuDevice);')
+                        .replace('playRing(context, records, entry.since, ringIndices, left)',
+                            'context.takeRing(records)');
+                    if (!direct.includes('context.takeRing(records)')
+                        || !direct.includes('directRoot(rootServices'))
+                    {
+                        throw new Error('game: missing direct GL entry points');
+                    }
+                    return "import { directRoot } from '../opengl-core/live/direct.mjs';\n" + direct;
+                }
+                else if (path.endsWith('/layers/graphics/remote/worker.js'))
+                {
+                    patched = code.replace(/run: here,\s+texelCache,/,
+                        'run: here, gpuDevice: device, texelCache,'
+                        + ' glRing: places.length ? rings.calls.data.buffer : null,');
+                }
+                else if (path.endsWith('/layers/graphics/opengl/gpu.js'))
+                {
+                    patched = code.replace('function createGpuRenderer(services){',
+                        'function createGpuRenderer(services){ throw Error("JS GL disabled");');
+                }
+                else
+                {
+                    return code;
+                }
+                if (patched === code)
+                {
+                    throw new Error('game: cannot install Rust GL adapter in ' + path);
+                }
+                return patched;
+            },
+            answer(url, body){
+                if (url.pathname !== '/rust-status' || body === null)
+                {
+                    return null;
+                }
+                console.log('[Rust GL]', body.slice(0, 1500).replace(/[\r\n]/g, ' '));
+                return { json: true };
+            },
+        } : {}]),
         sandboxDir: PACKAGE_DIR,
         srcDir: join(PACKAGE_DIR, 'src'),
         extra: [
+            ...options.compactGl ? [{ prefix: '/compact/', root: compactDir }] : [],
+            ...options.rustGl ? [{ prefix: '/rust-gl/', root: TOOL_ROOT }] : [],
             { prefix: '/bundle/', root: directory },
             { prefix: '/entry/', root: entryDirectory },
             ...(options.disc ? [{ prefix: '/disc/', root: dirname(options.disc) }] : []),
@@ -2737,6 +2929,169 @@ export async function game(options){
             : [],
         ...options.stretch ? [{ path: STRETCH_PATH, file: options.stretch.file }] : []],
     });
+    const pageUrl = `http://127.0.0.1:${server.port}/sandbox/test/page/game/index.html`
+        + (options.worker ? '?worker=1' : '');
+    function requestForPage(){
+        // Where the bundle is mounted and the program started from: where its
+        // installation put it, when the manifest says, as the launcher does.
+        const { prefix: bundlePrefix, imagePath } = placementOf({ ...manifest, entry });
+        return settingsText({
+            exeUrl: `http://127.0.0.1:${server.port}/entry/entry.exe`,
+            bundleUrl: `http://127.0.0.1:${server.port}/bundle/bundle.btl`,
+            discUrl: options.disc
+                ? `http://127.0.0.1:${server.port}/disc/${encodeURIComponent(basename(options.disc))}`
+                : undefined,
+            bundlePrefix,
+            imagePath,
+            // The bundle's own launch arguments, appended after the quoted
+            // image path the same way createApp's own default is built,
+            // unless `--command-line` overrides them.
+            commandLine: options.commandLine
+                ?? ((options.args ?? manifest.commandLine)
+                    ? `"${imagePath}" ${options.args ?? manifest.commandLine}` : undefined),
+            windows,
+            gpuProfile,
+            sidecarHooks,
+            hooks: options.watches,
+            record: options.record,
+            openedBy: options.openedBy,
+            memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
+            watchLeft: options.watchLeft || undefined,
+            cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
+            machineMemory: options.machineMemory > 0
+                ? options.machineMemory * 1024 * 1024 : undefined,
+            watch: options.watchImports.length > 0
+                ? { libraries: Object.fromEntries(options.watchImports.map(spec=>{
+                    const [dll, ordinals] = spec.toLowerCase().split('#');
+                    return [dll, ordinals ? ordinals.split('+').map(Number) : null];
+                })), strings: [] }
+                : undefined,
+            peeks: options.peeks,
+            maxTurns: options.turns,
+            concurrency: options.concurrency,
+            maxMs: options.runSeconds > 0 ? options.runSeconds * 1000 : null,
+            // A harness run is a diagnostic one: the translator's timings and its
+            // record of long holds are on unless the run turns them off, or is as shipped.
+            cork: { config: { timings: !options.asShipped, ...options.corkConfig,
+                // A stretch is of a run on the guest's own clock.
+                ...options.stretch ? { clock: 'virtual' } : {} } },
+            steamClientUrls: steamClient ? Object.fromEntries(Object.keys(steamClient.files)
+                .map(name=>[name, `http://127.0.0.1:${server.port}/steam-client/${name}`])) : undefined,
+            steamTickets: Object.fromEntries(Object.entries(tickets)
+                .map(([app, ticket])=>[app, Buffer.from(ticket).toString('base64')])),
+            win32: options.steamAccount
+                ? { ...options.win32Config, steam: { ...options.steamAccount,
+                    ...steamAppOf(manifest) ? { appId: steamAppOf(manifest) } : {} } }
+                : options.win32Config,
+            screen: options.screen,
+            quantum: options.quantum,
+            cores: options.stretch ? 1 : options.executors,
+            placement: options.placement,
+            cpu: options.stretch ? { ...options.cpuConfig, stretch: true } : options.cpuConfig,
+            stretch: options.stretch ? { afterSeconds: options.stretch.afterSeconds,
+                instructions: options.stretch.instructions, proof: options.stretch.proof,
+                to: STRETCH_PATH } : undefined,
+            graphicsWorker: options.graphicsWorker,
+            fakeGpu: options.fakeGpu,
+            fakePipelineMs: options.fakePipelineMs,
+            ...options.journalCalls ? { logCapacity: 100000, logCategories: {
+                'call.cpu': 'trace', 'call.gpu': 'trace', 'call.net': 'trace' } } : {},
+            // The ring lies in the bottle's memory: a share of it, or the run measured is
+            // one short of memory for its own journal.
+            ...options.journal ? { logCapacity: options.memory * 512,
+                logBytes: Math.min(256, options.memory / 32) * 2 ** 20,
+                journalLines: 1000000,
+                logCategories: options.journal } : {},
+            log: Boolean(options.log),
+            logLines: options.logLines,
+            video: options.video,
+            dumpDraws: options.dumpDraws,
+            // Page benchmarks present every frame even in headless Chrome.
+            live: options.headed || options.rustGlPage || options.rustD3d9Page,
+            dumpEvery: options.dumpEvery || undefined,
+            profileCalls: options.profileCalls,
+            watchBuffers: options.watchBuffers,
+            maxDraws: options.maxDraws,
+            skipTexture: options.skipTexture,
+            keepImages: options.keepImages,
+            digestTexels: options.digestTexels,
+            verifyBlock: options.verifyBlock,
+            probeTexture: options.probeTexture,
+            fog: options.fog,
+            graphics: options.graphics,
+            captureGraphics: options.graphicsCapture ? { to: GRAPHICS_CAPTURE_PATH,
+                limit: options.graphicsCapture.limit,
+                commit: commitHere() } : undefined,
+            graphicsApi: options.graphicsApi ?? undefined,
+            audio: options.audio ?? undefined,
+            captureAudio: options.captureAudio ?? undefined,
+            trace: options.trace,
+            pointer: options.pointer,
+            steadyFrames: options.steadyFrames || undefined,
+            sleeps: options.sleeps || undefined,
+            series: options.series || undefined,
+            snapFrame: options.snapFrame || undefined,
+            snapFromStart: options.snapFromStart,
+            snapCount: options.snapCount,
+            snapEvery: options.snapEvery,
+            clicks: options.clicks,
+            clickTimes: options.clickTimes,
+            moveTimes: options.moveTimes,
+            presses: options.presses,
+            pressSettleMs: options.pressSettleMs,
+            keyTimes: options.keyTimes,
+            typed: options.typed,
+            looks: options.looks,
+            pasted: options.pasted,
+            logMatch: options.logMatch,
+            logTimes: options.logTimes,
+            network: options.network
+                ? {
+                    module: new URL('/networking/client/index.js', pageUrl).href,
+                    url: options.network,
+                    room: 'harness',
+                }
+                : undefined,
+            keys: options.keys,
+            files: options.files,
+            wholeFiles: options.saveFiles,
+            session: options.session ?? undefined,
+            store: options.store ?? undefined,
+            prefetch: options.prefetch,
+            exportTranslations: options.exportTranslations !== null,
+            bundleId: options.id,
+        });
+    }
+    if (options.rustD3d9Page)
+    {
+        automatic = '\n;(' + (await import('./rust-d3d9-live.mjs')).startBenchmark.toString()
+            + ')(' + requestForPage() + ');\n';
+        console.log('D3D9 URL ' + pageUrl);
+        await new Promise(done=>process.once('SIGINT', done));
+        await server.close();
+        process.exit(0);
+    }
+    if (options.rustGlPage)
+    {
+        automatic = "\nimport { play } from '/rust-gl/rust-gl-page.mjs';"
+            + `\nplay(${requestForPage()});\n`;
+        if (options.compactGl)
+        {
+            try
+            {
+                await buildCompactWorker(new URL(pageUrl).origin, compactDir);
+            }
+            catch (e){
+                await server.close();
+                throw e;
+            }
+        }
+        console.log('OpenGL URL ' + pageUrl);
+        // Keep the loopback server alive for reloads and other browsers.
+        await new Promise(done=>process.once('SIGINT', done));
+        await server.close();
+        process.exit(0);
+    }
     const browser = await launchWithGpu({ profileDir: options.userDataDir ?? undefined,
         headed: options.headed,
         extraFlags: [...options.jsFlags ? [`--js-flags=${options.jsFlags}`] : [],
@@ -2752,8 +3107,6 @@ export async function game(options){
     mkdirSync(REPORTS_DIR, { recursive: true });
     const machine = watchMachine();
 
-    const pageUrl = `http://127.0.0.1:${server.port}/sandbox/test/page/game/index.html`
-        + (options.worker ? '?worker=1' : '');
     /** @type {CdpEndpoint | null} */
     let cdp = null;
     try
@@ -2831,135 +3184,7 @@ export async function game(options){
                 .then(()=>null, e=>`not measured: ${e?.message ?? e}`)
             : null;
 
-        // Where the bundle is mounted and the program started from: where its
-        // installation put it, when the manifest says, as the launcher does.
-        const { prefix: bundlePrefix, imagePath } = placementOf({ ...manifest, entry });
-        const request = settingsText({
-            exeUrl: `http://127.0.0.1:${server.port}/entry/entry.exe`,
-            bundleUrl: `http://127.0.0.1:${server.port}/bundle/bundle.btl`,
-            discUrl: options.disc
-                ? `http://127.0.0.1:${server.port}/disc/${encodeURIComponent(basename(options.disc))}`
-                : undefined,
-            bundlePrefix,
-            imagePath,
-            // The bundle's own launch arguments, appended after the quoted
-            // image path the same way createApp's own default is built,
-            // unless `--command-line` overrides them.
-            commandLine: options.commandLine
-                ?? ((options.args ?? manifest.commandLine)
-                    ? `"${imagePath}" ${options.args ?? manifest.commandLine}` : undefined),
-            windows,
-            gpuProfile,
-            sidecarHooks,
-            hooks: options.watches,
-            record: options.record,
-            openedBy: options.openedBy,
-            memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
-            watchLeft: options.watchLeft || undefined,
-            cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
-            machineMemory: options.machineMemory > 0
-                ? options.machineMemory * 1024 * 1024 : undefined,
-            watch: options.watchImports.length > 0
-                ? { libraries: Object.fromEntries(options.watchImports.map(spec=>{
-                    const [dll, ordinals] = spec.toLowerCase().split('#');
-                    return [dll, ordinals ? ordinals.split('+').map(Number) : null];
-                })), strings: [] }
-                : undefined,
-            peeks: options.peeks,
-            maxTurns: options.turns,
-            concurrency: options.concurrency,
-            maxMs: options.runSeconds > 0 ? options.runSeconds * 1000 : null,
-            // A harness run is a diagnostic one: the translator's timings and its
-            // record of long holds are on unless the run turns them off, or is as shipped.
-            cork: { config: { timings: !options.asShipped, ...options.corkConfig,
-                // A stretch is of a run on the guest's own clock.
-                ...options.stretch ? { clock: 'virtual' } : {} } },
-            steamClientUrls: steamClient ? Object.fromEntries(Object.keys(steamClient.files)
-                .map(name=>[name, `http://127.0.0.1:${server.port}/steam-client/${name}`])) : undefined,
-            steamTickets: Object.fromEntries(Object.entries(tickets)
-                .map(([app, ticket])=>[app, Buffer.from(ticket).toString('base64')])),
-            win32: options.steamAccount
-                ? { ...options.win32Config, steam: { ...options.steamAccount,
-                    ...steamAppOf(manifest) ? { appId: steamAppOf(manifest) } : {} } }
-                : options.win32Config,
-            screen: options.screen,
-            quantum: options.quantum,
-            cores: options.stretch ? 1 : options.executors,
-            placement: options.placement,
-            cpu: options.stretch ? { ...options.cpuConfig, stretch: true } : options.cpuConfig,
-            stretch: options.stretch ? { afterSeconds: options.stretch.afterSeconds,
-                instructions: options.stretch.instructions, proof: options.stretch.proof,
-                to: STRETCH_PATH } : undefined,
-            graphicsWorker: options.graphicsWorker,
-            fakeGpu: options.fakeGpu,
-            fakePipelineMs: options.fakePipelineMs,
-            ...options.journalCalls ? { logCapacity: 100000, logCategories: {
-                'call.cpu': 'trace', 'call.gpu': 'trace', 'call.net': 'trace' } } : {},
-            // The ring lies in the bottle's memory: a share of it, or the run measured is
-            // one short of memory for its own journal.
-            ...options.journal ? { logCapacity: options.memory * 512,
-                logBytes: Math.min(256, options.memory / 32) * 2 ** 20,
-                journalLines: 1000000,
-                logCategories: options.journal } : {},
-            log: Boolean(options.log),
-            logLines: options.logLines,
-            video: options.video,
-            dumpDraws: options.dumpDraws,
-            // A window a person watches shows every frame as it comes, not the last at the end.
-            live: options.headed,
-            dumpEvery: options.dumpEvery || undefined,
-            profileCalls: options.profileCalls,
-            watchBuffers: options.watchBuffers,
-            maxDraws: options.maxDraws,
-            skipTexture: options.skipTexture,
-            keepImages: options.keepImages,
-            digestTexels: options.digestTexels,
-            verifyBlock: options.verifyBlock,
-            probeTexture: options.probeTexture,
-            fog: options.fog,
-            graphics: options.graphics,
-            captureGraphics: options.graphicsCapture ? { to: GRAPHICS_CAPTURE_PATH,
-                limit: options.graphicsCapture.limit,
-                commit: commitHere() } : undefined,
-            graphicsApi: options.graphicsApi ?? undefined,
-            audio: options.audio ?? undefined,
-            captureAudio: options.captureAudio ?? undefined,
-            trace: options.trace,
-            pointer: options.pointer,
-            steadyFrames: options.steadyFrames || undefined,
-            sleeps: options.sleeps || undefined,
-            series: options.series || undefined,
-            snapFrame: options.snapFrame || undefined,
-            snapFromStart: options.snapFromStart,
-            snapCount: options.snapCount,
-            snapEvery: options.snapEvery,
-            clicks: options.clicks,
-            clickTimes: options.clickTimes,
-            moveTimes: options.moveTimes,
-            presses: options.presses,
-            pressSettleMs: options.pressSettleMs,
-            keyTimes: options.keyTimes,
-            typed: options.typed,
-            looks: options.looks,
-            pasted: options.pasted,
-            logMatch: options.logMatch,
-            logTimes: options.logTimes,
-            network: options.network
-                ? {
-                    module: new URL('/networking/client/index.js', pageUrl).href,
-                    url: options.network,
-                    room: 'harness',
-                }
-                : undefined,
-            keys: options.keys,
-            files: options.files,
-            wholeFiles: options.saveFiles,
-            session: options.session ?? undefined,
-            store: options.store ?? undefined,
-            prefetch: options.prefetch,
-            exportTranslations: options.exportTranslations !== null,
-            bundleId: options.id,
-        });
+        const request = requestForPage();
         // Made before the profiler asks for the page's workers, so the engine
         // worker is seen whichever request attaches it.
         const device = watchDevice(cdp, sessionId, { worker: options.worker });
@@ -3999,4 +4224,54 @@ try
 catch (e){
     console.error(`game scenario failed: ${e.stack ?? e.message}`);
     process.exit(1);
+}
+
+
+/**
+ * Bundle only the engine worker. Load from the stand itself so the transformed GL
+ * imports and the chosen pacing are identical to the separate source modules.
+ * Keep assets, nested workers and wasm relative to their original modules.
+ *
+ * @param {string} origin
+ * @param {string} outdir
+ */
+async function buildCompactWorker(origin, outdir){
+    const { build } = await import('esbuild');
+    await build({
+        entryPoints: { worker: '/sandbox/test/page/game/worker.js' },
+        outdir, format: 'esm', target: 'es2022', platform: 'browser',
+        splitting: true, bundle: true, minify: true,
+        plugins: [{
+            name: 'compact-worker',
+            setup(builder){
+                builder.onResolve({ filter: /.*/ }, ({ path, importer })=>{
+                    if (path.startsWith('node:'))
+                    {
+                        return { external: true, path };
+                    }
+                    if (!path.startsWith('/') && !path.startsWith('.'))
+                    {
+                        throw new Error('game: unresolved worker import ' + path);
+                    }
+                    const url = new URL(path, origin + importer);
+                    if (url.origin !== origin)
+                    {
+                        throw new Error('game: expected a local module');
+                    }
+                    return { path: url.pathname, namespace: 'stand' };
+                });
+                builder.onLoad({ filter: /.*/, namespace: 'stand' }, async({ path })=>{
+                    const response = await fetch(origin + path, { redirect: 'error' });
+                    if (!response.ok)
+                    {
+                        throw new Error('game: ' + path + ' returned ' + response.status);
+                    }
+                    const source = await response.text();
+                    const here = 'new URL(' + JSON.stringify(path) + ',self.location.origin).href';
+                    return { contents: source.replaceAll('import.meta.url', here),
+                        loader: path.endsWith('.json') ? 'json' : 'js' };
+                });
+            },
+        }],
+    });
 }

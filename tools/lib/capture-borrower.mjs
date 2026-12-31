@@ -214,6 +214,7 @@ export function createCaptureBorrower(stamps, lost, checked = false){
         },
         stamps, placed, lost,
         memory: ()=>memory,
+        putOut: ()=>false,
         from: 0,
         past: ()=>memory,
         // A capture has no disk: what it lacks was never recorded.

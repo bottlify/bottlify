@@ -35,6 +35,8 @@ const ONE = 0x3f800000;
 /** Arguments of the calls that want more than one value of them; an address where P is. */
 const P = null;
 const GIVEN = /** @type {Record<string, (number | null)[]>} */ ({
+    glBindBuffersBase: [GL.UNIFORM_BUFFER, 0, 1, P],
+    glBindBuffersRange: [GL.UNIFORM_BUFFER, 0, 1, P, P, P],
     glCallLists: [1, GL.UNSIGNED_BYTE, P],
     glDrawPixels: [1, 1, GL.RGBA, GL.UNSIGNED_BYTE, P],
     glMap1f: [MAP1_VERTEX_3, 0, ONE, 3, 2, P],

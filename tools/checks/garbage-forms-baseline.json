@@ -2311,6 +2311,7 @@
   "fresh: arrow handed over": 1,
   "giveBack: arrow handed over": 2,
   "giveBack: cleared": 3,
+  "guardDraws: arrow handed over": 1,
   "live: key taken off": 2,
   "locked: spread": 1,
   "noteLevelLocked: arrow handed over": 1,
@@ -4891,6 +4892,10 @@
   "figures: spread": 1,
   "look: arrow handed over": 1
  },
+ "modules/core/src/layers/graphics/opengl/context-uniform-buffers.js": {
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 1
+ },
  "modules/core/src/layers/graphics/opengl/context-sync.js": {
   "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
@@ -4899,7 +4904,7 @@
   "waitForFence: arrow handed over": 2
  },
  "modules/core/src/layers/graphics/opengl/exports-later.js": {
-  "(anonymous): arrow handed over": 11,
+  "(anonymous): arrow handed over": 12,
   "(anonymous): list answered": 12,
   "active: arrow handed over": 1,
   "addressList: list answered": 1,
@@ -4912,8 +4917,6 @@
   "forms[`glVertexAttribI${count}i`]: arrow handed over": 1,
   "forms[`glVertexAttribI${count}ui`]: arrow handed over": 1,
   "glBindAttribLocation: arrow handed over": 1,
-  "glBindBuffersBase: arrow handed over": 1,
-  "glBindBuffersRange: arrow handed over": 1,
   "glBindFragDataLocation: arrow handed over": 1,
   "glBindFragDataLocationIndexed: arrow handed over": 1,
   "glBindImageTextures: arrow handed over": 1,
@@ -5552,10 +5555,6 @@
   "glCreateVertexArrays: list answered": 2,
   "glDeleteVertexArrays: key taken off": 1,
   "glGenVertexArrays: list answered": 2
- },
- "modules/core/src/layers/graphics/opengl/context-uniform-buffers.js": {
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 1
  },
  "modules/core/src/layers/graphics/opengl/context-scene.js": {
   "(anonymous): object answered": 2,

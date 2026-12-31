@@ -1,0 +1,96 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
+import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
+import { D3DRS } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { record, word } from './d3d9-scenes.mjs';
+
+const wasm = new WebAssembly.Module(readFileSync(new URL(
+    '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
+
+function setup(){
+    const { gpu, services } = machine({});
+    return { calls: gpu.calls, services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
+}
+
+/** @param {import('node:test').TestContext} t */
+function fixture(t){
+    const { gpuDevice, services, calls } = setup();
+    /** @type {any[]} */
+    const descriptors = [];
+    const device = { ...gpuDevice, createSampler: services.createSampler,
+        /** @param {any} descriptor */
+        createRenderPipeline(descriptor){
+            descriptors.push(descriptor);
+            return gpuDevice.createRenderPipeline(descriptor);
+        } };
+    const p = createProbeSync(device, wasm, 16, 16);
+    t.after(()=>p.destroy());
+    /** @param {...any} cmds */
+    const batch = (...cmds)=>{
+        const commands = [record('SetRenderState', 137, 0), record('BeginScene'),
+            ...cmds, record('EndScene')];
+        const data = Uint32Array.from(commands.flat());
+        p.input.set(new Uint8Array(data.buffer));
+        assert.equal(p.replay(data.byteLength), commands.length);
+        p.flush();
+    };
+    return { p, descriptors, batch, calls };
+}
+
+
+/** @param {string} key @param {any} value */
+const state = (key, value)=>record('SetRenderState', /** @type {any} */ (D3DRS)[key], value);
+/** @param {any} bits */
+const mask = bits=>state('CLIPPLANEENABLE', bits);
+/** @param {any} stage */
+const code = stage=>stage.module.descriptor.code.replaceAll(/\/\*.*?\*\//gs, '');
+
+for (const clip of [false, true])
+{
+    test('only packed 3..8-read chains use the extra varyings and sampler block, clip=' + clip, t=>{
+        const { p, batch, descriptors } = fixture(t);
+        const draw = record('DrawPrimitiveUP', 5, 2, 1, 20, ...[-1, 1].flatMap(x=>
+            [-1, 1].flatMap(y=>[word(x), word(y), 0, word(.25), word(.5)])));
+        const commands = [record('SetFVF', 0x102), mask(clip ? 1 : 0)];
+        for (let i=0; i<8; i++)
+        {
+            p.createTexture(100+i, 4, 4, 1, 0, 21, 0);
+            commands.push(record('SetTextureStageState', i, 11, 0),
+                record('SetTextureStageState', i, 1, i ? 7 : 2),
+                record('SetTexture', i, 100+i), draw);
+        }
+        // Keep all combiners but detach a non-contiguous set of images.
+        for (const i of [1, 6, 0, 4, 3, 5])
+        {
+            commands.push(record('SetTexture', i, 0), draw);
+        }
+        commands.push(record('SetTexture', 4, 104), draw, record('SetTexture', 4, 0), draw);
+        batch(...commands);
+        assert.equal(p.stats.draws, 16);
+        const entries=descriptors.map(d=>d.fragment.entryPoint);
+        assert.deepEqual(entries, ['shade2d', 'shadePair', 'shadeMany3', 'shadeMany4', 'shadeMany5',
+            'shadeMany6', 'shadeMany7', 'shadeMany8', 'shadePair']);
+        for (const d of descriptors)
+        {
+            const many=d.fragment.entryPoint.startsWith('shadeMany');
+            assert.equal(d.vertex.entryPoint, many?'texturedMany':'textured');
+            for (const stage of [d.vertex, d.fragment])
+            {
+                const text=code(stage);
+                assert.equal(/fn combineMany/.test(text), many);
+                assert.equal(/readState:/.test(text), many);
+                assert.equal(/clip0/.test(text), clip);
+            }
+        }
+        assert.equal(p.stats.pipelineHits, 7);
+    });
+}

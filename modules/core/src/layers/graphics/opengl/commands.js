@@ -844,6 +844,12 @@ const RUN = {
  * @returns {number}  the calls made
  */
 export function playRing(context, records, since, named, passed = null){
+    // A direct WASM context consumes the complete, ordered copy. It has
+    // neither a recording twin nor any need for address-only wire cuts.
+    if ('takeRing' in context)
+    {
+        return context.takeRing(records);
+    }
     RUN.playing++;
     try
     {
