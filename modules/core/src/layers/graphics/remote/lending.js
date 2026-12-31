@@ -278,6 +278,7 @@ export function placeLending(run, stash = reservedOf(run)){
  *     much free it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
  *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
  *     refused where the stash has none (`stashRoomless`)
+ * @property {() => boolean} [wantsRoom]  whether that was for want of room in the stash
  * @property {() => string} whyRefused  why `lend` answered -1 last
  * @property {(address: number, length: number, into: import('../internal/number-list.js').NumberList) => void} pieces  the
  *     range as runs of frames that lie together in the memory, an address and a length
@@ -310,6 +311,8 @@ export function placeLending(run, stash = reservedOf(run)){
  *     nothing is out. A lend made ahead is read where its range lies, which a block given back
  *     to the heap no longer says: it read as zeros
  * @property {() => number} leaving  how many blocks wait so
+ * @property {() => number} roomFree  the bytes of the stash no copy lies in or is owed: a walk
+ *     of the slots, for who waits
  * @property {() => boolean} leavingSent  whether one of them waits only for lends that are sent:
  *     no other can be read while a record is open
  * @property {() => boolean} leavingMost  whether they hold more than may wait (`LEAVING_BYTES`)
@@ -860,6 +863,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             return lend;
         },
         whyRefused: ()=>whyRefused,
+        wantsRoom: ()=>whyRefused === REFUSED.aheadRoomless
+            || whyRefused === REFUSED.stashRoomless,
         pieces(address, length, pieces){
             pieces.clear();
             // One past the space is one piece, which `lend` refuses.
@@ -935,6 +940,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
         },
         leaving: ()=>leaving.length,
+        roomFree: ()=>(closed ? 0 : lender.figures().stashFree),
         leavingSent: ()=>leaving.some(({ lends })=>!lends.some(lend=>unsent.includes(lend))),
         leavingMost: ()=>leavingBytes > LEAVING_BYTES,
         claim,

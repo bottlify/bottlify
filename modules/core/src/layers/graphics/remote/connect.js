@@ -997,8 +997,10 @@ export function connectGraphicsWorker(options){
                     out.waitedMost = Math.max(sum.waitedMost, one.waitedMost ?? 0);
                     out.ms = Math.round(out.ms);
                     out.fenceMs = Math.round(out.fenceMs);
+                    out.roomWaitMs = Math.round(out.roomWaitMs);
                     return /** @type {typeof sum} */ (out);
-                }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
+                }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, roomWaits: 0,
+                    roomWaitMs: 0, unlent: 0,
                     openFlushes: 0,
                     made: 0, grown: 0,
                     copied: 0, spilled: 0,
