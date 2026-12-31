@@ -565,18 +565,22 @@ export async function createRemoteApp(wiring){
             tellSeen();
             page.addEventListener('visibilitychange', tellSeen);
             // A browser's graphics process may keep what no one destroyed after the tab is gone.
-            // Nothing else of the run is let go of: the browser ends its threads meanwhile.
+            // Nothing else of the run is let go of: the browser ends its threads meanwhile. A page
+            // it keeps to come back to is told of no end after this, so its device goes as well,
+            // and a run come back to is over.
             const view = page.defaultView;
-            const left = (/** @type {any} */ event)=>{
-                if (!event.persisted)
-                {
-                    leaving?.();
-                }
+            const left = ()=>leaving?.();
+            const back = (/** @type {any} */ event)=>{
+                event.persisted && release(Object.assign(new Error('the page was left, and the'
+                    + ' picture of its program let go of then: it is to be started again'),
+                { reason: 'page-left' }));
             };
             view?.addEventListener('pagehide', left);
+            view?.addEventListener('pageshow', back);
             stopWatching = ()=>{
                 page.removeEventListener('visibilitychange', tellSeen);
                 view?.removeEventListener('pagehide', left);
+                view?.removeEventListener('pageshow', back);
             };
         }
 

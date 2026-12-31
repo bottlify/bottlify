@@ -1307,19 +1307,22 @@ test('visibility reaches the engine as pacing, never as an event', async()=>{
     }
 });
 
-test('a page that goes for good destroys its device and ends nothing; one kept to come back to does'
-    + ' neither',
+test('a page that is left destroys its device and ends nothing, one kept to come back to as well;'
+    + ' come back to, its run is over and says why',
 async()=>{
     const global = /** @type {any} */ (globalThis);
     const { document } = global;
     /** @type {Set<(event: any) => void>} */
     const leaving = new Set();
+    /** @type {Set<(event: any) => void>} */
+    const showing = new Set();
+    const of = (/** @type {string} */ name)=>(name === 'pagehide' ? leaving : showing);
     global.document = { hidden: false, addEventListener(){}, removeEventListener(){},
         defaultView: {
             addEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>
-                void (name === 'pagehide' && leaving.add(fn)),
+                void of(name).add(fn),
             removeEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>
-                leaving.delete(fn),
+                of(name).delete(fn),
         } };
     try
     {
@@ -1334,14 +1337,18 @@ async()=>{
         };
         built().device.device.destroy = ()=>destroyed++;
         assert.equal(leaving.size, 1);
+        // The page's first showing is no return.
+        showing.forEach(fn=>fn({ persisted: false }));
+        /** @type {any} */ (app).run = ()=>new Promise(()=>{});
+        const running = remote.run();
+        void running.catch(()=>{});
         leaving.forEach(fn=>fn({ persisted: true }));
         await settled();
-        assert.deepEqual([disposed, destroyed], [0, 0], 'kept to come back to');
-        leaving.forEach(fn=>fn({ persisted: false }));
-        await settled();
-        assert.deepEqual([disposed, destroyed], [0, 1], 'the browser ends the run');
+        assert.deepEqual([disposed, destroyed], [0, 1], 'the browser may never tell of its end');
+        showing.forEach(fn=>fn({ persisted: true }));
+        await assert.rejects(running, { reason: 'page-left' });
+        assert.deepEqual([leaving.size, showing.size], [0, 0]);
         await remote.dispose();
-        assert.equal(leaving.size, 0);
     }
     finally
     {

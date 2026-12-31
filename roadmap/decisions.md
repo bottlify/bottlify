@@ -1490,6 +1490,12 @@ A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memo
 
 A0 clarification, *2026-12-17*: the engine's code span (4 MiB) and process startup span (1 MiB) are reserved address ranges whose blocks are backed as the engine hands them out (`asTaken`), not charged to the RAM whole; charging them whole kept a program that only calls `ExitProcess` from starting in a 32 MiB bottle.
 
+**A371. A run does not outlive the leaving of its page.** The page's `pagehide` destroys the run's
+GPU device whether or not the browser keeps the page to come back to (`persisted`): it tells of no
+end after that one, and a browser's graphics process may hold hundreds of megabytes for a game
+nobody sees. A page brought back is told `page-left` and its program is started again, where it went
+on before; what it had not saved is lost, as with a page closed. *2026-12-31.*
+
 ## B. From measured optimisation work
 
 **The vendored full-system emulator is replaced by a user-mode x86 → wasm translator of this
