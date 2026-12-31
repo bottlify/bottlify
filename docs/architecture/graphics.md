@@ -678,6 +678,10 @@ flowchart TB
   not copied to be kept: the surface it was drawn into is that picture until the backend says it is
   about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
   is a copy made (`kept` in the report's `screen`).
+  In Safari the canvas stays the page's and each frame is sent to it as an `ImageBitmap`
+  (`webgpu/internal/shown-bitmaps.js`). A trial picture is taken before a run's first frame; where
+  none can be, the page gives the canvas itself and the report says why. A frame that does not
+  reach the canvas is a loss, each reason said once.
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
   engine thread and a warning goes to the console. What the device still
   owes when it is lost (a pipeline, a shader's messages, a buffer mapped) is refused there and then,

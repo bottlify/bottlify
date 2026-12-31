@@ -23,7 +23,7 @@ import {
 import { engineContractProblem } from './layers/cpu/engine.js';
 import { SETTINGS } from './settings.js';
 import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js';
-import { displayThere } from './layers/graphics/remote/screen-there.js';
+import { displayThere, lostFrame } from './layers/graphics/remote/screen-there.js';
 import {
     baseOf, compositionPlan, visibleProcess,
 } from './layers/graphics/webgpu/internal/compose.js';
@@ -4152,9 +4152,11 @@ async function startApp(options, onFailure){
             // `shows`: the worker has the canvas; else its context, and a device, where the
             // starter kept or made them.
             const { screen = local.screen, device = local.device, queue = local.queue,
-                shows = false } = /** @type {any} */ (drawing ?? {});
-            options = { ...options, device: { ...local, screen, device, queue, ...drawing?.worker
-                ? { worker: drawing.worker, link: drawing.link, shows } : {} },
+                canvas = local.canvas, instead = local.instead, shows = false }
+                = /** @type {any} */ (drawing ?? {});
+            options = { ...options, device: { ...local, screen, canvas, instead, device, queue,
+                ...drawing?.worker
+                    ? { worker: drawing.worker, link: drawing.link, shows } : {} },
             gpu: drawing?.adapter ?? options.gpu };
         }
         catch (e){
@@ -4415,6 +4417,15 @@ async function startApp(options, onFailure){
     const joinedRooms = !runCache && options.cache?.reader && options.cache.own
         ? joinedScratches(/** @type {any} */ (options.cache)) : null;
 
+    if (options.device?.instead)
+    {
+        events.emit('divergence', { api: 'graphics', detail: 'the page\'s canvas is drawn on by the'
+            + ` engine, not shown each frame as a picture, which takes less memory: ${
+                options.device.instead}` });
+    }
+    // cold: once a start
+    const frameLost = lostFrame(detail=>events.emit('loss', { api: 'graphics', detail }));
+
     // The presenter is a service of the run too, and for the same reason: a
     // machine is a process, but the canvas it draws into is not. Made once
     // here -- from the GPU the worker opened and the canvas the device carries
@@ -4448,7 +4459,11 @@ async function startApp(options, onFailure){
             // thing it cannot compute for itself.
             onFrame: options.device.onFrame,
             onPresented: options.device.onPresented,
-            onPresentFailed: options.device.onPresentFailed,
+            // cold: once a start
+            onPresentFailed: (/** @type {any} */ payload)=>{
+                options.device.onPresentFailed?.(payload);
+                frameLost(payload.message);
+            },
             frameClock: options.device.frameClock,
             // What it keeps between frames (a surface converted on its way
             // up), held in the run's cache under names of the run's own.
