@@ -7955,6 +7955,8 @@ export function createWin32Module(){
                 /** HeapAlloc and HeapFree the guest handed over, by why and how long. */
                 heapHanded: ()=>heapHanded.diagnostics(),
                 fileReads: ()=>fileReads.diagnostics(),
+                /** The program rests: what can be let go of meanwhile, a little. */
+                rests: ()=>allocator.giveBackOld?.(),
                 /** The run's constant tables this process made, read from the cache and kept. */
                 runTables: ()=>tables.figures(),
                 /** Calls across processes this one sends, runs and has waiting. */

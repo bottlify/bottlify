@@ -19,7 +19,7 @@ const TIME_NAMES = Object.freeze(['to 0.1 s', 'to 1 s', 'to 10 s', 'to 60 s', 'l
 export function createHeapReserve(){
     const depths = new Float64Array(DEPTHS.length);
     const times = new Float64Array(TIMES.length);
-    const sums = { kept: 0, most: 0, given: 0, others: 0 };
+    const sums = { kept: 0, most: 0, given: 0, old: 0, others: 0, rests: 0 };
     const began = performance.now();
     return {
         /** Frames kept, and how many there are now. @param {number} frames @param {number} now */
@@ -36,16 +36,27 @@ export function createHeapReserve(){
         gave(){
             sums.given++;
         },
+        /** The program rested: the old ones were looked for. */
+        rested(){
+            sums.rests++;
+        },
+        /** Given back as no block wanted it for long. */
+        aged(){
+            sums.old++;
+        },
         /** Given back as no heap's block was to lie there. */
         gaveWay(){
             sums.others++;
         },
-        /** @param {number} now  how many are kept @returns {Record<string, string | number>} */
-        diagnostics(now){
+        /** @param {number} now  how many are kept @param {number} oldestMs  how long the first was
+         * @returns {Record<string, string | number>} */
+        diagnostics(now, oldestMs){
             const used = depths.reduce(added, 0);
             // cold: a report's
             return {
-                now, most: sums.most, kept: sums.kept, used, givenBack: sums.given,
+                now, oldestMs, most: sums.most, kept: sums.kept, used, givenBack: sums.given,
+                rests: sums.rests,
+                givenOld: sums.old,
                 givenWay: sums.others, seconds: Math.round((performance.now() - began) / 1000),
                 usedByDepth: lineOf(DEPTH_NAMES, depths), usedAfter: lineOf(TIME_NAMES, times),
             };

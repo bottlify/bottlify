@@ -35,6 +35,46 @@ test('which kept frames a heap used again, how many had been kept since, and whi
     assert.equal(heap.reserve().givenWay, 10);
 });
 
+test('a kept frame no block has wanted for ten seconds goes at the program\'s rests, four at one',
+    ()=>{
+        let ms = 0;
+        /** @type {Set<number>} */
+        const reading = new Set();
+        /** @type {number[]} */
+        const gone = [];
+        const heap = createHeapAllocator({ base: F, size: 512 * F, back: ()=>true, clean: ()=>true,
+            now: ()=>ms, isRead: from=>reading.has(from), unback: (from, to)=>{
+                for (let at = from; at < to; at += F)
+                {
+                    gone.push(at / F);
+                }
+            } });
+        const own = { owner: 0x5000, alignment: F };
+        const first = /** @type {number} */ (heap.allocate(6 * F, own));
+        const second = /** @type {number} */ (heap.allocate(2 * F, own));
+        heap.allocate(F, own);
+        heap.free(first);
+        ms = 4000;
+        heap.free(second);
+        ms = 9999;
+        heap.giveBackOld();
+        assert.deepEqual(gone, []);
+        reading.add(first);
+        ms = 10_000;
+        heap.giveBackOld();
+        assert.deepEqual(gone, [1, 2, 3].map(k=>first / F + k), 'the one read waits anew');
+        heap.giveBackOld();
+        assert.deepEqual(gone.slice(3), [4, 5].map(k=>first / F + k), 'the younger stay');
+        assert.deepEqual([heap.reserve().now, heap.reserve().givenOld], [3, 5]);
+        ms = 14_000;
+        heap.giveBackOld();
+        assert.deepEqual(gone.slice(5), [second / F, second / F + 1]);
+        ms = 20_000;
+        reading.clear();
+        heap.giveBackOld();
+        assert.equal(heap.reserve().now, 0);
+    });
+
 test('what lies in the slabs of the small blocks: the program\'s, the caches\', the free', ()=>{
     const { small, heap } = heapWorld(false, 8);
     const hcb = small.createHeap();

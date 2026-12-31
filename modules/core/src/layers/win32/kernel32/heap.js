@@ -137,6 +137,12 @@ const FRAME = 64 * 1024;
  */
 const KEPT_FRAMES_LEAST = 256;
 const KEPT_SHARE = 64;
+/**
+ * How long a kept frame waits for a heap's next block before it is given back, and how many go at
+ * one rest of the program's: a program between its scenes keeps none (A301).
+ */
+const KEPT_FOR_MS = 10_000;
+const GIVEN_AT_A_REST = 4;
 /** Kept frames past the bound looked at at a free, beside as many as it freed. */
 const LOOKED_AT = 8;
 
@@ -635,7 +641,7 @@ const LARGER = 'larger than the arena';
  *     isRead?: (from: number, to: number) => boolean,
  *     returning?: () => boolean, dirtyTo?: number,
  *     clean?: (address: number, length: number) => boolean, split?: number,
- *     keep?: number, run?: import('../../../system/keyed-rows.js').Run }} arena
+ *     keep?: number, now?: () => number, run?: import('../../../system/keyed-rows.js').Run }} arena
  *        Memory nothing has
  *        written yet, and where every block starts and how its size is rounded:
  *        ALIGNMENT, or ALIGNMENT_64 in a 64-bit process. The base is on it. `back`
@@ -661,11 +667,12 @@ const LARGER = 'larger than the arena';
  *        `keep`: whole frames a heap's freed blocks leave kept backed for its next blocks
  *        (`KEPT_FRAMES_LEAST`, or a `KEPT_SHARE`th of what is handed out where more); a
  *        block of frames of its own placed on them has them zeroed by `clean`.
+ *        `now`: milliseconds, what a kept frame's wait is told by.
  */
 export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, back, unback,
     isRead = ()=>false,
     returning = ()=>false, dirtyTo = base, clean, split = base + size,
-    keep = KEPT_FRAMES_LEAST, run })
+    keep = KEPT_FRAMES_LEAST, run, now = ()=>performance.now() })
 {
     /** The size classes below the split and past it. @type {FreeSpan[][][]} */
     const parts = [0, 1].map(()=>Array.from({ length: BINS }, ()=>[]));
@@ -1010,7 +1017,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     const kept = new NumberQueue(run);
     const reserve = createHeapReserve();
     /** Whole milliseconds, a kept frame's moment. */
-    const moment = ()=>Math.floor(performance.now());
+    const moment = ()=>Math.floor(now());
     // Frames given back, neighbours together: one `unback` a run, not one a frame.
     let runFrom = 0;
     let runTo = 0;
@@ -1043,6 +1050,26 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             if (!isRead(frame, frame + FRAME) || !kept.add(frame / FRAME, moment()))
             {
                 reserve.gave();
+                giveFrame(frame);
+            }
+        }
+        giveRun();
+    };
+    /** Gives back a few of the kept frames no block has wanted for `KEPT_FOR_MS`. */
+    const giveBackOld = ()=>{
+        reserve.rested();
+        if (kept.size === 0)
+        {
+            return;
+        }
+        const at = moment();
+        for (let given = 0; given < GIVEN_AT_A_REST && kept.size > 0
+            && at - kept.momentOf(kept.first) >= KEPT_FOR_MS; given++)
+        {
+            const frame = kept.shift() * FRAME;
+            if (!isRead(frame, frame + FRAME) || !kept.add(frame / FRAME, at))
+            {
+                reserve.aged();
                 giveFrame(frame);
             }
         }
@@ -1161,10 +1188,10 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             const to = high > spanEnd ? high - FRAME : high;
             if (to > from && ofHeap(owner) && keep > 0)
             {
-                const now = moment();
+                const at = moment();
                 for (let frame = from; frame < to; frame += FRAME)
                 {
-                    if (!kept.add(frame / FRAME, now))
+                    if (!kept.add(frame / FRAME, at))
                     {
                         giveFrame(frame);
                     }
@@ -1348,8 +1375,11 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         /** Gives back every frame kept for a heap's next blocks: HeapCompact, HeapDestroy. */
         giveBackKept: ()=>keepTo(0),
 
+        giveBackOld,
+
         /** What the kept frames were worth (`heap-reserve.js`). */
-        reserve: ()=>reserve.diagnostics(kept.size),
+        reserve: ()=>reserve.diagnostics(kept.size,
+            kept.size === 0 ? 0 : moment() - kept.momentOf(kept.first)),
 
         /**
          * The live block an address falls inside, rather than the one it
