@@ -255,6 +255,9 @@ const begun = (it, which, r)=>{
         taken: new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS), first: r };
 };
 
+/** The bit of a draw that is the host's: an array read by the instance. */
+const HOST_BIT = 1 << GL_ARRAY_BIT.HOST;
+
 for (const road of [null, ...Object.keys(ROADS)])
 {
     test(road ? `a shape kept over ${road} is the one made anew`
@@ -289,7 +292,8 @@ for (const road of [null, ...Object.keys(ROADS)])
                 const words = gl.drawSources;
                 // The two arrays no attribute aliases are not asked where they lie.
                 const attributes = (1 << ATTRIBS) - 1;
-                assert.deepEqual([words[3], words[4] & attributes], [enabled, client],
+                // And beside them that one is read by the instance (`GL_ARRAY_BIT.HOST`).
+                assert.deepEqual([words[3] & ~HOST_BIT, words[4] & attributes], [enabled, client],
                     `seed ${seed}, step ${step}: the words after ${name}`);
                 try
                 {

@@ -49,6 +49,7 @@ import { roomy } from '../../cache/testing.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { portOver, portThrough } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
+import { loadGuestCode } from '../../../system/guest-code.js';
 
 const PROGRAM = 0x8000;
 const TRAP = 0x8e00;
@@ -121,6 +122,7 @@ const floats = values=>values.map(f);
 
 /** The width of the process whose routines are run: `gl-ring-contract-64.itest.js` asks for 64. */
 const BITS = process.env.BOTTLIFY_GL_RING_BITS === '64' ? 64 : 32;
+await loadGuestCode(BITS);
 /** What the upper half of an argument of 32 bits holds: anything, as a compiler leaves it. */
 const JUNK = 0xdeadbeefn << 32n;
 /** The first four arguments' registers in a 64-bit process, and what a callee keeps there. */
@@ -357,6 +359,13 @@ const pair = processor=>{
     const direct = library(SCRATCH.direct, false);
     const ring = library(SCRATCH.ring, true);
     host.writePhysical(TEBS[0] + TEB_GL_CONTEXT, new Uint8Array(4));
+    for (const teb of TEBS)
+    {
+        // Each block names itself, where its width has it.
+        const wide = teb - TEB64_GL_CONTEXT + TEB_GL_CONTEXT;
+        host.writePhysical(BITS === 64 ? wide + 0x30 : teb + 0x18,
+            BITS === 64 ? u64(BigInt(wide)) : Uint8Array.from(u32(teb)));
+    }
     /** Each library's context, current on the first thread. @type {number[]} */
     const handles = [];
     for (const side of [direct, ring])
@@ -752,6 +761,28 @@ const drawable = ({ client = false, elements = false } = {})=>(/** @type {Gl} */
     }
 };
 
+/**
+ * Positions `stride` bytes apart in the program's memory, and colours as far apart that begin
+ * `colours` bytes past the first.
+ *
+ * @param {number} stride @param {number} colours
+ */
+const apart = (stride, colours)=>(/** @type {Gl} */ gl)=>{
+    const bytes = new Uint8Array(colours + 304 * stride);
+    const view = new DataView(bytes.buffer);
+    for (let vertex = 0; vertex < 304; vertex++)
+    {
+        [[-1, -1, 0], [3, -1, 0], [-1, 3, 0]][vertex % 3].forEach((value, k)=>
+            view.setFloat32(vertex * stride + k * 4, value, true));
+        view.setUint32(colours + vertex * stride, 0x9e3779b1 * (vertex + 1), true);
+    }
+    const at = gl.put(bytes);
+    gl('glVertexPointer', 3, GL.FLOAT, stride, at);
+    gl('glColorPointer', 4, GL.UNSIGNED_BYTE, stride, at + colours);
+    gl('glEnableClientState', GL.VERTEX_ARRAY);
+    gl('glEnableClientState', GL.COLOR_ARRAY);
+};
+
 /** Three indices as shorts, bytes and ints. */
 /** A texture of 4 by 4, bound, and a colour to copy into it. @param {Gl} gl */
 const COPIED = gl=>{
@@ -1144,6 +1175,20 @@ const CASES = {
             error: GL.NO_ERROR },
         { label: 'from the program\'s memory', args: [GL.TRIANGLES, 0, 3],
             before: drawable({ client: true }), error: GL.NO_ERROR },
+        { label: 'vertices with a colour each between them, the second one on',
+            args: [GL.TRIANGLES, 1, 3], before: apart(16, 12), error: GL.NO_ERROR },
+        { label: 'arrays past a page of each other', args: [GL.TRIANGLES, 0, 3],
+            before: apart(12, 5000), error: GL.NO_ERROR },
+        { label: 'more than a page', args: [GL.TRIANGLES, 0, 300], before: apart(16, 12),
+            error: GL.NO_ERROR },
+        { label: 'none', args: [GL.TRIANGLES, 0, 0], before: drawable({ client: true }),
+            error: GL.NO_ERROR },
+        { label: 'less than none from the program\'s memory', args: [GL.TRIANGLES, 0, -1],
+            before: drawable({ client: true }), error: GL.INVALID_VALUE },
+        { label: 'from before the first', args: [GL.TRIANGLES, -1, 3],
+            before: drawable({ client: true }), error: GL.INVALID_VALUE },
+        { label: 'from the program\'s memory in a mode there is not', args: [BAD, 0, 3],
+            before: drawable({ client: true }), error: GL.INVALID_ENUM },
         { label: 'a negative count', args: [GL.TRIANGLES, 0, -1], before: drawable(),
             error: GL.INVALID_VALUE },
         { label: 'a mode there is not', args: [BAD, 0, 3], before: drawable(),
@@ -1838,6 +1883,35 @@ test('a pointer or a size past 4 GiB is the host\'s, and one a record copies fro
             null, 'below them, the ring\'s');
     });
 
+test('a draw from the program\'s memory is the ring\'s and draws what lay there at its call, the'
+    + ' arrays set by a routine, once by the host, or as an attribute', ()=>{
+    const corners = new Uint8Array(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]).buffer);
+    /** @param {number} colour */
+    const vertices = colour=>Uint8Array.from([...corners,
+        ...new Array(3).fill([colour, 255 - colour, 7, 255]).flat()]);
+    const colours = DATA + corners.length;
+    const drawn = [40, 90, 160].map(colour=>/** @type {Step} */ ({ ring: 'glDrawArrays',
+        args: [GL.TRIANGLES, 0, 3], data: vertices(colour), expect: 'taken' }));
+    for (const from of /** @type {const} */ (['ring', 'host']))
+    {
+        /** @param {string} name @param {number[]} args @returns {Step} */
+        const set = (name, args)=>(from === 'ring' ? { ring: name, args, expect: 'taken' }
+            : { host: name, args });
+        for (const pointed of [set('glVertexPointer', [3, GL.FLOAT, 0, DATA]),
+            set('glVertexAttribPointerARB', [0, 3, GL.FLOAT, 0, 0, DATA])])
+        {
+            const { wrong, answers } = sequence([pointed,
+                set('glColorPointer', [4, GL.UNSIGNED_BYTE, 0, colours]),
+                set('glEnableClientState', [GL.VERTEX_ARRAY]),
+                set('glEnableClientState', [GL.COLOR_ARRAY]),
+                ...drawn, { host: 'glFlush', data: vertices(255) }, drawn[0],
+                { host: 'glGetError', data: vertices(255) }]);
+            assert.deepEqual(wrong, [], `set by the ${from}`);
+            assert.equal(answers.at(-1), GL.NO_ERROR);
+        }
+    }
+});
+
 test('a getter after calls the ring took sees them, and the first error is the one kept', ()=>{
     const colour = [0.25, 0.5, 0.75, 1];
     const { wrong, answers } = sequence([
@@ -2092,7 +2166,14 @@ function arraysProgram(random, length){
                     bound.element ? 0 : 'data'], data: data(own) },
             ]);
         },
-        arrays: ()=>({ ring: 'glDrawArrays', args: [GL.TRIANGLES, 0, 3] }),
+        // Of colours the next step writes over.
+        arrays: ()=>{
+            const bytes = data();
+            bytes.subarray(COLOURS, COORDS).forEach((unused, i, colours)=>{
+                colours[i] = Math.floor(random() * 256);
+            });
+            return { ring: 'glDrawArrays', args: [GL.TRIANGLES, 0, 3], data: bytes };
+        },
         store: ()=>(bound.array
             ? { ring: 'glBufferSubDataARB', args: [GL.ARRAY_BUFFER, 0, 36, 'data'],
                 data: data([...new Uint8Array(new Float32Array(Array.from({ length: 9 },

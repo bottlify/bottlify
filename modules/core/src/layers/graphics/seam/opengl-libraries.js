@@ -14,7 +14,7 @@
 import { ARGUMENT_WORDS, declarationOf } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
 import { GL_COMMANDS } from '../opengl/commands.js';
-import { glCommandCode } from './routines/gl-command.js';
+import { glCommandCode, trapJump } from './routines/gl-command.js';
 
 /** @typedef {import('../opengl/pixelformat.js').PixelFormatInput} PixelFormatInput */
 
@@ -80,7 +80,7 @@ export function createOpenglLibraries(services){
                     const trap = builder.register({ ...entry, code: undefined, long: undefined,
                         convention: 'stdcall', lastError: false });
                     const code = glCommandCode(0, 0, name, bits);
-                    builder.jump(code.length - 4, trap);
+                    builder.jump(trapJump(name, bits, code), trap);
                     return code;
                 };
             Object.assign(entry, { unbroken: true, code: placed(32), long: placed(64) });
