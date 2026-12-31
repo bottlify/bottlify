@@ -791,12 +791,10 @@ export function createRecording(options){
     const callLent = new NumberList();
     /**
      * Lends made outside any call, as a record of their own. One refused is said too, before
-     * those made: the played side takes it up where it lies, while the fence after the call to
-     * come keeps the program from writing on. Said nothing, it took the range for one nobody
-     * wrote, and what the program had drawn stayed black.
+     * those made: the played side takes it up while the call to come is fenced, where it would
+     * take a range nobody told it of for one nobody wrote.
      *
-     * @param {NumberList} lent  address, length and slot each
-     * @param {boolean} [refusedToo]
+     * @param {NumberList} lent  address, length and slot each @param {boolean} [refusedToo]
      */
     const writeLent = (lent, refusedToo = true)=>{
         let count = 0;
@@ -3520,8 +3518,7 @@ const viewsInto = (value, buffer)=>{
  *     that could not be lent, read in place: the call was fenced
  * @property {(slot: number, address: number, length: number) => void} ahead  a lend made
  *     ahead of the call that reads it, whichever that is: read where the memory is read
- * @property {(address: number, length: number) => void} owed  a range that could not be lent so
- * @property {() => void} takeUpOwed  the record that said them is read whole
+ * @property {(address: number, length: number) => void} owed @property {() => void} takeUpOwed
  */
 
 /**

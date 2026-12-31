@@ -27,9 +27,8 @@ import { HANDED } from '../internal/handed.js';
  *     writes outside a call: the program waits on it (pixels read back)
  * @param {boolean} [options.takesIn]  the device takes in what a call brings its buffers as it
  *     plays it (`brought`): the watch then says only what a call brought and it did not take
- * @param {((address: number, length: number) => void) | null} [options.owing]  has the device,
- *     one that asks what it was handed (`handed`), take up now what could not be lent ahead of
- *     its call (`owed`); what it has no use for yet is read in place by the call that does
+ * @param {((address: number, length: number) => void) | null} [options.owing]  has the device
+ *     take up now what could not be lent ahead of its call (`owed`)
  */
 export function createInPlace({ borrower, forward, takesIn = false, owing = null }){
     const { lends, placed, stamps } = borrower;
