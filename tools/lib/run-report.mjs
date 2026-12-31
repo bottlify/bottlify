@@ -418,6 +418,24 @@ export function describeModuleLives(cork){
 }
 
 /**
+ * What came to be held of wasm modules and what was let go, half minute by half minute (cork's
+ * `moduleFlow`): an engine compiles each anew, so what a run made says more of its machine code
+ * than what it holds at the end.
+ * @param {any} cork
+ */
+export function describeModuleFlow(cork){
+    const flow = cork?.moduleFlow;
+    if (!Array.isArray(flow))
+    {
+        return 'modules by the half minute: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>(bytes / 2 ** 20).toFixed(1);
+    const rows = flow.map(row=>`${row.fromMs / 1000} s made ${mb(row.madeBytes)} (${row.made}),`
+        + ` let go ${mb(row.goneBytes)} (${row.gone}), held ${mb(row.heldBytes)} (${row.held})`);
+    return `modules by the half minute, MB (how many): ${rows.join('; ')}`;
+}
+
+/**
  * The held modules by what made them (cork's `heldKinds`): many batch modules of a region
  * or two each are code no relink gathered.
  * @param {any} kinds

@@ -1029,6 +1029,7 @@ export function createDiagnostics(state){
                 + [...rt.placedLive].reduce((sum, placed)=>sum + placed.crossings.value, 0),
             // The instances and compiled modules made and collected (`moduleLives`): alive
             // past `heldModules` are modules something keeps after their regions went.
+            moduleFlow: rt.moduleFlow(),
             moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
             heldKinds: heldKinds(rt.heldModules.values()),
             // What reads the regions' facts has none to read once the runtime ended.
