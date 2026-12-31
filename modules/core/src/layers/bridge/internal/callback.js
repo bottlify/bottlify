@@ -61,10 +61,8 @@ export const LONG_CALL_CODE = Object.freeze([
 const STACK_MARK = 0xdcbaabcd;
 /**
  * What a 32-bit routine a call goes on in returns to: the caller's registers and the call's own
- * return. Where the mark is on top the stack is right, whatever became of EBP; where it is not - a
- * window procedure declared the wrong way leaves its arguments - EBP finds it. Windows forgives
- * either, and neither forgives both.
- *
+ * return. By the stack where the mark is on top, whatever became of EBP; by EBP where it is not,
+ * as after a window procedure that left its arguments. Windows forgives either, not both.
  * `cmp [esp], STACK_MARK; jne off; add esp, 4; jmp on; off: lea esp, [ebp-12]; on: pop ebx;
  * pop esi; pop edi; pop ebp; ret cleanup`.
  *

@@ -82,11 +82,13 @@ const TABLE_SIZE = { 1: 2, 2: 3, 3: 3, 5: 4, 6: 4, 7: 6, 8: 6, 9: 6, 10: 8, 11: 
     13: 16, 15: 16, 16: 16, 24: 16 };
 
 /** |i|^(4/3) for every value the largest table and linbits can code. */
+// cold: a table, made once
 const powers = ()=>Float64Array.from({ length: 8207 }, (_, i)=>i ** (4 / 3));
 
 /** 2.4.3.4.10.2: the IMDCT's cosines, 36-point and 12-point. */
 const cosines = (/** @type {number} */ points)=>{
     const lines = points / 2;
+    // cold: a table, made once
     return Float64Array.from({ length: points * lines }, (_, at)=>Math.cos(Math.PI / (2 * points)
         * (2 * Math.floor(at / lines) + 1 + lines) * (2 * (at % lines) + 1)));
 };

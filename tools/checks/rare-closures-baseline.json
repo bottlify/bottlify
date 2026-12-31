@@ -1440,7 +1440,6 @@
   "derive"
  ],
  "modules/core/src/layers/win32/kernel32/locale.js": [
-  "a list to set variables from",
   "an empty default of enumerateDateFormats",
   "an empty default of enumerateFormats",
   "answerLanguages",

@@ -78,7 +78,7 @@ export class EditLines {
     forget(){
         this.starts.length = 0;
         this.ends.length = 0;
-        this.widths.clear();
+        this.widths.clear(); // cold: at a font
     }
 
     /** `text` as one line, a break in it a character as any. @param {string} text @returns {this} */

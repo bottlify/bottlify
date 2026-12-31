@@ -26,6 +26,7 @@
 import { once } from '../../../system/once.js';
 
 /** CLDR's windowsZones.xml, its territory "001" rows: Windows key, then IANA zone. */
+// cold: `iana` asks once
 const windowsZones = ()=>[
     'Dateline Standard Time|Etc/GMT+12', 'UTC-11|Etc/GMT+11',
     'Aleutian Standard Time|America/Adak', 'Hawaiian Standard Time|Pacific/Honolulu',

@@ -302,7 +302,6 @@
  },
  "modules/core/src/layers/audio/asi/layer3.js": {
   "(anonymous): arrow handed over": 1,
-  "(anonymous): object answered": 1,
   "codeTree: arrow handed over": 1,
   "decode: view made": 3,
   "incompleteTables: arrow handed over": 2,
@@ -425,7 +424,7 @@
   "forwardTable: view made": 1
  },
  "modules/core/src/layers/win32/kernel32/locales.js": {
-  "(anonymous): list answered": 3,
+  "(anonymous): list answered": 1,
   "listNeutral: taken apart": 1,
   "listSpecific: taken apart": 2
  },
@@ -2979,7 +2978,6 @@
   "'D3D8.dll': object answered": 1,
   "'D3D9.dll': object answered": 1,
   "'DDRAW.dll': object answered": 1,
-  "(anonymous): spread": 1,
   "handler: arrow handed over": 1,
   "presentPacing: arrow handed over": 1,
   "shaderFault: arrow handed over": 1,
@@ -4249,9 +4247,8 @@
  },
  "modules/core/src/layers/graphics/opengl/glsl-library.js": {
   "(anonymous): arrow handed over": 2,
-  "(anonymous): list answered": 2,
   "(anonymous): object answered": 1,
-  "(anonymous): spread": 4,
+  "(anonymous): spread": 1,
   "builtinVariablesFor: spread": 1,
   "extensionLookup: arrow handed over": 1,
   "extensionOverloads: arrow handed over": 1,
@@ -6316,9 +6313,7 @@
   "windowsAbove: list answered": 1
  },
  "modules/core/src/layers/win32/user32/keys.js": {
-  "(anonymous): list answered": 1,
   "characterOf: empty default": 1,
-  "indexKeys: entries walked": 1,
   "keyForCharacter: entries walked": 1
  },
  "modules/core/src/layers/win32/user32/structs.js": {
@@ -7762,7 +7757,7 @@
   "dialogTemplate: arrow handed over": 1
  },
  "modules/core/src/layers/win32/user32/dialogs.js": {
-  "(anonymous): arrow handed over": 13,
+  "(anonymous): arrow handed over": 12,
   "(anonymous): object answered": 1,
   "(anonymous): spread": 1,
   "build: arrow handed over": 1,
@@ -9245,7 +9240,6 @@
   "take: arrow handed over": 2,
   "takeNext: spread": 1,
   "tell: arrow handed over": 1,
-  "tell: spread": 1,
   "thenStep: arrow handed over": 1,
   "told: arrow handed over": 1,
   "topLevel: arrow handed over": 2,
@@ -9904,14 +9898,12 @@
  },
  "modules/core/src/process/system-modules.js": {
   "(anonymous): arrow handed over": 3,
-  "(anonymous): list answered": 4,
-  "(anonymous): object answered": 2,
-  "(anonymous): spread": 2,
+  "(anonymous): list answered": 3,
+  "(anonymous): object answered": 1,
   "codeExport: object answered": 1,
   "exportNames: arrow handed over": 1,
   "exportsAt: arrow handed over": 1,
   "exportsAt: object answered": 1,
-  "exportsMade: arrow handed over": 3,
   "inPlace: arrow handed over": 2,
   "inPlace: object answered": 1,
   "inPlace: taken apart": 1,

@@ -5420,24 +5420,30 @@ export function createWindowFunctions(host){
      * @param {any} record @returns {boolean}
      */
     const tellWithin = record=>{
+        reordered = false;
+        tellFrom(record);
+        return reordered;
+    };
+    let reordered = false;
+    /** @param {any} record */
+    const tellFrom = record=>{
         const was = toldRun.get(record.hwnd >>> 0) ?? null;
-        let reordered = false;
         if (was === null || !stands(was, record))
         {
             const state = stateOf(record);
             toldRun.set(state.hwnd, state);
             directory.publish?.(state);
-            reordered = state.parent === 0 && (was === null || was.parent !== 0
+            reordered ||= state.parent === 0 && (was === null || was.parent !== 0
                 || was.topmost !== state.topmost || was.owner !== state.owner);
         }
-        for (const child of windows.values())
+        windows.forEach(tellInside, record);
+    };
+    /** @this {any} the window it is asked within @param {any} child */
+    const tellInside = function(child){
+        if (!child.destroyed && child.parent === this.hwnd && isChild(child))
         {
-            if (!child.destroyed && child.parent === record.hwnd && isChild(child))
-            {
-                reordered = tellWithin(child) || reordered;
-            }
+            tellFrom(child);
         }
-        return reordered;
     };
 
     /** Whether what the run was told of a window is what `stateOf` would say now: every window
