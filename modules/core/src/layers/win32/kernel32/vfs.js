@@ -1723,6 +1723,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 return;
             }
             fs.close(node);
+            /** @type {{ closedLast?: (node: any) => void }} */ (this).closedLast?.(node);
         },
 
         /**

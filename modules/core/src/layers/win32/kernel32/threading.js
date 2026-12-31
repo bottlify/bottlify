@@ -20,8 +20,8 @@ import { overlappedLayout } from '../common/overlapped.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { EVENT_SLOTS, EVENT_WORD_SLOTS, LOOKS_BESIDE, MUTEX_SLOTS, SEMAPHORE_SLOTS }
-    from './sync-guest.js';
+import { LOOKS_BESIDE } from './sync-guest.js';
+import { createHandleTablePlace } from './handle-table.js';
 import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED as SYNC_CODE } from './sync-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
@@ -207,6 +207,7 @@ export const WAIT_IN_GUEST = Symbol('a wait in the guest');
  *     many routines the process's threads have queued (`apc.js`, `mirror`).
  * @property {{ note: (name: string, args: number[], table: number) => void }} [refusals]
  *           Told of each call the guest did not answer by the words (`guest-refusals.js`).
+ * @property {() => number | null} [handleTable]  the handles' words (`handle-table.js`)
  * @property {boolean} [handleWords]  false: no table of handle words, so every
  *           wait, mutex release and event set or reset is the host's -- the
  *           second path the guest's answers are gated against.
@@ -921,45 +922,8 @@ export function createThreadingFunctions(host){
             [security, flags & CREATE_WAITABLE_TIMER_MANUAL_RESET, namePointer]);
     });
 
-    /**
-     * The kernel's table of handle words and its mutexes' and events' own
-     * words (`sync-guest.js`), placed once, on the first bind of a routine that
-     * reads them; null where there is no guest memory to place them in.
-     *
-     * @type {number | null | undefined}
-     */
-    let handleWords;
-    const placedTable = ()=>{
-        if (handleWords !== undefined)
-        {
-            return handleWords;
-        }
-        if (host.handleWords === false || !host.allocate
-            || typeof kernel.placeWords !== 'function')
-        {
-            handleWords = null;
-            return null;
-        }
-        const words = host.allocate(EVENT_SLOTS * 4);
-        const mutexes = host.allocate(MUTEX_SLOTS * 4);
-        const events = host.allocate(EVENT_WORD_SLOTS * 4);
-        // A machine out of memory hands none out: the waits stay the host's,
-        // as where the table is switched off.
-        if (words === 0 || mutexes === 0 || events === 0)
-        {
-            handleWords = null;
-            return null;
-        }
-        guest.fill(words, 0, EVENT_SLOTS * 4);
-        guest.fill(mutexes, 0, MUTEX_SLOTS * 4);
-        guest.fill(events, 0, EVENT_WORD_SLOTS * 4);
-        // The semaphores' two words each at the table's end (`sync-guest.js`).
-        const eventWords = EVENT_WORD_SLOTS - SEMAPHORE_SLOTS * 2;
-        kernel.placeWords(words, EVENT_SLOTS, mutexes, MUTEX_SLOTS, events, eventWords,
-            events + eventWords * 4, SEMAPHORE_SLOTS);
-        handleWords = words;
-        return words;
-    };
+    /** The handles' words, once a routine that reads them is bound (`handle-table.js`). */
+    const placedTable = host.handleTable ?? createHandleTablePlace(host);
 
     /** Where each routine reading the table went, once placed. @type {Map<string, number>} */
     const placedRoutines = new Map();
@@ -973,16 +937,16 @@ export function createThreadingFunctions(host){
      */
     const placeRoutine = (name, entry, builder)=>{
         const given = entry ?? /** @type {any} */ (table)[name];
+        const words = placedTable();
         // Its declaration with it: what a dword is taken as is decided by that alone.
         const trap = builder.register(`KERNEL32.dll!${name}`, {
             ...given,
             /** @param {number[]} args */
             handler: args=>{
-                handleWords && host.refusals?.note(name, args, handleWords);
+                words !== null && host.refusals?.note(name, args, words);
                 return given.handler(args);
             },
         });
-        const words = placedTable();
         const allocateCode = host.allocateCode ?? host.allocate;
         const alertable = name.endsWith('Ex');
         if (alertable && words !== null && queuedWord === 0 && host.queuedWord)

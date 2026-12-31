@@ -97,6 +97,11 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
         return WAIT_FAILED;
     }
     const kind = word & 3;
+    // A file's row (`file-rows.js`): a wait on one is the host's to answer.
+    if (kind === 0)
+    {
+        return HANDED;
+    }
     const at = (word - kind) >>> 0;
     let state = u32(at);
     let mine = 0;

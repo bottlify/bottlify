@@ -1506,6 +1506,18 @@ export function createKernelModule(){
                     return handleWords.attached();
                 },
 
+                /** Has a handle's word name a file's row (`placeWords`).
+                 * @param {number} handle @param {number} row */
+                giveHandleWord(handle, row){
+                    if (live())
+                    {
+                        handleWords.give(handle, row);
+                    }
+                },
+
+                /** Whether another process of the run may be at work now. */
+                othersRunning: ()=>state?.othersRunning?.() ?? false,
+
                 /** How many ready threads a Sleep(0) could give its turn to. */
                 readyNow: ()=>(live() ? state.scheduler.readyNow() : 0),
 

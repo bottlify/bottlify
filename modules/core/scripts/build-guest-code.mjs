@@ -64,6 +64,7 @@ export const LONG = new Map([
     ['layers/win32/msvcrt/inguest-bits.js', {}],
     ['layers/win32/kernel32/inguest.js', {}],
     ['layers/win32/kernel32/sync-guest.js', {}],
+    ['layers/win32/kernel32/file-guest.js', {}],
     ['layers/win32/user32/inguest.js', {}],
     ['layers/audio/dsound/inguest.js', {}],
     ['layers/win32/d3dx9/constants-setters.js', {}],

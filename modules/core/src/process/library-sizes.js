@@ -13,7 +13,7 @@
  * @type {Readonly<Record<string, readonly [readonly number[], readonly number[]]>>}
  */
 export const LIBRARY_SIZES = Object.freeze({
-    'KERNEL32.dll': [[1, 52, 894], [1, 52, 929]],
+    'KERNEL32.dll': [[1, 54, 894], [1, 54, 929]],
     'msvcrt.dll': [[4, 0, 942], [4, 0, 1023]],
     'WSOCK32.dll': [[1, 0, 85], [1, 0, 85]],
     'IPHLPAPI.dll': [[1, 0, 78], [1, 0, 78]],
@@ -173,7 +173,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'ijl15.dll': [[1, 0, 6], [1, 0, 6]],
     'COMCTL32.dll (assembly)': [[1, 0, 113], [1, 0, 113]],
     '<C runtime heap>': [[0, 2, 6], [0, 0, 0]],
-    'KERNELBASE.dll': [[1, 2, 871], [1, 0, 916]],
+    'KERNELBASE.dll': [[1, 2, 866], [1, 0, 911]],
     'mscoree.dll': [[1, 3, 245], [1, 5, 245]],
     'combase.dll': [[1, 0, 10], [1, 0, 10]],
     'SHCORE.dll': [[1, 0, 65], [1, 0, 65]],

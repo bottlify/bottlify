@@ -34,6 +34,8 @@ import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
 import { createHeapHanded } from './kernel32/heap-handed.js';
 import { createFileReads } from './kernel32/file-reads.js';
+import { createFileRows, watchWriters } from './kernel32/file-rows.js';
+import { createHandleTablePlace } from './kernel32/handle-table.js';
 import { createGuestRefusals } from './kernel32/guest-refusals.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
 import { guestHeld } from './kernel32/guest-held.js';
@@ -1305,8 +1307,22 @@ export function createWin32Module(){
             // Every file call's volume, with the engine's libraries standing in
             // their folders as files of their images (A41).
             // The volume as its files have it, no library of the engine's in it.
-            const filesOnly = createVolume(filesystem, config?.fetchBlocks ?? null,
-                memory.outsideFrames, memory.makeRuns);
+            const fileRows = createFileRows({ guest,
+                compareExchange: (address, expected, value)=>
+                    memory.compareExchangeU32(address, expected, value),
+                allocate: bytes=>heap.allocate(bytes), files: ()=>volume,
+                giveWord: (handle, row)=>kernel.giveHandleWord(handle, row),
+                alone: ()=>!kernel.othersRunning() });
+            const filesOnly = watchWriters(createVolume(filesystem, config?.fetchBlocks ?? null,
+                memory.outsideFrames, memory.makeRuns), fileRows);
+            const handleTable = createHandleTablePlace({ guest, kernel,
+                allocate: bytes=>heap.allocate(bytes), handleWords: config?.handleWords });
+            /** Another process begins, which may share a file of this one's.
+             * @param {any} request */
+            const spawned = request=>{
+                fileRows.takeAll();
+                config?.spawned?.(request);
+            };
             // The constant tables (code pages, string types), one of each for the
             // run, leaving only when their room is wanted: each costs a make.
             const tables = runTables(host.requireApi('cache').space('tables', { idle: 'stay' }));
@@ -3478,7 +3494,7 @@ export function createWin32Module(){
                 spawned: request=>{
                     // A child of a process in a job is in the job too.
                     jobEvents?.started(request);
-                    config?.spawned?.(request);
+                    spawned(request);
                 },
                 currentDirectory: ()=>filesystem.currentDirectory(),
             });
@@ -4145,6 +4161,7 @@ export function createWin32Module(){
                         modules: ()=>modules.list?.() ?? [],
                         divergence: config?.divergence,
                         handleWords: config?.handleWords,
+                        handleTable,
                         refusals,
                         threadBlock: threadMade,
                         /** @param {number} handle */
@@ -4692,7 +4709,7 @@ export function createWin32Module(){
                         /** @param {string} path */
                         stat: path=>volume.stat(path),
                         imagePath: ()=>modules.imagePath(),
-                        spawned: request=>config?.spawned?.(request),
+                        spawned,
                         breakawayRefused: ()=>jobEvents?.refusesBreakaway() ?? false,
                         jobsListed: listed=>jobEvents?.listed(listed) ?? null,
                         spawner,
@@ -4780,6 +4797,10 @@ export function createWin32Module(){
                             libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
                             .find(([key])=>key.toUpperCase() === name.toUpperCase())?.[1],
                         fileReads,
+                        fileRows,
+                        handleTable,
+                        /** @param {number} bytes @param {import('./kernel32/code-arena.js').Faults} [faults] */
+                        allocateCode: (bytes, faults)=>heap.allocateCode(bytes, faults),
                         openRefused: record=>{
                             refusedOpens.push(record);
                             if (refusedOpens.length > REFUSED_OPENS_KEPT)
@@ -7956,6 +7977,9 @@ export function createWin32Module(){
                 /** HeapAlloc and HeapFree the guest handed over, by why and how long. */
                 heapHanded: ()=>heapHanded.diagnostics(),
                 fileReads: ()=>fileReads.diagnostics(),
+                fileRows: ()=>fileRows.diagnostics(),
+                /** The guest reads files by itself, or not: a diagnosis. @param {boolean} on */
+                fileRowsOn: on=>fileRows.turn(on),
                 /** The program rests: what can be let go of meanwhile, a little. */
                 rests: ()=>allocator.giveBackOld?.(),
                 /** The run's constant tables this process made, read from the cache and kept. */
@@ -8269,6 +8293,7 @@ export function createWin32Module(){
                     heap: current ? current.heap().diagnostics() : null,
                     heapHanded: current ? current.heapHanded() : null,
                     fileReads: current ? current.fileReads() : null,
+                    fileRows: current ? current.fileRows() : null,
                     heapReserve: current ? current.heap().reserve() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
