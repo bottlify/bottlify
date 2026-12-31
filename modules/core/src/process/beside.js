@@ -286,6 +286,8 @@ export function processesBeside(deps){
         const lentBeside = new Set();
         /** The processes whose windows it answers for, by id: detached as it goes. @type {Set<number>} */
         const windowsAcross = new Set();
+        /** Those whose memory the volume's changes are told in, by id. @type {Set<number>} */
+        const changesAcross = new Set();
         // Its owners of the run's cache, numbered here and let go of with it.
         const cacheAcross = runCache.across();
         /** What it holds of the run's memory, should it be killed. */
@@ -304,7 +306,7 @@ export function processesBeside(deps){
         const handlers = {
             ...systemHandlers(/** @type {any} */ (system),
                 (target, method, args)=>askSystem(link, options.run, target, method, args),
-                windowsAcross),
+                windowsAcross, changesAcross),
             ...objects,
             com: com.handlers,
             pipes,
@@ -663,6 +665,8 @@ export function processesBeside(deps){
                 ()=>built.settle(),
                 // No word of its memory is written from here on: its frames go with it.
                 ()=>windowsAcross.forEach(id=>system.windows?.unmirror(id)),
+                // cold: once, as the process goes
+                ()=>changesAcross.forEach(id=>system.volume.changes?.leave(id)),
                 // Ended and said gone in the run's memory, its link closed, where it was
                 // attached; its attach ended it otherwise.
                 async()=>{

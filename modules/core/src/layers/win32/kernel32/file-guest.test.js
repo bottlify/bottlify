@@ -20,10 +20,13 @@ import { EVENT_SLOTS } from './sync-guest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { EVENT_TAG, HANDLE_WORD } from '../../kernel/internal/handle-words.js';
 
-const { BASE_HIGH, BASE_LOW, GENERATION, LENGTH, PLACE, SIZE_HIGH, SIZE_LOW, WINDOW } = sources;
-/** The handles' words, four rows, what a call answers through a pointer, a window, a buffer. */
+const { BASE_HIGH, BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, LENGTH, PLACE, SIZE_HIGH, SIZE_LOW,
+    WINDOW } = sources;
+const ROW_BYTES = 40;
+/** The handles' words, four rows, two files' change words, what a call answers through a pointer, a window, a buffer. */
 const TABLE = DATA;
 const ROWS = DATA + 0x100;
+const CHANGES = DATA + 0x1c0;
 const ANSWER = DATA + 0x200;
 const BLOCK = DATA + 0x280;
 const HELD = DATA + 0x400;
@@ -55,13 +58,13 @@ test('every file call in the guest answers and writes as its JavaScript', ()=>{
         const view = new DataView(bytes.buffer);
         for (let slot = 0; slot < HANDLES; slot++)
         {
-            const row = ROWS + (slot % 4) * 32;
+            const row = ROWS + (slot % 4) * ROW_BYTES;
             view.setUint32(slot * 4, [row, row, row, row, row, row, HANDLE_WORD.NONE,
                 row | EVENT_TAG][next() % 8] >>> 0, true);
         }
         for (let one = 0; one < 4; one++)
         {
-            const at = 0x100 + one * 32;
+            const at = 0x100 + one * ROW_BYTES;
             const length = next() % 8 === 0 ? 0 : next() % WINDOW_BYTES;
             const base = [0, 0, next() % 5000, 0xfffffe00, next()][next() % 5] >>> 0;
             const far = next() % 10 === 0 ? 1 : 0;
@@ -74,10 +77,15 @@ test('every file call in the guest answers and writes as its JavaScript', ()=>{
             view.setUint32(at + SIZE_LOW, (base + length + [0, 0, next() % 900][next() % 3]) >>> 0,
                 true);
             view.setUint32(at + SIZE_HIGH, far, true);
+            // One in six is of a file changed since.
+            view.setUint32(at + CHANGE_AT, CHANGES + (one % 2) * 4, true);
+            view.setUint32(at + CHANGE_WAS, 7 + one % 2 + (next() % 6 === 0 ? 1 : 0), true);
         }
         const handle = [(next() % HANDLES) * 4 + next() % 4, EVENT_SLOTS * 4, 0xffffffff,
             0][next() % 12 === 0 ? 1 + next() % 3 : 0];
-        const row = 0x100 + ((handle >>> 2) % 4) * 32;
+        view.setUint32(CHANGES - DATA, 7, true);
+        view.setUint32(CHANGES - DATA + 4, 8, true);
+        const row = 0x100 + ((handle >>> 2) % 4) * ROW_BYTES;
         const base = view.getUint32(row + BASE_LOW, true);
         const place = view.getUint32(row + PLACE, true);
         const count = [0, 1, 2, 4, 64, next() % 300, 0xffffffff][next() % 7];

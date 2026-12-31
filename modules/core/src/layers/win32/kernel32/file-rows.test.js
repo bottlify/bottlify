@@ -6,11 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GENERATION, HOST, LENGTH, PLACE, SIZE_LOW } from './file-guest.js';
+import { CHANGE_KINDS, CHANGE_WORDS } from '../../../system/change-kinds.js';
+import { CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, SIZE_LOW } from './file-guest.js';
 import { WINDOW_BYTES, createFileRows, watchWriters } from './file-rows.js';
 
-/** Rows over a memory of words, and files of so many bytes. @param {{ alone?: boolean }} [how] */
-function world({ alone = true } = {}){
+/** Rows over a memory of words, and files of so many bytes. `changes`: the process's change words.
+ * @param {{ alone?: boolean, changes?: Int32Array | null }} [how] */
+function world({ alone = true, changes = null } = {}){
     const words = new Map();
     let end = 0x1000;
     const given = new Map();
@@ -30,7 +32,9 @@ function world({ alone = true } = {}){
         }),
         readInto: (/** @type {any} */ _node, /** @type {number} */ at, /** @type {number} */ length)=>
             Math.max(0, Math.min(length, 50_000 - at)),
+        changeKind: (/** @type {any} */ node)=>node.path.length,
         sizeOf: ()=>50_000 }), /** @type {any} */ ({
+        cut: (/** @type {any} */ node, /** @type {number} */ size)=>rows.cut(node, size),
         written: (/** @type {any} */ node)=>rows.written(node),
         takeAll: ()=>rows.takeAll() }));
     const rows = createFileRows({ guest,
@@ -40,7 +44,8 @@ function world({ alone = true } = {}){
             return was;
         },
         copy(){}, allocate: bytes=>(end += bytes) - bytes, files: ()=>/** @type {any} */ (volume),
-        giveWord: (handle, row)=>void given.set(handle, row), alone: ()=>alone });
+        giveWord: (handle, row)=>void given.set(handle, row), alone: ()=>alone,
+        changes: ()=>changes && { words: changes, at: 0x8000 } });
     /** @param {string} path @param {any} [more] */
     const open = (path, more = {})=>({ node: volume.open(path, { write: more.write }), position: 0,
         terms: { shareWrite: true }, ...more });
@@ -135,6 +140,45 @@ test('a write of the file by any handle empties its windows, and one that waited
     await undefined;
     assert.equal(held(given.get(4)), false, 'and none once it is done');
 });
+
+test('beside another process a window stands while its file\'s word does, then is filled anew',
+    ()=>{
+        assert.equal(world({ alone: false }).read({ terms: {}, node: {} }, 0), false);
+        const words = new Int32Array(CHANGE_WORDS);
+        const { guest, open, read, given, rows, volume } = world({ alone: false, changes: words });
+        const file = open('C:\\a');
+        read(file, 0);
+        assert.equal(read(file, 64), true);
+        const row = given.get(4);
+        assert.equal(guest.u32(row + CHANGE_AT), 0x8000 + 4 * 4, 'where its guest looks');
+        assert.equal(guest.u32(row + CHANGE_WAS), 0);
+        const { filled } = rows.diagnostics();
+        words[5]++;
+        read(file, 128);
+        assert.equal(rows.diagnostics().filled, filled, 'another file\'s');
+        words[4]++;
+        assert.equal(read(file, 192), true);
+        assert.equal(rows.diagnostics().filled, filled + 1);
+        assert.equal(guest.u32(row + CHANGE_WAS), 1);
+        // A length set to what it is empties nothing.
+        const { emptied } = rows.diagnostics();
+        /** @type {any} */ (volume).truncate(file.node, 50_000);
+        assert.equal(rows.diagnostics().emptied, emptied);
+        /** @type {any} */ (volume).truncate(file.node, 49_000);
+        assert.equal(rows.diagnostics().emptied, emptied + 1);
+        // By a new name it is another word's.
+        file.node.path = 'C:\\longer';
+        words[CHANGE_KINDS]++;
+        words[4]++;
+        read(file, 192);
+        read(file, 256);
+        assert.equal(guest.u32(row + CHANGE_AT), 0x8000 + 9 * 4);
+        // One whose pointer another process moves too.
+        rows.leave(file);
+        file.sharesPointer = true;
+        read(file, 0);
+        assert.equal(read(file, 64), false);
+    });
 
 test('more opens than rows: the one longest unused gives its row up, its file pointer kept', ()=>{
     const { rows, open, guest, given, read } = world();

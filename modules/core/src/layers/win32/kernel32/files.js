@@ -3489,7 +3489,8 @@ export function createFileFunctions(host){
         // FILE_FLAG_DELETE_ON_CLOSE asks for DELETE with it, as CreateFile does.
         const handle = host.handles.open('file', {
             path, node, read, write, writeAttributes, position: 0, terms,
-            mode: kept ?? modeOfFlags(flags), deleteOnClose, overlapped,
+            mode: kept ?? modeOfFlags(flags), deleteOnClose, overlapped, window: null,
+            sharesPointer: false,
         }, mappedAccess('file', rights | implied | (deleteOnClose ? DELETE : 0)));
         write && host.fileReads?.writer(node, 1);
         return openedAs(handle, exists);

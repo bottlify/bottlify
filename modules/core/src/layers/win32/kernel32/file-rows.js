@@ -9,27 +9,35 @@
  * window of a file and an open's file pointer. An open has one from a near read of the host's until
  * the host does anything else with it, which takes the row, and the pointer, first (`taken`). A
  * file being written, by whatever handle, has its windows emptied (`watchWriters`); one that a view
- * of the program's writes with no call has none.
+ * of the program's writes with no call has none. What another process changes, or this one by
+ * another name, the file's change word tells, the host and the guest alike.
  */
 
-import { BASE_HIGH, BASE_LOW, GENERATION, HOST, LENGTH, PLACE, SIZE_HIGH, SIZE_LOW, WINDOW }
-    from './file-guest.js';
+import {
+    BASE_HIGH, BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, SIZE_HIGH,
+    SIZE_LOW, WINDOW,
+} from './file-guest.js';
+import { CHANGE_KINDS } from '../../../system/change-kinds.js';
 import { guestTarget } from './vfs.js';
 
 const ROWS = 16;
-const ROW_BYTES = 32;
+const ROW_BYTES = 40;
 export const WINDOW_BYTES = 16384;
 /** FILE_NO_INTERMEDIATE_BUFFERING, of a handle's mode. */
 const UNBUFFERED = 0x8;
 
 /** @typedef {{ key?: string, path?: string }} Node  the volume's record of an open file */
 /** @typedef {{ node: Node, position: number, write?: boolean, overlapped?: boolean,
- *     mode?: number, terms?: { shareWrite?: boolean } }} File */
+ *     mode?: number, terms?: { shareWrite?: boolean }, sharesPointer?: boolean,
+ *     window?: { leave: (file: any) => void } | null }} File */
 /** @typedef {{ at: number, window: number, file: File | null, key: string, base: number,
- *     length: number, given: boolean, used: number, near: number }} Row  `near`: where it was
- *     last read */
+ *     length: number, given: boolean, used: number, near: number, size: number, kind: number,
+ *     named: number, was: number }} Row  `near`: where it was last read. `size`: the file's, as it
+ *     was given. `kind`: its change word, as the names stood at `named`; `was`: what that said */
 
 const nothing = ()=>{};
+/** @type {readonly Row[]} */
+const NO_ROWS = [];
 
 /** What every open of a file has the same. @param {Node} node */
 const keyOf = node=>node.key ?? node.path ?? '';
@@ -38,21 +46,31 @@ const keyOf = node=>node.key ?? node.path ?? '';
  * @typedef {{ readInto: (node: any, at: number, length: number, put: any) =>
  *         number | Promise<number>,
  *     sizeOf?: (node: any) => number | undefined,
- *     hasWritableView?: (node: any) => boolean }} Files
+ *     hasWritableView?: (node: any) => boolean,
+ *     changeKind?: (node: any) => number }} Files
  */
+/** The volume's change words in this process's memory, and where its guest finds them.
+ * @typedef {{ words: Int32Array, at: number }} Changes */
 /**
- * `allocate`: 0 where there is no room. `giveWord`: has a handle's word name a row. `alone`:
- * whether no other process of the run may write a file, or share an open and its file pointer.
- *
- * @param {{ guest: import('../common/guest.js').Guest, files: () => Files, alone: () => boolean,
+ * `allocate`: 0 where there is no room. `giveWord`: has a handle's word name a row. `changes`:
+ * asked once, null where the process has no such words: a window is then a process's that is
+ * `alone`, no other of the run there to write a file.
+ */
+/** @typedef {{ guest: import('../common/guest.js').Guest, files: () => Files, alone: () => boolean,
+ *     changes?: () => Changes | null,
  *     compareExchange: (address: number, expected: number, value: number) => number,
  *     allocate: (bytes: number) => number, giveWord: (handle: number, address: number) => void,
- *     copy: (to: number, from: number, length: number) => void }} host
+ *     copy: (to: number, from: number, length: number) => void }} RowsHost
  */
-export function createFileRows({ guest, compareExchange, allocate, files, copy, giveWord, alone }){
+/** @param {RowsHost} host */
+export function createFileRows({ guest, compareExchange, allocate, files, copy, giveWord, alone,
+    changes: lend = ()=>null })
+{
     /** @type {Row[] | null} */
     let rows = null;
     let uses = 0;
+    /** @type {Changes | null | undefined} */
+    let changes;
     /** `far`: a read by itself; `waits`: its bytes were not here; `beside`: another process of
      * the run is there; `viewed`: a view of the program's writes the file. */
     const counts = { given: 0, filled: 0, taken: 0, emptied: 0, far: 0, waits: 0,
@@ -78,7 +96,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             guest.set32(row + WINDOW, windows + k * WINDOW_BYTES);
             // cold: once a row
             return { at: row, window: windows + k * WINDOW_BYTES, file: null, key: '', base: 0,
-                length: 0, given: false, used: 0, near: 0 };
+                length: 0, given: false, used: 0, near: 0, size: 0, kind: -1, named: 0, was: 0 };
         });
     };
     /** The host's from now on, its open's pointer as the guest left it. @param {Row} row */
@@ -135,11 +153,35 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         {
             return false;
         }
-        const isAlone = alone();
+        // Its pointer moves with no word to this process.
+        const isAlone = file.sharesPointer !== true && (changes !== null || alone());
         const isViewed = isAlone && (files().hasWritableView?.(file.node) ?? false);
         counts.beside += isAlone ? 0 : 1;
         counts.viewed += isViewed ? 1 : 0;
         return isAlone && !isViewed;
+    };
+
+    /** Whether what a row has of its file is so yet. @param {Row} row */
+    const stands = row=>!changes || Atomics.load(changes.words, row.kind) === row.was;
+    /** What a row's change word says now, for bytes about to be read. @param {Row} row
+     * @param {Node} node */
+    const lookAt = (row, node)=>{
+        if (!changes)
+        {
+            guest.set32(row.at + CHANGE_AT, row.at + CHANGE_WAS);
+            return;
+        }
+        const { words, at } = changes;
+        const names = Atomics.load(words, CHANGE_KINDS);
+        if (row.kind < 0 || row.named !== names)
+        {
+            // By another name it may be kept elsewhere.
+            row.named = names;
+            row.kind = files().changeKind?.(node) ?? 0;
+        }
+        row.was = Atomics.load(words, row.kind);
+        guest.set32(row.at + CHANGE_AT, at + row.kind * 4);
+        guest.set32(row.at + CHANGE_WAS, row.was);
     };
 
     /**
@@ -149,6 +191,8 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
      */
     const fill = (row, file, at)=>{
         row.length = 0;
+        // Before the bytes: a change made since is told by it.
+        lookAt(row, file.node);
         target.aim(row.window);
         const read = files().readInto(file.node, at, WINDOW_BYTES, target.put);
         if (typeof read !== 'number')
@@ -163,7 +207,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         return read > 0;
     };
 
-    return {
+    const api = {
         /** The open is the host's again before the host does anything with it. @param {File} file */
         taken(file){
             const row = rowOf(file);
@@ -176,7 +220,15 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
          * @returns {number} how many bytes went to the buffer, or -1: read as if there were none
          */
         read(file, at, count, to){
-            if (count > WINDOW_BYTES || count === 0 || !mayRead(file))
+            if (count > WINDOW_BYTES || count === 0)
+            {
+                return -1;
+            }
+            if (changes === undefined)
+            {
+                changes = lend();
+            }
+            if (!mayRead(file))
             {
                 return -1;
             }
@@ -193,9 +245,12 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
                 row.file = file;
                 row.key = keyOf(file.node);
                 row.near = -Infinity;
+                row.kind = -1;
+                file.window = api;
             }
             row.used = ++uses;
-            const held = row.length > 0 && at >= row.base && at + count <= row.base + row.length;
+            const held = row.length > 0 && stands(row) && at >= row.base
+                && at + count <= row.base + row.length;
             const isNear = Math.abs(at - row.near) <= WINDOW_BYTES;
             row.near = at;
             if (!held && !isNear)
@@ -242,11 +297,17 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             // Last, by a locked exchange: whoever reads it even reads the rest as it is now.
             compareExchange(at + GENERATION, generation, (generation + 1) >>> 0);
             row.given = true;
+            row.size = size;
             counts.given++;
             giveWord(handle, at);
         },
         /** The open's last handle closed. @param {File} file */
         closed(file){
+            const row = rowOf(file);
+            row !== null && leave(row);
+        },
+        /** The open has a row no more, its pointer its own again. @param {File} file */
+        leave(file){
             const row = rowOf(file);
             row !== null && leave(row);
         },
@@ -268,6 +329,22 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
                 }
             }
         },
+        /** A file's length is about to be set: to what it is, no window of it is less so.
+         * @param {Node} node @param {number} size */
+        cut(node, size){
+            const key = keyOf(node);
+            const all = rows ?? NO_ROWS;
+            for (let k = 0; k < all.length; k++)
+            {
+                const row = all[k];
+                if (row.file !== null && row.key === key && row.length > 0
+                    && !(row.size === size && stands(row)))
+                {
+                    this.written(node);
+                    return;
+                }
+            }
+        },
         /** Every row is the host's: another process may write from here on. */
         takeAll(){
             rows?.forEach(leave); // cold: as a process starts
@@ -279,6 +356,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         },
         diagnostics: ()=>counts,
     };
+    return api;
 }
 
 /** @typedef {ReturnType<typeof createFileRows>} FileRows */
@@ -305,7 +383,10 @@ const watched = (volume, change, rows)=>(/** @type {any[]} */ ...args)=>{
 export function watchWriters(volume, rows){
     const { open, rename, write, truncate, writeOrFetch } = volume;
     volume.write = watched(volume, write, rows);
-    volume.truncate = watched(volume, truncate, rows);
+    volume.truncate = (/** @type {any} */ node, /** @type {number} */ size)=>{
+        rows.cut(node, size);
+        return truncate.call(volume, node, size);
+    };
     volume.writeOrFetch = writeOrFetch && watched(volume, writeOrFetch, rows);
     volume.open = (/** @type {string} */ path, /** @type {any} */ mode)=>{
         const node = open.call(volume, path, mode);

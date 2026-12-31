@@ -59,6 +59,7 @@ import { synthesiseProcessInit, synthesiseStartRefused } from './layers/loader/i
 import {
     createSharingMemory, openSharedSharing,
 } from './layers/filesystem/internal/shared-sharing.js';
+import { createChangeWords } from './layers/filesystem/internal/change-words.js';
 import { createPageFile } from './layers/filesystem/internal/page-file.js';
 import { hasOriginRoot, openRunFolder, originRoot } from './layers/filesystem/internal/run-folder.js';
 import { keepOriginStorageWithin } from './storage-budget.js';
@@ -3753,6 +3754,9 @@ const EXIT_NOTICE_TYPE = 0x40;
 const journalOf = tables=>tables.find(table=>table.name === 'system-log')
     ?? tables.find(table=>table.name === 'log');
 
+/** @typedef {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array,
+ *     changes: import('./layers/filesystem/internal/change-words.js').ChangeWords,
+ *     memory: WebAssembly.Memory }} VolumeMemory */
 /**
  * What of a run's volume every thread holds, placed in the run's memory for its
  * life: a word per drive letter, raised by every change to the drive, and the
@@ -3761,14 +3765,14 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
  * @param {{ memory: WebAssembly.Memory,
  *     place: (bytes: number, options?: { name?: string }) => number,
  *     identity: import('@bottlify/cellar').Identity }} run
- * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
+ * @returns {VolumeMemory}
  */
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
     const revisionsAt = run.place(26 * 4, { name: 'drives' });
     const revisions = new Int32Array(bufferReaching(run.memory, revisionsAt + 26 * 4),
         revisionsAt, 26).fill(0);
-    return { revisions,
+    return { revisions, changes: createChangeWords(), memory: run.memory,
         sharing: openSharedSharing(sharingMemory, run.identity), sharingMemory };
 }
 
