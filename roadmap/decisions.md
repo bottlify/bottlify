@@ -3760,3 +3760,11 @@ where another thread moved the pointer meanwhile, may be the window's.
 Not yet: a run of more than one process has none of it, a game its launcher starts included, as
 another process may write the file with no word to this one's guest; nor has a file a view of the
 program's writes. *2026-12-31.*
+
+**A371. The workers of a canvas end as the page says that it is over, or a second after it is off the
+page.** A canvas gives its control to a worker once, so the worker outlives its program for the next
+one in the same canvas (`host/create.js`). While it does, a browser's graphics process keeps its GPU
+objects: `device.destroy()` lets go of the device and not of them, Safari's at the least, and an idle
+worker collects nothing. A page that closes a game says `dispose({ canvas: 'over' })`; one that only
+drops the canvas had ten seconds of it before, and has one now, as a canvas that is moved comes back
+within a turn. *2026-12-31.*
