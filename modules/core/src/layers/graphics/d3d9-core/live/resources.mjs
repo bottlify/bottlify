@@ -219,6 +219,26 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
     }
     /**
+     * What the GPU drew into a target, brought to its place in the program's memory.
+     *
+     * @param {any} surface @param {any} [locked]  the same, where a lock asks
+     * @returns {Promise<number>}
+     */
+    function bringTarget(surface, locked){
+        /** @type {any} */
+        const { desc } = describedAs(surface);
+        return probe.readTarget(identify(surface), backend, desc.Width, desc.Height, locked)
+            .then((/** @type {any} */ image)=>{
+                probe.writeTarget(image.data, guest, surface.base, desc);
+                return 0;
+            });
+    }
+    const describedAs = (/** @type {any} */ surface)=>{
+        const out = {};
+        surface.GetDesc(out);
+        return out;
+    };
+    /**
      * For lockable targets COM owns lock validation and the guest allocation,
      * but Rust's texture owns the pixels. Only wait when TargetPictures asked.
      *
@@ -244,14 +264,10 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 {
                     return result;
                 }
-                return probe.readTarget(identify(this), backend, Width, Height, this)
-                    .then((/** @type {any} */ image)=>{
-                        probe.writeTarget(image.data, guest, this.base, desc.desc);
-                        return 0;
-                    }).catch((/** @type {any} */ error)=>{
-                        this.pixelsLost();
-                        throw error;
-                    });
+                return bringTarget(this, this).catch((/** @type {any} */ error)=>{
+                    this.pixelsLost();
+                    throw error;
+                });
             };
         }
         const unlock = surface.UnlockRect;
@@ -483,6 +499,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             const sub = resource(out.surface, 'Surface',
                 (/** @type {number} */ id)=>probe.getSurfaceLevel(id, ref.id, level, face));
             sub.parent = owner;
+            sub.touched = ()=>dirty(level, face);
         }
         /** @param {any} flags */
         const keepsCopy = flags=>owner.pool === D3DPOOL.MANAGED
@@ -666,12 +683,33 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     });
     if (eight)
     {
-        after(device, 'CopyRects', (/** @type {any[]} */ ...args)=>{
-            const [source, rects, count, target, points, out] = args;
-            if (out?.moves?.length)
+        const copyRects = device.CopyRects;
+        device.CopyRects = function(/** @type {any} */ source, /** @type {any} */ rects,
+            /** @type {number} */ count, /** @type {any} */ target, /** @type {any} */ points,
+            /** @type {any} */ out = {})
+        {
+            const result = copyRects.call(this, source, rects, count, target, points, out);
+            if (result !== 0)
             {
-                return;
+                return result;
             }
+            if (!out.moves?.length)
+            {
+                copied(source, rects, count, target, points);
+                return result;
+            }
+            // Bytes are moved in the program's memory: what the core has of the destination is
+            // old, and a target's own have to come there from the GPU first.
+            const into = held.get(target);
+            (into?.dirty ?? into?.touched)?.();
+            return out.readBack ? bringTarget(source).catch((/** @type {any} */ error)=>{
+                device.pictureLost(source);
+                throw error;
+            }) : result;
+        };
+        /** @param {any} source @param {any} rects @param {number} count @param {any} target
+         * @param {any} points */
+        const copied = (source, rects, count, target, points)=>{
             if (!count || !rects || !points)
             {
                 stretch(source, null, target, null, 0);
@@ -683,7 +721,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 stretch(source, r, target, { left: p.x, top: p.y,
                     right: p.x + r.right - r.left, bottom: p.y + r.bottom - r.top }, 0);
             }
-        });
+        };
     }
     else
     {

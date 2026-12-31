@@ -5505,6 +5505,11 @@ async function readOfDrawn(version, way, inRust = false){
         const back = await surfaceOf(out=>(version === 9 ? device.GetBackBuffer(0, 0, 0, out)
             : device.GetBackBuffer(0, 0, out)));
         const own = await surfaceOf(out=>device.CreateRenderTarget(32, 32, format, true, out));
+        const level = await surfaceOf(out=>{
+            const hr = device.CreateTexture(32, 32, 1, D3DUSAGE.RENDERTARGET, format,
+                D3DPOOL.DEFAULT, out);
+            return hr === D3D_OK ? out.texture.GetSurfaceLevel(0, out) : hr;
+        });
         const memory = await surfaceOf(out=>(version === 9
             ? device.CreateOffscreenPlainSurface(32, 32, format, D3DPOOL.SYSTEMMEM, out)
             : device.CreateImageSurface(32, 32, format, out)));
@@ -5512,21 +5517,25 @@ async function readOfDrawn(version, way, inRust = false){
         const lock = async(name, surface, flags, rect = null)=>{
             /** @type {{ pBits?: any, Pitch?: any }} */
             const at = {};
-            seen.push(`${name} ${await run.call(name, ()=>surface.LockRect(at, rect, flags),
-                [at])} ${rect ? '' : createHash('sha1').update(run.on.memory.guest
-                .snapshot(at.pBits, 32 * at.Pitch)).digest('hex').slice(0, 12)}`);
+            const hr = await run.call(name, ()=>surface.LockRect(at, rect, flags), [at]);
+            seen.push(`${name} ${hr} ${hr !== D3D_OK || rect ? '' : createHash('sha1').update(run.on
+                .memory.guest.snapshot(at.pBits, 32 * at.Pitch)).digest('hex').slice(0, 12)}`);
             return at;
         };
         /** @param {string} name @param {any} target */
         const copied = async(name, target)=>{
-            await run.call(name, ()=>(version === 9 ? device.GetRenderTargetData(target, memory)
-                : device.CopyRects(target, null, 0, memory, null)));
+            const held = {};
+            const hr = await run.call(name, ()=>(version === 9
+                ? device.GetRenderTargetData(target, memory)
+                : device.CopyRects(target, null, 0, memory, null, held)), [held]);
+            applyMoves(run, held);
+            seen.push(`${name} answered ${hr}`);
             await lock(name, memory, READONLY);
             await run.call('UnlockRect', ()=>memory.UnlockRect());
         };
-        for (const [at, target] of [back, own].entries())
+        for (const [at, target] of [back, own, level].entries())
         {
-            const which = at === 0 ? 'back' : 'own';
+            const which = ['back', 'own', 'level'][at];
             await run.call('SetRenderTarget', ()=>(version === 9 ? device.SetRenderTarget(0, target)
                 : device.SetRenderTarget(target, null)));
             for (let frame = 0; frame < 2; frame++)
@@ -5541,7 +5550,11 @@ async function readOfDrawn(version, way, inRust = false){
                 await run.call('UnlockRect', ()=>target.UnlockRect());
                 const { pBits, Pitch } = await lock(`${which} to write`, target, 0,
                     { left: 4, top: 4, right: 12, bottom: 12 });
-                fillRows(run, pBits, Pitch, 8, 32, 140 + frame);
+                // A target of the default pool that is a texture's cannot be locked at all.
+                if (pBits)
+                {
+                    fillRows(run, pBits, Pitch, 8, 32, 140 + frame);
+                }
                 await run.call('UnlockRect', ()=>target.UnlockRect());
                 await copied(`${which} copied`, target);
                 await lock(`${which} written`, target, READONLY);
@@ -5573,6 +5586,72 @@ test('what the GPU drew is what a program reads of it, locked or copied, whoever
                 assert.deepEqual(await readOfDrawn(version, way, inRust), expected,
                     `Direct3D ${version}, ${way}${inRust ? ', Rust' : ''}`);
             }
+        }
+    }
+});
+
+test('Direct3D 8: a managed texture copied into in the program\'s memory is drawn with as it is'
+    + ' then, whoever draws', async()=>{
+    /** @param {string} way @param {boolean} [inRust] */
+    const drawn = async(way, inRust = false)=>{
+        const run = runner(await rig(8, way, { rustTwin: inRust }));
+        const stop = serveWhileWaiting(run.on.meanwhile);
+        try
+        {
+            const { device, vertices, indices } = await device8(run);
+            const texture = await makeTexture(run, device, 'managed', { levels: 1, seed: 3 });
+            /** @type {any} */
+            const from = {};
+            /** @type {any} */
+            const into = {};
+            await run.call('GetSurfaceLevel', ()=>texture.GetSurfaceLevel(0, into), [into]);
+            /** @type {any} */
+            const told = {};
+            into.surface.GetDesc(told);
+            const { desc } = told;
+            await run.call('CreateImageSurface', ()=>device.CreateImageSurface(desc.Width,
+                desc.Height, desc.Format, from), [from]);
+            await run.call('SetVertexShader', ()=>device.SetVertexShader(FVF_LIT));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, STRIDE));
+            await run.call('SetIndices', ()=>device.SetIndices(indices, 0));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            for (const [seed, rects, points] of /** @type {[number, any, any][]} */ ([
+                [0, null, null], [50, null, null],
+                [90, [{ left: 2, top: 1, right: 9, bottom: 7 }], [{ x: 3, y: 4 }]]]))
+            {
+                await drawQuad8(run, device, `before ${seed}`, texture, 0);
+                /** @type {{ pBits?: any, Pitch?: any }} */
+                const at = {};
+                await run.call('LockRect', ()=>from.surface.LockRect(at, null, 0), [at]);
+                fillRows(run, at.pBits, at.Pitch, desc.Height, desc.Width * 4, 7 + seed);
+                await run.call('UnlockRect', ()=>from.surface.UnlockRect());
+                const held = {};
+                await run.call('CopyRects', ()=>device.CopyRects(from.surface, rects,
+                    rects ? 1 : 0, into.surface, points, held), [held]);
+                applyMoves(run, held);
+            }
+            await drawQuad8(run, device, 'last', texture, 0);
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+            await run.look('end');
+        }
+        finally
+        {
+            stop();
+        }
+        await turns(12);
+        const held = run.on.textures.map(texture=>heldBy(texture).join(' ')).sort();
+        run.on.close();
+        assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+        return held;
+    };
+    const expected = await drawn('direct');
+    assert.ok(expected.some(lines=>lines.length > 0));
+    for (const way of ['held', 'ring'])
+    {
+        for (const inRust of [false, true])
+        {
+            assert.deepEqual(await drawn(way, inRust), expected, `${way}${inRust ? ', Rust' : ''}`);
         }
     }
 });
