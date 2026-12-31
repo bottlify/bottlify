@@ -14,7 +14,7 @@ import {
 import { createDirect3D9 } from './device.js';
 import {
     HeldBindings, createReferenceCount, createSurface, createTexture, createVolumeTexture, packBits,
-    packColour, packPixels, rectMoveOf, writePixels,
+    packColour, packPixels, pixelsWritten, rectMoveOf, writePixels,
 } from './resources.js';
 import { SURFACE_TYPE } from './validity.js';
 import { fromHalf, toHalf } from '../../../system/floats.js';
@@ -861,6 +861,36 @@ for (const { format, name, pack } of [
         assert.deepEqual([...arrived], expected);
     });
 }
+
+/** @type {Set<number>} */
+const PACKED = new Set([D3DFMT.R5G6B5, D3DFMT.X1R5G5B5, D3DFMT.A1R5G5B5, D3DFMT.A4R4G4B4,
+    D3DFMT.X4R4G4B4, D3DFMT.A8, D3DFMT.L8]);
+
+test('the place named for a read-back before it is the one write writePixels makes of it', ()=>{
+    let formats = 0;
+    for (const [name, format] of Object.entries(D3DFMT))
+    {
+        const info = FORMAT_INFO[format];
+        if (!info?.bytesPerPixel || !(info.wide || info.bytesPerPixel === 4 || PACKED.has(format)))
+        {
+            continue;
+        }
+        formats++;
+        for (const [width, height] of [[1, 1], [5, 3], [64, 2], [33, 7]])
+        {
+            const surface = createSurface({ type: SURFACE_TYPE.RENDER_TARGET, width, height, format,
+                pool: D3DPOOL.DEFAULT, usage: 0, base: 0x4000, lockable: true,
+                count: createReferenceCount() });
+            /** @type {{ address: number, length: number }[]} */
+            const writes = [];
+            const texel = info.wide ? (info.wide.luminance ? 4 : info.wide.channels) * 2 : 4;
+            writePixels(surface, new Uint8Array(width * height * texel),
+                writesTo((address, bytes)=>writes.push({ address, length: bytes.length })));
+            assert.deepEqual(writes, [pixelsWritten(surface)], `${name} ${width}x${height}`);
+        }
+    }
+    assert.ok(formats > 10, `${formats} formats`);
+});
 
 test('writePixels hands a four-byte read-back to guest memory whole, not a view per pixel', ()=>{
     const surface = createSurface({

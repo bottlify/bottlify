@@ -60,6 +60,7 @@ const BufferUsage = {
 
 /** @type {number[]} */
 const NO_COUNTS = [];
+const NO_PIXELS = new Uint8Array(0);
 /** The most occlusion queries a frame counts: WebGPU's own limit on one set. */
 const OCCLUSION_CAPACITY = 4096;
 
@@ -1825,16 +1826,15 @@ export function createBackend(options){
         },
 
         /**
-         * The target's pixels as they are at this point of the frame,
-         * for a reader after `end`. The pass is closed for the copy;
-         * the caller reopens one that loads what is there. The level
-         * and layer are the surface's; its texels are as wide as its
-         * format makes them, unless it says otherwise.
+         * The target's pixels at this point of the frame, for a reader after `end`: the pass is
+         * closed for the copy. `consume` is given them where the card left them, to read and
+         * write over till it returns, and `data` is empty: a copy a frame was 60 MB a second.
          *
          * @param {import('./contract.js').Surface & { bytesPerTexel?: number }} surface
+         * @param {(pixels: Uint8Array) => void} [consume]
          * @returns {() => Promise<{ width: number, height: number, data: Uint8Array }>}
          */
-        snapshot(surface){
+        snapshot(surface, consume){
             closeCurrentPass();
             // A compressed surface is read as its blocks: rows of
             // whole blocks over its physical size.
@@ -1886,18 +1886,33 @@ export function createBackend(options){
                             row * bytesPerRow + rowBytes);
                     }
                 }
-                const data = mapped.slice(0, rowBytes * rows);
-                staging.unmap();
-                // A snapshot that was in flight when `dispose()` ran has
-                // nowhere left to park a buffer: `spareStaging` will never
-                // be drained again once this instance is closed.
-                if (disposed || spareStaging)
+                let data = NO_PIXELS;
+                try
                 {
-                    staging.destroy();
+                    if (consume)
+                    {
+                        // cold: a whole picture read back, for which the program waits.
+                        consume(mapped.subarray(0, rowBytes * rows));
+                    }
+                    else
+                    {
+                        data = mapped.slice(0, rowBytes * rows);
+                    }
                 }
-                else
+                finally
                 {
-                    spareStaging = { buffer: staging, size };
+                    staging.unmap();
+                    // A snapshot that was in flight when `dispose()` ran has
+                    // nowhere left to park a buffer: `spareStaging` will never
+                    // be drained again once this instance is closed.
+                    if (disposed || spareStaging)
+                    {
+                        staging.destroy();
+                    }
+                    else
+                    {
+                        spareStaging = { buffer: staging, size };
+                    }
                 }
                 return { width: surface.width, height: surface.height, data };
             };

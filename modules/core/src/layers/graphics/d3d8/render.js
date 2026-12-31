@@ -12876,9 +12876,11 @@ export function createRenderer(options){
          * stay as they were.
          *
          * @param {any} surface a d3d8 surface
+         * @param {(pixels: Uint8Array) => void} [consume]
+         *     A synchronous reader that needs no copy of them: `data` is empty then.
          * @returns {Promise<{ width: number, height: number, data: Uint8Array } | null>}
          */
-        readSurface(surface){
+        readSurface(surface, consume){
             const gpu = surfaceFor(surface);
             if (gpu?.format && /^(depth|stencil)/.test(gpu.format))
             {
@@ -12886,7 +12888,7 @@ export function createRenderer(options){
                     + ' (a lock) is not made: the program reads the bytes it last wrote');
                 return Promise.resolve(null);
             }
-            return readOut(gpu);
+            return readOut(consume ? { pixelsOf: gpu, consume } : gpu);
         },
 
         /**
@@ -13879,7 +13881,7 @@ export function createRenderer(options){
     function snapshotsOf(frame, asked){
         if (!Array.isArray(asked))
         {
-            return frame.snapshot(asked);
+            return frame.snapshot(asked.pixelsOf ?? asked, asked.consume);
         }
         const readers = asked.map(one=>frame.snapshot(one));
         return ()=>Promise.all(readers.map(reader=>reader()));
