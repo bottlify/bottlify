@@ -14,14 +14,13 @@
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
 /**
- * `top`: the x87 top it was formed for, -1 where any does. `form`: what else it was compiled for.
- * `wasm`: its share of its module's bytes by its guest code's. `module`: the stored module it runs
- * in, whole, or `cutFrom`, the one it was cut out of; `in`, the number of the module among those
- * held, stored or not, -1 for none. `name`: its function's in either. `age`: the
- * windows since it was last entered (`entered.js`). `spans`: each block's start and end in turn.
+ * `top`: the x87 top it was formed for, -1 for any. `form`: what else it was compiled for. `wasm`:
+ * its share of its module's bytes by its guest code's. `module`: the stored module it runs in, or
+ * `cutFrom`, the one it was cut out of; `in`: its module's number among those held, -1 for none.
+ * `name`: its function's. `age`: the windows since it was last entered. `spans`: starts and ends.
  * @typedef {{ entry: number, hash: string, top: number, form: string, wasm: number,
- *     module: string | null, cutFrom: string | null, in: number, name: string | null, age: string | null,
- *     spans: number[], targets: [number, number[]][], stops: number[],
+ *     module: string | null, cutFrom: string | null, in: number, name: string | null,
+ *     age: string | null, spans: number[], targets: [number, number[]][], stops: number[],
  *     bases: [number, number][] }} HeldRow
  */
 
