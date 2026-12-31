@@ -61,6 +61,9 @@
  *           machine and not something a caller supplies.
  * @property {number} [memorySize]   Guest RAM in bytes. Cellar backs it in whole frames. What the
  *           program is given past it lies in the page file.
+ * @property {number} [residentMemory]
+ *           How much of `memorySize` lies in memory at once, all of it unset: the coldest of the
+ *           rest is in the page file. Without a disk it is not looked at.
  * @property {number} [machineMemory]
  *           The machine's memory in bytes: what every process of the run is given
  *           together, in memory and in the page file, as Windows' processes share its

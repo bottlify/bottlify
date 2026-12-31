@@ -1648,8 +1648,9 @@ async function buildApp(options){
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
     // The RAM: the bottle, at most what the space holds - a 64-bit process's 16 GiB, a
     // 32-bit one's 2 GiB, a large-address-aware one's 4 GiB (`roadmap/mmu.md` B4).
+    // Told no more than the run's memory and its page file hold.
     const ramLimit = Math.min(options.memorySize ?? defaultMemorySize(),
-        long ? SPACE_RAM_MOST : largeSpace ? 2 ** 32 : 2 ** 31);
+        options.run?.limit ?? Infinity, long ? SPACE_RAM_MOST : largeSpace ? 2 ** 32 : 2 ** 31);
     /** The space below 4 GiB: 4 GiB for a large-address-aware 32-bit process, else 2 GiB. */
     const memorySize = largeSpace && !long ? 2 ** 32 : 2 ** 31;
     /** Where the libraries' space ends. */
@@ -3861,11 +3862,13 @@ const RUN_THREADS = 256;
  * @param {import('./app-options.js').AppOptions} options
  */
 export async function runMemoryOf(options){
-    const hot = options.memorySize ?? defaultMemorySize();
+    const told = options.memorySize ?? defaultMemorySize();
     // A browser can report spare disk on a thread that cannot use it.
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
+    // Fewer of the program's pages in memory than it is told of, where the rest has a disk.
+    const hot = disk ? Math.min(options.residentMemory ?? told, told) : told;
     // Named, it is had on any engine.
     const flat = options.cork?.config?.flatSpace;
     const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
