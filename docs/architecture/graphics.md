@@ -97,7 +97,12 @@ flowchart TB
   opens with no more unsent than that holds (`mustSend`, else the batch goes first), and a claim that finds no
   room gives it up for the unsent. What the record itself lent past that and then writes over is copied to a
   place of its own in the run and lent from there (`putApart`). A write that comes only once the call has returned - a lock's, a
-  storage a `DISCARD` left - is claimed at the record's end where it finds no room (`claimAtEnd`). A range that still cannot be
+  storage a `DISCARD` left - is claimed at the record's end where it finds no room (`claimAtEnd`). A texture is taken up from what was lent alone
+  (`handed`, `in-place.js`): in a full bottle a page nothing holds goes to the disk, where the worker cannot
+  bring it back from, and one still there may be written since. Rows nobody lent stay as the GPU has them,
+  so the recording side lends whatever a level going up is to have of the program: the rows a lock wrote, whole;
+  all of a block for a volume, a copy taken up whole and a dirty region the program added; and, until one of
+  those, what a lock with no dirty update wrote (`loose`, `replay.js`). A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played
   it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and

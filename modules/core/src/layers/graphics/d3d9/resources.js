@@ -1561,6 +1561,8 @@ export function levelExtent(size, level){
  *     Gives a level's storage back when the last reference goes. Absent in a
  *     build whose storage is a fabricated address rather than guest memory.
  * @property {boolean} [tight]  Its one level is the program's memory, its rows tight.
+ * @property {(texture: any, base: number) => void} [redirtied]  Told of a dirty region the
+ *     program added, by where the chain of levels it is of lies.
  * @property {boolean} [cube]
  * @property {boolean} [rejectsMalformedRects]  Passed to every level's surface.
  * @property {boolean} [strictFaces]  A cube's faces refuse a malformed rectangle in
@@ -1959,6 +1961,7 @@ class ResourceTexture {
             return D3DERR_INVALIDCALL;
         }
         this.#addDirty(face, rect);
+        this.#how.redirtied?.(this, this.#chainOf(face));
         return D3D_OK;
     }
 
@@ -2242,6 +2245,7 @@ function createVolume(options){
  * @property {number} pool
  * @property {number} usage
  * @property {() => ReferenceCount} count  made once it has room for its bytes
+ * @property {(texture: any, base: number) => void} [redirtied]  As `TextureOptions`'.
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} [free]
  */
@@ -2395,6 +2399,10 @@ export function createVolumeTexture(options){
                 return D3DERR_INVALIDCALL;
             }
             addDirty(box ?? whole());
+            for (let level = 0; options.redirtied && level < bases.length; level++)
+            {
+                options.redirtied(texture, bases[level]);
+            }
             return D3D_OK;
         },
 
