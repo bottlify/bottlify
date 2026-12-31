@@ -32,6 +32,7 @@ import { logHost, testLog } from '../log/testing.fixture.js';
 import { cpuForMemory } from '../memory/cpu.fixture.js';
 import { parseGuid } from '../../system/guid.js';
 import { argBytesOf } from '../../system/signature.js';
+import { assembleModules } from '../../core.js';
 
 const ARENA = { base: 0x100000, size: 0x200000 };
 
@@ -93,6 +94,12 @@ function hostOver(replace = {}){
             writeU16: (at, value)=>view.setUint16(at, value & 0xffff, true),
             /** @param {number} at @param {number} value */
             writeU32: (at, value)=>view.setUint32(at, value >>> 0, true),
+            /** @param {number} at @param {number} expected @param {number} value */
+            compareExchangeU32(at, expected, value){
+                const held = view.getUint32(at, true);
+                held === expected >>> 0 && view.setUint32(at, value >>> 0, true);
+                return held;
+            },
             find: ()=>null,
             /** @param {number} at @param {number} [max] */
             scanCString: (at, max = 4096)=>{
@@ -228,6 +235,27 @@ test('AVRT takes a thread\'s registration and writes its task index; PSAPI names
         assert.equal(argBytesOf(libraries['PSAPI.DLL'].GetProcessImageFileNameW), 12);
         await win32Module.dispose();
     });
+
+test('a report leaves out the one figure whose page is out, and tells the rest', async()=>{
+    const { view, libraries } = await build({ kernel: { currentThread: ()=>({ id: 1 }) } });
+    // Entered through the host, whose counts lie in the program's memory.
+    libraries['KERNEL32.dll'].InitializeCriticalSection.handler([0x1000]);
+    libraries['KERNEL32.dll'].EnterCriticalSection.handler([0x1000]);
+    const core = await assembleModules({}, [{ ...win32Module, requires: [], config: undefined,
+        create: async()=>({}), dispose: async()=>{} }]);
+    const [before] = core.diagnostics();
+    assert.equal(before.metrics?.criticalSections.entered, 1);
+    const { getUint32 } = DataView.prototype;
+    Object.assign(view, { getUint32: ()=>{
+        throw Object.assign(new Error('0x50f0040 is not in memory'), { name: 'NotInMemory' });
+    } });
+    const [told] = core.diagnostics();
+    Object.assign(view, { getUint32 });
+    assert.deepEqual(told.issues, ['criticalSections: not read: 0x50f0040 is not in memory']);
+    assert.deepEqual(told.metrics?.libraries, before.metrics?.libraries);
+    assert.ok('heap' in (told.metrics ?? {}) && !('criticalSections' in (told.metrics ?? {})));
+    await win32Module.dispose();
+});
 
 test('ADVPACK answers IsNTAdmin from the same token the advapi32 calls read', async()=>{
     const { libraries } = await build();
