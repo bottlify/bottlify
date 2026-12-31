@@ -24,7 +24,7 @@
  */
 
 import { createDomInput } from '../layers/input/dom.js';
-import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
+import { JOURNAL_READS, serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { journalPlaces } from './journal-places.js';
 import { framesByClock, watchStalls } from './stall-watch.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
@@ -315,9 +315,12 @@ export async function createRemoteApp(wiring){
     let keeperGone = false;
     /** Ends the watch for stops (`sleeps`). @type {(() => void) | null} */
     let watching = null;
+    /** The run's tables, read where they lie on this thread: it keeps no record. */
+    const near = serveKeeper(null, { records: false });
     /**
-     * The keeper, once something of the log was read: none while nobody does. In Safari a thread
-     * that sleeps keeps every function's first machine code, and this one slept all of a game.
+     * The keeper, once the journal's records were read: none while nobody reads them. In Safari
+     * a thread that sleeps keeps every function's first machine code, and this one slept all of
+     * a game.
      *
      * @type {ReturnType<typeof openKeeper> | null}
      */
@@ -360,6 +363,11 @@ export async function createRemoteApp(wiring){
         if (gone || keeperGone || !keeperLink)
         {
             reject(gone ? refused(`log.${name}`) : new Error(`${name}: the keeper is gone`));
+            return;
+        }
+        if (!JOURNAL_READS.has(name))
+        {
+            resolve(near.read(name, args));
             return;
         }
         openLog();
@@ -442,6 +450,7 @@ export async function createRemoteApp(wiring){
                     throw new Error('the log keeper is gone');
                 }
                 latestLog = journalPlaces(places, message.end.memory);
+                near.attach(places, base, message.end.memory);
                 if (block !== null)
                 {
                     // Another block over one nobody read: what that holds is read out first.
@@ -462,6 +471,7 @@ export async function createRemoteApp(wiring){
             const process = async(id, places)=>{
                 // cold: as a process comes or goes.
                 places ? tables.set(id, places) : tables.delete(id);
+                near.process(id, places, message.end.memory);
                 if (keeperEnd === null)
                 {
                     await toKeeper.call('keeper', 'process', [id, places]);
@@ -534,6 +544,7 @@ export async function createRemoteApp(wiring){
             watching = null;
             keeperLink?.close();
             keeper?.close();
+            near.close();
             keeperEnd = block = null;
             // cold: once a run.
             tables.clear();

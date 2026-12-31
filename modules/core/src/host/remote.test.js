@@ -1553,9 +1553,14 @@ test('no thread keeps the log while nobody reads it, and what was written before
         app.frame();
         await new Promise(resolve=>setTimeout(resolve, 50));
         assert.equal(keeper.sent.length, 0, 'none was opened');
-        assert.equal((await remote.log.recent(1))[0].text, 'before anyone looked');
+        // The tables are read where they lie, as a page shows a load by them.
         assert.equal((await remote.log.frames(8)).length, 1);
-        assert.equal(keeper.sent.length, 1, 'one, by the first read');
+        assert.equal(typeof (await remote.log.counters('log')), 'object');
+        await remote.log.zones();
+        await remote.log.live();
+        assert.equal(keeper.sent.length, 0, 'nor by them');
+        assert.equal((await remote.log.recent(1))[0].text, 'before anyone looked');
+        assert.equal(keeper.sent.length, 1, 'one, by the first read of a record');
         app.write('after');
         await until(async()=>(await remote.log.recent(1))[0].text === 'after');
         await remote.dispose();
