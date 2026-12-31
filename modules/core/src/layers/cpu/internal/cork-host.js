@@ -29,12 +29,13 @@
 
 import { entrySlotsOf } from './entry-slots.js';
 import { growthOf, liesIn } from '../../../system/buffer-now.js';
+import { bindTextMemory } from '../../../system/text-kernel.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
     framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
-    bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
+    bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault, toldWhere } from './faults.js';
@@ -1151,6 +1152,7 @@ export function createCorkHost(config){
     let ram = new Uint8Array(initialRam, ramFrom, held);
     /** All of the memory, the RAM within it: what a read into a place beside the RAM copies in. */
     let wholeMemory = new Uint8Array(initialRam);
+    bindTextMemory(memory, ram, layout.address === 'i64');
     /** Its end, held: a length past 2^31 is a number made at each ask. */
     let wholeEnd = initialRam.byteLength;
     let ramData = new DataView(initialRam, ramFrom, held);
@@ -1173,6 +1175,7 @@ export function createCorkHost(config){
         ram = new Uint8Array(buffer, ramFrom, held);
         ramWord = ramFrom / 4 >>> 0;
         wholeMemory = new Uint8Array(buffer);
+        bindTextMemory(memory, ram, layout.address === 'i64');
         wholeEnd = buffer.byteLength;
     };
     /**
@@ -2961,8 +2964,15 @@ export function createCorkHost(config){
     const copyIn = (bytes, offset, length, address)=>{
         if (length > WORDWISE_BYTES || (address & 3) !== 0)
         {
-            const data = length === bytes.length ? bytes : bytes.subarray(offset, offset + length);
-            ram.set(data, address);
+            if (length === bytes.length)
+            {
+                ram.set(bytes, address);
+            }
+            else if (!copyWithinRun(ram, address, bytes, offset, length))
+            {
+                // A host buffer can lie outside the run, e.g. a file being read in.
+                ram.set(bytes.subarray(offset, offset + length), address);
+            }
             return;
         }
         // Divided rather than shifted: a space's places may run past 2 GiB.
@@ -4333,6 +4343,13 @@ export function createCorkHost(config){
     };
 
     /**
+     * Only the tracing path needs to capture an instruction address.
+     * @param {NonNullable<typeof trace>} active @param {number} at
+     */
+    const traceStore = (active, at)=>active.runAs('wasm',
+        ()=>interpretJs(at, 1, true, false, true));
+
+    /**
      * `interpretRange` on the interpreter in wasm.
      *
      * @param {NonNullable<typeof wasmTier>} tier
@@ -4401,7 +4418,7 @@ export function createCorkHost(config){
             if (code === WasmExit.UNSUPPORTED && trace)
             {
                 // A store on a page the trace keeps armed.
-                retired += trace.runAs('wasm', ()=>interpretJs(at, 1, true, false, true));
+                retired += traceStore(trace, at);
                 if (halted || stopped || trapFlag() || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
                     break;

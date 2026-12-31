@@ -92,7 +92,9 @@ export function chunksBehind({ outputs }, module, workers, renamed){
     const guest = (/** @type {RegExp} */ width)=>new Set([...all].flatMap(output=>
         outputs[output].imports.filter(one=>one.kind === 'dynamic-import'
             && width.test(sourceOf(one.path))).flatMap(one=>[...closure(one.path)])));
-    return { any: files(all, here), 32: files(guest(/\.x86\.js$/), here, all),
+    // load() imports the entry itself. Starting it a second time can expose
+    // partially initialised exports on WebKit while a top-level await is pending.
+    return { any: files(all, here, new Set([start])), 32: files(guest(/\.x86\.js$/), here, all),
         64: files(guest(/\.x64\.js$/), here, all) };
 }
 

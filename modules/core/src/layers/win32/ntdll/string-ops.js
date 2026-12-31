@@ -17,12 +17,12 @@
 
 import { STATUS } from './status.js';
 import { countedStringAccess } from './strings.js';
-import { verifyGuestRange, matchingGuestBytes } from '../../../system/port.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import { guestInput } from '../kernel32/byte-input.js';
 import { textFromUtf8, utf8FromUnits } from '../kernel32/utf8.js';
 import { formatMessageText, messageArguments } from '../kernel32/format-message.js';
 import { ANSI_PAGE, OEM_PAGE, ansiUnit, decodeOem, writeSingleByte } from '../kernel32/locale.js';
-import { x65599Step } from '../../../system/hash.js';
+import { countedUnits, upperByte } from '../../../system/text-kernel.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits, utf16, utf16z } from '../common/utf16.js';
@@ -127,60 +127,20 @@ export function createStringOperations(host){
     /** @param {number} flag  A BOOLEAN in its slot. */
     const asked = flag=>(flag & 0xff) !== 0;
 
-    /**
-     * Two sequences compared as Windows' string comparisons do: the first
-     * difference, else the difference in length.
-     *
-     * @param {ArrayLike<number>} first @param {ArrayLike<number>} second
-     * @param {(unit: number) => number} fold
-     */
-    const compare = (first, second, fold)=>{
-        const shared = Math.min(first.length, second.length);
-        for (let at = 0; at < shared; at++)
-        {
-            const difference = fold(first[at]) - fold(second[at]);
-            if (difference !== 0)
-            {
-                return difference | 0;
-            }
-        }
-        return first.length - second.length | 0;
-    };
-
-    /** @param {number} byte  ASCII letters only, as RtlUpperChar. */
-    const upperByte = byte=>(byte >= 0x61 && byte <= 0x7a ? byte - 0x20 : byte);
-    /** @param {number} unit */
-    const same = unit=>unit;
+    const ranges = countedUnits(guest);
 
     /**
-     * RtlCompareString returns the actual difference of the mismatching bytes.
+     * Rtl compares raw units, including embedded zeroes. A trailing odd
+     * byte does not form a WCHAR. A null descriptor buffer denotes no units.
      * @param {number} first @param {number} second @param {number} insensitive
-     * @param {boolean} [prefix]
+     * @param {1 | 2} width @param {boolean} [prefix]
      */
-    const compareNarrow = (first, second, insensitive, prefix = false)=>{
-        const left = span(first);
-        const right = span(second);
-        if (left.length)
-        {
-            verifyGuestRange(guest, left.from, left.length);
-        }
-        if (right.length)
-        {
-            verifyGuestRange(guest, right.from, right.length);
-        }
-        const shared = Math.min(left.length, right.length);
-        const fold = asked(insensitive) ? upperByte : same;
-        const start = asked(insensitive) ? 0
-            : matchingGuestBytes(guest.foldBytes, left.from, right.from, shared);
-        for (let at = start; at < shared; at++)
-        {
-            const delta = fold(guest.u8(left.from + at)) - fold(guest.u8(right.from + at));
-            if (delta)
-            {
-                return delta;
-            }
-        }
-        return left.length - (prefix ? shared : right.length);
+    const compare = (first, second, insensitive, width, prefix = false)=>{
+        const left = readDescriptor(wholeAddress(first));
+        const right = readDescriptor(wholeAddress(second));
+        return ranges.compare(left.buffer, left.buffer ? Math.floor(left.length / width) : 0,
+            right.buffer, right.buffer ? Math.floor(right.length / width) : 0,
+            width, asked(insensitive), prefix);
     };
 
     /**
@@ -347,13 +307,14 @@ export function createStringOperations(host){
                         buffer: 0 });
                     return STATUS.SUCCESS;
                 }
-                const text = guest.wstr(wholeAddress(source), MAX_WIDE_BYTES + 2 * 2);
-                if (text.length * 2 > MAX_WIDE_BYTES)
+                const at = wholeAddress(source);
+                const length = guest.stringByteLength(at, true, MAX_WIDE_BYTES + 4);
+                if (length > MAX_WIDE_BYTES)
                 {
                     return STATUS.NAME_TOO_LONG;
                 }
-                writeDescriptor(wholeAddress(destination), { length: text.length * 2,
-                    maximumLength: text.length * 2 + 2, buffer: wholeAddress(source) });
+                writeDescriptor(wholeAddress(destination), { length, maximumLength: length + 2,
+                    buffer: at });
                 return STATUS.SUCCESS;
             },
         },
@@ -475,29 +436,28 @@ export function createStringOperations(host){
         RtlCompareString: {
             sig: 'LONG RtlCompareString(const STRING *, const STRING *, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
-            handler: ([first, second, insensitive])=>compareNarrow(first, second, insensitive),
+            handler: ([first, second, insensitive])=>compare(first, second, insensitive, 1),
         },
 
         RtlEqualString: {
             sig: 'BOOLEAN RtlEqualString(const STRING *, const STRING *, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
             handler: ([first, second, insensitive])=>
-                (compareNarrow(first, second, insensitive) === 0 ? 1 : 0),
+                (compare(first, second, insensitive, 1) === 0 ? 1 : 0),
         },
 
         RtlPrefixString: {
             sig: 'BOOLEAN RtlPrefixString(const STRING *Prefix, const STRING *String, BOOLEAN)',
             /** @param {number[]} args */
             handler: ([prefix, string, insensitive])=>
-                (compareNarrow(prefix, string, insensitive, true) === 0 ? 1 : 0),
+                (compare(prefix, string, insensitive, 1, true) === 0 ? 1 : 0),
         },
 
         RtlCompareUnicodeString: {
             sig: 'LONG RtlCompareUnicodeString(PCUNICODE_STRING, PCUNICODE_STRING, '
                 + 'BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
-            handler: ([first, second, insensitive])=>compare(wideUnits(first), wideUnits(second),
-                asked(insensitive) ? upcaseUnit : same),
+            handler: ([first, second, insensitive])=>compare(first, second, insensitive, 2),
         },
 
         /** The lengths are in characters. */
@@ -505,29 +465,24 @@ export function createStringOperations(host){
             sig: 'LONG RtlCompareUnicodeStrings(const WCHAR *, SIZE_T Length1, const WCHAR *, '
                 + 'SIZE_T Length2, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
-            handler: ([first, firstLength, second, secondLength, insensitive])=>compare(
-                unitsAt(wholeAddress(first), firstLength >>> 0),
-                unitsAt(wholeAddress(second), secondLength >>> 0),
-                asked(insensitive) ? upcaseUnit : same),
+            handler: ([first, firstLength, second, secondLength, insensitive])=>ranges.compare(
+                wholeAddress(first), firstLength >>> 0, wholeAddress(second), secondLength >>> 0,
+                2, asked(insensitive)),
         },
 
         RtlEqualUnicodeString: {
             sig: 'BOOLEAN RtlEqualUnicodeString(PCUNICODE_STRING, PCUNICODE_STRING, BOOLEAN)',
             /** @param {number[]} args */
-            handler: ([first, second, insensitive])=>(compare(wideUnits(first), wideUnits(second),
-                asked(insensitive) ? upcaseUnit : same) === 0 ? 1 : 0),
+            handler: ([first, second, insensitive])=>
+                (compare(first, second, insensitive, 2) === 0 ? 1 : 0),
         },
 
         RtlPrefixUnicodeString: {
             sig: 'BOOLEAN RtlPrefixUnicodeString(PCUNICODE_STRING Prefix, PCUNICODE_STRING, '
                 + 'BOOLEAN)',
             /** @param {number[]} args */
-            handler: ([prefix, string, insensitive])=>{
-                const head = wideUnits(prefix);
-                const whole = wideUnits(string);
-                return head.length <= whole.length && compare(head, whole.slice(0, head.length),
-                    asked(insensitive) ? upcaseUnit : same) === 0 ? 1 : 0;
-            },
+            handler: ([prefix, string, insensitive])=>
+                (compare(prefix, string, insensitive, 2, true) === 0 ? 1 : 0),
         },
 
         /**
@@ -607,13 +562,8 @@ export function createStringOperations(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                let hash = 0;
-                for (const unit of wideUnits(string))
-                {
-                    const folded = asked(insensitive) ? upcaseUnit(unit) : unit;
-                    hash = x65599Step(hash, folded);
-                }
-                guest.set32(wholeAddress(out), hash);
+                const { from, length } = span(string);
+                guest.set32(wholeAddress(out), ranges.hash(from, length >>> 1, asked(insensitive)));
                 return STATUS.SUCCESS;
             },
         },

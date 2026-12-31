@@ -347,10 +347,22 @@ function materialise({ name, base, exports, long = false }, layout){
         {
             bytes.set(prologue, rva);
             const jump = rva + prologue.length;
-            bytes[jump] = JMP_REL32;
-            // Relative to the instruction after the jump; 32-bit EIP arithmetic wraps,
-            // so any pair of guest addresses is reachable regardless of sign.
-            view.setUint32(jump + 1, ((entry.target ?? 0) - (base + jump + 5)) >>> 0, true);
+            const target = entry.target ?? 0;
+            const relative = target - (base + jump + 5);
+            // EIP wraps at 32 bits. RIP instead adds a signed displacement, so
+            // a high image can be out of range of the host trap stubs.
+            if (long && (relative < -0x80000000 || relative > 0x7fffffff))
+            {
+                // jmp qword ptr [rip + 0] preserves the caller's registers.
+                // Prologue, instruction and pointer exactly fill the 16-byte slot.
+                bytes.set([0xff, 0x25, 0, 0, 0, 0], jump);
+                view.setBigUint64(jump + 6, BigInt(target), true);
+            }
+            else
+            {
+                bytes[jump] = JMP_REL32;
+                view.setUint32(jump + 1, relative >>> 0, true);
+            }
         }
         view.setUint32(functionsRva + (table.ordinals[index] - ordinalBase) * 4,
             entry.unlisted ? 0 : exported, true);

@@ -668,6 +668,7 @@ export function processesBeside(deps){
                 async()=>{
                     try
                     {
+                        // cold: once, as the process goes
                         await (held.attached ? options.run.end(held.worker?.raw)
                             : held.worker?.terminate());
                     }

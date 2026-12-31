@@ -146,6 +146,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
     const failedStops = new Map();
     /** @param {PoolEntry} entry */
     const allReturned = entry=>{
+        // cold: as a worker is ended
         for (const loan of entry.loans)
         {
             if (loan.words.load(STATE) !== RETURNED)
@@ -167,12 +168,13 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             const until = performance.now() + RETURN_MS;
             while (!allReturned(entry) && performance.now() < until)
             {
+                // cold: 50 at most, as it ends
                 await new Promise(resolve=>setTimeout(resolve, 4));
             }
         }
         const returned = allReturned(entry);
-        await worker.terminate();
-        // In the midst of a batch it writes its time and its release there yet.
+        await worker.terminate(); // cold: once a worker
+        // cold: once; in the midst of a batch it writes its time and its release there yet
         returned || await worker.lastTurn?.();
         for (const loan of entry.loans)
         {

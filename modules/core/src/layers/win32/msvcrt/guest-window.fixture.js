@@ -98,7 +98,7 @@ export function guestThrough(read, write, pointerSize = 4){
         window: read,
         writeBytes: write,
         fillBytes: (address, number, length)=>write(address, new Uint8Array(length).fill(number)),
-        scanCString: (address, limit = WHOLE)=>({ index: units(address, 1, limit) }),
+        scanCString: (address, limit = WHOLE)=>units(address, 1, limit),
         scanWideString: (address, limit = WHOLE)=>units(address, 2, limit),
     }, pointerSize);
 }

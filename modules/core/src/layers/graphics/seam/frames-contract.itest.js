@@ -225,8 +225,7 @@ const callsOf = version=>{
  * encoded since the last one made in order, and every draw's pipeline, the
  * pass's viewport and scissor, its indices, the vertices they name in every
  * buffer bound by the strides its pipeline gives, the uniform ranges and the
- * samplers bound and -- once the submit has made its copies -- the texels of
- * the textures bound.
+ * samplers bound and the texels of the textures bound, as its pass finds them.
  *
  * @param {any} gpu  a recording GPU (`createFakeDevice`)
  * @returns {string[]}
@@ -270,6 +269,8 @@ export function gpuReads(gpu){
     let pending = [];
     /** @type {Map<any, any>} */
     const passEncoders = new Map();
+    /** @type {(pass: any) => void} */
+    let passBegins = ()=>{};
     const createEncoder = gpu.device.createCommandEncoder.bind(gpu.device);
     gpu.device.createCommandEncoder = (/** @type {any} */ descriptor)=>{
         const encoder = createEncoder(descriptor);
@@ -277,6 +278,8 @@ export function gpuReads(gpu){
         encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>{
             const pass = beginRenderPass(passDescriptor);
             passEncoders.set(pass, encoder);
+            // No copy is made within a pass: what its draws sample is there as it begins.
+            encoder.deferred.push(()=>passBegins(pass));
             return pass;
         };
         return encoder;
@@ -308,9 +311,11 @@ export function gpuReads(gpu){
         let indexBuffer = null;
         /** @type {Map<number, { uniforms: string, samplers: string, textures: any[] }>} */
         const groups = new Map();
-        /** The draws of this submit, their texels read once its copies are made. */
-        /** @type {{ line: string, textures: any[] }[]} */
+        /** The draws of this submit, their texels read as their pass begins. */
+        /** @type {{ line: string, textures: any[], pass: any, texels: string }[]} */
         const drawn = [];
+        /** @type {any} */
+        let pass = null;
         /**
          * @param {any} layout @param {number} slot @param {number} vertex
          * @returns {string} the vertex's bytes in the buffer bound there
@@ -335,13 +340,14 @@ export function gpuReads(gpu){
                 line: `pipeline ${keyOf(pipeline)} viewport ${viewport} scissor ${scissor} ${line}`
                     + ` uniforms ${bound.map(([, group])=>group.uniforms).join('/')}`
                     + ` samplers ${bound.map(([, group])=>group.samplers).join('/')}`,
-                textures: bound.flatMap(([, group])=>group.textures),
+                textures: bound.flatMap(([, group])=>group.textures), pass, texels: '',
             });
         };
         /** @param {any} call */
         const apply = call=>{
             if (call.op === 'beginRenderPass')
             {
+                pass = call.pass;
                 viewport = 'whole';
                 scissor = 'whole';
                 const clears = (call.descriptor.colorAttachments ?? [])
@@ -349,7 +355,8 @@ export function gpuReads(gpu){
                     .map((/** @type {any} */ each)=>JSON.stringify(each.clearValue));
                 if (clears.length > 0)
                 {
-                    drawn.push({ line: `clear ${clears.join(',')}`, textures: [] });
+                    drawn.push({ line: `clear ${clears.join(',')}`, textures: [], pass,
+                        texels: '' });
                 }
             }
             else if (call.op === 'createRenderPipeline')
@@ -442,12 +449,18 @@ export function gpuReads(gpu){
         }
         const submitted = new Set(buffers.map(buffer=>buffer.encoder));
         pending = pending.filter(call=>!submitted.has(encoderOf(call)));
+        passBegins = begun=>{
+            for (const one of drawn)
+            {
+                if (one.pass === begun)
+                {
+                    one.texels = one.textures.map(texture=>createHash('sha1')
+                        .update(texture.bytes).digest('hex').slice(0, 12)).join(',');
+                }
+            }
+        };
         const made = submit(buffers);
-        for (const { line, textures } of drawn)
-        {
-            reads.push(`${line} texels ${textures.map(texture=>createHash('sha1')
-                .update(texture.bytes).digest('hex').slice(0, 12)).join(',')}`);
-        }
+        reads.push(...drawn.map(({ line, texels })=>`${line} texels ${texels}`));
         return made;
     };
     return reads;
