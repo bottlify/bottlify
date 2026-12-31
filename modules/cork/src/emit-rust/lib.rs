@@ -555,7 +555,7 @@ pub extern "C" fn decode_one(from: u32, eip: u32, long: u32, out: u32) -> u32 {
     let words = [one.opcode as u32, one.eip, one.op as u32, one.size as u32, one.n as u32,
         one.cc as u32, one.faults as u32, one.memory as u32 | (one.rep as u32) << 1
             | (one.repne as u32) << 2 | (one.narrow as u32) << 3 | (one.near as u32) << 4
-            | (one.lock as u32) << 5 | (one.segmented as u32) << 6, one.rex as u32, one.r as u32,
+            | (one.lock as u32) << 5 | (one.segment.is_some() as u32) << 6, one.rex as u32, one.r as u32,
         one.w as u32, one.u as u32];
     out.items_mut()[..words.len()].copy_from_slice(&words);
     for (k, one) in one.operands().iter().enumerate() {

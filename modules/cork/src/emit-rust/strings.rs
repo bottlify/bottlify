@@ -78,7 +78,7 @@ fn copy_loop(code: &[Ins]) -> Option<CopyLoop> {
     const NOT_EQUAL: u8 = 5;
     let [copy, compare, branch] = code else { return None };
     let (a, c) = (&compare.ops[0], &compare.ops[1]);
-    if copy.op != MOVS || copy.repeats() || copy.segmented || compare.op != CMP
+    if copy.op != MOVS || copy.repeats() || copy.segment.is_some() || compare.op != CMP
         || branch.op != JCC || branch.cc != NOT_EQUAL || !a.is_reg(4) || !c.is_reg(4) {
         return None;
     }
@@ -113,7 +113,7 @@ fn indexed_copy(code: &[Ins]) -> Option<IndexedCopy> {
         && operand.scale == 1 && operand.base >= 0 && operand.index >= 0 && !operand.rip()
         && operand.long();
     let (from, to) = (&load.ops[1], &store.ops[0]);
-    if code.iter().any(|one| one.lock || one.repeats() || one.near || one.segmented)
+    if code.iter().any(|one| one.lock || one.repeats() || one.near || one.segment.is_some())
         || branch.op != JCC || branch.cc != NOT_EQUAL || load.op != MOVZX || store.op != MOV
         || !indexed(from) || !indexed(to) {
         return None;
