@@ -22,7 +22,7 @@ cache are theirs in part. The Sims 2 is not counted: it does not run on the stan
 | frames and their table | 0.7 | 85 500 | the disk, for a page that is not there |
 | pages | 0.5 | 8 300 | the memory's growth |
 | owners, names, quiet reads (`shared`, `identity`, `quiet`) | 0.7 | 110 200 | never, but for one notify |
-| figures (`table`, `seqlock`) | 0.2 | 177 600 | never |
+| tables (`table`, `seqlock`): the kernel's handles and keys more than figures, which are 11 000 | 0.2 | 177 600 | never |
 | copies within a run (`same-memory`) | under 0.1 | 209 900 | never: 23 000 copies a second, nine calls each |
 | all of Cellar | 11.3 | 750 000 | |
 
@@ -44,8 +44,29 @@ a function's name, and names shared with the engine's own functions are left out
   the call answers that there is no room, and JavaScript waits.
 - **Not one call at a time.** `cellOf`, `ownWord`, `foursOf` are tens of thousands of calls a second of
   a few words each: a crossing for each would be a loss. They move inside the loop that calls them, or
-  not at all. Figures are counted by whoever does the work, so they move with it.
-- **Fewer calls is a gain without WebAssembly**: 160 000 a second to count and 210 000 to copy.
+  not at all.
+- **Calls are not time.** See below: what is called most costs next to nothing.
+
+## What the calls cost
+
+Both engines put such small functions in place where they are called. One call by itself, node 24 and
+Bun 1.5 (JavaScriptCore), ns: a table's `get` 24-33 and 22, `add` 6-16 and 6-12, `set` 18 and 16, a
+quiet section entered and left 69 and 57, a copy of 64 bytes within the run 65 and 52, of which the
+copying itself is 27 and 16. By the calls above that is 0.14 % of the engine's thread for tables and
+quiet sections, and 0.08 % of the graphics thread for what a copy costs besides copying.
+
+The same in a profile of Chrome, Doom 3, two executors, 27 s of play, of the time a thread works (its
+sleeps and wakes apart):
+
+| Thread | Cellar in all | Its most |
+| --- | --- | --- |
+| the one the game's main thread runs on | 0.9 % | none above 0.2 % |
+| the engine's, which also draws here | 7.0 % | bells and turns 3.4, copies 0.8, cleared bytes 0.5, quiet and owners 0.7, tables 0.3 |
+
+So counting in numbers of a function's own, to hand over once a turn, has at most some tenths of a
+percent to win. What is seen in that profile is elsewhere: the game's thread slept 3.7 s of the 27
+waiting for the engine's thread to answer a call of the host (`waitForAnswer`), and waking another
+thread took 0.37 s of it.
 
 ## What stays in JavaScript, and why
 
