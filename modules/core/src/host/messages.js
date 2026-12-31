@@ -42,7 +42,6 @@
  *     'executable' | 'device' | 'bundle' | 'layers' | 'storage' | 'watchImport'
  *     | 'sample' | 'onCall' | 'pageHidden' | 'pacing' | 'discs' | 'audio'> & {
  *     executable: Uint8Array,
- *     isolatePage?: boolean,
  *     audio?: NonNullable<import('../app.js').AppOptions['audio']>,
  *     bundle?: { url?: string, file?: LocalBundle, store?: string | null,
  *         id?: string, prefix?: string,
@@ -157,16 +156,12 @@
  */
 
 /**
- * With isolatePage and dedicated workers, memory is a fixed control buffer.
- * Raw log and audio views stay in workers. The controller reads the journal
- * through its keeper, reads a mirror clock and connects an audio port.
  * The run's links (`page-link.js`), posted once a run: the page's end of the
  * engine's, and both ends of its keeper's (`b` handed to the keeper).
  * @typedef {Object} PageLinkMessage
  * @property {'page-link'} type
- * @property {WebAssembly.Memory | SharedArrayBuffer} memory
- * @property {number} pageAt  page link, opened on side b
- * @property {number} keeperAt  keeper link, opened here on a and in the keeper on b
+ * @property {import('@bottlify/cellar').LinkEnd} end
+ * @property {ReturnType<typeof import('@bottlify/cellar').createLinkMemory>} keeper
  * @property {number} leaving  where the page says that it goes for good (`system/leaving.js`)
  * @property {number} [sleeps]  where the run's threads say what they sleep on (`stall-watch.js`)
  */
@@ -188,9 +183,7 @@
  * the engine, because only the thread keeping a record can be told what to
  * keep.
  *
- * Normally the page sends { type: 'join', memory, at }. With isolatePage
- * it transfers one end of a MessageChannel to each worker. The engine tells
- * the keeper where the journal lies, without exposing guest memory to the UI.
+ * To the keeper, posted once: { type: 'join', link }.
  * On the links: page.journal(places, base) then keeper.attach(places, base),
  * for every block including the first. The places name the run's memory, in
  * order with the reads; `keeper.request(name, args)`, one log read answered with

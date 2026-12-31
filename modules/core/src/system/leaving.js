@@ -16,12 +16,11 @@ import { bufferReaching, createDoorbell, doorbellBytes, openDoorbell } from '@bo
 /** The bell, then the word it is rung for: 1 once the page goes. */
 export const LEAVING_BYTES = doorbellBytes() + 64;
 
-/** @param {WebAssembly.Memory | SharedArrayBuffer} memory @param {number} at */
+/** @param {WebAssembly.Memory} memory @param {number} at */
 const opened = (memory, at)=>{
     // Placed by another thread, which may have grown the memory for it.
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        memory instanceof WebAssembly.Memory
-            ? bufferReaching(memory, at + LEAVING_BYTES) : memory));
+        bufferReaching(memory, at + LEAVING_BYTES)));
     return { bell: openDoorbell({ buffer, index: at / 4 }),
         word: new Int32Array(buffer, at + doorbellBytes(), 1) };
 };
@@ -35,17 +34,12 @@ export function placeLeaving(run){
     const at = run.place(LEAVING_BYTES, { name: 'leave' });
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
         bufferReaching(run.memory, at + LEAVING_BYTES)));
-    return initialiseLeaving(buffer, at);
-}
-
-/** @param {SharedArrayBuffer} buffer @param {number} at */
-export function initialiseLeaving(buffer, at){
     createDoorbell({ memory: buffer, at });
-    Atomics.store(opened(buffer, at).word, 0, 0);
+    Atomics.store(opened(run.memory, at).word, 0, 0);
     return at;
 }
 
-/** The page goes for good. @param {WebAssembly.Memory | SharedArrayBuffer} memory @param {number} at */
+/** The page goes for good. @param {WebAssembly.Memory} memory @param {number} at */
 export function sayLeaving(memory, at){
     const { bell, word } = opened(memory, at);
     Atomics.store(word, 0, 1);
@@ -53,7 +47,7 @@ export function sayLeaving(memory, at){
 }
 
 /**
- * @param {WebAssembly.Memory | SharedArrayBuffer} memory @param {number} at
+ * @param {WebAssembly.Memory} memory @param {number} at
  * @param {() => void} done  once, as the page goes, or at once where it went before
  * @returns {() => void}  listens no more: a wait on a bell holds a node thread alive
  */

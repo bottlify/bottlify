@@ -75,9 +75,6 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `container` | `Element` | none | Instead of `canvas`: a canvas is made inside it. With neither, the run has no display. |
 | `host` | `'worker'` \| `'thread'` | `'worker'` where `Worker` exists | Where the engine runs. `thread` runs it on the calling thread over the same protocol. |
 | `workerUrl` | string \| `URL` | beside the module | Where `engine.worker.js` is loaded from, for a bundler that moves it; its `core-*.js` chunks go with it. |
-| `reuseCanvas` | boolean | `true` | `false`: `dispose` ends the engine's worker at once instead of leaving it with the canvas, and the next run needs a new canvas. |
-| `startSignal` | `AbortSignal` | none | Gives up a start still under way. Heeded only with a worker of its own and `reuseCanvas: false`. |
-| `isolatePage` | boolean | `false` | The page never holds the run's memory: it gets two small control rings, the journal is read by its keeper, and the sound goes from the keeper to the speaker's worklet. `log.memory()` and `audio.memory()` answer `null`. Needs the engine and the keeper in workers. |
 | `transfer` | `Transferable[]` | none | Buffers in the options to hand over instead of copying (the wasm binaries). |
 | `on` | `{ [event]: handler }` | none | Events subscribed before the start, for what the engine tells while it starts (`bundle-preload`, `layer-needed`), before the app it answers with can be subscribed on. |
 | `screen` | `{ width, height, bitsPerPixel }` | 640 × 480, 32 | The display the program is told it has. |
