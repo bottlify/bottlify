@@ -74,7 +74,8 @@ test('the line that ends a stop says what the program did in it', async()=>{
                 ['C', asked * 100], ['D', 5]],
             paces: [{ translatedMs: 3, interpretedMs: 0, hostMs: 0, instructions: 2e6, ms: 3,
                 entry: 0x401000, own: 2e6, ownMs: 3 }, { translatedMs: 700, interpretedMs: 90,
-                hostMs: 150, instructions: 5e6, ms: 20, entry: 0x402000, own: 1e6, ownMs: 15 }] }] };
+                hostMs: 150, instructions: 5e6, ms: 20, entry: 0x402000, own: 1e6,
+                ownMs: 15 }] }] };
     });
     await goOn(2000, 50);
     assert.equal(asked, 0, 'nothing is asked of a program at play');

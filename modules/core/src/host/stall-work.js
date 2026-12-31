@@ -68,8 +68,8 @@ function describePace(paces){
     {
         return parts;
     }
-    const each = (/** @type {number} */ time, /** @type {number} */ count)=>(count > 0
-        ? `${(time * 1e6 / count).toFixed(2)} ns` : 'none');
+    const each = (/** @type {number} */ time, /** @type {number} */ ran)=>(ran > 0
+        ? `${(time * 1e6 / ran).toFixed(2)} ns` : 'none');
     return `${parts}; ${Math.round(100 * ownMs / ms)} % of ${Math.round(ms)} ms of slices with no`
         + ` call in the region at 0x${entry.toString(16).padStart(8, '0')}, ${each(ownMs, own)} an`
         + ` instruction, the rest ${each(ms - ownMs, instructions - own)}`;

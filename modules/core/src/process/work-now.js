@@ -61,11 +61,12 @@ async function inTime(promise, limit, late){
  * @returns {Promise<{ processes: ProcessWork[] }>}
  */
 export async function workOfAll(here, across, limit){
+    const pacesLimit = Math.min(limit ?? PACES_MS, PACES_MS);
     const own = here.map(async({ id, image, work })=>{
         try
         {
             const { paces, ...did } = work();
-            return { id, image, ...did, paces: await inTime(paces, Math.min(limit ?? PACES_MS, PACES_MS), null) };
+            return { id, image, ...did, paces: await inTime(paces, pacesLimit, null) };
         }
         catch (e){
             return { id, image, why: String(/** @type {any} */ (e)?.message ?? e) };
