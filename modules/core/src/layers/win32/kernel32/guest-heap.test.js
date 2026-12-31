@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { createTestMachine } from '../../../../../cork/src/testing/machine.js';
 import { ALIGNMENT_64, createHeapAllocator } from './heap.js';
 import {
-    CACHE, CONTROL, HEAP_MAGIC, SLAB, SMALL_LIMIT, callocCode, createGuestHeap, freeCode,
+    CACHE, CONTROL, HEAP_MAGIC, RECORD, SLAB, SMALL_LIMIT, callocCode, createGuestHeap, freeCode,
     heapAllocCode, heapFreeCode, heapReAllocCode, heapSizeCode, mallocCode, msizeCode,
     reallocCode,
 } from './guest-heap.js';
@@ -679,6 +679,23 @@ test('at 64 bits a pointer or a size with an upper half is the host\'s, its argu
             'and the block as it was');
         assert.deepEqual(w.call('HeapFree', [w.heap, 0, block.eax]), { eax: 1, handed: false });
     });
+
+both('a thread that does not see a cell\'s slab yet hands its pointer to the host', w=>{
+    const cell = w.allocator.allocate(24, { owner: w.heap });
+    const { dirBase, directory } = /** @type {import('./guest-heap.js').Placement} */ (
+        w.guest.placement());
+    const word = directory + Math.floor((cell - dirBase) / SLAB) * 4;
+    const record = w.memory.readU32(word);
+    const seen = w.memory.readBytes(record, RECORD.SIZES);
+    const handed = ()=>['HeapFree', 'HeapSize'].map(name=>w.call(name, [w.heap, 0, cell]).handed);
+    w.memory.writeU32(word, 0);
+    assert.deepEqual(handed(), [true, true], 'the directory does not name it');
+    w.memory.writeU32(word, record);
+    w.memory.fillBytes(record, 0, RECORD.SIZES);
+    assert.deepEqual(handed(), [true, true], 'its record is zeros');
+    w.memory.writeBytes(record, seen);
+    assert.deepEqual(w.call('HeapFree', [w.heap, 0, cell]), { eax: 1, handed: false });
+});
 
 test('a host allocation and release use the small block words directly', async()=>{
     const bytes = new Uint8Array(4 << 20);

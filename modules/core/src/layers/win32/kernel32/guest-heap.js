@@ -768,12 +768,13 @@ const JA = [0x0f, 0x87];
 /** @typedef {import('./code-arena.js').Piece} Piece */
 
 /**
- * EAX a pointer: ECX its slab's record, EDX its cell's index and ESI the
- * pointer, pushed first -- or `bad`, which pops ESI, for anything that is not
- * the start of a cell.
+ * EAX a pointer: ECX its slab's record, EDX its cell's index and ESI the pointer, pushed first --
+ * or `bad`, which pops ESI, for anything that is not the start of a cell. Read before the lock, by
+ * a thread the pointer may have come to with none: a directory word or a record not seen yet is
+ * zeros, which is `bad`, the host's. The record of a slab there before is not seen for it: each
+ * place is worked out of the pointer, and arm64 too keeps loads that hang on one another in order.
  *
- * @param {Placement} p
- * @returns {Piece[]}
+ * @param {Placement} p @returns {Piece[]}
  */
 function locate(p){
     return [
