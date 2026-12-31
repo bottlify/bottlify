@@ -541,8 +541,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * @param {any} [pictures]  the port by which its pictures go to the page
          * @returns {Promise<import('./messages.js').Started>}
          */
-        async start(options, canvas, pictures = null){
-            // Before anything waits: what is held then is held for the run in Safari.
+        async start(options, canvas, pictures){
+            // Before anything waits: what is held then is held for the run in Safari. No parameter
+            // has a default: V8 would keep the values they came with beside them for as long.
             options = lendingFile(options);
             if (canvas)
             {
