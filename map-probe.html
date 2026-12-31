@@ -1,0 +1,37 @@
+<!DOCTYPE html><meta charset="utf-8"><title>What a picture read back waits for</title>
+<!-- Open in the browser, leave the tab in front for a minute. No options needed. Reads 800x600 back each frame,
+as Dead Space does, after a load of the GPU of so many passes, and tells the milliseconds from submit to: the
+queue saying it is done (done), the buffer mapped (map), and a map asked for only once the queue had said so
+(map after done): what that last takes is the browser's own way of telling, the GPU having nothing left. -->
+<body style="font:16px monospace"><canvas id="c" width="800" height="600" style="width:200px"></canvas><pre id="p">starting</pre>
+<script type="module">
+const p = document.getElementById('p'), lines = [];
+const say = text=>{ lines.push(text); p.textContent = lines.join('\n'); };
+const adapter = await navigator.gpu?.requestAdapter();
+if (!adapter) { say('no WebGPU here'); throw new Error('no WebGPU'); }
+const d = await adapter.requestDevice(); globalThis.held = [navigator.gpu, adapter, d];
+let errors = 0; d.addEventListener('uncapturederror', ()=>{ errors++; });
+const [W, H] = [800, 600], row = Math.ceil(W * 4 / 256) * 256;
+const target = d.createTexture({ size: [W, H], format: 'rgba8unorm', usage: 0x10 | 0x01 });
+const code = `@vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1u) * 4. - 1., f32(i >> 1u) * 4. - 1., 0., 1.); }
+@fragment fn f(@builtin(position) at: vec4f) -> @location(0) vec4f { var x = at.x; for (var k = 0; k < 40; k++) { x = fract(sin(x) * 43758.5 + at.y); } return vec4f(x, 0.01, 0., 0.02); }`;
+const module = d.createShaderModule({ code });
+const pipeline = d.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'v' }, fragment: { module, entryPoint: 'f', targets: [{ format: 'rgba8unorm', blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: {} } }] }, primitive: { topology: 'triangle-list' } });
+const median = list=>[...list].sort((a, b)=>a - b)[list.length >> 1].toFixed(2);
+const worst = list=>Math.max(...list).toFixed(1);
+const view = target.createView(), buffer = d.createBuffer({ size: row * H, usage: 0x1 | 0x8 });
+const frame = draws=>{ const e = d.createCommandEncoder(); const pass = e.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
+  pass.setPipeline(pipeline); for (let k = 0; k < draws; k++) pass.draw(3); pass.end();
+  e.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: row }, [W, H]); d.queue.submit([e.finish()]); };
+say(`what: ${navigator.userAgent}`);
+for (const draws of [0, 5, 20, 80]) {
+  const done = [], map = [], after = [], copy = [];
+  for (let k = 0; k < 120; k++) {
+    await new Promise(requestAnimationFrame);
+    const order = k & 1, from = performance.now(); frame(draws);
+    if (order) { const told = d.queue.onSubmittedWorkDone().then(()=>{ done.push(performance.now() - from); }); await buffer.mapAsync(1); map.push(performance.now() - from); await told; }
+    else { await d.queue.onSubmittedWorkDone(); const then = performance.now(); await buffer.mapAsync(1); after.push(performance.now() - then); }
+    const c = performance.now(); new Uint8Array(buffer.getMappedRange()).slice(); copy.push(performance.now() - c); buffer.unmap(); }
+  say(`${String(draws).padStart(2)} passes over the screen: done ${median(done)} (worst ${worst(done)}), map ${median(map)} (${worst(map)}), map after done ${median(after)} (${worst(after)}), copy of 1.92 MB ${median(copy)} ms`); }
+say(`errors ${errors}. DONE: send these lines`);
+</script>
