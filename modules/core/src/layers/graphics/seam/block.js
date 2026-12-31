@@ -494,6 +494,10 @@ export const TEXTURE = {
     /** A level's block (`LEVEL`) per level, zero for one the guest does not lock. */
     LOCKS: 92,
     SIZE: 92 + 16 * 4,
+    /** A cube's, of each face the same as `LOCKS`, sixteen a face; its block is that much longer. */
+    FACES: 92 + 16 * 4,
+    FACE_COUNT: 6,
+    CUBE_SIZE: 156 + 6 * 16 * 4,
 };
 
 /**

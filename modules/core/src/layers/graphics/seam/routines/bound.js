@@ -150,6 +150,9 @@ export const BOUND_GETTERS_8 = Object.freeze({
     GetIndices: { place: BOUND.INDICES, args: 3, out: 1, beside: [{ arg: 2, word: 'base' }] },
 });
 
+/** @type {NonNullable<BoundGetter['beside']>} */
+const NO_WORDS = [];
+
 /** The place a getter's first argument names into EAX; one there is none of goes to `held`. */
 const PLACED = Object.freeze({
     stage9: [
@@ -181,7 +184,7 @@ const PLACED = Object.freeze({
  * @param {import('./assemble.js').Width} [width]
  * @returns {Uint8Array}
  */
-export function boundGetterCode(at, trap, { place, args, out, beside = [] }, width = I386){
+export function boundGetterCode(at, trap, { place, args, out, beside = NO_WORDS }, width = I386){
     const words = beside.map(({ word })=>word);
     return routine(at, trap, [
         ...prologue('early', FLAG_SLOW_PATH | FLAG_STALE, width),

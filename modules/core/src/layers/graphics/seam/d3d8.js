@@ -69,7 +69,7 @@ import { declarationLength } from '../d3d8/declaration.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
 import {
     createShadow, syncedMethods, HOST_MIRRORS, appendCommand, createLevelLocks,
-    levelIndex, createDeviceRings,
+    levelIndex, facePlace, createDeviceRings,
 } from './shadow.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { APART } from './apart.js';
@@ -518,7 +518,7 @@ export function createDirect3D8Seam(
                 }
                 else if (name === 'LockRect' || name === 'LockBox')
                 {
-                    levelLocks.hostLock(ownerOf(object), object, levelIndex(args));
+                    levelLocks.hostLock(ownerOf(object), object, levelIndex(args, object));
                 }
                 if (!APART.has(name))
                 {
@@ -630,23 +630,15 @@ export function createDirect3D8Seam(
         return hr;
     };
     /**
-     * A cube face's lock or unlock the host made, told to the face's block as
-     * its surface's own: a lock of the face's surface the guest then tries
-     * finds it held (Wine's d3d8 test_lockrect_invalid).
+     * A cube face's lock or unlock the host made, told to the face's block: a lock of the
+     * face's surface the guest then tries finds it held (Wine's test_lockrect_invalid, a cube
+     * face locked twice through two interfaces).
      *
      * @param {any} texture @param {number} face @param {number} level
      * @param {boolean} locked @param {any} hr
      */
-    const noteFace = (texture, face, level, locked, hr)=>{
-        /** @type {{ surface?: any }} */
-        const held = {};
-        if (hr === D3D_OK && texture.GetCubeMapSurface(face >>> 0, level >>> 0, held) === D3D_OK)
-        {
-            noteLevelLock(held.surface, null, locked, hr);
-            held.surface.release();
-        }
-        return hr;
-    };
+    const noteFace = (texture, face, level, locked, hr)=>noteLevelLock(texture,
+        facePlace(texture, face, level), locked, hr);
     /**
      * A refused lock of a level that clears its answer (`clearsFailedLock`)
      * hands back a null address and a zero pitch.
@@ -667,7 +659,7 @@ export function createDirect3D8Seam(
      * A texture's or a surface's lock and unlock as guest code, and a
      * texture's dirty region as a record of the device's ring.
      *
-     * @param {'texture' | 'surface'} find @param {boolean} [box]
+     * @param {'texture' | 'cube' | 'surface'} find @param {boolean} [box]
      * @returns {Record<string, (builder: { trap: number }) => number>}
      */
     const levelGuests = (find, box = false)=>{
@@ -1096,7 +1088,7 @@ export function createDirect3D8Seam(
     };
     const cubeTextureInterfaces = [
         describeResource(IID_IDirect3DCubeTexture8, IDIRECT3DCUBETEXTURE8_SLOTS, cubeTextureMethods,
-            {}, retire, textureState),
+            guestsBut(levelGroup, allocate ? levelGuests('cube') : {}), retire, textureState),
         { ...describeResource(IID_IDirect3DBaseTexture8, IDIRECT3DBASETEXTURE8_SLOTS,
             cubeTextureMethods), sharedWith: IID_IDirect3DCubeTexture8 },
         { ...describeResource(IID_IDirect3DResource8, IDIRECT3DRESOURCE8_SLOTS, cubeTextureMethods),

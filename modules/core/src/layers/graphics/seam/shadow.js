@@ -2469,19 +2469,20 @@ export function createShadow(deps){
                 return existing.block;
             }
             const owner = place();
-            const block = carve(TEXTURE.SIZE);
+            const bytes = texture.cube ? TEXTURE.CUBE_SIZE : TEXTURE.SIZE;
+            const block = carve(bytes);
             if (block === 0)
             {
                 return 0;
             }
-            guest.fill(block, 0, TEXTURE.SIZE);
+            guest.fill(block, 0, bytes);
             guest.set32(block + TEXTURE.LEVEL_COUNT, texture.levels ?? 1);
             guest.set32(block + TEXTURE.COUNT, count);
             // No extent, no dirty region in the guest: an empty one refuses them all.
             guest.set32(block + TEXTURE.DEVICE, owner);
             guest.set32s(block + TEXTURE.DEVICE + 4, extent);
             textureBlocks.set(texture, { block });
-            keepFor(texture, block, TEXTURE.SIZE);
+            keepFor(texture, block, bytes);
             return block;
         },
 
@@ -2564,14 +2565,14 @@ export function createShadow(deps){
          * A level's block (`LEVEL`), made the first time the guest is to lock
          * it -- the second the host locked it, so that a level written once
          * as it loads gets none -- and written where the guest finds it: the
-         * texture's table, at `index`, and the surface's own block.
+         * texture's table, at `index` of its `face` if it is a cube, and the surface's own block.
          *
          * @param {ShadowLevel['level']} level
          * @param {{ family: object, lock: ShadowLevel['lock'], unlock: ShadowLevel['unlock'],
          *     locked: boolean, slow: boolean, base: number,
          *     rowPitch: number, slicePitch: number, width: number, height: number,
          *     depth: number, texelBytes: number, sampled: boolean,
-         *     texture?: ShadowTexture, index?: number }} info
+         *     texture?: ShadowTexture, index?: number, face?: number }} info
          * @returns {number} the block, or 0 when there is no memory for one
          */
         attachLevel(level, info){
@@ -2614,7 +2615,8 @@ export function createShadow(deps){
             const index = info.index ?? TEXTURE.LEVEL_SLOTS;
             if (table && index < TEXTURE.LEVEL_SLOTS)
             {
-                guest.set32(table.block + TEXTURE.LOCKS + index * 4, block);
+                guest.set32(table.block + 4 * index + (info.face === undefined ? TEXTURE.LOCKS
+                    : TEXTURE.FACES + 4 * TEXTURE.LEVEL_SLOTS * info.face), block);
             }
             return block;
         },
@@ -3143,16 +3145,26 @@ export const HOST_MIRRORS = Object.freeze({
 });
 
 /**
+ * A cube's level by its place among all the faces', each face's one after another, as its
+ * surfaces are numbered (`ResourceTexture`); past the last for one it has none of.
+ *
+ * @param {{ levels?: number }} texture @param {number} face @param {number} level
+ */
+export const facePlace = ({ levels = 1 }, face, level)=>(
+    face >>> 0 < TEXTURE.FACE_COUNT && level >>> 0 < levels ? face * levels + level
+        : TEXTURE.FACE_COUNT * levels);
+
+/**
  * Which level a LockRect or LockBox names, told by how many arguments the
  * method takes: a surface's or a volume's (out, rectangle or box, flags) is
  * its own, null; a texture's takes the level first; a cube's the face and the
- * level, undefined, a face the guest never locks.
+ * level.
  *
- * @param {number[]} args
- * @returns {number | null | undefined}
+ * @param {number[]} args @param {any} object
+ * @returns {number | null}
  */
-export const levelIndex = args=>(args.length === 3 ? null : args.length === 4 ? args[0] >>> 0
-    : undefined);
+export const levelIndex = (args, object)=>(args.length === 3 ? null
+    : args.length === 4 ? args[0] >>> 0 : facePlace(object, args[0], args[1]));
 
 /**
  * The host's side of the levels the guest locks, as both versions' seams
@@ -3214,8 +3226,11 @@ export function createLevelLocks({ shadowOf }){
         {
             /** @type {{ surface?: any, volume?: any }} */
             const out = {};
-            const hr = typeof texture.GetVolumeLevel === 'function'
-                ? texture.GetVolumeLevel(index, out) : texture.GetSurfaceLevel(index, out);
+            const hr = texture.cube
+                ? texture.GetCubeMapSurface(Math.floor(index / texture.levels),
+                    index % texture.levels, out)
+                : typeof texture.GetVolumeLevel === 'function'
+                    ? texture.GetVolumeLevel(index, out) : texture.GetSurfaceLevel(index, out);
             const level = out.volume ?? out.surface;
             if (hr !== 0 || !level)
             {
@@ -3264,18 +3279,13 @@ export function createLevelLocks({ shadowOf }){
          *
          * @param {any} owner  the device
          * @param {any} object  the texture, or the surface or volume
-         * @param {number | null | undefined} index  the texture's level, null for a surface or
-         *     a volume, undefined for a cube's face
+         * @param {number | null} index  the texture's level, a cube's by its place
+         *     (`facePlace`), null for a surface or a volume
          */
         hostLock(owner, object, index){
             const shadow = shadowOf(owner);
             if (!shadow)
             {
-                return;
-            }
-            if (index === undefined)
-            {
-                shadow.noteHostLevelLock(null, 'cube');
                 return;
             }
             const level = index === null ? object : reached.get(object)?.[index] ?? null;
@@ -3292,7 +3302,8 @@ export function createLevelLocks({ shadowOf }){
          *
          * @param {any} owner  the device
          * @param {any} object  the texture, or the surface
-         * @param {number | null} index  the texture's level, null for a surface
+         * @param {number | null} index  the texture's level, a cube's by its place
+         *     (`facePlace`), null for a surface
          * @param {boolean} locked
          */
         locked(owner, object, index, locked){
@@ -3316,9 +3327,12 @@ export function createLevelLocks({ shadowOf }){
             if (info)
             {
                 const volume = typeof level.LockBox === 'function';
+                const { cube = false, levels = 1 } = index === null ? {} : object;
                 shadow.attachLevel(level, {
                     ...info, locked: true, family: level.container ?? level,
-                    texture: index === null ? undefined : object, index: index ?? undefined,
+                    texture: index === null ? undefined : object,
+                    index: index === null ? undefined : cube ? index % levels : index,
+                    face: cube ? Math.floor(/** @type {number} */ (index) / levels) : undefined,
                     lock: volume
                         ? (box, flags)=>level.LockBox({}, box, flags)
                         : (box, flags)=>level.LockRect({}, box && { left: box.left,
