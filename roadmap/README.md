@@ -27,6 +27,7 @@
 - **[`long-space-runs.md`](long-space-runs.md):** a 64-bit program's memory with no table look-up: what the table costs, the one run built in its place, and what is left for large reservations (a plan).
 - **[`d3dx9-effect.md`](d3dx9-effect.md):** how a D3DX effect holds its values at both widths (a plan).
 - **[`draw-parts.md`](draw-parts.md):** a draw makes again only its own part, by one mechanism for OpenGL and Direct3D, and what Direct3D needs of it (a plan).
+- **[`direct3d-rust-default.md`](direct3d-rust-default.md):** what the owner decides by, whether Direct3D 7 to 9 are drawn in Rust by default: the programs measured, and the cells that are empty.
 - **[`opengl-rust-default.md`](opengl-rust-default.md):** what is wanted before OpenGL is drawn in Rust by default and JavaScript's leaves the package: GLSL first (a plan).
 - **[`gpu-buffers.md`](gpu-buffers.md):** a buffer's bytes from the program to the GPU, and one way for the Rust OpenGL and Direct3D 9: no mirror, one upload ring (a plan).
 - **[`one-transport.md`](one-transport.md):** the guest's ring read by the graphics worker, and the engine's own copy of a context let go (a plan).
