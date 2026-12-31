@@ -3782,3 +3782,14 @@ where the disk has no room for its bytes, and a later write of either file, one 
 longer too, may be refused with ERROR_DISK_FULL, which on NTFS it never would be. A CopyFileEx with
 a progress routine or a flag to cancel it, a copy between drives, and one of a session's own file
 go by the bytes as before. *2026-12-31.*
+
+**A373. An entry of a session is written beside the old one and moved over it, not through the
+browser's stream.** WebKit writes a `createWritable` stream into its temporary folder, copies it over
+the file in place at the close, and deletes it only when the stream was aborted: a Mac held 110 204 of
+them, 110.9 GB, after three days, and a save cut short in that copy left half of a saved game. WebKitGTK
+2.52.6: 20 closed streams of 2 MB left 20 files, 20 aborted ones none
+(`tools/run/webkit-probe/write-drafts.html`). Its `move` is a rename, and Chrome's replaces a file as
+well. In a worker the draft goes through a synchronous handle and leaves nothing outside; a page has
+only the stream, whose copy WebKit still keeps, but the move makes the save whole there too. A draft of a
+thread that was gone is dropped by a later run's first save, once an hour old, as another holder may be
+writing a younger one. *2026-12-31.*

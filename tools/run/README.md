@@ -675,6 +675,14 @@ clipboard. A file's size is its length, not what the disk holds: a bundle's `.bl
 long as the bundle unpacked, written only where blocks arrived, so the files can sum to many times
 what the estimate says. A file a running engine holds open may not answer and is counted as locked.
 
+## `../webkit-probe/write-drafts.html`: what a file replaced leaves behind
+
+From the launcher or any local server, not as a file. Each button replaces one file 20 times with
+10 MB in a worker (`?n=`, `?mb=`; `?run=close` presses one): `close` and `abort` through
+`createWritable`, `move` as the engine does it. Count `FileSystemWritableStream*` in `$TMPDIR` before
+and after each. WebKitGTK 2.52.6, 20 x 2 MB: a stream closed left 20 files, 40 MB, and one aborted
+none. It has no synchronous handles, so `move` says so there; Safari has them.
+
 ## `../webkit-probe/simd-extmul.html`: has the browser's interpreter wasm's widening multiply
 
 One file, opened as it is. Three modules of a few instructions, each called once, and 5 is right in

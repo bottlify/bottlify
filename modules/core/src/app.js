@@ -2400,8 +2400,8 @@ async function buildApp(options){
 
     const filesystem = core.api('filesystem');
     const registryInherited = core.api('win32').registryInherited?.() ?? false;
-    const { seeded, stopSaving } = await openSession({ options, events, filesystem,
-        registry: core.api('win32').registry(), inherited: registryInherited,
+    const { seeded, stopSaving, figures: sessionFigures } = await openSession({ options, events,
+        filesystem, registry: core.api('win32').registry(), inherited: registryInherited,
         standing: filesystem.inherited?.() ?? false, system: options.system });
     // A saved session restored the registry whole, with the client a past run
     // had: this run's is announced over it.
@@ -3718,7 +3718,7 @@ async function buildApp(options){
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules,
         nextDeadlineMs, nextTimerDue,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
-        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
+        sessionFigures, showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries,
         // The machine its children run on: a system program's width there.
         machine: options.machine ?? (processBits === 64 ? 'amd64' : 'x86'),
