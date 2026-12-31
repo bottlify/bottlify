@@ -184,7 +184,22 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
         return ref.id;
     }
+    /** Textures the program let go of that something of its still holds, a state block it made
+     * while they were bound: it may never end, and the picture of a movie long past is as large on
+     * the GPU as in memory. @type {Set<any>} */
+    const letGoOf = new Set();
     function sweep(){
+        for (const ref of letGoOf)
+        {
+            if (ref.owner.destroyed || ref.owner.refCount > 0)
+            {
+                letGoOf.delete(ref);
+            }
+            else if (ref.active && ref.owner.kept !== false)
+            {
+                probe.giveUp(ref.id);
+            }
+        }
         for (let at = live.length - 1; at >= 0; at--)
         {
             const ref = live[at];
@@ -227,11 +242,10 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     function bringTarget(surface, locked){
         /** @type {any} */
         const { desc } = describedAs(surface);
-        return probe.readTarget(identify(surface), backend, desc.Width, desc.Height, locked)
-            .then((/** @type {any} */ image)=>{
-                probe.writeTarget(image.data, guest, surface.base, desc);
-                return 0;
-            });
+        return probe.readTarget(identify(surface), backend, desc.Width, desc.Height, locked,
+            // cold: a whole picture read back, for which the program waits.
+            (/** @type {Uint8Array} */ pixels)=>
+                probe.writeTarget(pixels, guest, surface.base, desc)).then(()=>0);
     }
     const describedAs = (/** @type {any} */ surface)=>{
         const out = {};
@@ -469,6 +483,10 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 probe.setLOD(id, lod);
             }
         });
+        if (owner.counter)
+        {
+            owner.counter.whenZero = ()=>letGoOf.add(ref);
+        }
         // A refusal can arrive before the first binding. Track the owner until release
         // without allocating a GPU image or visiting the live textures twice per present.
         if (takers && owner.pool !== D3DPOOL.SYSTEMMEM && !(owner.usage & 3))

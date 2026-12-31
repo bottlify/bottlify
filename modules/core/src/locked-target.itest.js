@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout } from 'node:timers/promises';
 import { createApp } from './app.js';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
@@ -23,9 +24,11 @@ const FRAMES = 40;
 
 for (const [name, size] of /** @type {[keyof typeof D3DFMT, [number, number]][]} */ ([
     ['X8R8G8B8', [64, 32]], ['X8R8G8B8', [322, 200]], ['R5G6B5', [64, 32]],
-    ['R5G6B5', [322, 200]]]))
-{
-    test(`a back buffer of ${name}, ${size.join('x')}, locked every frame has the frame's picture`,
+    ['R5G6B5', [322, 200]], ['R5G6B5', [800, 600]]]))
+    for (const rust of [false, true])
+    {
+        test(`a back buffer of ${name}, ${size.join('x')}, locked every frame has the frame's`
+        + ` picture, drawn in ${rust ? 'Rust' : 'JavaScript'}`,
         { timeout: 60_000 }, async t=>{
             const { thread, openWorker } = graphicsThread({ frames: 'none' }, undefined,
                 { keeps: true });
@@ -37,7 +40,7 @@ for (const [name, size] of /** @type {[keyof typeof D3DFMT, [number, number]][]}
             const app = await createApp({
                 executable: d3d8FramesProgram({ frames: FRAMES, draws: 2, readsBack: true, size,
                     format: D3DFMT[name] }),
-                exitNotice: false, cpu: { cores: 1 },
+                exitNotice: false, cpu: { cores: 1 }, graphics: { rust },
                 device: { device, queue, screen, canvas, openWorker } });
             t.after(()=>app.dispose());
             await app.run();
@@ -50,6 +53,13 @@ for (const [name, size] of /** @type {[keyof typeof D3DFMT, [number, number]][]}
                 const pixel = packBits(D3DFMT[name], FRAMES - frame);
                 return wide ? pixel & 0xffffff : pixel | pixel << 16;
             }));
+            const of = ()=>app.debug.tables().find((/** @type {any} */ one)=>
+                one.name === 'graphics').metrics.drawnBy;
+            for (let look = 0; look < 500 && !of()?.startsWith('d3d8'); look++)
+            {
+                await setTimeout(20);
+            }
+            assert.equal(of(), `d3d8 in ${rust ? 'Rust' : 'JavaScript'}: 1`);
             const { asked, sent, shared, unused } = JSON.parse(JSON.stringify(app.diagnostics())
                 .match(/"readBack":({[^}]*"asked"[^}]*})/)?.[1] ?? '{}');
             const bytes = surfaceBytes(D3DFMT[name], ...size);
@@ -59,4 +69,4 @@ for (const [name, size] of /** @type {[keyof typeof D3DFMT, [number, number]][]}
             // no place there can be given, and it is asked for and sent the long way.
             assert.ok(asked <= 1 && shared >= (FRAMES - 1) * bytes, `${asked} ${sent} ${shared}`);
         });
-}
+    }

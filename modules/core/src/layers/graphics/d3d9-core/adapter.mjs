@@ -2352,6 +2352,7 @@ export function createProbeSync(device, compiledModule, width, height,
             images.api.takeTexture(id);
             spend(TAKEN, began);
         },
+        giveUp: images.api.giveUp,
         /** @param {number} id */
         releaseSurface(id){
             // A texture keeps the underlying image alive even after its
@@ -2405,8 +2406,10 @@ export function createProbeSync(device, compiledModule, width, height,
          *
          * @param {number} id @param {any} backend @param {number} w @param {number} h
          * @param {any} lockedTarget
+         * @param {(pixels: Uint8Array) => void} [consume]  given them where the card left them, to
+         *     read and write over till it returns; without it the answer has a copy
          */
-        readTarget(id, backend, w, h, lockedTarget){
+        readTarget(id, backend, w, h, lockedTarget, consume){
             settleOwed();
             const began = performance.now();
             // What was drawn goes in the submit of the copy out: the program waits for both.
@@ -2420,7 +2423,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const gpu = t.gpu;
             const mipLevel = t.level ?? 0;
             const read = frame.snapshot({ texture: gpu, mipLevel, layer: t.face ?? 0,
-                format: gpu.format, width: w, height: h });
+                format: gpu.format, width: w, height: h }, consume);
             frame.end();
             settled();
             const on = gpu === texture ? BACK : TARGETS;
@@ -2430,8 +2433,9 @@ export function createProbeSync(device, compiledModule, width, height,
             });
         },
         owed,
-        // Snapshot bytes are compact. Rust selects the native fast path or
-        // converts complete rows in the bounded texture scratch.
+        // Snapshot bytes are compact. They go as they are where the program's format is theirs;
+        // else Rust converts them by whole rows, laid over what was read of them, as the place
+        // the program's thread gave is for one write of all (`pixelsWritten`).
         writeTarget(/** @type {Uint8Array} */ pixels, /** @type {any} */ guest,
             /** @type {number} */ address, /** @type {any} */ { Format, Width, Height })
         {
@@ -2445,14 +2449,15 @@ export function createProbeSync(device, compiledModule, width, height,
             const room = core.texel_capacity();
             const step = Math.floor(room / stride);
             const storage = new Uint8Array(core.memory.buffer, core.texels(), room);
+            const laid = pitch <= stride ? pixels : new Uint8Array(pitch * Height);
             for (let y = 0; y < Height; y += step)
             {
                 const rows = Math.min(step, Height - y);
                 storage.set(pixels.subarray(y * stride, (y + rows) * stride));
                 const at = checked(core.target_pixels(Format, Width, rows, stride * rows));
-                guest.setBytes(address + y * pitch,
-                    new Uint8Array(core.memory.buffer, at, rows * pitch));
+                laid.set(new Uint8Array(core.memory.buffer, at, rows * pitch), y * pitch);
             }
+            guest.setBytes(address, laid.subarray(0, pitch * Height));
         },
         /**
          * @param {any} image @param {any} guest @param {number} address @param {number} wide

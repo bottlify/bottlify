@@ -5,6 +5,13 @@
  */
 
 import { HANDED } from '../internal/handed.js';
+import { textureBytes } from '../webgpu/ledger.js';
+
+/** A level the GPU has none of: read whole where it lies, whatever was handed over of it. Of the
+ * others 1 is one to upload and 2 one with a part to upload (`parts`). */
+const ANEW = 3;
+/** For how many submits no command read what the program let go of, before the GPU does too. */
+const IDLE = 60;
 
 // Hardware-facing part only. Wasm owns format, conversion, sampler and target decisions.
 const formats = [null, 'bgra8unorm', 'rgba8unorm', 'depth24plus-stencil8', 'rg16float',
@@ -104,7 +111,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
         const image = { id, width, height, d, gpu: null, view: null, kind, levels, faces,
             gpuLevels, autoGen, mipFilter,
-            usage, pool, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
+            usage, pool, fmt, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
             none: fmt === 1280070990,
             gpuFormat: meta[8], outputUnit: meta[12] ? core.converted_unit(meta[12]) : 0,
             unit: meta[10], block: meta[9], convert: meta[12], refs: 1, lod: 0,
@@ -293,7 +300,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         const layers = Math.max(1, t.d >> level);
         const start = base + y / block * pitch + x / block * unit;
         const length = (layers - 1) * slicePitch + (rows - 1) * pitch + row;
-        const has = handed(start, length);
+        const has = t.pending[face * t.levels + level] === ANEW ? HANDED.ALL
+            : handed(start, length);
         // An unwritten compressed block can decode to opaque black. Convert its
         // initial zeros once, preserving resident texels on every later partial upload.
         const place = face * t.levels + level;
@@ -1067,7 +1075,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const place = face * t.levels + level;
             const at = place * 4;
             const old = t.pending[place] === 2 ? t.parts : null;
-            const ptr = rect && t.pending[place] !== 1 && core.image_part(id, level,
+            const whole = t.pending[place] === 1 || t.pending[place] === ANEW;
+            const ptr = rect && !whole && core.image_part(id, level,
                 Number(fromTop), rect.left, rect.top, rect.right, rect.bottom,
                 old ? old[at] : 0, old ? old[at + 1] : 0,
                 old ? old[at + 2] : 0, old ? old[at + 3] : 0, Number(options.blockRows));
@@ -1083,8 +1092,29 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                     parts[at + i] = regionWords[ptr / 4 + i];
                 }
             }
-            t.pending[place] = ptr ? 2 : 1;
+            t.pending[place] = t.pending[place] === ANEW ? ANEW : ptr ? 2 : 1;
             t.dirty ||= level >= t.lod;
+        },
+        /**
+         * The GPU's copy of a texture goes, whose bytes the program's memory has: bound again, it
+         * is made and written from there. Not one read lately, drawn into, or with a surface held.
+         *
+         * @param {number} id
+         */
+        giveUp(id){
+            const t = images.get(id);
+            if (!t?.gpu || t.refs > 1 || t.depthOnly || t.usage & 3 || kept - t.read <= IDLE
+                || !options.readTexture)
+            {
+                return;
+            }
+            unlink(t);
+            destroyTexture(t.gpu);
+            t.gpu = t.view = t.srgbView = t.footprint = t.srgbFootprint = null;
+            t.base = 0;
+            t.sent?.fill(0);
+            t.pending.fill(ANEW);
+            t.dirty = true;
         },
         /**
          * @param {number} id @param {number} level @param {Uint8Array} bytes
@@ -1151,11 +1181,13 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
     }
     /**
-     * A device's images on the GPU by their kind, for a report: how many, how many a command read
-     * in the last sixty submits, and how many have a surface of theirs held.
+     * A device's images on the GPU by their kind, for a report, the heaviest first: how many and
+     * how much, how many a command read in the last sixty submits, how long ago the last of them
+     * was read, and how many have a surface of theirs held.
      */
     function held(){
-        /** @type {Map<string, number[]>} */
+        /** @type {Map<string, { count: number, bytes: number, lately: number, idle: number,
+         *     surfaced: number }>} */
         const kinds = new Map();
         for (const t of [...images.values(), ...surfaces.values()])
         {
@@ -1163,17 +1195,24 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 continue;
             }
-            const kind = `${t.format} ${t.gpu.width}x${t.gpu.height}m${t.gpuLevels - t.base}`
-                + ` pool ${t.pool} usage ${t.usage}`;
-            const counts = kinds.get(kind) ?? [0, 0, 0];
-            counts[0]++;
-            counts[1] += Number(kept - t.read <= 60);
-            counts[2] += Number(t.refs > 1);
-            kinds.set(kind, counts);
+            const { width, height } = t.gpu, levels = t.gpuLevels - t.base;
+            const kind = `${t.format} ${width}x${height}m${levels} of D3DFORMAT ${t.fmt}, pool ${
+                t.pool}, usage ${t.usage}`;
+            const one = kinds.get(kind)
+                ?? { count: 0, bytes: 0, lately: 0, idle: Infinity, surfaced: 0 };
+            const idle = kept - t.read;
+            one.count++;
+            one.bytes += textureBytes({ format: t.format, mipLevelCount: levels,
+                size: extent(t, t.base, 1), dimension: t.kind === 4 ? '3d' : '2d' });
+            one.lately += Number(idle <= IDLE);
+            one.idle = Math.min(one.idle, idle);
+            one.surfaced += Number(t.refs > 1);
+            kinds.set(kind, one);
         }
-        const most = [...kinds].sort((a, b)=>b[1][0] - a[1][0]).slice(0, 12);
-        return `a device holds ${most.map(([kind, [count, lately, surfaced]])=>
-            `${kind}: ${count}, read lately ${lately}, by a surface ${surfaced}`).join(', ')
+        const heaviest = [...kinds].sort((a, b)=>b[1].bytes - a[1].bytes).slice(0, 16);
+        return `a device holds ${heaviest.map(([kind, one])=>`${kind}: ${one.count} ${
+            (one.bytes / 2 ** 20).toFixed(1)} MB, read lately ${one.lately}, the last ${one.idle
+        } submits ago, by a surface ${one.surfaced}`).join('; ')
             || 'no image'}`;
     }
     function dispose(){
