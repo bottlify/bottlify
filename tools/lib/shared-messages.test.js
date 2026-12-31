@@ -40,3 +40,32 @@ test('a message past a thread\'s set-up throws where it is sent; a set-up goes',
         port2.close();
     }
 });
+
+test('what sets up a page that holds no run goes once to a port, and only as it is', ()=>{
+    const { port1, port2 } = new MessageChannel();
+    const other = new MessageChannel();
+    const clock = new Uint8Array(MEMORY.buffer, 0, 64);
+    const run = { type: 'run', ram: MEMORY, controls: MEMORY.buffer, keeperAt: 0, leaving: 0,
+        leavingAt: 0, sleepsAt: 0 };
+    try
+    {
+        for (const message of [run, { type: 'clock', clock }, { type: 'meter', clock },
+            { type: 'sound', output: { ram: MEMORY } }, { memory: { ram: MEMORY }, session: 1 }])
+        {
+            assert.doesNotThrow(()=>port1.postMessage(message));
+            assert.throws(()=>port1.postMessage(message), /sets no thread up/, 'a second time');
+            assert.doesNotThrow(()=>other.port1.postMessage(message), 'another thread');
+        }
+        assert.throws(()=>port2.postMessage({ ...run, frame: 1 }), /sets no thread up/);
+        assert.throws(()=>port2.postMessage({ type: 'run', ram: MEMORY }), /sets no thread up/);
+        assert.throws(()=>port2.postMessage({ type: 'clock', clock, at: 5 }), /sets no thread up/);
+        assert.throws(()=>port2.postMessage({ memory: { ram: MEMORY } }), /sets no thread up/);
+    }
+    finally
+    {
+        for (const port of [port1, port2, other.port1, other.port2])
+        {
+            port.close();
+        }
+    }
+});

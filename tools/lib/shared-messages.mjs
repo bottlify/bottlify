@@ -39,16 +39,42 @@ const SET_UPS = [
         && Array.isArray(message.result) && message.result.every((/** @type {any} */ one)=>
         one instanceof SharedArrayBuffer || one instanceof ArrayBuffer)],
     ['the page\'s log keeper joining its link', message=>message.type === 'join'],
-    ['the run\'s memory, its frame clock and its sound told once to the log keeper of a page that'
-        + ' holds none of them, on a port of theirs', message=>message.type === 'run'
-        || message.type === 'clock' || message.type === 'sound'],
-    ['the clock such a page reads, told once to its log keeper', message=>message.type === 'meter'],
-    ['the sound output such a page\'s audio thread mixes, told it once by the log keeper',
-        message=>message.memory?.ram !== undefined],
     // Its pages are the run's in a process, whose messages `rust-forming.itest.js` looks through.
     ['the program\'s memory where it is no run\'s: the package\'s machine in a test',
         message=>typeof message.batch === 'number' && message.ram !== undefined],
 ];
+
+/**
+ * What sets up the threads of a page that holds none of the run's memory (`isolatePage`), by the
+ * very fields each has, for a name as short as `run` says little: once to a port, a second is a
+ * message a run sends again and again. The log keeper is told the run, its clock and its sound on
+ * a port of its own, and the clock the page reads; it hands the sound on to the audio thread.
+ * @type {[string, string | undefined, string[]][]}  what it is, its `type`, its other fields
+ */
+const ONCE = [
+    ['run', 'run', ['ram', 'controls', 'keeperAt', 'leaving', 'leavingAt', 'sleepsAt']],
+    ['clock', 'clock', ['clock']],
+    ['sound', 'sound', ['output']],
+    ['meter', 'meter', ['clock']],
+    ['output', undefined, ['memory', 'session']],
+];
+
+/** What of `ONCE` each port was sent. @type {WeakMap<object, Set<string>>} */
+const sent = new WeakMap();
+
+/** Whether `message` is one of `ONCE` and `port`'s first. @param {any} message @param {object} port */
+function isFirst(message, port){
+    const fields = Object.keys(message).filter(field=>field !== 'type').sort().join();
+    const what = ONCE.find(([, type, its])=>message.type === type && [...its].sort().join()
+        === fields)?.[0];
+    const before = sent.get(port) ?? new Set();
+    if (what === undefined || before.has(what))
+    {
+        return false;
+    }
+    sent.set(port, before.add(what));
+    return true;
+}
 
 /** The deepest a message is looked into. */
 const DEPTH = 6;
@@ -87,10 +113,13 @@ export function sharedIn(value, at = 'message', depth = 0){
     return null;
 }
 
-/** Throws for a message that carries shared memory and sets no thread up. @param {any} message */
-export function checkMessage(message){
+/**
+ * Throws for a message that carries shared memory and sets no thread up.
+ * @param {any} message @param {object} [port]  what it is sent to
+ */
+export function checkMessage(message, port = {}){
     const found = sharedIn(message);
-    if (found !== null && !SET_UPS.some(([, is])=>is(message)))
+    if (found !== null && !SET_UPS.some(([, is])=>is(message)) && !isFirst(message, port))
     {
         throw new Error(`${found} is shared memory in a message that sets no thread up: name where`
             + ' it lies by numbers (tools/lib/shared-messages.mjs)');
@@ -105,7 +134,7 @@ export function watchSharedMessages(){
         of.postMessage = looked;
         /** @this {any} @param {any} message @param {any} transfer */
         function looked(message, transfer){
-            checkMessage(message);
+            checkMessage(message, this);
             return postMessage.call(this, message, transfer);
         }
     }
