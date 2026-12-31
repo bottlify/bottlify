@@ -241,7 +241,7 @@ test('a report leaves out the one figure whose page is out, and tells the rest',
     // Entered through the host, whose counts lie in the program's memory.
     libraries['KERNEL32.dll'].InitializeCriticalSection.handler([0x1000]);
     libraries['KERNEL32.dll'].EnterCriticalSection.handler([0x1000]);
-    const core = await assembleModules({}, [{ ...win32Module, requires: [], config: undefined,
+    const core = await assembleModules({}, [{ ...win32Module, requires: [],
         create: async()=>({}), dispose: async()=>{} }]);
     const [before] = core.diagnostics();
     assert.equal(before.metrics?.criticalSections.entered, 1);
