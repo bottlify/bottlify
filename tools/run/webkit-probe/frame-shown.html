@@ -1,0 +1,227 @@
+<!doctype html>
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public License, version 2.0:
+  https://mozilla.org/MPL/2.0/
+
+  What a browser keeps to show the frames of a canvas: regions the size of a frame in the tab's
+  memory map, which no object of the page accounts for. The page clears a canvas to a new colour
+  again and again and does nothing else, the way chosen by the address. It cannot read its own
+  process, so count the regions outside: once the title says "count now", ten seconds in.
+
+  ?way=offscreen  WebGPU on the page's canvas given to a worker, as the engine shows
+  ?way=bitmap     WebGPU on a canvas of the worker's own, transferToImageBitmap, and the page puts
+                  it on a `bitmaprenderer` canvas
+  ?way=page       WebGPU on the page's canvas, by the page
+  ?way=nothing    the canvas stands, no frame is drawn: what the others are held against
+  &width= &height=  the canvas in pixels (1920, 1200)
+  &pace=timer     a frame every 1/60 s by the clock, as a program presents (as it is)
+  &pace=screen    a frame for each requestAnimationFrame
+  &pace=one       of `bitmap`: no frame before the page has shown the one before
+  &hz=N           frames a second of `timer` (60)
+  &resize=1       800x600 first, and the size asked after five seconds: is the old one let go of
+
+  `window.answer` and the page say how many frames were drawn and shown, and how many the page had
+  not shown yet at most. One file.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shown frame probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; }
+  a { display: block; margin: 0 0 4px; }
+  canvas { width: 480px; height: 300px; border: 1px solid; }
+</style>
+</head>
+<body>
+<h1>Shown frame probe</h1>
+<pre id="out"></pre>
+<div id="ways"></div>
+<script type="module">
+const asked = new URLSearchParams(location.search);
+const number = (name, otherwise)=>Number(asked.get(name) ?? otherwise);
+const out = document.getElementById('out');
+const say = line=>{
+    out.textContent += `${line}\n`;
+};
+const WAYS = ['way=nothing', 'way=offscreen', 'way=offscreen&width=640&height=400',
+    'way=offscreen&pace=screen', 'way=offscreen&resize=1', 'way=bitmap', 'way=bitmap&pace=one',
+    'way=page'];
+
+/** Clears a canvas to a new colour at each call, in one function: its text is the worker's too. */
+async function drawer(canvas){
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter)
+    {
+        throw new Error('no WebGPU adapter here');
+    }
+    const device = await adapter.requestDevice();
+    const context = canvas.getContext('webgpu');
+    context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(),
+        alphaMode: 'opaque' });
+    let k = 0;
+    return (width, height)=>{
+        if (canvas.width !== width || canvas.height !== height)
+        {
+            canvas.width = width;
+            canvas.height = height;
+        }
+        const encoder = device.createCommandEncoder();
+        encoder.beginRenderPass({ colorAttachments: [{
+            view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store',
+            clearValue: [k++ % 60 / 60, 0.3, 0.5, 1] }] }).end();
+        device.queue.submit([encoder.finish()]);
+    };
+}
+
+/** Calls `frame` as it is asked to, from now on: each is due by the clock, none made up for. */
+function paced(pace, hz, frame){
+    if (pace === 'screen')
+    {
+        const next = ()=>{
+            frame();
+            requestAnimationFrame(next);
+        };
+        requestAnimationFrame(next);
+        return;
+    }
+    let due = performance.now();
+    const next = ()=>{
+        frame();
+        due = Math.max(due + 1000 / hz, performance.now());
+        setTimeout(next, due - performance.now());
+    };
+    next();
+}
+
+/** The worker's own: `canvas` where the page's was given, else one here and its bitmaps sent. */
+async function drawsThere(data){
+    const { canvas, pace, hz } = data;
+    let { width, height } = data;
+    const own = canvas ?? new OffscreenCanvas(width, height);
+    const draw = await drawer(own);
+    let waiting = 0;
+    let drawn = 0;
+    let most = 0;
+    onmessage = ({ data: said })=>{
+        if (said.size)
+        {
+            [width, height] = said.size;
+        }
+        else
+        {
+            waiting--;
+            pace === 'one' && frame();
+        }
+    };
+    const frame = ()=>{
+        draw(width, height);
+        drawn++;
+        if (!canvas)
+        {
+            const bitmap = own.transferToImageBitmap();
+            waiting++;
+            most = Math.max(most, waiting);
+            postMessage({ bitmap }, [bitmap]);
+        }
+    };
+    setInterval(()=>postMessage({ drawn, most }), 500);
+    pace === 'one' ? frame() : paced(pace, hz, frame);
+}
+
+const way = asked.get('way');
+if (way === null)
+{
+    say('choose one, count the tab\'s regions the size of a frame once the title says so');
+    for (const one of WAYS)
+    {
+        const link = document.createElement('a');
+        link.href = `?${one}`;
+        link.textContent = link.getAttribute('href');
+        document.getElementById('ways').append(link);
+    }
+}
+else
+{
+    const wanted = [number('width', 1920), number('height', 1200)];
+    const first = asked.get('resize') === '1' ? [800, 600] : wanted;
+    const [pace, hz] = [asked.get('pace') ?? 'timer', number('hz', 60)];
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = first;
+    document.body.append(canvas);
+    const answer = globalThis.answer = { way, pace, hz, size: wanted, drawn: 0, shown: 0, most: 0,
+        failed: null };
+    const failed = e=>{
+        answer.failed = String(e?.message ?? e);
+        say(`failed: ${answer.failed}`);
+        document.title = 'Failed';
+    };
+    let resize = ()=>{};
+    try
+    {
+        if (way === 'page')
+        {
+            const draw = await drawer(canvas);
+            let size = first;
+            resize = ()=>{
+                size = wanted;
+            };
+            paced(pace, hz, ()=>{
+                draw(...size);
+                answer.drawn++;
+            });
+        }
+        else if (way === 'offscreen' || way === 'bitmap')
+        {
+            const text = `${drawer}\n${paced}\n${drawsThere}
+                onmessage = ({ data })=>drawsThere(data).catch(e=>postMessage({
+                    failed: String(e?.message ?? e) }));`;
+            const worker = new Worker(URL.createObjectURL(new Blob([text],
+                { type: 'text/javascript' })));
+            worker.onerror = failed;
+            const shows = way === 'bitmap' ? canvas.getContext('bitmaprenderer') : null;
+            worker.onmessage = ({ data })=>{
+                if (data.bitmap)
+                {
+                    // Taken as the screen is about to show, as a page would.
+                    requestAnimationFrame(()=>{
+                        shows.transferFromImageBitmap(data.bitmap);
+                        answer.shown++;
+                        worker.postMessage({ shown: true });
+                    });
+                    return;
+                }
+                data.failed ? failed(data.failed) : Object.assign(answer, data);
+            };
+            const given = shows ? null : canvas.transferControlToOffscreen();
+            worker.postMessage({ canvas: given, width: first[0], height: first[1], pace, hz },
+                given ? [given] : []);
+            resize = ()=>worker.postMessage({ size: wanted });
+        }
+        else if (way !== 'nothing')
+        {
+            throw new Error(`no way ${way}`);
+        }
+        const bytes = wanted[0] * wanted[1] * 4;
+        say(`${location.search}: a frame is ${wanted.join('x')}x4 = ${bytes} bytes,`
+            + ` ${(bytes / 2 ** 20).toFixed(1)} MB`);
+        setTimeout(()=>resize(), 5000);
+        setTimeout(()=>{
+            document.title = answer.failed ? 'Failed' : 'count now';
+        }, 10000);
+        const line = document.createElement('p');
+        document.body.append(line);
+        setInterval(()=>{
+            line.textContent = `${answer.drawn} drawn${way === 'bitmap' ? `, ${answer.shown} shown,`
+                + ` ${answer.most} waiting at most` : ''}`;
+        }, 500);
+    }
+    catch (e){
+        failed(e);
+    }
+}
+</script>
+</body>
+</html>
