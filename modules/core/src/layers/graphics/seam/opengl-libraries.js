@@ -80,6 +80,7 @@ export function createOpenglLibraries(services){
             const placed = bits=>
                 /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
                 builder=>{
+                    // cold: as the library is placed
                     const trap = builder.register({ ...entry, code: undefined, long: undefined,
                         convention: 'stdcall', lastError: false });
                     const code = glCommandCode(0, 0, name, bits);
@@ -94,6 +95,7 @@ export function createOpenglLibraries(services){
         const answered = bits=>
             /** @param {CodeBuilder} builder */
             builder=>{
+                // cold: as the library is placed
                 const trap = builder.register({ ...glGetError, code: undefined, long: undefined,
                     convention: 'stdcall', lastError: false });
                 const { code, host } = /** @type {CompiledGuestCode} */ (
