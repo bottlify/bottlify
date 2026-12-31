@@ -271,7 +271,6 @@ export function plain(value, within = new Set()){
  * @param {ServeDeps} deps
  */
 export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, now, deliver }){
-    const adapters = gpu ?? /** @type {any} */ (globalThis.navigator)?.gpu;
     const clock = now ?? (()=>performance.now());
     const contextOf = screenOf ?? ((/** @type {any} */ canvas)=>canvas.getContext('webgpu'));
     /** @type {any} */
@@ -460,6 +459,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      */
     /** @param {{ gpuAdapter?: 'software' }} options */
     const openDevice = async options=>{
+        // Not before a device is wanted here: in Safari a thread that only reads it has a thread
+        // and a queue of its own in the graphics process, and most runs draw in another.
+        const adapters = gpu ?? /** @type {any} */ (globalThis.navigator)?.gpu;
         if (!adapters)
         {
             throw Object.assign(new Error('this worker exposes no navigator.gpu, so there '
