@@ -605,6 +605,13 @@ export function createMemoryModule(){
                     }
                 },
                 /**
+                 * Whether a page of [from, to) is lent and read in place still, so that
+                 * `unback` of it would wait for the reader.
+                 *
+                 * @param {number} from @param {number} to
+                 */
+                isRead: (from, to)=>live() && holds.isRead(from, to - from),
+                /**
                  * The program's word about its memory (the cpu layer's `hint`), a page
                  * of the range lent in place read out first where contents may go.
                  *
@@ -1090,6 +1097,28 @@ export function createMemoryModule(){
                     into.words = shared;
                     into.at = at / 4;
                     return true;
+                },
+                /**
+                 * Where [address, address + length) starts in the run's memory, by the number
+                 * of its 32-bit word, for code that writes there by place: checked, taken from
+                 * whoever reads it and made this thread's as one write is, and good until the
+                 * call of the host it is asked in ends. What was written is told by `adopt`.
+                 * -1 where the range is not whole within one frame of a memory of the run's.
+                 *
+                 * @param {number} address  4-aligned @param {number} length
+                 * @returns {number}
+                 */
+                wordToWrite: (address, length)=>{
+                    const whole = wholeAddress(address);
+                    if (!live() || /** @type {any} */ (cpu).ramInRun() !== true || whole % 4 !== 0
+                        || whole % FRAME + length > FRAME || sharedWords(0) === null)
+                    {
+                        return -1;
+                    }
+                    const at = atomicDestination(whole, length);
+                    const shared = sharedWords(at + length);
+                    return shared !== null && within(shared, at, length)
+                        ? (shared.byteOffset + at) / 4 : -1;
                 },
                 /**
                  * The dword at `address` replaced by `value` if it is `expected`, as

@@ -24,21 +24,38 @@ const keepLargest = areas=>{
 };
 
 /**
- * What of the program's space lies in memory, by whose it is. `slack` is what lies beside every
- * block: freed and kept, or the rest of a frame. cold: for a report
+ * What the slabs of the small blocks hold, by bytes (`guest-heap.js`): the program's cells, those
+ * in the caches, those free, and how many slabs give out less than a quarter.
  *
- * @param {{ regions: { name: string, base: number, size: number, kind: string }[],
- *     blockAbove: (address: number) => { address: number, capacity: number, owner: any } | null,
- *     inMemory: (from: number, to: number) => number }} given  the regions apart from each other
- * @returns {{ bytes: number, slack: number, kinds: Record<string, number>, areas: Area[] }}
+ * @typedef {{ slabs: number, bytes: number, live: number, cached: number, free: number,
+ *     sparse: number }} Cells
  */
-export function guestHeld({ regions, blockAbove, inMemory }){
+
+/**
+ * @typedef {{ regions: { name: string, base: number, size: number, kind: string }[],
+ *     blockAbove: (address: number) => { address: number, capacity: number, size: number,
+ *         owner: any } | null,
+ *     inMemory: (from: number, to: number) => number, reserve: number, cells: Cells | null
+ * }} Given  the regions apart from each other
+ */
+
+/**
+ * What of the program's space lies in memory, by whose it is. `slack` is what lies beside every
+ * block: `reserve`, the frames a heap keeps for its next blocks, and the rest of others' frames.
+ * `asked` is what the heaps' own blocks were asked for. cold: for a report
+ *
+ * @param {Given} given
+ * @returns {{ bytes: number, slack: number, reserve: number, asked: number, cells: Cells | null,
+ *     kinds: Record<string, number>, areas: Area[] }}
+ */
+export function guestHeld({ regions, blockAbove, inMemory, reserve, cells }){
     /** @type {Record<string, number>} */
     const kinds = {};
     /** @type {Area[]} */
     const areas = [];
     let bytes = 0;
     let slack = 0;
+    let asked = 0;
     /** @param {string} kind @param {string} what @param {number} from @param {number} to */
     const add = (kind, what, from, to)=>{
         const held = inMemory(from, to);
@@ -75,6 +92,7 @@ export function guestHeld({ regions, blockAbove, inMemory }){
         {
             const from = Math.max(block.address, base);
             const to = Math.min(block.address + block.capacity, end);
+            asked += to > from && typeof block.owner === 'number' ? block.size : 0;
             named += to > from
                 ? add(ownerName(block.owner), ownerName(block.owner), from, to) : 0;
         }
@@ -83,5 +101,5 @@ export function guestHeld({ regions, blockAbove, inMemory }){
     }
     keepLargest(areas);
     // cold: a report asks for it
-    return { bytes, slack, kinds, areas };
+    return { bytes, slack, reserve, asked, cells, kinds, areas };
 }

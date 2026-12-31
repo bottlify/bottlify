@@ -317,7 +317,6 @@
      "destroyContext modules/core/src/layers/win32/gdi32/functions.js": 63.7,
      "dibSurface modules/core/src/layers/graphics/gdi/dib.js": 448,
      "drawnFormOf modules/core/src/layers/win32/gdi32/drawing.js": 25.8,
-     "enterRegion modules/cork/src/emit/module.js": 67,
      "expandRow modules/core/src/layers/graphics/webgpu/internal/presenter.js": 54.2,
      "flushPending modules/core/src/layers/graphics/webgpu/internal/presenter.js": 82.6,
      "fromWord modules/core/src/layers/graphics/gdi/surface.js": 37.9,
@@ -360,7 +359,9 @@
     },
     "sometimes": {
      "compact cellar/src/keeper.js": 3.71,
+     "enterRegion modules/cork/src/emit/module.js": 67,
      "expand16 modules/core/src/layers/graphics/gdi/surface.js": 3.96,
+     "js-to-wasm:iii:i wasm": 26.8,
      "keep modules/core/src/process/given-pages.js": 3.71,
      "longNow cellar/src/pages.js": 7.88,
      "mapped modules/core/src/layers/win32/gdi32/functions.js": 9.08,

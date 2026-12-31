@@ -476,6 +476,14 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             }
         },
         /**
+         * Whether a lend reads the range where it lies still: asked by who can do without its
+         * pages for now, rather than wait for that.
+         *
+         * @param {number} address @param {number} length
+         */
+        isRead: (address, length)=>tail !== head && held(address, length)
+            && readBy(address, length) >= 0,
+        /**
          * What a thread that waits for pages does at each look: the readers told of every lend,
          * and the ranges read by now opened, which lets their pages go - nobody else opens them.
          * Whether some are still read.

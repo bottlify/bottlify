@@ -2385,7 +2385,7 @@
   "recordConstants: arrow handed over": 1,
   "releasePalettes: cleared": 1,
   "releasePalettes: set or map walked": 1,
-  "resetState: cleared": 2,
+  "resetState: cleared": 1,
   "scissor: object answered": 1,
   "scissor: spread": 2,
   "solidBlock: spread": 3,
@@ -2396,7 +2396,6 @@
   "streamsOf: arrow handed over": 2,
   "streamsOf: spread": 1,
   "targetPixels: object answered": 2,
-  "teardown: cleared": 1,
   "white: object answered": 1,
   "wholeOf: object answered": 1
  },
@@ -2461,8 +2460,6 @@
   "(anonymous): arrow handed over": 1,
   "(anonymous): object answered": 2,
   "displayModes: arrow handed over": 4,
-  "refreshRatesOf: arrow handed over": 2,
-  "refreshRatesOf: spread": 3,
   "registryMode: object answered": 1
  },
  "modules/core/src/layers/graphics/seam/d3d-common.js": {
@@ -5294,9 +5291,7 @@
   "debugCallback: object answered": 1,
   "debugCallback: spread": 1,
   "deliver: object answered": 1,
-  "glObjectLabel: key taken off": 1,
-  "glPopDebugGroup: spread": 1,
-  "glPushDebugGroup: spread": 1
+  "glObjectLabel: key taken off": 1
  },
  "modules/core/src/layers/graphics/opengl/texture-copy.js": {
   "copyFormatOf: object answered": 4,
@@ -6839,15 +6834,12 @@
  },
  "modules/core/src/layers/win32/kernel32/guest-heap.js": {
   "(anonymous): arrow handed over": 1,
-  "(anonymous): object answered": 1,
   "allocBody: list answered": 1,
   "allocBody: spread": 4,
   "blockOfCell: object answered": 1,
   "callocCode: spread": 3,
   "classesOf: arrow handed over": 1,
-  "destroyHeap: arrow handed over": 1,
   "destroyHeap: key taken off": 1,
-  "destroyHeap: set or map walked": 1,
   "freeBody: list answered": 1,
   "freeBody: spread": 3,
   "freeCode: spread": 2,
@@ -6865,10 +6857,8 @@
   "msizeCode: spread": 2,
   "placement: object answered": 1,
   "reallocCode: spread": 2,
-  "releaseIfEmpty: key taken off": 2,
   "resizeBody: list answered": 1,
   "resizeBody: spread": 1,
-  "scanCells: set or map walked": 1,
   "sizeBody: list answered": 1,
   "wrap: object answered": 1,
   "writeControl: arrow handed over": 1
@@ -11183,7 +11173,6 @@
  },
  "modules/cork/src/runtime/standing-region.js": {
   "(anonymous): object answered": 1,
-  "(anonymous): taken apart": 1,
   "sourcesOf: arrow handed over": 1
  },
  "modules/cork/src/emit/register-values.js": {

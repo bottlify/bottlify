@@ -154,6 +154,18 @@ test('a store that waits on a held page is counted with how long it waited and b
     assert.deepEqual(lost, []);
 });
 
+test('who can do without a range for now is told if it is read, and waits for none', ()=>{
+    const holds = createPageHolds({ close: ()=>true, open: ()=>{}, lost: ()=>{},
+        held: (address, length)=>address < 0x3000 && address + length > 0x1000 });
+    const { reader, lend } = lendsReader();
+    reader.claim = ()=>assert.fail('nothing is claimed');
+    assert.equal(holds.isRead(0x1000, 0x1000), false, 'before anything is held');
+    lend(0x1000, 0x2000);
+    assert.ok(holds.hold(0x1000, 0x2000, reader));
+    assert.deepEqual([holds.isRead(0, 0x1000), holds.isRead(0, 0x10000),
+        holds.isRead(0x2000, 0x1000), holds.isRead(0x3000, 0x1000)], [false, true, true, false]);
+});
+
 test('a store whose reader never finishes is said, by what it was and where it was made', ()=>{
     /** @type {string[]} */
     const lost = [];

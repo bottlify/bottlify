@@ -205,6 +205,8 @@ export const WAIT_IN_GUEST = Symbol('a wait in the guest');
  *           them every wait is the host's.
  * @property {(address: number) => void} [queuedWord]  Keeps the word at `address` saying how
  *     many routines the process's threads have queued (`apc.js`, `mirror`).
+ * @property {{ note: (name: string, args: number[], table: number) => void }} [refusals]
+ *           Told of each call the guest did not answer by the words (`guest-refusals.js`).
  * @property {boolean} [handleWords]  false: no table of handle words, so every
  *           wait, mutex release and event set or reset is the host's -- the
  *           second path the guest's answers are gated against.
@@ -975,7 +977,10 @@ export function createThreadingFunctions(host){
         const trap = builder.register(`KERNEL32.dll!${name}`, {
             ...given,
             /** @param {number[]} args */
-            handler: args=>given.handler(args),
+            handler: args=>{
+                handleWords && host.refusals?.note(name, args, handleWords);
+                return given.handler(args);
+            },
         });
         const words = placedTable();
         const allocateCode = host.allocateCode ?? host.allocate;

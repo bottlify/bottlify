@@ -759,5 +759,11 @@ test('whose the program\'s pages are is said by kind and by its largest areas', 
         areas: [{ what: 'heaps', at: 0x400000, bytes: 6 * MB, held: 5 * MB }] }),
     'the program\'s memory by owner: 9.0 MB; heaps 5.0 MB, image 3.0 MB, held for no block'
         + ' 1.0 MB; the largest heaps at 0x400000 5.0 MB of 6.0 MB');
+    assert.match(describeGuestHeld({ bytes: 9 * MB, slack: 3 * MB, reserve: 2 * MB, asked: 4 * MB,
+        cells: { slabs: 64, bytes: MB, live: MB / 2, cached: MB / 8, free: MB / 4, sparse: 3 },
+        kinds: { heaps: 5 * MB }, areas: [] }), new RegExp('heaps 5.0 MB, freed, kept for the next'
+        + ' blocks 2.0 MB, held for no block 1.0 MB; the heaps\' blocks were asked for as 4.0 MB;'
+        + ' the guest heap\'s 64 slabs: 0.5 MB live, 0.1 MB in its caches, 0.3 MB free, 0.1 MB no'
+        + ' cell\'s, 3 slabs less than a quarter live; the largest'));
     assert.match(describeGuestHeld(null), /not measured/);
 });

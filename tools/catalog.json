@@ -3063,6 +3063,15 @@
    ]
   },
   {
+   "path": "tools/lib/rust-wasm.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Rust compiled for the run's memory of either width: the one compiler and flags",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/common.mjs",
    "category": "lib",
    "kind": "library",

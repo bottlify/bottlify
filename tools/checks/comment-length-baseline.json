@@ -617,7 +617,7 @@
  "modules/core/src/layers/win32/kernel32/format-message.js": 1,
  "modules/core/src/layers/win32/kernel32/fpu-context.js": 2,
  "modules/core/src/layers/win32/kernel32/guest-heap-long.js": 2,
- "modules/core/src/layers/win32/kernel32/guest-heap.js": 8,
+ "modules/core/src/layers/win32/kernel32/guest-heap.js": 7,
  "modules/core/src/layers/win32/kernel32/heap.js": 25,
  "modules/core/src/layers/win32/kernel32/inguest.js": 3,
  "modules/core/src/layers/win32/kernel32/ini-mapping.js": 2,

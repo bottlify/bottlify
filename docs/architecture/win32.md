@@ -282,7 +282,9 @@ sequenceDiagram
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
-  initialisation, SLists, the heap's small blocks (up to 1 KiB), and events,
+  initialisation, SLists, the heap's small blocks (up to 1 KiB; the caches
+  they come from are filled by [Rust](../../modules/core/src/layers/win32/kernel32/heap-rust/lib.rs)
+  over the run's memory), and events,
   mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
   SetEvent and ResetEvent change it and a wait on it alone (WaitForSingleObject,
   WaitForMultipleObjects of one handle, and their Ex forms) takes a signalled one with
