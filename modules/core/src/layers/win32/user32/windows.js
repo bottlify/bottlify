@@ -6540,6 +6540,16 @@ export function createWindowFunctions(host){
         {
             return true;
         }
+        return pressActivates(entry, record, top, thread);
+    };
+    /**
+     * Apart from what every message taken goes through: an answer that is waited for holds what
+     * this was given, in an object made at each call.
+     *
+     * @param {any} entry @param {any} record  the window pressed @param {any} top  over it
+     * @param {unknown} thread @returns {boolean | Promise<boolean>}
+     */
+    const pressActivates = (entry, record, top, thread)=>{
         const hit = (entry.message >>> 0) >= WM_MOUSEMOVE ? HTCLIENT : entry.wParam & 0xffff;
         return andThen(send(record.hwnd, WM_MOUSEACTIVATE, top.hwnd,
             ((entry.message & 0xffff) << 16 | hit) >>> 0, thread), answer=>{
