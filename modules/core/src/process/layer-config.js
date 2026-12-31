@@ -29,8 +29,7 @@ import {
  * @param {Promise<number>} answer @param {number} deadline @param {() => number} now
  */
 async function noSooner(answer, deadline, now){
-    // cold: a frame the device and the display both hold.
-    const value = await answer;
+    const value = await answer; // cold: a frame both the device and the display hold
     const left = deadline - now();
     if (left > 0)
     {

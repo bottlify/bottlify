@@ -289,7 +289,7 @@ function seamed(options = {}){
         // wait answered at once, counted by the queue.
         refresh: ()=>refreshOf(options.screen ?? { refresh: undefined }),
         waitUntil: options.paced ? (/** @type {number} */ deadline,
-            /** @type {number} */ hr)=>hr : undefined,
+            /** @type {number | Promise<number>} */ hr)=>hr : undefined,
         windowClientSize,
         windowShown: options.windowShown,
         /** @param {string} api @param {string} detail */

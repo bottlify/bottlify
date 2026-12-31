@@ -882,7 +882,7 @@ test('a Direct3D 8 Present is paced by the device presenting, not by the device 
         memory: box.services,
         screen: ()=>({ width: 640, height: 480, bitsPerPixel: 32 }),
         now: ()=>clock,
-        waitUntil: (/** @type {number} */ deadline, /** @type {number} */ hr)=>{
+        waitUntil: (/** @type {number} */ deadline, /** @type {any} */ hr)=>{
             clock = Math.max(clock, deadline);
             return hr;
         },
