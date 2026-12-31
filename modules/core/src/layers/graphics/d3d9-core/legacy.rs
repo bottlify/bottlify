@@ -273,8 +273,9 @@ impl Batch<'_> {
         self.make_room(1, Self::UNIFORM_ROOM + elements * 6);
         let index = if let Some((as_list, each)) = listed(kind, &self.numeric.render) {
             topology = as_list;
-            vertices = elements * each;
-            self.triangle_list(kind, each, elements, read)?
+            let (at, count) = self.list(kind, each, elements, |i| Some(read(i)))?;
+            vertices = count;
+            at
         } else {
             let at = self.reserve(vertices, 1)?;
             for i in 0..vertices {

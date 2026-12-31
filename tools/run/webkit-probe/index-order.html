@@ -89,10 +89,13 @@ async function measure(frames, say){
     const TAIL = PAST + RANGE;
     const indexBuffer = ()=>device.createBuffer({ size: TAIL + RANGE, usage: 0x10 | 0x08 });
     const read = device.createBuffer({ size: row * size, usage: 0x01 | 0x08 });
+    const source = device.createBuffer({ size: RANGE, usage: 0x04 | 0x08 });
+    queue.writeBuffer(source, 0, whole);
 
     /** One frame's draws from `buffer` at `at`, as a command buffer not submitted yet. */
     const encoded = (buffer, at, how = {})=>{
         const encoder = device.createCommandEncoder();
+        how.first?.(encoder);
         const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(),
             loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
         pass.setPipeline(pipeline);
@@ -225,6 +228,13 @@ async function measure(frames, say){
                 await smallDrawn(buffer);
                 queue.submit([encoded(buffer, 0, { before: k=>queue.writeBuffer(buffer,
                     k * PER_DRAW * 4, whole, k * PER_DRAW, PER_DRAW) })]);
+            } },
+        // The Direct3D in Rust moves a buffer still to be drawn from to another by such copies.
+        { name: 'g) as e, the larger one copied there by the GPU at the head of the submit',
+            frame: async buffer=>{
+                await smallDrawn(buffer);
+                queue.submit([encoded(buffer, 0, { first: encoder=>encoder.copyBufferToBuffer(
+                    source, 0, buffer, 0, RANGE) })]);
             } },
     ];
     const rows = [];

@@ -330,8 +330,9 @@ A buffer has the GPU's memory once something is written into it or drawn from it
 discarded gives its own back (`idle_buffer`) for the next of that size, and one nobody asks for in
 sixty submits goes; drawn from again, it is written from the mirror.
 
-A draw by indices is made where some of them are past a stream's end, as Direct3D's own are; one of
-none but such is left out and said. Triangles filled as lines or points are drawn as lists of
+The GPU is given no index past the vertices of a stream: Safari loses the draws after it in the pass
+with it. The primitives that name one are left out and the others drawn as a list (`list` in lib.rs);
+a draw of none but such is left out and said. Triangles filled as lines or points are drawn as lists of
 their edges or corners.
 
 Vertex Shader 3.0 TEXLDL reads s0..s3 from D3D9 stages 257..260. Rust maps

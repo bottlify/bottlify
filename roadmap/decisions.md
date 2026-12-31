@@ -3794,3 +3794,10 @@ only the stream, whose copy WebKit still keeps, but the move makes the save whol
 thread that was gone is dropped by a later run's first save, once an hour old, as another holder may be
 writing a younger one. The installer keeps a bottle and a
 layer the same way (`replacePlaced`), where each stream's copy was as large as the game. *2026-12-31.*
+
+**A374. A Direct3D 7-9 draw with an index past its vertices, drawn in Rust, is drawn without the
+primitives that name it.** Direct3D 9 leaves what such a vertex is undefined, and WebGPU lets a browser
+drop the draw. Safari 26 drops every draw after it in the pass too and says nothing: 299 frames of 300
+on a Mac (`tools/run/webkit-probe/index-order.html`, row d). A zero vertex in its place would need the
+streams copied with room for one. Only a draw with such an index is made anew as a list; one longer
+than half the arena of indices is left out and counted as undrawn. *2026-12-31.*

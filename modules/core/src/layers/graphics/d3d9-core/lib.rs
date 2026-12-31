@@ -670,6 +670,24 @@ fn listed(primitive: u32, render: &[u32; N_RS]) -> Option<(u32, usize)> {
         _ => None,
     }
 }
+// The vertices of one primitive of a draw, a line's second twice; none where one is not there.
+fn corners(primitive: u32, as_listed: bool, i: usize,
+    index_at: impl Fn(usize) -> Option<u32>) -> Option<[u32; 3]> {
+    // Match putList in the JS renderer. Keep D3D's provoking vertex first,
+    // including odd strip triangles, without changing winding or source data.
+    let [a, b, c] = match primitive {
+        2 => [2 * i, 2 * i + 1, 2 * i + 1],
+        3 => [i, i + 1, i + 1],
+        4 => [3 * i, 3 * i + 1, 3 * i + 2],
+        5 => {
+            let odd = i & 1;
+            [i, i + 1 + odd, i + 2 - odd]
+        }
+        _ if as_listed => [i + 1, i + 2, 0],
+        _ => [0, i + 1, i + 2],
+    };
+    Some([index_at(a)?, index_at(b)?, index_at(c)?])
+}
 fn shape(pt: u32, n: usize) -> Checked<(u32, usize)> {
     if n == 0 || n > 0x0fff_ffff {
         return Err(INVALID);
@@ -1424,8 +1442,7 @@ impl Batch<'_> {
         let mut index = if indexed { at * 4 } else { 0 };
         let mut count = vertices;
         if let Some((_, each)) = list {
-            count = n * each;
-            index = self.triangle_list(a[0], each, n, index_at)?;
+            (index, count) = self.list(a[0], each, n, |i| Some(index_at(i)))?;
             format = 2;
         } else if widen {
             let start = self.reserve(count, 1)?;
@@ -1437,38 +1454,36 @@ impl Batch<'_> {
         }
         self.queue(topology, step, vertex, index, format, count, 0, 0, 0, 0)
     }
-    fn triangle_list(
+    // A draw's primitives as the list that says them, `each` indices for one: where it lies and
+    // how many there are. A primitive with a vertex that is not there (None) is no part of it.
+    fn list(
         &mut self,
         primitive: u32,
         each: usize,
         n: usize,
-        index_at: impl Fn(usize) -> u32,
-    ) -> Checked<usize> {
-        // Match putList in the JS renderer. Keep D3D's provoking vertex first,
-        // including odd strip triangles, without changing winding or source data.
-        let render = &self.numeric.render;
-        let as_listed = render[SHADEMODE as usize] == 1 || matches!(render[FILLMODE as usize], 1 | 2);
+        index_at: impl Fn(usize) -> Option<u32>,
+    ) -> Checked<(usize, usize)> {
+        let as_listed = self.as_listed();
         let start = self.reserve(each * n, 1)?;
+        let mut count = 0;
         for i in 0..n {
-            let order = match primitive {
-                4 => [3 * i, 3 * i + 1, 3 * i + 2],
-                5 => {
-                    let odd = i & 1;
-                    [i, i + 1 + odd, i + 2 - odd]
-                }
-                _ if as_listed => [i + 1, i + 2, 0],
-                _ => [0, i + 1, i + 2],
-            };
-            let [a, b, c] = order.map(&index_at);
-            let at = start - self.base + each * i;
-            let to = &mut self.tail[at..at + each];
-            if each == 6 {
-                to.copy_from_slice(&[a, b, b, c, c, a]);
-            } else {
-                to.copy_from_slice(&[a, b, c]);
-            }
+            let Some(one) = corners(primitive, as_listed, i, &index_at) else { continue };
+            let [a, b, c] = one;
+            let all = [a, b, b, c, c, a];
+            let at = start - self.base + count;
+            self.tail[at..at + each].copy_from_slice(match each {
+                6 => &all,
+                2 => &all[..2],
+                _ => &one,
+            });
+            count += each;
         }
-        Ok(start * 4)
+        self.cursor = start + count;
+        Ok((start * 4, count))
+    }
+    fn as_listed(&self) -> bool {
+        let render = &self.numeric.render;
+        render[SHADEMODE as usize] == 1 || matches!(render[FILLMODE as usize], 1 | 2)
     }
     fn fetch(&mut self, owner: usize, slot: usize, lo: usize, hi: usize) -> Checked<()> {
         self.buffers.note(slot, lo, hi);
@@ -1499,10 +1514,7 @@ impl Batch<'_> {
         let indexed = a.len() == 6;
         let n = a[a.len() - 1] as usize;
         let (mut topology, vertices) = shape(a[0], n)?;
-        let list = listed(a[0], &self.numeric.render);
-        if let Some((as_list, _)) = list {
-            topology = as_list;
-        }
+        let mut list = listed(a[0], &self.numeric.render);
         // Split the binding into a byte remainder and a whole-vertex bias. The
         // latter can cancel a negative signed BaseVertexIndex on an indexed draw.
         let widths = if s.bindings.declaration != 0 {
@@ -1559,6 +1571,8 @@ impl Batch<'_> {
                 (slot, s.stride, bias, offset, available)
             };
         let (min, max);
+        // The vertices an indexed draw names, from the least to the greatest.
+        let mut names = (0, 0);
         let (mut ib, mut format, mut first, mut base, widen) = if indexed {
             let index_slot = self.physical(s.ib)?;
             let buf = self.buffers.bound(index_slot)?;
@@ -1575,8 +1589,8 @@ impl Batch<'_> {
             let (lo, hi) = unsafe { buf.bounds(start, end) };
             let first_vertex = lo as i64 + base as i64;
             let last_vertex = hi as i64 + base as i64;
-            // A vertex past the end reads as nothing and takes no other along, as the GPU has
-            // it. A draw of none but such is left out.
+            names = (first_vertex, last_vertex);
+            // Of a draw that names a vertex past the end the other primitives are drawn (below).
             if last_vertex < 0 || first_vertex >= available as i64 {
                 return Err(INVALID);
             }
@@ -1618,6 +1632,8 @@ impl Batch<'_> {
             return Err(INVALID);
         }
         self.state.bindings.instances = instances;
+        // How many vertices every stream has.
+        let mut fed = available;
         for (stream, &width) in widths.iter().enumerate().skip(1) {
             if width == 0 {
                 continue;
@@ -1663,6 +1679,9 @@ impl Batch<'_> {
                 }
                 end = buffer.length as u64;
             }
+            if !per_instance {
+                fed = fed.min(1 + (buffer.length - start as usize - width as usize) / stride as usize);
+            }
             self.fetch(
                 owner,
                 slot,
@@ -1672,23 +1691,35 @@ impl Batch<'_> {
             self.state.bindings.streams[stream - 1] =
                 [slot as u32, start, stride | ((per_instance as u32) << 16)];
         }
+        // The GPU is given no index past the vertices: Safari loses the draws after it with it.
+        let past = names.0 < 0 || names.1 >= fed as i64;
+        if past && list.is_none() {
+            list = Some(if a[0] < 4 { (0, 2) } else { (2, 3) });
+        }
+        if let Some((as_list, _)) = list {
+            topology = as_list;
+        }
+        let source = if ib != 0 { Some(self.buffers.bound(ib)?) } else { None };
+        let vertex = move |i: usize| {
+            let Some(buf) = source else { return Some(i as u32 + first) };
+            let at = buf.index(first as usize + i) as i64 + base as i64;
+            (0..fed as i64).contains(&at).then_some(at as u32)
+        };
+        if past {
+            let (_, each) = list.ok_or(INVALID)?;
+            let as_listed = self.as_listed();
+            if each * n > WORDS / 2 || !(0..n).any(|i| corners(a[0], as_listed, i, vertex).is_some()) {
+                return Err(INVALID);
+            }
+        }
         let rewrite = base < 0 || widen;
         let indices = if let Some((_, each)) = list { n * each } else if rewrite { vertices } else { 0 };
         self.make_room(1, Self::UNIFORM_ROOM + self.stages.vs.used.saturating_sub(256) * 4 + indices);
         let mut count = vertices;
         let mut index = 0;
         if let Some((_, each)) = list {
-            count = n * each;
-            index = if indexed {
-                let buf = self.buffers.bound(ib)?;
-                let at = self.triangle_list(a[0], each, n, |i| {
-                    (buf.index(first as usize + i) as i64 + base as i64) as u32
-                })?;
-                base = 0;
-                at
-            } else {
-                self.triangle_list(a[0], each, n, |i| i as u32 + first)?
-            };
+            (index, count) = self.list(a[0], each, n, vertex)?;
+            base = 0;
             first = 0;
             ib = 0;
             format = 2;
