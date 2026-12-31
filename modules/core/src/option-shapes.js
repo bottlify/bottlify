@@ -158,6 +158,7 @@ const SHAPE = {
         guestCode: 'boolean',
         guestTraps: 'array',
         worker: '*',
+        lockTouches: 'boolean',
         driverRules: '"current"|"legacy"',
         display: ['object', {
             send: 'function',

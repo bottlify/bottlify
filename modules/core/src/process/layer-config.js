@@ -224,6 +224,8 @@ export async function layerConfig(deps){
                 cacheVersion: SETTINGS.cork.cacheVersion,
                 // Of this process's width, so none is kept for a child of the other.
                 helpersAlso: knownRoutines(processBits),
+                // cold: once a process. A read is met only where translated code tests its page.
+                ...options.graphics?.lockTouches === true ? { checkReads: true } : {},
                 ...options.cork?.config,
                 store: translationStore,
                 bundleId: options.bundle?.id ?? options.id ?? 'bundle',
