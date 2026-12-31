@@ -38,7 +38,8 @@ test('lines kept through any edits are those the text alone has', ()=>{
     for (let i = 0; i < 4000; i++)
     {
         const at = next(4) === 0 ? next(text.length + 1) : text.length;
-        text = next(200) === 0 ? '' : text.slice(0, at) + piece() + text.slice(at + next(3));
+        text = next(200) === 0 ? '' : next(2) === 0 ? kept.append(text, piece())
+            : text.slice(0, at) + piece() + text.slice(at + next(3));
         room = next(100) === 0 ? next(12) : room;
         kept.layOut(text, room, width);
         const fresh = new EditLines().layOut(text, room, width);
@@ -74,4 +75,19 @@ test('a line appended is measured alone, however long the text before it', ()=>{
     lines.forget();
     lines.layOut(text, 40, width);
     assert.ok(measured > text.length / 2, 'another font measures all of it');
+});
+
+test('a tail cut off the text is read as the text is, a long paragraph never cut', ()=>{
+    const width = ()=>1;
+    const kept = new EditLines();
+    let text = '';
+    for (let i = 0; i < 400; i++)
+    {
+        text = kept.append(text, i % 50 < 40 ? `${'word '.repeat(i % 9)}${i}\r\n`
+            : 'a paragraph that goes on and on '.repeat(20));
+        kept.layOut(text, i % 100 === 99 ? 30 : 40, width);
+        assert.deepEqual(said(kept), said(new EditLines().layOut(text, kept.room, width)));
+        assert.ok(kept.tailAt <= kept.paragraph && kept.text === text);
+    }
+    assert.ok(kept.tailAt > 0);
 });

@@ -2028,6 +2028,17 @@ export function createBackend(options){
             pass.end();
         },
 
+        /**
+         * Commands another device over this GPU encoded, which run ahead of the frame's own and
+         * go in its submit.
+         *
+         * @param {any} commands  A finished command buffer.
+         */
+        ahead(commands){
+            settleCarried();
+            carriedFirst = commands;
+        },
+
         /** @param {import('./contract.js').Surface} surface */
         present(surface){
             if (frame.ended)

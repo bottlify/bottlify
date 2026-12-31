@@ -25,6 +25,13 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         wide: true,
     },
+    GetSoftwareVertexProcessing: {
+        convention: 'stdcall',
+        params: ['ptr'],
+        returns: 'u32',
+        uses: ['u32', 'host', 'pointerBytes'],
+        wide: true,
+    },
     QueryGetType: {
         convention: 'stdcall',
         params: ['ptr'],

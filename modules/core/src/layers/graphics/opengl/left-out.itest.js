@@ -19,6 +19,7 @@ import { leftBeforeMade } from '../d3d8/left-out.fixture.js';
 import { OTHER_NAMES } from './proofs.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
+import { DEBUG } from './context-debug.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { DATA, SIDE, f, random, u32, standOn } from '../../../gl-threads.fixture.js';
 
@@ -126,6 +127,13 @@ const WAYS = /** @type {Record<string, Call[][]>} */ ({
     glBufferSubData: [1, 2].map(name=>[['glBindBuffer', GL.ARRAY_BUFFER, name],
         ['glBufferSubData', GL.ARRAY_BUFFER, 0, 16, AT]]),
     glLoadIdentity: [[['glLoadIdentity']], [['glLoadMatrixf', AT]]],
+    ...Object.fromEntries(['glPushDebugGroup', 'glPopDebugGroup'].map(name=>[name, [
+        [['glPushDebugGroup', DEBUG.SOURCE_APPLICATION, 7, 4, AT], ['glPopDebugGroup']],
+        [['glPushDebugGroup', DEBUG.SOURCE_THIRD_PARTY, 8, 3, AT + 8], ['glPopDebugGroup']]]])),
+    glDebugMessageInsert: each('glDebugMessageInsert',
+        [DEBUG.SOURCE_APPLICATION, DEBUG.TYPE_MARKER, 1, DEBUG.SEVERITY_HIGH, 4, AT],
+        [DEBUG.SOURCE_THIRD_PARTY, DEBUG.TYPE_OTHER, 2, DEBUG.SEVERITY_LOW, 3, AT + 8]),
+    glObjectLabel: each('glObjectLabel', [DEBUG.BUFFER, 1, 4, AT], [DEBUG.BUFFER, 2, 3, AT + 8]),
     ...Object.fromEntries(['glPushMatrix', 'glPopMatrix'].map(name=>[name, [
         [['glPushMatrix'], ['glPopMatrix'], ['glTranslatef', ...floats(1, 0, 0)]],
         [['glPushMatrix'], ['glLoadIdentity'], ['glPopMatrix']]]])),

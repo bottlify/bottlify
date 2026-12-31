@@ -176,7 +176,8 @@ function partOf(args){
  * A lock's address and the bytes from it the program may write, null for the
  * rest of the block it lies in; none for a lock taken to read.
  *
- * @typedef {{ address: number, length: number | null, readOnly?: boolean }} Locked
+ * @typedef {{ address: number, length: number | null, readOnly?: boolean,
+ *     loose?: boolean }} Locked
  */
 
 /** @typedef {import('../webgpu/internal/changed.js').PageMarks} Pages */
@@ -210,9 +211,16 @@ const READ_IN_PLACE = 2 ** 52;
 
 /** D3DPOOL_SYSTEMMEM, the same number in both versions of the API. */
 const D3DPOOL_SYSTEMMEM = 2;
+const D3DPOOL_MANAGED = 1;
 
 /** D3DLOCK_READONLY, the same number in both versions of the API. */
 const LOCK_READ_ONLY = 0x10;
+/** The first three letters of a format of blocks, 'DXT'. */
+const DXT = 0x545844;
+/** D3DLOCK_NO_DIRTY_UPDATE. */
+const LOCK_UNMARKED = 0x8000;
+/** Has every managed texture taken up again from the program's memory. */
+const EVICTS = new Set(['EvictManagedResources', 'ResourceManagerDiscardBytes']);
 
 /** D3DLOCK_NOOVERWRITE and DISCARD, the same in both versions too. */
 const D3DLOCK_NOOVERWRITE = 0x1000;
@@ -240,6 +248,10 @@ const readOnlyLock = args=>{
     return typeof flags === 'number' && (flags & LOCK_READ_ONLY) !== 0;
 };
 
+/** Whether a lock asked that what it writes be marked nowhere (D3DLOCK_NO_DIRTY_UPDATE).
+ * @param {any[]} args */
+const unmarkedLock = args=>(args[args.length - 1] & LOCK_UNMARKED) !== 0;
+
 /**
  * How many bytes from the address a lock handed out it covers, where its
  * arguments say: a buffer's size (zero is the rest of the buffer), or a
@@ -256,13 +268,42 @@ function lockedLength(name, args, out){
     {
         return args[1] > 0 ? args[1] : null;
     }
-    if (name.startsWith('LockRect') && typeof out.Pitch === 'number' && out.Pitch > 0)
+    if ((name.startsWith('LockRect') || name === 'LockCubeRect')
+        && typeof out.Pitch === 'number' && out.Pitch > 0)
     {
-        const rect = args.find(arg=>arg !== null && typeof arg === 'object'
-            && typeof arg.top === 'number' && typeof arg.bottom === 'number');
+        const rect = lockedRect(args);
+        // Of blocks, more than its rows: the block's end bounds it.
         return rect ? Math.max(0, rect.bottom - rect.top) * out.Pitch : null;
     }
     return null;
+}
+
+/** The rectangle a lock names, undefined for all of it. @param {any[]} args */
+function lockedRect(args){
+    for (let k = 0; k < args.length; k++)
+    {
+        const arg = args[k];
+        if (arg !== null && typeof arg === 'object'
+            && typeof arg.top === 'number' && typeof arg.bottom === 'number')
+        {
+            return arg;
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Where the row a lock of a rectangle begins in lies: the played side takes up whole rows, and one
+ * half handed over is neither here nor there.
+ *
+ * @param {any} target  the texture, or its level @param {string} name @param {any[]} args
+ * @param {number} bits @param {number} pitch
+ */
+function rowOf(target, name, args, bits, pitch){
+    const base = typeof target.base === 'number' ? target.base
+        : name === 'LockCubeRect' ? target.levelBase?.(args[0], args[1])
+            : target.levelBase?.(0, args[0]);
+    return base === undefined ? bits : bits - (bits - base) % pitch;
 }
 
 /**
@@ -615,11 +656,12 @@ const ORIGIN = performance.timeOrigin;
  *     freed: (address: number, give: () => void) => void,
  *     writing: (address: number, length: number) => void,
  *     wrote: (address: number, length: number) => void,
- *     read: (address: number, length: number) => void, outward: (value: any) => any,
+ *     read: (address: number, length: number) => void,
+ *     redirtied: (texture: any, base: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
  *     playedFirst: () => void, unplaced: (address: number) => void,
  *     moved: (buffer: any) => void,
- *     claim: (address: number, length: number) => void,
+ *     claimAtEnd: (address: number, length: number) => void,
  *     adopt: (object: object) => void, tell: (object: object, name: string) => void }}
  *     `allocated` records each allocation answer, including zero. For storage
  *     the device can lock, pass its byte count and call `freed` on release.
@@ -782,7 +824,7 @@ export function createRecording(options){
             {
                 writer.addressAt(lent, at);
                 writer.u32(lent.at(at + 1));
-                writer.whole(lent.at(at + 2));
+                writer.whole(lender.sentAs(lent.at(at + 2)));
             }
         }
         transport.recorded();
@@ -872,6 +914,11 @@ export function createRecording(options){
     // Nested device calls belong to the outer record. Keep its addresses
     // and its address/length pairs across calls, never views into guest memory.
     const allocs = new NumberList();
+    // A managed texture can be sampled again without another lock after
+    // EvictManagedResources. Track its allocations until the device frees
+    // them, including all faces of a cube and the separate volume levels.
+    /** @type {Map<number, { device: object, texture: object, reload: boolean }>} */
+    const managed = new Map();
     const writes = new NumberList();
     const reads = new NumberList();
     /** What the call hands over of the program's as its place (`placesFrom`). */
@@ -1067,6 +1114,11 @@ export function createRecording(options){
                 numbers.set(proxy, number);
             }
         }
+        else if (crossers.has(own))
+        {
+            // Handed out again, the played side counts one more: what was sent of it is no more so.
+            countsSent.delete(own);
+        }
     };
 
     /**
@@ -1243,6 +1295,25 @@ export function createRecording(options){
         surfaces: new Set(),
     };
 
+    /**
+     * The blocks a lock with no dirty update wrote into, and what each is of. The played device
+     * draws nothing of that until the program says so, or a write beside it does, by when a call
+     * may have read what was lent of it: such a block goes whole each time any of it does.
+     *
+     * @type {Map<number, Named>}
+     */
+    const loose = new Map();
+    /** All of a block to go with the next call that reads its texture. @param {Named} on @param {number} base */
+    const pendBlock = (on, base)=>{
+        pend(on, { address: base, length: null });
+        if (runNow !== 0)
+        {
+            // And with this one: the run being made may draw with it yet.
+            reads.push(base);
+            reads.push(extentOf(base, null));
+        }
+    };
+
     /** What an object's unlocked bytes wait on. @param {object} object */
     const keyOf = object=>containerOf.get(object) ?? object;
 
@@ -1380,6 +1451,8 @@ export function createRecording(options){
      * @param {number} base
      */
     const forgetPending = base=>{
+        // cold: as a block is freed, and only one a lock with no dirty update wrote.
+        loose.has(base) && loose.delete(base);
         const owner = pending.owners.get(base);
         if (owner)
         {
@@ -1471,6 +1544,8 @@ export function createRecording(options){
         return on.applies;
     };
 
+    const keep = ()=>null;
+
     /** @param {number | null} length @param {number} address */
     const shipRange = (length, address)=>{
         pending.owners.delete(address);
@@ -1488,6 +1563,15 @@ export function createRecording(options){
         const extent = extentOf(address, length, found);
         if (extent > 0)
         {
+            const entry = managed.get(address);
+            if (entry?.reload)
+            {
+                // A worker cannot fault in a cold guest frame. Visit the range
+                // on the recording thread before splitting it into physical
+                // runs and lending it, without allocating a contiguous copy.
+                guest.foldRuns(address, extent, keep, null);
+                entry.reload = false;
+            }
             lendBefore(address, extent, shippedLent, 'unlocked');
         }
     };
@@ -1584,6 +1668,7 @@ export function createRecording(options){
         }
         const length = extentOf(address, null, found);
         forgetPending(address);
+        managed.delete(address); // cold: as a texture is let go of
         blocks.starts.splice(found, 1);
         blocks.ends.splice(found, 1);
         if (unanswered.size === 0)
@@ -2279,9 +2364,14 @@ export function createRecording(options){
         const paced = PACED.has(name);
         const mayAnswer = answers.has(name);
         const making = handsOut(name);
+        const evicts = name === 'EvictManagedResources';
+        const textureOut = name === 'CreateTexture' ? 6 : name === 'CreateCubeTexture' ? 5
+            : name === 'CreateVolumeTexture' ? 7 : -1;
         const creating = name.startsWith('Create') || name.startsWith('OpenShared');
         const copies = COPIES[name];
         const pure = PURE_GETTERS.has(name);
+        const subData = name === 'glGetBufferSubDataARB';
+        const namedBuffer = name === 'namedBuffer';
         const referring = name === 'addRef' || name === 'release';
         const renews = counting.renews.has(name);
         const polls = name === counting.poll;
@@ -2325,7 +2415,10 @@ export function createRecording(options){
             }
             /** What the device is given: its own objects rather than their proxies. */
             let applied = args;
-            if (depth > 0 || pure)
+            // bufferStore already fetched this getter's reply. Replaying the
+            // getter would send the bytes back and issue a second GPU read.
+            if (depth > 0 || pure || (subData && args[3])
+                || (namedBuffer && args[0] === 'glGetBufferSubDataARB' && args[2][2]))
             {
                 if (running)
                 {
@@ -2507,7 +2600,10 @@ export function createRecording(options){
                     const on = namedKey(keyOf(target));
                     for (let k = 0; k < ranges.length; k++)
                     {
-                        pend(on, ranges.items[k]);
+                        const range = ranges.items[k];
+                        const base = blocks.starts[blockAt(range.address)];
+                        range.loose && base !== undefined && loose.set(base, on);
+                        pend(on, loose.has(base) ? { address: base, length: null } : range);
                     }
                     if (ranges.length > 0)
                     {
@@ -2567,6 +2663,7 @@ export function createRecording(options){
                     {
                         lendHeld(drawn, lent, 'dynamic');
                     }
+                    copies && widenWrites(applied[copies.into]);
                     if (writes.length)
                     {
                         lendHeld(writes, lent, 'writes');
@@ -2600,7 +2697,7 @@ export function createRecording(options){
                     {
                         writer.addressAt(lent, at);
                         writer.u32(lent.at(at + 1));
-                        writer.whole(lent.at(at + 2));
+                        writer.whole(lender.sentAs(lent.at(at + 2)));
                     }
                 }
                 open = '';
@@ -2624,8 +2721,40 @@ export function createRecording(options){
                     }
                 }
             }
+            if (result === 0 && EVICTS.has(name))
+            {
+                // cold: once a level or less.
+                loose.forEach(pendBlock);
+            }
             const numbered = next;
             bindAll(result, making ? args : NOTHING, bind);
+            if (textureOut >= 0 && result === 0 && allocs.length
+                && typeof target.EvictManagedResources === 'function')
+            {
+                const texture = args[textureOut]?.texture;
+                if (texture?.pool === D3DPOOL_MANAGED)
+                {
+                    const owner = raws.get(texture) ?? texture;
+                    for (let i = 0; i < allocs.length; i++)
+                    {
+                        managed.set(allocs.at(i),
+                            { device: target, texture: owner, reload: false });
+                    }
+                }
+            }
+            if (evicts && result === 0)
+            {
+                // Defer each transfer until the next draw that can sample it.
+                // cold: as the program evicts
+                for (const [address, entry] of managed)
+                {
+                    if (entry.device === target)
+                    {
+                        entry.reload = true;
+                        pend(namedKey(entry.texture), { address, length: null });
+                    }
+                }
+            }
             if (next !== numbered)
             {
                 madeBy = name;
@@ -2697,7 +2826,12 @@ export function createRecording(options){
                     {
                         const length = lockedLength(name, args, arg);
                         const locks = lockedAt.get(target) ?? new SmallMap();
-                        locks.set(partOf(args), { address: bits, length });
+                        // A volume's level goes up whole, whatever box of it was written.
+                        const from = name === 'LockBox' ? blocks.starts[blockAt(bits)] ?? bits
+                            : length !== null && arg.Pitch > 0
+                                ? rowOf(target, name, args, bits, arg.Pitch) : bits;
+                        locks.set(partOf(args), { address: from, length,
+                            loose: unmarkedLock(args) });
                         lockedAt.set(target, locks);
                         claimLock(name, args, bits, length);
                     }
@@ -2934,7 +3068,7 @@ export function createRecording(options){
         }
         moves.forEach(claimMove);
         return filled.then(()=>{
-            moves.forEach(tellMove);
+            tellMoves(moves);
             return 0;
         });
     };
@@ -2947,8 +3081,58 @@ export function createRecording(options){
     const movedLength = move=>(move.rows - 1) * move.toPitch + move.rowBytes;
     /** @param {any} move */
     const claimMove = move=>claim(move.to, movedLength(move));
-    /** @param {any} move */
-    const tellMove = move=>lentAhead(move.to, movedLength(move), 'writes');
+    /**
+     * Whether the played device takes up whole any level a copy goes into: of a format of blocks, a
+     * volume's, or a few texels.
+     *
+     * @param {any} into
+     */
+    const takenWhole = into=>{
+        /** @type {{ desc?: any }} */
+        const held = {};
+        const target = raws.get(into) ?? into;
+        typeof target.base === 'number' && target.GetDesc?.(held);
+        const { desc } = held;
+        return ((desc?.Format ?? target.format) & 0xffffff) === DXT || target.levels > 1
+            || target.volume === true || desc !== undefined && (desc.Depth !== undefined
+                || desc.Width * desc.Height <= 16);
+    };
+    /** What a copy's call wrote, as whole blocks where they are taken so. @param {any} into */
+    const widenWrites = into=>{
+        if (writes.length === 0 || !takenWhole(into))
+        {
+            return;
+        }
+        let kept = 0;
+        for (let at = 0; at < writes.length; at += 2)
+        {
+            const base = blocks.starts[blockAt(writes.at(at))];
+            if (base !== undefined && (kept === 0 || writes.at(kept - 2) !== base))
+            {
+                writes.set(kept, base);
+                writes.set(kept + 1, extentOf(base, null));
+                kept += 2;
+            }
+        }
+        writes.remove(kept, writes.length - kept);
+    };
+    /**
+     * What a copy the caller made wrote, as whole blocks: Direct3D 8's device, which leaves them
+     * to its caller, takes up all of a level a copy went into.
+     *
+     * @param {readonly any[]} moves
+     */
+    const tellMoves = moves=>{
+        for (let k = 0, told = -1; k < moves.length; k++)
+        {
+            const base = blocks.starts[blockAt(moves[k].to)];
+            if (base !== undefined && base !== told)
+            {
+                lentAhead(base, extentOf(base, null), 'writes');
+                told = base;
+            }
+        }
+    };
 
     /**
      * Copies out of what the memory holds, or will once `coming` has: after the copies made
@@ -2991,7 +3175,7 @@ export function createRecording(options){
         applyMoves?.(moves);
         if (!inSystemMemory(into))
         {
-            moves.forEach(tellMove);
+            tellMoves(moves);
         }
     };
 
@@ -3222,7 +3406,7 @@ export function createRecording(options){
             }
             freeBlock(address, give);
         },
-        claim: (address, length)=>claim(address, length),
+        claimAtEnd: (address, length)=>claimAtEnd(address, length),
         writing(address, length){
             if (runNow !== 0)
             {
@@ -3321,6 +3505,13 @@ export function createRecording(options){
                 {
                     placed.set(at + 1, 0);
                 }
+            }
+        },
+        // The program says its memory differs from what is drawn, however that came to be.
+        redirtied(texture, base){
+            if (texture.pool !== D3DPOOL_SYSTEMMEM)
+            {
+                pendBlock(namedKey(keyOf(texture)), base);
             }
         },
         read(address, length){
@@ -3991,6 +4182,10 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     the process's width
  * @property {(address: number, length: number) => { take: (from: number, bytes: number)
  *     => number[] }} watch
+ * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
+ *     readHanded  what of a range is, zeros between
+ * @property {(base: number, length: number) => number} handed  how much of a range is there to
+ *     be read (`in-place.js`, `HANDED`)
  * @property {(base: number, length: number) => void} tookIn  the device has a copy of
  *     the range and reads it no more during this call
  * @property {(address: number, length: number) => boolean} lent  whether the call being
@@ -4045,6 +4240,8 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
         guest,
         watch: memory.watch,
         tookIn: memory.tookIn,
+        handed: memory.handed,
+        readHanded: memory.readHanded,
         lent: memory.lentWhole,
         allocate: bytes=>{
             const address = /** @type {ReturnType<typeof createPlayer>} */ (player).allocate();
@@ -4062,7 +4259,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
     return {
         root,
         play: call=>{
-            memory.playing(true);
+            memory.playing(true, call.op === OP.CALL ? call.m : '');
             try
             {
                 return withBuffers(call, live.play(call));

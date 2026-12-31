@@ -190,8 +190,39 @@ export const SHADOW = {
      * the host after each of its entries.
      */
     SCISSOR: 5424 + 136,
-    SIZE: 5424 + 152,
+    /**
+     * Whether Direct3D 9's device processes vertices in software, 1 or 0, as
+     * GetSoftwareVertexProcessing answers it: kept by SetSoftwareVertexProcessing's
+     * routine and written by the host after each of its entries. A device made for
+     * both is the one that may change it (`CREATION`'s flags).
+     */
+    SOFTWARE: 5424 + 152,
+    /**
+     * What is bound, as the getters hand it out: the pointer the program holds each object by
+     * or zero, in the order of `BOUND`; what a stream was set with, its offset and its stride;
+     * Direct3D 8's base vertex; Direct3D 9's vertex format. Kept by the setters' command
+     * routines and written by the host after an entry that bound anything. A byte of
+     * `BOUND_VALID` for each, zero where the word is not what the device's getter answers.
+     */
+    BOUND: 5424 + 156,
+    STREAM_PLACES: 5580 + 41 * 4,
+    BASE_VERTEX: 5744 + 16 * 8,
+    VERTEX_FORMAT: 5872 + 4,
+    BOUND_VALID: 5876 + 4,
+    SIZE: 5880 + 44,
 };
+
+/**
+ * The places of `SHADOW.BOUND`: the stages, with Direct3D 9's displacement map's sampler and the
+ * vertex shader's four (256 to 260) after them, the streams, and one of each of the rest. The
+ * last has a byte of `BOUND_VALID` alone (`SHADOW.VERTEX_FORMAT`).
+ */
+export const BOUND = Object.freeze({
+    STAGES: 0, STAGE_COUNT: 16, SAMPLERS: 16, SAMPLER_COUNT: 5, STREAMS: 21, STREAM_COUNT: 16,
+    INDICES: 37, DECLARATION: 38, VERTEX_SHADER: 39, PIXEL_SHADER: 40, COUNT: 41, FORMAT: 41,
+});
+/** The first of the samplers past the stages. */
+export const D3DDMAPSAMPLER = 256;
 
 /** Byte offsets within a query's block. */
 export const QUERY = {
@@ -331,6 +362,9 @@ export const GL_REPEATS = Object.freeze({
     LEFT: 84,
 });
 
+/** Whether the context has a debug callback: a message is shown to it before its call returns. */
+export const GL_DEBUG_CALLBACK = 88;
+
 /** The texture targets a unit binds, in the order of its words in `GL_BOUND.TEXTURES`. */
 export const GL_TEXTURE_SLOTS = Object.freeze([0x0de1, 0x8513, 0x806f, 0x0de0, 0x84f5, 0x8c1a,
     0x8c18, 0x9009, 0x8c2a, 0x9100, 0x9102]);
@@ -463,6 +497,10 @@ export const TEXTURE = {
     /** A level's block (`LEVEL`) per level, zero for one the guest does not lock. */
     LOCKS: 92,
     SIZE: 92 + 16 * 4,
+    /** A cube's, of each face the same as `LOCKS`, sixteen a face; its block is that much longer. */
+    FACES: 92 + 16 * 4,
+    FACE_COUNT: 6,
+    CUBE_SIZE: 156 + 6 * 16 * 4,
 };
 
 /**

@@ -1089,3 +1089,31 @@ test('a lend read before others are taken in is done with the call, and one not 
     memory.unlend();
     assert.deepEqual(ended, { done: [1, 2], released: [4, 3] });
 });
+
+test('only fragmented synchronous windows take scratch, leaving owned reads alone', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0);
+    ram.fill(7, 0x100, 0x200);
+    const first = lender.lend(0x100, 0x100);
+    lender.claim(0x100, 0x100);
+    ram.fill(1, 0x100, 0x200);
+    memory.ahead(first, 0x100, 0x100);
+    memory.ahead(lender.lend(0x180, 0x10), 0x180, 0x10);
+    const port = createPort(memory);
+    const offered = new Uint8Array(4);
+    let calls = 0;
+    const scratch = ()=>{
+        calls++;
+        return offered;
+    };
+    assert.deepEqual([...port.view(0x180, 4, 0, 0, scratch)], [1, 1, 1, 1]);
+    assert.equal(calls, 0);
+    const kept = port.view(0x17e, 4);
+    assert.equal(port.view(0x17e, 4, 0, 0, scratch), offered);
+    assert.deepEqual([...offered], [7, 7, 1, 1]);
+    assert.equal(port.view(0x17f, 4, 0, 0, scratch), offered);
+    assert.deepEqual([...offered], [7, 1, 1, 1]);
+    assert.deepEqual([...kept], [7, 7, 1, 1]);
+    assert.equal(calls, 2);
+    assert.throws(()=>port.view(0x17e, 3, 0, 0, scratch), RangeError);
+    memory.unlend();
+});

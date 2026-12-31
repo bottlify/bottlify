@@ -112,7 +112,9 @@ const RENDERABLE = new Set(['r8unorm', 'r8uint', 'r8sint', 'rg8unorm', 'rg8uint'
     'r16uint', 'r16sint', 'r16float', 'rg16uint', 'rg16sint', 'rg16float', 'rgba16uint',
     'rgba16sint', 'rgba16float', 'r32uint', 'r32sint', 'r32float', 'rg32uint', 'rg32sint',
     'rg32float', 'rgba32uint', 'rgba32sint', 'rgba32float', 'rgb10a2uint', 'rgb10a2unorm']);
-/** Those it renders into only with `texture-formats-tier1`, rg11b10ufloat with its own feature too. */
+/**
+ * Those it renders into only with `texture-formats-tier1`, rg11b10ufloat with its own feature too.
+ */
 const TIER1_RENDERABLE = new Set(['r8snorm', 'rg8snorm', 'rgba8snorm', 'r16unorm', 'rg16unorm',
     'rgba16unorm', 'r16snorm', 'rg16snorm', 'rgba16snorm', 'rg11b10ufloat']);
 /** Formats a device has only with `texture-formats-tier1`. */
@@ -410,7 +412,10 @@ export function createFakeDevice(options = {}){
     /** @param {string} kind @param {any} extra @returns {any} */
     const object = (kind, extra = {})=>({ kind, id: `${kind}-${nextId++}`, ...extra });
 
-    /** The bytes a layout says its shader reads at a binding, 0 for none said. @param {any} layout @param {number} binding */
+    /**
+     * The bytes a layout says its shader reads at a binding, 0 for none said. @param {any} layout
+     * @param {number} binding
+     */
     const leastSize = (layout, binding)=>layout?.descriptor?.entries?.find(
         (/** @type {any} */ one)=>one.binding === binding)?.buffer?.minBindingSize ?? 0;
 
@@ -540,9 +545,10 @@ export function createFakeDevice(options = {}){
                 }
                 const level = side.mipLevel ?? 0;
                 const pitch = Math.max(1, texture.extent.width >> level) * texture.bytesPerPixel;
-                const bytes = levelBytes(texture, level, side.origin?.z ?? 0);
-                const x = side.origin?.x ?? 0;
-                const y = side.origin?.y ?? 0;
+                const z = side.origin?.z ?? side.origin?.[2] ?? 0;
+                const bytes = levelBytes(texture, level, z);
+                const x = side.origin?.x ?? side.origin?.[0] ?? 0;
+                const y = side.origin?.y ?? side.origin?.[1] ?? 0;
                 return { bytes, pitch, at: y * pitch + x * texture.bytesPerPixel,
                     bytesPerPixel: texture.bytesPerPixel };
             }
@@ -587,7 +593,8 @@ export function createFakeDevice(options = {}){
         const layerOf = (side, k)=>{
             if (side.texture)
             {
-                return { ...side, origin: { ...side.origin, z: (side.origin?.z ?? 0) + k } };
+                const z = side.origin?.z ?? side.origin?.[2] ?? 0;
+                return { ...side, origin: { ...side.origin, z: z+k } };
             }
             const images = side.rowsPerImage ?? (from.texture?.blocks || to.texture?.blocks
                 ? Math.ceil(extent.height / 4) : extent.height);
@@ -648,7 +655,7 @@ export function createFakeDevice(options = {}){
             return null;
         }
         const level = side.mipLevel ?? 0;
-        const layer = side.origin?.z ?? 0;
+        const layer = side.origin?.z ?? side.origin?.[2] ?? 0;
         const columns = Math.ceil(Math.max(1, texture.extent.width >> level) / 4);
         const blockRows = Math.ceil(Math.max(1, texture.extent.height >> level) / 4);
         const pitch = columns * texture.block.bytesPerBlock;
@@ -660,8 +667,9 @@ export function createFakeDevice(options = {}){
             texture.blocks.set(key, bytes);
         }
         return { bytes, pitch, block: texture.block, bytesPerPixel: 0,
-            at: Math.floor((side.origin?.y ?? 0) / 4) * pitch
-                + Math.floor((side.origin?.x ?? 0) / 4) * texture.block.bytesPerBlock };
+            at: Math.floor((side.origin?.y ?? side.origin?.[1] ?? 0) / 4) * pitch
+                + Math.floor((side.origin?.x ?? side.origin?.[0] ?? 0) / 4)
+                    * texture.block.bytesPerBlock };
     };
 
     /**
@@ -673,7 +681,9 @@ export function createFakeDevice(options = {}){
         const descriptor = quiet ? given : passDictionary(given);
         const pass = object('pass', { descriptor });
         const rules = new PassRules();
-        /** The first thing a device refuses the whole command buffer for. @param {string | null} why */
+        /**
+         * The first thing a device refuses the whole command buffer for. @param {string | null} why
+         */
         const hold = why=>{
             if (why !== null && !encoder.invalid)
             {
@@ -792,7 +802,9 @@ export function createFakeDevice(options = {}){
             const dynamic =/** @type {any[]} */ (group?.entries ?? [])
                 .filter(entry=>entry.resource && entry.resource.buffer)
                 .sort((left, right)=>left.binding - right.binding);
-            /** Those the layout takes an offset for; every one where a test's layout says nothing. */
+            /**
+             * Those the layout takes an offset for; every one where a test's layout says nothing.
+             */
             const moved = group?.descriptor?.layout?.descriptor?.entries
                 ?.filter((/** @type {any} */ one)=>one.buffer?.hasDynamicOffset)
                 .map((/** @type {any} */ one)=>one.binding);
@@ -1121,9 +1133,10 @@ export function createFakeDevice(options = {}){
      */
     const createBuffer = descriptor=>{
         const mappable = (descriptor.usage & (MAP_READ | MAP_WRITE)) !== 0;
-        const buffer = object('createBuffer', { descriptor, size: descriptor.size,
-            bytes: !empty || mappable || descriptor.mappedAtCreation
-                ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
+        const buffer =
+            object('createBuffer', { descriptor, size: descriptor.size, usage: descriptor.usage,
+                bytes: !empty || mappable || descriptor.mappedAtCreation
+                    ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
         // In a task of its own, as a browser's: what is chained to one map is over before a map
         // asked for after it has settled.
         buffer.mapAsync = ()=>{
@@ -1211,7 +1224,8 @@ export function createFakeDevice(options = {}){
                     entry?.binding === one.binding))))
             {
                 throw new Error(`a group of ${descriptor.layout.descriptor.label ?? 'a layout'}`
-                    + ` binds [${given.map((/** @type {any} */ entry)=>entry?.binding)}] where it takes`
+                    + ` binds [${given.map(
+                        (/** @type {any} */ entry)=>entry?.binding)}] where it takes`
                     + ` [${wanted.map((/** @type {any} */ one)=>one.binding)}]`);
             }
             for (const entry of descriptor.entries ?? [])
@@ -1348,19 +1362,24 @@ export function createFakeDevice(options = {}){
             const source = ArrayBuffer.isView(data)
                 ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
                 : new Uint8Array(data);
-            const bytes = quiet ? source : source.slice();
             const broken = copyRefusal(handed(data, layout), destination, size);
             if (broken !== null)
             {
                 refuse(broken);
                 return;
             }
-            moveTexels({ buffer: { bytes }, offset: layout.offset ?? 0,
+            moveTexels({ buffer: { bytes: source }, offset: layout.offset ?? 0,
                 bytesPerRow: layout.bytesPerRow }, destination, size);
             if (quiet)
             {
                 return;
             }
+            // The rows alone, which is what a device copies: the caller may hand the run's memory.
+            const from = layout.offset ?? 0;
+            const { height } = extentOf(size);
+            const rows = (layout.rowsPerImage ?? height) * extentOf3(size).layers;
+            const bytes = source.slice(from, layout.bytesPerRow === undefined ? undefined
+                : from + layout.bytesPerRow * rows);
             noteBuffer(FAKE_WRITE, bytes.buffer);
             // As a device copies what it is handed: a caller fills its records again.
             calls.push({
@@ -1368,7 +1387,9 @@ export function createFakeDevice(options = {}){
                 destination: { ...destination, ...(destination.origin
                     ? { origin: Array.isArray(destination.origin) ? [...destination.origin]
                         : { ...destination.origin } } : {}) },
-                layout: { ...layout },
+                // Counted in what is kept; where the caller had them is `from`.
+                layout: { ...layout, ...layout.offset === undefined ? {} : { offset: 0 } },
+                from,
                 size: Array.isArray(size) ? [...size] : { ...size },
                 bytes,
             });
