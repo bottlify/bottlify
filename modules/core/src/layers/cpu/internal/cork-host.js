@@ -45,6 +45,7 @@ import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { createLeftInstructions } from './left-instructions.js';
 import { openTsc } from './tsc.js';
+import { PagingTimes, TimedPageFile } from './paging-times.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
 import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
@@ -1353,6 +1354,7 @@ export function createCorkHost(config){
         memory: framesMemory, at,
         slots: quietSlots, identity: /** @type {NonNullable<typeof runMemory>} */ (runMemory)
             .identity })) : null;
+    const standing = new PagingTimes();
     const frames = !mapped ? null : openFrames({ memory: framesMemory,
         table: entryWords === 2
             ? new BigInt64Array(reaching(framesMemory, mmuWord * 4 + spaceFrames * 8), mmuWord * 4,
@@ -1362,7 +1364,8 @@ export function createCorkHost(config){
         at: framesAt, nullFrame: engine.nullFrameOf(layout),
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
-        pageFile: config.pageFile ?? null, prefix: framesPrefix(framesAt / 65536),
+        pageFile: config.pageFile ? new TimedPageFile(config.pageFile, standing) : null,
+        prefix: framesPrefix(framesAt / 65536),
         // The space in one run of the memory, where it can be had, a page of it with no
         // memory under it told translated code by a flag.
         window: corkConfig?.flatSpace !== false && entryWords === 1
@@ -1610,6 +1613,7 @@ export function createCorkHost(config){
                 finally
                 {
                     const ms = performance.now() - from;
+                    standing.room(from);
                     roomWaits.count++;
                     roomWaits.ms += ms;
                     roomWaits.most = Math.max(roomWaits.most, ms);
@@ -5544,7 +5548,8 @@ export function createCorkHost(config){
          */
         framesFigures: ()=>frames?.figures() ?? null,
         /** This thread's waits for the frames' pages; null with no frames. */
-        roomWaits: ()=>(frames === null ? null : { ...roomWaits, refused: roomsRefused }),
+        roomWaits: ()=>(frames === null ? null : { ...roomWaits, refused: roomsRefused,
+            standing: standing.figures() }),
         /** And its mappings of files. */
         fileMappings: ()=>(frames === null ? null : { ...mappings }),
         /** The eager flags word. */

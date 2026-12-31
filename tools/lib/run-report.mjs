@@ -840,6 +840,30 @@ export function describePaging(layers, seconds){
 }
 
 /**
+ * How long the program's thread stood for pages of its space, by the half minute: what a load
+ * costs is told apart from a hitch in play. Those with none are left out.
+ *
+ * @param {number[] | null | undefined} standing  `paging-times.js`
+ */
+export function describeStanding(standing){
+    if (!standing)
+    {
+        return 'stood for pages: not measured';
+    }
+    const parts = [];
+    for (let at = 0; at < standing.length; at += 9)
+    {
+        const said = ['room', 'read back', 'written'].map((what, kind)=>{
+            const [count, ms, most] = standing.slice(at + kind * 3, at + kind * 3 + 3);
+            return count > 0 ? `${what} ${count} in ${ms.toFixed(0)} ms, the longest ${
+                most.toFixed(1)}` : '';
+        }).filter(Boolean);
+        said.length > 0 && parts.push(`from ${at / 9 * 30} s: ${said.join(', ')}`);
+    }
+    return `stood for pages: ${parts.join('; ') || 'never'}`;
+}
+
+/**
  * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
  *
  * @param {any} places

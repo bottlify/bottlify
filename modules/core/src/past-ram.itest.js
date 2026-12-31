@@ -45,7 +45,8 @@ async function run(executable, { ram, resident, cores = 1, says = 4096, takes = 
             const code = await app.run({ timeoutMs: 100_000, maxTurns: Infinity }) >>> 0;
             const { metrics } = (await app.debug.tables()).find(
                 (/** @type {any} */ table)=>table.name === 'cpu');
-            return { code, lost, given: metrics.guestMemory.given, frames: metrics.frames };
+            return { code, lost, given: metrics.guestMemory.given, frames: metrics.frames,
+                standing: metrics.roomWaits.standing };
         }
         finally
         {
@@ -111,6 +112,12 @@ test('a program within its RAM and past what lies in memory finds what it wrote'
         const short = await run(program, { ram: 1024, resident: 256 });
         assert.equal(short.code, roomy.code);
         assert.ok(short.frames.pagesIn > 0);
+        // Each read and write of the page file by this thread was timed, none in a roomy run.
+        const of = (/** @type {number[]} */ standing, /** @type {number} */ kind)=>standing
+            .reduce((sum, value, at)=>sum + (at % 9 === kind * 3 ? value : 0), 0);
+        assert.deepEqual([of(short.standing, 1), of(short.standing, 2) > 0],
+            [short.frames.pagesIn, true]);
+        assert.equal(of(roomy.standing, 1) + of(roomy.standing, 2), 0);
         assert.deepEqual(short.lost, []);
     });
 

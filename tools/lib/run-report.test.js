@@ -15,7 +15,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
+    describeRunCache, describeRunPlaces, describeStanding, describeBottle, describeEntryHash,
     describePaging,
     describeWatchedLeft, describeSpoiled, describeEmitters, describeNoTranslator, describeStart,
     describeStoreModules, describeStoresOnCode, describeOnHomes,
@@ -747,4 +747,13 @@ test('each process of a run is told with its own counts, one that said nothing w
     assert.match(lines[8], /and 2 that ended before these/);
     assert.match(describeAccounts(undefined)[0], /not measured \(the report has none\)/);
     assert.match(describeAccounts({ notAnswered: 'not answered: x' })[0], /\(not answered: x\)/);
+});
+
+test('what the program stood for pages is said by the half minute it did', ()=>{
+    assert.equal(describeStanding([2, 7.4, 5, 0, 0, 0, 1, 3, 3, ...new Array(9).fill(0),
+        0, 0, 0, 4, 2, 1.25, 0, 0, 0]), 'stood for pages: from 0 s: room 2 in 7 ms, the longest'
+        + ' 5.0, written 1 in 3 ms, the longest 3.0; from 60 s: read back 4 in 2 ms, the longest'
+        + ' 1.3');
+    assert.equal(describeStanding([]), 'stood for pages: never');
+    assert.match(describeStanding(null), /not measured/);
 });
