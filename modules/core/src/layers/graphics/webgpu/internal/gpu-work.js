@@ -34,6 +34,10 @@ export function drewPast(api, say){
         + ' are lost');
 }
 
+/** For a report's line. @param {Map<string, number>} counts */
+const describeCounts = counts=>
+    [...counts].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
+
 /** Counts a device's work from here on. @param {any} device */
 export function countWork(device){
     const sums = new Float64Array(5);
@@ -83,12 +87,10 @@ export function countWork(device){
     }
     /** On a line, from the start: two reports' difference is what was done between them. */
     const describeWork = ()=>{
-        const told = (/** @type {Map<string, number>} */ counts)=>
-            [...counts].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
         return `${sums[PASSES]} passes, ${sums[SUBMITS]} submits, ${sums[WRITES]} writeBuffer of ${
             (sums[WRITTEN] / 2 ** 20).toFixed(1)} MB, ${sums[TEXTURES]} writeTexture; sent before a`
-            + ` frame's end: ${told(early)}; draws with an index past their vertices:`
-            + ` ${told(past)}`;
+            + ` frame's end: ${describeCounts(early)}; draws with an index past their vertices:`
+            + ` ${describeCounts(past)}`;
     };
     return describeWork;
 }
