@@ -17,6 +17,10 @@
   &pace=timer     a frame every 1/60 s by the clock, as a program presents (as it is)
   &pace=screen    a frame for each requestAnimationFrame
   &pace=one       of `bitmap`: no frame before the page has shown the one before
+  &ahead=N        of `offscreen`: a frame due while the page's thread has not answered for N of
+                  those before it is left out, not waited for
+  &busy=N         five seconds in, the page's thread is held for N ms, once: what is counted after
+                  is what the longest such stop left
   &hz=N           frames a second of `timer` (60)
   &resize=1       800x600 first, and the size asked after five seconds: is the old one let go of
 
@@ -47,7 +51,7 @@ const say = line=>{
     out.textContent += `${line}\n`;
 };
 const WAYS = ['way=nothing', 'way=offscreen', 'way=offscreen&width=640&height=400',
-    'way=offscreen&pace=screen', 'way=offscreen&resize=1', 'way=bitmap', 'way=bitmap&pace=one',
+    'way=offscreen&pace=screen', 'way=offscreen&busy=300', 'way=offscreen&busy=300&ahead=2', 'way=offscreen&resize=1', 'way=bitmap', 'way=bitmap&pace=one',
     'way=page'];
 
 /** Clears a canvas to a new colour at each call, in one function: its text is the worker's too. */
@@ -98,13 +102,14 @@ function paced(pace, hz, frame){
 
 /** The worker's own: `canvas` where the page's was given, else one here and its bitmaps sent. */
 async function drawsThere(data){
-    const { canvas, pace, hz } = data;
+    const { canvas, pace, hz, ahead } = data;
     let { width, height } = data;
     const own = canvas ?? new OffscreenCanvas(width, height);
     const draw = await drawer(own);
     let waiting = 0;
     let drawn = 0;
     let most = 0;
+    let skipped = 0;
     onmessage = ({ data: said })=>{
         if (said.size)
         {
@@ -117,8 +122,19 @@ async function drawsThere(data){
         }
     };
     const frame = ()=>{
+        if (canvas && ahead > 0 && waiting >= ahead)
+        {
+            skipped++;
+            return;
+        }
         draw(width, height);
         drawn++;
+        if (canvas && ahead > 0)
+        {
+            waiting++;
+            most = Math.max(most, waiting);
+            postMessage({ given: true });
+        }
         if (!canvas)
         {
             const bitmap = own.transferToImageBitmap();
@@ -127,7 +143,7 @@ async function drawsThere(data){
             postMessage({ bitmap }, [bitmap]);
         }
     };
-    setInterval(()=>postMessage({ drawn, most }), 500);
+    setInterval(()=>postMessage({ drawn, most, skipped }), 500);
     pace === 'one' ? frame() : paced(pace, hz, frame);
 }
 
@@ -183,6 +199,11 @@ else
             worker.onerror = failed;
             const shows = way === 'bitmap' ? canvas.getContext('bitmaprenderer') : null;
             worker.onmessage = ({ data })=>{
+                if (data.given)
+                {
+                    worker.postMessage({ shown: true });
+                    return;
+                }
                 if (data.bitmap)
                 {
                     // Taken as the screen is about to show, as a page would.
@@ -196,7 +217,8 @@ else
                 data.failed ? failed(data.failed) : Object.assign(answer, data);
             };
             const given = shows ? null : canvas.transferControlToOffscreen();
-            worker.postMessage({ canvas: given, width: first[0], height: first[1], pace, hz },
+            worker.postMessage({ canvas: given, width: first[0], height: first[1], pace, hz,
+                ahead: number('ahead', 0) },
                 given ? [given] : []);
             resize = ()=>worker.postMessage({ size: wanted });
         }
@@ -207,14 +229,22 @@ else
         const bytes = wanted[0] * wanted[1] * 4;
         say(`${location.search}: a frame is ${wanted.join('x')}x4 = ${bytes} bytes,`
             + ` ${(bytes / 2 ** 20).toFixed(1)} MB`);
-        setTimeout(()=>resize(), 5000);
+        setTimeout(()=>{
+            resize();
+            const until = performance.now() + number('busy', 0);
+            while (performance.now() < until)
+            {
+                // The page's thread is held, as by a long script.
+            }
+        }, 5000);
         setTimeout(()=>{
             document.title = answer.failed ? 'Failed' : 'count now';
         }, 10000);
         const line = document.createElement('p');
         document.body.append(line);
         setInterval(()=>{
-            line.textContent = `${answer.drawn} drawn${way === 'bitmap' ? `, ${answer.shown} shown,`
+            line.textContent = `${answer.drawn} drawn${number('ahead', 0) > 0
+                ? `, ${answer.skipped} left out, ${answer.most} on their way at most` : ''}${way === 'bitmap' ? `, ${answer.shown} shown,`
                 + ` ${answer.most} waiting at most` : ''}`;
         }, 500);
     }

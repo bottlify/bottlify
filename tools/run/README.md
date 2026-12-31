@@ -685,8 +685,8 @@ One file, opened as it is or served; with no address it lists its ways. It clear
 second and nothing else: `?way=offscreen` on the page's canvas in a worker, as the engine, `bitmap` by
 `transferToImageBitmap`, `page` on the page itself, `nothing` with no frame. Count the regions of a
 frame's size in the tab's memory map once the title says "count now", and take off those of
-`nothing`. `&pace=screen` and `&pace=one` hand over no faster than the page shows; `&resize=1` changes
-the size after five seconds.
+`nothing`. `&pace=screen`, `&pace=one` and `&ahead=2` hand over no faster than the page shows;
+`&resize=1` changes the size after five seconds, and `&busy=300` holds the page's thread then, once.
 
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 
