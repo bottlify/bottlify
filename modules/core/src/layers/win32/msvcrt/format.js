@@ -831,16 +831,12 @@ export function varargsSlots(guest, locate, list, slots){
     const region = locate(at);
     const length = region ? Math.max(0, Math.min(width, region.base + region.size - at)) : width;
     const values = /** @type {number[]} */ (new Array(words));
-    const view = guestFields(guest, at, length);
     const whole = Math.floor(length / 4);
-    for (let word = 0; word < whole; word++)
-    {
-        values[word] = view.getInt32(word * 4, true);
-    }
+    guest.i32s(at, whole, values);
     if (length < width)
     {
         values.fill(0, whole);
-        values[whole] = paddedUnsigned(view, whole * 4, 4);
+        values[whole] = paddedUnsigned(guestFields(guest, at, length), whole * 4, 4);
     }
     return slotWords === 1 ? values : wideSlots(values);
 }

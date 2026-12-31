@@ -2228,6 +2228,7 @@
    "block copied (.slice)": 1,
    "block into block (.set)": 2,
    "guest -> host (readMemory)": 2,
+   "guest -> unverified destination": 1,
    "guest read use": 2,
    "guest window (may join frames)": 4,
    "host -> guest (writeMemory)": 4

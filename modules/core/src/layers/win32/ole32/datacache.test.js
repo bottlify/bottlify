@@ -173,8 +173,6 @@ test('a short presentation holds only its bytes and a failed Read releases scrat
     } });
     const read = await util.readStream(1, p.thread);
     const fields = read.file.fields();
-    assert.ok(fields instanceof DataView);
-    assert.equal(fields.buffer, p.bytes.buffer);
     assert.equal(fields.byteLength, 3);
     assert.deepEqual([fields.getUint8(0), fields.getUint8(1), fields.getUint8(2)], [7, 8, 9]);
     read.file.dispose();
@@ -545,9 +543,8 @@ test('OLE stream reads transfer their range or release it when a later Read fail
     } });
     const read = await util.readStream(1, p.thread);
     assert.equal(read.file.start, destination);
-    const fields = read.file.fields();
-    assert.ok(fields instanceof DataView);
-    assert.equal(fields.buffer, p.bytes.buffer);
+    p.env.guest.set8(destination + 1, 44);
+    assert.equal(read.file.fields().getUint8(1), 44, 'read where it lies');
     assert.equal(p.heap.live.size, before + 1);
     read.file.dispose();
     await assert.rejects(util.readStream(2, p.thread), /interrupted/);

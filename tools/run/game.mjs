@@ -93,7 +93,8 @@ import {
     describeRunPlaces, describeBottle, describeEntryHash, describePaging, describeWatchedLeft,
     describeShare, describeStoreModules, describeCodeDrops, describeCodeMarks, describeEmitters,
     describeNoTranslator, describeStart, describeSpoiled, describeStoresOnCode, describeStretches,
-    describeFootprint, describeMappings, describeMemoryRoad, describeSoundTaken, describeTabMemory,
+    describeOnHomes, describeFootprint,
+    describeMappings, describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     describeAccounts, describeAwaitedAnswers, describeReadSwitches, liveWriteWatch,
     parseWriteWatches,
@@ -1704,6 +1705,7 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     say(`  ${describeRunCache(result.runCache)}`);
+    say(`  ${describeOnHomes(result.runCache)}`);
     say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
     say(`  ${describePaging(result.layers, result.elapsedMs / 1000)}`);

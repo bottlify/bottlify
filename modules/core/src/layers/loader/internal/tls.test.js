@@ -443,8 +443,13 @@ test('a refused placement or failed guest read never strands a TLS template', as
     assert.throws(read, /test template read/);
     assert.equal(run.count(), 0);
     guest.snapshot = snapshot;
-    guest.u32 = ()=>{
-        assert.equal(run.count(), 1);
+    const { u32 } = guest;
+    guest.u32 = address=>{
+        // The directory is read first, before anything is taken.
+        if (run.count() === 0)
+        {
+            return u32(address);
+        }
         throw new Error('test callback read');
     };
     assert.throws(read, /test callback read/);

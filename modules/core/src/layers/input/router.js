@@ -340,7 +340,8 @@ export function createInputRouter(
      * @param {number} [side]
      */
     const emit = (message, wParam, lParam, side = undefined)=>{
-        post({
+        /** @type {any} */
+        const entry = {
             hwnd: targetWindow() >>> 0,
             message,
             wParam: wParam >>> 0,
@@ -348,10 +349,14 @@ export function createInputRouter(
             time: clock() >>> 0,
             x: cursor.x,
             y: cursor.y,
+        };
+        if (side !== undefined)
+        {
             // The left or right key of a shift, control or alt, which the
             // message's wParam names as one: the key state keeps both.
-            ...side === undefined ? {} : { side },
-        });
+            entry.side = side;
+        }
+        post(entry);
         posted++;
     };
 
@@ -555,8 +560,9 @@ export function createInputRouter(
         const clip = clipRect;
         const scaleX = acrossScale(clip, box);
         const scaleY = downScale(clip, box);
-        const from = clip ? { x: clip.left, y: clip.top } : originOf(box);
-        moved((cursor.x - from.x) / scaleX / box.width, (cursor.y - from.y) / scaleY / box.height);
+        const corner = clip ? null : originOf(box);
+        moved((cursor.x - (corner?.x ?? /** @type {any} */ (clip).left)) / scaleX / box.width,
+            (cursor.y - (corner?.y ?? /** @type {any} */ (clip).top)) / scaleY / box.height);
     };
 
     /** @param {HostInputEvent} event */

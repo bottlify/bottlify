@@ -53,10 +53,7 @@ export function putRow(out, offset, row, length = row.byteLength){
     }
     else
     {
-        for (let i = 0; i < length; i++)
-        {
-            out[offset + i] = row.getUint8(i);
-        }
+        row.copyInto(out, offset, length);
     }
 }
 

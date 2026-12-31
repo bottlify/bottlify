@@ -228,8 +228,22 @@ export function typesAt(sig, letter){
 
 /** What an entry says of the pair itself, which neither export's spec has. */
 const FORM_FIELDS = ['text', 'bare', 'A', 'W', 'why'];
-/** @type {Record<string, any>} */
-const NO_DIFFERENCE = Object.freeze({});
+/** What an entry or a difference says of an export, into its spec.
+ * @param {Record<string, any>} spec @param {Record<string, any>} said */
+function saysInto(spec, said){
+    for (const field in said)
+    {
+        if (!FORM_FIELDS.includes(field))
+        {
+            spec[field] = said[field];
+        }
+    }
+    // A mark is a field too, under a symbol (`VARIADIC`).
+    for (const mark of Object.getOwnPropertySymbols(said))
+    {
+        spec[/** @type {any} */ (mark)] = said[/** @type {any} */ (mark)];
+    }
+}
 
 /**
  * A library's table with each entry marked `text` made its A and its W, the handler given the
@@ -244,8 +258,10 @@ const NO_DIFFERENCE = Object.freeze({});
 export function paired(texts, table){
     /** @type {Record<string, any>} */
     const all = {};
-    for (const [name, entry] of Object.entries(table))
+    for (const name in table)
     {
+        /** @type {any} */
+        const entry = table[name];
         if (entry?.text !== true)
         {
             all[name] = entry;
@@ -262,17 +278,8 @@ export function paired(texts, table){
             const handler = difference?.handler ?? entry.handler;
             /** @type {Record<string, any>} */
             const spec = {};
-            for (const said of [entry, difference ?? NO_DIFFERENCE])
-            {
-                // A mark is a field too, under a symbol (`VARIADIC`).
-                for (const field of Reflect.ownKeys(said))
-                {
-                    if (!FORM_FIELDS.includes(/** @type {string} */ (field)))
-                    {
-                        spec[/** @type {string} */ (field)] = said[/** @type {string} */ (field)];
-                    }
-                }
-            }
+            saysInto(spec, entry);
+            difference && saysInto(spec, difference);
             spec.sig = signatureAt(spec.sig, letter);
             spec.handler = (/** @type {any} */ args, /** @type {any} */ frame)=>
                 handler(args, text, frame);

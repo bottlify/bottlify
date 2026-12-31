@@ -803,11 +803,11 @@ export function transformGuestRecords(guest, source, target, count, input, outpu
 }
 
 /**
- * A read-only little-endian structure spanning disjoint frames. Keep the
+ * A read-only little-endian structure read by its address, a field at a time. Keep the
  * bounds of the structure, even where more memory follows it in the region.
  * @private
  */
-class SplitFields {
+class PlacedFields {
     /** @param {Port} port @param {number} base @param {number} length */
     constructor(port, base, length){
         this.port = port;
@@ -823,6 +823,12 @@ class SplitFields {
             throw new RangeError('Expected a little-endian field within the guest structure');
         }
         return this.base + offset;
+    }
+
+    /** The first `length` bytes of the structure copied. @param {Uint8Array} out @param {number} to @param {number} length */
+    copyInto(out, to, length){
+        this.at(0, length, true);
+        this.port.snapshot(this.base, length, out, to);
     }
 
     /** @param {number} offset */
@@ -899,23 +905,28 @@ export function paddedBigUnsigned(view, at){
         : BigInt(paddedUnsigned(view, at, 4)) | (BigInt(paddedUnsigned(view, at + 4, 4)) << 32n);
 }
 
-/** @typedef {DataView | SplitFields} GuestFields */
+/** @typedef {DataView | PlacedFields} GuestFields */
+
+/** From so many bytes a structure is a table walked whole, and a view of it pays. */
+const VIEWED_FROM = 2048;
 
 /**
  * Borrow a structure for a synchronous parse. Unsigned 16/32-bit fields
  * support either byte order. Other multi-byte fields are little-endian.
+ * A short one is read by its address: Safari weighs each view of the shared
+ * memory, however short, as the whole of it.
  * @param {Port} port @param {number} address @param {number} length
  * @returns {GuestFields}
  */
 export function guestFields(port, address, length){
     const base = address < 0 ? address >>> 0 : address;
-    const bytes = port.contiguous(base, length);
+    const bytes = length >= VIEWED_FROM ? port.contiguous(base, length) : null;
     if (bytes)
     {
         return new DataView(bytes.buffer, bytes.byteOffset, length);
     }
     verifyGuestRange(port, base, length);
-    return new SplitFields(port, base, length);
+    return new PlacedFields(port, base, length);
 }
 
 /** @param {Uint8Array} out @param {number} offset @param {Uint8Array} bytes */

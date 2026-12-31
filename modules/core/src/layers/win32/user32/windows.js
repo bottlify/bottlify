@@ -67,16 +67,15 @@ import {
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
 import {
-    convertCharacter, crossesAsItCame, oursReads, textAs, toOurs, translated,
+    carriesText, convertCharacter, crossesAsItCame, oursReads, textAs, toOurs, translated,
 } from './unicode.js';
 import { DESKTOP_WINDOW, HWND_BROADCAST } from './directory.js';
-import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import {
-    addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, messageOf, paramsOf,
-    passedOn, pointerWidth, wholeAddress, wideOf,
+    addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, paramsOf,
+    passedOn, pointerWidth, wholeAddress, wholeAnswer, wideOf,
 } from '../common/pointers.js';
 import { afterWait } from '../after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
@@ -944,6 +943,8 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           Runs any guest routine with the arguments it declares -- a hook
  *           procedure. Absent in a build with no bridge, and then no hook is
  *           ever called.
+ * @property {(own: ArrayLike<number | bigint>, entry: number,
+ *     args: ArrayLike<number | bigint>) => any} [goOn]  The bridge's `goOn`.
  * @property {() => unknown} [callerThread]
  *           Whose call is being handled, read before an await for `dispatch`
  *           afterwards. Absent in a build with no bridge, and then unnamed.
@@ -1557,6 +1558,77 @@ export function createWindowFunctions(host){
         return crossesAsItCame(message, reads) ? runTheirs(address, thread, message)
             : translated(host, message, reads, runTheirs.bind(null, address, thread),
                 record?.style);
+    };
+
+    /** What a procedure a call goes on in is handed. @type {(number | bigint)[]} */
+    const handedOn = [0, 0, 0, 0];
+    /**
+     * A message that is its call's last act goes on in the program's own procedure, which
+     * takes it as it came (`bridge.goOn`): null where a procedure of this side has it, or
+     * the call was not the program's own.
+     *
+     * @param {ArrayLike<number | bigint>} own  the call's arguments, as its handler has them
+     * @param {number} address @param {number} hwnd @param {number} message
+     * @param {number | bigint} wParam @param {number | bigint} lParam
+     */
+    const goOnIn = (own, address, hwnd, message, wParam, lParam)=>{
+        if (!host.goOn || procedures.has(wholeAddress(address)))
+        {
+            return null;
+        }
+        handedOn[0] = hwnd;
+        handedOn[1] = message;
+        handedOn[2] = wParam;
+        handedOn[3] = lParam;
+        return host.goOn(own, address, handedOn);
+    };
+
+    /**
+     * SendMessage's last act where the window is the caller's own thread's and its procedure
+     * reads the text of the call: null for every other window (`sendAcross`).
+     *
+     * @param {number[]} own  hWnd, Msg, wParam, lParam
+     * @param {import('../common/text.js').Text} text
+     */
+    const sendOn = (own, text)=>{
+        const record = live(own[0]);
+        if (!record || record.wndProc === 0
+            || procReads(record) !== text.wide && carriesText(own[1] >>> 0))
+        {
+            return null;
+        }
+        const owner = creatorOf(record);
+        const self = threadIdOf(host.callerThread?.());
+        return owner !== null && self !== null && owner !== self ? null
+            : goOnIn(own, record.wndProc, record.hwnd, own[1], forwarded(own, 2),
+                forwarded(own, 3, true));
+    };
+
+    /**
+     * DispatchMessage's, for a message of a window: a timer's own routine is guarded, and
+     * runs by `deliver`.
+     *
+     * @param {number[]} own @param {DispatchedMessage} message
+     */
+    const deliverOn = (own, message)=>{
+        const record = windows.get(message.hwnd);
+        if (!record || record.wndProc === 0
+            || procReads(record) !== (message.unicode === true) && carriesText(message.message)
+            || message.message === WM_TIMER && message.lParam !== 0)
+        {
+            return null;
+        }
+        const wide = message.wide ? paramsOf(message) : null;
+        return goOnIn(own, record.wndProc, message.hwnd, message.message,
+            wide ? wide[0] : message.wParam, wide ? wide[1] : message.lParam | 0);
+    };
+
+    /** `deliver` for a 64-bit caller, whose procedure may answer past a dword.
+     * @param {DispatchedMessage} message */
+    const deliverWhole = message=>{
+        const wide = message.wide ??= {};
+        // cold: what waits for a procedure of this side or a text's conversion
+        return andThen(deliver(message), answer=>wholeAnswer(answer, wide));
     };
 
     /**
@@ -5259,8 +5331,8 @@ export function createWindowFunctions(host){
         title: String(record.title),
         style: record.style >>> 0,
         exStyle: record.exStyle >>> 0,
-        rect: rectOf(geometry.windowRect(record)),
-        client: rectOf(geometry.clientRect(record)),
+        rect: geometry.windowRect(record),
+        client: geometry.clientRect(record),
         visible: shown(record),
         enabled: (record.style & WS_DISABLED) === 0,
         minimized: (record.style & WS_MINIMIZE) !== 0,
@@ -5335,26 +5407,59 @@ export function createWindowFunctions(host){
         {
             return;
         }
-        let reordered = false;
-        for (const each of [top, ...descendantsOf(top)])
-        {
-            const state = stateOf(each);
-            const was = toldRun.get(state.hwnd) ?? null;
-            if (!was || !sameState(was, state))
-            {
-                toldRun.set(state.hwnd, state);
-                directory.publish?.(state);
-                // A new top-level window, or one whose band or owner changed,
-                // may have moved in the run's order.
-                reordered ||= state.parent === 0 && (was === null || was.parent !== 0
-                    || was.topmost !== state.topmost || was.owner !== state.owner);
-            }
-        }
-        if (reordered)
+        if (tellWithin(top))
         {
             adoptOrder();
         }
     };
+
+    /**
+     * Tells a window and those inside it, in the order they paint; whether one may have moved in
+     * the run's order: a new top-level window, or one whose band or owner changed.
+     *
+     * @param {any} record @returns {boolean}
+     */
+    const tellWithin = record=>{
+        reordered = false;
+        tellFrom(record);
+        return reordered;
+    };
+    let reordered = false;
+    /** @param {any} record */
+    const tellFrom = record=>{
+        const was = toldRun.get(record.hwnd >>> 0) ?? null;
+        if (was === null || !stands(was, record))
+        {
+            const state = stateOf(record);
+            toldRun.set(state.hwnd, state);
+            directory.publish?.(state);
+            reordered ||= state.parent === 0 && (was === null || was.parent !== 0
+                || was.topmost !== state.topmost || was.owner !== state.owner);
+        }
+        windows.forEach(tellInside, record);
+    };
+    /** @this {any} the window it is asked within @param {any} child */
+    const tellInside = function(child){
+        if (!child.destroyed && child.parent === this.hwnd && isChild(child))
+        {
+            tellFrom(child);
+        }
+    };
+
+    /** Whether what the run was told of a window is what `stateOf` would say now: every window
+     * inside one that changed is asked, a console's at each line of it.
+     * @param {any} was @param {any} record */
+    const stands = (was, record)=>was.style === record.style >>> 0
+        && was.exStyle === record.exStyle >>> 0 && was.title === String(record.title)
+        && was.rect === geometry.windowRect(record) && was.client === geometry.clientRect(record)
+        && was.visible === shown(record) && was.owner === (record.owner ?? 0) >>> 0
+        && was.parent === (isChild(record) ? record.parent >>> 0 : 0)
+        && was.threadId === (creatorOf(record) ?? 0) && was.className === String(record.className)
+        && sameRegion(was.region, record.regionBox ?? null);
+    /** @param {Rect | null} told @param {Rect | null} now */
+    const sameRegion = (told, now)=>(told === null || now === null ? told === now
+        : told.left === now.left && told.top === now.top && told.right === now.right
+            && told.bottom === now.bottom);
 
     /**
      * Takes the order of this process's top-level windows from the run's,
@@ -7656,10 +7761,24 @@ export function createWindowFunctions(host){
         {
             return (message >>> 0) === WM_NCCREATE ? 1 : 0;
         }
-        const taken = { hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3) };
-        // An ANSI one is in the page already: no routine made for each, where a game has thousands.
-        return wide ? toOurs(host, { ...taken, unicode: true },
-            text=>defWindowProc(record, text, thread)) : defWindowProc(record, taken, thread);
+        // An ANSI one is in the page already: a game has thousands.
+        /** @type {DispatchedMessage} */
+        const taken = { hwnd: hwnd >>> 0, message: message >>> 0, wParam: lowDword(args[2]),
+            lParam: lowDword(args[3]) };
+        const past = wideOf(args, 2, 3);
+        if (past)
+        {
+            taken.wide = past;
+        }
+        return wide && carriesText(taken.message) ? defaultForWide(record, taken, thread)
+            : defWindowProc(record, taken, thread);
+    };
+    /** `defaultFor` for a wide message, whose text comes to the page.
+     * @param {any} record @param {DispatchedMessage} taken @param {unknown} thread */
+    const defaultForWide = (record, taken, thread)=>{
+        taken.unicode = true;
+        // cold: a message that carries text
+        return toOurs(host, taken, text=>defWindowProc(record, text, thread));
     };
 
     const mdi = createMdi({
@@ -9024,7 +9143,8 @@ export function createWindowFunctions(host){
                 activeOfThread, activateInThread,
                 capture: ()=>captured, setCapture, releaseCapture, colors: systemColors,
                 menuTracked: menuTracking.holder,
-                heldByCaller, lowLevelHook, winEvent, procAs, procBehind, entryReads,
+                heldByCaller, lowLevelHook, winEvent, procAs, procBehind, entryReads, goOnIn,
+                sendOn,
                 send, sendAcross, callProcedure, geometry, windowFromPoint, askedFromPoint,
                 isChild, repaint, comboInfo: controls.helpers.comboInfo,
                 appear, beforeChange, afterChange, eraseShown, wholeOnScreen, moveBits, dragging,
@@ -10635,7 +10755,11 @@ export function createWindowFunctions(host){
         DispatchMessage: {
             text: true,
             sig: 'LRESULT DispatchMessage(const MSG *lpMsg)',
-            handler: ([msg], text)=>deliver(readMessage(guest, msg, L, text)),
+            handler: (args, text)=>{
+                const message = readMessage(guest, args[0], L, text);
+                return deliverOn(args, message)
+                    ?? (host.pointerSize === 8 ? deliverWhole(message) : deliver(message));
+            },
         },
 
         /**

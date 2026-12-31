@@ -53,6 +53,21 @@ engine: 1963.1 KB a step, 138.13 MB to start
 
 From `The default run on dev e5d3f1aa5 with Cellar 782db88, Node 24.22.3 x64, 4 cores with tests running beside it, 2026-12-24; cut to its first lines`. A step is a MB read from a bundle (half by 64 KB, half by 4 KB) and a MB of a mapped file looked at, unpacked by the program, 64 routines met for the first time, a 1 MB texture and a frame. Two loads, one four times the other, each in a process of its own: a step is the slope between them, the start what is left. So a start's figure takes in the first compiling of the code, and a site of a few KB a step is within the noise: three runs gave the engine 2012 to 2066 KB a step, its sites within a tenth or two. `(no JS caller)` is the VM's own work: scripts read at the start, wasm modules made after. The GPU and the graphics worker's port are stand-ins and left out, and so are node's own web streams, zlib and files, which are JS there and not in a browser.
 
+### How many views over the run's shared memory does the engine's thread make a step, to start, and keep, and who makes them? Safari weighs a hold of the shared memory as the whole of it.
+
+[`run/shared-views.mjs`](run/shared-views.mjs): `node tools/run/shared-views.mjs [SCENE ...] [--seconds 3] [--top 25] [--json]`
+
+```
+files: 1.00 views a step, 11494 to start and settle, 282 kept
+  1.00 a step  foldPieces modules/core/src/layers/cpu/internal/cork-host.js:2820 < foldPhysical modules/core/src/layers/cpu/module.js:1645 < foldBytes modules/core/src/layers/memory/internal/accessors.js:242
+  35 to start  coming cellar/src/pages.js:4606 < answerDemand cellar/src/keeper.js:4368
+  2 kept  openQuiet cellar/src/quiet.js:82 < openPages cellar/src/pages.js:4757 < makeRun cellar/src/memory.js:379
+gdi: 0.34 views a step, 2280 to start and settle, 339 kept
+  0.33 a step  readRow modules/core/src/layers/graphics/gdi/dib.js:350 < bitBlt modules/core/src/layers/graphics/gdi/blit.js:249
+```
+
+From `node tools/run/shared-views.mjs files gdi --top 3 --seconds 2 on cloud/windows-garbage e9d6260c9f, Node 24.24.0, a 4-core Linux VM with tests running beside it, 2026-12-30; cut`. A step is a round of the scene's program (lib/endless-programs.mjs), a file's 4 KB read and written or a frame. A site is who made the view, then who called that from another file, so far up as VIEW_DEPTH says (3). The programs call a few hundred functions between them: a path none of them takes is not counted, and other threads are not. A hundred views are made on purpose in each window, and a count that does not find them is an error.
+
 ### Does a title run in a browser, and what did the run do?
 
 [`run/game.mjs`](run/game.mjs): `npm run cdp:game -- <bundle-id> [flags]  (flags: tools/run/README.md)`
@@ -2119,6 +2134,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`fixtures/launched.mjs`](fixtures/launched.mjs) - A test's program started by a launcher, in a worker of its own
 - [`fixtures/spawn-program.mjs`](fixtures/spawn-program.mjs) - A parent-process test program
 - [`fixtures/count-sleeps.mjs`](fixtures/count-sleeps.mjs) - How often each thread of a node run slept on its event loop, counted from ahead of its first module
+- [`fixtures/count-views.mjs`](fixtures/count-views.mjs) - Each view over shared memory a thread of a node run makes or keeps, by who made it, imported ahead of the engine
 - [`fixtures/fake-graphics-worker.mjs`](fixtures/fake-graphics-worker.mjs) - A graphics worker over the fake GPU, for tests
 - [`fixtures/cpu-time.mjs`](fixtures/cpu-time.mjs) - A thread's processor time, for tests that bound a cost
 
