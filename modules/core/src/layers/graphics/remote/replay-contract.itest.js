@@ -44,6 +44,7 @@ import { callFields } from './wire.fixture.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { sharedGuest } from './lending.fixture.js';
 import { serveWhileWaiting } from '@bottlify/cellar';
+import { OP } from './wire.js';
 import {
     D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK,
 } from '../d3d9/constants.js';
@@ -254,7 +255,7 @@ const createSampler = descriptor=>({ kind: 'sampler', id: `sampler-${JSON.string
 async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
     const lend = way !== 'direct';
-    const { reuse = false, putOut = false, refuses = 0 } = /** @type {any} */ (caps);
+    const { reuse = false, putOut = false, refuses = 0, unsaid = false } = /** @type {any} */ (caps);
     const memory = await guestMemory(lend, reuse, putOut);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
@@ -363,6 +364,9 @@ async function rig(version, way, caps = {}){
         let counted = ()=>{};
         const played = playedDirect3D(factory, { ...deviceRooms(), ...caps,
             backend: backendOf(gpu),
+            divergence: (/** @type {string} */ api, /** @type {string} */ detail,
+                /** @type {string | undefined} */ severity)=>
+                void (severity === 'loss' && losses.push(detail)),
             occlusionCounted: ()=>counted(),
             createSampler,
             borrower: over?.borrower,
@@ -375,7 +379,7 @@ async function rig(version, way, caps = {}){
         let reached = 0;
         played.play = (/** @type {any} */ call)=>{
             given.push(JSON.stringify(plain(callFields(call))));
-            const answer = play(call);
+            const answer = unsaid && call.op === OP.LENT ? undefined : play(call);
             if (probing && call.m === 'CreateDevice')
             {
                 call.a[1].device.BeginScene = ()=>{
@@ -4878,6 +4882,26 @@ test('Direct3D 9: textures hold the same whichever lends were refused, by seeds'
     {
         await sameTextures(seed, { refuses: 1 + seed % 4 });
     }
+});
+
+test('a texture written and drawn with, nothing of which came, is said once', async()=>{
+    const run = runner(await rig(9, 'held', { unsaid: true, putOut: true }));
+    const { device, vertices, indices } = await device9(run);
+    await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+    await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+    await run.call('SetIndices', ()=>device.SetIndices(indices));
+    const written = await makeTexture(run, device, 'written', { levels: 1, seed: 4 });
+    await run.call('BeginScene', ()=>device.BeginScene());
+    for (const draw of ['one', 'two'])
+    {
+        await drawQuad9(run, device, draw, written, 0);
+    }
+    await run.call('EndScene', ()=>device.EndScene());
+    await run.call('Present', ()=>device.Present());
+    await run.look('end');
+    run.on.close();
+    assert.equal(run.on.losses.filter((/** @type {string} */ said)=>
+        said.includes('none of it reached')).length, 1, run.on.losses.join());
 });
 
 /**

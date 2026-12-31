@@ -68,9 +68,12 @@ export class DirtyLevels {
         this.#how[place] = PART;
     }
 
-    /** Every level, all of it. */
+    /** Every level, all of it; one nobody wrote is still to go up for the first time. */
     addAll(){
-        this.#how.fill(WHOLE);
+        for (let place = 0; place < this.#how.length; place++)
+        {
+            this.#how[place] = this.#how[place] === FRESH ? FRESH : WHOLE;
+        }
         this.size = this.#how.length;
     }
 

@@ -7092,6 +7092,7 @@ export function createRenderer(options){
         {
             return;
         }
+        record.dirtyLevels.fresh(place) || neverGiven(record, has);
         texelsIn = has === HANDED.NONE || nobodyWrote(record.dirtyLevels, place, has)
             ? NO_TEXELS : guest;
         uploadTexels(record.gpu, partOf(
@@ -7216,6 +7217,21 @@ export function createRenderer(options){
         }
     };
     /**
+     * Says once of a texture that the program wrote it and nothing of what it wrote came: it is
+     * drawn with as zeros, and what is black for it looks like any other fault.
+     *
+     * @param {any} record @param {number} has  `HANDED`, of a level the GPU was never given
+     */
+    const neverGiven = (record, has)=>{
+        if (has === HANDED.NONE && !record.saidMissing)
+        {
+            record.saidMissing = true;
+            divergence?.('Direct3D', `${record.id} (${record.width}x${record.height}, format ${
+                record.format}) was written and is drawn with, and none of it reached the`
+                + ' graphics thread: it is black', 'loss');
+        }
+    };
+    /**
      * A whole level of which not all was handed over. One the GPU was never given is the zeros it
      * was made with but for what was.
      *
@@ -7228,6 +7244,8 @@ export function createRenderer(options){
         const whole = partOf(record.gpu.format, level, width, height, face, 0, 0);
         if (record.dirtyLevels.unsent(place))
         {
+            neverGiven(record, handed?.(base, isCompressed(format)
+                ? surfaceBytes(format, width, height) : height * pitch) ?? HANDED.ALL);
             texelsIn = handedTexels;
             uploadTexels(record.gpu, whole, ordered, base, format, pitch,
                 keepsBlocksOf(record.gpu.format));
