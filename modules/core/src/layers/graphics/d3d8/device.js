@@ -1706,6 +1706,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         get destroyed(){
             return count.destroyed;
         },
+        get vertexShaders(){
+            return vertexShaders;
+        },
+        get pixelShaders(){
+            return pixelShaders;
+        },
         /**
          * The state blocks by handle, for a caller that keeps a copy of the
          * device's state elsewhere and has to know what an apply changed. A
@@ -1958,8 +1964,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             textures.begin();
             try
             {
-                return D3D8_COMMANDS.runCommands(ringDevice, records, objects,
-                    refusedCommand, from, to, null, owed);
+                return D3D8_COMMANDS.runCommands(
+                    ringDevice, records, objects, refusedCommand, from, to, null, owed);
             }
             finally
             {

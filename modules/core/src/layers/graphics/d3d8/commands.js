@@ -537,6 +537,7 @@ export function commandSet(slots, table){
             run.records = EMPTY_BYTES;
             run.objects = NO_OBJECTS;
             run.part.source = EMPTY_BYTES;
+            run.order.source = EMPTY_BYTES;
             run.near.leave();
         }
     };
