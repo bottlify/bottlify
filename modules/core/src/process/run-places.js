@@ -42,16 +42,20 @@ function touchedIn(buffer, at, bytes){
 }
 
 /**
- * The run's pages by who holds them, and the ranges `taken` or `placed`, the longest first:
- * `touched`, bytes in 4 KiB parts not all zero; `name`, what they were placed as (a process's
- * tables), and `byName` those of each name together. `runs` the places of
- * whole pages, `above` what is no frame's past the memory's low part. Reads all placed.
- *
- * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'pages' | 'figures'>} run
- * @returns {{ free: number, frames: number, cache: number, taken: number, placed: number,
+ * @typedef {{ free: number, frames: number, cache: number, taken: number, placed: number,
  *     touched: number, runs: number, above: number, length: number, ranges: PlacedRange[],
  *     byName: Record<string, { bytes: number, touched: number, ranges: number }>,
- *     watched?: { given: number, looked: number, found: number } }} */
+ *     watched?: { given: number, looked: number, found: number } }} RunPlaces
+ */
+
+/**
+ * The run's pages by who holds them, and the ranges `taken` or `placed`, the longest first: of each
+ * `touched`, bytes in 4 KiB parts not all zero, and its `name`; `byName` those of a name together.
+ * `runs` the places of whole pages, `above` what is no frame's past the memory's low part.
+ *
+ * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'pages' | 'figures'>} run
+ * @returns {RunPlaces}
+ */
 export function runPlaces({ memory, pages, figures }){
     const { places, pages: pagesNow } = figures();
     const held = { free: 0, frames: 0, cache: 0, taken: 0, placed: 0 };

@@ -3848,6 +3848,9 @@ const CACHE_FLOOR = 4 << 20;
 export const cacheFloorOf = (hot, disk)=>(disk
     ? Math.min(CACHE_FLOOR, Math.floor(hot / 64 / 65536) * 65536) : 0);
 
+/** How many of the engine's longest places a report lists one by one. */
+const RANGES_TOLD = 16;
+
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
 
@@ -5181,10 +5184,14 @@ async function startApp(options, onFailure){
         /**
          * The process's report (`controller.report`), and where the run's
          * buffers are listed (`AppOptions.watchBuffers`) every thread's of
-         * them: this one's, the graphics worker's, each process worker's.
+         * them: this one's, the graphics worker's, each process worker's. With what the run's
+         * memory holds, the program's and what is not: the cache, and the engine's own places.
          */
         async report(){
+            const places = runPlaces(run);
             const made = { ...await current.report(), processes: await own.accounts(),
+                runCache: own.runCache(),
+                runPlaces: { ...places, ranges: places.ranges.slice(0, RANGES_TOLD) },
                 windows: { ...chosenWindows,
                     ...folders.length > 0 ? { folders } : {} } };
             if (!watchingBuffers())
