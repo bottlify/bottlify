@@ -82,7 +82,9 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
     {
         const executable = new Uint8Array(await (await fetch(`/program/${entry}`)).arrayBuffer());
         const { createApp } = await import(/** @type {any} */ ('/dist/core.js'));
-        const app = await createApp({ executable, canvas: document.getElementById('c'), imagePath,
+        // The file is the engine's from here: a copy left on the page would be counted as its.
+        const app = await createApp({ executable, transfer: [executable.buffer],
+            canvas: document.getElementById('c'), imagePath,
             commandLine: `"${imagePath}" ${args}`, exitNotice: false, storage: 'memory',
             cpu: { cores: executors }, cork: { config: cork },
             ...prefix === null ? {}
