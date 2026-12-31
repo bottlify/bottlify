@@ -657,6 +657,19 @@ struct Batch<'a> {
     captured: bool,
     undrawn: u32,
 }
+/// One-pixel points, in the two bits a list leaves of a strip's index format.
+const POINTS: u32 = 3 << 2;
+/// What a draw goes as where WebGPU has no such primitive: the topology of its list and a
+/// triangle's indices in it. A fill mode is one too, an edge or a corner at a time.
+fn listed(primitive: u32, render: &[u32; N_RS]) -> Option<(u32, usize)> {
+    match (primitive, render[FILLMODE as usize]) {
+        (4..=6, 1) => Some((POINTS, 3)),
+        (4..=6, 2) => Some((0, 6)),
+        (6, _) => Some((2, 3)),
+        (5, _) if render[SHADEMODE as usize] == 1 => Some((2, 3)),
+        _ => None,
+    }
+}
 fn shape(pt: u32, n: usize) -> Checked<(u32, usize)> {
     if n == 0 || n > 0x0fff_ffff {
         return Err(INVALID);
@@ -1334,10 +1347,9 @@ impl Batch<'_> {
             return Err(INVALID);
         }
         let (mut topology, vertices) = shape(a[0], n)?;
-        let flat = self.numeric.render[SHADEMODE as usize] == 1;
-        let list = a[0] == 6 || (flat && a[0] == 5);
-        if list {
-            topology = 2;
+        let list = listed(a[0], &self.numeric.render);
+        if let Some((as_list, _)) = list {
+            topology = as_list;
         }
         let mut format = if !indexed {
             0
@@ -1389,9 +1401,9 @@ impl Batch<'_> {
         }
         self.state.bindings.instances = 1;
         // D3D9 accepts 0xffff as a strip vertex, WebGPU uint16 restarts.
-        let widen = !list && topology & 1 != 0 && format == 1 && reach > 65535
+        let widen = list.is_none() && topology & 1 != 0 && format == 1 && reach > 65535
             && (0..vertices).any(|i| index_at(i) == 65535);
-        let indices = if list { 3 * n } else if widen { vertices } else { 0 };
+        let indices = if let Some((_, each)) = list { each * n } else if widen { vertices } else { 0 };
         // Among other calls the data goes beside the uniforms: sent from where
         // it lies, it would take the calls after it along.
         let moved = external == 0 && !standalone;
@@ -1403,7 +1415,7 @@ impl Batch<'_> {
             self.tail[to..to + data.len()].copy_from_slice(data);
             start
         } else {
-            if external == 0 || (indexed && !list && !widen) {
+            if external == 0 || (indexed && list.is_none() && !widen) {
                 self.upload_from = self.upload_from.min(args_at + args);
             }
             args_at + args
@@ -1411,9 +1423,9 @@ impl Batch<'_> {
         let vertex = if external != 0 { 0 } else { (at + index_words) * 4 };
         let mut index = if indexed { at * 4 } else { 0 };
         let mut count = vertices;
-        if list {
-            count = n * 3;
-            index = self.triangle_list(a[0], flat, n, index_at)?;
+        if let Some((_, each)) = list {
+            count = n * each;
+            index = self.triangle_list(a[0], each, n, index_at)?;
             format = 2;
         } else if widen {
             let start = self.reserve(count, 1)?;
@@ -1428,28 +1440,38 @@ impl Batch<'_> {
     fn triangle_list(
         &mut self,
         primitive: u32,
-        flat: bool,
+        each: usize,
         n: usize,
         index_at: impl Fn(usize) -> u32,
     ) -> Checked<usize> {
         // Match putList in the JS renderer. Keep D3D's provoking vertex first,
         // including odd strip triangles, without changing winding or source data.
-        let start = self.reserve(3 * n, 1)?;
+        let render = &self.numeric.render;
+        let as_listed = render[SHADEMODE as usize] == 1 || matches!(render[FILLMODE as usize], 1 | 2);
+        let start = self.reserve(each * n, 1)?;
         for i in 0..n {
-            let order = if primitive == 5 {
-                let odd = i & 1;
-                [i, i + 1 + odd, i + 2 - odd]
-            } else if flat {
-                [i + 1, i + 2, 0]
-            } else {
-                [0, i + 1, i + 2]
+            let order = match primitive {
+                4 => [3 * i, 3 * i + 1, 3 * i + 2],
+                5 => {
+                    let odd = i & 1;
+                    [i, i + 1 + odd, i + 2 - odd]
+                }
+                _ if as_listed => [i + 1, i + 2, 0],
+                _ => [0, i + 1, i + 2],
             };
-            let at = start - self.base + 3 * i;
-            self.tail[at..at + 3].copy_from_slice(&order.map(&index_at));
+            let [a, b, c] = order.map(&index_at);
+            let at = start - self.base + each * i;
+            let to = &mut self.tail[at..at + each];
+            if each == 6 {
+                to.copy_from_slice(&[a, b, b, c, c, a]);
+            } else {
+                to.copy_from_slice(&[a, b, c]);
+            }
         }
         Ok(start * 4)
     }
     fn fetch(&mut self, owner: usize, slot: usize, lo: usize, hi: usize) -> Checked<()> {
+        self.buffers.note(slot, lo, hi);
         // The validation pass populated and flushed the buffer mirrors.
         if !self.emitting && unsafe { READ_BUFFER } {
             self.buffers.read(&mut self.reads, owner, slot, lo, hi)?;
@@ -1477,10 +1499,9 @@ impl Batch<'_> {
         let indexed = a.len() == 6;
         let n = a[a.len() - 1] as usize;
         let (mut topology, vertices) = shape(a[0], n)?;
-        let flat = self.numeric.render[SHADEMODE as usize] == 1;
-        let list = a[0] == 6 || (flat && a[0] == 5);
-        if list {
-            topology = 2;
+        let list = listed(a[0], &self.numeric.render);
+        if let Some((as_list, _)) = list {
+            topology = as_list;
         }
         // Split the binding into a byte remainder and a whole-vertex bias. The
         // latter can cancel a negative signed BaseVertexIndex on an indexed draw.
@@ -1554,14 +1575,16 @@ impl Batch<'_> {
             let (lo, hi) = unsafe { buf.bounds(start, end) };
             let first_vertex = lo as i64 + base as i64;
             let last_vertex = hi as i64 + base as i64;
-            if first_vertex < 0 || last_vertex >= available as i64 {
+            // A vertex past the end reads as nothing and takes no other along, as the GPU has
+            // it. A draw of none but such is left out.
+            if last_vertex < 0 || first_vertex >= available as i64 {
                 return Err(INVALID);
             }
             // D3D9 treats 0xffff as a vertex. In a WebGPU uint16 strip it
             // restarts the primitive, so widen just the affected draw.
             let widen = topology & 1 != 0 && buf.format == 1 && hi == u16::MAX as u32;
-            min = first_vertex as usize;
-            max = last_vertex as usize;
+            min = first_vertex.max(0) as usize;
+            max = last_vertex.min(available as i64 - 1) as usize;
             (index_slot, buf.format, a[4], base, widen)
         } else {
             let start = a[1].checked_add(bias).ok_or(INVALID)?;
@@ -1632,9 +1655,13 @@ impl Batch<'_> {
             } else {
                 (min, max)
             };
-            let end = (last as u64) * stride as u64 + start as u64 + width as u64;
+            let mut end = (last as u64) * stride as u64 + start as u64 + width as u64;
             if end > buffer.length as u64 {
-                return Err(INVALID);
+                let from = start as u64 + first as u64 * stride as u64;
+                if !indexed || per_instance || from + width as u64 > buffer.length as u64 {
+                    return Err(INVALID);
+                }
+                end = buffer.length as u64;
             }
             self.fetch(
                 owner,
@@ -1646,21 +1673,21 @@ impl Batch<'_> {
                 [slot as u32, start, stride | ((per_instance as u32) << 16)];
         }
         let rewrite = base < 0 || widen;
-        let indices = if list { n * 3 } else if rewrite { vertices } else { 0 };
+        let indices = if let Some((_, each)) = list { n * each } else if rewrite { vertices } else { 0 };
         self.make_room(1, Self::UNIFORM_ROOM + self.stages.vs.used.saturating_sub(256) * 4 + indices);
         let mut count = vertices;
         let mut index = 0;
-        if list {
-            count = n * 3;
+        if let Some((_, each)) = list {
+            count = n * each;
             index = if indexed {
                 let buf = self.buffers.bound(ib)?;
-                let at = self.triangle_list(a[0], flat, n, |i| {
+                let at = self.triangle_list(a[0], each, n, |i| {
                     (buf.index(first as usize + i) as i64 + base as i64) as u32
                 })?;
                 base = 0;
                 at
             } else {
-                self.triangle_list(a[0], flat, n, |i| i as u32 + first)?
+                self.triangle_list(a[0], each, n, |i| i as u32 + first)?
             };
             first = 0;
             ib = 0;
@@ -1673,7 +1700,7 @@ impl Batch<'_> {
             let start = self.reserve(count, 1)?;
             for i in 0..count {
                 self.tail[start - self.base + i] =
-                    buf.index(first as usize + i) - subtract;
+                    buf.index(first as usize + i).wrapping_sub(subtract);
             }
             index = start * 4;
             first = 0;
@@ -2534,12 +2561,16 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
     batch.buffers.flush(parsed.is_ok());
     let calls = match parsed {
         Ok(n) => n,
-        Err(e) => return e,
+        Err(e) => {
+            batch.buffers.drawn(false);
+            return e;
+        }
     };
     if batch.split && !emitting {
         return run_parts(base, ids, true, external, api);
     }
     batch.emit_part();
+    batch.buffers.drawn(true);
     let next = batch.state;
     let renamed = &batch.renames[..batch.renamed];
     let buffers = batch.buffers;

@@ -161,18 +161,21 @@ test('compatible back buffer packets reuse a pass until a flush', t=>{
     assert.equal(rust.stats.submits, 2);
 });
 
-test('splitting long batches restores pass state and keeps all draws', t=>{
-    const { rust, run } = probe(t);
-    rust.createVertexBuffer(18, 80, 520, 0, 0);
-    rust.lock(18).fill(0);
-    rust.unlock(18);
-    run(record('BeginScene'), record('SetStreamSource', 0, 18, 0, 20), record('SetFVF', 0x44));
-    const draws = Array.from({ length: 10 }, ()=>record('DrawPrimitive', 5, 0, 2));
-    for (let i = 0; i < 52; i++) run(...draws);
-    rust.flush();
-    assert.equal(rust.stats.draws, 520);
-    assert.ok(rust.stats.passes >= 2);
-    assert.ok(rust.stats.passes < 52);
+test('a long pass is split where it has a stencil reference to lose, and only there', t=>{
+    for (const stencil of [0, 1])
+    {
+        const { rust, run } = probe(t);
+        rust.createVertexBuffer(18, 80, 520, 0, 0);
+        rust.lock(18).fill(0);
+        rust.unlock(18);
+        run(record('BeginScene'), record('SetStreamSource', 0, 18, 0, 20), record('SetFVF', 0x44),
+            record('SetRenderState', 52, stencil), record('SetRenderState', 57, 3));
+        const draws = Array.from({ length: 10 }, ()=>record('DrawPrimitive', 5, 0, 2));
+        for (let i = 0; i < 52; i++) run(...draws);
+        rust.flush();
+        assert.equal(rust.stats.draws, 520);
+        assert.equal(rust.stats.passes, 1 + stencil);
+    }
 });
 
 test('single texture targets share packets until a clear or a target switch', t=>{
@@ -223,7 +226,7 @@ test('adjacent appends share a pass, and wrapping into earlier vertices takes an
     const write = queue.writeBuffer;
     let append;
     queue.writeBuffer = (buffer, offset, data, at, size)=>{
-        if (offset === 80 && size === 240)
+        if (offset === 0 && size === 320)
         {
             append = new Uint8Array(data, at, size).slice();
         }
@@ -248,9 +251,9 @@ test('adjacent appends share a pass, and wrapping into earlier vertices takes an
     assert.equal(rust.stats.draws, 5);
     assert.equal(rust.stats.passes, 1);
     assert.equal(rust.stats.renamed, 1);
-    assert.equal(rust.stats.bufferWrites, 3);
+    assert.equal(rust.stats.bufferWrites, 2);
     assert.equal(rust.stats.bufferBytes, 400);
     assert.equal(rust.stats.stagedWrites, 0);
-    const expected = new Uint8Array(240).fill(1).fill(255, 80, 160).fill(3, 160);
+    const expected = new Uint8Array(320).fill(1, 80).fill(255, 160, 240).fill(3, 240);
     assert.deepEqual(append, expected);
 });

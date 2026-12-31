@@ -574,7 +574,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         {
             const reads = [...ps.reads, ...vs.reads.map((/** @type {any} */ read)=>read + 16)];
             info = { reads, fixed: ps.fixed, base: ps.base, start: ps.reads.length,
-                explicit: ps.explicit | (vs.explicit << 16),
+                explicit: ps.explicit | (vs.explicit << 16), salt: ps.salt,
                 signature: ps.signature + '/vs/' + vs.signature };
             pairsHere.set(ps, info);
         }
@@ -608,7 +608,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         // The same texture may be used by a fixed stage, a texld and a texldl
         // in successive draws. Hash the shader layout too, avoiding eviction
         // of a still-valid group on every switch.
-        let key = (ps.explicit ?? 0) ^ (base << 16) ^ (ps.fixed && psLayout ? 1 << 20 : 0);
+        let key = (ps.explicit ?? 0) ^ (base << 16) ^ (ps.salt ?? 0)
+            ^ (ps.fixed && psLayout ? 1 << 20 : 0);
         for (let i = 0; i < reads.length; i++)
         {
             const slot = reads[i] & 255;

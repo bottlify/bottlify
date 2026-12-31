@@ -165,7 +165,7 @@ test('nested locks merge dirty ranges and read-only locks never upload', ()=>{
     assert.equal(core.unlock(7), 0);
     assert.deepEqual(log, []);
     assert.equal(core.unlock(7), 0);
-    assert.deepEqual(log.shift(), ['write_buffer', 1, 12, ptr - 9, 28]);
+    assert.deepEqual(log.shift(), ['write_buffer', 1, 12, ptr - 9, 28, 1]);
     assert.equal(core.unlock(7), -1);
     assert.equal(core.lock(7, 21, 1, 16), ptr);
     assert.equal(new Uint8Array(core.memory.buffer)[ptr], 42);
@@ -235,7 +235,7 @@ test('bad object lists, locked draws and malformed ranges do not submit or rebin
     assert.equal(send(core, [record('DrawPrimitive', 4, 1, 1)]), -1);
     /** @param {number} base @param {number} start */
     const dip = (base, start)=>record('DrawIndexedPrimitive', 4, base, 2, 3, start, 1);
-    for (const bad of [dip(-3, 1), dip(-1, 1), dip(-2, 2), dip(0, 0xffffffff)])
+    for (const bad of [dip(-5, 1), dip(1, 1), dip(-2, 2), dip(0, 0xffffffff)])
     {
         assert.equal(send(core, [bad]), -1);
     }
@@ -1399,22 +1399,26 @@ test('indexed ranges include each SIMD lane and scalar tail, excluding neighbour
         const start = record('SetIndices', id);
         assert.equal(send(core, id === 18 ? [...setup, bind, start] : [start]), id === 18 ? 4 : 1);
         const indexed = record('DrawIndexedPrimitive', 4, -2, 2, 3, 1, 6);
-        /** @param {number} at @param {number} value */
-        function update(at, value){
+        /** @param {number} at @param {number} value @param {number} [others] */
+        function update(at, value, others = 3){
             const ptr = core.lock(id, 0, 0, 0);
             assert.ok(ptr > 0);
             const view = new /** @type {any} */ (Type)(core.memory.buffer, ptr, 20);
-            view.fill(3);
-            view[0] = view[19] = 65535;
+            view.fill(others);
+            view[0] = view[19] = 3;
             view[at] = value;
             assert.equal(core.unlock(id), 0);
             log.length = 0;
         }
         for (let i = 1; i <= 18; i++)
         {
-            for (const invalid of [1, 5])
+            // Every other index names a vertex before the first, or past the last: one that
+            // does not has the draw made.
+            for (const [others, inside] of [[1, 2], [5, 4]])
             {
-                update(i, invalid);
+                update(i, inside, others);
+                assert.equal(send(core, [indexed]), 1);
+                update(i, others, others);
                 assert.equal(send(core, [indexed]), -1);
                 assert.deepEqual(log, []);
             }

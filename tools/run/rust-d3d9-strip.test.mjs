@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { filledIndices } from '../../modules/core/src/layers/graphics/d3d8/render.js';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
@@ -103,9 +104,9 @@ test('uint32 strip already treats 65535 as a vertex', ()=>{
     assert.deepEqual([row[5], ...row.slice(-3)], [2, 2, 0, 0]);
 });
 
-test('strip validation rejects out-of-range vertices and rolls a bad batch back', ()=>{
+test('a strip of no vertex there is, or past its indices, rolls the batch back', ()=>{
     const { send, log } = fixture([0, 1, 65535, 2]);
-    for (const bad of [draw(5, 1, 0, 2), draw(5, -1, 0, 2), draw(5, 0, 1, 2)])
+    for (const bad of [draw(5, 65536, 0, 2), draw(5, -65536, 0, 2), draw(5, 0, 1, 2)])
     {
         assert.equal(send([draw(5, 0, 0, 2), bad], true), -1);
         assert.deepEqual(log, []);
@@ -167,4 +168,50 @@ test('FLAT UP preserves the first vertex of each strip triangle for all index wi
     assert.deepEqual(expanded(plain), [0, 1, 2, 1, 3, 2]);
     assert.deepEqual(expanded(short), [3, 1, 0, 1, 2, 0]);
     assert.deepEqual(expanded(wide), expanded(short));
+});
+
+test('triangles filled as lines or points are the list JavaScript makes of them', ()=>{
+    const indices = [9, 4, 7, 2, 8, 5, 3];
+    const { send, draws, expanded, log } = fixture(indices);
+    // D3DFILL_POINT and _WIREFRAME, each in the pipeline key's topology bits.
+    for (const [fill, topology] of [[1, 3 << 2], [2, 0]])
+    {
+        for (const [type, count, named] of [[4, 2, 6], [5, 5, 7], [6, 5, 7]])
+        {
+            log.length = 0;
+            assert.equal(send([record('SetRenderState', 8, fill), draw(type, 0, 0, count)]), 2);
+            const [row] = draws();
+            assert.equal(row[1] & 15, topology);
+            assert.deepEqual(expanded(row),
+                [...filledIndices(type, Uint16Array.from(indices.slice(0, named)), fill)]);
+        }
+    }
+    log.length = 0;
+    assert.equal(send([draw(3, 0, 0, 4)]), 1);
+    assert.equal(draws()[0][5], 1, 'a line is no triangle: drawn by its own indices');
+});
+
+test('bytes brought for a mirror are put over it from the first that differs to the last', ()=>{
+    const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>0]));
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const memory = new Uint8Array(core.memory.buffer);
+    const from = core.texels(), to = core.input();
+    for (const length of [1, 15, 16, 17, 47, 64])
+    {
+        const was = Uint8Array.from({ length }, (_, k)=>k * 7);
+        for (let first = 0; first < length; first++)
+        {
+            for (let last = first; last < length; last++)
+            {
+                memory.set(was, to);
+                memory.set(was, from);
+                memory[from + first] ^= 1;
+                memory[from + last] ^= 2;
+                assert.equal(core.merge_bytes(to, from, length), first);
+                assert.equal(core.merged_end(), last + 1);
+                assert.deepEqual(memory.slice(to, to + length), memory.slice(from, from + length));
+                assert.equal(core.merge_bytes(to, from, length), -1);
+            }
+        }
+    }
 });

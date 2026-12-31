@@ -320,6 +320,16 @@ slot. Partial mirrors keep per-range checks. An adapter that merely returns
 bytes, a dirty span or null without marking completion retains the original
 behaviour. Every draw still checks its requested bounds.
 
+Rust keeps the range of each buffer that the draws of the submit being gathered read, and tells
+`write_buffer` whether a write is free of it. A free write goes ahead of the passes, gathered with
+the ones it follows. One that is not has the host go on in another buffer (`rename`) or, past what
+a submit may copy, write between two passes; its answer says which. Of a changed span only what the
+batch's draws read is written, and bytes brought again unchanged are not (`merge_bytes`).
+
+A draw by indices is made where some of them are past a stream's end, as Direct3D's own are; one of
+none but such is left out and said. Triangles filled as lines or points are drawn as lists of
+their edges or corners.
+
 Vertex Shader 3.0 TEXLDL reads s0..s3 from D3D9 stages 257..260. Rust maps
 them to texture and sampler slots 16..19. WGSL uses bindings 32..39 in
 declaration order, leaving bindings 0..31 for the pixel shader. Both stages

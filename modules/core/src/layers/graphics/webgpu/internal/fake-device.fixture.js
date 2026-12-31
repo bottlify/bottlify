@@ -471,7 +471,7 @@ export function createFakeDevice(options = {}){
         // What a GPUTexture says of itself, read by whoever decides how to use one.
         const texture = object('texture', { descriptor, usage: descriptor.usage ?? 0,
             label: descriptor.label ?? '', format: descriptor.format,
-            sampleCount: descriptor.sampleCount ?? 1 });
+            sampleCount: descriptor.sampleCount ?? 1, ...extentOf(descriptor.size) });
         const kept = KEPT_FORMATS[descriptor.format];
         const block = /^(bc\d|astc-)/.test(descriptor.format) ? blockInfo(descriptor.format) : null;
         if (block)

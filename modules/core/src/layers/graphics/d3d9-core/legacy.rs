@@ -270,12 +270,11 @@ impl Batch<'_> {
         if hi >= n { return Err(INVALID) }
         self.fetch(s.vb, slot, ((start + lo) * width) as usize,
             ((start + hi + 1) * width) as usize)?;
-        let flat = self.numeric.render[SHADEMODE as usize] == 1;
-        self.make_room(1, Self::UNIFORM_ROOM + elements * 3);
-        let index = if kind == 6 || (flat && kind == 5) {
-            topology = 2;
-            vertices = elements * 3;
-            self.triangle_list(kind, flat, elements, read)?
+        self.make_room(1, Self::UNIFORM_ROOM + elements * 6);
+        let index = if let Some((as_list, each)) = listed(kind, &self.numeric.render) {
+            topology = as_list;
+            vertices = elements * each;
+            self.triangle_list(kind, each, elements, read)?
         } else {
             let at = self.reserve(vertices, 1)?;
             for i in 0..vertices {

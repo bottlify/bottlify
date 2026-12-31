@@ -102,7 +102,7 @@ function deferred(){
         };
     gpu.write_buffer =
         (/** @type {any} */ slot, /** @type {any} */ off, /** @type {any} */ ptr,
-            /** @type {any} */ length)=>writes.push([slot, off, length]);
+            /** @type {any} */ length)=>void writes.push([slot, off, length]);
     gpu.draw = (/** @type {any[]} */ ...args)=>{
         const state = new Uint32Array(core.memory.buffer, args[19], 64);
         draws.push([args[2], state[59], state[62], args.at(-1)]);
@@ -145,10 +145,9 @@ test('split streams adjust deferred reads and draw snapshots without changing st
 
 test('split streams retain all range checks and reject the entire invalid batch', ()=>{
     const { send, draws, writes } = deferred();
-    for (const invalid of [[draw(-3)], [draw(-2147483648)], [draw(0, 3)],
-        [stream(0, 20), draw(-2)], [stream(1, 8), draw(-2)], [stream(2, 12), draw(-2)],
+    for (const invalid of [[draw(-2147483648)], [draw(0, 3)],
         [stream(1, 18), draw(-2)], [stream(2, 16, 0), draw(-2)], [stream(2, 16, 4), draw(-2)],
-        [stream(1, 0xfffffffc), draw(-1)], [stream(2, 64), draw(-2)]])
+        [stream(1, 0xfffffffc), draw(-1)], [stream(2, 96), draw(-2)]])
     {
         assert.equal(send(draw(-2), ...invalid), -1);
         assert.deepEqual(draws, []);
@@ -156,4 +155,15 @@ test('split streams retain all range checks and reject the entire invalid batch'
     }
     assert.equal(send(draw(-2)), 1);
     assert.deepEqual(draws, [[4, 8, 20, 0]]);
+});
+
+test('a draw by indices of which some are past a stream is made, and reads what there is', ()=>{
+    for (const calls of [[draw(-3)], [stream(0, 20), draw(-2)], [stream(1, 8), draw(-2)],
+        [stream(2, 12), draw(-2)], [stream(2, 64), draw(-2)]])
+    {
+        // Its `read_buffer` refuses to be asked for a byte past the end.
+        const { send, draws } = deferred();
+        assert.equal(send(...calls), calls.length);
+        assert.equal(draws.length, 1);
+    }
 });
