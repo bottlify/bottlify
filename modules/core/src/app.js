@@ -30,7 +30,7 @@ import {
 import { lendBackend } from './layers/graphics/remote/connect.js';
 import { requireGraphicsWorker } from './host/graphics-worker.js';
 import {
-    DIR_EXPORT, imageKind, parsePe, readGuestExports,
+    DIR_EXPORT, LentFile, imageKind, lendingFile, parsePe, readGuestExports,
 } from './layers/loader/internal/pe.js';
 import { planDependencies } from './layers/loader/internal/dependencies.js';
 import { WINDOWS_LIBRARIES } from './layers/loader/internal/windows-libraries.js';
@@ -1574,6 +1574,7 @@ const everyOf = async all=>{
  * @returns {Promise<any>} an AppController
  */
 async function buildApp(options){
+    options = lendingFile(options);
     // What its parent handed it, and which are its standard handles.
     const handed = handedDown(options);
     /**
@@ -2951,9 +2952,9 @@ async function buildApp(options){
         bits: processBits,
         // A bundled worker was given the location of the image it parsed.
         // A synthesized substitute must not map the original file under it.
-        lies: options.executable instanceof Uint8Array
+        lies: options.executable instanceof LentFile
             ? await imageLies(filesystem, blocks, options.imagePath ?? 'C:\\app.exe') ?? undefined
-            : options.executable.place,
+            : /** @type {any} */ (options.executable).place,
         ...long || programLoaded.moved ? { base: programLoaded.imageBase } : {} });
     win32.imageMapped(image.base);
 
@@ -3430,7 +3431,11 @@ async function buildApp(options){
     kernel.beforeFirstSlice(holdLoaderState());
     // Everything the program's file was read for is read: its image lies in
     // the machine's memory, and what asks after it reads it there (decision
-    // A13). Not held for the process's life.
+    // A13). Not held for the process's life, by no copy of these options.
+    if (options.executable instanceof LentFile)
+    {
+        options.executable.end();
+    }
     /** @type {any} */ (options).executable = undefined;
     // Its thread-local blocks are the ones the startup stub hands TlsSetValue.
     holdBlock(mainThread, process.createThreadBlock({
@@ -3978,6 +3983,7 @@ async function bottleOf(options){
  * @returns {Promise<any>} an AppController
  */
 export async function createApp(options){
+    options = lendingFile(options);
     // Until startup hands ownership to dispose, unwind the keeper on failure.
     /** @type {() => any} */
     let release = ()=>{};
@@ -4080,9 +4086,10 @@ async function startApp(options, onFailure){
         watchBuffers(`thread of process ${options.processId}`, listedFrom(options.watchBuffers));
         // Listed while it is held, which is until its process has been built
         // (decision A13): a listing of it after that is a copy kept.
-        if (options.executable instanceof Uint8Array)
+        if (options.executable instanceof LentFile && options.executable.bytes)
         {
-            noteBuffer({ layer: 'loader', purpose: 'program file' }, options.executable.buffer);
+            noteBuffer({ layer: 'loader', purpose: 'program file' },
+                options.executable.bytes.buffer);
         }
     }
     // The run's accounts (`createRunAccount`), made once by the run and carried

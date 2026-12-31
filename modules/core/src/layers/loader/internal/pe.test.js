@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parsePe, readImports, readExports, rvaToFileOffset, applyRelocations, DIR_EXPORT,
     parseExportDirectory, readGuestExports, readGuestImports, guestDirectory, DIR_IMPORT,
-    readMapped }
+    readMapped, lendingFile }
     from './pe.js';
 import { splitGuestOver } from '../../win32/common/guest.fixture.js';
 import { synthesiseModule } from './synth.js';
@@ -773,3 +773,19 @@ for (const raw of [file, file64])
         }
     });
 }
+
+test('a lent file is read by its functions alone, and by none once it is let go of', ()=>{
+    const options = lendingFile({ executable: /** @type {any} */ (Uint8Array.of(0x4d, 0x5a, 1, 2)),
+        imagePath: 'a.exe' });
+    const copy = { ...options };
+    // The reader of resources takes the function off the file.
+    const { at, end } = copy.executable;
+    assert.deepEqual([...at(1, 2)], [0x5a, 1]);
+    assert.equal(lendingFile(options), options, 'lent once');
+    end();
+    assert.equal(copy.executable.bytes, null);
+    assert.equal(copy.executable.length, 4, 'its size is known still');
+    assert.throws(()=>at(0, 1), /let go of/);
+    const inPlace = { executable: { length: 1, at: ()=>new Uint8Array(1) } };
+    assert.equal(lendingFile(inPlace), inPlace, 'a file read in place is not the host\'s');
+});

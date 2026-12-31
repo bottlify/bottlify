@@ -1407,10 +1407,11 @@ test('a live controller and engine release both executable buffers after loading
         const executable = new Uint8Array(2 << 20);
         const { app, remote } = await connect({ executable, collectOnExit: true });
         const page = new WeakRef(executable.buffer);
-        const engine = new WeakRef(app.options.executable.buffer);
+        const engine = new WeakRef(app.options.executable.bytes.buffer);
         assert.notEqual(page.deref(), engine.deref());
-        // The loader has consumed the file. Keep its callbacks and the run alive.
-        app.options.executable = undefined;
+        // The loader has consumed the file and lets go of it: these options are held on, as are
+        // its callbacks and the run.
+        app.options.executable.end();
         return { page, engine, remote };
     };
     const { page, engine, remote } = await start();
