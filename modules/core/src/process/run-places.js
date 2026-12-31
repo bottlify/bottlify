@@ -42,15 +42,20 @@ function touchedIn(buffer, at, bytes){
 }
 
 /**
- * The run's pages by who holds them, and the ranges `taken` or `placed`, the longest first:
- * `touched`, bytes in 4 KiB parts not all zero; `name`, what they were placed as (a process's
- * tables). `runs` the places of whole pages, `above` what is no frame's past the memory's low
- * part. Reads all placed.
+ * @typedef {{ free: number, frames: number, cache: number, taken: number, placed: number,
+ *     touched: number, runs: number, above: number, length: number, ranges: PlacedRange[],
+ *     byName: Record<string, { bytes: number, touched: number, ranges: number }>,
+ *     watched?: { given: number, looked: number, found: number } }} RunPlaces
+ */
+
+/**
+ * The run's pages by who holds them, and the ranges `taken` or `placed`, the longest first: of each
+ * `touched`, bytes in 4 KiB parts not all zero, and its `name`; `byName` those of a name together.
+ * `runs` the places of whole pages, `above` what is no frame's past the memory's low part.
  *
  * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'pages' | 'figures'>} run
- * @returns {{ free: number, frames: number, cache: number, taken: number, placed: number,
- *     touched: number, runs: number, above: number, length: number, ranges: PlacedRange[],
- *     watched?: { given: number, looked: number, found: number } }} */
+ * @returns {RunPlaces}
+ */
 export function runPlaces({ memory, pages, figures }){
     const { places, pages: pagesNow } = figures();
     const held = { free: 0, frames: 0, cache: 0, taken: 0, placed: 0 };
@@ -86,7 +91,16 @@ export function runPlaces({ memory, pages, figures }){
         return { ...range, touched: byMib === null ? touchedIn(buffer, at, bytes)
             : byMib.reduce((sum, one)=>sum + one, 0), ...byMib === null ? {} : { byMib } };
     });
-    return { ...held, touched: placed.reduce((sum, one)=>sum + one.touched, 0),
+    /** @type {Record<string, { bytes: number, touched: number, ranges: number }>} */
+    const byName = {};
+    for (const { name = 'unnamed', bytes, touched } of placed)
+    {
+        const own = byName[name] ??= { bytes: 0, touched: 0, ranges: 0 };
+        own.bytes += bytes;
+        own.touched += touched;
+        own.ranges++;
+    }
+    return { ...held, byName, touched: placed.reduce((sum, one)=>sum + one.touched, 0),
         runs: places.runs, above, length: memory.buffer.byteLength,
         ...pagesNow.watched ? { watched: pagesNow.watched } : {},
         ranges: placed.sort((a, b)=>b.bytes - a.bytes) };

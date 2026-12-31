@@ -13,6 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { describeBottle, describeRunPlaces } from '../../../tools/lib/run-report.mjs';
 import { createApp } from './app.js';
 import { NOT_MEASURED } from './memory-zones.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
@@ -40,6 +41,14 @@ test('a run given two gigabytes of RAM holds what its program took, the report s
         /** @param {string} name */
         const table = name=>report.diagnostics.find((/** @type {{ name: string }} */ one)=>
             one.name === name);
+        // What the bottle holds, as a page can ask it of an engine in a worker: plain data, every
+        // page of the memory somebody's.
+        const { runCache, runPlaces } = JSON.parse(JSON.stringify(report));
+        assert.match(describeBottle(runPlaces, runCache), /the programs' frames [1-9]/);
+        assert.match(describeRunPlaces(runPlaces), /by name .*tables [1-9]/);
+        assert.ok(runCache.given.bytes > 0 && runPlaces.ranges.length <= 16);
+        const { free, frames, cache, taken, placed } = runPlaces;
+        assert.ok(free + frames + cache + taken + placed <= 2 ** 31);
         const zones = table('zones');
         assert.ok(zones, 'the zones\' sums are in the report');
         assert.equal(report.diagnostics.at(-1).name, 'zones', 'last, over every other table');

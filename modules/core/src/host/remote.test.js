@@ -1349,38 +1349,39 @@ async()=>{
     }
 });
 
-test('a refused start lets go of the keeper, the visibility listener and the engine', async()=>{
-    const global = /** @type {any} */ (globalThis);
-    const { document, Worker } = global;
-    const listeners = new Set();
-    let closed = 0;
-    global.document = {
-        addEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>listeners.add(fn),
-        removeEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>listeners.delete(fn),
-    };
-    global.Worker = class {
-        terminate(){
-            closed++;
+test('a refused start opens no keeper, and lets go of the visibility listener and the engine',
+    async()=>{
+        const global = /** @type {any} */ (globalThis);
+        const { document, Worker } = global;
+        const listeners = new Set();
+        let keepers = 0;
+        global.document = {
+            addEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>listeners.add(fn),
+            removeEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>listeners.delete(fn),
+        };
+        global.Worker = class {
+            constructor(){
+                keepers++;
+            }
+        };
+        try
+        {
+            const worker = { onmessage: null, onerror: null, postMessage(){
+                throw Error('cannot send start');
+            } };
+            const options = { executable: Uint8Array.of(0x4d, 0x5a) };
+            await assert.rejects(createRemoteApp({ worker, options }), /cannot send start/);
+            assert.equal(keepers, 0);
+            assert.equal(listeners.size, 0);
+            assert.equal(worker.onmessage, null);
+            assert.equal(worker.onerror, null);
         }
-    };
-    try
-    {
-        const worker = { onmessage: null, onerror: null, postMessage(){
-            throw Error('cannot send start');
-        } };
-        const options = { executable: Uint8Array.of(0x4d, 0x5a) };
-        await assert.rejects(createRemoteApp({ worker, options }), /cannot send start/);
-        assert.equal(closed, 1);
-        assert.equal(listeners.size, 0);
-        assert.equal(worker.onmessage, null);
-        assert.equal(worker.onerror, null);
-    }
-    finally
-    {
-        global.document = document;
-        global.Worker = Worker;
-    }
-});
+        finally
+        {
+            global.document = document;
+            global.Worker = Worker;
+        }
+    });
 
 test('a failed disposal removes page handlers and ends keeper calls', async()=>{
     const { worker, remote, app, built } = await connect();
@@ -1545,23 +1546,42 @@ test('disposing rejects whatever was still waiting and leaves the worker to the 
     worker.terminate();
 });
 
-test('a refused log handoff retires the program before another start', async()=>{
+test('no thread keeps the log while nobody reads it, and what was written before is there',
+    async()=>{
+        const { remote, app, keeper } = await connect();
+        app.write('before anyone looked');
+        app.frame();
+        await new Promise(resolve=>setTimeout(resolve, 50));
+        assert.equal(keeper.sent.length, 0, 'none was opened');
+        // The tables are read where they lie, as a page shows a load by them.
+        assert.equal((await remote.log.frames(8)).length, 1);
+        assert.equal(typeof (await remote.log.counters('log')), 'object');
+        await remote.log.zones();
+        await remote.log.live();
+        assert.equal(keeper.sent.length, 0, 'nor by them');
+        assert.equal((await remote.log.recent(1))[0].text, 'before anyone looked');
+        assert.equal(keeper.sent.length, 1, 'one, by the first read of a record');
+        app.write('after');
+        await until(async()=>(await remote.log.recent(1))[0].text === 'after');
+        await remote.dispose();
+    });
+
+test('a keeper that cannot be opened fails what reads the log, not the program', async()=>{
     const { remote, worker, app } = await connect();
     await remote.dispose();
     const options = { executable: Uint8Array.of(0x4d, 0x5a) };
     const keeper = { postMessage(){
         throw Error('cannot attach');
     } };
-    await assert.rejects(createRemoteApp({ worker, options, keeper }), /cannot attach/);
+    const deaf = await createRemoteApp({ worker, options, keeper });
+    await assert.rejects(deaf.log.recent(1), /cannot attach/);
+    assert.equal(app.disposed, 1);
+    await deaf.dispose();
     assert.equal(app.disposed, 2);
-    assert.equal(worker.onmessage, null);
-    const next = await createRemoteApp({ worker, options });
-    await next.dispose();
-    assert.equal(app.disposed, 3);
 });
 
-test('losing the keeper during the first journal handoff ends the start', async t=>{
-    const { remote, worker, app } = await connect();
+test('losing the keeper as it opens ends the reads under way and to come', async t=>{
+    const { remote, worker } = await connect();
     await remote.dispose();
     const keeper = Object.assign(new EventTarget(), {
         postMessage(){
@@ -1570,10 +1590,11 @@ test('losing the keeper during the first journal handoff ends the start', async 
     });
     const lost = t.mock.method(console, 'error', ()=>{});
     const options = { executable: Uint8Array.of(0x4d, 0x5a) };
-    await assert.rejects(createRemoteApp({ worker, options, keeper }), /closed|gone/i);
+    const deaf = await createRemoteApp({ worker, options, keeper });
+    await assert.rejects(deaf.log.recent(1), /closed|gone|disposed/i);
+    await assert.rejects(deaf.log.recent(1), /gone/);
     assert.ok(lost.mock.calls.some(call=>String(call.arguments[0]).includes('keeper failed')));
-    assert.equal(app.disposed, 2);
-    assert.equal(worker.onmessage, null);
+    await deaf.dispose();
 });
 
 test('a second program starts in the same worker with the canvas it already has', async()=>{

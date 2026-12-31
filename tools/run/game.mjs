@@ -96,7 +96,8 @@ import {
     describeRegionPace,
     describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
-    describeGuestHeld, describeRunPlaces, describeBottle, describeEntryHash, describePaging,
+    describeGuestHeld, describeRunPlaces,
+    describeStanding, describeBottle, describeEntryHash, describePaging,
     describeWatchedLeft,
     describeShare, describeStoreModules, describeCodeDrops, describeCodeMarks, describeEmitters,
     describeNoTranslator, describeStart, describeSpoiled, describeStoresOnCode, describeStretches,
@@ -1783,6 +1784,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeOnHomes(result.runCache)}`);
     say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
+    say(`  ${describeStanding(result.fileMappings?.roomWaits?.standing)}`);
     say(`  ${describeGuestHeld(result.guestHeld)}`);
     say(`  ${describePaging(result.layers, result.elapsedMs / 1000)}`);
     result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);

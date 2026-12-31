@@ -16,7 +16,8 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeModuleFlow, describeModuleLives, describeRegionPace,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeGuestHeld, describeRunPlaces, describeBottle, describeEntryHash,
+    describeRunCache, describeGuestHeld, describeRunPlaces,
+    describeStanding, describeBottle, describeEntryHash,
     describePaging,
     describeWatchedLeft, describeSpoiled, describeEmitters, describeNoTranslator, describeStart,
     describeStoreModules, describeStoresOnCode, describeOnHomes,
@@ -194,9 +195,10 @@ test('the run cache line tells the bodies its disk should have had from those le
         + ' between bodies not measured'), 'nor what is free');
     const whole = describeRunCache({ ...figures, freeInsideBytes: 3 * MIB, freeEndBytes: MIB,
         holeBytes: 2 * MIB, memoryBytes: 512 * MIB,
-        given: { bytes: 344 * MIB, freeBytes: 40 * MIB, most: { atBytes: 344 * MIB,
-            frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
-            free: 10 * MIB } },
+        given: { bytes: 344 * MIB, freeBytes: 40 * MIB, heldBackBytes: 8 * MIB,
+            letOut: [{ cause: 'stood', fromS: 30, pages: 64 }], most: { atBytes: 344 * MIB,
+                frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
+                free: 10 * MIB } },
         spacesBack: { texels: { times: 2, bytes: MIB } },
         spacesWritten: { reads: { times: 0, bytes: 0, unread: 0, unreadBytes: 0 }, late: null,
             texels: { times: 5, bytes: 4 * MIB, unread: 3, unreadBytes: 2 * MIB } } });
@@ -205,7 +207,8 @@ test('the run cache line tells the bodies its disk should have had from those le
     assert.ok(whole.includes('between bodies 3.0 MiB, past the last 1.0 MiB, in pages a body lies'
         + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, given out ever 344.0 MiB'
         + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache'
-        + ' 100.0, the engine\'s places and the processes\' tables 34.0, free 10.0'), whole);
+        + ' 100.0, the engine\'s places and the processes\' tables 34.0, free 10.0; held back'
+        + ' 8.0, let out 4 from 30 s (a wait stood)'), whole);
     assert.ok(older.includes('given out not measured'), older);
 });
 
@@ -642,10 +645,13 @@ test('the mappings line says what mapping files held the thread for, and its wai
 
 test('what the run\'s memory holds beside the cache, in how many places, the longest first', ()=>{
     assert.equal(describeRunPlaces(null), 'placed in the run\'s memory: not measured');
-    assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, ranges: [
+    assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, byName: {
+        lent: { bytes: MIB, touched: 0, ranges: 9 },
+        tables: { bytes: 20 * MIB, touched: 4 * MIB, ranges: 2 } }, ranges: [
         { bytes: 20 * MIB, touched: 4 * MIB, name: 'tables' }, { bytes: 65536, touched: 65536 }] }),
     'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
-        + ' the longest tables 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
+        + ' by name tables 20.0 MB in 2 (4.0 MB), lent 1.0 MB in 9 (0.0 MB); the longest tables'
+        + ' 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });
 
 test('a watch of memory given back says what it looked at, and that it did not', ()=>{
@@ -765,6 +771,15 @@ test('each process of a run is told with its own counts, one that said nothing w
     assert.match(lines[8], /and 2 that ended before these/);
     assert.match(describeAccounts(undefined)[0], /not measured \(the report has none\)/);
     assert.match(describeAccounts({ notAnswered: 'not answered: x' })[0], /\(not answered: x\)/);
+});
+
+test('what the program stood for pages is said by the half minute it did', ()=>{
+    assert.equal(describeStanding([2, 7.4, 5, 0, 0, 0, 1, 3, 3, ...new Array(9).fill(0),
+        0, 0, 0, 4, 2, 1.25, 0, 0, 0]), 'stood for pages: from 0 s: room 2 in 7 ms, the longest'
+        + ' 5.0, written 1 in 3 ms, the longest 3.0; from 60 s: read back 4 in 2 ms, the longest'
+        + ' 1.3');
+    assert.equal(describeStanding([]), 'stood for pages: never');
+    assert.match(describeStanding(null), /not measured/);
 });
 
 test('whose the program\'s pages are is said by kind and by its largest areas', ()=>{

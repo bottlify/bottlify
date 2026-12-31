@@ -68,8 +68,9 @@ export function givenPages(pages){
         /** Asked for: exact where any page was given since. */
         look(){
             const { touched, touchedFree } = keep(1);
+            const { heldBack, letOut } = pages.figures();
             return { bytes: touched * PAGE_BYTES, freeBytes: touchedFree * PAGE_BYTES,
-                most: { ...most } };
+                heldBackBytes: heldBack * PAGE_BYTES, letOut, most: { ...most } };
         },
     };
 }

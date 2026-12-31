@@ -886,6 +886,30 @@ export function describePaging(layers, seconds){
 }
 
 /**
+ * How long the program's thread stood for pages of its space, by the half minute: what a load
+ * costs is told apart from a hitch in play. Those with none are left out.
+ *
+ * @param {number[] | null | undefined} standing  `paging-times.js`
+ */
+export function describeStanding(standing){
+    if (!standing)
+    {
+        return 'stood for pages: not measured';
+    }
+    const parts = [];
+    for (let at = 0; at < standing.length; at += 9)
+    {
+        const said = ['room', 'read back', 'written'].map((what, kind)=>{
+            const [count, ms, most] = standing.slice(at + kind * 3, at + kind * 3 + 3);
+            return count > 0 ? `${what} ${count} in ${ms.toFixed(0)} ms, the longest ${
+                most.toFixed(1)}` : '';
+        }).filter(Boolean);
+        said.length > 0 && parts.push(`from ${at / 9 * 30} s: ${said.join(', ')}`);
+    }
+    return `stood for pages: ${parts.join('; ') || 'never'}`;
+}
+
+/**
  * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
  *
  * @param {any} places
@@ -897,7 +921,10 @@ export function describeRunPlaces(places){
     }
     const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
     return `placed in the run's memory: ${mb(places.placed)}, ${mb(places.touched)} of it touched,`
-        + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
+        + ` in ${places.runs} places of whole pages; by name ${Object.entries(places.byName ?? {})
+            .sort(([, a], [, b])=>b.bytes - a.bytes).slice(0, 16).map(([name, own])=>`${name} ${
+                mb(own.bytes)} in ${own.ranges} (${mb(own.touched)})`).join(', ')
+            || 'not measured'}; the longest ${places.ranges.slice(0, 8)
             .map((/** @type {any} */ one)=>`${one.name ? `${one.name} ` : ''}${mb(one.bytes)} (${
                 mb(one.touched)})`).join(', ')}`;
 }
@@ -991,7 +1018,27 @@ function describeGiven(given){
     return `given out ever ${mib(given.bytes)} MiB (free of it now ${mib(given.freeBytes)});`
         + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache`
         + ` ${mib(most.cache)}, the engine's places and the processes' tables`
-        + ` ${mib(most.placed + most.taken)}, free ${mib(most.free)}`;
+        + ` ${mib(most.placed + most.taken)}, free ${mib(most.free)}${describeLetOut(given)}`;
+}
+
+/** Why pages held back were let out (Cellar's `LET_OUT`). */
+const LET_OUT = { refused: 'nothing could go', stood: 'a wait stood',
+    soon: 'pages came straight back', body: 'a body had no room' };
+
+/**
+ * What `residentMemory` holds back still, and what was let out, why and in which half minute.
+ *
+ * @param {any} given
+ */
+function describeLetOut({ heldBackBytes = 0, letOut = [] }){
+    if (heldBackBytes === 0 && letOut.length === 0)
+    {
+        return '';
+    }
+    return `; held back ${mib(heldBackBytes)}, let out ${letOut.length === 0 ? 'none'
+        : letOut.map((/** @type {{ cause: keyof LET_OUT, fromS: number, pages: number }} */ one)=>
+            `${(one.pages / 16).toFixed(0)} from ${one.fromS} s (${LET_OUT[one.cause]})`)
+            .join(', ')}`;
 }
 
 /**

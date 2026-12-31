@@ -180,6 +180,50 @@ async function open(canvas, refused){
             }
             await done();
         }],
+        ...Object.fromEntries([['frame', 'as the engine makes them: 205 writes of 256 bytes, a pass,'
+            + ' a submit, the picture copied to the canvas and a submit'],
+        ['frame-writes', 'the same with no second submit and no canvas'],
+        ['frame-shown', 'the same with no writes'],
+        ['frame-idle', 'the writes alone, no submit, no canvas']].map(([name, words])=>[name,
+            [`3,000 frames ${words}`, async()=>{
+                const writes = name !== 'frame-shown';
+                const shows = name === 'frame' || name === 'frame-shown';
+                const format = navigator.gpu.getPreferredCanvasFormat();
+                const size = [canvas.width, canvas.height];
+                const frame = device.createTexture({ size, format, usage: 0x10 | 0x01 });
+                const view = frame.createView();
+                const into = buffer(64 * KB);
+                if (shows)
+                {
+                    context ??= canvas.getContext('webgpu');
+                    context.configure({ device, format, usage: 0x02 | 0x10, alphaMode: 'opaque' });
+                }
+                for (let k = 0; k < 3000; k++)
+                {
+                    for (let at = 0; writes && at < 205; at++)
+                    {
+                        queue.writeBuffer(into, at * 256, pixels, at * 256, 256);
+                    }
+                    if (name !== 'frame-idle')
+                    {
+                        const encoder = device.createCommandEncoder();
+                        passTo(encoder, view).end();
+                        queue.submit([encoder.finish()]);
+                    }
+                    if (shows)
+                    {
+                        const encoder = device.createCommandEncoder();
+                        encoder.copyTextureToTexture({ texture: frame },
+                            { texture: context.getCurrentTexture() }, size);
+                        queue.submit([encoder.finish()]);
+                    }
+                    await (globalThis.requestAnimationFrame && !globalThis.document?.hidden
+                        ? new Promise(requestAnimationFrame) : turn());
+                }
+                await done();
+                frame.destroy();
+                into.destroy();
+            }]])),
         unconfigure: ['Unconfigure the canvas (after `canvas`), the device left', async()=>{
             await done();
             context?.unconfigure();
