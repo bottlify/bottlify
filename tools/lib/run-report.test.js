@@ -193,7 +193,8 @@ test('the run cache line tells the bodies its disk should have had from those le
         + ' between bodies not measured'), 'nor what is free');
     const whole = describeRunCache({ ...figures, freeInsideBytes: 3 * MIB, freeEndBytes: MIB,
         holeBytes: 2 * MIB, memoryBytes: 512 * MIB,
-        given: { bytes: 344 * MIB, freeBytes: 40 * MIB, most: { atBytes: 344 * MIB,
+        given: { bytes: 344 * MIB, freeBytes: 40 * MIB, heldBackBytes: 8 * MIB,
+            letOut: [{ cause: 'stood', fromS: 30, pages: 64 }], most: { atBytes: 344 * MIB,
             frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
             free: 10 * MIB } },
         spacesBack: { texels: { times: 2, bytes: MIB } },
@@ -204,7 +205,8 @@ test('the run cache line tells the bodies its disk should have had from those le
     assert.ok(whole.includes('between bodies 3.0 MiB, past the last 1.0 MiB, in pages a body lies'
         + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, given out ever 344.0 MiB'
         + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache'
-        + ' 100.0, the engine\'s places and the processes\' tables 34.0, free 10.0'), whole);
+        + ' 100.0, the engine\'s places and the processes\' tables 34.0, free 10.0; held back'
+        + ' 8.0, let out 4 from 30 s (a wait stood)'), whole);
     assert.ok(older.includes('given out not measured'), older);
 });
 

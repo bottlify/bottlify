@@ -941,7 +941,27 @@ function describeGiven(given){
     return `given out ever ${mib(given.bytes)} MiB (free of it now ${mib(given.freeBytes)});`
         + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache`
         + ` ${mib(most.cache)}, the engine's places and the processes' tables`
-        + ` ${mib(most.placed + most.taken)}, free ${mib(most.free)}`;
+        + ` ${mib(most.placed + most.taken)}, free ${mib(most.free)}${describeLetOut(given)}`;
+}
+
+/** Why pages held back were let out (Cellar's `LET_OUT`). */
+const LET_OUT = { refused: 'nothing could go', stood: 'a wait stood',
+    soon: 'pages came straight back', body: 'a body had no room' };
+
+/**
+ * What `residentMemory` holds back still, and what was let out, why and in which half minute.
+ *
+ * @param {any} given
+ */
+function describeLetOut({ heldBackBytes = 0, letOut = [] }){
+    if (heldBackBytes === 0 && letOut.length === 0)
+    {
+        return '';
+    }
+    return `; held back ${mib(heldBackBytes)}, let out ${letOut.length === 0 ? 'none'
+        : letOut.map((/** @type {{ cause: keyof LET_OUT, fromS: number, pages: number }} */ one)=>
+            `${(one.pages / 16).toFixed(0)} from ${one.fromS} s (${LET_OUT[one.cause]})`)
+            .join(', ')}`;
 }
 
 /**
