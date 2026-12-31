@@ -69,7 +69,7 @@ import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImag
 import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing, pointThread } from '../seam/shadow.js';
-import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DEBUG_CALLBACK,
+import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DEBUG_CALLBACK, GL_NO_ERROR_KEPT,
     GL_DOUBT, GL_POINTERS, GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
 } from '../seam/block.js';
 import { verifyWords } from './block-words.js';
@@ -109,6 +109,7 @@ const TAKEN = new Int32Array((GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4
 const STAMP = new Int32Array(1);
 /** Whether the context's messages are shown to a callback, on its way into a block. */
 const HEARD = new Int32Array(1);
+const CLEAR = new Int32Array(1);
 /** The most of a shader's source string read to its terminator. */
 const SOURCE_LIMIT = 4 * 1024 * 1024;
 /** How many calls into the host one timed call stands for (`ringMs`, `callMs`). */
@@ -1113,6 +1114,9 @@ export function createOpengl(services){
             stampRepeats(ring, context);
             ring.wrong = false;
             takeError(ring, context);
+            // As `errorUnread` has it: a context whose errors another thread finds says none.
+            CLEAR[0] = context.errorFlag === GL.NO_ERROR && ring.failed === GL.NO_ERROR ? 1 : 0;
+            writeChanged(ring, GL_NO_ERROR_KEPT, CLEAR);
         }
     };
     /**

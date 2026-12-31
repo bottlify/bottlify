@@ -15,7 +15,10 @@ import { ARGUMENT_WORDS, declarationOf } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
 import { GL_COMMANDS } from '../opengl/commands.js';
 import { glCommandCode, trapJump } from './routines/gl-command.js';
+import { COMPILED } from './gl-inguest.calls.js';
 
+/** @typedef {import('../../win32/msvcrt/guest-code.js').CodeBuilder} CodeBuilder */
+/** @typedef {import('../../win32/msvcrt/guest-code.js').CompiledGuestCode} CompiledGuestCode */
 /** @typedef {import('../opengl/pixelformat.js').PixelFormatInput} PixelFormatInput */
 
 /** @param {import('./library-services.js').LibraryServices} services */
@@ -85,6 +88,20 @@ export function createOpenglLibraries(services){
                 };
             Object.assign(entry, { unbroken: true, code: placed(32), long: placed(64) });
         }
+        // And what the guest answers of itself where the host has said it may.
+        const { glGetError } = openglEntries;
+        /** @param {32 | 64} bits */
+        const answered = bits=>
+            /** @param {CodeBuilder} builder */
+            builder=>{
+                const trap = builder.register({ ...glGetError, code: undefined, long: undefined,
+                    convention: 'stdcall', lastError: false });
+                const { code, host } = /** @type {CompiledGuestCode} */ (
+                    COMPILED.glGetError.at(bits));
+                builder.jump(/** @type {number} */ (host), trap);
+                return code;
+            };
+        Object.assign(glGetError, { code: answered(32), long: answered(64) });
         return openglEntries;
     };
 

@@ -17,7 +17,8 @@ import { readFile } from 'node:fs/promises';
 import { COMPILED } from './gl-inguest.calls.js';
 import * as sources from './gl-inguest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
-import { COMMAND, GL_BLOCK, GL_POINTERS, SHADOW } from './block.js';
+import { COMMAND, GL_BLOCK, GL_DOUBT, GL_NO_ERROR_KEPT, GL_POINTERS,
+    SHADOW } from './block.js';
 import { TEB64_GL_CONTEXT, TEB_GL_CONTEXT } from './routines/assemble.js';
 import { GL_COMMANDS } from '../opengl/commands.js';
 import { GL } from '../opengl/constants.js';
@@ -38,6 +39,7 @@ test('the offsets the guest code reads are the block\'s', async()=>{
         COMMAND_HEAD: SHADOW.COMMAND_HEAD, POINTERS: GL_POINTERS.AT,
         POINTER_BYTES: GL_POINTERS.WORDS * 4, POINTER_BUFFER: GL_POINTERS.BUFFER * 4,
         KIND_NORMAL: GL_POINTERS.KIND.NORMAL, KIND_GENERIC: GL_POINTERS.KIND.GENERIC,
+        DOUBT: GL_DOUBT.CALL, PRIMITIVE: GL_BLOCK.PRIMITIVE, NO_ERROR_KEPT: GL_NO_ERROR_KEPT,
         SLOT: GL_COMMANDS.commandSlot('glDrawArrays'),
         HEADER: COMMAND.ARGS + 4 * GL_COMMANDS.COMMANDS.glDrawArrays.args,
         TEB_CONTEXT: TEB_GL_CONTEXT, TEB64_CONTEXT: TEB64_GL_CONTEXT };
@@ -130,4 +132,27 @@ test('the caller\'s frame is read at every instruction of the routine a 64-bit p
         read++;
     }
     assert.ok(read > 250, `${read} instructions`);
+});
+
+test('glGetError in the guest answers none only where the host said so, with no doubt raised', ()=>{
+    for (const context of [0, BLOCK])
+    {
+        for (let bits = 0; bits < 8; bits++)
+        {
+            const teb = new Uint8Array(0x1300);
+            new DataView(teb.buffer).setUint32(TEB_GL_CONTEXT, context, true);
+            new DataView(teb.buffer).setUint32(TEB64_GL_CONTEXT, context, true);
+            const block = new Uint32Array(0x400);
+            block[GL_NO_ERROR_KEPT >> 2] = bits & 1;
+            block[GL_DOUBT.CALL >> 2] = bits & 2 ? 47 : 0;
+            block[GL_BLOCK.PRIMITIVE >> 2] = bits & 4 ? 5 : 0;
+            const input = { stack: [], teb: TEB,
+                memory: /** @type {[number, Uint8Array][]} */ ([[TEB, teb],
+                    [BLOCK, new Uint8Array(block.buffer)]]) };
+            const mine = context !== 0 && bits === 1;
+            const { handedOver } = same('glGetError', input, HANDED);
+            assert.equal(handedOver, !mine, `${context} ${bits}`);
+            assert.equal(sameAt64('glGetError', input, HANDED).handedOver, !mine);
+        }
+    }
 });
