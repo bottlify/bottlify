@@ -864,10 +864,9 @@ export function describeRunPlaces(places){
  * Whose the pages of the program's own memory are, by kind and the largest one by one (the win32
  * layer's `guestHeld`): what of them is the engine's is what it can give back.
  *
- * @param {any[] | null | undefined} layers  the report's tables, win32's among them
+ * @param {any} held
  */
-export function describeGuestHeld(layers){
-    const held = layers?.find(({ name })=>name === 'win32')?.metrics?.guestHeld;
+export function describeGuestHeld(held){
     if (!held)
     {
         return 'the program\'s memory by owner: not measured';

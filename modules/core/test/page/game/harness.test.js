@@ -15,6 +15,7 @@
 import { allocationPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { describeGuestHeld } from '../../../../../tools/lib/run-report.mjs';
 import {
     listen, scheduleKeyTimes, schedulePresses, presentFrame, recordSample, resetSamples, profile,
     byModule, guestSamples, seedFiles, bundleStoreOptions, presentingProcess, scalars,
@@ -581,6 +582,9 @@ test('a report keeps what the engine says of the calls guest code hands to the h
             'asleep', 'offStack', 'stale', 'arguments', 'locked', 'other']);
         assert.equal(typeof (/** @type {any} */ (of('kernel').sync))?.waits, 'string');
         assert.equal(typeof of('kernel').contended, 'string', 'who waits for whom at a mutex');
+        // Nested, so the report takes it from the tables themselves.
+        const { guestHeld } = app.debug.tables('win32')[0].metrics;
+        assert.match(describeGuestHeld(guestHeld), /by owner: [1-9].*image .* at 0x/);
     }
     finally
     {
