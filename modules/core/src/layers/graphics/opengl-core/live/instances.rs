@@ -31,7 +31,7 @@ pub extern "C" fn draw_number(s: &mut State, id: u32) {
     s[IDS + 3] = id;
 }
 
-fn index_size(ty: u32) -> u32 {
+pub(super) fn index_size(ty: u32) -> u32 {
     match ty {
         0x1401 => 1,
         0x1403 => 2,
@@ -54,6 +54,28 @@ pub unsafe extern "C" fn instance_draw(
     low: u32,
     high: u32,
 ) -> bool {
+    let list = [primitive, count as u32, ty, first];
+    let mut reached = false;
+    let done = draw_instances(s, indexed, &list, instances, base, start, low, high, &mut reached);
+    if indexed && !reached {
+        leave_elements(s, &list, 4);
+    }
+    done
+}
+
+unsafe fn draw_instances(
+    s: &mut State,
+    indexed: bool,
+    list: &[u32; 4],
+    instances: i32,
+    base: i32,
+    start: u32,
+    low: u32,
+    high: u32,
+    reached: &mut bool,
+) -> bool {
+    let [primitive, count, ty, first] = *list;
+    let count = count as i32;
     buffer::mapped::refresh_all(s);
     if high < low || count < 0 || instances < 0 || (!indexed && (first as i32) < 0) {
         return fail(s, 0x501);
@@ -97,7 +119,8 @@ pub unsafe extern "C" fn instance_draw(
         s[ORDINAL] = ordinal;
         s[NATIVE] = 0;
         ok = if indexed {
-            elements(s, primitive, &[primitive, count as u32, ty, first], 4)
+            *reached = true;
+            elements(s, primitive, list, 4)
         } else {
             arrays(s, primitive, first, count as u32)
         };
@@ -203,7 +226,7 @@ pub unsafe extern "C" fn indirect_draw(
             // The guest may span unrelated physical pages. Read one command,
             // not the potentially sparse interval between the first and last.
             let from = address + delta;
-            emit(43, &from, size, local.as_mut_ptr() as u32);
+            read_guest(s[FAR], from, size, local.as_mut_ptr() as u32);
             &local[..]
         } else {
             core::slice::from_raw_parts((base + delta) as *const u32, (size / 4) as usize)

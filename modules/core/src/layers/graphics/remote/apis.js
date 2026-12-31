@@ -45,12 +45,13 @@ export const RUST_APIS = Object.freeze({
 });
 
 /**
- * Whether a process draws an API in Rust. The modules address 32 bits: a 64-bit process draws in
- * JavaScript.
+ * Whether a process draws an API in Rust. The modules address 32 bits: OpenGL's takes a 64-bit
+ * process's pointer in two parts (`opengl-core/live/far.mjs`), Direct3D 9's takes none yet, and
+ * such a process draws it in JavaScript.
  *
  * @param {boolean | 'opengl' | 'direct3d9' | undefined} asked  `graphics.rust`
  * @param {string} api @param {number} pointerSize
  */
-export const drawnInRust = (asked, api, pointerSize)=>pointerSize === 4
+export const drawnInRust = (asked, api, pointerSize)=>(pointerSize === 4 || api === 'opengl')
     && Object.hasOwn(RUST_APIS, api)
     && (asked === true || asked === (api === 'd3d9' ? 'direct3d9' : api));

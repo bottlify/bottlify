@@ -7,7 +7,8 @@
 /**
  * A program's memory past 4 GiB, as a gate: the same program draws the same, is answered
  * the same and finds the same in its memory wherever that lies, below 4 GiB or above it,
- * on contexts that draw themselves and through the graphics worker's calls.
+ * on contexts that draw themselves, through the graphics worker's calls, and through them by
+ * the renderer in Rust, whose words are 32 bits.
  *
  * Seeded programs of the calls that hand OpenGL an address: client arrays and indices,
  * buffer data in and out, textures up and back, matrices and vectors, lists of names, and
@@ -24,6 +25,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
+import { PLAY } from '../remote/plays-opengl-rust.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { plain } from '../remote/plain.fixture.js';
 import { createGpuRenderer } from './gpu.js';
@@ -36,13 +38,22 @@ const TAKEN = 0x30000;
 const HEAP = 0x50000;
 const HDC = 0x900d;
 const GL_CURRENT_COLOR = 0x0b00;
+const GL_UNPACK_SKIP_ROWS = 0x0cf3;
+const GL_PIXEL_MAP_R_TO_R = 0x0c76;
+const GL_COMPILE_AND_EXECUTE = 0x1301;
+const GL_TEXTURE_3D = 0x806f;
+const GL_BGRA = 0x80e1;
+const GL_READ_WRITE = 0x88ba;
+const GL_CLIENT_VERTEX_ARRAY_BIT = 2;
 const GL_V2F = 0x2a20;
 const GL_C4UB_V2F = 0x2a22;
 
 /** Where the memory lies: past 4 GiB, once where its first address has a low dword of zero. */
 const BASES = [2 ** 32 + 0x10000000, 2 ** 33 - GIVEN];
-const SEEDS = 6;
-const CALLS = 60;
+/** The renderer in Rust places its arenas in the run. */
+const RUST_ROOM = 64 << 20;
+const SEEDS = 40;
+const CALLS = 90;
 
 /** @param {number} seed */
 function random(seed){
@@ -61,14 +72,22 @@ const float = value=>new Uint32Array(Float32Array.of(value).buffer)[0];
 /**
  * A seeded program over memory at `base`, and all that came of it.
  *
- * @param {number} seed @param {number} base @param {boolean} remote
+ * @param {number} seed @param {number} base @param {'itself' | 'worker' | 'rust'} by
  */
-async function run(seed, base, remote){
+async function run(seed, base, by){
     const next = random(seed);
     const gpu = createFakeDevice();
+    const createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler',
+        id: JSON.stringify(descriptor), descriptor });
+    // As a device is, for the renderer that is handed the whole of it.
+    Object.assign(gpu.device, { queue: gpu.queue, createSampler });
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{}, now: ()=>0 });
-    const shared = await sharedGuest({ ramBytes: RAM, base, pointerSize: 8 });
+    /** What the drawing side said it did not do. @type {string[]} */
+    const said = [];
+    const shared = await sharedGuest({ ramBytes: RAM, base, pointerSize: 8,
+        cacheBytes: by === 'rust' ? RUST_ROOM : 0, putOut: by !== 'itself',
+        unread: detail=>said.push(detail) });
     const view = new DataView(shared.ram.buffer, shared.ram.byteOffset, RAM);
     let heap = base + HEAP;
     /** @type {PromiseLike<unknown>[]} */
@@ -84,16 +103,22 @@ async function run(seed, base, remote){
         screen: ()=>({ width: 16, height: 16 }), present: ()=>{},
         backend: ()=>backend,
         createRenderer: createGpuRenderer,
-        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
-            id: JSON.stringify(descriptor), descriptor }),
+        keepsVertices: by !== 'rust',
+        createSampler,
         frameQueued: (/** @type {any} */ settled)=>{
             queued.push(settled);
             return null;
         },
-        remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>
-            recordedOpengl(factory, services, playedAtOnce(playedOpengl(factory, { ...services,
-                pointerSize: 8, writeBack: services.guest.setBytes,
-                borrower: shared.borrower }), shared), shared.holdPages) : undefined,
+        remote: by === 'itself' ? undefined
+            : (/** @type {any} */ factory, /** @type {any} */ services)=>{
+                const given = { ...services, pointerSize: 8,
+                    run: by === 'rust' ? shared.run : glRun, gpuDevice: gpu.device,
+                    writeBack: services.guest.setBytes, borrower: shared.borrower,
+                    divergence: (/** @type {string} */ detail)=>said.push(detail) };
+                return recordedOpengl(factory, services, playedAtOnce(by === 'rust'
+                    ? PLAY.opengl(given) : playedOpengl(factory, given), shared),
+                shared.holdPages);
+            },
     }));
     /** Every call's answer and the error it left. @type {[string, any, number][]} */
     const answers = [];
@@ -136,6 +161,12 @@ async function run(seed, base, remote){
         {
             view.setUint16(at + i * 2, next(below), true);
         }
+        return base + at;
+    };
+    /** @param {number} at @param {number[]} values */
+    const words = (at, values)=>{
+        shared.writing(base + at, values.length * 4);
+        values.forEach((value, i)=>view.setUint32(at + i * 4, value, true));
         return base + at;
     };
     const place = ()=>GIVEN + next(64) * 0x400;
@@ -219,6 +250,48 @@ async function run(seed, base, remote){
             shared.guest.setBytes(at, new Uint8Array(8));
         },
     ];
+    // Of these each takes an address in a way of its own, or keeps it.
+    calls.push(
+        ()=>gl('glPixelMapfv', GL_PIXEL_MAP_R_TO_R, 4, floats(place(), 4)),
+        ()=>gl('glPolygonStipple', filled(place(), 128)),
+        ()=>gl('glVertexAttribPointerARB', 0, 2, GL.FLOAT, 0, next(2) * 12, floats(place(), 64)),
+        ()=>gl('glEdgeFlagPointer', 0, filled(place(), 16)),
+        ()=>gl('glIndexPointer', GL.FLOAT, 0, floats(place(), 16)),
+        ()=>gl('glDrawElementsBaseVertex', GL.TRIANGLES, 6, GL.UNSIGNED_SHORT,
+            shorts(place(), 6, 4), 2),
+        ()=>gl('glDrawElementsInstanced', GL.TRIANGLES, 6, GL.UNSIGNED_SHORT,
+            shorts(place(), 6, 8), 2),
+        ()=>gl('glDrawArraysIndirect', GL.TRIANGLES, words(place(), [6, 1, next(2), 0])),
+        ()=>gl('glTexImage3D', GL_TEXTURE_3D, 0, GL.RGBA, 2, 2, 2, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, filled(place(), 32)),
+        ()=>gl('glTexSubImage3D', GL_TEXTURE_3D, 0, 0, 0, next(2), 2, 2, 1, GL.RGBA,
+            GL.UNSIGNED_BYTE, filled(place(), 16)),
+        ()=>{
+            gl('glNewList', lists + next(4), next(2) ? GL.COMPILE : GL_COMPILE_AND_EXECUTE);
+            gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+                filled(place(), 64));
+            gl('glEndList');
+        },
+        ()=>{
+            // A row length: read row by row, from past the start.
+            gl('glPixelStorei', GL.UNPACK_ROW_LENGTH, 6);
+            gl('glPixelStorei', GL_UNPACK_SKIP_ROWS, 1);
+            gl('glTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 4, 2, GL_BGRA, GL.UNSIGNED_BYTE,
+                filled(place(), 96));
+            gl('glPixelStorei', GL.UNPACK_ROW_LENGTH, 0);
+            gl('glPixelStorei', GL_UNPACK_SKIP_ROWS, 0);
+        },
+        async()=>{
+            gl('glBindBufferARB', GL.ARRAY_BUFFER, buffers[next(2)]);
+            const at = Number(await gl('glMapBufferARB', GL.ARRAY_BUFFER, GL_READ_WRITE));
+            assert.ok(at >= base + HEAP, 'the map is in the memory');
+            floats(at - base + next(16) * 4, 16);
+            await gl('glUnmapBufferARB', GL.ARRAY_BUFFER);
+            gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+        },
+        ()=>gl('glPushClientAttrib', GL_CLIENT_VERTEX_ARRAY_BIT),
+        ()=>gl('glPopClientAttrib'),
+    );
     gl('glEnableClientState', GL.VERTEX_ARRAY);
     gl('glVertexPointer', 2, GL.FLOAT, 0, floats(GIVEN, 64));
     gl('glColorPointer', 4, GL.UNSIGNED_BYTE, 0, filled(GIVEN + 0x400, 64));
@@ -236,30 +309,35 @@ async function run(seed, base, remote){
     {
         answer[1] = await answer[1];
     }
-    return { answers, asked: gpu.calls.map(call=>plain(call)),
+    return { answers, said, asked: gpu.calls.map(call=>plain(call)),
         memory: shared.ram.slice(0, HEAP), draws: gpu.of('draw').length
             + gpu.of('drawIndexed').length };
 }
 
-for (const remote of [false, true])
+/** Who draws, as a test's name says it. */
+const BY = { itself: 'on contexts that draw themselves', worker: 'through the worker\'s calls',
+    rust: 'by the renderer in Rust' };
+
+for (const by of /** @type {const} */ (['itself', 'worker', 'rust']))
 {
-    test(`a program is drawn and answered the same past 4 GiB as below, ${remote
-        ? 'through the worker\'s calls' : 'on contexts that draw themselves'}`,
-    { timeout: 120000 }, async()=>{
-        let draws = 0;
-        for (let seed = 1; seed <= SEEDS; seed++)
-        {
-            const below = await run(seed, 0, remote);
-            draws += below.draws;
-            for (const base of BASES)
+    test(`a program is drawn and answered the same past 4 GiB as below, ${BY[by]}`,
+        { timeout: 120000 }, async()=>{
+            let draws = 0;
+            for (let seed = 1; seed <= SEEDS; seed++)
             {
-                const past = await run(seed, base, remote);
-                const where = `seed ${seed} at 0x${base.toString(16)}`;
-                assert.deepEqual(past.answers, below.answers, where);
-                assert.deepEqual(past.memory, below.memory, `${where}: the memory`);
-                assert.deepEqual(past.asked, below.asked, `${where}: the GPU's calls`);
+                const below = await run(seed, 0, by);
+                draws += below.draws;
+                assert.deepEqual(below.said, [], `seed ${seed}`);
+                for (const base of BASES)
+                {
+                    const past = await run(seed, base, by);
+                    const where = `seed ${seed} at 0x${base.toString(16)}`;
+                    assert.deepEqual(past.said, [], where);
+                    assert.deepEqual(past.answers, below.answers, where);
+                    assert.deepEqual(past.memory, below.memory, `${where}: the memory`);
+                    assert.deepEqual(past.asked, below.asked, `${where}: the GPU's calls`);
+                }
             }
-        }
-        assert.ok(draws > SEEDS * 4, `${draws} draws compared`);
-    });
+            assert.ok(draws > SEEDS * 4, `${draws} draws compared`);
+        });
 }

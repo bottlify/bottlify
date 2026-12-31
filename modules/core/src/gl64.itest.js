@@ -91,13 +91,21 @@ async function draws(t, executable){
     assert.ok(gpu.of('draw').length >= 2, 'the clear and the triangles are drawn');
 }
 
-test('a 64-bit program\'s memory past 4 GiB is read by the graphics worker where it lies',
+for (const rust of [false, true])
+{
+    test(`a 64-bit program's memory past 4 GiB is read by the graphics worker where it lies, ${rust
+        ? 'by the renderer in Rust' : 'in JavaScript'}`,
     { timeout: 120000 }, async()=>{
-        const { code, text, divergences, graphics } = await runInGraphicsThread(
-            new Uint8Array(readFileSync(FIXTURE)));
+        // The corners of the triangle drawn from arrays, and its colour.
+        const { code, text, divergences, graphics, seen } = await runInGraphicsThread(
+            new Uint8Array(readFileSync(FIXTURE)),
+            [floatBytes([0.625, -0.625]), floatBytes([0.125, 0.375, 0.875, 1])], 1,
+            { graphics: { rust } });
         assert.deepEqual(divergences, []);
         assert.equal(code, 0, text);
         assert.ok(!text.includes('FAIL'), text);
+        assert.deepEqual(seen, [true, true], 'the triangle reaches the device');
         assert.ok(graphics?.worker?.lent.lent > 0, 'its memory was lent to the worker');
         assert.equal(graphics.worker.lent.unplaced, 0, JSON.stringify(graphics.worker.lent));
     });
+}
