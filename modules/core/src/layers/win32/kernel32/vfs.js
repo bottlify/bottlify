@@ -1488,13 +1488,13 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         },
 
         /**
-         * The first `size` bytes of an open file written over another's by the volume, none of
-         * them by way of this process: false where they are to be read and written instead.
+         * An open file's bytes made another's by the volume, none of them by way of this process:
+         * false where they are to be read and written instead.
          *
-         * @param {any} from @param {any} to @param {number} size
+         * @param {any} from @param {any} to @param {number} size  how long the first is
          */
         copyWithin(from, to, size){
-            if (viewsOf(from)?.settle(from, 0, size) || !fs.copyWithin(from, to, size))
+            if (viewsOf(from)?.settle(from, 0, size) || !fs.copyWithin(from, to))
             {
                 return false;
             }

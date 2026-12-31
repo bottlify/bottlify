@@ -648,8 +648,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *           write, or a promise when what it changes must be made of blocks
  *           not resident yet -- see WriteFile.
  * @property {(node: any, size: number) => void} truncate
- * @property {(from: any, to: any, size: number) => boolean} [copyWithin]  the first bytes of one
- *           over the other's, by the volume; false where it did not do it whole
+ * @property {(from: any, to: any, size: number) => boolean} [copyWithin]  one's bytes, so many,
+ *           made the other's by the volume; false where it did not do it whole
  * @property {(node: any, size: number) => void | Promise<void>} [truncateOrFetch]
  *           truncate, or a promise when what it changes must be made of blocks
  *           not resident yet -- as writeOrFetch.
