@@ -6278,6 +6278,32 @@ export function createRenderer(options){
         return made;
     };
 
+    /**
+     * A part of a render target that is no texture's level, taken up now from its bytes: around it
+     * those hold nothing, what was drawn there being the GPU's alone.
+     *
+     * @param {any} surface @param {import('../d3d9/resources.js').SurfaceDesc} desc
+     * @param {{ left: number, top: number, right: number, bottom: number }} part
+     */
+    const targetPart = (surface, desc, { left, top, right, bottom })=>{
+        if (FORMAT_INFO[desc.Format].driver)
+        {
+            return;
+        }
+        try
+        {
+            sendFilled();
+            const made = surfaceFor(surface);
+            const pitch = surface.pitch ?? surfacePitch(desc.Format, desc.Width);
+            uploadTexels(made, { format: made.format, mipLevel: 0, width: right - left,
+                height: bottom - top, x: left, y: top }, true, surface.base + top * pitch
+                + left * FORMAT_INFO[desc.Format].bytesPerPixel, desc.Format, pitch);
+        }
+        catch (e){
+            failure(e);
+        }
+    };
+
     /** The GPU copy each offscreen plain surface a stretch drew from was given. */
     const plainSurfaces = new WeakMap();
 
@@ -12465,10 +12491,17 @@ export function createRenderer(options){
             // at its next use on the GPU, in the order of the frame. A plain
             // surface has no GPU copy to bring up to date.
             const desc = describe(resource);
-            if ((desc.Usage & D3DUSAGE.RENDERTARGET) !== 0 && !FORMAT_INFO[desc.Format].depth)
+            if ((desc.Usage & D3DUSAGE.RENDERTARGET) === 0 || FORMAT_INFO[desc.Format].depth)
+            {
+                return;
+            }
+            if (!part || (part.left === 0 && part.top === 0 && part.right === desc.Width
+                && part.bottom === desc.Height))
             {
                 dirtyTargets.add(resource);
+                return;
             }
+            targetPart(resource, desc, part);
         },
 
         /**
