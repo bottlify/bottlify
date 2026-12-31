@@ -28,6 +28,7 @@
  * alone let four broken rules of `routines/repeat.js` pass.
  */
 
+import { glGetError } from '../seam/gl-inguest.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
@@ -595,7 +596,12 @@ function once(processor, name, one){
     // and writes what a draw's routine checks, which the routines kept as the call left it.
     const kept = drawWords(processor);
     const doubted = doubt(processor);
+    const inGuest = errorInGuest(processor);
     const errors = [direct.gl('glGetError'), ring.gl('glGetError')];
+    if (inGuest !== null && inGuest !== errors[0])
+    {
+        wrong.push(`${where}: glGetError ${hex(errors[0])}, and none in the guest`);
+    }
     if (trapped === null && errors[1] !== GL.NO_ERROR && doubted === 0)
     {
         wrong.push(`${where}: raised ${hex(errors[1])} and its routine had no doubt`);
@@ -704,6 +710,25 @@ const doubt = processor=>{
         .slice().buffer).getUint32(0, true);
     const block = word(TEBS[0] + TEB_GL_CONTEXT);
     return block === 0 ? 0 : word(block + GL_DOUBT.CALL);
+};
+
+/** How often the guest answered glGetError itself. */
+let answeredInGuest = 0;
+/**
+ * glGetError as the guest answers it on a thread, or null where it leaves it to the host.
+ *
+ * @param {ReturnType<typeof machine>} processor @param {number} [on]
+ */
+const errorInGuest = (processor, on = 0)=>{
+    let left = false;
+    const answer = glGetError(/** @type {any} */ ({ ...wordsAt(processor), pointerBytes: BITS / 8,
+        teb: ()=>TEBS[on] - (BITS === 64 ? TEB64_GL_CONTEXT - TEB_GL_CONTEXT : 0),
+        host: ()=>{
+            left = true;
+            return 0;
+        } }));
+    answeredInGuest += left ? 0 : 1;
+    return left ? null : answer;
 };
 
 /** @param {number} value */
@@ -1821,7 +1846,14 @@ function sequence(steps){
             {
                 processor.host.writePhysical(OUT[index], new Uint8Array(out));
                 const kept = index === 1 && on === 0 ? drawWords(processor) : null;
+                const inGuest = index === 1 && host === 'glGetError'
+                    ? errorInGuest(processor, on) : null;
                 const answer = side.table[host].handler(values);
+                if (inGuest !== null && inGuest !== answers[0].at(-1))
+                {
+                    wrong.push(`${where}: ${hex(Number(answers[0].at(-1)))}, and none`
+                        + ' in the guest');
+                }
                 // glGetError may leave the ring unread, and the words with it; glFinish reads it.
                 if (kept && (host === 'glFinish' || host === 'glGetError'
                     && answer === GL.NO_ERROR) && !compiling && !equal(kept, drawWords(processor)))
@@ -3269,4 +3301,8 @@ test('a context made current by another thread, or none by its own, is shown to 
     assert.deepEqual(shown(), [0, block]);
     assert.equal(ring.gl('wglDeleteContext', handles[1]), 1);
     assert.deepEqual(shown(), [0, 0]);
+});
+
+test('glGetError was answered in the guest over the tests before, each time as at once', ()=>{
+    assert.ok(answeredInGuest > 100, `${answeredInGuest} times`);
 });

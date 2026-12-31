@@ -368,6 +368,12 @@ export const GL_REPEATS = Object.freeze({
     LEFT: 84,
 });
 
+/**
+ * 1 where glGetError has nothing to tell: no error is kept, and the ring, unless a routine raised
+ * a doubt (`GL_DOUBT.CALL`), raises none. Written by the host after each entry of its own.
+ */
+export const GL_NO_ERROR_KEPT = 92;
+
 /** Whether the context has a debug callback: a message is shown to it before its call returns. */
 export const GL_DEBUG_CALLBACK = 88;
 
