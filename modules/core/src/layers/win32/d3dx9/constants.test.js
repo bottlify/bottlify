@@ -20,7 +20,8 @@ import { argBytesOf } from '../../../system/signature.js';
  * constants -- then the end token.
  *
  * @param {(string | number)[][]} [constants]   name, set, index, count, type record, default.
- * @param {number[][]} [types]   class, type, rows, columns, elements.
+ * @param {[number, number, number, number, number, [string, number][]?][]} [types]  class, type,
+ *     rows, columns, elements, members
  */
 function shader(constants, types){
     /** @type {number[]} */
@@ -29,13 +30,18 @@ function shader(constants, types){
     // A default of 1 is the block of eight floats after the names.
     const listed = constants ?? [['WorldViewProj', 2, 0, 4, 0, 0], ['Color', 2, 4, 1, 1, 0],
         ['Lights', 2, 5, 2, 2, 1], ['Diffuse', 3, 0, 1, 3, 0]];
+    /** @type {NonNullable<typeof types>} */
     const records = types ?? [[3, 3, 4, 4, 1], [1, 3, 1, 4, 1], [1, 3, 1, 4, 2], [4, 12, 1, 1, 1]];
     // D3DXSHADER_CONSTANTTABLE, then the CONSTANTINFO, the TYPEINFO, the names and the
     // default; offsets from the block's start.
     const infos = 28;
     const typesAt = infos + listed.length * 20;
-    const names = typesAt + records.length * 16;
-    const text = [...new Set(listed.map(one=>String(one[0]))), 'test compiler', 'vs_3_0'];
+    // A structure's members, a name and a type each, after the types.
+    const inside = records.flatMap(one=>one[5] ?? []);
+    const insideAt = typesAt + records.length * 16;
+    const names = insideAt + inside.length * 8;
+    const text = [...new Set([...listed, ...inside].map(one=>String(one[0]))), 'test compiler',
+        'vs_3_0'];
     let at = names;
     for (const name of text)
     {
@@ -56,12 +62,19 @@ function shader(constants, types){
         word(fallback ? defaults : 0);
     }
     /** class, type, rows, columns, elements, members */
-    for (const [cls, type, rows, columns, elements] of records)
+    let member = 0;
+    for (const [cls, type, rows, columns, elements, members = []] of records)
     {
         word(cls | type << 16);
         word(rows | columns << 16);
-        word(elements);
-        word(0);
+        word(elements | members.length << 16);
+        word(members.length > 0 ? insideAt + member * 8 : 0);
+        member += members.length;
+    }
+    for (const [name, type] of inside)
+    {
+        word(strings.get(name));
+        word(typesAt + type * 16);
     }
     const bytes = new Uint8Array(defaults + 32);
     const view = new DataView(bytes.buffer);
@@ -282,19 +295,22 @@ test('the gate: the table\'s methods in the guest answer and call the device as 
         const constants = [['WorldViewProj', 2, 0, 4, 0, 0], ['Color', 2, 4, 1, 1, 0],
             ['Lights', 2, 5, 2, 2, 1], ['Diffuse', 3, 0, 1, 3, 0], ['Bones', 2, 7, 9, 4, 0],
             ['Scale', 2, 16, 1, 5, 0], ['Short', 2, 17, 3, 0, 0], ['limit', 2, 20, 1, 6, 1],
-            ['limit', 1, 0, 1, 6, 0]];
+            ['limit', 1, 0, 1, 6, 0], ['Lamp', 2, 24, 2, 7, 0]];
+        /** @type {Parameters<typeof shader>[1]} */
         const types = [[3, 3, 4, 4, 1], [1, 3, 1, 4, 1], [1, 3, 1, 4, 2], [4, 12, 1, 1, 1],
-            [2, 3, 3, 4, 3], [0, 3, 1, 1, 1], [0, 2, 1, 1, 1]];
+            [2, 3, 3, 4, 3], [0, 3, 1, 1, 1], [0, 2, 1, 1, 1],
+            // A structure of a vector and a scalar.
+            [5, 0, 1, 5, 1, [['Colour', 1], ['Range', 5]]]];
         const names = ['WorldViewProj', 'Color', 'Lights', 'Diffuse', 'Bones', 'Scale', 'Short',
-            'limit', 'Lights[1]', 'Missing'];
+            'limit', 'Lights[1]', 'Lamp', 'Missing'];
         let seed = 7654321;
         const random = ()=>{
             seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
             return seed / 2 ** 32;
         };
-        const plan = Array.from({ length: 400 }, ()=>({
+        const plan = Array.from({ length: 600 }, ()=>({
             method: ['SetMatrix', 'SetMatrixTranspose', 'SetVector', 'SetFloat', 'GetConstantDesc',
-                'GetConstantElement', 'SetDefaults'][Math.floor(random() * 7)],
+                'GetConstantElement', 'SetDefaults', 'GetConstant'][Math.floor(random() * 8)],
             name: names[Math.floor(random() * names.length)],
             how: Math.floor(random() * 6),
             index: Math.floor(random() * 4),
@@ -324,7 +340,7 @@ test('the gate: the table\'s methods in the guest answer and call the device as 
                 const bits = new Uint32Array(Float32Array.of(step.values[0]).buffer)[0];
                 const args = step.method === 'SetDefaults' ? [step.how === 3 ? 0 : m.DEVICE]
                     : step.method === 'GetConstantDesc' ? [handle, 0x2800, 0x2840]
-                        : step.method === 'GetConstantElement' ? [handle, step.index]
+                        : /^GetConstant(Element)?$/.test(step.method) ? [handle, step.index]
                             : step.method === 'SetFloat' ? [m.DEVICE, handle, bits]
                                 : [m.DEVICE, handle, 0x2000];
                 m.memory.fill(0, 0x2800, 0x2850);
@@ -344,7 +360,7 @@ test('the gate: the table\'s methods in the guest answer and call the device as 
                     pointerBytes: 4,
                 }, 0x300, ...args) : host();
                 let said = (await answer) >>> 0;
-                if (step.method === 'GetConstantElement' && said !== 0)
+                if (/^GetConstant(Element)?$/.test(step.method) && said !== 0)
                 {
                     // Where a handle is differs as the host's setters take blocks
                     // off the heap; what it names is what is compared.

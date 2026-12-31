@@ -28,7 +28,10 @@ const DEVICE = DATA + 0x100;
 const VTABLE = DATA + 0x200;
 const RECORDS = DATA + 0x1000;
 const COUNT = 16;
+const RECORD = 80;
 const LISTS = DATA + 0x2000;
+const MEMBER_LISTS = DATA + 0x2400;
+const CONSTANTS = DATA + 0x2800;
 const INPUT = DATA + 0x3000;
 const NAME = DATA + 0x3800;
 const OUT = DATA + 0x3900;
@@ -81,6 +84,13 @@ function layout(next, pointer = 4){
         [(next() % 2 ? 94 : 109) | (i > 0 && next() % 2 ? 0x10000 : 0), next() % 3, data,
             next() % 3].forEach((value, k)=>put(DEFAULTS + i * 16 + k * 4, value));
     }
+    const listed = next() % 8;
+    put(BLOCK + 76, CONSTANTS);
+    put(BLOCK + 80, listed);
+    for (let i = 0; i < listed; i++)
+    {
+        put(CONSTANTS + i * 4, next() % 8 === 0 ? 0 : RECORDS + i * RECORD);
+    }
     for (let slot = 0; slot < 120; slot++)
     {
         put(VTABLE + slot * pointer, slot === 94 ? CALLBACK
@@ -88,19 +98,22 @@ function layout(next, pointer = 4){
     }
     for (let i = 0; i < COUNT; i++)
     {
-        const record = RECORDS + i * 64;
+        const record = RECORDS + i * RECORD;
         const marked = next() % 8 !== 0;
         put(record, marked ? BLOCK : BLOCK + 4);
         put(record + 4, marked || next() % 2 ? ~BLOCK : BLOCK);
         const desc = [NAME, [0, 1, 2, 2, 2, 2, 3][next() % 7], next() % 200, next() % 7,
             [0, 1, 1, 2, 3, 3, 4, 5][next() % 8], 3, next() % 6, next() % 6, next() % 6,
-            0, next(), 0];
+            next() % 6, next(), 0];
         desc.forEach((value, k)=>put(record + 8 + k * 4, value));
         put(record + 56, next() % 6 === 0 ? 1 : 0);
         put(record + 60, next() % 3 === 0 ? 0 : LISTS + i * 32);
+        put(record + 64, next() % 3 === 0 ? 0 : MEMBER_LISTS + i * 32);
         for (let k = 0; k < 8; k++)
         {
-            put(LISTS + i * 32 + k * 4, next() % 3 === 0 ? 0 : RECORDS + 64 * (next() % COUNT));
+            put(MEMBER_LISTS + i * 32 + k * 4, next() % 3 === 0 ? 0
+                : RECORDS + RECORD * (next() % COUNT));
+            put(LISTS + i * 32 + k * 4, next() % 3 === 0 ? 0 : RECORDS + RECORD * (next() % COUNT));
         }
     }
     for (let at = INPUT; at < INPUT + 0x100; at += 4)
@@ -116,7 +129,7 @@ function layout(next, pointer = 4){
 /** A handle: a record mostly, else one off a record, a name or null. @param {() => number} next */
 const handleOf = next=>{
     const pick = next() % 10;
-    return pick < 7 ? RECORDS + (next() % COUNT) * 64 : pick === 7 ? RECORDS + 4
+    return pick < 7 ? RECORDS + (next() % COUNT) * RECORD : pick === 7 ? RECORDS + 4
         : pick === 8 ? NAME : 0;
 };
 
@@ -135,6 +148,8 @@ test('the table\'s methods in the guest answer, write and call the device as the
             same('SetFloat', { stack: [SELF, device, h, next()], memory }, HANDED);
             same('GetConstantDesc', { stack: [SELF, h, next() % 5 === 0 ? 0 : OUT,
                 next() % 3 === 0 ? 0 : OUT + 0x40], memory }, HANDED);
+            same('GetConstant', { stack: [SELF, h, next() % 8], memory }, HANDED);
+            same('GetConstant', { stack: [SELF, 0, next() % 10], memory }, HANDED);
             same('GetConstantElement', { stack: [SELF, h, next() % 8], memory }, HANDED);
             same('SetDefaults', { stack: [SELF, device], memory }, HANDED);
         }
@@ -144,7 +159,7 @@ test('the table\'s methods in a 64-bit process answer, write and call the device
     + ' JavaScript', ()=>{
     const next = random(64);
     /** The calls the x86-64 answered itself. */
-    const taken = { SetFloat: 0, GetConstantDesc: 0 };
+    const taken = { SetFloat: 0, GetConstantDesc: 0, GetConstant: 0 };
     for (let round = 0; round < 500; round++)
     {
         const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, layout(next, 8)]]);
@@ -160,10 +175,15 @@ test('the table\'s methods in a 64-bit process answer, write and call the device
             next() % 5 === 0 ? 0 : OUT, next() % 3 === 0 ? 0 : OUT + 0x40], memory }, HANDED_64);
         taken.SetFloat += set.handedOver ? 0 : 1;
         taken.GetConstantDesc += described.handedOver ? 0 : 1;
+        const got = sameAt64('GetConstant', { stack: [SELF, next() % 2 ? h : 0, next() % 8],
+            memory }, HANDED_64);
+        taken.GetConstant += got.handedOver ? 0 : 1;
         sameAt64('GetConstantElement', { stack: [SELF, h, next() % 8], memory }, HANDED_64);
         sameAt64('SetDefaults', { stack: [SELF, device], memory }, HANDED_64);
     }
     assert.ok(taken.SetFloat > 20 && taken.SetFloat < 500, `SetFloat took ${taken.SetFloat}`);
+    assert.ok(taken.GetConstant > 200 && taken.GetConstant < 500,
+        `GetConstant took ${taken.GetConstant}`);
     assert.ok(taken.GetConstantDesc > 100 && taken.GetConstantDesc < 500,
         `GetConstantDesc took ${taken.GetConstantDesc}`);
 });

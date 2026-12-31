@@ -34,14 +34,17 @@
 /** @typedef {import('../msvcrt/guest-code.js').ptr} ptr */
 
 /**
- * The table's block: whether the shader is a pixel shader, the scratch, and
- * the list SetDefaults goes through and its length.
+ * The table's block: whether the shader is a pixel shader, the scratch,
+ * the list SetDefaults goes through and its length, and the handles of the
+ * constants the table lists and how many.
  */
 export const BLOCK_PIXEL = 0;
 export const BLOCK_SCRATCH = 4;
 export const BLOCK_DEFAULTS = 68;
 export const BLOCK_DEFAULT_COUNT = 72;
-export const BLOCK_BYTES = 76;
+export const BLOCK_CONSTANTS = 76;
+export const BLOCK_CONSTANT_COUNT = 80;
+export const BLOCK_BYTES = 84;
 
 /**
  * An entry of SetDefaults' list: the device's setter (its vtable slot, with
@@ -60,7 +63,9 @@ export const HANDLE_CHECK = 4;
 export const HANDLE_DESC = 8;
 export const HANDLE_TWIN = 56;
 export const HANDLE_ELEMENTS = 60;
-export const HANDLE_BYTES = 64;
+/** A structure's members' handles, each 0 until it is asked for. */
+export const HANDLE_MEMBERS = 64;
+export const HANDLE_BYTES = 68;
 
 const SET = 12;
 const INDEX = 16;
@@ -69,6 +74,7 @@ const CLASS = 24;
 const ROWS = 32;
 const COLUMNS = 36;
 const ELEMENTS = 40;
+const MEMBERS = 44;
 
 const SET_FLOAT4 = 2;
 const PC_SCALAR = 0;
@@ -357,6 +363,54 @@ export function GetConstantDesc({ u32, setU32, host, pointerBytes }, self, h, ou
         setU32(countAt, 1);
     }
     return 0;
+}
+
+/**
+ * D3DXHANDLE GetConstant(D3DXHANDLE hConstant, UINT Index): of the table's constants, or of a
+ * structure's members, and none past the last.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} h @param {u32} index
+ * @returns {u32}
+ */
+export function GetConstant({ u32, host, pointerBytes }, self, h, index){
+    const block = u32(self + pointerBytes);
+    if (block === 0)
+    {
+        return host();
+    }
+    if (h === 0)
+    {
+        if (index >= u32(block + BLOCK_CONSTANT_COUNT))
+        {
+            return 0;
+        }
+        const constant = u32(u32(block + BLOCK_CONSTANTS) + index * 4);
+        if (constant === 0)
+        {
+            return host();
+        }
+        return constant;
+    }
+    if (u32(h + HANDLE_TAG) !== block || u32(h + HANDLE_CHECK) !== (~block >>> 0))
+    {
+        return host();
+    }
+    if (index >= u32(h + MEMBERS))
+    {
+        return 0;
+    }
+    const members = u32(h + HANDLE_MEMBERS);
+    if (members === 0)
+    {
+        return host();
+    }
+    const member = u32(members + index * 4);
+    if (member === 0)
+    {
+        return host();
+    }
+    return member;
 }
 
 /**
