@@ -137,3 +137,33 @@ test('modules with too few functions gone to be worth a relink are looked at wit
         }, { calls: 5000 });
         assert.ok(bytes < 400, `${bytes.toFixed(0)} bytes a look at ${held.length}`);
     });
+
+test('a cold module there is no room to gather anew is weighed once a window, not at every look',
+    ()=>{
+        let now = 0, spans = 0;
+        const held = { functions: 8, since: 0, bytes: 100, records: new Set(
+            Array.from({ length: 8 }, (_, k)=>({ entry: k, linked: true, facts: k }))) };
+        const { relinkStep } = createRelink({ settings: { mergeAfter: 0, relinkAfter: 0,
+            deadShare: 0, coldShare: 0.75, enteredMs: 1000, relinkRegions: 512, relinkLive: 40 },
+        codeShared: null, table: null, layout: {}, corkRetired: 0, modulePublishedAt: 0,
+        translatorReady: ()=>true, freeTranslator: ()=>null, emitter: null, holding: ()=>false,
+        nowMs: ()=>now, regions: new Set(), counts: {}, heldModules: new Map([[0, held]]),
+        // The first alone runs.
+        entered: { coldFor: (/** @type {number} */ entry)=>entry > 0 }, goneRegions: { times: ()=>0 },
+        facts: { spans: ()=>(spans++, [[0, 16]]) } });
+        const looks = ()=>{
+            const before = spans;
+            for (let k = 0; k < 50; k++)
+            {
+                assert.equal(relinkStep(null), false);
+            }
+            return spans - before;
+        };
+        now = 3000;
+        const once = looks();
+        assert.ok(once > 0 && once <= 2 * held.records.size, `${once} spans read`);
+        assert.equal(looks(), 0, 'till the window is over');
+        now = 4000;
+        assert.equal(looks(), once);
+        assert.equal(held.records.size, 8, 'nothing let go for a module that did not come');
+    });

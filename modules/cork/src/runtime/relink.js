@@ -661,6 +661,7 @@ export function createRelink(state){
         if (relinkQueue === null)
         {
             waveOver();
+            thinOver();
             if (mergeStep(store))
             {
                 return true;
@@ -1117,6 +1118,16 @@ export function createRelink(state){
         // With nothing that runs it goes by itself (`evictCold`).
         return hot === 0 ? 0 : 1 - hot / all * Math.min(1, held.records.size / held.functions);
     };
+    /** What was held as the last of them began, -1 where its answer was looked at. */
+    let thinFrom = -1;
+    /** The last one is in: by how much more was held while both its modules were. */
+    const thinOver = ()=>{
+        if (thinFrom >= 0)
+        {
+            counts.thinned.most = Math.max(counts.thinned.most, rt.heldMost - thinFrom);
+            thinFrom = -1;
+        }
+    };
     /** @param {Held} held */
     const noteThin = held=>{
         if (goneShare(held) >= settings.coldShare)
@@ -1179,9 +1190,11 @@ export function createRelink(state){
         }
         if (!relinkChunk(moved, store))
         {
-            thin.push(...from);
+            // No room for it: looked at again with the next window, not at every turn.
+            thin.length = 0;
             return false;
         }
+        thinFrom = rt.heldMost = rt.heldBytes;
         const { thinned } = counts;
         thinned.steps++;
         thinned.modules += from.length;

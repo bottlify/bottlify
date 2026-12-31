@@ -94,6 +94,8 @@ test('what still runs of a cold module is gathered anew, and the rest of it let 
                 `${p.before.heldBytes} bytes to ${after.heldBytes}`);
             assert.deepEqual([after.thinned.moved, after.thinned.letGo],
                 [p.hot.length, p.cold.length]);
+            assert.ok(after.thinned.most > 0 && after.thinned.most < p.before.heldBytes / 4,
+                `${after.thinned.most} bytes more while both were held`);
             assert.ok(p.hot.every(p.has) && !p.cold.some(p.has));
             // All of it answers as before, and what came back is not let go a second time.
             const back = p.cold.slice(0, 20);

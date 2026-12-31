@@ -289,7 +289,7 @@ export function createDiagnostics(state){
         adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
         relinkBytes: 0, unrunLetGo: 0, unrunCameBack: 0,
         lightened: { steps: 0, regions: 0, dead: 0 },
-        thinned: { steps: 0, modules: 0, bytes: 0, moved: 0, letGo: 0 },
+        thinned: { steps: 0, modules: 0, bytes: 0, moved: 0, letGo: 0, most: 0 },
         merges: 0, merged: 0, reforms: 0, copied: 0,
         // Whence a relink's or merge's functions came: taken from the store's modules, or why
         // emitted again (`BuiltBatch.how`).
@@ -749,7 +749,7 @@ export function createDiagnostics(state){
             // Gathered modules built again without their dead functions (`lightenStep`).
             lightened: { ...counts.lightened },
             // Those of which little ran: how many and their bytes, their regions gathered anew and
-            // those let go (`thinStep`).
+            // those let go, and the most held besides while a new one came (`thinStep`).
             thinned: counts.thinned,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.
