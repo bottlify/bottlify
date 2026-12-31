@@ -13,8 +13,8 @@ import { declareGuestCode } from '../../../system/guest-code.js';
 const FUNCTIONS = /** @type {const} */ ({
     ReadFile: {
         convention: 'stdcall',
-        sig: 'BOOL ReadFile(HANDLE, LPVOID, DWORD nNumberOfBytesToRead, '
-            + 'LPDWORD lpNumberOfBytesRead, LPOVERLAPPED)',
+        sig: 'BOOL ReadFile(HANDLE, LPVOID, DWORD count, LPDWORD lpNumberOfBytesRead, '
+            + 'LPOVERLAPPED)',
         params: ['u32', 'ptr', 'u32', 'ptr', 'ptr'],
         returns: 'u32',
         uses: ['u8', 'u32', 'setU8', 'setU32', 'copyUp', 'compareExchange', 'exchangePair', 'host'],

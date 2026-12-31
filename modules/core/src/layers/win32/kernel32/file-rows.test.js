@@ -18,19 +18,20 @@ function world({ alone = true } = {}){
         u32: (/** @type {number} */ at)=>words.get(at) ?? 0,
         set32: (/** @type {number} */ at, /** @type {number} */ value)=>void words.set(at, value),
         fill(){}, setBytes(){} });
-    const closed = [];
+    let viewed = false;
+    /** @type {(value: number) => void} */
+    let finish = ()=>{};
     const volume = watchWriters(/** @type {any} */ ({
         open: (/** @type {string} */ path)=>({ path }),
-        close(/** @type {any} */ node){
-            closed.push(node);
-            this.closedLast(node);
-        },
         write: ()=>1, truncate: ()=>1, rename: ()=>true,
+        hasWritableView: ()=>viewed,
+        writeOrFetch: ()=>new Promise(resolve=>{
+            finish = resolve;
+        }),
         readInto: (/** @type {any} */ _node, /** @type {number} */ at, /** @type {number} */ length)=>
             Math.max(0, Math.min(length, 50_000 - at)),
         sizeOf: ()=>50_000 }), /** @type {any} */ ({
         written: (/** @type {any} */ node)=>rows.written(node),
-        writer: (/** @type {any} */ node, /** @type {1 | -1} */ by)=>rows.writer(node, by),
         takeAll: ()=>rows.takeAll() }));
     const rows = createFileRows({ guest,
         compareExchange(at, expected, value){
@@ -38,24 +39,41 @@ function world({ alone = true } = {}){
             was === expected && guest.set32(at, value);
             return was;
         },
-        allocate: bytes=>(end += bytes) - bytes, files: ()=>/** @type {any} */ (volume),
+        copy(){}, allocate: bytes=>(end += bytes) - bytes, files: ()=>/** @type {any} */ (volume),
         giveWord: (handle, row)=>void given.set(handle, row), alone: ()=>alone });
     /** @param {string} path @param {any} [more] */
     const open = (path, more = {})=>({ node: volume.open(path, { write: more.write }), position: 0,
         terms: { shareWrite: true }, ...more });
-    return { guest, rows, given, volume, open };
+    /** A read of the host's, as ReadFile makes one: whether the guest has the next.
+     * @param {any} file @param {number} at @param {number} [count] */
+    const read = (file, at, count = 64)=>{
+        given.clear();
+        rows.taken(file);
+        const got = rows.read(file, at, count, 0x9000);
+        file.position = at + (got < 0 ? count : got);
+        got >= 0 && rows.give(4, file);
+        return given.has(4);
+    };
+    return { guest, rows, given, volume, open, read, view(/** @type {boolean} */ is){
+        viewed = is;
+    }, finish: ()=>finish(1) };
 }
 
 test('a row given again is of a generation it never had, even while the guest has it, whatever the'
     + ' host did meanwhile; and the file pointer goes with it', ()=>{
-    const { guest, rows, given, open } = world();
+    const { guest, given, open, read, rows } = world();
     const file = open('C:\\a');
     const seen = new Set();
+    read(file, 0);
     for (let turn = 0; turn < 200; turn++)
     {
-        file.position = (turn * 700) % 40_000 + 64;
-        rows.give(4, file, file.position - 64);
+        read(file, (turn * 700) % 40_000);
         const row = given.get(4);
+        if (row === undefined)
+        {
+            // Back at the file's start, far from the last.
+            continue;
+        }
         const generation = guest.u32(row + GENERATION);
         assert.equal(generation & HOST, 0);
         assert.ok(!seen.has(generation), `turn ${turn}: ${generation} once more`);
@@ -69,44 +87,67 @@ test('a row given again is of a generation it never had, even while the guest ha
         assert.equal(file.position, before + 10);
         assert.equal(guest.u32(row + GENERATION) & HOST, HOST);
     }
+    assert.ok(seen.size > 150);
 });
 
-test('no row for an open that writes, is overlapped or unbuffered, of a file with a writer, or'
-    + ' beside another process', ()=>{
-    const { rows, given, open, volume } = world();
-    const tried = (/** @type {any} */ file)=>{
-        given.clear();
-        file.position = 8;
-        rows.give(8, file, 0);
-        rows.taken(file);
-        return given.has(8);
-    };
-    assert.equal(tried(open('C:\\a')), true);
+test('a window is filled by the second read near another; none for a far one, an overlapped or'
+    + ' unbuffered open, a file a view writes, or beside another process', ()=>{
+    const { open, read, view, rows } = world();
+    const file = open('C:\\a');
+    assert.equal(read(file, 0), false, 'the first by itself');
+    assert.equal(read(file, 64), true);
+    assert.equal(read(file, 40_000), false, 'far');
+    assert.equal(read(file, 39_000), true);
+    assert.equal(read(file, 0, WINDOW_BYTES + 1), false, 'more than a window holds');
+    const tried = (/** @type {any} */ one)=>read(one, 0) || read(one, 64);
+    assert.equal(tried(open('C:\\a', { write: true })), true, 'one that may write it');
     assert.equal(tried(open('C:\\a', { overlapped: true })), false);
     assert.equal(tried(open('C:\\a', { mode: 0x8 })), false);
-    const reader = open('C:\\a');
-    const writer = open('C:\\a', { write: true });
-    assert.equal(tried(writer), false);
-    assert.equal(tried(reader), false);
-    volume.close(writer.node);
-    assert.equal(tried(reader), true);
+    view(true);
+    assert.equal(tried(open('C:\\a')), false);
+    assert.equal(rows.diagnostics().viewed, 2);
     const beside = world({ alone: false });
-    const file = beside.open('C:\\a');
-    file.position = 8;
-    beside.rows.give(8, file, 0);
-    assert.equal(beside.given.size, 0);
+    const other = beside.open('C:\\a');
+    assert.equal(beside.read(other, 0) || beside.read(other, 64), false);
+    assert.equal(beside.rows.diagnostics().beside, 2);
+});
+
+test('a write of the file by any handle empties its windows, and one that waited does so again as'
+    + ' it is done', async()=>{
+    const { guest, open, read, given, volume, rows, finish } = world();
+    const [one, two, other] = [open('C:\\a'), open('C:\\a'), open('C:\\b')];
+    const row = (/** @type {any} */ file)=>{
+        read(file, 0);
+        assert.equal(read(file, 64), true);
+        return given.get(4);
+    };
+    const [first, second, third] = [row(one), row(two), row(other)];
+    const held = (/** @type {number} */ at)=>(guest.u32(at + GENERATION) & HOST) === 0;
+    volume.write(two.node, 0, new Uint8Array(1));
+    assert.deepEqual([held(first), held(second), held(third)], [false, false, true]);
+    const { filled } = rows.diagnostics();
+    read(one, 64);
+    assert.equal(rows.diagnostics().filled, filled + 1, 'filled anew');
+    const written = /** @type {any} */ (volume).writeOrFetch(two.node, 0, new Uint8Array(1));
+    assert.equal(read(one, 64), true, 'a window of what was there as the write waits');
+    finish();
+    await written;
+    await undefined;
+    assert.equal(held(given.get(4)), false, 'and none once it is done');
 });
 
 test('more opens than rows: the one longest unused gives its row up, its file pointer kept', ()=>{
-    const { rows, open, guest, given } = world();
+    const { rows, open, guest, given, read } = world();
     const files = Array.from({ length: 20 }, (_, k)=>open(`C:\\${k}`));
+    const places = new Set();
     files.forEach((file, k)=>{
-        file.position = 100 + k;
-        rows.give(4 * (k + 1), file, 0);
+        read(file, 0);
+        read(file, 36 + k);
+        places.add(given.get(4));
     });
-    assert.equal(new Set(given.values()).size, 16);
+    assert.equal(places.size, 16);
     assert.deepEqual(files.map(({ position })=>position), files.map((_, k)=>100 + k));
-    guest.set32(given.get(80) + PLACE, 500);
+    guest.set32(given.get(4) + PLACE, 500);
     rows.takeAll();
-    assert.equal(files[19].position, 500, 'the last had a row still');
+    assert.equal(files[19].position, 19 + 36 + 500, 'the last had a row still');
 });

@@ -4208,7 +4208,7 @@ export function createFileFunctions(host){
      *
      * @param {keyof typeof FILE_CODE} name
      */
-    const inGuest = name=>({
+    const inGuest = name=>({ // cold: once an export
         guestLong: true,
         guest: (/** @type {import('./sync.js').GuestBuilder} */ builder)=>{
             const already = placedRoutines.get(name);
@@ -4216,9 +4216,8 @@ export function createFileFunctions(host){
             {
                 return already;
             }
-            const entry = /** @type {any} */ (table)[name];
-            const trap = builder.register(`KERNEL32.dll!${name}`, { ...entry,
-                handler: (/** @type {number[]} */ args)=>entry.handler(args) });
+            const trap = builder.register(`KERNEL32.dll!${name}`, // cold: once an export
+                { .../** @type {any} */ (table)[name], guest: undefined });
             const words = host.fileRows && host.allocateCode ? host.handleTable?.() ?? null : null;
             const at = words === null ? trap : placeCompiled(
                 FILE_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
@@ -6248,9 +6247,10 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, buffer, length, read, overlapped])=>{
                 const since = performance.now();
+                const moved = wholeAddress(read);
                 // Zeroed before anything is checked, as Windows documents: a
                 // caller that reads the count after a failure reads 0.
-                writeDwordIf(wholeAddress(read), 0);
+                writeDwordIf(moved, 0);
                 if (isStandardHandle(handle >>> 0))
                 {
                     return fail(ERROR_INVALID_HANDLE);
@@ -6283,6 +6283,15 @@ export function createFileFunctions(host){
                     ? host.ports.offsetOf(pointer)
                     : file.position;
                 const count = length >>> 0;
+                const held = pointer === 0 ? host.fileRows?.read(file, at, count, into) ?? -1 : -1;
+                if (held >= 0)
+                {
+                    transferred(handle, file, at, held, moved, 0);
+                    host.fileRows?.give(handle, file);
+                    host.fileReads?.read(file, at, count, into, performance.now() - since, false,
+                        held);
+                    return 1;
+                }
                 // One a parked read still fills is not handed back: the next makes its own.
                 const to = idleTarget ?? guestTarget(guest);
                 idleTarget = null;
@@ -6305,18 +6314,14 @@ export function createFileFunctions(host){
                 let answer;
                 if (typeof reading !== 'number')
                 {
-                    answer = readParked(reading, handle, file, at, count, wholeAddress(read),
+                    answer = readParked(reading, handle, file, at, count, moved,
                         pointer);
                 }
                 else
                 {
                     idleTarget = to;
-                    answer = transferred(handle, file, at, reading, wholeAddress(read), pointer,
+                    answer = transferred(handle, file, at, reading, moved, pointer,
                         reading === 0 && count !== 0);
-                }
-                if (got > 0 && pointer === 0)
-                {
-                    host.fileRows?.give(handle >>> 0, file, at);
                 }
                 host.fileReads?.read(file, at, count, into,
                     performance.now() - since, pointer !== 0, got);

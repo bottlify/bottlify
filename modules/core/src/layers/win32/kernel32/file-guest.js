@@ -5,14 +5,11 @@
  */
 
 /**
- * ReadFile, SetFilePointer, GetFileSize and their Ex forms in the guest, over the rows
- * `file-rows.js` lays out: a handle's word (`kernel/internal/handle-words.js`) says where its
- * open's row is, and the row where a window of the file lies. What is not whole in the window, or
- * is the host's now, goes there as it was made.
- *
- * A row's place and generation are taken together: the generation differs once the host has had
- * the row, whatever it did with it, so one exchange says that all read of the row still held. The
- * generation is read by a locked instruction, which arm64 too keeps the rest of the row behind.
+ * ReadFile, SetFilePointer, GetFileSize and their Ex forms in the guest, over the rows of
+ * `file-rows.js`, which a handle's word names (`kernel/internal/handle-words.js`). What is not whole
+ * in a row's window, or is the host's now, goes there as it was made. A row's place is taken with
+ * its generation, another once the host has had the row: one exchange says that all read of it
+ * still held. The generation is read by a locked instruction, which keeps the rest behind it.
  */
 
 /** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
@@ -45,11 +42,7 @@ const FILE_END = 2;
 export const HANDLE_WORDS = new Uint32Array(1);
 
 /**
- * BOOL ReadFile(HANDLE, LPVOID, DWORD nNumberOfBytesToRead, LPDWORD lpNumberOfBytesRead,
- *     LPOVERLAPPED)
- *
- * A page of the buffer that is not there refuses the read with nothing written, so each is
- * written as it is first; and the count before the place is taken, so that a fault takes none.
+ * BOOL ReadFile(HANDLE, LPVOID, DWORD count, LPDWORD lpNumberOfBytesRead, LPOVERLAPPED)
  *
  * @guestCode stdcall
  * @faults host
@@ -77,6 +70,8 @@ export function ReadFile({ u8, u32, setU8, setU32, copyUp, compareExchange, exch
     {
         return host();
     }
+    // A page of the buffer that is not there refuses the read with nothing written, so each is
+    // written as it is first; and the count before the place is taken, so that a fault takes none.
     setU32(read, 0);
     for (let at = 0; at < (count | 0); at = (at + PAGE) | 0)
     {

@@ -24,6 +24,9 @@ import { assemble } from '../msvcrt/guest-code.js';
 /** The size of a page, which is what a translator watches for stores. */
 export const PAGE = 4096;
 
+/** @type {Faults} */
+const NO_FAULTS = Object.freeze([]);
+
 /** Where code placed here is aligned to. */
 const ALIGN = 16;
 
@@ -53,7 +56,7 @@ export function createCodeArena(allocate, part = ()=>0){
     let taken = 0;
     /** Every place given, by its start. @type {Map<number, { bytes: number, faults: Faults }>} */
     const given = new Map();
-    const place = (/** @type {number} */ bytes, routine = true, /** @type {Faults} */ faults = [])=>{
+    const place = (/** @type {number} */ bytes, routine = true, /** @type {Faults} */ faults = NO_FAULTS)=>{
         const size = Math.ceil(bytes / ALIGN) * ALIGN;
         const now = part();
         if (at === 0 || at + size > end || now !== taken)
@@ -83,6 +86,7 @@ export function createCodeArena(allocate, part = ()=>0){
         {
             if (address >= from && address < from + bytes)
             {
+                // cold: at a fault or an unwinding
                 return faults.length > 0 ? { from, to: from + bytes, faults }
                     : { from, to: from + bytes };
             }

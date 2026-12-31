@@ -1311,8 +1311,10 @@ export function createWin32Module(){
                 compareExchange: (address, expected, value)=>
                     memory.compareExchangeU32(address, expected, value),
                 allocate: bytes=>heap.allocate(bytes), files: ()=>volume,
+                copy: (to, from, length)=>memory.copyBytes(to, from, length),
                 giveWord: (handle, row)=>kernel.giveHandleWord(handle, row),
-                alone: ()=>!kernel.othersRunning() });
+                // Nor any where the guest has no words to find one by.
+                alone: ()=>!kernel.othersRunning() && handleTable() !== null });
             const filesOnly = watchWriters(createVolume(filesystem, config?.fetchBlocks ?? null,
                 memory.outsideFrames, memory.makeRuns), fileRows);
             const handleTable = createHandleTablePlace({ guest, kernel,
@@ -4462,7 +4464,7 @@ export function createWin32Module(){
                         divergence: config?.divergence,
                     }),
                     ...createMappingFunctions({
-                        guest, run: config?.run,
+                        guest, run: config?.run, fileRows,
                         globalPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
                             PRIVILEGE_STATE]('SeCreateGlobalPrivilege'),
                         // A child's views, unmapped where the child runs.

@@ -1018,14 +1018,7 @@ function toInt64(value){
     return BigInt(truncated);
 }
 
-/**
- * A stretch of a routine whose access violation is not the program's: it goes on at `at`, with
- * the registers it was called with, those of its `args` first arguments too. `heard`: `handled`
- * once the vectored handlers have heard of it, `unheard` before anyone does.
- *
- * @typedef {{ from: number, to: number, at: number, args: number,
- *     heard: 'handled' | 'unheard' }} FaultStretch
- */
+/** @typedef {import('../../../system/guest-code.js').FaultStretch} FaultStretch */
 /**
  * Bytes, a label, a jump to one, or where such a stretch begins, going on at a label, or ends.
  *
