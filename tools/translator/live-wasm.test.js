@@ -16,7 +16,7 @@ import { memoryTranslationStore, unpackRegion } from '../../modules/cork/src/run
 import { functionProgram, CODE, DATA } from '../../modules/cork/src/testing/function-programs.js';
 import '../../modules/cork/src/testing/workspace.preload.js';
 import { instructionsOf } from '../lib/wasm-code.mjs';
-import { account, heldOf, partsOf, tell } from './live-wasm.mjs';
+import { account, heldOf, ofProcess, partsOf, tell, tellProcess } from './live-wasm.mjs';
 import { rowsOf } from './two-writers.mjs';
 
 const BASE = 0x100000;
@@ -76,8 +76,34 @@ test('the parts of the live wasm are the whole, and a second executor\'s are hel
             < own + copies, true);
         assert.ok(found.again.module + found.again.region > 0, 'the second holds the first\'s');
         assert.match(tell(found), /the live regions' functions/);
+        // A module both run is there once, and a region is dead only where neither has it.
+        const moduleOf = (/** @type {string} */ key)=>modules.get(key) ?? null;
+        const { sum } = ofProcess(rowsOf(report), moduleOf);
+        assert.equal(sum.all, [...modules.values()].reduce((bytes, one)=>bytes + one.length, 0));
+        assert.equal(sum.hot + sum.beside + sum.cold + sum.dead + sum.rest, sum.all);
+        assert.match(tellProcess(ofProcess(rowsOf(report), moduleOf)), /MiB gone/);
         // With none of the modules to read, nothing is said of them.
         const blind = account(rowsOf(report), held, ()=>null);
         assert.equal(blind.sum.missing, all);
     }
+});
+
+test('a module two executors run: hot where one entered it, dead where neither has it', async()=>{
+    const store = memoryTranslationStore();
+    const rows = [...rowsOf([{ index: 0, cork: await ran(store, 5) }]).values()][0];
+    const counts = Map.groupBy(rows.filter(({ module })=>module !== null), ({ module })=>module);
+    const [key] = [...counts].sort(([, a], [, b])=>b.length - a.length)[0];
+    const wasm = /** @type {any} */ (unpackRegion(/** @type {any} */ (await store.get(key)))).module;
+    const inModule = rows.filter(({ module })=>module === key);
+    assert.ok(inModule.length >= 2);
+    const aged = (/** @type {number} */ at, /** @type {any} */ age)=>({ ...inModule[at], age });
+    const of = (/** @type {any[][]} */ ...lists)=>ofProcess(new Map(lists.map((list, i)=>[i, list])),
+        asked=>(asked === key ? wasm : null)).sum;
+    const alone = of([aged(0, '0')]);
+    const both = of([aged(0, '0')], [aged(1, 'never')]);
+    assert.ok(alone.hot > 0 && alone.beside === 0 && both.beside > 0);
+    assert.equal(both.dead + both.beside, alone.dead, 'the other executor has it');
+    const cold = of([aged(0, 'older')], [aged(1, '3')]);
+    assert.deepEqual([cold.hot, cold.beside, cold.cold], [0, 0, both.hot + both.beside]);
+    assert.equal(of([aged(0, 'older')], [aged(0, '2')]).hot, alone.hot, 'the later of the two');
 });
