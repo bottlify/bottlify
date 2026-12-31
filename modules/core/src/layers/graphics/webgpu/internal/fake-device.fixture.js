@@ -1185,6 +1185,11 @@ export function createFakeDevice(options = {}){
                 errorListeners.push(listener);
             }
         },
+        /** @param {string} type @param {(event: any) => void} listener */
+        removeEventListener(type, listener){
+            const at = type === 'uncapturederror' ? errorListeners.indexOf(listener) : -1;
+            at < 0 || errorListeners.splice(at, 1);
+        },
         dispatchEvent: heard,
         pushErrorScope: ()=>{
             scopes.push(null);
