@@ -44,13 +44,14 @@ const keyOf = node=>node.key ?? node.path ?? '';
  * `allocate`: 0 where there is no room. `giveWord`: has a handle's word name a row, and says where
  * that word is, null for a handle past the table. `alone`: whether no other process of the run may
  * write a file, or share an open and its file pointer.
- *
- * @param {{ guest: import('../common/guest.js').Guest, files: () => Files, alone: () => boolean,
+ */
+/** @typedef {{ guest: import('../common/guest.js').Guest, files: () => Files, alone: () => boolean,
  *     compareExchange: (address: number, expected: number, value: number) => number,
  *     allocate: (bytes: number) => number,
  *     giveWord: (handle: number, address: number) => number | null,
- *     copy: (to: number, from: number, length: number) => void }} host
+ *     copy: (to: number, from: number, length: number) => void }} RowsHost
  */
+/** @param {RowsHost} host */
 export function createFileRows({ guest, compareExchange, allocate, files, copy, giveWord, alone }){
     /** @type {Row[] | null} */
     let rows = null;
