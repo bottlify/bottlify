@@ -10,6 +10,8 @@ From the repository root, with the development dependencies installed, run
 node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs
 node tools/run/d3d9-compare.mjs --preview=d3d9.png
 node tools/run/d3d9-compare.mjs --batch-submits
+# On a machine with no graphics card: a minute, not seconds
+node tools/run/d3d9-compare.mjs --batch-submits --software
 # With safaridriver already listening on a local port, for example 56478
 node tools/run/d3d9-compare.mjs --safari=56478 --preview=safari.png
 ```
@@ -23,7 +25,8 @@ on a temporary loopback port. Each pair
 in the optional preview shows JS on the left and Rust on the right, in scene order.
 The test compares every RGBA byte read from both textures before drawing the preview.
 A mismatch, a blank non-clear reference, a rejected call or a GPU validation error
-fails the run. Three negative-base cases additionally check the equivalent unindexed
+fails the run, but for one known on this adapter and no larger
+(`tools/lib/known-differences.mjs`). Three negative-base cases additionally check the equivalent unindexed
 JS draw. In Safari 26.6.2 the indexed JS draw in these cases produced only the clear
 color. Rust rebases the indices to draw them correctly. The report retains the original
 differences and the independent result in `equivalent`. This still exits with code 1

@@ -4,17 +4,20 @@
  * See LICENSE for details
  */
 
-/** node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] */
+/** node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] [--software] */
 import { build } from 'esbuild';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
+import { unexpected } from '../lib/known-differences.mjs';
 
 const legacy = process.argv.includes('--legacy');
 const page = legacy ? './d3d87-page.mjs' : './d3d9-page.mjs';
 const batchSubmits = process.argv.includes('--batch-submits');
+/** On a machine with no card: slower many times. */
+const software = process.argv.includes('--software');
 const run = "import('/compare.js').then(m=>m.run(" + batchSubmits + '))';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
     external: ['node:fs/promises'],
@@ -84,7 +87,7 @@ async function safari(url, port){
 let browser, /** @type {any} */ cdp;
 /** @param {string} url */
 async function chrome(url){
-    browser = await launchWithGpu({ headed: false, hardware: true });
+    browser = await launchWithGpu({ headed: false, hardware: !software });
     cdp = new CdpEndpoint(browser.browserWs);
     await cdp.open();
     const { sessionId } = await openPage(cdp, url);
@@ -101,7 +104,7 @@ async function chrome(url){
     const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', {
         expression: run, awaitPromise: true,
         returnByValue: true,
-    }, sessionId, 60000);
+    }, sessionId, software ? 1_200_000 : 60_000);
     if (exceptionDetails)
     {
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
@@ -120,8 +123,10 @@ try
         writeFileSync(output.slice('--preview='.length), Buffer.from(preview, 'base64'));
     }
     console.log(JSON.stringify(report, null, 2));
-    if (report.results.some((/** @type {any} */ row)=>row.different || row.equivalent?.different))
+    const wrong = unexpected(report.results, report.adapter?.architecture);
+    if (wrong.length)
     {
+        console.error(wrong.join('\n'));
         process.exitCode = 1;
     }
 }
