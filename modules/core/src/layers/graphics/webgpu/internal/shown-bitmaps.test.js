@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { goesBy, installBitmaps } from './shown-bitmaps.js';
+import { goesBy, installBitmaps, sureCanvas } from './shown-bitmaps.js';
 import { createFakeDevice } from './checked-device.fixture.js';
 import { createRunScreen } from './run-screen.js';
 
@@ -76,17 +76,65 @@ test('a screen that is over sends its last picture and leaves nothing of its run
     assert.equal(port.onmessage, null);
 });
 
-test('the page shows each picture on its own canvas, at its size, and says it took it', async t=>{
+/**
+ * A browser's canvases, as the page and the engine have them.
+ *
+ * @param {import('node:test').TestContext} t @param {any} [made]  what each is of its own
+ */
+function browser(t, made = {}){
     const global = /** @type {any} */ (globalThis);
-    const before = global.OffscreenCanvas;
-    t.after(()=>{
-        global.OffscreenCanvas = before;
-    });
+    const { OffscreenCanvas, ImageBitmapRenderingContext } = global;
+    t.after(()=>Object.assign(global, { OffscreenCanvas, ImageBitmapRenderingContext }));
+    global.ImageBitmapRenderingContext = class {};
     global.OffscreenCanvas = class {
         constructor(/** @type {number} */ width, /** @type {number} */ height){
-            Object.assign(this, { width, height });
+            Object.assign(this, { width, height }, made);
         }
     };
+}
+
+for (const [how, taken, reason] of /** @type {[string, any, RegExp | null][]} */ ([
+    ['a whole one', ()=>({ width: 4, close(){} }), null],
+    ['none', ()=>null, /empty/],
+    ['an error', ()=>{
+        throw new Error('not here');
+    }, /not here/],
+    ['no context', null, /no WebGPU context/],
+]))
+{
+    test(`the engine draws on the page's own canvas where it takes no picture: ${how}`, async t=>{
+        const gpu = createFakeDevice();
+        browser(t, { getContext: ()=>(taken ? gpu.screen : null), transferToImageBitmap: taken });
+        const itself = new MessageChannel().port1;
+        const page = { width: 8, height: 8, transferControlToOffscreen: ()=>itself,
+            getContext: ()=>assert.fail('a context taken before a picture came') };
+        const given = /** @type {any} */ (installBitmaps(page));
+        t.after(()=>given.port.close());
+        goesBy(given.canvas, given.port);
+        const { canvas, instead } = await sureCanvas(given.canvas,
+            Object.assign(gpu.device, { queue: gpu.queue }));
+        if (reason === null)
+        {
+            assert.deepEqual([canvas, instead], [given.canvas, null]);
+            return;
+        }
+        assert.match(String(instead), reason);
+        assert.equal(canvas.constructor.name, 'MessagePort', 'what the page gave, moved here');
+        canvas.close();
+    });
+}
+
+test('a page that cannot give its canvas any more is an error with the reason', async t=>{
+    const gpu = createFakeDevice();
+    browser(t, { getContext: ()=>null });
+    const given = /** @type {any} */ (installBitmaps({ width: 8, height: 8, getContext: ()=>null }));
+    t.after(()=>given.port.close());
+    goesBy(given.canvas, given.port);
+    await assert.rejects(sureCanvas(given.canvas, gpu.device), /no WebGPU context.*kept its canvas/);
+});
+
+test('the page shows each picture on its own canvas, at its size, and says it took it', async t=>{
+    browser(t);
     /** @type {any[]} */
     const shown = [];
     const canvas = { width: 300, height: 150, getContext: (/** @type {string} */ kind)=>
@@ -102,6 +150,6 @@ test('the page shows each picture on its own canvas, at its size, and says it to
     given.port.postMessage({ width: 640, height: 480 });
     await taken;
     assert.deepEqual(shown, [[640, 640, 480]]);
-    assert.equal(installBitmaps({ width: 1, height: 1, getContext: ()=>null }), null,
-        'a canvas that will not is given as it is');
+    delete /** @type {any} */ (globalThis).ImageBitmapRenderingContext;
+    assert.equal(installBitmaps(canvas), null, 'a browser that will not has it given as it is');
 });
