@@ -9,7 +9,8 @@
  * `file-rows.js`, which a handle's word names (`kernel/internal/handle-words.js`). What is not whole
  * in a row's window, or is the host's now, goes there as it was made. A row's place is taken with
  * its generation, another once the host has had the row: one exchange says that all read of it
- * still held. The generation is read by a locked instruction, which keeps the rest behind it.
+ * still held. The generation is read by a locked instruction, which keeps the rest behind it; the
+ * handle's word is read again after it, as the row may have become another file's in between.
  * And what is said of the file is so while its change word stands as it stood when the window was
  * filled (`filesystem/internal/change-words.js`): any process may change it, with no word to the row.
  */
@@ -71,7 +72,8 @@ export function ReadFile({ u8, u32, setU8, setU32, copyUp, compareExchange, exch
     const generation = compareExchange(row + GENERATION, HOST, HOST);
     const place = u32(row + PLACE);
     const length = u32(row + LENGTH);
-    if ((generation & HOST) !== 0 || place > length || count > (length - place) >>> 0
+    if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
+        || place > length || count > (length - place) >>> 0
         || u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS))
     {
         return host();
@@ -119,7 +121,8 @@ export function SetFilePointer({ u32, setU32, compareExchange, exchangePair, teb
     const place = u32(row + PLACE);
     const base = u32(row + BASE_LOW);
     const length = u32(row + LENGTH);
-    if ((generation & HOST) !== 0 || (u32(row + BASE_HIGH) | u32(row + SIZE_HIGH)) !== 0)
+    if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
+        || (u32(row + BASE_HIGH) | u32(row + SIZE_HIGH)) !== 0)
     {
         return host();
     }
@@ -183,7 +186,8 @@ export function SetFilePointerEx({ u32, setU32, compareExchange, exchangePair, l
     const length = u32(row + LENGTH);
     const by = low64(distance) | 0;
     // Below 2 GB either way, as each of these is of a file below 4 GB.
-    if ((generation & HOST) !== 0 || (u32(row + BASE_HIGH) | u32(row + SIZE_HIGH)) !== 0
+    if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
+        || (u32(row + BASE_HIGH) | u32(row + SIZE_HIGH)) !== 0
         || (high64(distance) | 0) !== by >> 31)
     {
         return host();
@@ -249,7 +253,8 @@ export function GetFileSize({ u32, setU32, compareExchange, teb, host, pointerBy
     const generation = compareExchange(row + GENERATION, HOST, HOST);
     const size = u32(row + SIZE_LOW);
     const sizeHigh = u32(row + SIZE_HIGH);
-    if ((generation & HOST) !== 0 || u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS)
+    if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
+        || u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS)
         || compareExchange(row + GENERATION, generation, generation) !== generation)
     {
         return host();
@@ -284,7 +289,8 @@ export function GetFileSizeEx({ u32, setU32, compareExchange, host }, handle, in
     const generation = compareExchange(row + GENERATION, HOST, HOST);
     const size = u32(row + SIZE_LOW);
     const sizeHigh = u32(row + SIZE_HIGH);
-    if ((generation & HOST) !== 0 || u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS)
+    if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
+        || u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS)
         || compareExchange(row + GENERATION, generation, generation) !== generation)
     {
         return host();
