@@ -1392,6 +1392,9 @@ export function createBridgeModule(){
                  * @param {string[]} names @returns {string[]} the functions kept out
                  */
                 skipInRing: names=>live() ? state.dispatcher.skipInRing(names) : [],
+                /** How often each function was called (`app.debug.work`). */
+                // cold: as frames stop.
+                called: ()=>live() ? state.dispatcher.called() : [],
                 /** @param {number} address */
                 symbolize: address=>live() ? state.dispatcher.symbolize(address) : null,
 
@@ -1496,7 +1499,9 @@ export function createBridgeModule(){
                 },
                 whole: ()=>({
                     ...instance.dispatcher.diagnostics(),
-                    recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
+                    get recentDetailed(){
+                        return instance.dispatcher.detailed(DETAILED_IN_TABLE);
+                    },
                     // The order calls arrived in, not just how many of each.
                     // A program stuck between two functions, or one that took
                     // a branch nobody expected, is legible here and nowhere

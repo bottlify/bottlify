@@ -1990,6 +1990,63 @@ test('StretchRect scales one target over another on the GPU, filtered as asked',
         && JSON.stringify(v).includes('6')), JSON.stringify(viewports));
 });
 
+test('StretchRect copies between two levels of one texture, and a surface onto itself, on the GPU',
+    async()=>{
+        // Both were answered as copied and brought from the target's guest bytes, which hold
+        // nothing of what was drawn.
+        const h = harness({ width: 8, height: 8 });
+        const { device } = h;
+        /** @type {any} */
+        const out = {};
+        assert.equal(device.CreateTexture(8, 8, 2, D3DUSAGE.RENDERTARGET, D3DFMT.A8R8G8B8,
+            D3DPOOL.DEFAULT, out), D3D_OK);
+        const { texture } = out;
+        const levels = [0, 1].map(level=>{
+            assert.equal(texture.GetSurfaceLevel(level, out), D3D_OK);
+            return out.surface;
+        });
+        assert.equal(device.SetRenderTarget(0, levels[0]), D3D_OK);
+        assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, argb(4, 5, 6), 1, 0), D3D_OK);
+        const [first, aside] = [{ left: 0, top: 0, right: 4, bottom: 4 },
+            { left: 1, top: 2, right: 5, bottom: 6 }];
+        assert.equal(device.StretchRect(levels[0], first, levels[1], null, D3DTEXF.NONE), D3D_OK);
+        assert.equal(device.StretchRect(levels[0], first, levels[0], aside, D3DTEXF.NONE), D3D_OK);
+        await h.present();
+        const copies = h.gpu.of('copyTextureToTexture');
+        const end = (/** @type {any} */ { texture: of, mipLevel, origin })=>
+            [of, mipLevel ?? 0, origin.x ?? origin[0], origin.y ?? origin[1]];
+        assert.equal(copies.length, 3);
+        const [down, out1, back] = copies.map((/** @type {any} */ { source, destination })=>
+            [...end(source), ...end(destination)]);
+        const own = down[0];
+        assert.deepEqual(down, [own, 0, 0, 0, own, 1, 0, 0]);
+        assert.notEqual(out1[4], own, 'by way of another texture');
+        assert.deepEqual(out1, [own, 0, 0, 0, out1[4], 0, 0, 0]);
+        assert.deepEqual(back, [out1[4], 0, 0, 0, own, 0, 1, 2]);
+    });
+
+test('an update of a part of a render target sends that part, and leaves what is drawn around it',
+    async()=>{
+        const h = harness({ width: 8, height: 8 });
+        const { device } = h;
+        /** @type {any} */
+        const out = {};
+        assert.equal(device.CreateRenderTarget(8, 8, D3DFMT.A8R8G8B8, false, out), D3D_OK);
+        const target = out.surface;
+        assert.equal(device.CreateOffscreenPlainSurface(2, 3, D3DFMT.A8R8G8B8,
+            D3DPOOL.SYSTEMMEM, out), D3D_OK);
+        const update = out.surface;
+        assert.equal(device.SetRenderTarget(0, target), D3D_OK);
+        assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, argb(4, 5, 6), 1, 0), D3D_OK);
+        assert.equal(device.UpdateSurface(update, null, target, { x: 3, y: 4 }), D3D_OK);
+        await h.present();
+        const sent = h.gpu.of('copyBufferToTexture').map((/** @type {any} */ { destination, size })=>
+            [destination.origin.x ?? destination.origin[0],
+                destination.origin.y ?? destination.origin[1],
+                size.width ?? size[0], size.height ?? size[1]]);
+        assert.deepEqual(sent, [[3, 4, 2, 3]]);
+    });
+
 test('a present moves the back buffers\' contents one place down', async()=>{
     // Wine's d3d9 test_flip: three back buffers, each surface the object it
     // was, the first holding what the second held after a present and the

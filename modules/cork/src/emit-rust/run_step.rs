@@ -577,6 +577,24 @@ pub fn met_code(m: &mut Machine) -> u32 {
     CODE_WRITE
 }
 
+/// A jump's target counted, one jump in `hot_between` + 1 standing for all: whether the host is to
+/// be told of it now.
+#[inline(always)]
+unsafe fn hot(m: &mut Machine, at: u32) -> bool {
+    m.jumps = m.jumps.wrapping_add(1);
+    if m.jumps & m.hot_between != 0 {
+        return false;
+    }
+    let count = m.hot_counts.add((at >> 2 & m.hot_mask) as usize);
+    let c = (*count as u32 + 1).min(255);
+    *count = c as u8;
+    let due = c >= m.hot_threshold && c & (c - 1) == 0;
+    if due {
+        m.exit_value = c;
+    }
+    due
+}
+
 /// A jump's target counted and looked for among the translated: why the run leaves at it, if it
 /// does. The ring of recent starts, which the host reports a stuck thread with, leaves out the
 /// park loop, where a thread waits.
@@ -592,11 +610,7 @@ unsafe fn arrived(m: &mut Machine, to: W) -> Option<u32> {
         *m.starts.add((*index & 255) as usize) = at;
         *index = (*index).wrapping_add(1);
     }
-    let count = m.hot_counts.add((at >> 2 & m.hot_mask) as usize);
-    let c = (*count as u32 + 1).min(255);
-    *count = c as u8;
-    if c >= m.hot_threshold && c & (c - 1) == 0 {
-        m.exit_value = c;
+    if hot(m, at) {
         return Some(HOT);
     }
     const FACTOR: u32 = entry_hash::FACTOR as u32;
@@ -659,11 +673,7 @@ pub unsafe extern "C" fn enter(budget: u32) -> u32 {
     m.exit_high = 0;
     // Code outside the blocks that have a hash has no count and no region: it is run as it is.
     if !m.hash_of(at).is_null() {
-        let count = m.hot_counts.add((at as u32 >> 2 & m.hot_mask) as usize);
-        let c = (*count as u32 + 1).min(255);
-        *count = c as u8;
-        if c >= m.hot_threshold && c & (c - 1) == 0 {
-            m.exit_value = c;
+        if hot(m, at as u32) {
             return HOT;
         }
     }

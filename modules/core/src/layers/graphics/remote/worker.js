@@ -286,6 +286,9 @@ export function serveGraphics(scope, deps){
         const done = ()=>group.pending.delete(promise);
         promise.then(done, done);
     };
+    /** How many roots each renderer was made for, by API and by what draws: a run asked to draw in
+     * Rust does not say in its picture that it does. @type {Map<string, number>} */
+    const drawnBy = new Map();
     /** The roots open, over every way in: what a gate counts down to none. */
     let rootsOpen = 0;
     /**
@@ -934,6 +937,9 @@ export function serveGraphics(scope, deps){
             // A memory64's addresses are past what the Rust holds too.
             bringPart(api, lending?.entryBytes === 8 ? 8 : options.pointerSize)]);
         const play = part.PLAY[api];
+        const by = `${api} in ${inRust.has(api) && part === inRust.get(api) ? 'Rust'
+            : 'JavaScript'}`;
+        drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // A root brings what was asked of DXT blocks; this device grants it, for every API.
         const blocks = blockTexturesOn(options.compressedTextures === true,
             device.features ?? new Set());
@@ -1168,6 +1174,8 @@ export function serveGraphics(scope, deps){
             whileFull: driven?.drain, order: group.order, room: backend.uploadRoom,
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
+                // cold: for a report.
+                drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 longPass: longPassesBy?.() ?? null,

@@ -1304,8 +1304,9 @@ test('the slices that held the machine longest are named, with where they ran', 
     sched.runOnce();
     const report = sched.diagnostics();
     assert.equal(report.worstSliceMs, 300);
-    assert.equal(report.slowSlices, '300ms 500 main 0x4020->0x4030; 120ms 500 main 0x4010->0x4020',
-        'longest first, with the instructions, the thread and where it began and ended');
+    assert.equal(report.slowSlices,
+        '300ms@121 500 main 0x4020->0x4030; 120ms@1 500 main 0x4010->0x4020',
+        'longest first: when it began, the instructions, the thread, from where and to where');
     assert.equal(report.overruns, 0, 'none of them ran past its instruction bound');
 });
 

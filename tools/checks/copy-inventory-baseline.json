@@ -512,6 +512,9 @@
   "src/layers/graphics/seam/routines/assemble.js": {
    "block into block (.set)": 1
   },
+  "src/layers/graphics/seam/routines/gl-command.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/graphics/seam/shader-validator.js": {
    "host -> guest (writeMemory)": 1
   },

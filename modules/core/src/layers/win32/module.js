@@ -34,6 +34,8 @@ import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
 import { createHeapHanded } from './kernel32/heap-handed.js';
 import { createFileReads } from './kernel32/file-reads.js';
+import { createFileRows, watchWriters } from './kernel32/file-rows.js';
+import { createHandleTablePlace } from './kernel32/handle-table.js';
 import { createGuestRefusals } from './kernel32/guest-refusals.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
 import { guestHeld } from './kernel32/guest-held.js';
@@ -51,6 +53,7 @@ import {
     defaultEnvironment, sessionEnvironment, variablesOfWidth,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
+import { createRefusedOpens } from './kernel32/refused-opens.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
@@ -1305,8 +1308,24 @@ export function createWin32Module(){
             // Every file call's volume, with the engine's libraries standing in
             // their folders as files of their images (A41).
             // The volume as its files have it, no library of the engine's in it.
-            const filesOnly = createVolume(filesystem, config?.fetchBlocks ?? null,
-                memory.outsideFrames, memory.makeRuns);
+            const fileRows = createFileRows({ guest,
+                compareExchange: (address, expected, value)=>
+                    memory.compareExchangeU32(address, expected, value),
+                allocate: bytes=>heap.allocate(bytes), files: ()=>volume,
+                copy: (to, from, length)=>memory.copyBytes(to, from, length),
+                giveWord: (handle, row)=>kernel.giveHandleWord(handle, row),
+                // Nor any where the guest has no words to find one by.
+                alone: ()=>!kernel.othersRunning() && handleTable() !== null });
+            const filesOnly = watchWriters(createVolume(filesystem, config?.fetchBlocks ?? null,
+                memory.outsideFrames, memory.makeRuns), fileRows);
+            const handleTable = createHandleTablePlace({ guest, kernel,
+                allocate: bytes=>heap.allocate(bytes), handleWords: config?.handleWords });
+            /** Another process begins, which may share a file of this one's.
+             * @param {any} request */
+            const spawned = request=>{
+                fileRows.takeAll();
+                config?.spawned?.(request);
+            };
             // The constant tables (code pages, string types), one of each for the
             // run, leaving only when their room is wanted: each costs a make.
             const tables = runTables(host.requireApi('cache').space('tables', { idle: 'stay' }));
@@ -2196,13 +2215,7 @@ export function createWin32Module(){
             });
             // Counted by the mapping calls as they go.
             const mappings = { views: 0, waited: 0, failed: 0 };
-            /**
-             * The last opens refused (`refusedOpens`).
-             *
-             * @type {{ path: string, error: number, access: number, share: number,
-             *     disposition: number }[]}
-             */
-            const refusedOpens = [];
+            const refusedOpens = createRefusedOpens(REFUSED_OPENS_KEPT);
             /** Told as the display's size or depth is set. @type {(() => void)[]} */
             const modeListeners = [];
             const tellOne = (/** @type {() => void} */ listener)=>listener();
@@ -2228,7 +2241,8 @@ export function createWin32Module(){
                 /** @param {number} bytes @param {any} [options] */
                 allocate: (bytes, options)=>allocator.allocate(bytes, options),
                 /** @param {number} bytes */
-                allocateCode: bytes=>placeCode(bytes),
+                /** @param {number} bytes @param {import('./kernel32/code-arena.js').Faults} [faults] */
+                allocateCode: (bytes, faults)=>placeCode(bytes, true, faults),
                 /** @param {number} bytes */
                 allocateTable: bytes=>placeTable(bytes),
                 /** @param {number} address */
@@ -2779,7 +2793,7 @@ export function createWin32Module(){
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
                 currentThread: callerThread,
-                routineOf: address=>modules.routineOf?.(address) ?? null,
+                routineOf: address=>modules.routineOf?.(address) ?? placeCode.placeOf(address),
                 instructionAt: cpuRegisters.instructionAt,
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
@@ -3480,7 +3494,7 @@ export function createWin32Module(){
                 spawned: request=>{
                     // A child of a process in a job is in the job too.
                     jobEvents?.started(request);
-                    config?.spawned?.(request);
+                    spawned(request);
                 },
                 currentDirectory: ()=>filesystem.currentDirectory(),
             });
@@ -4147,6 +4161,7 @@ export function createWin32Module(){
                         modules: ()=>modules.list?.() ?? [],
                         divergence: config?.divergence,
                         handleWords: config?.handleWords,
+                        handleTable,
                         refusals,
                         threadBlock: threadMade,
                         /** @param {number} handle */
@@ -4447,7 +4462,7 @@ export function createWin32Module(){
                         divergence: config?.divergence,
                     }),
                     ...createMappingFunctions({
-                        guest, run: config?.run,
+                        guest, run: config?.run, fileRows,
                         globalPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
                             PRIVILEGE_STATE]('SeCreateGlobalPrivilege'),
                         // A child's views, unmapped where the child runs.
@@ -4694,7 +4709,7 @@ export function createWin32Module(){
                         /** @param {string} path */
                         stat: path=>volume.stat(path),
                         imagePath: ()=>modules.imagePath(),
-                        spawned: request=>config?.spawned?.(request),
+                        spawned,
                         breakawayRefused: ()=>jobEvents?.refusesBreakaway() ?? false,
                         jobsListed: listed=>jobEvents?.listed(listed) ?? null,
                         spawner,
@@ -4782,13 +4797,11 @@ export function createWin32Module(){
                             libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
                             .find(([key])=>key.toUpperCase() === name.toUpperCase())?.[1],
                         fileReads,
-                        openRefused: record=>{
-                            refusedOpens.push(record);
-                            if (refusedOpens.length > REFUSED_OPENS_KEPT)
-                            {
-                                refusedOpens.shift();
-                            }
-                        },
+                        fileRows,
+                        handleTable,
+                        /** @param {number} bytes @param {import('./kernel32/code-arena.js').Faults} [faults] */
+                        allocateCode: (bytes, faults)=>heap.allocateCode(bytes, faults),
+                        openRefused: refusedOpens.refused,
                         files: volume,
                         // What CreateFile and CreateDirectory were given is
                         // kept as the file's security (advapi32's store).
@@ -7914,9 +7927,7 @@ export function createWin32Module(){
                  * with the error and what was asked: a program that goes silent or
                  * blank where a file of its own failed to open says nothing else.
                  */
-                refusedOpens: ()=>refusedOpens.map(({ path, error, access, share, disposition })=>
-                    `${path}: error ${error}, access 0x${(access >>> 0).toString(16)}, share `
-                    + `${share >>> 0}, disposition ${disposition >>> 0}`),
+                refusedOpens: refusedOpens.lines,
 
                 /**
                  * This process's pipe handles and what is at the other end: a
@@ -7959,6 +7970,9 @@ export function createWin32Module(){
                 /** HeapAlloc and HeapFree the guest handed over, by why and how long. */
                 heapHanded: ()=>heapHanded.diagnostics(),
                 fileReads: ()=>fileReads.diagnostics(),
+                fileRows: ()=>fileRows.diagnostics(),
+                /** The guest reads files by itself, or not: a diagnosis. @param {boolean} on */
+                fileRowsOn: on=>fileRows.turn(on),
                 /** The program rests: what can be let go of meanwhile, a little. */
                 rests: ()=>allocator.giveBackOld?.(),
                 /** The run's constant tables this process made, read from the cache and kept. */
@@ -8248,6 +8262,8 @@ export function createWin32Module(){
                 version: '0.2.0',
                 status: current ? 'ready' : 'created',
                 metrics: {
+                    // Each that reads the program's memory apart: a page that is out leaves out one
+                    // figure of a report (`core.js`).
                     libraries: counts,
                     // An assembly's own version of a library is an image of its
                     // own beside system32's of the same name, so a count of the
@@ -8255,39 +8271,88 @@ export function createWin32Module(){
                     faces: current ? Object.keys(current.faces()) : [],
                     implemented: Object.values(counts)
                         .reduce((/** @type {number} */ total, count)=>total + (count ?? 0), 0),
-                    ioCompletionWaits: current ? current.ioCompletionWaits() : [],
-                    waveDevices: current ? current.waveDevices() : [],
-                    waveThread: current ? current.waveThread() : null,
-                    multimediaTimers: current ? current.multimediaTimers() : null,
-                    wasapiStreams: current ? current.wasapiStreams() : null,
-                    criticalSections: current ? current.criticalSections() : null,
-                    guestRefusals: current ? current.guestRefusals() : null,
-                    runTables: current ? current.runTables() : null,
-                    com: current ? current.comChannel() : null,
-                    messages: current ? current.messages() : {},
+                    get ioCompletionWaits(){
+                        return current ? current.ioCompletionWaits() : [];
+                    },
+                    get waveDevices(){
+                        return current ? current.waveDevices() : [];
+                    },
+                    get waveThread(){
+                        return current ? current.waveThread() : null;
+                    },
+                    get multimediaTimers(){
+                        return current ? current.multimediaTimers() : null;
+                    },
+                    get wasapiStreams(){
+                        return current ? current.wasapiStreams() : null;
+                    },
+                    get criticalSections(){
+                        return current ? current.criticalSections() : null;
+                    },
+                    get guestRefusals(){
+                        return current ? current.guestRefusals() : null;
+                    },
+                    get runTables(){
+                        return current ? current.runTables() : null;
+                    },
+                    get com(){
+                        return current ? current.comChannel() : null;
+                    },
+                    get messages(){
+                        return current ? current.messages() : {};
+                    },
                     // Apart from the queues' other figures, which a report leaves out
                     // as too many and too deep.
-                    looks: current ? current.messages().looks : null,
-                    targetDraws: current ? current.targetDraws() : null,
+                    get looks(){
+                        return current ? current.messages().looks : null;
+                    },
+                    get targetDraws(){
+                        return current ? current.targetDraws() : null;
+                    },
                     // What is left of the one arena everything the guest is handed
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely
                     // leak -- it tells the program to stop keeping things.
-                    heap: current ? current.heap().diagnostics() : null,
-                    heapHanded: current ? current.heapHanded() : null,
-                    fileReads: current ? current.fileReads() : null,
-                    heapReserve: current ? current.heap().reserve() : null,
-                    mappings: current ? current.mappings() : null,
-                    refusedOpens: current ? current.refusedOpens() : [],
-                    exitCode: current ? current.exitCode() : null,
+                    get heap(){
+                        return current ? current.heap().diagnostics() : null;
+                    },
+                    get heapHanded(){
+                        return current ? current.heapHanded() : null;
+                    },
+                    get fileReads(){
+                        return current ? current.fileReads() : null;
+                    },
+                    get fileRows(){
+                        return current ? current.fileRows() : null;
+                    },
+                    get heapReserve(){
+                        return current ? current.heap().reserve() : null;
+                    },
+                    get mappings(){
+                        return current ? current.mappings() : null;
+                    },
+                    get refusedOpens(){
+                        return current ? current.refusedOpens() : [];
+                    },
+                    get exitCode(){
+                        return current ? current.exitCode() : null;
+                    },
                 },
                 whole: ()=>({
                     // Every block of the heap and every frame of the space.
-                    guestHeld: current ? current.heap().heldBy() : null,
+                    get guestHeld(){
+                        return current ? current.heap().heldBy() : null;
+                    },
                     // Of all the handles, the pipes'; every window, and the messages each is in.
-                    pipes: current ? current.pipes() : [],
-                    windows: current ? current.windows() : [],
-                    windowProcedures: current ? current.windowProcedures() : [],
+                    get pipes(){
+                        return current ? current.pipes() : [];
+                    },
+                    get windows(){
+                        return current ? current.windows() : [];
+                    },
+                    get windowProcedures(){
+                        return current ? current.windowProcedures() : [];
+                    },
                 }),
             };
         },

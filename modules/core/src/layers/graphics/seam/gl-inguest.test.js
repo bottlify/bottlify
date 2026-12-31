@@ -1,0 +1,133 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * glDrawArrays from the program's memory in the guest writes the record its JavaScript writes, byte
+ * for byte, or leaves the same calls to the host, at both widths: blocks of every kind of array,
+ * set and not, strides, sizes and types, rings with room and without. That the record draws what
+ * the call would have is `opengl/gl-ring-contract.itest.js`'s gate.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { COMPILED } from './gl-inguest.calls.js';
+import * as sources from './gl-inguest.js';
+import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
+import { COMMAND, GL_BLOCK, GL_POINTERS, SHADOW } from './block.js';
+import { TEB64_GL_CONTEXT, TEB_GL_CONTEXT } from './routines/assemble.js';
+import { GL_COMMANDS } from '../opengl/commands.js';
+import { GL } from '../opengl/constants.js';
+import { glCommandCode } from './routines/gl-command.js';
+import { MODE_64, decode } from '../../../../../cork/src/decode/decoder.js';
+import { callerFrameAt } from '../../win32/kernel32/routine-frames.js';
+import '../../../../scripts/guest-code/loaded.mjs';
+
+const { same, sameAt64 } = equivalence(COMPILED, sources);
+const HANDED = { host: ()=>0x1234 };
+
+test('the offsets the guest code reads are the block\'s', async()=>{
+    const text = await readFile(new URL('./gl-inguest.js', import.meta.url), 'utf8');
+    /** @param {string} name */
+    const literal = name=>Number(new RegExp(`^const ${name} = (\\d+);`, 'm').exec(text)?.[1]);
+    const expected = { ARRAYS: GL_BLOCK.ARRAYS, CLIENT_ARRAYS: GL_BLOCK.CLIENT_ARRAYS,
+        COMMANDS: SHADOW.COMMANDS, COMMAND_BYTES: SHADOW.COMMAND_BYTES,
+        COMMAND_HEAD: SHADOW.COMMAND_HEAD, POINTERS: GL_POINTERS.AT,
+        POINTER_BYTES: GL_POINTERS.WORDS * 4, POINTER_BUFFER: GL_POINTERS.BUFFER * 4,
+        KIND_NORMAL: GL_POINTERS.KIND.NORMAL, KIND_GENERIC: GL_POINTERS.KIND.GENERIC,
+        SLOT: GL_COMMANDS.commandSlot('glDrawArrays'),
+        HEADER: COMMAND.ARGS + 4 * GL_COMMANDS.COMMANDS.glDrawArrays.args,
+        TEB_CONTEXT: TEB_GL_CONTEXT, TEB64_CONTEXT: TEB64_GL_CONTEXT };
+    for (const [name, value] of Object.entries(expected))
+    {
+        assert.equal(literal(name), value, name);
+    }
+});
+
+const TEB = DATA;
+const BLOCK = DATA + 0x2000;
+const RING = DATA + 0x4000;
+const VERTICES = DATA + 0x8000;
+const VERTEX_BYTES = 0x3000;
+const TYPES = [GL.FLOAT, GL.FLOAT, GL.UNSIGNED_BYTE, GL.BYTE, GL.SHORT, GL.UNSIGNED_SHORT, GL.INT,
+    GL.UNSIGNED_INT, GL.DOUBLE, 0x8368];
+
+/**
+ * A thread, its context's block with arrays of any kind, a ring and vertices.
+ *
+ * @param {() => number} next @param {boolean} plain  arrays near each other, as a program's are
+ * @returns {[number, Uint8Array][]}
+ */
+function memoryOf(next, plain){
+    const block = new Uint8Array(0x1000);
+    const view = new DataView(block.buffer);
+    /** @param {number} at @param {number} value */
+    const put = (at, value)=>view.setUint32(at, value >>> 0, true);
+    const pick = (/** @type {readonly number[]} */ list)=>list[next() % list.length];
+    const enabled = 1 | next() & 0x070f | (plain ? 0 : next() % 6 === 0 ? 1 << 16 : 0);
+    put(GL_BLOCK.ARRAYS, next() % 12 === 0 ? enabled & ~1 : enabled);
+    put(GL_BLOCK.CLIENT_ARRAYS, next() % 3 === 0 ? next() : 0xffffffff);
+    put(SHADOW.COMMANDS, RING);
+    put(SHADOW.COMMAND_BYTES, 0x3000);
+    put(SHADOW.COMMAND_HEAD, next() % 8 === 0 ? 0x2fe0 : 4 * (next() % 64));
+    const near = VERTICES + next() % (plain ? 0x800 : VERTEX_BYTES);
+    for (let array = 0; array < 16; array++)
+    {
+        const at = GL_POINTERS.AT + array * GL_POINTERS.WORDS * 4;
+        const kind = next() % 20 === 0 ? 0 : array >= 8 ? GL_POINTERS.KIND.TEXTURE
+            : array === 0 ? pick([1, 5]) : array === 2 ? 2 : array === 3 ? 3 : 5;
+        const size = next() % 30 === 0 ? 0x80e1 : 1 + next() % 4;
+        const type = plain ? GL.FLOAT : pick(TYPES);
+        const stride = pick(plain ? [0, 36] : [0, 0, 12, 36, 64, 5000, 0xffffffff]);
+        const address = next() % 30 === 0 ? 0 : near + next() % (plain ? 24 : 600);
+        const args = kind === 2 ? [type, stride, address]
+            : kind === 5 ? [array, size, type, 0, stride, address] : [size, type, stride, address];
+        put(at, kind);
+        args.forEach((value, k)=>put(at + 4 + 4 * k, value));
+        put(at + GL_POINTERS.BUFFER * 4, next() % 25 === 0 ? 7 : 0);
+    }
+    const teb = new Uint8Array(0x1300);
+    const context = next() % 40 === 0 ? 0 : BLOCK;
+    new DataView(teb.buffer).setUint32(TEB_GL_CONTEXT, context, true);
+    new DataView(teb.buffer).setUint32(TEB64_GL_CONTEXT, context, true);
+    return [[TEB, teb], [BLOCK, block],
+        [VERTICES, Uint8Array.from({ length: VERTEX_BYTES + 0x800 }, ()=>next())]];
+}
+
+test('glDrawArrays in the guest writes the record its JavaScript writes, or leaves the draw', ()=>{
+    const next = random(47);
+    const taken = { near: 0, any: 0 };
+    for (let round = 0; round < 1500; round++)
+    {
+        const plain = round % 2 === 0;
+        const input = { stack: [next() % 10, next() % 3 === 0 ? next() % 9 : 0,
+            next() % 20 === 0 ? pickCount(next) : 3 + next() % 12], teb: TEB,
+        memory: memoryOf(next, plain) };
+        same('glDrawArrays', input, HANDED);
+        const { handedOver } = sameAt64('glDrawArrays', input, HANDED);
+        taken[plain ? 'near' : 'any'] += handedOver ? 0 : 1;
+    }
+    assert.ok(taken.near > 200 && taken.near < 700, `${taken.near} of 750 taken`);
+    assert.ok(taken.any > 20 && taken.any < 500, `${taken.any} of 750 taken`);
+});
+
+/** A count at an edge. @param {() => number} next */
+const pickCount = next=>[0, 1, 0xffffffff, 4096, 4097, 0x7fffffff][next() % 6];
+
+test('the caller\'s frame is read at every instruction of the routine a 64-bit process runs', ()=>{
+    const AT = 0x10000;
+    const code = glCommandCode(AT, AT - 0x100, 'glDrawArrays', 64);
+    const instructionAt = (/** @type {number} */ at)=>/** @type {any} */ (decode(
+        address=>code[address - AT] ?? 0, at, MODE_64));
+    let read = 0;
+    for (let at = AT; at < AT + code.length; at += instructionAt(at).length)
+    {
+        assert.notEqual(callerFrameAt(instructionAt, { from: AT, to: AT + code.length }, at), null,
+            `+${at - AT}`);
+        read++;
+    }
+    assert.ok(read > 250, `${read} instructions`);
+});

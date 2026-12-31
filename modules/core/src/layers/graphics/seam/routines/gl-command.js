@@ -11,6 +11,8 @@
 
 import { GL_COMMANDS } from '../../opengl/commands.js';
 import { GL_SIGNATURES } from '../../opengl/registry.js';
+import { compiledAt } from '../../../../system/guest-code.js';
+import { COMPILED } from '../gl-inguest.calls.js';
 import { I386, functionWidth } from './assemble.js';
 import { commandCode } from './command.js';
 
@@ -36,11 +38,45 @@ const widerThanKept = (letters, copied)=>{
     return { wider, words: word };
 };
 
+/** What a routine leaves goes on to guest code of the call's own, where it has some. */
+const FURTHER = /** @type {Record<string, import('../../../../system/guest-code.js').GuestFunction
+    | undefined>} */ (COMPILED);
+
+/**
+ * Where the code has the displacement of its jump to the trap.
+ *
+ * @param {string} name @param {32 | 64} bits @param {Uint8Array} code
+ */
+export const trapJump = (name, bits, code)=>{
+    const further = FURTHER[name]?.at(bits);
+    return further?.host === undefined ? code.length - 4
+        : code.length - further.code.length + further.host;
+};
+
 /**
  * @param {number} at @param {number} trap @param {string} name @param {32 | 64} [bits]
  * @returns {Uint8Array}
  */
 export function glCommandCode(at, trap, name, bits = 32){
+    const further = FURTHER[name]?.at(bits);
+    if (!further)
+    {
+        return laidCode(at, trap, name, bits);
+    }
+    // One after the other: how long the first is hangs on neither address.
+    const { length } = laidCode(at, trap, name, bits);
+    const code = new Uint8Array(length + further.code.length);
+    code.set(laidCode(at, at + length, name, bits));
+    code.set(compiledAt(further, at + length, trap), length);
+    return code;
+}
+
+/**
+ * The part laid from the call's shape, which a call with more to it goes on from.
+ *
+ * @param {number} at @param {number} trap @param {string} name @param {32 | 64} [bits]
+ */
+export function laidCode(at, trap, name, bits = 32){
     // cold: with it.
     const shape = { ...GL_COMMANDS.COMMANDS[name], slot: GL_COMMANDS.commandSlot(name),
         thread: true };
@@ -50,9 +86,10 @@ export function glCommandCode(at, trap, name, bits = 32){
     }
     const letters = GL_SIGNATURES[name].split(':')[1];
     const { wider, words } = widerThanKept(letters, [shape.pointer, shape.second]);
-    if (words !== shape.args)
+    if (words !== (shape.given ?? shape.args))
     {
-        throw new Error(`opengl: ${name} takes ${words} dwords, its record ${shape.args}`);
+        throw new Error(`opengl: ${name} takes ${words} dwords, its record `
+            + (shape.given ?? shape.args));
     }
     // What a parameter holds already is not kept there: each call makes its record.
     // cold: with it.

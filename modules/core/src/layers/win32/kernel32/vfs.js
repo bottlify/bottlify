@@ -40,6 +40,7 @@ import { putAt } from '../../../system/put.js';
  *
  * @type {WeakMap<object, {
  *     settle: (node: any, offset: number, length: number) => Promise<void> | null,
+ *     writable: (node: any) => boolean,
  *     wrote: (node: any, offset: number, end: number) => void }>}
  */
 export const viewsOver = new WeakMap();
@@ -708,6 +709,16 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         }
         return fallback;
     };
+    /** `fs.size` of an open, undefined where it refuses: as `statAt`. @param {any} node */
+    const sizeAt = node=>{
+        try
+        {
+            return fs.size(node);
+        }
+        catch (e){
+            return refusedAs(e, undefined);
+        }
+    };
     /** `fs.stat`, null where it refuses: with no function made for a look at a name.
      * @param {string} path */
     const statAt = path=>{
@@ -1187,7 +1198,10 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *
          * @param {any} node @returns {number | undefined}
          */
-        sizeOf: node=>attempt(()=>fs.size(node), undefined),
+        sizeOf: sizeAt,
+
+        /** Whether the program may write a file through a view of it, with no call. */
+        hasWritableView: (/** @type {any} */ node)=>viewsOf(node)?.writable(node) ?? false,
 
         /**
          * Records the attributes a program set on a name, or forgets them

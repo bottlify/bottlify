@@ -1007,6 +1007,11 @@ class Dispatcher {
             bytes = this.memory.window(address, span);
         }
         catch (e){
+            // Out on the disk, read for a report: what else the report says is told all the same.
+            if (/** @type {any} */ (e)?.name === 'NotInMemory')
+            {
+                return 'not read: its page is not in memory';
+            }
             if (!isGuestRaise(e))
             {
                 throw e;
@@ -2377,6 +2382,16 @@ class Dispatcher {
             // second, over the last whole second measured (`measureRates`).
             chatty: this.chatty,
         };
+    }
+
+    /** How often each function was called, for one that asks what ran.
+     * @returns {[string, number][]} */
+    called(){
+        // cold: as frames stop.
+        const entries = /** @type {Entry[]} */ (this.functions.filter(entry=>entry
+            && entry.calls > 0));
+        // cold: the same.
+        return entries.map(entry=>[entry.name, entry.calls]);
     }
 
     /** And what every function is walked for, for a report. */
