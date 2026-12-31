@@ -8257,18 +8257,6 @@ export function createWin32Module(){
                     faces: current ? Object.keys(current.faces()) : [],
                     implemented: Object.values(counts)
                         .reduce((/** @type {number} */ total, count)=>total + (count ?? 0), 0),
-<<<<<<< HEAD
-                    ioCompletionWaits: current ? current.ioCompletionWaits() : [],
-                    waveDevices: current ? current.waveDevices() : [],
-                    waveThread: current ? current.waveThread() : null,
-                    multimediaTimers: current ? current.multimediaTimers() : null,
-                    wasapiStreams: current ? current.wasapiStreams() : null,
-                    criticalSections: current ? current.criticalSections() : null,
-                    guestRefusals: current ? current.guestRefusals() : null,
-                    runTables: current ? current.runTables() : null,
-                    com: current ? current.comChannel() : null,
-                    messages: current ? current.messages() : {},
-=======
                     get ioCompletionWaits(){
                         return current ? current.ioCompletionWaits() : [];
                     },
@@ -8287,6 +8275,9 @@ export function createWin32Module(){
                     get criticalSections(){
                         return current ? current.criticalSections() : null;
                     },
+                    get guestRefusals(){
+                        return current ? current.guestRefusals() : null;
+                    },
                     get runTables(){
                         return current ? current.runTables() : null;
                     },
@@ -8296,7 +8287,6 @@ export function createWin32Module(){
                     get messages(){
                         return current ? current.messages() : {};
                     },
->>>>>>> report-pages
                     // Apart from the queues' other figures, which a report leaves out
                     // as too many and too deep.
                     get looks(){
@@ -8309,17 +8299,17 @@ export function createWin32Module(){
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely
                     // leak -- it tells the program to stop keeping things.
-<<<<<<< HEAD
-                    heap: current ? current.heap().diagnostics() : null,
-                    heapHanded: current ? current.heapHanded() : null,
-                    fileReads: current ? current.fileReads() : null,
-                    heapReserve: current ? current.heap().reserve() : null,
-                    mappings: current ? current.mappings() : null,
-                    refusedOpens: current ? current.refusedOpens() : [],
-                    exitCode: current ? current.exitCode() : null,
-=======
                     get heap(){
                         return current ? current.heap().diagnostics() : null;
+                    },
+                    get heapHanded(){
+                        return current ? current.heapHanded() : null;
+                    },
+                    get fileReads(){
+                        return current ? current.fileReads() : null;
+                    },
+                    get heapReserve(){
+                        return current ? current.heap().reserve() : null;
                     },
                     get mappings(){
                         return current ? current.mappings() : null;
@@ -8330,7 +8320,6 @@ export function createWin32Module(){
                     get exitCode(){
                         return current ? current.exitCode() : null;
                     },
->>>>>>> report-pages
                 },
                 whole: ()=>({
                     // Every block of the heap and every frame of the space.
