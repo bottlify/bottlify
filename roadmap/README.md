@@ -3,6 +3,7 @@
 - [One machine](one-machine-buffer.md) - plan: the bottle is the RAM, a page file beyond it, as Windows has; Cellar the pager.
 - [The MMU](mmu.md) - plan: a page table maps 64 KiB frames of the address space to the RAM; cork, the interpreter and the host through it, in five steps.
 - [One set of frames for a file](file-frames.md) - plan: every view of a file, in any process, over the same pages.
+- [The cache's background writes off the program's thread](background-writes.md) - plan: idle bodies written by the unpacker's worker, so that a disk that stands does not stop the program.
 - [File dialogs a person can answer](file-dialogs.md) - plan: open, save and pick a folder over one dialog on the bottle's volume.
 - [Menus a person can use](menus.md) - plan: a window's menu bar drawn, popup menus shown and tracked, by one layout, one painter and one loop.
 - [The frame is shown where it is drawn](frame-shown-where-drawn.md) - plan: the canvas and the screen on the graphics thread, one presenter in two halves, in five steps.
