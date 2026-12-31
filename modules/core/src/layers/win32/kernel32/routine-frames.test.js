@@ -17,8 +17,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { INSTRUCTION_READER_BYTES, createInstructionReader, loadInstructionReader }
-    from '../../../../../cork/src/instruction-reader.js';
+import { instructionTier } from '../../../../../cork/src/testing/instruction-tier.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { CODE_64, ENTRY_64, KEPT_64, QUADS, STACK_64, callLong, longMachine }
     from '../../../../scripts/guest-code/long.mjs';
@@ -33,11 +32,9 @@ import { createUnwinder } from './unwind.js';
 const SRC = fileURLToPath(new URL('../../../', import.meta.url));
 const [RETURN, TRAP] = [0x0f00, 0x0f80];
 const DATA = 0x10000;
-await loadInstructionReader();
-const memory = new WebAssembly.Memory({ initial: 1 });
 /** What the unwinder reads an instruction by, at either width. */
-const reads = { 32: createInstructionReader({ memory, at: 0, bits: 32 }),
-    64: createInstructionReader({ memory, at: INSTRUCTION_READER_BYTES, bits: 64 }) };
+const reads = { 32: (await instructionTier(32)).tier.instructionAt,
+    64: (await instructionTier(64)).tier.instructionAt };
 const PLACED = { dirBase: 0x400000, dirSpan: 0x1000000, directory: 0x30000, classMap: 0x31000 };
 /** XMM register `i` as `callLong` gives it. @param {number} i */
 const xmmAt = i=>Array.from({ length: 16 },

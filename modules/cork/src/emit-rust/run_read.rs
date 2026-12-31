@@ -4,34 +4,10 @@
  * See LICENSE for details
  */
 
-//! interp - what the threads that run a program need of the translator: its reading of an
-//! instruction, for the unwinder of our own routines (`routine-frames.js`).
-//!
-//! The second root of these sources, beside `lib.rs`: a module of its own, as those threads
-//! hold no translator.
+//! run_read - an instruction told to who asks what lies at an address: the unwinder of our own
+//! routines (`routine-frames.js`).
 
-#![no_std]
-// The standard library names its instructions on condition still.
-#![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
-
-// The emitter's half of what an instruction answers goes unused here.
-#[allow(dead_code)]
-mod decode;
-#[allow(dead_code)]
-mod state;
-#[allow(dead_code)]
-#[rustfmt::skip]
-mod tables;
-
-#[cfg(target_arch = "wasm32")]
-use core::arch::wasm32 as arch;
-#[cfg(target_arch = "wasm64")]
-use core::arch::wasm64 as arch;
-
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    arch::unreachable()
-}
+use crate::decode;
 
 /// Words an operand is told in, after the operation's number and the operands' count.
 const WORDS: usize = 7;
@@ -42,10 +18,9 @@ const WORDS: usize = 7;
 /// # Safety
 /// `from` has 15 bytes to read, `out` 23 words to write.
 #[no_mangle]
-pub unsafe extern "C" fn read_instruction(from: *const u8, eip: u32, long: u32, out: *mut u32)
-    -> u32 {
+pub unsafe extern "C" fn readInstruction(from: *const u8, eip: u32, out: *mut u32) -> u32 {
     let read = &mut |at: u32| *from.add(at.wrapping_sub(eip) as usize);
-    let decode::Decoded::One(one) = decode::decode_by(read, eip, long != 0) else {
+    let decode::Decoded::One(one) = decode::decode_by(read, eip, cfg!(long)) else {
         return 0;
     };
     *out = one.op as u32;

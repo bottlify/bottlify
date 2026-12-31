@@ -3145,8 +3145,7 @@ export function createCorkHost(config){
      * runs. @type {(read: (at: number) => number, address: number) => any} */
     const instructionAt = wasmTier === null
         ? (read, address)=>engine.decode(read, address, { bits })
-        : engine.createInstructionReader({ memory, bits, address: layout.address,
-            at: wasmArea + engine.INSTRUCTION_READER_AT });
+        : wasmTier.instructionAt;
     // The wasm tier records offsets in its code block. With JavaScript alone the ring keeps whole
     // addresses, in the host's part of the state page.
     const starts = wasmTier?.starts

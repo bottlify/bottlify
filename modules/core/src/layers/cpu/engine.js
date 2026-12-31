@@ -29,7 +29,7 @@
  * 3: `takeWrites` is asked of pages, the first and the last, not of bytes.
  * 4: the interpreter takes no `statics`; `STATE_SPARE_AT` and `STATE_HELD` are the state page's.
  */
-export const ENGINE_CONTRACT = 4;
+export const ENGINE_CONTRACT = 5;
 
 /**
  * Why an engine module cannot run here, or null when it can.
@@ -538,6 +538,9 @@ export function engineContractProblem(engineModule, url){
  *     the module is instantiated if it was not
  * @property {() => number} entered     instructions those calls have retired, all told
  * @property {() => number} [instructionsRead]  read anew, having no record of them
+ * @property {(read: (address: number) => number, address: number) => any} instructionAt  what the
+ *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
+ *     instruction-reader.js); the module is instantiated if it was not
  * @property {(range?: number) => RegionTurns | null} [turnsOf]  turns of translated regions
  *     (`wasmRuntime`), null where the module has none; `range`: where the process's range lies, if
  *     regions carry it
