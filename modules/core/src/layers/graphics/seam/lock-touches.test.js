@@ -46,7 +46,7 @@ function machine(){
             out.desc = { Format: 22, Width: 1024, Height: 64 };
         } };
     const touches = createLockTouches({ now: ()=>clock, memory: {
-        holdPages: (at, length, reader, anyway)=>holds.hold(at, length, reader, anyway),
+        watchPages: (at, length, reader)=>holds.hold(at, length, reader, true),
         readMemory: (at, length)=>bytes.subarray(at, at + length) } });
     return { surface, touches, shut, faults: ()=>faults,
         read: (/** @type {number} */ at)=>bytes[access(at)],
@@ -80,9 +80,15 @@ test('the pages touched of a locked target are counted once each, and those that
                 + ' lock, the unlock 0.00']);
     });
 
-test('a surface that is no target is not watched', ()=>{
+test('a lock not watched is said with why', ()=>{
     const { surface, touches, shut } = machine();
     touches.locked({ ...surface, kind: SURFACE_TYPE.PLAIN }, null, 0);
     assert.equal(shut.size, 0);
-    assert.deepEqual(touches.lines(), []);
+    const blind = createLockTouches({ memory: { readMemory: ()=>new Uint8Array(0) } });
+    blind.after(0, surface, null, 0);
+    blind.after(1, surface, null, 0);
+    assert.deepEqual([...touches.lines(), ...blind.lines()], [
+        'NOT WATCHED: 1 locks of a plain surface, which waits for no pixels',
+        'NOT WATCHED: 1 locks of a target, no pages to watch here',
+        'NOT WATCHED: 1 locks that were refused']);
 });

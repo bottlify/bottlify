@@ -28,13 +28,16 @@ const KINDS = 16;
 
 /**
  * @param {Object} deps
- * @param {{ holdPages?: (address: number, length: number, reader: any, anyway?: boolean) => any,
+ * @param {{ watchPages?: (address: number, length: number, reader: any) => any,
  *     readMemory: (address: number, length: number) => Uint8Array }} deps.memory
  * @param {() => number} [deps.now]
  */
 export function createLockTouches({ memory, now = ()=>performance.now() }){
     /** @type {Map<string, Kind>} */
     const kinds = new Map();
+    /** The locks not watched, by why: none is passed over in silence. @type {Map<string, number>} */
+    const missed = new Map();
+    const miss = (/** @type {string} */ why)=>void missed.set(why, (missed.get(why) ?? 0) + 1);
     /** @type {WeakMap<object, { end: () => void }>} */
     const open = new WeakMap();
     /** @param {any} surface @param {number} flags */
@@ -52,6 +55,75 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
         }
         return kind;
     };
+    /** @param {any} surface  a target @param {Rows} rows @param {Kind} kind */
+    const watch = (surface, rows, kind)=>{
+        /** @type {{ desc?: any }} */
+        const held = {};
+        surface.GetDesc(held);
+        const first = surface.base + (rows?.top ?? 0) * surface.pitch;
+        const last = surface.base + (rows?.bottom ?? held.desc.Height) * surface.pitch;
+        const from = Math.floor(first / PAGE) * PAGE;
+        const length = Math.ceil((last - from) / PAGE) * PAGE;
+        const before = memory.readMemory(from, length).slice();
+        const touched = new Uint8Array(length / PAGE);
+        const began = now();
+        let firstAt = -1;
+        let over = false;
+        /** @param {number} address @param {number} bytes @param {boolean} mark */
+        const reach = (address, bytes, mark)=>{
+            const start = Math.max(0, Math.floor((address - from) / PAGE));
+            const end = Math.min(touched.length, Math.ceil((address + bytes - from) / PAGE));
+            let some = false;
+            for (let page = start; page < end; page++)
+            {
+                some ||= touched[page] === 0;
+                touched[page] ||= mark ? 1 : 0;
+            }
+            return some;
+        };
+        const hold = memory.watchPages(from, length, {
+            reads: (/** @type {number} */ address, /** @type {number} */ bytes)=>(!over
+                && reach(address, bytes, false) ? 1 : -1),
+            kindOf: ()=>'a locked target, watched',
+            readsInPlace: ()=>!over,
+            closed: ()=>over,
+            claim: (/** @type {number} */ address, /** @type {number} */ bytes)=>{
+                firstAt = firstAt < 0 ? now() : firstAt;
+                reach(address, bytes, true);
+                return true;
+            },
+        });
+        kind.locks++;
+        if (!hold || hold.untested)
+        {
+            miss('of a target whose pages could not be held');
+            kind.unheld++;
+            return;
+        }
+        hold.lend = 1;
+        open.set(surface, { end(){
+            over = true;
+            hold.reader?.look?.();
+            const pages = touched.reduce((sum, one)=>sum + one, 0);
+            const after = memory.readMemory(from, length);
+            let written = 0;
+            for (let page = 0; page < touched.length; page++)
+            {
+                const at = page * PAGE;
+                written += before.subarray(at, at + PAGE)
+                    .some((byte, k)=>byte !== after[at + k]) ? 1 : 0;
+            }
+            kind.untouched += pages === 0 ? 1 : 0;
+            kind.pages += touched.length;
+            kind.touched += pages;
+            kind.written += written;
+            kind.firstMs += firstAt < 0 ? 0 : firstAt - began;
+            kind.heldMs += now() - began;
+        } });
+    };
+    /** @param {Promise<any>} hr @param {any} surface @param {Rows} rows @param {number} flags */
+    const later = (hr, surface, rows, flags)=>
+        hr.then(answer=>touches.after(answer, surface, rows, flags));
     const touches = {
         /**
          * A lock's answer, passed on, the lock watched from then where it was granted: a target's
@@ -63,12 +135,9 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
         after(hr, surface, rows, flags){
             if (hr instanceof Promise)
             {
-                return hr.then(answer=>touches.after(answer, surface, rows, flags));
+                return later(hr, surface, rows, flags);
             }
-            if (hr === 0)
-            {
-                touches.locked(surface, rows, flags);
-            }
+            hr === 0 ? touches.locked(surface, rows, flags) : miss('that were refused');
             return hr;
         },
         /**
@@ -77,73 +146,17 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
          * @param {any} surface @param {Rows} rows @param {number} flags  D3DLOCK
          */
         locked(surface, rows, flags){
-            if (surface.kind !== SURFACE_TYPE.RENDER_TARGET || !memory.holdPages)
+            if (surface.kind !== SURFACE_TYPE.RENDER_TARGET)
             {
+                miss(`of a ${surface.kind} surface, which waits for no pixels`);
                 return;
             }
-            const kind = kindOf(surface, flags);
-            /** @type {{ desc?: any }} */
-            const held = {};
-            surface.GetDesc(held);
-            const first = surface.base + (rows?.top ?? 0) * surface.pitch;
-            const last = surface.base + (rows?.bottom ?? held.desc.Height) * surface.pitch;
-            const from = Math.floor(first / PAGE) * PAGE;
-            const length = Math.ceil((last - from) / PAGE) * PAGE;
-            const before = memory.readMemory(from, length).slice();
-            const touched = new Uint8Array(length / PAGE);
-            const began = now();
-            let firstAt = -1;
-            let over = false;
-            /** @param {number} address @param {number} bytes @param {boolean} mark */
-            const reach = (address, bytes, mark)=>{
-                const start = Math.max(0, Math.floor((address - from) / PAGE));
-                const end = Math.min(touched.length, Math.ceil((address + bytes - from) / PAGE));
-                let some = false;
-                for (let page = start; page < end; page++)
-                {
-                    some ||= touched[page] === 0;
-                    touched[page] ||= mark ? 1 : 0;
-                }
-                return some;
-            };
-            const hold = memory.holdPages(from, length, {
-                reads: (/** @type {number} */ address, /** @type {number} */ bytes)=>(!over
-                    && reach(address, bytes, false) ? 1 : -1),
-                kindOf: ()=>'a locked target, watched',
-                readsInPlace: ()=>!over,
-                closed: ()=>over,
-                claim: (/** @type {number} */ address, /** @type {number} */ bytes)=>{
-                    firstAt = firstAt < 0 ? now() : firstAt;
-                    reach(address, bytes, true);
-                    return true;
-                },
-            }, true);
-            kind.locks++;
-            if (!hold || hold.untested)
+            if (!memory.watchPages)
             {
-                kind.unheld++;
+                miss('of a target, no pages to watch here');
                 return;
             }
-            hold.lend = 1;
-            open.set(surface, { end(){
-                over = true;
-                hold.reader?.look?.();
-                const pages = touched.reduce((sum, one)=>sum + one, 0);
-                const after = memory.readMemory(from, length);
-                let written = 0;
-                for (let page = 0; page < touched.length; page++)
-                {
-                    const at = page * PAGE;
-                    written += before.subarray(at, at + PAGE)
-                        .some((byte, k)=>byte !== after[at + k]) ? 1 : 0;
-                }
-                kind.untouched += pages === 0 ? 1 : 0;
-                kind.pages += touched.length;
-                kind.touched += pages;
-                kind.written += written;
-                kind.firstMs += firstAt < 0 ? 0 : firstAt - began;
-                kind.heldMs += now() - began;
-            } });
+            watch(surface, rows, kindOf(surface, flags));
         },
         /** @param {any} surface  one whose lock ends */
         unlocked(surface){
@@ -161,7 +174,7 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
                 each(kind.touched, seen)} touched, ${each(kind.written, seen)} changed; the first ${
                 each(kind.firstMs, met, 2)} ms after the lock, the unlock ${
                 each(kind.heldMs, seen, 2)}`;
-        }),
+        }).concat([...missed].map(([why, count])=>`NOT WATCHED: ${count} locks ${why}`)),
     };
     return touches;
 }
