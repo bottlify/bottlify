@@ -120,6 +120,10 @@ import { bitmapMaker } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
 
+/** What a worker that opened no device lets go of. */
+const NOTHING_OPENED = Object.freeze({ device: /** @type {any} */ (null) });
+const NO_DEVICE = Promise.resolve(NOTHING_OPENED);
+
 /** What OpenGL's texel digests are where no OpenGL root was ever played. */
 const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: FNV_OFFSET },
     compressedDigests: [], pixelDigests: [], imageDigests: [] });
@@ -798,6 +802,18 @@ export function serveGraphics(scope, deps){
         return buffer;
     };
 
+    /** The device and all that is on it, which a browser may keep past the device. @param {any} device */
+    const letGoOf = device=>{
+        try
+        {
+            ledger?.destroyAll();
+        }
+        finally
+        {
+            device?.destroy?.();
+        }
+    };
+
     /** The adapter the run asked for: `software` the browser's own (AppOptions.gpuAdapter). */
     const adapterFor = async(/** @type {boolean} */ software)=>{
         const adapter = await gpu.requestAdapter(software
@@ -1396,10 +1412,12 @@ export function serveGraphics(scope, deps){
          */
         leaving(at){
             deafToLeaving?.();
-            deafToLeaving = whenLeaving(/** @type {WebAssembly.Memory} */ (runMemory), at, ()=>{
+            deafToLeaving = whenLeaving(/** @type {WebAssembly.Memory} */ (runMemory), at, async()=>{
                 screenOn.destroy();
-                opened?.then(({ device })=>device.destroy(), ()=>{});
-            });
+                // One that did not open is none to let go of. cold: once a page.
+                const { device } = await (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
+                letGoOf(device);
+            }, true);
         },
         /** @param {number} id @param {number} at */
         async client(id, at){
@@ -1622,14 +1640,13 @@ export function serveGraphics(scope, deps){
             [...own.ends].forEach(end=>end());
             await Promise.all(own.pending);
             const canvasHere = await screenOn.leave();
-            const { device } = await (opened ?? Promise.resolve({ device: null }))
-                .catch(()=>({ device: null }));
+            const { device } = await (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
             close();
             letGoHeld();
             backendCache?.close();
             backendCache = null;
             deaf();
-            device?.destroy?.();
+            letGoOf(device);
             runOver();
             return canvasHere;
         },
