@@ -44,10 +44,12 @@ import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { IID_IDirect3DDevice8, IID_IDirect3DTexture8 } from './iids.js';
 import {
     IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DSURFACE8_SLOTS,
-    IDIRECT3DTEXTURE8_SLOTS,
+    IDIRECT3DTEXTURE8_SLOTS, IDIRECT3DCUBETEXTURE8_SLOTS, IDIRECT3DINDEXBUFFER8_SLOTS,
+    IDIRECT3DVERTEXBUFFER8_SLOTS, IDIRECT3DVOLUMETEXTURE8_SLOTS,
 } from './vtables.js';
 import {
     IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSTATEBLOCK9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
+    IDIRECT3DCUBETEXTURE9_SLOTS, IDIRECT3DINDEXBUFFER9_SLOTS, IDIRECT3DVOLUMETEXTURE9_SLOTS,
     IDIRECT3DTEXTURE9_SLOTS, IDIRECT3DVERTEXBUFFER9_SLOTS, IID_IDirect3DDevice9,
     IID_IDirect3DStateBlock9, IID_IDirect3DSurface9, IID_IDirect3DTexture9,
     IID_IDirect3DVertexBuffer9,
@@ -135,7 +137,9 @@ const D3D9 = {
     slots: {
         root: IDIRECT3D9_SLOTS, device: IDIRECT3DDEVICE9_SLOTS, surface: IDIRECT3DSURFACE9_SLOTS,
         texture: IDIRECT3DTEXTURE9_SLOTS, block: IDIRECT3DSTATEBLOCK9_SLOTS,
-        bound: IDIRECT3DVERTEXBUFFER9_SLOTS,
+        bound: IDIRECT3DVERTEXBUFFER9_SLOTS, vertices: IDIRECT3DVERTEXBUFFER9_SLOTS,
+        indices: IDIRECT3DINDEXBUFFER9_SLOTS, cube: IDIRECT3DCUBETEXTURE9_SLOTS,
+        volumes: IDIRECT3DVOLUMETEXTURE9_SLOTS,
     },
     iids: {
         device: IID_IDirect3DDevice9, surface: IID_IDirect3DSurface9,
@@ -154,7 +158,9 @@ const D3D8 = {
     factory: createDirect3D8,
     slots: {
         root: IDIRECT3D8_SLOTS, device: IDIRECT3DDEVICE8_SLOTS, surface: IDIRECT3DSURFACE8_SLOTS,
-        texture: IDIRECT3DTEXTURE8_SLOTS,
+        texture: IDIRECT3DTEXTURE8_SLOTS, vertices: IDIRECT3DVERTEXBUFFER8_SLOTS,
+        indices: IDIRECT3DINDEXBUFFER8_SLOTS, cube: IDIRECT3DCUBETEXTURE8_SLOTS,
+        volumes: IDIRECT3DVOLUMETEXTURE8_SLOTS,
     },
     iids: { device: IID_IDirect3DDevice8, texture: IID_IDirect3DTexture8 },
     present: (width, height)=>[width, height, D3DFMT_X8R8G8B8, 1, 0, 1, HWND, 1, 1,
@@ -1575,7 +1581,8 @@ const PLAYS = {
     'reads or writes what a draw in the ring drew or reads': ['UpdateSurface', 'UpdateTexture',
         'GetRenderTargetData', 'GetFrontBufferData', 'GetFrontBuffer', 'ColorFill', 'GetDC',
         'ReleaseDC', 'GenerateMipSubLevels', 'SetLOD', 'SetAutoGenFilterType', 'ProcessVertices',
-        'SetCursorProperties', 'SetPaletteEntries', 'SetCurrentTexturePalette', 'SetNPatchMode',
+        'SetCursorProperties', 'SetPaletteEntries', 'AddDirtyRect',
+        'SetCurrentTexturePalette', 'SetNPatchMode',
         'SetClipStatus'],
     'a draw or the frame\'s end': ['Present', 'DrawRectPatch', 'DrawTriPatch', 'DeletePatch',
         'SetGammaRamp', 'SetDialogBoxMode'],
@@ -1600,8 +1607,18 @@ test('every method that has no routine either leaves the ring as it is or says w
         {
             const m = machine(version, { guestCode: true });
             setup(version).forEach(step=>step.run(m));
+            const last = [D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, KEPT, ...version.nine ? [0] : []];
+            m.call('device', 'CreateCubeTexture', [8, 2, 0, ...last],
+                { keep: 'cube', kind: 'cube' });
+            m.call('device', 'CreateVolumeTexture', [8, 8, 4, 2, 0, ...last],
+                { keep: 'volumes', kind: 'volumes' });
+            for (const name of ['vertices', 'indices'])
+            {
+                /** @type {{ kind: string }} */ (m.held.get(name)).kind = name;
+            }
             for (const [object, kind] of [['device', 'device'], ['packed', 'texture'],
-                ['back', 'surface']])
+                ['back', 'surface'], ['cube', 'cube'], ['volumes', 'volumes'],
+                ['vertices', 'vertices'], ['indices', 'indices']])
             {
                 for (const name of m.onHost(object))
                 {
