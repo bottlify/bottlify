@@ -165,6 +165,86 @@ test('a buffer with storages to spare has the GPU\'s memory for those in use, an
     assert.deepEqual(gpu.errors, []);
 });
 
+for (const left of ['discarded', 'let go of'])
+{
+    test(`a buffer ${left} with a copy into it still to run is no other's before the submit`, ()=>{
+        const gpu = createFakeDevice();
+        const LENGTH = 96, STORAGES = [0x1000, 0x2000];
+        const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+            { recordedPackets: true, batchSubmits: true });
+        const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
+            const words = Uint32Array.from(calls.flat());
+            probe.input.set(new Uint8Array(words.buffer));
+            assert.equal(probe.replay(words.byteLength, objects), calls.length);
+        };
+        /** Vertices every index names, each `from` further. @param {number} from */
+        const whole = from=>Array.from({ length: LENGTH / 2 }, (_, k)=>k % 8 + from);
+        /** @param {number[]} values @param {number} storage */
+        const indices = (values, storage)=>{
+            const bytes = probe.lock(INDICES, 0, values.length * 2, 0x1000, storage);
+            new Uint16Array(bytes.buffer, bytes.byteOffset, values.length).set(values);
+            probe.unlock(INDICES, storage);
+        };
+        probe.createVertexBuffer(BUFFER, 960, 0, POSITION_COLOUR, MANAGED);
+        probe.lock(BUFFER, 0, 960, 0).fill(1);
+        probe.unlock(BUFFER);
+        probe.createIndexBuffer(INDICES, LENGTH, 0x200, INDEX16, 0);
+        probe.addStorage(INDICES, STORAGES[0], true);
+        probe.addStorage(INDICES, STORAGES[1]);
+        indices(whole(0), STORAGES[0]);
+        const drawn = record('DrawIndexedPrimitive', TRIANGLES, 0, 0, 3, 0, 1);
+        play([BUFFER, INDICES], record('SetFVF', POSITION_COLOUR),
+            record('SetStreamSource', 0, 0, 0, 16), record('SetIndices', 1), drawn);
+        // Written under the draw before, for one left out: none of its vertices is there.
+        indices([0xfff0, 0xfff1, 0xfff2], STORAGES[0]);
+        play([], drawn, record('DrawPrimitive', TRIANGLES, 0, 1));
+        if (left === 'let go of')
+        {
+            play([0], record('SetIndices', 0));
+            probe.releaseBuffer(INDICES);
+        }
+        else
+        {
+            // The other storage, then the first again, which takes what is free.
+            for (const [k, storage] of [STORAGES[1], STORAGES[0]].entries())
+            {
+                indices(whole(k + 1), storage);
+                play([INDICES], record('Buffer.Rename', 0, storage), drawn);
+            }
+        }
+        probe.flush();
+        assert.deepEqual(gpu.errors, []);
+        const bound = gpu.calls.filter((/** @type {any} */ call)=>call.op === 'setIndexBuffer')
+            .map((/** @type {any} */ call)=>[...new Uint16Array(
+                (call.buffer ?? call.args[0]).bytes.buffer, 0, LENGTH / 2)]);
+        assert.deepEqual(bound, (left === 'discarded' ? [0, 1, 2] : [0]).map(whole));
+    });
+}
+
+test('bytes of a buffer let go of before anything was drawn from it go nowhere', ()=>{
+    const gpu = createFakeDevice();
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { recordedPackets: true, batchSubmits: true });
+    for (const [length, value] of [[960, 1], [96, 2]])
+    {
+        probe.createVertexBuffer(BUFFER, length, 0, POSITION_COLOUR, MANAGED);
+        probe.lock(BUFFER, 0, length, 0).fill(value);
+        probe.unlock(BUFFER);
+        if (length === 960)
+        {
+            probe.releaseBuffer(BUFFER);
+        }
+    }
+    const words = Uint32Array.from([record('SetFVF', POSITION_COLOUR),
+        record('SetStreamSource', 0, 0, 0, 16), record('DrawPrimitive', TRIANGLES, 0, 1)].flat());
+    probe.input.set(new Uint8Array(words.buffer));
+    assert.equal(probe.replay(words.byteLength, [BUFFER]), 3);
+    probe.flush();
+    const [bound] = gpu.calls.filter((/** @type {any} */ call)=>call.op === 'setVertexBuffer');
+    assert.deepEqual([...new Set((bound.buffer ?? bound.args[1]).bytes)], [2]);
+    assert.deepEqual(gpu.errors, []);
+});
+
 test('a target read back goes in one submit with what was drawn into it', async()=>{
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,

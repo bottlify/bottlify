@@ -287,22 +287,43 @@ export function createProbeSync(device, compiledModule, width, height,
             ?? device.createBuffer({ label: usages[slot] & GPUBufferUsage.INDEX ? 'd3d9 indices'
                 : 'd3d9 vertices', size: sizes[slot], usage: usages[slot] });
     }
-    /** @param {number} slot */
-    function idleBuffer(slot){
-        const buffer = resources[slot];
-        if (!buffer)
+    /**
+     * Takes a storage's buffer from it. One a command of the submit being made reads or writes, a
+     * copy that fills it as well as a draw, is another's only once that has gone. Bytes gathered
+     * for any other are read by nothing.
+     *
+     * @param {number} slot @param {(buffer: any) => void} free  what becomes of any other
+     */
+    function leave(slot, free){
+        const buffer = resources[slot], lane = laneOf(slot);
+        if (consumed[slot] === serial || renamed[slot] === serial || staged[slot] === serial)
         {
-            return;
+            if (lane)
+            {
+                writeLane(lane);
+            }
+            renames.retire(buffer);
         }
-        const lane = laneOf(slot);
-        if (lane)
+        else
         {
-            writeLane(lane);
+            if (lane)
+            {
+                lane.bytes = 0;
+            }
+            if (buffer)
+            {
+                free(buffer);
+            }
         }
-        consumed[slot] === serial ? renames.retire(buffer) : renames.release(buffer);
         consumed[slot] = renamed[slot] = staged[slot] = 0;
         resources[slot] = null;
-        idled[slot] = 1;
+    }
+    const giveOut = (/** @type {any} */ buffer)=>renames.release(buffer);
+    const destroy = (/** @type {any} */ buffer)=>buffer.destroy();
+    /** @param {number} slot */
+    function idleBuffer(slot){
+        idled[slot] = resources[slot] ? 1 : idled[slot];
+        leave(slot, giveOut);
     }
     function refreshViews(){
         if (input.buffer !== core.memory.buffer)
@@ -538,21 +559,7 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     /** @param {number} slot */
     function dropBuffer(slot){
-        const lane = laneOf(slot);
-        if (lane)
-        {
-            writeLane(lane);
-        }
-        if (consumed[slot] === serial)
-        {
-            consumed[slot] = renamed[slot] = 0;
-            renames.retire(resources[slot]);
-        }
-        else
-        {
-            resources[slot]?.destroy();
-        }
-        resources[slot] = null;
+        leave(slot, destroy);
         stats.liveBuffers--;
     }
     /** What the program wrote into targets under locks and is not on the GPU yet: each is
