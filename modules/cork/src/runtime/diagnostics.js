@@ -335,8 +335,14 @@ export function createDiagnostics(state){
     const stalls = [];
     const stretches = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
         ? createStretches() : null;
-    const regionPace = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
-        ? createRegionPace() : null;
+    const regionPace = import.meta.BOTTLIFY_DIAGNOSTICS !== false
+        ? createRegionPace(undefined, settings.timings === true) : null;
+    /** What was timed since the last look, and more from here on. */
+    const lookAtPace = ()=>{
+        const said = regionPace?.report(20, paceOf);
+        regionPace?.ask();
+        return said;
+    };
     const madeFrom = rt.nowMs();
     /** @param {import('./state.js').RegionRecord} record */
     // cold: for a report
@@ -939,9 +945,10 @@ export function createDiagnostics(state){
             ...nanFirst(view(), layout),
             stalls: [...stalls],
             ...stretches === null ? {} : { stretches: stretches.report() },
-            // Where the program is and how fast, by region (`timings`), and when each one's module
-            // came to be held.
-            regionPace: regionPace?.report(20, paceOf),
+            // Where the program is and how fast, by region, since the look before this one, and
+            // when each one's module came to be held; and what modules came and went.
+            regionPace: lookAtPace(),
+            moduleFlow: rt.moduleFlow(),
             ...settings.timings === true
                 ? { heldOver: HELD_MS, held: Object.fromEntries(
                     Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
@@ -1042,7 +1049,6 @@ export function createDiagnostics(state){
                 + [...rt.placedLive].reduce((sum, placed)=>sum + placed.crossings.value, 0),
             // The instances and compiled modules made and collected (`moduleLives`): alive
             // past `heldModules` are modules something keeps after their regions went.
-            moduleFlow: rt.moduleFlow(),
             moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
             heldKinds: heldKinds(rt.heldModules.values()),
             // What reads the regions' facts has none to read once the runtime ended.

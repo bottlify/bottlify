@@ -444,7 +444,8 @@ export function describeRegionPace(cork){
     const pace = cork?.regionPace;
     if (!pace || !(pace.instructions > 0))
     {
-        return ['regions by their pace: not measured (timings, and slices with no call in them)'];
+        return ['regions by their pace: not measured (a look before this one has them timed, and'
+            + ' slices with no call in them)'];
     }
     const { slices, instructions, ms, regions, lost } = pace;
     const mean = ms * 1e6 / instructions;

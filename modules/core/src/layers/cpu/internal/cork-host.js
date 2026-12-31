@@ -4778,6 +4778,9 @@ export function createCorkHost(config){
     /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
+        const paced = import.meta.BOTTLIFY_DIAGNOSTICS !== false && runtime.slicePaced?.() === true;
+        const pacedAt = paced ? performance.now() : 0;
+        const tierAt = paced ? wasmTier?.entered() ?? 0 : 0;
         if (sharedAt >= 0)
         {
             // What the process's other executors wrote over code meanwhile.
@@ -5102,7 +5105,12 @@ export function createCorkHost(config){
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings)
         {
             runtime.noteSlice?.(sliceAt, clock(), interpreted + tiered, ran,
-                sliceCells[depth + 1], trapCrossings - trapsBefore);
+                sliceCells[depth + 1]);
+        }
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && paced)
+        {
+            runtime.notePace?.(performance.now() - pacedAt, ran, interpreted
+                + ((wasmTier?.entered() ?? 0) - tierAt >>> 0), trapCrossings - trapsBefore);
         }
         totals[HOT] += ran;
         return ran;

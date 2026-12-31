@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { createRegionPace } from './region-pace.js';
 
 test('a region\'s pace is of the slices that ended in it and were its kind of code alone', ()=>{
-    const pace = createRegionPace(3);
+    const pace = createRegionPace(3, true);
     const [fast, slow, other, past] = [{ entry: 1 }, { entry: 2 }, { entry: 3 }, { entry: 4 }];
     for (let i = 0; i < 10; i++)
     {
@@ -28,4 +28,23 @@ test('a region\'s pace is of the slices that ended in it and were its kind of co
         { entry: 1, slices: 10, instructions: 2e7, ms: 10, nsAnInstruction: 0.5 },
         { entry: 2, slices: 10, instructions: 1e7, ms: 50, nsAnInstruction: 5 }]);
     assert.deepEqual(all, { slices: 21, instructions: 3.1e7, ms: 61, lost: 1 });
+});
+
+test('slices are timed for whoever looks and no longer, each look after a pause anew', ()=>{
+    const pace = createRegionPace();
+    const region = { entry: 1 };
+    const told = ()=>pace.report(20, ()=>({})).slices;
+    assert.equal(pace.wanted(), false);
+    pace.ask();
+    let timed = 0;
+    for (; pace.wanted(); timed++)
+    {
+        pace.slice(region, 1, 100, 0, 0);
+        // Looked at again meanwhile: longer, and nothing of it lost.
+        timed === 1000 && pace.ask();
+    }
+    assert.equal(timed, 1001 + 2 ** 19);
+    assert.equal(told(), timed);
+    pace.ask();
+    assert.equal(told(), 0);
 });

@@ -878,11 +878,12 @@ export function createRuntimeBy(emitter, env){
         addWork: units=>view().setInt32(layout.regs + CallStack.WORK,
             view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
-        noteSlice: stretches === null ? undefined : (at, end, interpreted, ran, eip,
-            crossings = 0)=>
-        {
-            stretches.slice(at, end, interpreted, ran, eip);
-            rt.regionPace?.slice(endedIn, end - at, ran, interpreted, crossings);
+        noteSlice: stretches?.slice,
+        slicePaced: ()=>rt.regionPace?.wanted() === true,
+        notePace(ms, ran, interpreted, crossings){
+            rt.regionPace?.slice(endedIn, ms, ran, interpreted, crossings);
+            // Not the next slice's too, where that one ends in another block's runtime.
+            endedIn = null;
         },
         seenWith,
         /** @param {number} page */
