@@ -5081,13 +5081,14 @@ test('Rust consumes refused D3D9 texture writes before the next unreported store
 /**
  * Pictures shown one after another, each in a texture made for it and released while it is bound,
  * with a state block made meanwhile, which holds what is bound. Then the first one's block is
- * applied and drawn with. Answers what the texture of each draw to the end held, and how many
- * textures of theirs the GPU had after each picture.
+ * applied, `parts` of the picture are written over, and it is drawn with. Answers what its texture
+ * held then, how many textures of theirs the GPU had after each picture, and how many pictures'
+ * bytes it was given for the last draw.
  *
  * @param {string} way @param {number} pool @param {boolean} releases  the program its textures
  * @param {object} [caps]
  */
-async function heldByBlocks(way, pool, releases, caps = {}){
+async function heldByBlocks(way, pool, releases, caps = {}, parts = 0){
     const EDGE = 64, PICTURES = 3, IDLE = 70;
     const run = runner(await rig(9, way, { takesSources: true, ...caps }));
     const stop = serveWhileWaiting(run.on.meanwhile);
@@ -5096,6 +5097,8 @@ async function heldByBlocks(way, pool, releases, caps = {}){
     const counts = [];
     /** @type {string[]} */
     let last;
+    /** @type {number} */
+    let given;
     try
     {
         const { device, vertices, indices } = await device9(run);
@@ -5134,7 +5137,20 @@ async function heldByBlocks(way, pool, releases, caps = {}){
             counts.push(alive().length);
         }
         await run.call('Apply', ()=>blocks[0].Apply());
+        await run.on.settle();
+        const from = run.on.gpu.calls.length;
+        for (let part = 0; part < parts; part++)
+        {
+            await fillLevel(run, pictures[0], 'part', 0, 40 + part,
+                { rect: { left: 8 * part, top: 8, right: 8 * part + 8, bottom: 16 } });
+            // Each its own fence, not one for all.
+            await run.on.settle();
+        }
         await draw('again', pictures[0]);
+        await run.on.settle();
+        given = run.on.gpu.calls.slice(from).reduce((/** @type {number} */ sum,
+            /** @type {any} */ call)=>sum + (['writeTexture', 'copyBufferToTexture']
+            .includes(call.op) ? call.bytes?.length ?? 0 : 0), 0) / (EDGE * EDGE * 4);
         await run.look('end');
         await turns(12);
         // The first picture's: the one there is, or the first of them all.
@@ -5150,7 +5166,7 @@ async function heldByBlocks(way, pool, releases, caps = {}){
     }
     run.on.close();
     assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
-    return { counts, last };
+    return { counts, last, given };
 }
 
 test('a texture only a state block holds leaves the GPU in Rust, and is there again as the block is'
@@ -5162,11 +5178,26 @@ test('a texture only a state block holds leaves the GPU in Rust, and is there ag
         assert.deepEqual(counts, [1, 2, 3], 'the program has them all');
         for (const way of ['held', 'ring'])
         {
-            assert.deepEqual(await heldByBlocks(way, pool, true, { rustTwin: true }),
-                { counts: [0, 0, 0], last }, `pool ${pool} ${way}`);
+            const held = await heldByBlocks(way, pool, true, { rustTwin: true });
+            assert.deepEqual([held.counts, held.last, held.given], [[0, 0, 0], last, 1],
+                `pool ${pool} ${way}`);
         }
     }
 });
+
+test('one a state block brings back is written over in parts, every lend refused, as any other',
+    async()=>{
+        for (const pool of [D3DPOOL.MANAGED, D3DPOOL.DEFAULT])
+        {
+            const { last } = await heldByBlocks('direct', pool, false, {}, 6);
+            for (const way of ['held', 'ring'])
+            {
+                const held = await heldByBlocks(way, pool, true, { rustTwin: true, refuses: 1 }, 6);
+                assert.deepEqual(held.last, last, `pool ${pool} ${way}`);
+                assert.ok(held.given < 2, `pool ${pool} ${way}: ${held.given} pictures' bytes`);
+            }
+        }
+    });
 
 test('a refused lend whose page is out on the disk is said to be lost', async()=>{
     for (const way of ['held', 'ring'])

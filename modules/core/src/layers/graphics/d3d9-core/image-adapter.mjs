@@ -828,7 +828,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 {
                     readLevel(image, place % image.levels, Math.floor(place / image.levels));
                     // A second lend may arrive before the first draw samples this region.
-                    image.pending[place] = pending;
+                    // The GPU has all of one made anew by now.
+                    image.pending[place] = pending === ANEW ? 1 : pending;
                     image.dirty = true;
                 }
             }
