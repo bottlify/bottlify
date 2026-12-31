@@ -2630,9 +2630,11 @@ export function createDirect3D8Seam(
                     getter))])),
             TestCooperativeLevel: ({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.TestCooperativeLevel.at(32), at, trap)),
+            // cold: as the method tables are made.
             GetDisplayMode: ({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.GetDisplayMode8.at(32), at, trap)),
             // The Direct3D object that made it, as a resource hands out its device.
+            // cold: as the method tables are made.
             GetDirect3D: ({ trap })=>placeCode(at=>getDeviceCode(at, trap)),
             ...Object.fromEntries(Object.entries(D3D8_COMMANDS.COMMANDS).map(([name, shape])=>[
                 name, (/** @type {{ trap: number }} */ { trap })=>placeCode(at=>commandCode(at,
@@ -2655,6 +2657,7 @@ export function createDirect3D8Seam(
     const deviceInterfaces = [
         { ...describe(IID_IDirect3DDevice8, IDIRECT3DDEVICE8_SLOTS, synced, deviceGuests,
             (/** @type {any} */ device)=>privateData.sweep(holder=>ownerOf(holder) === device),
+            // cold: once, as the tables are.
             IN_PLACE), maker: (/** @type {any} */ device)=>madeBy.get(device) },
     ];
 
@@ -2769,8 +2772,11 @@ export function createDirect3D8Seam(
     /** @param {number} address @param {{ mode: (words: readonly number[] | null) => void } | null}
      *     [shadow]  the device's asked: it answers in the guest from then on */
     const writeDisplayMode = (address, shadow = null)=>{
-        const [Width, Height, RefreshRate, Format] = displayMode.read(shadow);
-        fields.writeStruct(address, D3DDISPLAYMODE, { Width, Height, RefreshRate, Format });
+        const words = displayMode.read(shadow);
+        for (let at = 0; at < 4; at++)
+        {
+            guest.set32(address + at * 4, words[at]);
+        }
     };
 
     /**

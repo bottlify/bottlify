@@ -1593,8 +1593,11 @@ export function createDirect3D9Seam(
     const writeDisplayMode = (address, shadow = null)=>{
         // The rate the enumerated modes carry: a program that lists the
         // rates of a size and picks the current one finds it among them.
-        const [Width, Height, RefreshRate, Format] = displayMode.read(shadow);
-        fields.writeStruct(address, D3DDISPLAYMODE, { Width, Height, RefreshRate, Format });
+        const words = displayMode.read(shadow);
+        for (let at = 0; at < 4; at++)
+        {
+            guest.set32(address + at * 4, words[at]);
+        }
     };
 
     /** @param {number} address */
@@ -3242,9 +3245,11 @@ export function createDirect3D9Seam(
             // cold: as the method tables are made.
             GetSoftwareVertexProcessing: builtWide(({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.GetSoftwareVertexProcessing.at(bits), at, trap))),
+            // cold: as the method tables are made.
             GetDisplayMode: builtWide(({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.GetDisplayMode.at(bits), at, trap))),
             // The Direct3D object that made it, as a resource hands out its device.
+            // cold: as the method tables are made.
             GetDirect3D: builtWide(({ trap })=>placeCode(at=>getDeviceCode(at, trap,
                 routineWidth))),
             ...Object.fromEntries(Object.entries(COMMANDS).map(([name, shape])=>[name,
@@ -3275,6 +3280,7 @@ export function createDirect3D9Seam(
             deviceGuests,
             (/** @type {any} */ device)=>privateData.sweep(holder=>(owners.get(holder)
                 ?? (holder.container ? owners.get(holder.container) : null)) === device),
+            // cold: once, as the tables are.
             IN_PLACE), maker: (/** @type {any} */ device)=>madeBy.get(device) },
     ];
 
