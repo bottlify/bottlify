@@ -1,0 +1,167 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * lock-touches - what a program does with a render target it locks, for a report: whether the lock
+ * must wait for the card's pixels. The rows' pages are held from it till the unlock (`holdPages`),
+ * so the first access to each is met; one whose bytes differ then was written. Reads are met where
+ * translated code tests them (`checkReads`, which the option turns on), the engine's own never.
+ *
+ * cold: a measurement asked for by an option, never in a run played.
+ */
+
+import { SURFACE_TYPE } from '../d3d9/validity.js';
+
+const PAGE = 4096;
+/** Kinds told apart; the rest are not counted. */
+const KINDS = 16;
+
+/** The rows a lock names. @typedef {{ top: number, bottom: number } | null} Rows */
+
+/**
+ * @typedef {{ name: string, locks: number, untouched: number, unheld: number, pages: number,
+ *     touched: number, written: number, firstMs: number, heldMs: number }} Kind
+ */
+
+/**
+ * @param {Object} deps
+ * @param {{ holdPages?: (address: number, length: number, reader: any, anyway?: boolean) => any,
+ *     readMemory: (address: number, length: number) => Uint8Array }} deps.memory
+ * @param {() => number} [deps.now]
+ */
+export function createLockTouches({ memory, now = ()=>performance.now() }){
+    /** @type {Map<string, Kind>} */
+    const kinds = new Map();
+    /** @type {WeakMap<object, { end: () => void }>} */
+    const open = new WeakMap();
+    /** @param {any} surface @param {number} flags */
+    const kindOf = (surface, flags)=>{
+        /** @type {{ desc?: any }} */
+        const held = {};
+        surface.GetDesc(held);
+        const { Format, Width, Height } = held.desc ?? {};
+        const name = `format ${Format} ${Width}x${Height} flags 0x${(flags >>> 0).toString(16)}`;
+        const kind = kinds.get(name) ?? { name, locks: 0, untouched: 0, unheld: 0, pages: 0,
+            touched: 0, written: 0, firstMs: 0, heldMs: 0 };
+        if (kinds.size < KINDS)
+        {
+            kinds.set(name, kind);
+        }
+        return kind;
+    };
+    const touches = {
+        /**
+         * A lock's answer, passed on, the lock watched from then where it was granted: a target's
+         * comes once its pixels do.
+         *
+         * @param {any} hr @param {any} surface @param {Rows} rows @param {number} flags
+         * @returns {any}
+         */
+        after(hr, surface, rows, flags){
+            if (hr instanceof Promise)
+            {
+                return hr.then(answer=>touches.after(answer, surface, rows, flags));
+            }
+            if (hr === 0)
+            {
+                touches.locked(surface, rows, flags);
+            }
+            return hr;
+        },
+        /**
+         * A lock the program was given, its pixels there: called before it goes on.
+         *
+         * @param {any} surface @param {Rows} rows @param {number} flags  D3DLOCK
+         */
+        locked(surface, rows, flags){
+            if (surface.kind !== SURFACE_TYPE.RENDER_TARGET || !memory.holdPages)
+            {
+                return;
+            }
+            const kind = kindOf(surface, flags);
+            /** @type {{ desc?: any }} */
+            const held = {};
+            surface.GetDesc(held);
+            const first = surface.base + (rows?.top ?? 0) * surface.pitch;
+            const last = surface.base + (rows?.bottom ?? held.desc.Height) * surface.pitch;
+            const from = Math.floor(first / PAGE) * PAGE;
+            const length = Math.ceil((last - from) / PAGE) * PAGE;
+            const before = memory.readMemory(from, length).slice();
+            const touched = new Uint8Array(length / PAGE);
+            const began = now();
+            let firstAt = -1;
+            let over = false;
+            /** @param {number} address @param {number} bytes @param {boolean} mark */
+            const reach = (address, bytes, mark)=>{
+                const start = Math.max(0, Math.floor((address - from) / PAGE));
+                const end = Math.min(touched.length, Math.ceil((address + bytes - from) / PAGE));
+                let some = false;
+                for (let page = start; page < end; page++)
+                {
+                    some ||= touched[page] === 0;
+                    touched[page] ||= mark ? 1 : 0;
+                }
+                return some;
+            };
+            const hold = memory.holdPages(from, length, {
+                reads: (/** @type {number} */ address, /** @type {number} */ bytes)=>(!over
+                    && reach(address, bytes, false) ? 1 : -1),
+                kindOf: ()=>'a locked target, watched',
+                readsInPlace: ()=>!over,
+                closed: ()=>over,
+                claim: (/** @type {number} */ address, /** @type {number} */ bytes)=>{
+                    firstAt = firstAt < 0 ? now() : firstAt;
+                    reach(address, bytes, true);
+                    return true;
+                },
+            }, true);
+            kind.locks++;
+            if (!hold || hold.untested)
+            {
+                kind.unheld++;
+                return;
+            }
+            hold.lend = 1;
+            open.set(surface, { end(){
+                over = true;
+                hold.reader?.look?.();
+                const pages = touched.reduce((sum, one)=>sum + one, 0);
+                const after = memory.readMemory(from, length);
+                let written = 0;
+                for (let page = 0; page < touched.length; page++)
+                {
+                    const at = page * PAGE;
+                    written += before.subarray(at, at + PAGE)
+                        .some((byte, k)=>byte !== after[at + k]) ? 1 : 0;
+                }
+                kind.untouched += pages === 0 ? 1 : 0;
+                kind.pages += touched.length;
+                kind.touched += pages;
+                kind.written += written;
+                kind.firstMs += firstAt < 0 ? 0 : firstAt - began;
+                kind.heldMs += now() - began;
+            } });
+        },
+        /** @param {any} surface  one whose lock ends */
+        unlocked(surface){
+            open.get(surface)?.end();
+            open.delete(surface);
+        },
+        /** A line a kind of target and flags. */
+        lines: ()=>[...kinds.values()].map(kind=>{
+            const seen = kind.locks - kind.unheld;
+            const met = seen - kind.untouched;
+            const each = (/** @type {number} */ sum, /** @type {number} */ of, digits = 1)=>
+                (of > 0 ? (sum / of).toFixed(digits) : 'not measured');
+            return `${kind.name}: ${kind.locks} locks, ${kind.unheld} of them not watched, ${
+                kind.untouched} never touched; of ${each(kind.pages, seen, 0)} pages a lock ${
+                each(kind.touched, seen)} touched, ${each(kind.written, seen)} changed; the first ${
+                each(kind.firstMs, met, 2)} ms after the lock, the unlock ${
+                each(kind.heldMs, seen, 2)}`;
+        }),
+    };
+    return touches;
+}

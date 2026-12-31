@@ -142,6 +142,9 @@ import { refreshOf } from '../../win32/user32/display.js';
  *        `counts`, and `moves`, a buffer's DISCARD under draws that the lock
  *        would answer by moving it onto a spare storage -- for finding which
  *        part a fault is in.
+ * @param {boolean} [deps.lockTouches]
+ *        Has the pages a program touches of a render target it locks counted, for a
+ *        report (`lock-touches.js`).
  * @param {{ created: string[], shownIn: import('./present-window.js').ShownIn }} report
  *        What the parts say to a report: each root made, and the window shown in last.
  */
