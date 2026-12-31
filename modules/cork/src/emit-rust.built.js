@@ -17,8 +17,8 @@ export const COMPILER = 'rustc 1.100.1 (20ddd0171 2026-11-25)';
  * SHA-256 of the file, the bytes its statics take, the places its functions take in
  * a table. */
 export const BUILDS = Object.freeze([
-    { wide: false, sha256: '84aabf81ba644fcc67ff730064bf4a0d980c4686370df70cf2f8e0c2cc9b81c7',
-        statics: 105512, table: 59 },
-    { wide: true, sha256: 'fe2992b8772e21a09fc5618c7fb253310c7cf7fd74b340a0630c8127829abf40',
-        statics: 118548, table: 58 },
+    { wide: false, sha256: '239c56aa30a8f29ba48b087d1b9d67876619875ef65460815b91212e235dabbb',
+        statics: 105456, table: 59 },
+    { wide: true, sha256: 'cd55d70442ff0eb16a5cc242dd92bbae37697ff8c1ca7793ec82770c5cccadc0',
+        statics: 118692, table: 58 },
 ]);
