@@ -5050,6 +5050,52 @@ test('a copy into a part of a texture lends the rows it wrote, whatever the text
     }
 });
 
+test('of two updates of one part of a new texture before a draw, the last is what it holds',
+    async()=>{
+        for (const way of ['direct', 'held', 'ring'])
+        {
+            const run = runner(await rig(9, way));
+            const { device, vertices, indices } = await device9(run);
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            /** @type {any[]} */
+            const ends = [];
+            for (const pool of [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT])
+            {
+                /** @type {{ texture?: any, surface?: any }} */
+                const out = {};
+                await run.call('CreateTexture', ()=>device.CreateTexture(16, 16, 1, 0,
+                    D3DFMT.A8R8G8B8, pool, out), [out]);
+                await run.call('GetSurfaceLevel', ()=>out.texture.GetSurfaceLevel(0, out), [out]);
+                ends.push(out);
+            }
+            const [from, into] = ends;
+            const rect = { left: 4, top: 4, right: 12, bottom: 12 };
+            for (const texel of [0x11, 0x22])
+            {
+                /** @type {{ pBits?: any, Pitch?: any }} */
+                const locked = {};
+                await run.call('LockRect', ()=>from.texture.LockRect(0, locked, null, 0), [locked]);
+                run.on.memory.guest.fill(locked.pBits, texel, 16 * locked.Pitch);
+                await run.call('UnlockRect', ()=>from.texture.UnlockRect(0));
+                await run.call('UpdateSurface', ()=>device.UpdateSurface(from.surface, rect,
+                    into.surface, { x: 4, y: 4 }));
+            }
+            await drawQuad9(run, device, 'drawn', into.texture, 0);
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+            await run.look('end');
+            await turns(12);
+            const [texture] = run.on.textures;
+            const [held] = [...(texture.levels ?? texture.blocks).values()];
+            const bytes = held.bytes ?? held;
+            run.on.close();
+            assert.equal(bytes[(5 * 16 + 5) * 4], 0x22, way);
+        }
+    });
+
 test('a texture written and drawn with, nothing of which came, is said once', async()=>{
     const run = runner(await rig(9, 'held', { unsaid: true, putOut: true }));
     const { device, vertices, indices } = await device9(run);
