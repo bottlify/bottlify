@@ -4680,7 +4680,8 @@ export function createScheduler(options){
                         ({ atMs: Math.round(at - together.first * 1000), index, opened, share })),
                     spun: Object.fromEntries(needs.spun) },
                 slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms@${Math.round(s.began)} ${
-                    s.instructions} ${s.thread ?? '?'} 0x${s.from.toString(16)}->0x${s.at.toString(16)}`).join('; '),
+                    s.instructions} ${s.thread ?? '?'} 0x${s.from.toString(16)}->0x${
+                    s.at.toString(16)}`).join('; '),
                 // Timed waits that ran out rather than being satisfied.
                 expiries,
                 // Due times the clock owes an object rather than a thread.
