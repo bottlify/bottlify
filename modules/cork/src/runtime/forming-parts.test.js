@@ -615,8 +615,7 @@ test('running regions are formed again by a translator alone, however long one i
     });
 
 test('regions formed again with copies of their loops are formed a share at a call', async()=>{
-    const m = machine({ worker: true, translators: 1, ...ONE_A_CALL,
-        missThreshold: 64 });
+    const m = machine({ worker: true, translators: 1, ...ONE_A_CALL });
     // mov ecx, 1000; L: call F; dec ecx; jnz L; hlt; F: inc edx; ret -- F is a block
     // of the loop, which the region is formed with no entry into.
     const loop = [0xb9, 0xe8, 0x03, 0, 0, 0xe8, 0x04, 0, 0, 0, 0x49, 0x75, 0xf8, 0xf4, 0x42, 0xc3];
