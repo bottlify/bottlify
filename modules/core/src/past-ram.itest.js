@@ -97,9 +97,9 @@ test('a program is told its RAM though less of it lies in memory, and no more th
             return [code & 0xffff, code >>> 16];
         };
         assert.deepEqual(await said({ ram: 512 }), [512, 1536]);
-        assert.deepEqual(await said({ ram: 512, resident: 256 }), [512, 768]);
+        assert.deepEqual(await said({ ram: 512, resident: 256 }), [512, 1536]);
         assert.deepEqual(await said({ ram: 512, resident: 1024 }), [512, 1536], 'the RAM at most');
-        assert.deepEqual(await said({ ram: 512, resident: 256, says: 256 }), [384, 384]);
+        assert.deepEqual(await said({ ram: 512, resident: 256, says: 256 }), [512, 640]);
     });
 
 test('a program within its RAM and past what lies in memory finds what it wrote',

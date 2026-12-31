@@ -3862,19 +3862,20 @@ const RUN_THREADS = 256;
  * @param {import('./app-options.js').AppOptions} options
  */
 export async function runMemoryOf(options){
-    const told = options.memorySize ?? defaultMemorySize();
+    const hot = options.memorySize ?? defaultMemorySize();
     // A browser can report spare disk on a thread that cannot use it.
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
     // Fewer of the program's pages in memory than it is told of, where the rest has a disk.
-    const hot = disk ? Math.min(options.residentMemory ?? told, told) : told;
+    const resident = disk ? Math.min(options.residentMemory ?? hot, hot) : hot;
     // Named, it is had on any engine.
     const flat = options.cork?.config?.flatSpace;
     const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
-    const run = await createMemory({ memory: { hot, window, cacheFloor: cacheFloorOf(hot, disk) },
-        threads: RUN_THREADS,
-        diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
+    const run = await createMemory({ memory: { hot, resident, window,
+        cacheFloor: cacheFloorOf(hot, disk) },
+    threads: RUN_THREADS,
+    diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     if (options.sleeps)
     {
