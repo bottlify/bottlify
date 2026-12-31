@@ -65,6 +65,13 @@ export async function profiledWindows(work, options, read){
             await work();
             const { profile } = await session.post('HeapProfiler.stopSampling');
             made = read(profile.head);
+            if (made > 0 && window + 1 < windows)
+            {
+                // Code not compiled yet makes a number on the heap for every fraction it hands on,
+                // and windows one right after another left V8's compiler no turn on a loaded
+                // machine: six of them read 47 KB of a path that makes nothing.
+                await new Promise(resolve=>setTimeout(resolve, 10 * (window + 1)));
+            }
         }
     }
     finally
