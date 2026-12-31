@@ -5785,6 +5785,7 @@
   "tessCall: spread": 1
  },
  "modules/core/src/layers/graphics/seam/opengl-libraries.js": {
+  "(anonymous): spread": 1,
   "openglTable: spread": 1
  },
  "modules/core/src/layers/graphics/remote/opengl.js": {
@@ -7299,7 +7300,6 @@
   "oneName: object answered": 1,
   "open: spread": 1,
   "openFileStyle: object answered": 8,
-  "openPath: spread": 1,
   "openPathOnce: object answered": 17,
   "openPathOnce: spread": 2,
   "pathForm: arrow handed over": 1,
@@ -10724,6 +10724,8 @@
   "get: view made": 1,
   "journal: awaited": 1,
   "openKeeper: object answered": 1,
+  "openLog: arrow handed over": 1,
+  "process: awaited": 1,
   "profile: awaited": 1,
   "profile: object answered": 1,
   "receive: key taken off": 1,

@@ -53,6 +53,7 @@ import {
     defaultEnvironment, sessionEnvironment, variablesOfWidth,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
+import { createRefusedOpens } from './kernel32/refused-opens.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
@@ -2214,13 +2215,7 @@ export function createWin32Module(){
             });
             // Counted by the mapping calls as they go.
             const mappings = { views: 0, waited: 0, failed: 0 };
-            /**
-             * The last opens refused (`refusedOpens`).
-             *
-             * @type {{ path: string, error: number, access: number, share: number,
-             *     disposition: number }[]}
-             */
-            const refusedOpens = [];
+            const refusedOpens = createRefusedOpens(REFUSED_OPENS_KEPT);
             /** Told as the display's size or depth is set. @type {(() => void)[]} */
             const modeListeners = [];
             const tellOne = (/** @type {() => void} */ listener)=>listener();
@@ -4806,13 +4801,7 @@ export function createWin32Module(){
                         handleTable,
                         /** @param {number} bytes @param {import('./kernel32/code-arena.js').Faults} [faults] */
                         allocateCode: (bytes, faults)=>heap.allocateCode(bytes, faults),
-                        openRefused: record=>{
-                            refusedOpens.push(record);
-                            if (refusedOpens.length > REFUSED_OPENS_KEPT)
-                            {
-                                refusedOpens.shift();
-                            }
-                        },
+                        openRefused: refusedOpens.refused,
                         files: volume,
                         // What CreateFile and CreateDirectory were given is
                         // kept as the file's security (advapi32's store).
@@ -7938,9 +7927,7 @@ export function createWin32Module(){
                  * with the error and what was asked: a program that goes silent or
                  * blank where a file of its own failed to open says nothing else.
                  */
-                refusedOpens: ()=>refusedOpens.map(({ path, error, access, share, disposition })=>
-                    `${path}: error ${error}, access 0x${(access >>> 0).toString(16)}, share `
-                    + `${share >>> 0}, disposition ${disposition >>> 0}`),
+                refusedOpens: refusedOpens.lines,
 
                 /**
                  * This process's pipe handles and what is at the other end: a
