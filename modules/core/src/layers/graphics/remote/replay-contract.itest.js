@@ -290,6 +290,8 @@ async function rig(version, way, caps = {}){
             held: drawn.filter(buffer=>!buffer.destroyed)
                 .map(buffer=>({ buffer, bytes: buffer.bytes.slice() })) });
     };
+    // As the product has it: a texture nobody can lock is taken up from what updates it.
+    caps = { takesSources: true, ...caps };
     const services = {
         ...caps,
         ...(way.endsWith('watched') ? { watchWrites: everyPage }
@@ -4853,9 +4855,11 @@ const texturing = (seed, steps)=>async(/** @type {any} */ run)=>{
 async function sameTextures(seed, caps){
     /** @type {string[] | null} */
     let direct = null;
-    for (const way of ['direct', 'held', 'ring'])
+    // First with every texture in the program's memory: what one with no storage is held to.
+    for (const [way, keepsTexels] of /** @type {[string, boolean][]} */ ([['direct', true],
+        ['direct', false], ['held', false], ['ring', false]]))
     {
-        const run = runner(await rig(9, way, caps));
+        const run = runner(await rig(9, way, { ...caps, takesSources: !keepsTexels }));
         // Both sides are this thread: a call that waits for the played one has it play.
         const stop = serveWhileWaiting(run.on.meanwhile);
         try
@@ -4958,9 +4962,10 @@ test('a refused lend whose page is out on the disk is said to be lost', async()=
  * drawing side was lent for it, and what every texture then holds.
  *
  * @param {string} way @param {number} format @param {'surface' | 'texture'} by
+ * @param {boolean} [keepsTexels]  with a copy of the texture in the program's memory
  */
-async function copiedPart(way, format, by){
-    const run = runner(await rig(9, way, { putOut: true }));
+async function copiedPart(way, format, by, keepsTexels = false){
+    const run = runner(await rig(9, way, { putOut: true, takesSources: !keepsTexels }));
     const stop = serveWhileWaiting(run.on.meanwhile);
     /** @type {number} */
     let bytes;
@@ -5038,8 +5043,8 @@ test('a copy into a part of a texture lends the rows it wrote, whatever the text
     {
         for (const by of /** @type {const} */ (['surface', 'texture']))
         {
-            const direct = await copiedPart('direct', format, by);
-            for (const way of ['held', 'ring'])
+            const direct = await copiedPart('direct', format, by, true);
+            for (const way of ['direct', 'held', 'ring'])
             {
                 const { held, bytes } = await copiedPart(way, format, by);
                 assert.deepEqual(held, direct.held, `${by} ${format} ${way}`);
@@ -5049,6 +5054,91 @@ test('a copy into a part of a texture lends the rows it wrote, whatever the text
         }
     }
 });
+
+/**
+ * A texture updated whole and then in part, over again, from one of another shape or size.
+ *
+ * @param {string} way @param {boolean} takesSources @param {{ cube?: boolean, usage?: number,
+ *     from?: number, levels?: number[], format?: number }} shape
+ */
+async function carriedInto(way, takesSources, shape){
+    const { cube = false, usage = 0, from = 32, levels = [3, 3],
+        format = D3DFMT.A8R8G8B8 } = shape;
+    const run = runner(await rig(9, way, { putOut: true, takesSources }));
+    const stop = serveWhileWaiting(run.on.meanwhile);
+    try
+    {
+        const { device, vertices, indices } = await device9(run);
+        await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+        await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+        await run.call('SetIndices', ()=>device.SetIndices(indices));
+        await run.call('BeginScene', ()=>device.BeginScene());
+        /** @param {number} size @param {number} count @param {number} use @param {number} pool */
+        const make = async(size, count, use, pool)=>{
+            /** @type {{ texture?: any }} */
+            const out = {};
+            await run.call('Create', ()=>(cube
+                ? device.CreateCubeTexture(size, count, use, format, pool, out)
+                : device.CreateTexture(size, size, count, use, format, pool, out)), [out]);
+            return out.texture;
+        };
+        const source = await make(from, levels[0], 0, D3DPOOL.SYSTEMMEM);
+        const into = await make(32, levels[1], usage, D3DPOOL.DEFAULT);
+        const deep = format === D3DFMT.A8R8G8B8 ? 1 : 4;
+        for (const [seed, part] of /** @type {[number, any][]} */ ([[1, null],
+            [50, { left: 8, top: 4, right: 20, bottom: 24 }], [90, null]]))
+        {
+            for (let place = 0; place < (cube ? 6 : 1) * levels[0]; place++)
+            {
+                const level = place % levels[0];
+                const face = Math.floor(place / levels[0]);
+                const rect = level === 0 ? part : null;
+                const size = from >> level;
+                /** @type {any} */
+                const out = {};
+                await run.call('Lock', ()=>(cube ? source.LockCubeRect(face, level, out, rect, 0)
+                    : source.LockRect(level, out, rect, 0)), [out]);
+                fillRows(run, out.pBits, out.Pitch, (rect ? 20 : size) / deep,
+                    (rect ? 12 : size) * (deep === 1 ? 4 : 0.5), seed + place);
+                await run.call('Unlock', ()=>(cube ? source.UnlockCubeRect(face, level)
+                    : source.UnlockRect(level)));
+            }
+            await run.call('UpdateTexture', ()=>device.UpdateTexture(source, into));
+            // Said to differ from its memory, of which it has none.
+            await run.call('AddDirty', ()=>into.AddDirtyRect(null, 0));
+            await drawQuad9(run, device, `${seed}`, into, 0);
+        }
+        await run.call('EndScene', ()=>device.EndScene());
+        await run.call('Present', ()=>device.Present());
+        await run.look('end');
+    }
+    finally
+    {
+        stop();
+    }
+    await turns(12);
+    const held = run.on.textures.map(texture=>heldBy(texture).join(' '));
+    run.on.close();
+    assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+    return held;
+}
+
+test('a texture with no storage holds what one with it does, of every shape it is updated from',
+    async()=>{
+        for (const shape of [{}, { cube: true }, { format: D3DFMT.DXT1 },
+            { from: 64, levels: [4, 3] }, { from: 64, levels: [4, 3], format: D3DFMT.DXT1 },
+            { levels: [1, 1] },
+            { usage: D3DUSAGE.AUTOGENMIPMAP, levels: [1, 0] }])
+        {
+            const expected = await carriedInto('direct', false, shape);
+            assert.ok(expected.some(lines=>lines.length > 0), JSON.stringify(shape));
+            for (const way of ['direct', 'held', 'ring'])
+            {
+                assert.deepEqual(await carriedInto(way, true, shape), expected,
+                    `${way} ${JSON.stringify(shape)}`);
+            }
+        }
+    });
 
 test('a texture written and drawn with, nothing of which came, is said once', async()=>{
     const run = runner(await rig(9, 'held', { unsaid: true, putOut: true }));

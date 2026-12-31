@@ -18,6 +18,7 @@ import { ringPlay } from './seam/ring-tally.js';
 import { lendPlay } from './remote/lend-tally.js';
 import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
+import { drawnInRust } from './remote/apis.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { createPresentedWindow } from './seam/present-window.js';
@@ -1002,6 +1003,9 @@ export function createGraphicsModule(){
                     compressedTextures: blocksFor(caps).on,
                     astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
+                    // The renderer in Rust reads a texture where it lies.
+                    takesSources: !drawnInRust(config?.rust, 'd3d9',
+                        config?.pointerSize === 8 ? 8 : 4),
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
                     // everything was seen, so the program culls nothing it would
