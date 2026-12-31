@@ -8,6 +8,7 @@
       "punycode": ["../modules/core/types/punycode.d.ts"],
       "/src/*": ["../modules/core/src/*"],
       "/sandbox/src/*": ["../modules/core/src/*"],
+      "/sandbox/d3dx-copy-draw.mjs": ["./gates/d3dx-copy-draw.mjs"],
       "/sandbox/drawing-device.mjs": ["./gates/drawing-device.mjs"],
       "/sandbox/gl-stages-draw.mjs": ["./gates/gl-stages-draw.mjs"],
       "/sandbox/gl-texel-draw.mjs": ["./gates/gl-texel-draw.mjs"],

@@ -228,7 +228,7 @@
     "build": "node scripts/build.mjs",
     "build:video-decoder": "node scripts/build-video-decoder.mjs",
     "build:guest-code": "node scripts/build-guest-code.mjs",
-    "build:heap-kernel": "node scripts/build-heap-kernel.mjs",
+    "build:rust-bytes": "node scripts/build-rust-bytes.mjs",
     "fetch:video-decoder": "node scripts/fetch-video-decoder.mjs",
     "check:boundaries": "node ../../tools/checks/run-checks.mjs --only ^modules/core/",
     "check:package": "node scripts/check-package.mjs",

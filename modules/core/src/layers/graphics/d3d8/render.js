@@ -6278,6 +6278,32 @@ export function createRenderer(options){
         return made;
     };
 
+    /**
+     * A part of a render target that is no texture's level, taken up now from its bytes: around it
+     * those hold nothing, what was drawn there being the GPU's alone.
+     *
+     * @param {any} surface @param {import('../d3d9/resources.js').SurfaceDesc} desc
+     * @param {{ left: number, top: number, right: number, bottom: number }} part
+     */
+    const targetPart = (surface, desc, { left, top, right, bottom })=>{
+        if (FORMAT_INFO[desc.Format].driver)
+        {
+            return;
+        }
+        try
+        {
+            sendFilled();
+            const made = surfaceFor(surface);
+            const pitch = surface.pitch ?? surfacePitch(desc.Format, desc.Width);
+            uploadTexels(made, { format: made.format, mipLevel: 0, width: right - left,
+                height: bottom - top, x: left, y: top }, true, surface.base + top * pitch
+                + left * FORMAT_INFO[desc.Format].bytesPerPixel, desc.Format, pitch);
+        }
+        catch (e){
+            failure(e);
+        }
+    };
+
     /** The GPU copy each offscreen plain surface a stretch drew from was given. */
     const plainSurfaces = new WeakMap();
 
@@ -12465,10 +12491,17 @@ export function createRenderer(options){
             // at its next use on the GPU, in the order of the frame. A plain
             // surface has no GPU copy to bring up to date.
             const desc = describe(resource);
-            if ((desc.Usage & D3DUSAGE.RENDERTARGET) !== 0 && !FORMAT_INFO[desc.Format].depth)
+            if ((desc.Usage & D3DUSAGE.RENDERTARGET) === 0 || FORMAT_INFO[desc.Format].depth)
+            {
+                return;
+            }
+            if (!part || (part.left === 0 && part.top === 0 && part.right === desc.Width
+                && part.bottom === desc.Height))
             {
                 dirtyTargets.add(resource);
+                return;
             }
+            targetPart(resource, desc, part);
         },
 
         /**
@@ -12557,9 +12590,11 @@ export function createRenderer(options){
          * A rectangle of one surface into another, on the GPU, when both live
          * there: a render target's pixels are the GPU's and nothing else has
          * them. Answers false when the copy is not one this can make -- a
-         * plain surface on either side, a depth format, two formats the GPU
-         * stores differently, or one texture on both sides -- and the caller
-         * then moves guest bytes as before.
+         * plain surface on either side, a depth format or two formats the GPU
+         * stores differently -- and the caller then moves guest bytes as before.
+         * Two levels or faces of one texture are copied as two textures are; a
+         * surface onto itself goes by way of another, as WebGPU copies no
+         * subresource into itself.
          *
          * @param {any} source
          * @param {{ left: number, top: number, right: number, bottom: number }} rect
@@ -12584,7 +12619,7 @@ export function createRenderer(options){
             }
             const from = surfaceFor(source);
             const into = surfaceFor(destination);
-            if (from.format !== into.format || from.texture === into.texture)
+            if (from.format !== into.format)
             {
                 return false;
             }
@@ -12599,8 +12634,20 @@ export function createRenderer(options){
                     markMips(tracked);
                 }
             }
-            ensureFrame().commands.copy(from, rect.left, rect.top, into, point.x, point.y,
-                rect.right - rect.left, rect.bottom - rect.top);
+            const { commands } = ensureFrame();
+            const width = rect.right - rect.left;
+            const height = rect.bottom - rect.top;
+            if (source === destination)
+            {
+                const between = backend.createSurface({ width, height, format: from.format,
+                    label: 'target-snapshot',
+                    usage: TextureUsage.COPY_SRC | TextureUsage.COPY_DST });
+                commands.copy(from, rect.left, rect.top, between, 0, 0, width, height);
+                commands.copy(between, 0, 0, into, point.x, point.y, width, height);
+                retiring.push(between);
+                return true;
+            }
+            commands.copy(from, rect.left, rect.top, into, point.x, point.y, width, height);
             return true;
         },
 

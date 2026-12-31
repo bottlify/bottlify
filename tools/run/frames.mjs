@@ -247,10 +247,11 @@ function describe(before, after, windowMs){
             + `, ${messages.depth} waiting now`);
         if ((messages.timerTicks ?? 0) > 0)
         {
-            say(`  ${messages.timerTicks} tick(s) delivered`
-                + `, ${messages.timerLateTicks} late`
-                + ` by ${messages.averageTimerLateMs}ms on average`
-                + `, worst ${messages.worstTimerLateMs}ms`);
+            const late = (/** @type {any} */ one)=>`${one?.ticks ?? 0} by ${
+                one?.averageMs ?? 0}ms on average, worst ${one?.worstMs ?? 0}ms`;
+            say(`  ${messages.timerTicks} tick(s) delivered; late to a thread asleep for`
+                + ` messages: ${late(messages.timerLateAsleep)}; to one that had not asked: ${
+                    late(messages.timerLateAway)}`);
         }
         say('');
     }

@@ -38,6 +38,7 @@
  */
 
 import { ErrorCode, fsError } from './errors.js';
+import { createKinds } from './change-words.js';
 import { foldName, hasWildcard, matchFolded } from './paths.js';
 import { bytesOf, readFromInto } from './memory-store.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
@@ -248,7 +249,14 @@ const FIRST_FILE_ID = 64;
 /** What changes a drive: everything else of it only reads. */
 const CHANGES = /** @type {const} */ (['setModified', 'replace', 'write', 'truncate', 'createFile',
     'createDirectory', 'moveFile', 'removeFile', 'removeDirectory', 'link', 'setReparse',
-    'setAttributes', 'restoreLinks']);
+    'setAttributes', 'restoreLinks', 'copyWithin']);
+/** How much of a file `copyBytes` reads at once, and why it may not go on. */
+const COPIED_AT_ONCE = 1 << 20;
+const NOT_WHOLE = new Set(['BLOCK_MISS', 'PIECE_AWAY', ErrorCode.DISK_FULL]);
+/** Those that change what a file holds, and those after which a name may be another file's. */
+const CONTENTS = new Set(['replace', 'write', 'truncate', 'copyWithin']);
+const NAMES = new Set(['moveFile', 'removeFile', 'removeDirectory', 'link', 'setReparse',
+    'restoreLinks']);
 
 /**
  * @param {Object} options
@@ -263,9 +271,12 @@ const CHANGES = /** @type {const} */ (['setModified', 'replace', 'write', 'trunc
  *        A word raised after every change to the drive, whatever made it: a
  *        process in another thread keeps what it read of the drive for as long
  *        as the word stands where it stood when it read (`volume-link.js`).
+ * @param {import('./change-words.js').ChangeWords | null} [options.changes]
+ *        Told which file changed, for what the guest's own code keeps of one.
  */
 export function createOverlay({
     source = null, writable, onChanged = null, now = Date.now, readOnly = false, revision = null,
+    changes = null,
 })
 {
     /**
@@ -590,6 +601,12 @@ export function createOverlay({
         }
         return node.inSource ? node.sourceSize : 0;
     };
+    /** Whether a file is there and of that size. @param {string[]} components
+     * @param {number} size */
+    const isLong = (components, size)=>{
+        const node = find(components);
+        return node !== null && !node.directory && sizeOf(node) === size;
+    };
 
     /**
      * Stamps a file's time on every name it has: the time is the file's,
@@ -640,6 +657,32 @@ export function createOverlay({
         {
             writable.mkdir(made.path);
             made.inWritable = true;
+        }
+    };
+
+    /**
+     * `copyWithin` by the bytes, each piece from where the store holds it.
+     *
+     * @param {string[]} from @param {string[]} to @param {number} size
+     */
+    const copyBytes = (from, to, size)=>{
+        let at = 0;
+        const put = (/** @type {Uint8Array} */ piece, /** @type {number} */ offset)=>
+            overlay.write(to, at + offset, piece);
+        try
+        {
+            for (; at < size; at += COPIED_AT_ONCE)
+            {
+                overlay.readInto(from, at, Math.min(COPIED_AT_ONCE, size - at), put);
+            }
+            return true;
+        }
+        catch (e){
+            if (!NOT_WHOLE.has(/** @type {any} */ (e)?.code))
+            {
+                throw e;
+            }
+            return false;
         }
     };
 
@@ -1076,6 +1119,47 @@ export function createOverlay({
             return node.inSource && source
                 ? readFromInto(source, node.sourcePath, offset, length, put)
                 : 0;
+        },
+
+        /**
+         * A file's bytes made another's: shared where the store keeps them in pieces, one of
+         * which is copied as either file is written there, and read where they lie where they are
+         * a source's still. A process in another worker asks this once, and no byte crosses.
+         * False where it was not done whole, for what is not here yet or for want of room: the
+         * caller goes over it by reads and writes, which wait for either.
+         *
+         * @param {string[]} from @param {string[]} to
+         * @returns {boolean}
+         */
+        copyWithin(from, to){
+            mustBeWritable(to);
+            const mine = mustFind(from);
+            const its = mustFind(to);
+            if (mine.directory || its.directory)
+            {
+                throw fsError(ErrorCode.IS_A_DIRECTORY, 'A directory is not copied so');
+            }
+            const size = sizeOf(mine);
+            // A session's own file is replaced by a save, so another may not go on reading it.
+            if (!writable.shareInto || (!mine.inWritable && (!mine.inSource || replaceable(mine))))
+            {
+                return copyBytes(from, to, size);
+            }
+            layOver(its, 0);
+            if (mine.inWritable)
+            {
+                writable.shareInto(storePath(mine), storePath(its));
+            }
+            else
+            {
+                writable.over(storePath(its),
+                    /** @type {import('./memory-store.js').SourceStore} */ (source),
+                    mine.sourcePath, size);
+            }
+            writable.shared?.(size);
+            stamp(its, now());
+            written(its);
+            return true;
         },
 
         /**
@@ -1919,6 +2003,35 @@ export function createOverlay({
                 disagreements: overlay.verify().length };
         },
     };
+    if (changes)
+    {
+        const kindOf = createKinds();
+        for (const name of CHANGES.filter(one=>CONTENTS.has(one) || NAMES.has(one)))
+        {
+            const change = /** @type {(...args: any[]) => any} */ (overlay[name]);
+            const isContents = CONTENTS.has(name);
+            overlay[name] = /** @type {any} */ ((/** @type {any[]} */ ...args)=>{
+                // A length set to what it is changes nothing a reader keeps.
+                const sameLength = name === 'truncate' && isLong(args[0], args[1]);
+                try
+                {
+                    return change.apply(overlay, args);
+                }
+                finally
+                {
+                    if (!isContents)
+                    {
+                        changes.renamed();
+                    }
+                    else if (!sameLength)
+                    {
+                        const node = find(args[name === 'copyWithin' ? 1 : 0]);
+                        node ? changes.changed(kindOf(storePath(node))) : changes.renamed();
+                    }
+                }
+            });
+        }
+    }
     if (revision)
     {
         // Raised whether the change finished or failed half way: a reader that

@@ -8,28 +8,21 @@ import { FilesUnread } from '../../system/files-unread.js';
 import { createRecent } from '../../system/recent.js';
 import { ErrorCode, fsError } from './internal/errors.js';
 import { fetchToSave } from './internal/fetch-to-save.js';
-import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
+import {
+    Disposition, SeekFrom, createFileTable, createSharing, flagsOf,
+} from './internal/handles.js';
 import { BLOCK_MISS } from './internal/bundle/source.js';
 import { PIECE_SIZE, bytesOf, piecesOf } from './internal/memory-store.js';
 import { createPageFileStore } from './internal/page-file.js';
 import { watchReads } from './internal/read-watch.js';
 import { createOverlay } from './internal/tree.js';
+import { changeKindOf, createChangeWords } from './internal/change-words.js';
 import {
     createDirectoryState,
     foldName,
     formatPath,
     splitPattern,
 } from './internal/paths.js';
-
-// The table takes its own per-handle copy. Reuse only the short-lived input
-// flags, so a caller can still change its own handle without affecting others.
-const OPEN_FLAGS = Array.from({ length: 8 }, (_, mask)=>Object.freeze({
-    read: !!(mask & 1), write: !!(mask & 2), delete: !!(mask & 4),
-}));
-
-/** @param {boolean} read @param {boolean} write @param {boolean} remove */
-const openFlags = (read, write, remove)=>OPEN_FLAGS[(read ? 1 : 0) | (write ? 2 : 0)
-    | (remove ? 4 : 0)];
 
 /** How much of a file to move at a time when renaming across the overlay. */
 const MOVE_CHUNK = 1 << 20;
@@ -373,6 +366,8 @@ export function createFilesystemModule(){
              *         (key: string, path: string, kind: string) => void>,
              *     sharing?: import('./internal/handles.js').Sharing,
              *     revisions?: Int32Array,
+             *     changes?: Pick<import('./internal/change-words.js').ChangeWords, 'lend' | 'leave'>
+             *         & Partial<import('./internal/change-words.js').ChangeWords>,
              *     pageFile?: import('./internal/page-file.js').PageFile | null } | null}
              */
             const shared = config?.volume ?? null;
@@ -398,6 +393,11 @@ export function createFilesystemModule(){
             {
                 shared.sharing = createSharing();
             }
+            if (shared && !shared.changes)
+            {
+                shared.changes = createChangeWords();
+            }
+            const changeWords = shared?.changes ?? createChangeWords();
             const inherited = (shared?.drives.size ?? 0) > 0;
             /**
              * Everything this instance owns, and whether it is still open.
@@ -547,6 +547,9 @@ export function createFilesystemModule(){
                     writable,
                     readOnly,
                     revision,
+                    changes: 'changed' in changeWords
+                        ? /** @type {import('./internal/change-words.js').ChangeWords} */ (changeWords)
+                        : null,
                     now: config?.now,
                     onChanged: shared
                         ? (path, kind)=>{
@@ -1485,6 +1488,19 @@ export function createFilesystemModule(){
                 },
 
                 /**
+                 * Has every change of a file of the volume, by any process on it, raise a word
+                 * of the process's until it leaves (`change-words.js`).
+                 *
+                 * @param {number} process @param {Int32Array} words  `CHANGE_WORDS` of them
+                 */
+                lendChanges: (process, words)=>changeWords.lend(process, words),
+                /** @param {number} process */
+                leaveChanges: process=>changeWords.leave(process),
+                /** Which of those words an open file's changes raise. @param {any} handle */
+                changeKind: handle=>changeKindOf(handle.tree.stat(handle.components)?.identity
+                    ?? handle.path),
+
+                /**
                  * Opens a file.
                  *
                  * @param {string} path
@@ -1509,9 +1525,9 @@ export function createFilesystemModule(){
                         tree,
                         key,
                         components,
-                        access: openFlags(options.read !== false, options.write === true,
+                        access: flagsOf(options.read !== false, options.write === true,
                             options.delete === true),
-                        share: openFlags(options.shareRead !== false, options.shareWrite === true,
+                        share: flagsOf(options.shareRead !== false, options.shareWrite === true,
                             options.shareDelete === true),
                         disposition: options.disposition ?? Disposition.OPEN_EXISTING,
                         inherited: options.inherited === true,
@@ -1535,6 +1551,14 @@ export function createFilesystemModule(){
                  */
                 write: (handle, bytes, urgent)=>
                     live() ? state.files.write(handle, bytes, urgent) : 0,
+                /**
+                 * One open file's bytes made another's on its drive, by the drive itself
+                 * (`tree.js`): false where that did not do it whole.
+                 *
+                 * @param {any} from @param {any} to
+                 */
+                copyWithin: (from, to)=>live() && from.tree === to.tree
+                    && from.tree.copyWithin(from.components, to.components) === true,
                 /** @param {any} handle @param {number} offset @param {string} [from] */
                 seek: (handle, offset, from)=>{
                     if (live())

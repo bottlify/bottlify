@@ -22,7 +22,8 @@
  * starts in the same worker; disposing the program leaves the worker ready.
  * Once its program is disposed, a canvas out of the page for `DETACHED_MS`
  * takes its worker with it: a player closed and its canvas dropped kept a
- * whole engine's memory alive. Nothing watches while a program runs.
+ * whole engine's memory alive. A page that says the canvas is over (`dispose({ canvas: 'over' })`)
+ * has it gone at once. Nothing watches while a program runs.
  */
 
 import { deadlineOf } from '@bottlify/cellar';
@@ -65,8 +66,11 @@ import { createRemoteApp } from './remote.js';
  */
 const hosts = new WeakMap();
 
-/** How long a canvas may be out of the page before its host is closed. */
-const DETACHED_MS = 10_000;
+/**
+ * How long a canvas may be out of the page before its host is closed: a page that moves it puts it
+ * back within a turn or two, and one that dropped it waits for the memory.
+ */
+const DETACHED_MS = 1000;
 
 /**
  * Watch only the ancestors of an idle canvas, across shadow roots too.
@@ -295,9 +299,29 @@ export async function createApp(options){
             }
         }
     };
+    /** Closes an idle host at once. One that another program plays in is that program's. */
+    const endCanvas = ()=>{
+        if (viewport && opened.unwatch && !opened.closed)
+        {
+            opened.unwatch();
+            hosts.delete(viewport);
+            opened.closed = true;
+            opened.close();
+        }
+    };
     /** @type {Promise<void> | undefined} */
     let disposing;
-    app.dispose = ()=>(disposing ??= dispose());
+    /** @param {{ canvas?: 'over' }} [how]  `over`: no program will be started in the canvas again */
+    app.dispose = async how=>{
+        try
+        {
+            await (disposing ??= dispose());
+        }
+        finally
+        {
+            how?.canvas === 'over' && endCanvas();
+        }
+    };
     app.canvas = viewport;
     app.host = mode;
     return app;

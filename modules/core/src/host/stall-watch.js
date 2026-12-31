@@ -164,12 +164,12 @@ export function framesByClock(memory, at){
 
 /**
  * Watches a run's frames from the page, and answers what ends it. `at`: the table; `shown`: how
- * many frames reached the canvas; `work`: what the program did till now (`app.debug.work()`),
- * asked as a stop is told of and as it ends; `now` and `every`: the page's clock and its timer.
+ * many frames reached the canvas; `work`: what the run's processes did till now, asked as a stop
+ * is told of and as it ends; `now` and `every`: the page's clock and its timer.
  *
  * @param {{ memory: WebAssembly.Memory, at: number, shown: () => number,
- *     say: (line: string) => void, work?: () => Promise<any>, now?: () => number,
- *     every?: (look: () => void, ms: number) => () => void }} options
+ *     say: (line: string) => void, work?: import('./stall-work.js').AskWork,
+ *     now?: () => number, every?: (look: () => void, ms: number) => () => void }} options
  * @returns {() => void}
  */
 export function watchStalls({ memory, at, shown, say, work, now = ()=>performance.now(),

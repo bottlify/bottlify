@@ -7300,7 +7300,6 @@
   "oneName: object answered": 1,
   "open: spread": 1,
   "openFileStyle: object answered": 8,
-  "openPath: spread": 1,
   "openPathOnce: object answered": 17,
   "openPathOnce: spread": 2,
   "pathForm: arrow handed over": 1,
@@ -9605,10 +9604,6 @@
   "taken: key taken off": 1,
   "veil: arrow handed over": 1
  },
- "modules/core/src/system/leaving.js": {
-  "listen: awaited": 1,
-  "opened: object answered": 1
- },
  "modules/core/src/layers/graphics/remote/screen-watch.js": {
   "read: arrow handed over": 2
  },
@@ -9673,10 +9668,9 @@
   "write: view made": 1
  },
  "modules/core/src/layers/graphics/remote/worker.js": {
-  "(anonymous): arrow handed over": 10,
+  "(anonymous): arrow handed over": 8,
   "(anonymous): awaited": 2,
   "(anonymous): key taken off": 1,
-  "(anonymous): object answered": 1,
   "(anonymous): set or map walked": 1,
   "adapterFor: awaited": 1,
   "bring: awaited": 1,

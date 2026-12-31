@@ -53,6 +53,7 @@ export const GATES = [
     { name: 'arb', limitS: 600 }, // 3 to 6
     { name: 'player', limitS: 900 }, // 248 to 266
     { name: 'rust', limitS: 900 }, // about 250
+    { name: 'shown', limitS: 900 }, // as player
     { name: 'bench', limitS: 600 }, // 12 to 15
     { name: 'sound', limitS: 900 }, // 8
     { name: 'stages', limitS: 900 }, // 22 to 31
@@ -63,6 +64,7 @@ export const GATES = [
     { name: 'modules', limitS: 300 }, // 2
     { name: 'bottle', limitS: 600 },
     { name: 'kept', limitS: 900 },
+    { name: 'copies', limitS: 600 }, // 20 to 30
 ];
 
 /** The other `cdp:*`, and why each is none. @type {Record<string, string>} */

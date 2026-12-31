@@ -18,18 +18,24 @@
  *   a refused one does, and the caller's failure path takes it -- a place
  *   named after it would read bytes that are not there, or zeroes once a
  *   later write past the end filled the gap.
- * - A file replaced whole (`replaceWhole`) is replaced through the browser's
- *   stream where the caller needs the old one left whole if the write is cut
- *   short (`atomic`: the stream writes a copy and swaps it in at close); a
- *   stream cut short is aborted, so its copy and its lock go with it.
- *   Otherwise through a synchronous handle where the thread has one, the
- *   reader then expected to tell a file cut short from a whole one.
+ * - A file replaced whole (`replaceWhole`) where the caller needs the old one
+ *   left whole if the write is cut short (`atomic`) is written beside it as a
+ *   draft, flushed, and moved over it. Not through the browser's stream where
+ *   that can be helped: WebKit writes a stream's copy over the old file in
+ *   place at its close, and leaves the copy in its temporary folder for good,
+ *   a file as large as the one written each time. A page has only the stream,
+ *   and writes its draft by it. A stream cut short is aborted, so its copy and
+ *   its lock go with it. Otherwise through a
+ *   synchronous handle where the thread has one, the reader then expected to
+ *   tell a file cut short from a whole one.
  * - Two writes of one file through this module go one after the other
  *   (`replaceWhole` by its directory's handle and its name, `writeAt` by the
  *   file's handle its caller holds): a sync handle is the origin's exclusive
  *   lock on its file, and a second taken while the first is held is refused.
  * - The disk full is `QuotaExceededError` as the browser names it, passed on
  *   as it is: each writer decides what it gives up (`isQuota`).
+ *
+ * cold: each wait and each closure here has a file opened or written behind it.
  *
  * The writers: what each writes; on which thread, through which handles;
  * when it flushes; how it survives a write cut short; what reads it back.
@@ -47,7 +53,7 @@
  *   is skipped. Read by the keeper, this run and the next, and by a page
  *   asking what is here (`readStore`).
  * - `cache/store.js` (`forgetLater`): the prefixes a page let go of, for the
- *   next keeper; a page, through a stream. Read and taken away by the next
+ *   next keeper; a page, a draft moved into place (`atomic`). Read and taken away by the next
  *   keeper once it saved an index without them.
  * - `filesystem/internal/page-file.js`: what a program wrote past the pieces
  *   held in memory. The engine's worker, one exclusive sync handle on a file
@@ -56,8 +62,9 @@
  *   Read by itself, this run only; a file a killed run left is removed at the
  *   next start.
  * - `storage.js` (`opfsSession`): a session's entries, a file each, from
- *   whichever thread holds the session, through streams (`atomic`), each
- *   flushed at its close; one cut short is aborted and the old entry stays.
+ *   whichever thread holds the session, each a draft moved into place
+ *   (`atomic`); one cut short stays a draft, dropped at a later save, and the
+ *   old entry stays.
  *   Read by `load`, `list` and `read` at the next start.
  *
  * Not writers: `storage-budget.js` lists and removes
@@ -210,14 +217,95 @@ async function intoStream(stream, parts){
     await stream.close();
 }
 
+/** What the name of a file still being written ends with, after its file's and a number. */
+const DRAFT = /\.[0-9a-f]+\.draft$/;
+/** Whether a file of this name is one being written, or left so. @param {string} name */
+export const isDraft = name=>DRAFT.test(name);
+/** A draft not written to for so long is of a thread that is gone. Chosen, generously. */
+const DRAFT_MS = 60 * 60 * 1000;
+
+/**
+ * Writes the parts into an open file from its start, and flushes it.
+ *
+ * @param {SyncFile} access @param {Parts<Uint8Array>} parts
+ */
+async function intoFile(access, parts){
+    try
+    {
+        access.truncate(0);
+        let at = 0;
+        for await (const part of parts)
+        {
+            writeAll(access, part, at);
+            at += part.length;
+        }
+        access.flush();
+    }
+    finally
+    {
+        access.close();
+    }
+}
+
+/**
+ * Writes `name` of `directory` beside itself and moves it into place: until the move the old file
+ * is there whole, from it on the new one. False, with no part taken, where this browser has no
+ * `move`: one that swaps a stream's copy in at its close, so the stream does as well.
+ *
+ * @param {any} directory @param {string} name @param {Parts<Uint8Array>} parts
+ */
+async function movedIn(directory, name, parts){
+    // A name of its own: another holder of the same file may be writing one too.
+    const own = `${name}.${Math.floor(Math.random() * 2 ** 48).toString(16)}.draft`;
+    const draft = await directory.getFileHandle(own, { create: true });
+    try
+    {
+        if (typeof draft.move === 'function')
+        {
+            // Refused on a file nobody else knows of, it is a browser that has the call and no
+            // handles behind it (WebKit off Apple's systems): a stream, as on a page.
+            const access = await openSync(draft).catch(()=>null);
+            await (access ? intoFile(access, parts)
+                : intoStream(await draft.createWritable(), parts));
+            await draft.move(directory, name);
+            return true;
+        }
+    }
+    catch (e){
+        await directory.removeEntry(own).catch(()=>{});
+        throw e;
+    }
+    await directory.removeEntry(own);
+    return false;
+}
+
+/**
+ * Drops the drafts of `directory` that threads gone in the middle of a write left there.
+ *
+ * @param {any} directory @param {number} [olderMs]
+ */
+export async function dropDrafts(directory, olderMs = DRAFT_MS){
+    for await (const [name, handle] of directory.entries())
+    {
+        if (isDraft(name) && handle.getFile)
+        {
+            // Moved into place, or dropped, between the listing and the look.
+            const file = await handle.getFile().catch(()=>null);
+            if (file && Date.now() - file.lastModified >= olderMs)
+            {
+                await directory.removeEntry(name).catch(()=>{});
+            }
+        }
+    }
+}
+
 /**
  * Replaces a file of `directory` whole with `parts`, one after another, the
  * file made where it is not there.
  *
- * `atomic`: through the browser's stream, which leaves the old file whole
- * until the new one is; for a file a write cut short must not lose (a saved
- * game). Otherwise through a synchronous handle where the thread has one
- * (cut, written, flushed, closed), the stream where it has none.
+ * `atomic`: the old file whole until the new one is; for a file a write cut
+ * short must not lose (a saved game). Otherwise through a synchronous handle
+ * where the thread has one (cut, written, flushed, closed), the stream where it has none.
  *
  * @param {any} directory  a `FileSystemDirectoryHandle`
  * @param {string} name
@@ -227,6 +315,10 @@ async function intoStream(stream, parts){
  */
 export function replaceWhole(directory, name, parts, { atomic = false } = {}){
     return inTurn(named(directory, name), async()=>{
+        if (atomic && await movedIn(directory, name, parts))
+        {
+            return;
+        }
         const file = await directory.getFileHandle(name, { create: true });
         const access = atomic ? null : await openSync(file);
         if (access === null)
@@ -234,21 +326,7 @@ export function replaceWhole(directory, name, parts, { atomic = false } = {}){
             await intoStream(await file.createWritable(), parts);
             return;
         }
-        try
-        {
-            access.truncate(0);
-            let at = 0;
-            for await (const part of parts)
-            {
-                writeAll(access, part, at);
-                at += part.length;
-            }
-            access.flush();
-        }
-        finally
-        {
-            access.close();
-        }
+        await intoFile(access, parts);
     });
 }
 

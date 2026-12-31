@@ -3950,7 +3950,8 @@ test('an open CreateFile refuses is told, with its path, its error and what was 
     // nothing else: the report names the file.
     /** @type {any[]} */
     const refused = [];
-    const { files, fns, at } = setup({ openRefused: (/** @type {any} */ record)=>refused.push(record) });
+    const { files, fns, at } = setup({ openRefused: (/** @type {string} */ path,
+        /** @type {number} */ error, /** @type {any} */ asked)=>refused.push({ path, error, ...asked }) });
     files.put('C:\\GAME\\THERE.DAT', 'here');
     fns.CreateFileA.handler(
         [at(NAME, 'C:\\GAME\\THERE.DAT'), GENERIC_READ, 1, 0, OPEN_EXISTING, 0, 0]);

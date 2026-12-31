@@ -311,6 +311,11 @@ async function run(profiler = null, capture = null){
     let write = ringAt;
     /** @param {string} name @param {number[]} words */
     const record = (name, ...words)=>{
+        // Those a program does not give - a draw's vertices, which the guest may carry - are 0.
+        for (const { args: most } = GL_COMMANDS.COMMANDS[name]; words.length < most;)
+        {
+            words.push(0);
+        }
         view.setUint32(write, GL_COMMANDS.commandSlot(name), true);
         view.setUint32(write + 4, 8 + words.length * 4, true);
         for (const [k, word] of words.entries())

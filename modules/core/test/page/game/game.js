@@ -120,7 +120,7 @@ if (inWorker)
             case 'sleeps':
                 // On this thread, which waits for none of the run's.
                 watchStalls({ memory: data.memory, at: data.at, shown: ()=>namespace.presentsNow(),
-                    work: ()=>ask('debug', { name: 'work', args: [] }).then(did=>{
+                    work: limit=>ask('debug', { name: 'work', args: [limit] }).then(did=>{
                         if (did === null || did.error)
                         {
                             throw new Error(did?.error ?? 'no program runs');

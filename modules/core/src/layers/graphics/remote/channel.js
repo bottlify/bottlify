@@ -451,7 +451,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      * `unlent`: the bytes they waited for. */
     /** `openFlushes`: batches sent while a call's record was open, which cuts it - none. */
     const sent = { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
-        openFlushes: 0 };
+        // The waits for room in the stash alone, no fence among them.
+        roomWaits: 0, roomWaitMs: 0, openFlushes: 0 };
     /**
      * The fences by why a range was not lent, their time, and the longest of each with the
      * bytes it waited for and what they were.
@@ -882,6 +883,37 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         }
     };
 
+    /**
+     * Waits until the stash has `bytes` free, and answers whether it has: false once the played
+     * side has played all there is so far and it has not, as what holds it then is lent for a
+     * call to come.
+     *
+     * @param {number} bytes
+     */
+    const roomIn = bytes=>{
+        if (!lender || open > 0 || back.taking())
+        {
+            return false;
+        }
+        const started = now();
+        const number = askFence();
+        sent.roomWaits++;
+        for (;;)
+        {
+            whileFull?.();
+            const seen = back.seen();
+            back.drain();
+            const has = lender.roomFree() >= bytes;
+            // A lend read rings no bell: looked at again each millisecond.
+            if (has || fenced >= number || failure || ended || now() - started >= FENCE_MS
+                || heardBy(seen, 1) === 'closed')
+            {
+                sent.roomWaitMs += now() - started;
+                return has;
+            }
+        }
+    };
+
     /** At a record's end: no more waits for the played side than the stash would have held. */
     const brake = ()=>{
         if (open > 0)
@@ -1058,6 +1090,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         },
 
         takeBack,
+        roomIn,
 
         /** Takes what the played side has said by now, for a poll that finds nothing yet. */
         heard(){

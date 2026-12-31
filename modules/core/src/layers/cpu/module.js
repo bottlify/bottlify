@@ -1729,13 +1729,18 @@ export function createCpuModule(){
                  * (`app.debug.work`). Each executor's, but the waits, which are this one's.
                  */
                 worked: ()=>{
-                    const figures = state.host?.corkFigures?.() ?? null;
+                    if (!state.host || state.disposed)
+                    {
+                        throw new Error(state.disposed ? 'the process is over'
+                            : 'the process is only starting');
+                    }
+                    const figures = state.host.corkFigures?.() ?? null;
                     // cold: as frames stop.
-                    return { instructions: state.host ? retiredEverywhere(state) : 0,
+                    return { instructions: retiredEverywhere(state),
                         interpreted: (figures?.interpreted ?? 0)
                             + workBeside(state, Word.INTERPRETED),
                         waiting: figures?.waiting ?? 0,
-                        roomMs: state.host?.roomWaits?.()?.ms ?? 0 };
+                        roomMs: state.host.roomWaits?.()?.ms ?? 0 };
                 },
                 /**
                  * What each executor ran since this was last asked, and the region most of its

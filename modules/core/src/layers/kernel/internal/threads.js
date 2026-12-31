@@ -1204,10 +1204,15 @@ export function createScheduler(options){
             // to every other ready thread for a whole slice each, per call.
             // Unless someone has starved or outranks it.
             // Walked, not filtered: a choice is made at every turn.
+            // Of several, the one answered first: their places are from before they asked.
             let resumed = null;
-            for (let i = 0; i < candidates.length && resumed === null; i++)
+            for (let i = 0; i < candidates.length; i++)
             {
-                resumed = candidates[i].hostContinues ? candidates[i] : null;
+                const one = candidates[i];
+                if (one.hostContinues && (resumed === null || queue.answeredBefore(one, resumed)))
+                {
+                    resumed = one;
+                }
             }
             if (resumed !== null)
             {

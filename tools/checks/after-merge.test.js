@@ -49,12 +49,14 @@ test('every generated file of the checks is known: made, lowered or a person\'s'
 
 /**
  * A repository whose two branches both changed `code.txt` (a letter a defect, `x`), its count
- * in `base.json` and a page made from it, merged up to the conflicts.
+ * in `base.json` and a page made from it, merged up to the conflicts. An `r` in the code is what
+ * its place is in renamed, which the check allows, as it goes by how many there are.
  *
  * @param {import('node:test').TestContext} t @param {string} merged  the code as resolved
  * @param {boolean} [beside]  merged in a second working tree of the repository
+ * @param {string} [mine]  the code of this side
  */
-function conflicted(t, merged, beside = false){
+function conflicted(t, merged, beside = false, mine = 'x-main'){
     const made = mkdtempSync(join(tmpdir(), 'after-merge-'));
     let root = made;
     t.after(()=>rmSync(made, { recursive: true, force: true }));
@@ -68,8 +70,20 @@ function conflicted(t, merged, beside = false){
     };
     git('init', '-q', '-b', 'main');
     writeFileSync(join(root, 'count.mjs'), `import { readFileSync, writeFileSync } from 'node:fs';
-        const code = [...readFileSync('code.txt', 'utf8')].filter(one=>one === 'x').length;
-        writeFileSync('base.json', JSON.stringify({ code }, null, 1) + '\\n'); console.log(code);`);
+        const text = readFileSync('code.txt', 'utf8');
+        const count = [...text].filter(one=>one === 'x').length;
+        const sum = Object.values(JSON.parse(readFileSync('base.json', 'utf8')))
+            .reduce((all, one)=>all + one, 0);
+        console.log(count);
+        if (process.argv.includes('--write'))
+        {
+            writeFileSync('base.json', JSON.stringify(
+                { [text.includes('r') ? 'renamed' : 'code']: count }, null, 1) + '\\n');
+        }
+        else
+        {
+            process.exitCode = count > sum ? 1 : 0;
+        }`);
     writeFileSync(join(root, 'page.mjs'), `import { readFileSync, writeFileSync } from 'node:fs';
         writeFileSync('page.md', 'made of ' + readFileSync('code.txt', 'utf8'));
         console.log('page');`);
@@ -80,7 +94,7 @@ function conflicted(t, merged, beside = false){
     put('xx-other', 2);
     git('commit', '-qam', 'other');
     git('checkout', '-q', 'main');
-    put('x-main', 1);
+    put(mine, [...mine].filter(one=>one === 'x').length);
     git('commit', '-qam', 'main');
     if (beside)
     {
@@ -125,6 +139,19 @@ test('a defect the merge brought back is not written into the baseline', async t
     assert.deepEqual(JSON.parse(readFileSync(join(root, 'base.json'), 'utf8')), {});
     assert.match(said.join('\n'), /MORE THAN BOTH SIDES ALLOW, left red:\n {2}code: 1, allowed 0/);
     assert.equal(git('diff', '--name-only', '--diff-filter=U').trim(), 'base.json');
+});
+
+test('a place in what a side renamed is kept, as the check has it, and one more is not', async t=>{
+    // Both sides have two, by the old name.
+    const one = conflicted(t, 'xxr', false, 'xx-main');
+    one.git('add', 'code.txt');
+    assert.equal(await one.run(), true, one.said.join('\n'));
+    const kept = readFileSync(join(one.root, 'base.json'), 'utf8');
+    assert.deepEqual(JSON.parse(kept), { renamed: 2 });
+    const two = conflicted(t, 'xxxr', false, 'xx-main');
+    two.git('add', 'code.txt');
+    assert.equal(await two.run(), false);
+    assert.match(two.said.join('\n'), /left red:\n {2}renamed: 3, allowed 0/);
 });
 
 test('after the merge is committed it still knows both sides; with no merge it says so',

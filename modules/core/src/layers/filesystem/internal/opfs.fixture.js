@@ -23,11 +23,16 @@ import { utf8 } from '../../../system/text.js';
 const directoryNode = ()=>({ kind: 'directory', children: new Map() });
 
 /**
- * @param {{ quota?: number, takes?: number }} [options]  `quota`: the bytes every file of the
+ * @param {{ quota?: number, takes?: number, moves?: boolean, sync?: boolean,
+ *     step?: (what: string) => void }} [options]  `quota`: the bytes every file of the
  *     origin may hold together; `takes`: the bytes written in all, over old ones too, past
- *     which every write is refused
+ *     which every write is refused; `moves`: whether a file has `move`, as an older browser's
+ *     has not; `sync`: whether it has a synchronous handle, as a page's has not; `step`: told of
+ *     every change about to be made, and throwing where the thread is gone at it
  */
-export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
+export function fakeOpfs({ quota = Infinity, takes = Infinity, moves = true, sync = true,
+    step = ()=>{} } = {})
+{
     const top = directoryNode();
     let clock = 0;
     /** The bytes asked to be written, all in all. */
@@ -65,6 +70,7 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
             /** @param {Uint8Array} from @param {{ at?: number }} [where] */
             write(from, where){
                 live();
+                step('write');
                 const at = where?.at ?? 0;
                 const end = at + from.length;
                 if ((taken += from.length) > takes)
@@ -94,6 +100,7 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
             /** @param {number} size */
             truncate(size){
                 live();
+                step('truncate');
                 const resized = new Uint8Array(size);
                 resized.set(node.data.subarray(0, Math.min(size, node.data.length)));
                 node.data = resized;
@@ -104,6 +111,7 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
             },
             flush(){
                 live();
+                step('flush');
             },
             close(){
                 closed = true;
@@ -117,14 +125,30 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
         kind: 'file',
         getFile: async()=>new File(/** @type {BlobPart[]} */ ([node.data.slice()]), name,
             { lastModified: node.modified }),
-        async createSyncAccessHandle(){
+        ...moves ? {
+            /** Over a file of that name, as Chrome and WebKit do. @param {any} to @param {string} as */
+            async move(to, as){
+                step('move');
+                const over = to.holds.get(as);
+                if (node.locked || over?.locked)
+                {
+                    throw new DOMException(`"${name}" is in use`, 'NoModificationAllowedError');
+                }
+                for (const [key, child] of to.holds)
+                {
+                    child === node && to.holds.delete(key);
+                }
+                to.holds.set(as, node);
+            },
+        } : {},
+        ...sync ? { createSyncAccessHandle: async()=>{
             if (node.locked)
             {
                 throw new DOMException(`"${name}" is in use`, 'NoModificationAllowedError');
             }
             node.locked = true;
             return access(node, name);
-        },
+        } } : {},
         // A page's way of writing a file: refused while a synchronous handle
         // holds it, the whole written as the stream closes.
         async createWritable(){
@@ -138,7 +162,9 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
                 write: async(/** @type {string | Uint8Array} */ data)=>{
                     chunks.push(typeof data === 'string' ? utf8.encode(data) : data);
                 },
+                abort: async()=>{},
                 close: async()=>{
+                    step('stream');
                     const whole = new Uint8Array(chunks.reduce((sum, chunk)=>sum
                         + chunk.length, 0));
                     let at = 0;
@@ -157,6 +183,8 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
     /** @param {DirectoryNode} node @returns {any} */
     const directory = node=>({
         kind: 'directory',
+        /** What it holds, for `move` alone. */
+        holds: node.children,
         /** @param {string} name @param {{ create?: boolean }} [options] */
         async getDirectoryHandle(name, options){
             const found = node.children.get(name);
@@ -183,6 +211,7 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
             {
                 throw new DOMException(`"${name}" does not exist`, 'NotFoundError');
             }
+            found ?? step('create');
             /** @type {FileNode} */
             const child = found ?? { kind: 'file', data: new Uint8Array(0), locked: false,
                 modified: ++clock };
@@ -204,6 +233,7 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity } = {}){
             {
                 throw new DOMException(`"${name}" is in use`, 'NoModificationAllowedError');
             }
+            step('remove');
             node.children.delete(name);
         },
         async *entries(){

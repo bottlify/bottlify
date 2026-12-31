@@ -271,6 +271,55 @@ test('what has no destroy() is counted as made, and as alive until the collector
         assert.equal(kept.length, 5);
     });
 
+for (const named of [true, false])
+{
+    test('what is large and alive is destroyed at once, the largest first,'
+        + ` ${named ? 'named' : 'unnamed'}`, ()=>{
+        /** @type {string[]} */
+        const gone = [];
+        const made = (/** @type {any} */ { label })=>({ destroy: ()=>void gone.push(label) });
+        const { device, held, destroyAll } = trackDevice({ createBuffer: made,
+            createTexture: made }, named);
+        const texture = (/** @type {number} */ side, /** @type {string} */ label)=>
+            device.createTexture({ size: [side, side], format: 'rgba8unorm', usage: 4, label });
+        const buffer = (/** @type {number} */ size, /** @type {string} */ label)=>
+            device.createBuffer({ size, usage: 8, label });
+        const before = texture(128, 'let go of before');
+        const kept = [buffer(1 << 14, 'small'), texture(512, 'large'), buffer(1 << 18, 'middle'),
+            buffer(64, 'a frame\'s')];
+        before.destroy();
+        // Its place is another's now.
+        kept.push(texture(100, 'later'));
+        gone.length = 0;
+        assert.equal(destroyAll(), 4);
+        assert.deepEqual(gone.slice(0, 1), ['large']);
+        assert.deepEqual(gone.slice().sort(), ['large', 'later', 'middle', 'small']);
+        assert.equal(gone.at(-1), 'small');
+        assert.deepEqual([...held], [64, 0], 'the small goes with the device');
+        assert.equal(destroyAll(), 0);
+    });
+}
+
+test('one let go of without destroy() is the collector\'s, whatever the list of those alive',
+    async()=>{
+        setFlagsFromString('--expose-gc');
+        const collect = runInNewContext('gc');
+        const { device, destroyAll } = trackDevice({ createBuffer: ()=>({ destroy(){} }),
+            createTexture: ()=>({ destroy(){} }) }, false);
+        for (let k = 0; k < 3000; k++)
+        {
+            device.createBuffer({ size: 1 << 16, usage: 8 });
+        }
+        for (let look = 0; look < 50; look++)
+        {
+            collect();
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        const kept = device.createBuffer({ size: 1 << 16, usage: 8 });
+        assert.ok(destroyAll() < 100, 'they were taken');
+        assert.ok(kept);
+    });
+
 test('a ledger that names nothing keeps the bytes and the counts, and makes nothing for an object',
     async()=>{
         const shared = { size: 64, usage: 0x8, label: 'one' };

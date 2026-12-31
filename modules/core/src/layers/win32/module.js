@@ -26,6 +26,7 @@ import { createModuleFunctions } from './kernel32/modules.js';
 import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibraries }
     from './kernel32/files.js';
 import { createRichEditControls } from './riched/richedit.js';
+import { CHANGE_WORDS } from '../../system/change-kinds.js';
 import { loadGuestCode } from '../../system/guest-code.js';
 import { Walked } from '../../system/walked.js';
 import { createLazyLibraries } from './lazy-libraries.js';
@@ -53,6 +54,7 @@ import {
     defaultEnvironment, sessionEnvironment, variablesOfWidth,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
+import { createRefusedOpens } from './kernel32/refused-opens.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
@@ -452,6 +454,7 @@ export function createWin32Module(){
     /** Takes this process's windows out of the run's when it ends. */
     let leaveWindows = ()=>{};
     let leaveViews = ()=>{};
+    let leaveChanges = ()=>{};
     /**
      * Takes this process's handle table out of the run's when it ends: the
      * table reaches the whole machine, which the run would otherwise hold for
@@ -1314,12 +1317,29 @@ export function createWin32Module(){
                 copy: (to, from, length)=>memory.copyBytes(to, from, length),
                 giveWord: (handle, row)=>kernel.giveHandleWord(handle, row),
                 // Nor any where the guest has no words to find one by.
-                alone: ()=>!kernel.othersRunning() && handleTable() !== null });
+                alone: ()=>!kernel.othersRunning() && handleTable() !== null,
+                changes: ()=>{
+                    // Raised on the thread that has the volume, so where the memory is the run's.
+                    const bytes = CHANGE_WORDS * 4;
+                    const place = handleTable() !== null && memory.ramInRun()
+                        ? heap.allocate(bytes * 2) : 0;
+                    // In one frame, which it is pinned with: one end of the room or the other.
+                    const next = Math.ceil(place / 0x10000) * 0x10000;
+                    const at = next - place >= bytes ? place : next;
+                    const words = place === 0 ? null : memory.wordsOver(at, bytes);
+                    if (!words)
+                    {
+                        return null;
+                    }
+                    filesystem.lendChanges(processId, words);
+                    leaveChanges = ()=>filesystem.leaveChanges(processId);
+                    return { words, at };
+                } });
             const filesOnly = watchWriters(createVolume(filesystem, config?.fetchBlocks ?? null,
                 memory.outsideFrames, memory.makeRuns), fileRows);
             const handleTable = createHandleTablePlace({ guest, kernel,
                 allocate: bytes=>heap.allocate(bytes), handleWords: config?.handleWords });
-            /** Another process begins, which may share a file of this one's.
+            /** Another process begins, which is handed opens as their pointers stand.
              * @param {any} request */
             const spawned = request=>{
                 fileRows.takeAll();
@@ -1359,6 +1379,9 @@ export function createWin32Module(){
                 {
                     return null;
                 }
+                // Two processes move its pointer, by the host alone.
+                open.window?.leave(open);
+                open.sharesPointer = true;
                 const mine = Object.create(open);
                 mine.node = node;
                 Object.defineProperty(mine, 'position', { enumerable: true,
@@ -2214,13 +2237,7 @@ export function createWin32Module(){
             });
             // Counted by the mapping calls as they go.
             const mappings = { views: 0, waited: 0, failed: 0 };
-            /**
-             * The last opens refused (`refusedOpens`).
-             *
-             * @type {{ path: string, error: number, access: number, share: number,
-             *     disposition: number }[]}
-             */
-            const refusedOpens = [];
+            const refusedOpens = createRefusedOpens(REFUSED_OPENS_KEPT);
             /** Told as the display's size or depth is set. @type {(() => void)[]} */
             const modeListeners = [];
             const tellOne = (/** @type {() => void} */ listener)=>listener();
@@ -4806,13 +4823,7 @@ export function createWin32Module(){
                         handleTable,
                         /** @param {number} bytes @param {import('./kernel32/code-arena.js').Faults} [faults] */
                         allocateCode: (bytes, faults)=>heap.allocateCode(bytes, faults),
-                        openRefused: record=>{
-                            refusedOpens.push(record);
-                            if (refusedOpens.length > REFUSED_OPENS_KEPT)
-                            {
-                                refusedOpens.shift();
-                            }
-                        },
+                        openRefused: refusedOpens.refused,
                         files: volume,
                         // What CreateFile and CreateDirectory were given is
                         // kept as the file's security (advapi32's store).
@@ -7938,9 +7949,7 @@ export function createWin32Module(){
                  * with the error and what was asked: a program that goes silent or
                  * blank where a file of its own failed to open says nothing else.
                  */
-                refusedOpens: ()=>refusedOpens.map(({ path, error, access, share, disposition })=>
-                    `${path}: error ${error}, access 0x${(access >>> 0).toString(16)}, share `
-                    + `${share >>> 0}, disposition ${disposition >>> 0}`),
+                refusedOpens: refusedOpens.lines,
 
                 /**
                  * This process's pipe handles and what is at the other end: a
@@ -8373,6 +8382,8 @@ export function createWin32Module(){
         async dispose(){
             leaveViews();
             leaveViews = ()=>{};
+            leaveChanges();
+            leaveChanges = ()=>{};
             leaveWindows();
             leaveWindows = ()=>{};
             leaveTable();

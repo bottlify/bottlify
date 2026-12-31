@@ -1,0 +1,347 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  How fast is a bundle's block unpacked here: by the engine's own unpacker
+  (modules/core/src/system/inflate.js, its bytes below as they are there) and by the platform's
+  DecompressionStream as the engine used it (a copy in, each piece copied out)? In a worker, over
+  bytes made here that pack as a program's code and as text do, by blocks of 128 and 256 KB, five
+  passes of each by turns. The engine's is kept where it is no more than a third slower. Takes
+  half a minute; opens as a file too. inflate.test.js holds the bytes to the engine's.
+-->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>inflate probe</title>
+<h1>inflate probe</h1>
+<p><code id="agent"></code></p>
+<pre id="out">running, about half a minute
+</pre>
+<script type="text/plain" id="module">
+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
+</script>
+<script type="text/plain" id="work">
+const PASSES = 5;
+/** How long a pass is at least. */
+const PASS_MS = 250;
+const TOTAL = 4 << 20;
+const [FROM, TO, ROOM] = [0x10000, 0x100000, 0x200000];
+const say = text=>postMessage({ text });
+let state = 7;
+const draw = below=>{
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return Math.floor(state / 2 ** 32 * below);
+};
+/** As a program's code packs, to some 45 %: instructions of a few hundred forms, few operands. */
+const code = ()=>{
+    const forms = Array.from({ length: 500 }, ()=>Array.from({ length: 2 + draw(6) },
+        ()=>draw(256)));
+    const out = new Uint8Array(TOTAL);
+    for (let at = 0; at < TOTAL;)
+    {
+        const form = forms[Math.floor(draw(500) * draw(500) / 500)];
+        for (const byte of [...form, ...draw(12) ? [] : [draw(256), draw(16), 0, 0]])
+        {
+            out[at++] = byte;
+        }
+    }
+    return out;
+};
+/** As text packs, to some 28 %. */
+const text = ()=>{
+    const words = Array.from({ length: 1500 }, ()=>Array.from({ length: 2 + draw(8) }, ()=>97 + draw(26)));
+    const out = new Uint8Array(TOTAL);
+    let line = [];
+    for (let at = 0; at < TOTAL;)
+    {
+        // A phrase said before, now and then, as a source says its own again.
+        const phrase = draw(4) && line.length ? line : Array.from({ length: 3 + draw(6) },
+            ()=>[...words[Math.floor(draw(1500) * draw(1500) / 1500)], 32]).flat();
+        line = draw(3) ? phrase : [];
+        for (const byte of phrase)
+        {
+            out[at++] = byte;
+        }
+    }
+    return out;
+};
+const through = async(stream, bytes)=>{
+    const writer = stream.writable.getWriter();
+    writer.write(bytes).catch(()=>{});
+    writer.close().catch(()=>{});
+    return new Uint8Array(await new Response(stream.readable).arrayBuffer());
+};
+/** `system/recode.js` as the bundle's thread called it: the packed copied out, the pieces in. */
+const platform = async(all, packed, length)=>{
+    const stream = new DecompressionStream('deflate-raw');
+    const writer = stream.writable.getWriter();
+    writer.write(all.slice(FROM, FROM + packed)).catch(()=>{});
+    writer.close().catch(()=>{});
+    const reader = stream.readable.getReader();
+    const into = all.subarray(TO, TO + length);
+    let at = 0;
+    for (let piece = await reader.read(); !piece.done; piece = await reader.read())
+    {
+        into.set(piece.value, at);
+        at += piece.value.length;
+    }
+    return at;
+};
+const instance = bytes=>{
+    const linked = shared=>{
+        const memory = new WebAssembly.Memory({ initial: 64, maximum: 65536, ...shared ? { shared } : {} });
+        return { memory, inflate: new WebAssembly.Instance(new WebAssembly.Module(bytes),
+            { env: { memory, __memory_base: 0, __table_base: 0 } }).exports.inflate };
+    };
+    try
+    {
+        return { ...linked(true), kind: 'shared memory' };
+    }
+    catch {
+        // A page opened as a file may have none: the same code over a memory that is not. Its
+        // import says so in a byte, after the names and the kind.
+        const name = [...'memory'].map(c=>c.charCodeAt(0));
+        const at = bytes.findIndex((_, k)=>name.every((c, i)=>bytes[k + i] === c)
+            && bytes[k + 6] === 2 && bytes[k + 7] === 3);
+        bytes[at + 7] = 1;
+        return { ...linked(false), kind: 'memory of its own, no shared one here' };
+    }
+};
+const median = all=>all.sort((a, b)=>a - b)[all.length >> 1];
+
+onmessage = async({ data })=>{
+    try
+    {
+        const { memory, inflate, kind } = instance(Uint8Array.from(atob(data), c=>c.charCodeAt(0)));
+        const all = new Uint8Array(memory.buffer);
+        say(`over a ${kind}; MB/s of what is unpacked, the median of ${PASSES} passes, and each`);
+        const verdicts = [];
+        for (const [name, made] of [['code', code()], ['text', text()]])
+        {
+            for (const size of [128 << 10, 256 << 10])
+            {
+                const blocks = [];
+                for (let at = 0; at < TOTAL; at += size)
+                {
+                    blocks.push(await through(new CompressionStream('deflate-raw'),
+                        made.slice(at, at + size)));
+                }
+                const ours = async packed=>inflate(FROM, packed, TO, size, ROOM) | 0;
+                const theirs = packed=>platform(all, packed, size);
+                const pass = async unpack=>{
+                    let done = 0;
+                    const began = performance.now();
+                    while (performance.now() - began < PASS_MS)
+                    {
+                        for (const block of blocks)
+                        {
+                            all.set(block, FROM);
+                            if (await unpack(block.length) !== size)
+                            {
+                                throw new Error('unpacked to another length');
+                            }
+                            done += size;
+                        }
+                    }
+                    return done / 2 ** 20 / (performance.now() - began) * 1000;
+                };
+                for (const unpack of [ours, theirs])
+                {
+                    all.fill(0, TO, TO + size);
+                    all.set(blocks[1], FROM);
+                    await unpack(blocks[1].length);
+                    if (made.subarray(size, 2 * size).some((byte, k)=>byte !== all[TO + k]))
+                    {
+                        throw new Error('unpacked to other bytes');
+                    }
+                }
+                await pass(ours);
+                await pass(theirs);
+                const [mine, its] = [[], []];
+                for (let k = 0; k < PASSES; k++)
+                {
+                    mine.push(await pass(ours));
+                    its.push(await pass(theirs));
+                }
+                const [engine, browser] = [median(mine), median(its)];
+                const packed = blocks.reduce((sum, { length })=>sum + length, 0) / TOTAL;
+                const list = one=>one.map(rate=>rate.toFixed(0)).join(' ');
+                verdicts.push(engine / browser);
+                say(`${name} by ${size >> 10} KB, packed to ${(packed * 100).toFixed(0)} %: engine ${
+                    engine.toFixed(0)} (${list(mine)}), platform ${browser.toFixed(0)} (${list(its)}): ${
+                    (engine / browser).toFixed(2)} of the platform's`);
+            }
+        }
+        const worst = Math.min(...verdicts);
+        say(`worst ${worst.toFixed(2)}: ${worst >= 2 / 3 ? 'the engine\'s is kept (0.67 or more)'
+            : 'TOO SLOW, under 0.67: the platform\'s stays'}`);
+    }
+    catch (e){
+        say(`FAILED: ${e.message}`);
+    }
+    postMessage({ done: true });
+};
+</script>
+<script>
+const out = document.getElementById('out');
+document.getElementById('agent').textContent = navigator.userAgent;
+const worker = new Worker(URL.createObjectURL(new Blob([document.getElementById('work').textContent],
+    { type: 'text/javascript' })));
+worker.onmessage = ({ data })=>{
+    if (data.done)
+    {
+        document.title = 'inflate probe: done';
+        return;
+    }
+    out.textContent += `${data.text}\n`;
+};
+worker.onerror = e=>{
+    out.textContent += `FAILED: ${e.message}\n`;
+    document.title = 'inflate probe: failed';
+};
+worker.postMessage(document.getElementById('module').textContent.replace(/\s/g, ''));
+</script>
+</html>
