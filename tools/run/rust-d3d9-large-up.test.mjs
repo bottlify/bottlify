@@ -45,7 +45,7 @@ function fixture(t){
 
 test('large UP issues one draw, keeps the fixed arena and releases the temporary allocation', t=>{
     const { gpu, d } = fixture(t);
-    const input = d.rustQueries.input;
+    const input = d.countedBy.input;
     const initial = input.buffer.byteLength;
     assert.equal(input.length, 1 << 20);
     const draws = [];
@@ -53,7 +53,7 @@ test('large UP issues one draw, keeps the fixed arena and releases the temporary
     {
         const first = gpu.calls.length;
         paint(d, scene, true);
-        d.rustQueries.flush();
+        d.countedBy.flush();
         const calls = gpu.calls.slice(first);
         const temporary = calls.filter(c=>c.op === 'createBuffer' && c.descriptor.mappedAtCreation);
         const expected = scene.name.startsWith('inline') ? 0 : 1;
@@ -68,7 +68,7 @@ test('large UP issues one draw, keeps the fixed arena and releases the temporary
             assert.ok(submit >= 0 && end > submit);
         }
         assert.equal(calls.filter(c=>c.op === 'draw' || c.op === 'drawIndexed').length, 1);
-        assert.equal(input, d.rustQueries.input);
+        assert.equal(input, d.countedBy.input);
         assert.equal(input.buffer.byteLength, initial);
         draws.push(scene.name);
     }
@@ -143,7 +143,7 @@ test('a failed large vertex copy releases the map and leaves subsequent draws us
     assert.ok(temp.createBuffer.destroyed);
     assert.ok(!calls.some(c=>['draw', 'drawIndexed', 'submit', 'writeBuffer'].includes(c.op)));
     paint(d, largeScenes().at(-1), true);
-    d.rustQueries.flush();
+    d.countedBy.flush();
     assert.equal(d.diagnostics().rustD3D9.draws, 1);
     assert.deepEqual(gpu.errors, []);
 });

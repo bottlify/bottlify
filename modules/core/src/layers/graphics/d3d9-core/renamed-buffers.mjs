@@ -12,9 +12,11 @@
  * again once the submit has gone.
  */
 
-/** Bytes copied for it in one submit, and bytes of old buffers kept to be given out again. */
+/** Bytes copied for it in one submit, bytes of old buffers kept to be given out again, and for
+ * how many submits nobody asks for one. */
 const COPIED_A_SUBMIT = 16 << 20;
 const KEPT = 32 << 20;
+const ASKED_WITHIN = 60;
 
 export class RenamedBuffers {
     /** @param {any} device @param {Record<string, number>} stats
@@ -27,8 +29,11 @@ export class RenamedBuffers {
         this.old = [];
         /** @type {any[]} */
         this.spent = [];
-        /** Free, the longest so first. @type {any[]} */
+        /** Free, the longest so first, and at which submit each was freed. @type {any[]} */
         this.free = [];
+        /** @type {number[]} */
+        this.freedAt = [];
+        this.submits = 0;
         this.freeBytes = 0;
         this.copied = 0;
     }
@@ -65,18 +70,31 @@ export class RenamedBuffers {
 
     /** @param {number} size @param {number} usage */
     taken(size, usage){
-        const at = this.free.findIndex(one=>one.size === size && one.usage === usage);
+        // The last freed: the ones past what is in use then grow old.
+        let at = this.free.length - 1;
+        while (at >= 0 && (this.free[at].size !== size || this.free[at].usage !== usage))
+        {
+            at--;
+        }
         if (at < 0)
         {
             return null;
         }
         this.freeBytes -= size;
+        this.freedAt.splice(at, 1);
         return this.free.splice(at, 1)[0];
     }
 
     /** A buffer the program let go of while kept draws read it. @param {any} buffer */
     retire(buffer){
         this.old.push(buffer);
+    }
+
+    /** One no kept draw reads, free at once. @param {any} buffer */
+    release(buffer){
+        this.free.push(buffer);
+        this.freedAt.push(this.submits);
+        this.freeBytes += buffer.size;
     }
 
     /** One of a single use, by a kept copy. @param {any} buffer */
@@ -89,15 +107,16 @@ export class RenamedBuffers {
         {
             this.spent.pop().destroy();
         }
-        for (const buffer of this.old)
+        this.submits++;
+        for (let k = 0; k < this.old.length; k++)
         {
-            this.free.push(buffer);
-            this.freeBytes += buffer.size;
+            this.release(this.old[k]);
         }
         this.old.length = this.copied = 0;
-        while (this.freeBytes > KEPT)
+        while (this.freeBytes > KEPT || this.freedAt[0] < this.submits - ASKED_WITHIN)
         {
             const buffer = this.free.shift();
+            this.freedAt.shift();
             this.freeBytes -= buffer.size;
             buffer.destroy();
         }
@@ -109,6 +128,6 @@ export class RenamedBuffers {
         {
             buffer.destroy();
         }
-        this.free.length = this.freeBytes = 0;
+        this.free.length = this.freedAt.length = this.freeBytes = 0;
     }
 }

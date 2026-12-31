@@ -11,9 +11,9 @@ import { commandSlot } from '../../d3d9/commands.js';
  * GPU backend. Rust sends only the bindings that survive a batch, renames
  * and scene transitions. Pure getters run on the recording side.
  *
- * @param {any} device
+ * @param {any} device @param {number} [api] @param {any} [resolve]
  */
-export function bindings(device){
+export function bindings(device, api = 9, resolve = null){
     /** @type {any[]} */
     const setters = [];
     /** @param {string} name @param {any} call */
@@ -36,6 +36,44 @@ export function bindings(device){
     bind('BeginScene', ()=>BeginScene.call(device));
     bind('EndScene', ()=>EndScene.call(device));
     bind('Buffer.Rename', (/** @type {any} */ obj, /** @type {number} */ address)=>obj.Rename(address));
+    if (api === 8)
+    {
+        setters[256] = (/** @type {any} */ buffer, id = 0, i = 0, stride = 0)=>{
+            device.stateBlocks.get(id).streams.set(i, { buffer, stride });
+            return 0;
+        };
+        setters[257] = (/** @type {any} */ texture, id = 0, i = 0)=>{
+            device.stateBlocks.get(id).textures.set(i, texture);
+            return 0;
+        };
+        setters[258] = (/** @type {any} */ buffer, id = 0,
+            /** @type {any} */ _i, base = 0)=>
+        {
+            device.stateBlocks.get(id).indices = { buffer, base };
+            return 0;
+        };
+    }
+    if (api !== 9)
+    {
+        // A vertex format is part of each version 7 draw. The shader handles
+        // and the index base of version 8 belong to the older COM interface.
+        bind('SetFVF', api === 7 ? ()=>0
+            : (/** @type {any} */ _, /** @type {number} */ v)=>SetVertexShader.call(device, v));
+        bind('SetStreamSource', (/** @type {any} */ o, /** @type {number} */ i,
+            /** @type {number} */ _, /** @type {number} */ stride)=>
+            SetStreamSource.call(device, i, o, stride));
+        bind('SetVertexShader', (/** @type {any} */ _, /** @type {number} */ handle)=>
+            SetVertexShader.call(device, handle));
+        bind('SetPixelShader', (/** @type {any} */ _, /** @type {number} */ handle)=>
+            SetPixelShader.call(device, handle));
+        bind('SetIndices', (/** @type {any} */ o, /** @type {number} */ base)=>
+            SetIndices.call(device, o, base));
+        bind('SetRenderTarget', (/** @type {any} */ color,
+            /** @type {number} */ _, /** @type {number} */ depth,
+            /** @type {number} */ _b, /** @type {any} */ _c, /** @type {any} */ objects)=>
+            SetRenderTarget.call(device, color, objects[depth]));
+        bind('SetDepthStencilSurface', ()=>0);
+    }
     // Reuse two scratch regions. The COM texture merges each into its pending
     // UpdateTexture region synchronously, including repeated marks in one batch.
     const rect = { left: 0, top: 0, right: 0, bottom: 0 };
@@ -56,6 +94,28 @@ export function bindings(device){
         return obj.AddDirtyBox(readArea(box, words, at));
     });
 
+    /** @param {any} objects @param {number} index */
+    function object(objects, index){
+        if (index === 0xffffffff || index === 0x80000000)
+        {
+            return null;
+        }
+        if (resolve && index >= 0x80000000)
+        {
+            const owner = resolve(index & 0x7fffffff);
+            if (!owner)
+            {
+                throw new Error('Missing captured resource');
+            }
+            return owner;
+        }
+        if (index >= objects.length)
+        {
+            throw new Error('D3D9 COM reference out of bounds');
+        }
+        return objects[index] ?? null;
+    }
+
     return function apply(/** @type {any} */ words, /** @type {number} */ head, /** @type {any} */ objects){
         const count = words[head];
         const from = head+1;
@@ -68,21 +128,14 @@ export function bindings(device){
             for (; held < end; held += 5)
             {
                 const index = words[held+1];
-                if (index !== 0xffffffff && index >= objects.length)
-                {
-                    throw new Error('D3D9 COM reference out of bounds');
-                }
-                if (index !== 0xffffffff)
-                {
-                    objects[index]?.hold?.();
-                }
+                object(objects, index)?.hold?.();
             }
             for (let at = from; at < end; at += 5)
             {
                 const slot = words[at];
                 const index = words[at+1];
-                const result = setters[slot](index === 0xffffffff ? null : objects[index] ?? null,
-                    words[at+2], words[at+3], words[at+4], words);
+                const result = setters[slot](object(objects, index),
+                    words[at+2], words[at+3], words[at+4], words, objects);
                 if (result !== 0)
                 {
                     throw new Error('D3D9 COM slot ' + slot + ' failed with ' + result);
@@ -94,10 +147,7 @@ export function bindings(device){
             for (let at = from; at < held; at += 5)
             {
                 const index = words[at+1];
-                if (index !== 0xffffffff)
-                {
-                    objects[index]?.letGo?.();
-                }
+                object(objects, index)?.letGo?.();
             }
         }
         return count;

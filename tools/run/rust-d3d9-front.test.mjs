@@ -91,7 +91,7 @@ test('front conversion handles rows longer than the existing texel scratch', t=>
     const width=65540, source=65537;
     const dest=new Uint8Array(4*width*2), data=new Uint8Array(4*source);
     data.fill(32);
-    rust.rustQueries.writeFront({ width: source, height: 1, data },
+    rust.countedBy.writeFront({ width: source, height: 1, data },
         { setBytes: (/** @type {number} */ at, /** @type {any} */ bytes)=>dest.set(bytes, at) }, 0,
         width, 2);
     for (let i=0;i<dest.length;i+=4)

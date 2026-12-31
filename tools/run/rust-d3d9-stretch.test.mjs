@@ -14,6 +14,8 @@ import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/command
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { D3DFMT, D3DERR_INVALIDCALL, D3DRS, D3DUSAGE }
     from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { createHere }
+    from '../../modules/core/src/layers/graphics/d3d9-core/live/twin.fixture.mjs';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
@@ -138,9 +140,9 @@ for (const path of ['JS', 'Rust'])
     });
 }
 
-test('Rust StretchRect refuses two handles to the same RGBA16F mip', t=>{
-    const { gpuDevice } = setup();
-    const rust = createProbeSync(gpuDevice, wasm, 8, 8);
+test('Rust StretchRect within one RGBA16F mip reads what was there before', t=>{
+    const { gpuDevice, gpu } = setup();
+    const rust = createHere(gpuDevice, 8, 8, {});
     t.after(()=>rust.destroy());
     rust.createTexture(21, 8, 8, 2, D3DUSAGE.RENDERTARGET, D3DFMT.A16B16G16R16F, 0);
     rust.getSurfaceLevel(22, 21, 0);
@@ -148,5 +150,12 @@ test('Rust StretchRect refuses two handles to the same RGBA16F mip', t=>{
     new Uint32Array(rust.input.buffer, rust.input.byteOffset, 15).set([
         commandSlot('StretchRect'), 60, 22, 0, 23, 1, 2, 0, 0, 0, 0, 0, 0, 4, 4,
     ]);
-    assert.throws(()=>rust.replay(60), /D3D9 error -2/);
+    assert.equal(rust.replay(60), 1);
+    rust.flush();
+    const [copy] = gpu.of('copyTextureToTexture');
+    assert.equal(copy.source.mipLevel, 0);
+    assert.notEqual(copy.destination.texture, copy.source.texture);
+    const read = gpu.of('createBindGroup').at(-1).descriptor.entries[0].resource;
+    assert.equal(read.texture, copy.destination.texture);
+    assert.deepEqual(gpu.errors, []);
 });

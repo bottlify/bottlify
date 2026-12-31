@@ -34,8 +34,8 @@ export function constantLimit(name){
 }
 export const individual = [...simple, ...constants];
 
-/** @param {any} probe @param {any} [identify] */
-export function packets(probe, identify){
+/** @param {any} probe @param {any} [identify] @param {any} [legacy] */
+export function packets(probe, identify, legacy){
     /** @type {any[]} */
     const refs = [];
     /** @type {any[]} */
@@ -62,8 +62,11 @@ export function packets(probe, identify){
         }
         // The command area survives memory.grow. Resolve objects directly
         // into the module's ID table without a resizable JS staging array.
-        putBytes(dst, 0, records, from, n);
-        return probe.replay(n, objects, identify);
+        if (records !== dst || from)
+        {
+            putBytes(dst, 0, records, from, n);
+        }
+        return probe.replay(n, objects, identify, legacy?.api);
     }
     /** @param {any} name @param {any} a */
     function single(name, a){
@@ -72,7 +75,8 @@ export function packets(probe, identify){
         // MultiplyTransform is a direct-only COM method. Its payload matches
         // SetTransform, but keep its own slot so Rust reads the current matrix.
         const transformCall = name === 'SetTransform' || name === 'MultiplyTransform';
-        const spec = COMMANDS[transformCall ? 'SetTransform' : name];
+        const old = legacy?.set.COMMANDS[name];
+        const spec = old ?? COMMANDS[transformCall ? 'SetTransform' : name];
         if (!simple.has(name) && !constants.has(name) && name !== 'SetSoftwareVertexProcessing')
         {
             throw new Error('Unsupported individual D3D9 call ' + name);
@@ -91,7 +95,7 @@ export function packets(probe, identify){
             cached = input;
         }
         const dst = words;
-        dst[0] = commandSlot(name);
+        dst[0] = old ? legacy.set.commandSlot(name) : commandSlot(name);
         let count = 2 + spec.args;
         if (name === 'DrawPrimitiveUP' || name === 'DrawIndexedPrimitiveUP')
         {
@@ -243,6 +247,10 @@ export function packets(probe, identify){
             }
         }
         dst[1] = count*4;
+        if (old)
+        {
+            return probe.replay(count * 4, refs, undefined, legacy.api);
+        }
         return probe.replayDirect ? probe.replayDirect(count*4, refs) : probe.replay(count*4, refs);
     }
     return { send, single, objects: direct };

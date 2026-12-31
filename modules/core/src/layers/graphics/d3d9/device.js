@@ -734,7 +734,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
  * @property {(device: any, guest: any, model: any, ...args: any[]) => number} [processRecorded]
  *     Optional synchronous vertex processor for a device recording for a worker.
- * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
+ * @property {(buffer: any, from: number, to: number) => boolean | void} [drawsFrom]
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
  *     device that records for one drawing elsewhere, which has to be sent
  *     what the program wrote there after the unlock.
@@ -2391,7 +2391,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             services.updatesFrom?.(from, (rows - 1) * fromPitch + rowBytes);
             pictures.drew(update.written[k]);
         }
-        renderer?.takeFrom?.(update);
+        // Who draws: another core (`d3d9-core`), or its own renderer.
+        (/** @type {any} */ (device).drawnBy ?? renderer)?.takeFrom?.(update);
     };
 
     /**

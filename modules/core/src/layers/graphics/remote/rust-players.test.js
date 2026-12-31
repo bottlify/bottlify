@@ -31,7 +31,7 @@ async function brought(rust, api, { pointerSize = 4, fails = false } = {}){
     const linking = linkedGraphics(await lendingOver(1 << 20));
     /** @type {string[]} */
     const loaded = [];
-    const parts = Object.fromEntries(['opengl', 'd3d9'].map(name=>[name, async()=>{
+    const parts = Object.fromEntries(['opengl', 'd3d7', 'd3d8', 'd3d9'].map(name=>[name, async()=>{
         loaded.push(name);
         if (fails)
         {
@@ -63,10 +63,12 @@ test('nothing of the Rust is loaded unless it is asked for, of an API that has i
     assert.deepEqual(await brought(undefined, 'opengl'), { loaded: [], said: [] });
     assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
     assert.deepEqual(await brought('direct3d9', 'opengl'), { loaded: [], said: [] });
-    assert.deepEqual(await brought(true, 'd3d8'), { loaded: [], said: [] });
+    assert.deepEqual(await brought('direct3d9', 'd3d8'), { loaded: [], said: [] });
 });
 
 test('asked for, it is loaded once, as a library is brought', async()=>{
+    assert.deepEqual(await brought(true, 'd3d7'), { loaded: ['d3d7'], said: [] });
+    assert.deepEqual(await brought(true, 'd3d8'), { loaded: ['d3d8'], said: [] });
     assert.deepEqual(await brought(true, 'opengl'), { loaded: ['opengl'], said: [] });
     assert.deepEqual(await brought('direct3d9', 'd3d9'), { loaded: ['d3d9'], said: [] });
 });

@@ -16,6 +16,7 @@ mod bytecode;
 mod com;
 mod declarations;
 mod fixed;
+mod legacy;
 mod process;
 mod regions;
 mod stages;
@@ -226,6 +227,22 @@ pub unsafe extern "C" fn numeric_state(table: u32, slot: u32, kind: usize) -> f6
         3 if slot < 16 => DEVICE.frequency[slot as usize] as f64,
         4 if kind < 6 => DEVICE.view[kind] as f64,
         5 if kind < 4 => DEVICE.scissor[kind] as f64,
+        6 if kind < N_RS => n.render[kind] as f64,
+        7 | 8 if slot < 8 && kind < 33 => {
+            let k = if table == 7 && kind == 12 { 13 } else { kind as u32 };
+            if let Some(key) = legacy::sampler(k) {
+                let v = n.samplers[slot as usize][key as usize];
+                let value = match (table, key, v) {
+                    (7, 5, 3) => 5,
+                    (7, 5, 4 | 5) => v - 1,
+                    (7, 7, _) => v.wrapping_add(1),
+                    _ => v,
+                };
+                value as f64
+            } else {
+                n.stages[slot as usize][kind] as f64
+            }
+        }
         _ => -1.,
     }
 }
@@ -283,6 +300,8 @@ struct State {
     clip: bool,
     scene: bool,
     fvf_width: u32,
+    index_base: u32,
+    world_normals: bool,
     vb: usize,
     streams: [(usize, u32, u32); 15],
     frequency: [u32; 16],
@@ -313,6 +332,8 @@ impl State {
             clip: false,
             scene: false,
             fvf_width: 0,
+            index_base: 0,
+            world_normals: false,
             vb: 0,
             streams: [(0, 0, 0); 15],
             frequency: [1; 16],
@@ -633,7 +654,39 @@ struct Batch<'a> {
     played: bool,
     refused: [u32; 6],
     mixed_refusal: bool,
+    captured: bool,
     undrawn: u32,
+}
+/// One-pixel points, in the two bits a list leaves of a strip's index format.
+const POINTS: u32 = 3 << 2;
+/// What a draw goes as where WebGPU has no such primitive: the topology of its list and a
+/// triangle's indices in it. A fill mode is one too, an edge or a corner at a time.
+fn listed(primitive: u32, render: &[u32; N_RS]) -> Option<(u32, usize)> {
+    match (primitive, render[FILLMODE as usize]) {
+        (4..=6, 1) => Some((POINTS, 3)),
+        (4..=6, 2) => Some((0, 6)),
+        (6, _) => Some((2, 3)),
+        (5, _) if render[SHADEMODE as usize] == 1 => Some((2, 3)),
+        _ => None,
+    }
+}
+// The vertices of one primitive of a draw, a line's second twice; none where one is not there.
+fn corners(primitive: u32, as_listed: bool, i: usize,
+    index_at: impl Fn(usize) -> Option<u32>) -> Option<[u32; 3]> {
+    // Match putList in the JS renderer. Keep D3D's provoking vertex first,
+    // including odd strip triangles, without changing winding or source data.
+    let [a, b, c] = match primitive {
+        2 => [2 * i, 2 * i + 1, 2 * i + 1],
+        3 => [i, i + 1, i + 1],
+        4 => [3 * i, 3 * i + 1, 3 * i + 2],
+        5 => {
+            let odd = i & 1;
+            [i, i + 1 + odd, i + 2 - odd]
+        }
+        _ if as_listed => [i + 1, i + 2, 0],
+        _ => [0, i + 1, i + 2],
+    };
+    Some([index_at(a)?, index_at(b)?, index_at(c)?])
 }
 fn shape(pt: u32, n: usize) -> Checked<(u32, usize)> {
     if n == 0 || n > 0x0fff_ffff {
@@ -975,6 +1028,15 @@ impl Batch<'_> {
                 &[16, 8, 0, 24].map(|shift| (((color >> shift) & 255u32) as f32 / 255.0).to_bits()),
             );
         }
+        if self.state.world_normals {
+            self.tail[at + 23] |= 8;
+        }
+        let key = |slot: usize| -> Checked<u32> {
+            if self.numeric.render[41] == 0 || b.textures[slot] == 0 {
+                return Ok(0);
+            }
+            Ok(textures::lookup(b.textures[slot])?.key)
+        };
         let mut world_view = fog;
         if textured || points {
             let decl = if b.declaration != 0 {
@@ -1052,7 +1114,8 @@ impl Batch<'_> {
                     self.tail[at..at + 12].copy_from_slice(&[
                         b.samplers[i] & !(1 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
                         if bias.is_finite() { bias.to_bits() } else { 0 },
-                        mirror, bump, prev[22], prev[23], prev[7], prev[8], prev[9], prev[10],
+                        mirror | key(i)?, bump, prev[22], prev[23],
+                        prev[7], prev[8], prev[9], prev[10],
                     ]);
                 }
             }
@@ -1075,7 +1138,7 @@ impl Batch<'_> {
                 t[11],
                 if b.textures[first] == 0 { 0 } else { textures::lookup(b.textures[first])?.lod },
                 if bias.is_finite() { bias.to_bits() } else { 0 },
-                mirror,
+                mirror | key(first)?,
                 t[28],
             ]);
             if second {
@@ -1104,7 +1167,7 @@ impl Batch<'_> {
                     0,
                     if b.textures[next] == 0 { 0 } else { textures::lookup(b.textures[next])?.lod },
                     if bias.is_finite() { bias.to_bits() } else { 0 },
-                    mirror,
+                    mirror | key(next)?,
                     0,
                 ]);
             }
@@ -1252,6 +1315,11 @@ impl Batch<'_> {
     }
     fn geometry(&mut self, a: &[u32], args_at: usize, indexed: bool, external: usize,
         refused: bool) -> Checked<()> {
+        let args = if indexed { 8 } else { 4 };
+        self.geometry_data(a, args_at, indexed, external, refused, a.get(args..).ok_or(INVALID)?)
+    }
+    fn geometry_data(&mut self, a: &[u32], args_at: usize, indexed: bool, external: usize,
+        refused: bool, data: &[u32]) -> Checked<()> {
         let s = self.state;
         let programmable =
             self.stages.active_vertex() != 0 || (self.stages.ps.id != 0 && s.custom_transformed());
@@ -1297,10 +1365,9 @@ impl Batch<'_> {
             return Err(INVALID);
         }
         let (mut topology, vertices) = shape(a[0], n)?;
-        let flat = self.numeric.render[SHADEMODE as usize] == 1;
-        let list = a[0] == 6 || (flat && a[0] == 5);
-        if list {
-            topology = 2;
+        let list = listed(a[0], &self.numeric.render);
+        if let Some((as_list, _)) = list {
+            topology = as_list;
         }
         let mut format = if !indexed {
             0
@@ -1317,11 +1384,10 @@ impl Batch<'_> {
         } else {
             vertices
         };
-        let data = &a[args..];
         // The ring copies at most 16 KiB per UP draw. Larger calls come
         // through the direct host path as one standalone record, bounded
         // by capacity() and the same vertex and index checks below.
-        let standalone = args_at == 2 && a.len() + 2 == self.base;
+        let standalone = args_at == 2 && args + data.len() + 2 == self.base;
         if external != 0 {
             // Only the indices were copied into the command. Validate the
             // complete borrowed vertex span before allowing a GPU allocation.
@@ -1353,9 +1419,9 @@ impl Batch<'_> {
         }
         self.state.bindings.instances = 1;
         // D3D9 accepts 0xffff as a strip vertex, WebGPU uint16 restarts.
-        let widen = !list && topology & 1 != 0 && format == 1 && reach > 65535
+        let widen = list.is_none() && topology & 1 != 0 && format == 1 && reach > 65535
             && (0..vertices).any(|i| index_at(i) == 65535);
-        let indices = if list { 3 * n } else if widen { vertices } else { 0 };
+        let indices = if let Some((_, each)) = list { each * n } else if widen { vertices } else { 0 };
         // Among other calls the data goes beside the uniforms: sent from where
         // it lies, it would take the calls after it along.
         let moved = external == 0 && !standalone;
@@ -1367,7 +1433,7 @@ impl Batch<'_> {
             self.tail[to..to + data.len()].copy_from_slice(data);
             start
         } else {
-            if external == 0 || (indexed && !list && !widen) {
+            if external == 0 || (indexed && list.is_none() && !widen) {
                 self.upload_from = self.upload_from.min(args_at + args);
             }
             args_at + args
@@ -1375,9 +1441,8 @@ impl Batch<'_> {
         let vertex = if external != 0 { 0 } else { (at + index_words) * 4 };
         let mut index = if indexed { at * 4 } else { 0 };
         let mut count = vertices;
-        if list {
-            count = n * 3;
-            index = self.triangle_list(a[0], flat, n, index_at)?;
+        if let Some((_, each)) = list {
+            (index, count) = self.list(a[0], each, n, |i| Some(index_at(i)))?;
             format = 2;
         } else if widen {
             let start = self.reserve(count, 1)?;
@@ -1389,31 +1454,39 @@ impl Batch<'_> {
         }
         self.queue(topology, step, vertex, index, format, count, 0, 0, 0, 0)
     }
-    fn triangle_list(
+    // A draw's primitives as the list that says them, `each` indices for one: where it lies and
+    // how many there are. A primitive with a vertex that is not there (None) is no part of it.
+    fn list(
         &mut self,
         primitive: u32,
-        flat: bool,
+        each: usize,
         n: usize,
-        index_at: impl Fn(usize) -> u32,
-    ) -> Checked<usize> {
-        // Match putList in the JS renderer. Keep D3D's provoking vertex first,
-        // including odd strip triangles, without changing winding or source data.
-        let start = self.reserve(3 * n, 1)?;
+        index_at: impl Fn(usize) -> Option<u32>,
+    ) -> Checked<(usize, usize)> {
+        let as_listed = self.as_listed();
+        let start = self.reserve(each * n, 1)?;
+        let mut count = 0;
         for i in 0..n {
-            let order = if primitive == 5 {
-                let odd = i & 1;
-                [i, i + 1 + odd, i + 2 - odd]
-            } else if flat {
-                [i + 1, i + 2, 0]
-            } else {
-                [0, i + 1, i + 2]
-            };
-            let at = start - self.base + 3 * i;
-            self.tail[at..at + 3].copy_from_slice(&order.map(&index_at));
+            let Some(one) = corners(primitive, as_listed, i, &index_at) else { continue };
+            let [a, b, c] = one;
+            let all = [a, b, b, c, c, a];
+            let at = start - self.base + count;
+            self.tail[at..at + each].copy_from_slice(match each {
+                6 => &all,
+                2 => &all[..2],
+                _ => &one,
+            });
+            count += each;
         }
-        Ok(start * 4)
+        self.cursor = start + count;
+        Ok((start * 4, count))
+    }
+    fn as_listed(&self) -> bool {
+        let render = &self.numeric.render;
+        render[SHADEMODE as usize] == 1 || matches!(render[FILLMODE as usize], 1 | 2)
     }
     fn fetch(&mut self, owner: usize, slot: usize, lo: usize, hi: usize) -> Checked<()> {
+        self.buffers.note(slot, lo, hi);
         // The validation pass populated and flushed the buffer mirrors.
         if !self.emitting && unsafe { READ_BUFFER } {
             self.buffers.read(&mut self.reads, owner, slot, lo, hi)?;
@@ -1441,11 +1514,7 @@ impl Batch<'_> {
         let indexed = a.len() == 6;
         let n = a[a.len() - 1] as usize;
         let (mut topology, vertices) = shape(a[0], n)?;
-        let flat = self.numeric.render[SHADEMODE as usize] == 1;
-        let list = a[0] == 6 || (flat && a[0] == 5);
-        if list {
-            topology = 2;
-        }
+        let mut list = listed(a[0], &self.numeric.render);
         // Split the binding into a byte remainder and a whole-vertex bias. The
         // latter can cancel a negative signed BaseVertexIndex on an indexed draw.
         let widths = if s.bindings.declaration != 0 {
@@ -1502,6 +1571,8 @@ impl Batch<'_> {
                 (slot, s.stride, bias, offset, available)
             };
         let (min, max);
+        // The vertices an indexed draw names, from the least to the greatest.
+        let mut names = (0, 0);
         let (mut ib, mut format, mut first, mut base, widen) = if indexed {
             let index_slot = self.physical(s.ib)?;
             let buf = self.buffers.bound(index_slot)?;
@@ -1518,14 +1589,16 @@ impl Batch<'_> {
             let (lo, hi) = unsafe { buf.bounds(start, end) };
             let first_vertex = lo as i64 + base as i64;
             let last_vertex = hi as i64 + base as i64;
-            if first_vertex < 0 || last_vertex >= available as i64 {
+            names = (first_vertex, last_vertex);
+            // Of a draw that names a vertex past the end the other primitives are drawn (below).
+            if last_vertex < 0 || first_vertex >= available as i64 {
                 return Err(INVALID);
             }
             // D3D9 treats 0xffff as a vertex. In a WebGPU uint16 strip it
             // restarts the primitive, so widen just the affected draw.
             let widen = topology & 1 != 0 && buf.format == 1 && hi == u16::MAX as u32;
-            min = first_vertex as usize;
-            max = last_vertex as usize;
+            min = first_vertex.max(0) as usize;
+            max = last_vertex.min(available as i64 - 1) as usize;
             (index_slot, buf.format, a[4], base, widen)
         } else {
             let start = a[1].checked_add(bias).ok_or(INVALID)?;
@@ -1559,6 +1632,8 @@ impl Batch<'_> {
             return Err(INVALID);
         }
         self.state.bindings.instances = instances;
+        // How many vertices every stream has.
+        let mut fed = available;
         for (stream, &width) in widths.iter().enumerate().skip(1) {
             if width == 0 {
                 continue;
@@ -1596,9 +1671,16 @@ impl Batch<'_> {
             } else {
                 (min, max)
             };
-            let end = (last as u64) * stride as u64 + start as u64 + width as u64;
+            let mut end = (last as u64) * stride as u64 + start as u64 + width as u64;
             if end > buffer.length as u64 {
-                return Err(INVALID);
+                let from = start as u64 + first as u64 * stride as u64;
+                if !indexed || per_instance || from + width as u64 > buffer.length as u64 {
+                    return Err(INVALID);
+                }
+                end = buffer.length as u64;
+            }
+            if !per_instance {
+                fed = fed.min(1 + (buffer.length - start as usize - width as usize) / stride as usize);
             }
             self.fetch(
                 owner,
@@ -1609,23 +1691,35 @@ impl Batch<'_> {
             self.state.bindings.streams[stream - 1] =
                 [slot as u32, start, stride | ((per_instance as u32) << 16)];
         }
+        // The GPU is given no index past the vertices: Safari loses the draws after it with it.
+        let past = names.0 < 0 || names.1 >= fed as i64;
+        if past && list.is_none() {
+            list = Some(if a[0] < 4 { (0, 2) } else { (2, 3) });
+        }
+        if let Some((as_list, _)) = list {
+            topology = as_list;
+        }
+        let source = if ib != 0 { Some(self.buffers.bound(ib)?) } else { None };
+        let vertex = move |i: usize| {
+            let Some(buf) = source else { return Some(i as u32 + first) };
+            let at = buf.index(first as usize + i) as i64 + base as i64;
+            (0..fed as i64).contains(&at).then_some(at as u32)
+        };
+        if past {
+            let (_, each) = list.ok_or(INVALID)?;
+            let as_listed = self.as_listed();
+            if each * n > WORDS / 2 || !(0..n).any(|i| corners(a[0], as_listed, i, vertex).is_some()) {
+                return Err(INVALID);
+            }
+        }
         let rewrite = base < 0 || widen;
-        let indices = if list { n * 3 } else if rewrite { vertices } else { 0 };
+        let indices = if let Some((_, each)) = list { n * each } else if rewrite { vertices } else { 0 };
         self.make_room(1, Self::UNIFORM_ROOM + self.stages.vs.used.saturating_sub(256) * 4 + indices);
         let mut count = vertices;
         let mut index = 0;
-        if list {
-            count = n * 3;
-            index = if indexed {
-                let buf = self.buffers.bound(ib)?;
-                let at = self.triangle_list(a[0], flat, n, |i| {
-                    (buf.index(first as usize + i) as i64 + base as i64) as u32
-                })?;
-                base = 0;
-                at
-            } else {
-                self.triangle_list(a[0], flat, n, |i| i as u32 + first)?
-            };
+        if let Some((_, each)) = list {
+            (index, count) = self.list(a[0], each, n, vertex)?;
+            base = 0;
             first = 0;
             ib = 0;
             format = 2;
@@ -1637,7 +1731,7 @@ impl Batch<'_> {
             let start = self.reserve(count, 1)?;
             for i in 0..count {
                 self.tail[start - self.base + i] =
-                    buf.index(first as usize + i) - subtract;
+                    buf.index(first as usize + i).wrapping_sub(subtract);
             }
             index = start * 4;
             first = 0;
@@ -1846,7 +1940,433 @@ impl Batch<'_> {
         }
         Ok(())
     }
-    fn parse(&mut self, words: &[u32], external: usize) -> Checked<i32> {
+    // Native and legacy records share validation, state, resource reads and GPU emission.
+    fn issue(&mut self, slot: u32, a: &[u32], at: usize, calls: i32, external: usize,
+        refs: usize, changes: &mut Option<&mut com::Changes>) -> Checked<()> {
+        match slot {
+            CLEAR => self.make_room(64, 63 + 8),
+            STRETCHRECT => self.make_room(1, 63 + 4),
+            _ => {}
+        }
+        let index = refs - self.ids.map_or(0, |ids| ids.len());
+        let first = self.ids.and_then(|ids| ids.first()).copied();
+        let mut resolve = |raw: u32| -> Checked<u32> {
+            if let Some(ids) = self.ids {
+                let (&id, tail) = ids.split_first().ok_or(INVALID)?;
+                self.ids = Some(tail);
+                Ok(id)
+            } else {
+                Ok(raw)
+            }
+        };
+        let s = &mut self.state;
+        match (slot, a) {
+            (STRETCHRECT, [source, sr, dest, dr, filter, values @ ..]) if *filter <= 2 => {
+                let src = resolve(*source)?;
+                let dst = resolve(*dest)?;
+                if !(values.len() == 8 || values.is_empty() && *sr == 0 && *dr == 0) {
+                    return Err(INVALID);
+                }
+                let (size, source_format) = targets::color(src, true)?;
+                let (destination_size, target_format) = targets::color(dst, false)?;
+                let from = targets::rect(size, *sr, values.get(..4).unwrap_or_default())?;
+                let to =
+                    targets::rect(destination_size, *dr, values.get(4..).unwrap_or_default())?;
+                // Depth copies require matching D3D formats and complete
+                // subresources. A depth surface cannot use a color blit pass.
+                if (source_format | target_format) & targets::DEPTH != 0
+                    && (source_format != target_format
+                        || size != destination_size
+                        || from != [0, 0, size[0], size[1]]
+                        || to != from)
+                {
+                    return Err(INVALID);
+                }
+                // WebGPU copies no subresource into itself: mode 4 has the host take the
+                // rectangle out first, and what follows reads that.
+                let by_copy = if textures::one_subresource(src, dst) { 4 } else { 0 };
+                let copies = from[2..] == to[2..] && source_format == target_format;
+                if by_copy != 0 && copies && (from == to || source_format & targets::DEPTH != 0) {
+                    // Each texel onto itself.
+                } else if copies {
+                    // Internal mode 3 is a direct WebGPU copy. It requires
+                    // neither a render pass nor an upload of blit constants.
+                    self.push(Op::Stretch(src, dst, from, to, 3 | by_copy, 0))?;
+                } else {
+                    let base = self.reserve(4, 64)?;
+                    let start = base - self.base;
+                    let (read, size) = if by_copy != 0 {
+                        ([0, 0, from[2], from[3]], [from[2], from[3]])
+                    } else {
+                        (from, size)
+                    };
+                    for k in 0..2 {
+                        let factor = read[k + 2] as f32 / (size[k] as f32 * to[k + 2] as f32);
+                        self.tail[start + k] = factor.to_bits();
+                        self.tail[start + k + 2] =
+                            (read[k] as f32 / size[k] as f32 - to[k] as f32 * factor).to_bits();
+                    }
+                    self.has_draw = true;
+                    self.push(Op::Stretch(src, dst, from, to, *filter | by_copy, base * 4))?;
+                }
+            }
+            (SETTEXTURE, [stage, raw]) => {
+                if *stage <= 1 || (*stage < 8 && self.stages.ps.id == 0) {
+                    self.uniform = None;
+                }
+                s.bindings.texture(*stage, resolve(*raw)?)?
+            }
+            (SETSAMPLERSTATE, [stage, kind, value]) => {
+                if !(1..=13).contains(kind) {
+                    return Err(INVALID);
+                }
+                let i = targets::sampler_slot(*stage)?;
+                if i <= 1 || (i < 8 && self.stages.ps.id == 0) {
+                    self.uniform = None;
+                }
+                self.numeric.samplers[i][*kind as usize] = *value;
+                s.bindings.sampler(*stage, *kind, *value)?
+            }
+            (SETTEXTURESTAGESTATE, [stage, kind, value]) => {
+                let row = self
+                    .numeric
+                    .stages
+                    .get_mut(*stage as usize)
+                    .ok_or(INVALID)?;
+                if VALID_TSS.get(*kind as usize) == Some(&true) {
+                    if self.stages.ps.id == 0 || matches!(*kind, 11 | 24) {
+                        self.uniform = None;
+                    }
+                    if (*stage < 4 && *kind == 24)
+                        || ((*stage as usize) < stages::bump_count(self.stages.ps.aux)
+                            && matches!(*kind, 7..=10 | 22 | 23))
+                    {
+                        self.stages.ps.offset = None;
+                    }
+                    row[*kind as usize] = *value;
+                    if *stage <= 1 && *kind == 1 {
+                        s.bindings.second_stage = (self.numeric.stages[0][1] != 1
+                            && self.numeric.stages[1][1] != 1) as u32;
+                    }
+                }
+            }
+            (SETRENDERTARGET, [slot, raw]) if *slot < 4 => {
+                let dims = s.bindings.target(*slot, resolve(*raw)?)?;
+                if *slot == 0 {
+                    let was_luminance = s.luminance();
+                    s.target_format = s.bindings.primary_format()?;
+                    if self.numeric.render[SRGBWRITEENABLE as usize] != 0
+                        || was_luminance != s.luminance()
+                    {
+                        self.stages.ps.offset = None;
+                    }
+                    // A NULL RT resets the viewport, but never limits the
+                    // depth attachment after a subsequent SetViewport.
+                    s.size = if s.target_format == u32::from_le_bytes(*b"NULL")
+                        && s.bindings.depth != 0
+                    {
+                        s.bindings.depth_size()?
+                    } else {
+                        dims
+                    };
+                    let [w, h] = dims;
+                    s.scissor = [0, 0, s.size[0], s.size[1]];
+                    s.view = [0, 0, w, h, 0, 1f32.to_bits()];
+                    self.stages.vs.offset = None;
+                    self.uniform = None;
+                }
+            }
+            (SETDEPTHSTENCILSURFACE, [raw]) => {
+                let id = resolve(*raw)?;
+                let dims = s.bindings.target(4, id)?;
+                if id != 0 && s.target_format == u32::from_le_bytes(*b"NULL") {
+                    let [w, h] = dims;
+                    s.size = dims;
+                    s.scissor = [0, 0, w, h];
+                }
+            }
+            (SETVERTEXSHADER, [raw]) => {
+                let id = resolve(*raw)?;
+                let (count, layout, aux, unavailable, sw) = stages::signature(id, false)?;
+                if self.stages.vs.id != id {
+                    self.stages.suppressed = false;
+                }
+                self.stages.software_only = sw;
+                self.stages.vs.bind(id, count, aux, unavailable);
+                self.stages.vertex_layout = layout;
+            }
+            (SETPIXELSHADER, [raw]) => {
+                let id = resolve(*raw)?;
+                if (self.stages.ps.id == 0) != (id == 0) {
+                    self.uniform = None;
+                }
+                let (count, _, aux, unavailable, _) = stages::signature(id, true)?;
+                self.stages.ps.bind(id, count, aux, unavailable);
+            }
+            (SETVERTEXSHADERCONSTANTF, args) => {
+                self.stages.write_vertex(args)?;
+            }
+            (SETPIXELSHADERCONSTANTF, args) => {
+                self.stages.ps.write(args)?;
+            }
+            (
+                SETVERTEXSHADERCONSTANTI
+                | SETPIXELSHADERCONSTANTI
+                | SETVERTEXSHADERCONSTANTB
+                | SETPIXELSHADERCONSTANTB,
+                args,
+            ) => {
+                let ps = matches!(slot, SETPIXELSHADERCONSTANTI | SETPIXELSHADERCONSTANTB);
+                let boolean =
+                    matches!(slot, SETVERTEXSHADERCONSTANTB | SETPIXELSHADERCONSTANTB);
+                self.extra
+                    .get_or_insert_with(stages::begin_extra)
+                    .write(ps, boolean, args)?;
+                if ps && self.stages.ps.aux != 0 {
+                    self.stages.ps.offset = None;
+                } else if !ps && self.stages.vs.aux != 0 {
+                    self.stages.vs.offset = None;
+                }
+            }
+            (BEGINSCENE, []) if !s.scene => s.scene = true,
+            (ENDSCENE, []) if s.scene => s.scene = false,
+            (SETFVF, [0]) => {}
+            (SETFVF, [value]) => {
+                // The JS declaration converter accepts up to 8 coordinate sets.
+                if value >> 8 & 15 > 8 {
+                    return Err(INVALID);
+                }
+                s.bindings.declaration = 0;
+                self.uniform = None;
+                s.fvf_width = declarations::from_fvf(*value).map_or(0, |(_, n)| n);
+                s.bindings.fvf = *value
+            }
+            (SETVERTEXDECLARATION, [id]) => {
+                s.bindings.declaration = resolve(*id)?;
+                self.uniform = None;
+                s.fvf_width = 0;
+                s.bindings.fvf = declarations::resolve(s.bindings.declaration)?;
+            }
+            (TEXTURE_ADDDIRTYRECT | VOLUMETEXTURE_ADDDIRTYBOX, [raw, _, region @ ..]) => {
+                let image = textures::lookup(resolve(*raw)?)?;
+                let volume = slot == VOLUMETEXTURE_ADDDIRTYBOX;
+                if image.kind != if volume { 4 } else { 2 }
+                    || region.len() != if volume { 6 } else { 4 }
+                    || region[0] >= region[2]
+                    || region[1] >= region[3]
+                    || region[2] > image.w
+                    || region[3] > image.h
+                    || volume && (region[4] >= region[5] || region[5] > image.d)
+                {
+                    return Err(INVALID);
+                }
+                if !volume && image.pool == 1 && self.ids.is_some() && regions::tracked() {
+                    // Commit prior draws before exposing a new texture region.
+                    // Like an arena split, only publish after validating the
+                    // entire packet, even when the dirty record comes first.
+                    self.make_room(MAX_OPS, 0);
+                    self.split = true;
+                    if self.emitting {
+                        unsafe { regions::publish(image.id, image.levels, region) }
+                    }
+                }
+            }
+            (TEXTURE_ADDDIRTYRECT | VOLUMETEXTURE_ADDDIRTYBOX, _) => return Err(INVALID),
+            (BUFFER_RENAME, [id, address]) if *address != 0 => {
+                let owner = self.buffers.lookup(resolve(*id)?)?;
+                self.buffers.bound(self.physical(owner)?)?;
+                let target = self.buffers.storage(owner, *address)?;
+                self.buffers.bound(target)?;
+                *self.renames.get_mut(self.renamed).ok_or(FULL)? = (owner, target);
+                self.renamed += 1;
+            }
+            (SETRENDERSTATE, [rs, v]) => {
+                if VALID_RS.get(*rs as usize) != Some(&true) {
+                    return Err(INVALID);
+                }
+                self.numeric.render[*rs as usize] = *v;
+                s.set(*rs, *v);
+                if matches!(
+                    *rs,
+                    ALPHAFUNC | ALPHAREF | ALPHATESTENABLE | SRGBWRITEENABLE
+                        | FOGENABLE | FOGSTART | FOGEND | FOGDENSITY | FOGCOLOR | FOGTABLEMODE
+                ) {
+                    self.stages.ps.offset = None;
+                    self.uniform = None;
+                }
+                if matches!(*rs, POINTSIZE | POINTSIZE_MIN | POINTSIZE_MAX | 156..=160
+                    | CLIPPING | CLIPPLANEENABLE)
+                {
+                    self.uniform = None;
+                    self.stages.vs.offset = None;
+                }
+                if matches!(
+                    *rs,
+                    ZENABLE
+                        | 60 // D3DRS_TEXTUREFACTOR
+                        | FOGENABLE
+                        | FOGCOLOR
+                        | FOGTABLEMODE
+                        | FOGSTART
+                        | FOGEND
+                        | FOGDENSITY
+                        | RANGEFOGENABLE
+                        | FOGVERTEXMODE
+                        | LIGHTING
+                        | AMBIENT
+                        | COLORVERTEX
+                        | DIFFUSEMATERIALSOURCE
+                        | AMBIENTMATERIALSOURCE
+                        | EMISSIVEMATERIALSOURCE
+                        | LOCALVIEWER
+                        | SPECULARENABLE
+                        | SPECULARMATERIALSOURCE
+                        | NORMALIZENORMALS
+                ) {
+                    self.uniform = None;
+                }
+            }
+            (SETSCISSORRECT, [_, l, t, r, b]) => s.scissor = [*l, *t, *r, *b],
+            (SETVIEWPORT, [_, x, y, dx, dy, n, f]) => {
+                let (near, far) = (f32::from_bits(*n), f32::from_bits(*f));
+                // The viewport can extend past the target. Preserve its mapping and
+                // let the target bounds clip rasterization. Clear intersects it below.
+                if *dx == 0
+                    || *dy == 0
+                    || x.checked_add(*dx).is_none()
+                    || y.checked_add(*dy).is_none()
+                    || !near.is_finite()
+                    || !far.is_finite()
+                {
+                    return Err(INVALID);
+                }
+                if s.view[..4] != [*x, *y, *dx, *dy] {
+                    self.stages.vs.offset = None;
+                }
+                s.view = [*x, *y, *dx, *dy, *n, *f];
+                self.uniform = None;
+            }
+            (SETMATERIAL, [_, m @ ..]) if m.len() == 17 => {
+                self.uniform = None;
+                self.fixed.begin().material(m)
+            }
+            (SETCLIPPLANE, [id, _, p @ ..]) if p.len() == 4 => {
+                self.uniform = None;
+                self.stages.vs.offset = None;
+                self.fixed.begin().plane(*id, p);
+            }
+            (SETLIGHT, [id, _, words @ ..]) if words.len() == 26 => {
+                self.uniform = None;
+                self.fixed.begin().light(*id)?[..26].copy_from_slice(words);
+            }
+            (LIGHTENABLE, [id, enabled]) => {
+                self.uniform = None;
+                self.fixed.begin().light(*id)?[26] = if *enabled != 0 { 128 } else { 0 };
+            }
+            // The shared ring only emits the hardware selector on hardware devices.
+            (SETSOFTWAREVERTEXPROCESSING, [value]) if *value <= 1 => {
+                self.stages.switch(*value != 0)?;
+            }
+            (SETTRANSFORM | MULTIPLYTRANSFORM, [kind, _, m @ ..]) if m.len() == 16 => {
+                let m = self.fixed.begin().matrix(*kind, m, slot == MULTIPLYTRANSFORM)?;
+                if (16..24).contains(kind) {
+                    self.uniform = None;
+                }
+                if *kind == 3 && s.bindings.fog != 0 {
+                    self.stages.ps.offset = None;
+                }
+                let which = match *kind {
+                    256 => 0,
+                    2 => 1,
+                    3 => 2,
+                    _ => 3,
+                };
+                if let Some(transform) = s.transforms.get_mut(which) {
+                    for (dst, word) in transform.iter_mut().zip(m) {
+                        *dst = f32::from_bits(*word);
+                    }
+                    self.uniform = None;
+                }
+            }
+            (CLEAR, args) => self.clear_areas(args)?,
+            (SETSTREAMSOURCE, [0, id, offset, stride]) => {
+                s.vb = self.buffers.bind(resolve(*id)?, false)?;
+                if s.vb != 0 {
+                    s.offset = *offset;
+                    s.stride = *stride;
+                }
+            }
+            (SETSTREAMSOURCE, [index, id, offset, stride]) if (1..16).contains(index) => {
+                let stream = &mut s.streams[*index as usize - 1];
+                stream.0 = self.buffers.bind(resolve(*id)?, false)?;
+                if stream.0 != 0 {
+                    stream.1 = *offset;
+                    stream.2 = *stride;
+                }
+            }
+            (SETSTREAMSOURCEFREQ, [index, freq])
+                if *index < 16
+                    && *freq != 0
+                    && *freq < 0xc000_0000
+                    && !(*index == 0 && *freq >= 0x8000_0000) =>
+            {
+                s.frequency[*index as usize] = *freq;
+            }
+            (SETINDICES, [id]) => s.ib = self.buffers.bind(resolve(*id)?, true)?,
+            // A recorder has already returned to its guest. Account for
+            // the dropped draw, keep packet validation transactional and
+            // allow later commands to bind a working program.
+            (DRAWPRIMITIVE | DRAWINDEXEDPRIMITIVE | DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _)
+                if self.stages.vs.unavailable || self.stages.ps.unavailable
+                    || (self.stages.needs_software() && !s.custom_transformed()
+                        && s.bindings.fvf & 0x400e != 4) =>
+            {
+                let mixed = self.stages.needs_software() && !self.stages.ps.unavailable;
+                if !mixed && !self.played {
+                    return Err(SHADER_UNAVAILABLE);
+                }
+                match (slot, a) {
+                    (DRAWPRIMITIVE, [pt, _, n])
+                    | (DRAWINDEXEDPRIMITIVE, [pt, _, _, _, _, n]) => {
+                        shape(*pt, *n as usize)?;
+                    }
+                    (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
+                        self.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, true)?;
+                    }
+                    _ => return Err(INVALID),
+                }
+                if mixed {
+                    self.stages.suppressed = true;
+                    self.mixed_refusal = true;
+                } else {
+                    if self.refused[0] == 0 {
+                        self.refused = [0, calls as u32, slot, (at * 4) as u32,
+                            self.stages.vs.id, self.stages.ps.id];
+                    }
+                    self.refused[0] += 1;
+                }
+            }
+            (DRAWPRIMITIVE, [_, _, _]) | (DRAWINDEXEDPRIMITIVE, [_, _, _, _, _, _]) => {
+                self.drawn(|batch| batch.streamed(a))?;
+            }
+            (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
+                self.drawn(|batch| {
+                    batch.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, false)
+                })?;
+            }
+            (
+                BEGINSCENE | ENDSCENE | SETSCISSORRECT | SETVIEWPORT | SETRENDERSTATE
+                | SETSTREAMSOURCEFREQ,
+                _,
+            ) => return Err(INVALID),
+            _ => return Err(UNSUPPORTED),
+        }
+        if let Some(com) = changes {
+            com.record(slot, a, index as u32, first)?;
+        }
+        Ok(())
+    }
+    fn parse(&mut self, words: &[u32], external: usize, api: u32) -> Checked<i32> {
         let mut at = 0;
         let mut calls = 0;
         let refs = self.ids.map_or(0, |ids| ids.len());
@@ -1861,425 +2381,11 @@ impl Batch<'_> {
                 return Err(INVALID);
             }
             let next = at + bytes / 4;
-            match slot {
-                CLEAR => self.make_room(64, 63 + 8),
-                STRETCHRECT => self.make_room(1, 63 + 4),
-                _ => {}
-            }
             let a = &words[at + 2..next];
-            let index = refs - self.ids.map_or(0, |ids| ids.len());
-            let first = self.ids.and_then(|ids| ids.first()).copied();
-            let mut resolve = |raw: u32| -> Checked<u32> {
-                if let Some(ids) = self.ids {
-                    let (&id, tail) = ids.split_first().ok_or(INVALID)?;
-                    self.ids = Some(tail);
-                    Ok(id)
-                } else {
-                    Ok(raw)
-                }
-            };
-            let s = &mut self.state;
-            match (slot, a) {
-                (STRETCHRECT, [source, sr, dest, dr, filter, values @ ..]) if *filter <= 2 => {
-                    let src = resolve(*source)?;
-                    let dst = resolve(*dest)?;
-                    if src == dst
-                        || !(values.len() == 8 || values.is_empty() && *sr == 0 && *dr == 0)
-                    {
-                        return Err(INVALID);
-                    }
-                    let (size, source_format, source) = targets::color(src, true)?;
-                    let (destination_size, target_format, destination) =
-                        targets::color(dst, false)?;
-                    // Different surface extents on one texture guarantee distinct mips.
-                    // Both blit views cover one mip only. Equal extents can alias even
-                    // through different surface handles, regardless of the rectangles.
-                    if source == destination && size == destination_size {
-                        return Err(UNSUPPORTED);
-                    }
-                    let from = targets::rect(size, *sr, values.get(..4).unwrap_or_default())?;
-                    let to =
-                        targets::rect(destination_size, *dr, values.get(4..).unwrap_or_default())?;
-                    // Depth copies require matching D3D formats and complete
-                    // subresources. A depth surface cannot use a color blit pass.
-                    if (source_format | target_format) & targets::DEPTH != 0
-                        && (source_format != target_format
-                            || size != destination_size
-                            || from != [0, 0, size[0], size[1]]
-                            || to != from)
-                    {
-                        return Err(INVALID);
-                    }
-                    if from[2..] == to[2..] && source_format == target_format {
-                        // Internal mode 3 is a direct WebGPU copy. It requires
-                        // neither a render pass nor an upload of blit constants.
-                        self.push(Op::Stretch(src, dst, from, to, 3, 0))?;
-                    } else {
-                        let base = self.reserve(4, 64)?;
-                        let start = base - self.base;
-                        for k in 0..2 {
-                            let factor = from[k + 2] as f32 / (size[k] as f32 * to[k + 2] as f32);
-                            self.tail[start + k] = factor.to_bits();
-                            self.tail[start + k + 2] =
-                                (from[k] as f32 / size[k] as f32 - to[k] as f32 * factor).to_bits();
-                        }
-                        self.has_draw = true;
-                        self.push(Op::Stretch(src, dst, from, to, *filter, base * 4))?;
-                    }
-                }
-                (SETTEXTURE, [stage, raw]) => {
-                    if *stage <= 1 || (*stage < 8 && self.stages.ps.id == 0) {
-                        self.uniform = None;
-                    }
-                    s.bindings.texture(*stage, resolve(*raw)?)?
-                }
-                (SETSAMPLERSTATE, [stage, kind, value]) => {
-                    if !(1..=13).contains(kind) {
-                        return Err(INVALID);
-                    }
-                    let i = targets::sampler_slot(*stage)?;
-                    if i <= 1 || (i < 8 && self.stages.ps.id == 0) {
-                        self.uniform = None;
-                    }
-                    self.numeric.samplers[i][*kind as usize] = *value;
-                    s.bindings.sampler(*stage, *kind, *value)?
-                }
-                (SETTEXTURESTAGESTATE, [stage, kind, value]) => {
-                    let row = self
-                        .numeric
-                        .stages
-                        .get_mut(*stage as usize)
-                        .ok_or(INVALID)?;
-                    if VALID_TSS.get(*kind as usize) == Some(&true) {
-                        if self.stages.ps.id == 0 || matches!(*kind, 11 | 24) {
-                            self.uniform = None;
-                        }
-                        if (*stage < 4 && *kind == 24)
-                            || ((*stage as usize) < stages::bump_count(self.stages.ps.aux)
-                                && matches!(*kind, 7..=10 | 22 | 23))
-                        {
-                            self.stages.ps.offset = None;
-                        }
-                        row[*kind as usize] = *value;
-                        if *stage <= 1 && *kind == 1 {
-                            s.bindings.second_stage = (self.numeric.stages[0][1] != 1
-                                && self.numeric.stages[1][1] != 1) as u32;
-                        }
-                    }
-                }
-                (SETRENDERTARGET, [slot, raw]) if *slot < 4 => {
-                    let dims = s.bindings.target(*slot, resolve(*raw)?)?;
-                    if *slot == 0 {
-                        let was_luminance = s.luminance();
-                        s.target_format = s.bindings.primary_format()?;
-                        if self.numeric.render[SRGBWRITEENABLE as usize] != 0
-                            || was_luminance != s.luminance()
-                        {
-                            self.stages.ps.offset = None;
-                        }
-                        // A NULL RT resets the viewport, but never limits the
-                        // depth attachment after a subsequent SetViewport.
-                        s.size = if s.target_format == u32::from_le_bytes(*b"NULL")
-                            && s.bindings.depth != 0
-                        {
-                            s.bindings.depth_size()?
-                        } else {
-                            dims
-                        };
-                        let [w, h] = dims;
-                        s.scissor = [0, 0, s.size[0], s.size[1]];
-                        s.view = [0, 0, w, h, 0, 1f32.to_bits()];
-                        self.stages.vs.offset = None;
-                        self.uniform = None;
-                    }
-                }
-                (SETDEPTHSTENCILSURFACE, [raw]) => {
-                    let id = resolve(*raw)?;
-                    let dims = s.bindings.target(4, id)?;
-                    if id != 0 && s.target_format == u32::from_le_bytes(*b"NULL") {
-                        let [w, h] = dims;
-                        s.size = dims;
-                        s.scissor = [0, 0, w, h];
-                    }
-                }
-                (SETVERTEXSHADER, [raw]) => {
-                    let id = resolve(*raw)?;
-                    let (count, layout, aux, unavailable, sw) = stages::signature(id, false)?;
-                    if self.stages.vs.id != id {
-                        self.stages.suppressed = false;
-                    }
-                    self.stages.software_only = sw;
-                    self.stages.vs.bind(id, count, aux, unavailable);
-                    self.stages.vertex_layout = layout;
-                }
-                (SETPIXELSHADER, [raw]) => {
-                    let id = resolve(*raw)?;
-                    if (self.stages.ps.id == 0) != (id == 0) {
-                        self.uniform = None;
-                    }
-                    let (count, _, aux, unavailable, _) = stages::signature(id, true)?;
-                    self.stages.ps.bind(id, count, aux, unavailable);
-                }
-                (SETVERTEXSHADERCONSTANTF, args) => {
-                    self.stages.write_vertex(args)?;
-                }
-                (SETPIXELSHADERCONSTANTF, args) => {
-                    self.stages.ps.write(args)?;
-                }
-                (
-                    SETVERTEXSHADERCONSTANTI
-                    | SETPIXELSHADERCONSTANTI
-                    | SETVERTEXSHADERCONSTANTB
-                    | SETPIXELSHADERCONSTANTB,
-                    args,
-                ) => {
-                    let ps = matches!(slot, SETPIXELSHADERCONSTANTI | SETPIXELSHADERCONSTANTB);
-                    let boolean =
-                        matches!(slot, SETVERTEXSHADERCONSTANTB | SETPIXELSHADERCONSTANTB);
-                    self.extra
-                        .get_or_insert_with(stages::begin_extra)
-                        .write(ps, boolean, args)?;
-                    if ps && self.stages.ps.aux != 0 {
-                        self.stages.ps.offset = None;
-                    } else if !ps && self.stages.vs.aux != 0 {
-                        self.stages.vs.offset = None;
-                    }
-                }
-                (BEGINSCENE, []) if !s.scene => s.scene = true,
-                (ENDSCENE, []) if s.scene => s.scene = false,
-                (SETFVF, [0]) => {}
-                (SETFVF, [value]) => {
-                    // The JS declaration converter accepts up to 8 coordinate sets.
-                    if value >> 8 & 15 > 8 {
-                        return Err(INVALID);
-                    }
-                    s.bindings.declaration = 0;
-                    self.uniform = None;
-                    s.fvf_width = declarations::from_fvf(*value).map_or(0, |(_, n)| n);
-                    s.bindings.fvf = *value
-                }
-                (SETVERTEXDECLARATION, [id]) => {
-                    s.bindings.declaration = resolve(*id)?;
-                    self.uniform = None;
-                    s.fvf_width = 0;
-                    s.bindings.fvf = declarations::resolve(s.bindings.declaration)?;
-                }
-                (TEXTURE_ADDDIRTYRECT | VOLUMETEXTURE_ADDDIRTYBOX, [raw, _, region @ ..]) => {
-                    let image = textures::lookup(resolve(*raw)?)?;
-                    let volume = slot == VOLUMETEXTURE_ADDDIRTYBOX;
-                    if image.kind != if volume { 4 } else { 2 }
-                        || region.len() != if volume { 6 } else { 4 }
-                        || region[0] >= region[2]
-                        || region[1] >= region[3]
-                        || region[2] > image.w
-                        || region[3] > image.h
-                        || volume && (region[4] >= region[5] || region[5] > image.d)
-                    {
-                        return Err(INVALID);
-                    }
-                    if !volume && image.pool == 1 && self.ids.is_some() && regions::tracked() {
-                        // Commit prior draws before exposing a new texture region.
-                        // Like an arena split, only publish after validating the
-                        // entire packet, even when the dirty record comes first.
-                        self.make_room(MAX_OPS, 0);
-                        self.split = true;
-                        if self.emitting {
-                            unsafe { regions::publish(image.id, image.levels, region) }
-                        }
-                    }
-                }
-                (TEXTURE_ADDDIRTYRECT | VOLUMETEXTURE_ADDDIRTYBOX, _) => return Err(INVALID),
-                (BUFFER_RENAME, [id, address]) if *address != 0 => {
-                    let owner = self.buffers.lookup(resolve(*id)?)?;
-                    self.buffers.bound(self.physical(owner)?)?;
-                    let target = self.buffers.storage(owner, *address)?;
-                    self.buffers.bound(target)?;
-                    *self.renames.get_mut(self.renamed).ok_or(FULL)? = (owner, target);
-                    self.renamed += 1;
-                }
-                (SETRENDERSTATE, [rs, v]) => {
-                    if VALID_RS.get(*rs as usize) != Some(&true) {
-                        return Err(INVALID);
-                    }
-                    self.numeric.render[*rs as usize] = *v;
-                    s.set(*rs, *v);
-                    if matches!(
-                        *rs,
-                        ALPHAFUNC | ALPHAREF | ALPHATESTENABLE | SRGBWRITEENABLE
-                            | FOGENABLE | FOGSTART | FOGEND | FOGDENSITY | FOGCOLOR | FOGTABLEMODE
-                    ) {
-                        self.stages.ps.offset = None;
-                        self.uniform = None;
-                    }
-                    if matches!(*rs, POINTSIZE | POINTSIZE_MIN | POINTSIZE_MAX | 156..=160
-                        | CLIPPING | CLIPPLANEENABLE)
-                    {
-                        self.uniform = None;
-                        self.stages.vs.offset = None;
-                    }
-                    if matches!(
-                        *rs,
-                        ZENABLE
-                            | 60 // D3DRS_TEXTUREFACTOR
-                            | FOGENABLE
-                            | FOGCOLOR
-                            | FOGTABLEMODE
-                            | FOGSTART
-                            | FOGEND
-                            | FOGDENSITY
-                            | RANGEFOGENABLE
-                            | FOGVERTEXMODE
-                            | LIGHTING
-                            | AMBIENT
-                            | COLORVERTEX
-                            | DIFFUSEMATERIALSOURCE
-                            | AMBIENTMATERIALSOURCE
-                            | EMISSIVEMATERIALSOURCE
-                            | LOCALVIEWER
-                            | SPECULARENABLE
-                            | SPECULARMATERIALSOURCE
-                            | NORMALIZENORMALS
-                    ) {
-                        self.uniform = None;
-                    }
-                }
-                (SETSCISSORRECT, [_, l, t, r, b]) => s.scissor = [*l, *t, *r, *b],
-                (SETVIEWPORT, [_, x, y, dx, dy, n, f]) => {
-                    let (near, far) = (f32::from_bits(*n), f32::from_bits(*f));
-                    // The viewport can extend past the target. Preserve its mapping and
-                    // let the target bounds clip rasterization. Clear intersects it below.
-                    if *dx == 0
-                        || *dy == 0
-                        || x.checked_add(*dx).is_none()
-                        || y.checked_add(*dy).is_none()
-                        || !near.is_finite()
-                        || !far.is_finite()
-                    {
-                        return Err(INVALID);
-                    }
-                    if s.view[..4] != [*x, *y, *dx, *dy] {
-                        self.stages.vs.offset = None;
-                    }
-                    s.view = [*x, *y, *dx, *dy, *n, *f];
-                    self.uniform = None;
-                }
-                (SETMATERIAL, [_, m @ ..]) if m.len() == 17 => {
-                    self.uniform = None;
-                    self.fixed.begin().material(m)
-                }
-                (SETCLIPPLANE, [id, _, p @ ..]) if p.len() == 4 => {
-                    self.uniform = None;
-                    self.stages.vs.offset = None;
-                    self.fixed.begin().plane(*id, p);
-                }
-                (SETLIGHT, [id, _, words @ ..]) if words.len() == 26 => {
-                    self.uniform = None;
-                    self.fixed.begin().light(*id)?[..26].copy_from_slice(words);
-                }
-                (LIGHTENABLE, [id, enabled]) => {
-                    self.uniform = None;
-                    self.fixed.begin().light(*id)?[26] = if *enabled != 0 { 128 } else { 0 };
-                }
-                // The shared ring only emits the hardware selector on hardware devices.
-                (SETSOFTWAREVERTEXPROCESSING, [value]) if *value <= 1 => {
-                    self.stages.switch(*value != 0)?;
-                }
-                (SETTRANSFORM | MULTIPLYTRANSFORM, [kind, _, m @ ..]) if m.len() == 16 => {
-                    let m = self.fixed.begin().matrix(*kind, m, slot == MULTIPLYTRANSFORM)?;
-                    if (16..24).contains(kind) {
-                        self.uniform = None;
-                    }
-                    if *kind == 3 && s.bindings.fog != 0 {
-                        self.stages.ps.offset = None;
-                    }
-                    let which = match *kind {
-                        256 => 0,
-                        2 => 1,
-                        3 => 2,
-                        _ => 3,
-                    };
-                    if let Some(transform) = s.transforms.get_mut(which) {
-                        for (dst, word) in transform.iter_mut().zip(m) {
-                            *dst = f32::from_bits(*word);
-                        }
-                        self.uniform = None;
-                    }
-                }
-                (CLEAR, args) => self.clear_areas(args)?,
-                (SETSTREAMSOURCE, [0, id, offset, stride]) => {
-                    s.vb = self.buffers.bind(resolve(*id)?, false)?;
-                    if s.vb != 0 {
-                        s.offset = *offset;
-                        s.stride = *stride;
-                    }
-                }
-                (SETSTREAMSOURCE, [index, id, offset, stride]) if (1..16).contains(index) => {
-                    let stream = &mut s.streams[*index as usize - 1];
-                    stream.0 = self.buffers.bind(resolve(*id)?, false)?;
-                    if stream.0 != 0 {
-                        stream.1 = *offset;
-                        stream.2 = *stride;
-                    }
-                }
-                (SETSTREAMSOURCEFREQ, [index, freq])
-                    if *index < 16
-                        && *freq != 0
-                        && *freq < 0xc000_0000
-                        && !(*index == 0 && *freq >= 0x8000_0000) =>
-                {
-                    s.frequency[*index as usize] = *freq;
-                }
-                (SETINDICES, [id]) => s.ib = self.buffers.bind(resolve(*id)?, true)?,
-                // A recorder has already returned to its guest. Account for
-                // the dropped draw, keep packet validation transactional and
-                // allow later commands to bind a working program.
-                (DRAWPRIMITIVE | DRAWINDEXEDPRIMITIVE | DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _)
-                    if self.stages.vs.unavailable || self.stages.ps.unavailable
-                        || (self.stages.needs_software() && !s.custom_transformed()
-                            && s.bindings.fvf & 0x400e != 4) =>
-                {
-                    let mixed = self.stages.needs_software() && !self.stages.ps.unavailable;
-                    if !mixed && !self.played {
-                        return Err(SHADER_UNAVAILABLE);
-                    }
-                    match (slot, a) {
-                        (DRAWPRIMITIVE, [pt, _, n])
-                        | (DRAWINDEXEDPRIMITIVE, [pt, _, _, _, _, n]) => {
-                            shape(*pt, *n as usize)?;
-                        }
-                        (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
-                            self.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, true)?;
-                        }
-                        _ => return Err(INVALID),
-                    }
-                    if mixed {
-                        self.stages.suppressed = true;
-                        self.mixed_refusal = true;
-                    } else {
-                        if self.refused[0] == 0 {
-                            self.refused = [0, calls as u32, slot, (at * 4) as u32,
-                                self.stages.vs.id, self.stages.ps.id];
-                        }
-                        self.refused[0] += 1;
-                    }
-                }
-                (DRAWPRIMITIVE, [_, _, _]) | (DRAWINDEXEDPRIMITIVE, [_, _, _, _, _, _]) => {
-                    self.drawn(|batch| batch.streamed(a))?;
-                }
-                (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
-                    self.drawn(|batch| {
-                        batch.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, false)
-                    })?;
-                }
-                (
-                    BEGINSCENE | ENDSCENE | SETSCISSORRECT | SETVIEWPORT | SETRENDERSTATE
-                    | SETSTREAMSOURCEFREQ,
-                    _,
-                ) => return Err(INVALID),
-                _ => return Err(UNSUPPORTED),
-            }
-            if let Some(com) = &mut changes {
-                com.record(slot, a, index as u32, first)?;
+            if api == 7 || api == 8 {
+                self.legacy(api, slot, a, at, calls, refs, &mut changes)?;
+            } else {
+                self.issue(slot, a, at, calls, external, refs, &mut changes)?;
             }
             calls += 1;
             at = next;
@@ -2416,7 +2522,7 @@ pub unsafe extern "C" fn replay_played(bytes: usize, count: usize) -> i32 {
     if count > MAX_IDS || bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), false, 0, true)
+    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), false, 0, 9)
 }
 /// Passed a byte length in the instance-owned input area. Returns the command count or
 /// a negative error. Host imports must be synchronous and must not re-enter this instance.
@@ -2428,7 +2534,7 @@ unsafe fn run(bytes: usize, ids: Option<&[u32]>) -> i32 {
     if bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
         return INVALID;
     }
-    run_parts(bytes / 4, ids, false, 0, false)
+    run_parts(bytes / 4, ids, false, 0, 0)
 }
 
 /// A single direct UP call. The adapter lends the validated vertex bytes
@@ -2442,12 +2548,13 @@ pub unsafe extern "C" fn replay_up(bytes: usize, vertex_bytes: usize) -> i32 {
     {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&[]), false, vertex_bytes, false)
+    run_parts(bytes / 4, Some(&[]), false, vertex_bytes, 0)
 }
 
 // Ordinary packets validate and emit in one pass. Oversized live packets
 // reuse the fixed arena by replaying the immutable input once after validation.
-unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool, external: usize, played: bool) -> i32 {
+unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
+    external: usize, api: u32) -> i32 {
     let (words, tail) = (&mut *addr_of_mut!(WORD_ARENA)).split_at_mut(base);
     let mut batch = Batch {
         fixed: fixed::Edit::default(),
@@ -2472,26 +2579,37 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool, external: 
         upload_from: WORDS,
         split: false,
         emitting,
-        played,
+        played: api != 0,
         refused: [0; 6],
         mixed_refusal: false,
+        captured: false,
         undrawn: 0,
     };
-    let parsed = batch.parse(words, external);
+    let parsed = batch.parse(words, external, api);
+    if batch.captured {
+        batch.buffers.settle_blocks(parsed.is_ok() && (!batch.split || emitting));
+    }
     batch.buffers.flush(parsed.is_ok());
     let calls = match parsed {
         Ok(n) => n,
-        Err(e) => return e,
+        Err(e) => {
+            batch.buffers.drawn(false);
+            return e;
+        }
     };
     if batch.split && !emitting {
-        return run_parts(base, ids, true, external, played);
+        return run_parts(base, ids, true, external, api);
     }
     batch.emit_part();
+    batch.buffers.drawn(true);
     let next = batch.state;
-    let renamed = &batch.renames[..batch.renamed];
+    let renamed = &mut batch.renames[..batch.renamed];
     let buffers = batch.buffers;
-    for &(owner, slot) in renamed {
-        buffers.activate(owner, slot);
+    for (owner, slot) in renamed.iter_mut() {
+        *slot = buffers.activate(*owner, *slot);
+    }
+    for &(owner, slot) in &*renamed {
+        buffers.left(owner, slot);
     }
     buffers.unbound(DEVICE.vb, &next);
     buffers.unbound(DEVICE.ib, &next);

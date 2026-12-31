@@ -36,7 +36,7 @@ flowchart TB
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
-  for OpenGL and Direct3D 9 one in Rust in its place where `graphics.rust` asks for it) and
+  for OpenGL and Direct3D 7 to 9 one in Rust in its place where `graphics.rust` asks for it) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
   made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
@@ -99,7 +99,7 @@ flowchart TB
   place of its own in the run and lent from there (`putApart`). A write that comes only once the call has returned - a lock's, a
   storage a `DISCARD` left - is claimed at the record's end where it finds no room (`claimAtEnd`). A Direct3D 9 texture of video memory
   nobody can lock has no storage in the program's memory (`takesSources`): what updates it is lent
-  and taken up from there, except where Rust draws. A texture is taken up from what was lent alone
+  and taken up from there, whichever core draws. A texture is taken up from what was lent alone
   (`handed`, `in-place.js`): in a full bottle a page nothing holds goes to the disk, where the worker cannot
   bring it back from, and one still there may be written since. Rows nobody lent stay as the GPU has them,
   so the recording side lends whatever a level going up is to have of the program: the rows a lock wrote, whole;

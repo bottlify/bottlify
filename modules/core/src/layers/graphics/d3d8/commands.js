@@ -538,6 +538,7 @@ export function commandSet(slots, table){
             run.records = EMPTY_BYTES;
             run.objects = NO_OBJECTS;
             run.part.source = EMPTY_BYTES;
+            run.order.source = EMPTY_BYTES;
             run.near.leave();
         }
     };
@@ -960,6 +961,7 @@ export const D3D8_COMMANDS = commandSet([...IDIRECT3DDEVICE8_SLOTS, ...TEXTURE_S
     SetTexture: { args: 2, objects: [1], within: [{ arg: 0, ranges: [[0, 7]] }],
         make: (d, c)=>d.SetTexture(c.arg(0), c.object()) },
     SetStreamSource: { args: 3, objects: [1],
+        within: [{ arg: 0, ranges: [[0, 15]] }],
         make: (d, c)=>d.SetStreamSource(c.arg(0), c.object(), c.arg(2)) },
     SetIndices: { args: 2, objects: [0], make: (d, c)=>d.SetIndices(c.object(), c.arg(1)) },
     // A whole target onto another of its size, made on the GPU where the device

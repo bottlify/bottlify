@@ -40,10 +40,7 @@ const DYNAMIC = 0x200;
 export function reportDynamicReads(drawsFrom, streams, first, count, indices, startIndex = 0,
     indexCount = 0, indexed = undefined)
 {
-    if (ringTally.on)
-    {
-        ringTally.drew(whatIsWritten(streams, indices));
-    }
+    let fed = false;
     if (indexed && indices && namedRange(streams, count, indices, startIndex, indexCount,
         indexed))
     {
@@ -61,12 +58,20 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
         const offset = stream.offset ?? 0;
         const from = stream.whole ? offset : offset + first * stream.stride;
         const to = stream.whole ? buffer.length : from + count * stream.stride;
-        reportClamped(drawsFrom, buffer, from, to);
+        fed = reportClamped(drawsFrom, buffer, from, to) || fed;
     }
     if (indices && mayBeWritten(indices))
     {
         const size = indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
-        reportClamped(drawsFrom, indices, startIndex * size, (startIndex + indexCount) * size);
+        fed = reportClamped(drawsFrom, indices, startIndex * size,
+            (startIndex + indexCount) * size) || fed;
+    }
+    if (ringTally.on)
+    {
+        const locked = ringTally.wasLocked(indices);
+        fed = streams.reduce((any, stream)=>ringTally.wasLocked(stream?.buffer) || any, locked)
+            || fed;
+        ringTally.drew(whatIsWritten(streams, indices), fed);
     }
 }
 
@@ -85,14 +90,13 @@ const whatIsWritten = (streams, indices)=>{
 /** Whether the program may write a buffer now: a dynamic one, or one it holds locked. @param {any} buffer */
 const mayBeWritten = buffer=>(buffer.usage & DYNAMIC) !== 0 || buffer.locks?.count > 0;
 
-/** @param {(buffer: any, from: number, to: number) => void} drawsFrom @param {any} buffer @param {number} from @param {number} to */
+/** Whether some of it was written since it was last told, as far as is known.
+ * @param {(buffer: any, from: number, to: number) => boolean | void} drawsFrom
+ * @param {any} buffer @param {number} from @param {number} to */
 const reportClamped = (drawsFrom, buffer, from, to)=>{
     const start = Math.max(0, from);
     const end = Math.min(buffer.length, to);
-    if (end > start)
-    {
-        drawsFrom(buffer, start, end);
-    }
+    return end > start && drawsFrom(buffer, start, end) !== false;
 };
 
 /**
@@ -210,7 +214,9 @@ export const noStrips = ()=>({ from: 0, to: 0, restarts: false });
  *
  * @param {any} buffer @param {number} offset @param {number} size  of the lock, 0 to the end
  */
-export function forgetStrips({ strips }, offset, size){
+export function forgetStrips(buffer, offset, size){
+    const { strips } = buffer;
+    ringTally.on && ringTally.locked(buffer);
     if (offset < strips.to && (size === 0 || offset + size > strips.from))
     {
         strips.from = 0;

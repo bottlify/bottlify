@@ -50,3 +50,17 @@ test('ranges are found by an address as by a look at each, by seeds, two of one 
             assert.equal(index.size, all.length);
         }
     });
+
+test('each that meets a range is told of, and none beside it', ()=>{
+    const places = new ByPlace();
+    const ranges = Array.from({ length: 40 }, (_, k)=>({ address: k * 0x9000, length: 0x8000 }));
+    ranges.forEach(range=>places.add(range));
+    for (const [from, to] of [[0, 1], [0x8000, 0x9000], [0x8fff, 0x9001], [0x20000, 0x90000]])
+    {
+        /** @type {Set<any>} */
+        const told = new Set();
+        places.each(from, to, one=>void told.add(one));
+        assert.deepEqual([...told].sort((a, b)=>a.address - b.address),
+            ranges.filter(({ address, length })=>address < to && address + length > from));
+    }
+});

@@ -113,12 +113,18 @@ export function allocatedBySide(profile){
     let strayed = 0;
     /** What the fake device made, and what it called made: the bench's GPU, not ours. */
     const device = new Set();
+    const builtIn = new Set();
     /** @param {any} node @param {boolean} inDevice */
     const walk = (node, inDevice)=>{
         selfBytes.set(node.id, node.selfSize);
         const frame = node.callFrame;
         booked += frame.url.endsWith('/allocation-control.fixture.js') ? node.selfSize : 0;
         strayed += frame.functionName === 'control' ? node.selfSize : 0;
+        // The inspector's own answer has been as long as a mark: none is made by a built-in.
+        if (frame.url === '' || frame.url.startsWith('node:'))
+        {
+            builtIn.add(node.id);
+        }
         const here = inDevice || /\/fake-device[^/]*\.js$/.test(frame.url);
         if (here)
         {
@@ -154,11 +160,12 @@ export function allocatedBySide(profile){
     let worker = false;
     for (const sample of samples)
     {
-        if (isMark(sample.size, MARKS.engine))
+        const marked = !builtIn.has(sample.nodeId);
+        if (marked && isMark(sample.size, MARKS.engine))
         {
             engine = !engine;
         }
-        else if (isMark(sample.size, MARKS.worker))
+        else if (marked && isMark(sample.size, MARKS.worker))
         {
             worker = !worker;
         }

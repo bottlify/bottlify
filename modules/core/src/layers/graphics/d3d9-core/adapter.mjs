@@ -30,6 +30,39 @@ const factor = [undefined, 'zero', 'one', 'src', 'one-minus-src', 'src-alpha',
     'one-minus-src-alpha', 'dst-alpha', 'one-minus-dst-alpha', 'dst', 'one-minus-dst',
     'src-alpha-saturated', null, null, 'constant', 'one-minus-constant'];
 
+/** What the thread's devices spent on work that can hold it: how often, and the milliseconds in
+ * all and at the worst. A run of records takes in what it made on its way. */
+const spent = (/** @type {string} */ name)=>({ name, calls: 0, ms: new Float64Array(2) });
+const RECORDS = spent('runs of records'), TAKEN = spent('textures taken for a fence');
+const TRANSLATED = spent('shaders translated'), PIPELINES = spent('pipelines asked for');
+const BACK = spent('back buffers read back'), TARGETS = spent('other targets read back');
+/** @param {typeof RECORDS} on @param {number} from  when it began */
+function spend(on, from){
+    const took = performance.now() - from;
+    on.calls++;
+    on.ms[0] += took;
+    if (took > on.ms[1])
+    {
+        on.ms[1] = took;
+    }
+}
+/** What ended a pass before its frame did, how often: each costs a tiled GPU the load and the
+ * store of its targets. @type {Map<string, number>} */
+const CUTS = new Map();
+/** What each device of the thread holds, said when asked. @type {Set<() => string>} */
+const HELD = new Set();
+/** Their line of a report. */
+export const spentLine = ()=>[
+    ...[RECORDS, TAKEN, TRANSLATED, PIPELINES, BACK, TARGETS].map(
+        ({ name, calls, ms: [ms, worst] })=>`${name} ${calls} in ${Math.round(ms)} ms, `
+            + `the longest ${worst.toFixed(1)}`),
+    `passes ended by: ${[...CUTS].sort((a, b)=>b[1] - a[1])
+        .map(([why, count])=>`${why} ${count}`).join(', ') || 'none'}`,
+    ...[...HELD].map(held=>held())].join('; ');
+
+/** What each of the two gathered writes holds at most. */
+const LANE = 1 << 18;
+
 /** @param {any} device @param {any} wasm @param {number} width @param {number} height */
 export async function createProbe(device, wasm, width, height){
     return createProbeSync(device, await WebAssembly.compile(wasm), width, height);
@@ -45,13 +78,20 @@ export function createProbeSync(device, compiledModule, width, height,
     const instance = new WebAssembly.Instance(compiledModule, { gpu: {
         upload, clear, draw, submit, stretch, clear_rect: clearRect,
         make_buffer: makeBuffer, write_buffer: writeBuffer,
-        read_buffer: readBuffer, drop_buffer: dropBuffer } });
+        read_buffer: readBuffer, drop_buffer: dropBuffer, idle_buffer: idleBuffer } });
     const core = /** @type {any} */ (instance.exports);
     if (core.reset(width, height) !== 0)
     {
         throw new RangeError('Bad D3D9 probe extent');
     }
     core.auto_depth(Number(options.autoDepth ?? true));
+    /** @param {number} words @param {number} how */
+    function compileShader(words, how){
+        const began = performance.now();
+        const length = core.compile_shader(words, how);
+        spend(TRANSLATED, began);
+        return length;
+    }
     const start = core.input(), capacity = core.capacity();
     let input = new Uint8Array(core.memory.buffer, start, capacity);
     const com = options.comBindings ? core.com_changes() / 4 : 0;
@@ -117,7 +157,8 @@ export function createProbeSync(device, compiledModule, width, height,
     let defaultZ = depthFormatOf(core, options.autoDepthFormat || 75);
     const newDepth = ()=>device.createTexture({ format: defaultZ, size: [width, height],
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
-            | GPUTextureUsage.COPY_DST });
+            | GPUTextureUsage.COPY_DST
+            | (options.readDepth ? GPUTextureUsage.TEXTURE_BINDING : 0) });
     /** @param {any} z */
     const hasStencil = z=>z?.gpu.format === 'depth24plus-stencil8';
     let texture = newColor(), depth = newDepth();
@@ -174,7 +215,7 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {number} ptr @param {number} bytes @param {number} dest
      */
     function pack(ptr, bytes, dest){
-        if (bytes <= 4096 && !((ptr | bytes | dest) & 3)
+        if (bytes <= 65536 && !((ptr | bytes | dest) & 3)
             && ptr + bytes <= state.byteLength)
         {
             const end = (ptr + bytes) >>> 2;
@@ -185,20 +226,12 @@ export function createProbeSync(device, compiledModule, width, height,
         packed.set(new Uint8Array(core.memory.buffer, ptr, bytes), dest);
     }
     const staged = new Uint32Array(4097), renamed = new Uint32Array(4097);
-    const consumed = new Uint32Array(4097), readEnd = new Uint32Array(4097);
-    /**
-     * Non-indexed draws read a known prefix of each stream. Later appends
-     * can go before this submission if every earlier draw ends below them.
-     * Unknown ranges and ordered copies fence the entire buffer.
-     *
-     * @param {number} slot @param {number} end
-     */
-    function consume(slot, end){
-        const high = Math.min(end, 0xffffffff);
-        readEnd[slot] = consumed[slot] === serial ? Math.max(readEnd[slot], high) : high;
-        consumed[slot] = serial;
-    }
+    /** The submit whose kept draws read each buffer last. */
+    const consumed = new Uint32Array(4097);
     let used = 0, baseOffset = 0, serial = 1;
+    /** Where Rust reads which submit is being gathered. */
+    const submitWord = core.submit_number() / 4;
+    state[submitWord] = serial;
     /** @type {any} */
     const stats = { passes: 0, programmable: 0, draws: 0, uploads: 0, bytes: 0, submits: 0,
         shaderRequests: 0, shaderCreates: 0, shaderHits: 0, liveShaders: 0,
@@ -206,7 +239,8 @@ export function createProbeSync(device, compiledModule, width, height,
         mipsGenerated: 0, mipPasses: 0,
         stretchCopies: 0, stretchDraws: 0, textureGroups: 0, textureGroupHits: 0,
         bufferWrites: 0, bufferBytes: 0, liveBuffers: 0, stagedWrites: 0, stagedBytes: 0 };
-    const front = frontImages(device, stats);
+    const { onScreen } = options;
+    const front = frontImages(device, stats, onScreen);
     // Encoded at the submit, once all that its passes read is uploaded.
     const encoder = new KeptCommands(device);
     const ahead = new KeptCommands(device);
@@ -219,13 +253,17 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             texture = target.gpu;
         }
+        if (target?.gpu)
+        {
+            onScreen?.wrote(target.gpu);
+        }
         return kept;
     }
     /** @param {any} surface @param {boolean} [discard] */
     function written(surface, discard){
         if (front.shows(surface))
         {
-            finishPass();
+            finishPass('the picture shown is drawn over');
         }
         if (writing(surface, discard))
         {
@@ -233,17 +271,72 @@ export function createProbeSync(device, compiledModule, width, height,
         }
     }
     const drawState = passState(stats);
+    const held = ()=>images.held();
+    HELD.add(held);
     const queries = queryAdapter(device, options);
     const images = imageAdapter(device, core, stats, options, texture, depth, checked, unsigned,
         drain, regenerate, ()=>{
-            finishPass();
+            finishPass('an image copied or made');
             return encoder;
         }, stageTexels);
     /** @param {number} slot @param {any} bytes @param {any} index */
     function makeBuffer(slot, bytes, index){
-        resources[slot] = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST
-            | GPUBufferUsage.COPY_SRC | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX) });
+        sizes[slot] = bytes;
+        usages[slot] = GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+            | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX);
+        idled[slot] = 0;
         stats.liveBuffers++;
+        refreshViews();
+    }
+    /** Each storage's, for the buffer it has once something is written or drawn from. */
+    const sizes = new Uint32Array(4097), usages = new Uint32Array(4097);
+    /** Whether a storage had one before: written whole again, it takes what another left. */
+    const idled = new Uint8Array(4097);
+    /** @param {number} slot */
+    function bufferOf(slot){
+        return resources[slot] ??= (idled[slot] ? renames.taken(sizes[slot], usages[slot]) : null)
+            ?? device.createBuffer({ label: usages[slot] & GPUBufferUsage.INDEX ? 'd3d9 indices'
+                : 'd3d9 vertices', size: sizes[slot], usage: usages[slot] });
+    }
+    /**
+     * Takes a storage's buffer from it. One a command of the submit being made reads or writes, a
+     * copy that fills it as well as a draw, is another's only once that has gone. Bytes gathered
+     * for any other are read by nothing.
+     *
+     * @param {number} slot @param {(buffer: any) => void} free  what becomes of any other
+     */
+    function leave(slot, free){
+        const buffer = resources[slot], lane = laneOf(slot);
+        if (consumed[slot] === serial || renamed[slot] === serial || staged[slot] === serial)
+        {
+            if (lane)
+            {
+                writeLane(lane);
+            }
+            renames.retire(buffer);
+        }
+        else
+        {
+            if (lane)
+            {
+                lane.bytes = 0;
+            }
+            if (buffer)
+            {
+                free(buffer);
+            }
+        }
+        consumed[slot] = renamed[slot] = staged[slot] = 0;
+        resources[slot] = null;
+    }
+    const giveOut = (/** @type {any} */ buffer)=>renames.release(buffer);
+    const destroy = (/** @type {any} */ buffer)=>buffer.destroy();
+    /** @param {number} slot */
+    function idleBuffer(slot){
+        idled[slot] = resources[slot] ? 1 : idled[slot];
+        leave(slot, giveOut);
+    }
+    function refreshViews(){
         if (input.buffer !== core.memory.buffer)
         {
             dirtyWords = new Float64Array(core.memory.buffer);
@@ -253,7 +346,10 @@ export function createProbeSync(device, compiledModule, width, height,
             list = new Uint32Array(core.memory.buffer, objectStart, objectCapacity);
         }
     }
-    const readStatus = { complete: false };
+    /** What a buffer's reader is lent: room for the bytes brought, and what puts them over the
+     * mirror and answers where the first that differs is, -1 for none (`merge_bytes`). */
+    const readStatus = { complete: false, room: core.texel_capacity(), at: core.texels(),
+        merge: core.merge_bytes, end: core.merged_end };
     /**
      * @param {number} id @param {number} address @param {number} offset @param {number} size
      * @param {number} ptr @param {number} length @param {number} out
@@ -279,72 +375,106 @@ export function createProbeSync(device, compiledModule, width, height,
         new Uint8Array(core.memory.buffer, ptr + offset, size).set(src);
         return 1;
     }
-    // Borrow unused space at the end of the packed upload for adjacent
-    // appends. Snapshot at unlock, since the CPU mirror may change again.
-    const scratch = packed ? Math.max(0, packed.length - 65536) : 0;
-    let appendSlot = 0, appendOffset = 0, appended = 0;
-    function writeAppends(){
-        if (!appended)
+    // Unused space at the end of the packed upload gathers what a program appends to two buffers
+    // in turn, its vertices and its indices, into a write of each. It is copied at the write, as
+    // the CPU mirror may change again.
+    const scratch = packed ? Math.max(0, packed.length - 2 * LANE) : 0;
+    const lanes = [scratch, scratch + LANE].map(at=>({ at, slot: 0, offset: 0, bytes: 0 }));
+    let turn = 0;
+    /** @param {typeof lanes[number]} lane */
+    function writeLane(lane){
+        if (lane.bytes)
         {
-            return;
+            device.queue.writeBuffer(bufferOf(lane.slot), lane.offset, packed.buffer, lane.at,
+                lane.bytes);
+            stats.bufferWrites++;
+            stats.bufferBytes += lane.bytes;
+            lane.bytes = 0;
         }
-        device.queue.writeBuffer(resources[appendSlot], appendOffset,
-            packed.buffer, scratch, appended);
-        stats.bufferWrites++;
-        stats.bufferBytes += appended;
-        appended = 0;
     }
+    function writeAppends(){
+        writeLane(lanes[0]);
+        writeLane(lanes[1]);
+    }
+    /** The lane that holds a buffer's bytes, if one does. @param {number} slot */
+    const laneOf = slot=>(lanes[0].bytes && lanes[0].slot === slot ? lanes[0]
+        : lanes[1].bytes && lanes[1].slot === slot ? lanes[1] : null);
     /** @param {number} slot @param {number} offset @param {number} ptr @param {number} bytes */
-    function writeBuffer(slot, offset, ptr, bytes){
-        if (appended && (slot !== appendSlot || offset !== appendOffset + appended
-            || scratch + appended + bytes > packed.length))
+    function append(slot, offset, ptr, bytes){
+        const own = laneOf(slot);
+        const lane = own ?? lanes[turn];
+        if (!own || offset !== lane.offset + lane.bytes || lane.bytes + bytes > LANE)
         {
-            writeAppends();
+            writeLane(lane);
+            lane.slot = slot;
+            lane.offset = offset;
+            // The other's, for the next buffer that has none.
+            turn = lane === lanes[0] ? 1 : 0;
         }
-        const unread = consumed[slot] !== serial || offset >= readEnd[slot];
-        if (unread && renamed[slot] === serial)
+        pack(ptr, bytes, lane.at + lane.bytes);
+        lane.bytes += bytes;
+    }
+    /**
+     * Bytes for a buffer: Rust says whether a kept draw reads them, and is told what became of
+     * the storage where one does (`write_buffer` in buffers.rs).
+     *
+     * @param {number} slot @param {number} offset @param {number} ptr @param {number} bytes
+     * @param {number} free
+     */
+    function writeBuffer(slot, offset, ptr, bytes, free){
+        if (free && renamed[slot] === serial)
         {
             // The copy that filled this buffer has yet to run: the write
             // follows it, ahead of every pass as well.
-            writeAppends();
-            if (used + bytes <= packed.length)
+            if (roomFor(bytes))
             {
                 stage(ahead, slot, offset, ptr, bytes);
-                return;
+                return 0;
             }
             drain();
         }
-        else if (packed && unread && consumed[slot] === serial
-            && used <= scratch && scratch + bytes <= packed.length)
+        else if (packed && free && used <= scratch && bytes <= LANE)
         {
-            if (!appended)
-            {
-                appendSlot = slot;
-                appendOffset = offset;
-            }
-            pack(ptr, bytes, scratch + appended);
-            appended += bytes;
-            return;
+            append(slot, offset, ptr, bytes);
+            return 0;
         }
-        writeAppends();
-        if (consumed[slot] === serial && !rename(slot, offset, bytes))
+        const lane = laneOf(slot);
+        if (lane)
         {
-            // Past what a submit may copy: vertices are updated between two
-            // passes, indices, which no kept draw may see written, by a submit.
-            if (packed && !(resources[slot].usage & GPUBufferUsage.INDEX)
-                && used + bytes <= packed.length)
-            {
-                finishPass();
-                stage(encoder, slot, offset, ptr, bytes);
-                staged[slot] = serial;
-                readEnd[slot] = 0xffffffff;
-                return;
-            }
-            drain();
+            writeLane(lane);
         }
-        device.queue.writeBuffer(resources[slot], offset, core.memory.buffer, ptr, bytes);
+        let became = 0;
+        if (!free)
+        {
+            became = 1;
+            if (!rename(slot, offset, bytes))
+            {
+                // Past what a submit may copy: vertices are updated between two
+                // passes, indices, which no kept draw may see written, by a submit.
+                if (packed && !(usages[slot] & GPUBufferUsage.INDEX)
+                    && roomFor(bytes))
+                {
+                    finishPass('vertices written past the room for copies');
+                    stage(encoder, slot, offset, ptr, bytes);
+                    staged[slot] = serial;
+                    return 2;
+                }
+                drain();
+            }
+        }
+        device.queue.writeBuffer(bufferOf(slot), offset, core.memory.buffer, ptr, bytes);
         stats.bufferWrites++;
         stats.bufferBytes += bytes;
+        return became;
+    }
+    /** Room for more in the packed upload, what is gathered at its end written if it is in the
+     * way. @param {number} bytes */
+    function roomFor(bytes){
+        if (used + bytes > scratch)
+        {
+            writeAppends();
+        }
+        return used + bytes <= packed.length;
     }
     /**
      * Arena offsets and dirty ranges are DWORD-aligned.
@@ -354,7 +484,7 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     function stage(commands, slot, offset, ptr, bytes){
         pack(ptr, bytes, used);
-        commands.copyBufferToBuffer(arena, used, resources[slot], offset, bytes);
+        commands.copyBufferToBuffer(arena, used, bufferOf(slot), offset, bytes);
         used += bytes;
         stats.stagedWrites++;
         stats.stagedBytes += bytes;
@@ -380,13 +510,29 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         const room =
             own ? new Uint8Array(own.getMappedRange()) : /** @type {Uint8Array} */ (packed);
+        const pitch = shape.bytesPerRow, slice = pitch * (shape.rowsPerImage ?? rows);
+        const begin = shape.offset ?? 0;
+        // A layer whole and its rows then moved apart, from the last: a view of each was most of
+        // what a frame's texels left for the collector.
+        const spreads = pitch <= row && layers === 1;
         for (let z = 0; z < layers; z++)
         {
-            for (let y = 0; y < rows; y++)
+            if (spreads)
             {
-                const from = (shape.offset ?? 0)
-                    + (z * (shape.rowsPerImage ?? rows) + y) * shape.bytesPerRow;
-                room.set(source.subarray(from, from + rowBytes), at + (z * rows + y) * row);
+                room.set(source.subarray(begin, begin + (rows - 1) * pitch + rowBytes), at);
+            }
+            for (let y = rows - 1; y >= 0; y--)
+            {
+                const place = at + (z * rows + y) * row;
+                const from = z * slice + y * pitch;
+                if (spreads)
+                {
+                    room.copyWithin(place, at + from, at + from + rowBytes);
+                }
+                else
+                {
+                    room.set(source.subarray(begin + from, begin + from + rowBytes), place);
+                }
             }
         }
         if (own)
@@ -398,7 +544,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             used = at + bytes;
         }
-        finishPass();
+        finishPass('texels written that a draw reads');
         encoder.copyBufferToTexture({ buffer: own ?? arena, offset: at, bytesPerRow: row,
             rowsPerImage: rows }, { ...to, origin: [...to.origin] }, [...size]);
         stats.stagedWrites++;
@@ -412,7 +558,7 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     function rename(slot, offset, bytes){
         const next = staged[slot] === serial ? null
-            : renames.rename(resources[slot], offset, bytes);
+            : renames.rename(bufferOf(slot), offset, bytes);
         if (!next)
         {
             return false;
@@ -424,19 +570,30 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     /** @param {number} slot */
     function dropBuffer(slot){
-        if (consumed[slot] === serial)
-        {
-            consumed[slot] = renamed[slot] = 0;
-            renames.retire(resources[slot]);
-        }
-        else
-        {
-            resources[slot].destroy();
-        }
-        resources[slot] = null;
+        leave(slot, destroy);
         stats.liveBuffers--;
     }
+    /** What the program wrote into targets under locks and is not on the GPU yet: each is
+     * taken up once its bytes are lent. @type {{ lent: () => boolean, take: () => void }[]} */
+    const owed = [];
+    /** Before the core is given work, or asked for what it drew. */
+    function settleOwed(){
+        for (let k = 0; k < owed.length;)
+        {
+            if (owed[k].lent())
+            {
+                // cold: after a lock that wrote into a target.
+                owed.splice(k, 1)[0].take();
+            }
+            else
+            {
+                k++;
+            }
+        }
+    }
     let passDraws = 0;
+    /** Read at the call that is given it. */
+    const blendColor = { r: 0, g: 0, b: 0, a: 0 };
     /** @type {any} */
     let pass;
     const paired = new WeakMap();
@@ -661,11 +818,13 @@ export function createProbeSync(device, compiledModule, width, height,
         // Leave its native depth behavior unchanged.
         const nativeBias = bias && !applyBias
             ? Math.round(bias * (targets.z.gpu.format === 'depth16unorm' ? 65536 : 16777216)) : 0;
+        const began = performance.now();
         const built = device.createRenderPipeline({
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
             vertex: { module: nativeShader(vs ?? extended, flat, clip), entryPoint, buffers,
                 constants: variantInfo?.order },
-            primitive: { topology: topology[key & 3], stripIndexFormat: format[key >> 2 & 3],
+            primitive: { topology: (key >> 2 & 3) === 3 ? 'point-list' : topology[key & 3],
+                stripIndexFormat: format[key >> 2 & 3],
                 cullMode: face[key >> 5 & 3] },
             fragment: { module: nativeShader(ps ?? extended, flat, clip, shaderBias),
                 constants: shaderBias ? { biasUnits: bias, biasSlope: slope } : undefined,
@@ -686,6 +845,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 stencilBack: stencilFace(stencil), stencilReadMask,
                 stencilWriteMask } : undefined,
         });
+        spend(PIPELINES, began);
         cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
             targets: targets.signature,
             stencil, bias, clamp, separate, ccw, masks,
@@ -727,7 +887,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 drain();
                 dst = offset & 255;
             }
-            if (appended && dst + bytes > scratch)
+            if (dst + bytes > scratch)
             {
                 writeAppends();
             }
@@ -764,7 +924,7 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {any} z @param {any} sampled
      */
     function depthSnapshot(z, sampled){
-        finishPass();
+        finishPass('its own depth read');
         const w = Math.max(1, z.gpu.width >> z.level);
         const h = Math.max(1, z.gpu.height >> z.level);
         const { gpu, view } = temporary(w, h, z.gpu.format, -2);
@@ -798,8 +958,9 @@ export function createProbeSync(device, compiledModule, width, height,
             return;
         }
         let w = 0, h = 0;
-        for (const t of colors)
+        for (let k = 0; k < colors.length; k++)
         {
+            const t = colors[k];
             if (!t)
             {
                 continue;
@@ -878,7 +1039,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 {
                     continue;
                 }
-                finishPass();
+                finishPass('its own target read');
                 if (targets.colors[i] === t)
                 {
                     const w = Math.max(1, t.gpu.width >> t.level);
@@ -889,9 +1050,11 @@ export function createProbeSync(device, compiledModule, width, height,
             }
         }
     }
-    function finishPass(){
+    /** @param {string} why */
+    function finishPass(why){
         if (pass)
         {
+            CUTS.set(why, (CUTS.get(why) ?? 0) + 1);
             drawState.begin(null);
             queries.finish(pass, encoder);
             if (active?.copies)
@@ -910,7 +1073,7 @@ export function createProbeSync(device, compiledModule, width, height,
     let mips;
     /** @param {any} t @param {any} linear */
     function regenerate(t, linear){
-        finishPass();
+        finishPass('levels made of a level');
         if (!mips)
         {
             const code = utf8.decode(new Uint8Array(core.memory.buffer,
@@ -972,9 +1135,10 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {number} dh @param {number} mode @param {number} uniform
      */
     function stretch(src, dst, sx, sy, sw, sh, dx, dy, dw, dh, mode, uniform){
-        finishPass();
+        finishPass('StretchRect');
         releaseBindings();
-        const from = images.copySource(src >>> 0), to = images.surface(dst >>> 0);
+        let from = images.copySource(src >>> 0);
+        const to = images.surface(dst >>> 0);
         // A ring StretchRect bypasses COM's copy and its picture invalidation.
         to.lockedTarget?.pixelsLost();
         if (to.parent?.autoGen)
@@ -982,6 +1146,12 @@ export function createProbeSync(device, compiledModule, width, height,
             to.parent.dirty = true;
         }
         writing(to);
+        if (mode & 4)
+        {
+            from = images.takenOut(from, sx, sy, sw, sh);
+            sx = sy = 0;
+            mode &= 3;
+        }
         const source = from.gpu, target = to.gpu;
         if (mode === 3)
         {
@@ -1095,7 +1265,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return active;
         }
-        finishPass();
+        finishPass('other targets');
         releaseBindings();
         const primary = images.surface(id, false);
         let count = primary.none ? 0 : 1;
@@ -1141,7 +1311,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         if (pass && depthAttachment.depthReadOnly)
         {
-            finishPass();
+            finishPass('depth written after it was read alone');
         }
         if (!pass)
         {
@@ -1212,7 +1382,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return; // A NULL color target without depth has no WebGPU attachments.
         }
-        finishPass();
+        finishPass('Clear');
         // The first pass of every draw or clear passes here, including
         // partial clears. A staged attachment copies back to the real one.
         for (let i = 0; i < slots.length; i++)
@@ -1343,7 +1513,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             if (vb)
             {
-                consume(vb, type || !stride ? 0xffffffff : startVertex + (first + count) * stride);
+                consumed[vb] = serial;
             }
             else
             {
@@ -1351,7 +1521,7 @@ export function createProbeSync(device, compiledModule, width, height,
             }
             if (ib)
             {
-                consume(ib, 0xffffffff);
+                consumed[ib] = serial;
             }
             else if (type)
             {
@@ -1412,7 +1582,8 @@ export function createProbeSync(device, compiledModule, width, height,
             // Their group-0 layouts differ, so use separate cache identities.
             const info =
                 program ? (pixelModule?.textured ? pixelModule : null) : pixelModule.mixed ??= {
-                    reads: pixelModule.reads, signature: 'mixed/' + pixelModule.signature,
+                    reads: pixelModule.reads, salt: 1 << 21,
+                    signature: 'mixed/' + pixelModule.signature,
                     explicit: pixelModule.explicit };
             sampled = images.binding(info, state, at,
                 program ? vertex.bind : groupLayout, pixel.bind, vtf);
@@ -1425,11 +1596,15 @@ export function createProbeSync(device, compiledModule, width, height,
             && sampled.refs.includes(targets.z.parent);
         const readOnly = !!aliasesDepth && !(key & 2048) && !state[at + 56];
         const snapshot = aliasesDepth && !readOnly ? depthSnapshot(targets.z, sampled) : null;
-        // Keep combined passes below WebKit's stencil reset at indexed draw 511
-        // (see webgpu/internal/long-pass.js).
-        if (pass && (passDraws >= 480 || (targets.z && depthAttachment.depthReadOnly !== readOnly)))
+        // Keep passes below WebKit's stencil reset at indexed draw 511 (see
+        // webgpu/internal/long-pass.js). A reference of 0 is what it resets to.
+        if (pass && targets.z && depthAttachment.depthReadOnly !== readOnly)
         {
-            finishPass();
+            finishPass('depth read alone, or not');
+        }
+        if (pass && passDraws >= 480 && drawState.referenced())
+        {
+            finishPass('480 draws by a stencil reference');
         }
         if (!pass)
         {
@@ -1452,8 +1627,11 @@ export function createProbeSync(device, compiledModule, width, height,
             || (alphaBlend & 65536 && ((alphaBlend & 15) >= 14 || (alphaBlend >> 4 & 15) >= 14))))
         {
             const color = state[at + 107];
-            pass.setBlendConstant({ r: (color >> 16 & 255) / 255, g: (color >> 8 & 255) / 255,
-                b: (color & 255) / 255, a: (color >>> 24) / 255 });
+            blendColor.r = (color >> 16 & 255) / 255;
+            blendColor.g = (color >> 8 & 255) / 255;
+            blendColor.b = (color & 255) / 255;
+            blendColor.a = (color >>> 24) / 255;
+            pass.setBlendConstant(blendColor);
         }
         if (state[at + 56])
         {
@@ -1482,13 +1660,15 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         else
         {
-            drawState.setVertexBuffer(0, resources[vb], stride ? startVertex : 0);
+            drawState.setVertexBuffer(0, bufferOf(vb), stride ? startVertex : 0);
         }
         if (specialized)
         {
             let slot = 1;
-            for (const stream of specialized.streams)
+            const { streams } = specialized;
+            for (let k = 0; k < streams.length; k++)
             {
+                const stream = streams[k];
                 const addr = at + 58 + 3 * (stream - 1);
                 if (state[addr] === 0)
                 {
@@ -1500,14 +1680,12 @@ export function createProbeSync(device, compiledModule, width, height,
                     drawState.setVertexBuffer(slot++, zeros, 0);
                     continue;
                 }
-                const bits = state[addr + 2];
-                consume(state[addr], type || bits & 65536 ? 0xffffffff
-                    : state[addr + 1] + (first + count) * (bits & 65535));
-                drawState.setVertexBuffer(slot++, resources[state[addr]], state[addr + 1]);
+                consumed[state[addr]] = serial;
+                drawState.setVertexBuffer(slot++, bufferOf(state[addr]), state[addr + 1]);
             }
             if (stride && specialized.lastOffset >= stride)
             {
-                drawState.setVertexBuffer(slot, resources[vb], startVertex + stride);
+                drawState.setVertexBuffer(slot, bufferOf(vb), startVertex + stride);
             }
         }
         if ((key >>> 26 & 3))
@@ -1516,8 +1694,9 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         else if (type)
         {
-            drawState.setIndexBuffer(resources[ib], format[type], index);
-            pass.drawIndexed(count, state[at + 57], first, base);
+            // One place for every list in the arena: a draw says where its own begins.
+            drawState.setIndexBuffer(bufferOf(ib), format[type], 0);
+            pass.drawIndexed(count, state[at + 57], first + index / (2 * type), base);
         }
         else
         {
@@ -1530,19 +1709,33 @@ export function createProbeSync(device, compiledModule, width, height,
         passDraws++;
         stats.draws++;
     }
+    /** Why a pass does not go on over the next run, in a report's words. */
+    function whyNotOn(){
+        if (!packed)
+        {
+            return 'a submit for every run';
+        }
+        if (active?.copies)
+        {
+            return 'targets of unequal sizes';
+        }
+        if (directUp)
+        {
+            return 'vertices given outside';
+        }
+        return queries.counting() || queries.pending() ? 'an occlusion query'
+            : 'a texture to refresh';
+    }
     function submit(){
-        // Share a pass across short packets targeting the back buffer or
-        // one texture level. Arena offsets stay disjoint until submission.
-        // bindings, separateReads and clear still split on a hazard.
-        if (packed && pass && active && !active.copies && slots.length === 1
-            && (slots[0]?.gpu === texture || slots[0]?.parent)
-            && (!active.z || active.z.gpu === depth)
-            && !queries.counting() && !queries.pending() && !(managed && state[managed])
-            && !directUp)
+        // A pass goes on over the runs of calls, as every pass begun costs a tiled GPU the load
+        // and the store of its targets. Arena offsets stay disjoint until submission; what
+        // changes, reads, copies or lets go of a target ends the pass itself.
+        if (packed && pass && active && !active.copies && !directUp
+            && !queries.counting() && !queries.pending() && !(managed && state[managed]))
         {
             return;
         }
-        finishPass();
+        finishPass(whyNotOn());
         releaseBindings();
         if (managed && state[managed])
         {
@@ -1573,7 +1766,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return;
         }
-        finishPass();
+        finishPass('the submit');
         releaseBindings();
         writeAppends();
         if (used)
@@ -1589,6 +1782,9 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         else
         {
+            // Carried commands use the presenting frame's own notification.
+            // A standalone submit must preserve the screen it draws over.
+            onScreen?.submitting(null);
             device.queue.submit([commands]);
             settled();
             stats.submits++;
@@ -1602,6 +1798,7 @@ export function createProbeSync(device, compiledModule, width, height,
             renamed.fill(0);
             serial = 1;
         }
+        state[submitWord] = serial;
     }
     // What waited for the submit: counts to read, objects its draws read.
     function settled(){
@@ -1923,7 +2120,7 @@ export function createProbeSync(device, compiledModule, width, height,
             setStyles(entry, sampled.refs, 0);
         }
         new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
-        const length = checked(core.compile_shader(tokens.length,
+        const length = checked(compileShader(tokens.length,
             (style ? 0x10000 : 0) | (fog ? 0x20000 : 0)));
         const code = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
         const shared = acquire(code, entry.shared.outputs);
@@ -1976,7 +2173,7 @@ export function createProbeSync(device, compiledModule, width, height,
             throw new TypeError('Expected D3D9 shader DWORDs for the given stage');
         }
         new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
-        const length = core.compile_shader(tokens.length, unsigned(fvf));
+        const length = compileShader(tokens.length, unsigned(fvf));
         const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 43);
         // The live COM device already validated version, token structure and
         // register limits on Create. Keep unsupported bytecode bindable for
@@ -2034,6 +2231,21 @@ export function createProbeSync(device, compiledModule, width, height,
             release(pixel, id);
         },
         get input(){ return input; },
+        /** @param {number} kind @param {number} id @param {number[]} words */
+        saveLegacy(kind, id, words){
+            new Uint32Array(input.buffer, input.byteOffset, input.length / 4).set(words);
+            const result = core.save_legacy(kind, id, words.length);
+            refreshViews();
+            checked(result);
+        },
+        /** @param {number} api */
+        legacyStamp: api=>core.legacy_stamp(api) >>> 0,
+        legacyStride: core.legacy_stride,
+        legacyNormals: core.legacy_normals,
+        /** @param {number} id @param {number | null} value */
+        setImageKey(id, value){
+            checked(core.set_image_key(id, +(value !== null), value ?? 0));
+        },
         /** @param {any} apply @param {any} objects */
         syncBindings(apply, objects){
             if (!com)
@@ -2053,6 +2265,10 @@ export function createProbeSync(device, compiledModule, width, height,
         get managedRegionApplied(){ return syncingManaged; },
         mergeDirty: core.merge_dirty && mergeDirty,
         get texture(){ drain(); return texture; },
+        depthTexture(id = 0){
+            drain();
+            return images.surface(unsigned(id), true).gpu;
+        },
         stats,
         validateDevice: core.validate_device,
         processVertices: core.process_vertices,
@@ -2119,6 +2335,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 defaultZ = nextZ;
                 width = w;
                 height = h;
+                onScreen?.overwriting(texture);
                 texture.destroy();
                 depth.destroy();
                 texture = newColor();
@@ -2130,12 +2347,18 @@ export function createProbeSync(device, compiledModule, width, height,
         },
         ...images.api,
         /** @param {number} id */
+        takeTexture(id){
+            const began = performance.now();
+            images.api.takeTexture(id);
+            spend(TAKEN, began);
+        },
+        /** @param {number} id */
         releaseSurface(id){
             // A texture keeps the underlying image alive even after its
             // surface handle is released. The handle can then be reused.
             if (active && (active.id === id || active.zId === id))
             {
-                finishPass();
+                finishPass('a target let go of');
                 releaseBindings();
             }
             images.api.releaseSurface(id);
@@ -2143,7 +2366,7 @@ export function createProbeSync(device, compiledModule, width, height,
         ...queries.api,
         /** @param {any} query */
         beginOcclusion(query){
-            finishPass();
+            finishPass('an occlusion query');
             queries.api.beginOcclusion(query);
         },
         /**
@@ -2157,8 +2380,10 @@ export function createProbeSync(device, compiledModule, width, height,
             written(images.peek(id));
             return images.api.updateSurface(id, kind, x, y, w, h, guest, address, pitch);
         },
+        takeFrom: images.api.takeFrom,
         /** @param {number} id @param {number[]} rect @param {number} value */
         colorFill(id, rect, value){
+            settleOwed();
             written(images.peek(id), !rect);
             return images.api.colorFill(id, rect, value);
         },
@@ -2182,7 +2407,11 @@ export function createProbeSync(device, compiledModule, width, height,
          * @param {any} lockedTarget
          */
         readTarget(id, backend, w, h, lockedTarget){
-            drain();
+            settleOwed();
+            const began = performance.now();
+            // What was drawn goes in the submit of the copy out: the program waits for both.
+            const frame = backend.beginFrame({ cut: null });
+            drain(frame.ahead);
             const t = images.surface(unsigned(id), false);
             if (lockedTarget)
             {
@@ -2190,12 +2419,17 @@ export function createProbeSync(device, compiledModule, width, height,
             }
             const gpu = t.gpu;
             const mipLevel = t.level ?? 0;
-            const frame = backend.beginFrame({ cut: null });
             const read = frame.snapshot({ texture: gpu, mipLevel, layer: t.face ?? 0,
                 format: gpu.format, width: w, height: h });
             frame.end();
-            return read();
+            settled();
+            const on = gpu === texture ? BACK : TARGETS;
+            return read().then((/** @type {any} */ image)=>{
+                spend(on, began);
+                return image;
+            });
         },
+        owed,
         // Snapshot bytes are compact. Rust selects the native fast path or
         // converts complete rows in the bounded texture scratch.
         writeTarget(/** @type {Uint8Array} */ pixels, /** @type {any} */ guest,
@@ -2269,6 +2503,7 @@ export function createProbeSync(device, compiledModule, width, height,
         },
         settled,
         flush(backBuffer = 0, carry = undefined){
+            settleOwed();
             drain(carry);
             return backBuffer ? images.surface(unsigned(backBuffer), false).gpu : texture;
         },
@@ -2363,6 +2598,7 @@ export function createProbeSync(device, compiledModule, width, height,
          * @param {number} length @param {any} size @param {any} copy
          */
         replayUp(length, size, copy){
+            settleOwed();
             if (directUp || typeof copy !== 'function'
                 || !Number.isSafeInteger(length) || length < 8 || length > input.byteLength
                 || !Number.isSafeInteger(size) || size <= 0
@@ -2391,6 +2627,7 @@ export function createProbeSync(device, compiledModule, width, height,
         },
         /** @param {number} length @param {any} ids */
         replayDirect(length, ids){
+            settleOwed();
             for (let i=0; i<ids.length; i++)
             {
                 list[i] = unsigned(ids[i]);
@@ -2399,7 +2636,8 @@ export function createProbeSync(device, compiledModule, width, height,
             return directResult(result);
         },
         /** @param {number} length @param {any} [objectIds] @param {any} [identify] */
-        replay(length, objectIds, identify){
+        replay(length, objectIds, identify, api = 9){
+            settleOwed();
             if (!Number.isInteger(length) || length < 0 || length > input.byteLength)
             {
                 throw new RangeError('Bad D3D9 input length');
@@ -2420,11 +2658,14 @@ export function createProbeSync(device, compiledModule, width, height,
                 const id = identify ? (ref == null ? 0 : identify(ref)) : ref;
                 list[i] = unsigned(id);
             }
-            if (!options.recordedPackets)
+            if (!options.recordedPackets && api === 9)
             {
                 return completed(core.replay_objects(length, objectIds.length));
             }
-            const result = completed(core.replay_played(length, objectIds.length));
+            const began = performance.now();
+            const result = completed(api === 9 ? core.replay_played(length, objectIds.length)
+                : core.replay_legacy(api, length, objectIds.length));
+            spend(RECORDS, began);
             const undrawn = core.undrawn();
             if (undrawn > 0)
             {
@@ -2453,9 +2694,11 @@ export function createProbeSync(device, compiledModule, width, height,
             front.reset();
             queries.dispose();
             renames.dispose();
+            HELD.delete(held);
             images.dispose();
             declarations.clear();
             shapes.clear();
+            onScreen?.overwriting(texture);
             texture.destroy();
             depth.destroy();
             zeroPoint?.destroy();

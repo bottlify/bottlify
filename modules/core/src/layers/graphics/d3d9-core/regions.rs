@@ -36,10 +36,11 @@ static mut PART: [u32; 4] = [0; 4];
 pub extern "C" fn image_part(
     id: u32, level: u32, from_top: u32,
     left: u32, top: u32, right: u32, bottom: u32,
-    x: u32, y: u32, width: u32, height: u32,
+    x: u32, y: u32, width: u32, height: u32, block_rows: u32,
 ) -> usize {
     let Ok(img) = crate::textures::lookup(id) else { return 0 };
-    if !matches!(img.kind, 2 | 3) || level >= img.levels || img.block != 1 {
+    if !matches!(img.kind, 2 | 3) || level >= img.levels
+        || (img.block != 1 && block_rows == 0) {
         return 0;
     }
     let w = (img.w >> level).max(1);
@@ -65,6 +66,14 @@ pub extern "C" fn image_part(
         || (l == 0 && t == 0 && r == w && b == h)
     {
         return 0;
+    }
+    // A block update carries the entire affected rows. Decoding the other
+    // rows could expose an earlier lock that requested no dirty update.
+    if img.block != 1 {
+        l = 0;
+        r = w;
+        t &= !3;
+        b = b.next_multiple_of(4).min(h);
     }
     unsafe { PART = [l, t, r - l, b - t] };
     addr_of!(PART) as usize

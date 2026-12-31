@@ -21,7 +21,7 @@ import {
 } from './constants.js';
 import { DDERR_OUTOFMEMORY } from '../ddraw/constants.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
-import { D3DVOP, processVertices } from './process.js';
+import { D3DVOP, processVertices, processorFor } from './process.js';
 import { loadTexture } from './load.js';
 import { multiplyMatrices } from '../d3d8/matrix.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -188,6 +188,17 @@ export function executeBuffer({ guest, run = guest.run, device, buffer, viewport
     function execute(){
         let at = data.instructionOffset;
         const stop = Math.min(data.instructionOffset + data.instructionLength, end);
+        const kernel = processorFor(guest);
+        if (kernel)
+        {
+            return kernel.execute(buffer.data, at, stop, end, {
+                status: ()=>data.status.status,
+                /** @param {number} op @param {number} size @param {number} repeat
+                 * @param {number} address */
+                issue: (op, size, repeat, address)=>perform(op, size, repeat,
+                    guestFields(guest, buffer.data + address, size * repeat)),
+            });
+        }
         let hr = D3D_OK;
         while (at + INSTRUCTION_BYTES <= stop)
         {

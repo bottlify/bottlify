@@ -66,7 +66,7 @@ export const PACKAGES = {
         integration: ['src/**/*.itest.js'] },
     cork: { cwd: 'modules/cork', nodeArgs: WORKSPACE, unit: ['src/**/*.test.js'],
         integration: ['src/**/*.itest.js'] },
-    tools: { cwd: '.', unit: ['tools/**/*.test.js'] },
+    tools: { cwd: '.', unit: ['tools/**/*.test.js', 'tools/**/*.test.mjs'] },
 };
 
 const STAGES = ['lint', 'unit', 'integration'];

@@ -648,7 +648,7 @@ const ORIGIN = performance.timeOrigin;
  *     wrote: (address: number, length: number) => void,
  *     read: (address: number, length: number) => void,
  *     redirtied: (texture: any, base: number) => void, outward: (value: any) => any,
- *     drawsFrom: (buffer: any, from: number, to: number) => void,
+ *     drawsFrom: (buffer: any, from: number, to: number) => boolean,
  *     playedFirst: () => void, unplaced: (address: number) => void,
  *     moved: (buffer: any) => void,
  *     claimAtEnd: (address: number, length: number) => void,
@@ -3504,7 +3504,7 @@ export function createRecording(options){
             const base = buffer?.base;
             if (typeof base !== 'number' || depth === 0)
             {
-                return;
+                return true;
             }
             const sent = sentTo(buffer);
             if (!sent)
@@ -3528,7 +3528,7 @@ export function createRecording(options){
                 now?.sent(address, length);
                 now?.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     first: true });
-                return;
+                return true;
             }
             // The watch at every draw outside a run, however recently the range
             // was sent: the program's other threads write while a call or a host
@@ -3552,7 +3552,9 @@ export function createRecording(options){
                 now.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     watched: true, dirty: sent.dirty.size });
             }
+            const fed = drawn.length > before;
             joinLast(sent, before);
+            return fed;
         },
         moved(buffer){
             moved.add(buffer);

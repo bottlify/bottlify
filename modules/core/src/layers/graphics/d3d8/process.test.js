@@ -16,6 +16,7 @@ import { deviceRooms } from '../../cache/testing.fixture.js';
 import {
     D3DFMT, D3DLIGHTTYPE, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3D_OK,
 } from './constants.js';
+import { openProcessor, processorFor } from '../d3d7/process.js';
 import { createDirect3D8 } from './device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
@@ -79,7 +80,7 @@ function harness(version){
     const process = (start, index, count, into)=>(version === 9
         ? device.ProcessVertices(start, index, count, into, null, 0)
         : device.ProcessVertices(start, index, count, into, 0));
-    return { device, vertexBuffer, fill, read, setFvf, setStream, process };
+    return { device, vertexBuffer, fill, read, setFvf, setStream, process, guest: services.guest };
 }
 
 const QUAD = [[-0.5, -0.5], [-0.5, 0.5], [0.5, -0.5], [0.5, 0.5]];
@@ -243,4 +244,31 @@ test('the source is named by a format, and the destination\'s written range is u
     }), D3D_OK);
     assert.deepEqual(calls, [['lock', destination, 12, 28, 0], ['unlock', destination]],
         'two vertices and the reciprocal w after them');
+});
+
+test('a guest opened by Direct3D 7 reuses its vertex processor in Direct3D 8', async()=>{
+    const h = harness(8);
+    assert.equal(processorFor(h.guest), undefined);
+    const source = h.vertexBuffer(12 * 4, 0);
+    h.fill(source, QUAD.flatMap(([x, y])=>[x, y, 0]));
+    assert.equal(h.device.SetRenderState(D3DRS.LIGHTING, 0), D3D_OK);
+    assert.equal(h.setFvf(FVF.XYZ), D3D_OK);
+    assert.equal(h.setStream(source, 12), D3D_OK);
+    const first = h.vertexBuffer(16 * 4, FVF.XYZRHW);
+    const second = h.vertexBuffer(16 * 4, FVF.XYZRHW);
+    assert.equal(h.process(0, 0, 4, first), D3D_OK);
+    await openProcessor(h.guest, assert.fail);
+    const kernel = processorFor(h.guest);
+    assert.ok(kernel);
+    let calls = 0;
+    const run = kernel.process;
+    kernel.process = (/** @type {any} */ request)=>{
+        calls++;
+        return run(request);
+    };
+    assert.equal(h.process(0, 0, 4, second), D3D_OK);
+    assert.equal(calls, 1);
+    assert.deepEqual(h.read(second, 0, 16, 16), h.read(first, 0, 16, 16));
+    assert.equal(h.process(1, 0, 4, second), D3DERR_INVALIDCALL);
+    assert.equal(calls, 1);
 });

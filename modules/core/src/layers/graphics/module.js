@@ -1023,9 +1023,7 @@ export function createGraphicsModule(){
                     compressedTextures: blocksFor(caps).on,
                     astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
-                    // The renderer in Rust reads a texture where it lies.
-                    takesSources: !drawnInRust(config?.rust, 'd3d9',
-                        config?.pointerSize === 8 ? 8 : 4),
+                    takesSources: true,
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
                     // everything was seen, so the program culls nothing it would
@@ -1755,6 +1753,8 @@ export function createGraphicsModule(){
                 // reading in guest memory, so the device claims that address and
                 // the presenter shows the texture instead of the stale bytes.
                 render: ()=>({
+                    // cold: only an opened Direct3D root can opt in to the processor.
+                    ...config?.rust === true && config.pointerSize !== 8 && { rust: true },
                     // With a graphics worker, devices keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
@@ -2189,6 +2189,8 @@ export function createGraphicsModule(){
                         drawnBy: worker ? worker.gpuMemory?.drawnBy
                             ?? 'not said: the worker has not answered'
                             : 'this thread, in JavaScript',
+                        // What held a Direct3D core in Rust, and for how long at the worst.
+                        rustSpent: worker?.gpuMemory?.rustSpent ?? null,
                         // What the graphics worker's device was asked to do, from the start.
                         gpuWork: worker?.gpuMemory?.work ?? null,
                         // And what the device that draws holds, on a line a report keeps.

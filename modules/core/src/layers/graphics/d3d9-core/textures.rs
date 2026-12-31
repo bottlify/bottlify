@@ -46,6 +46,9 @@ pub struct Image {
     pub convert: u32,
     pub parent: u32,
     pub lod: u32,
+    pub key: u32,
+    // A surface's level and face in its parent.
+    pub place: u32,
 }
 impl Image {
     const ZERO: Self = Self {
@@ -64,6 +67,8 @@ impl Image {
         convert: 0,
         parent: 0,
         lod: 0,
+        key: 0,
+        place: 0,
     };
     fn make(
         id: u32,
@@ -173,6 +178,8 @@ impl Image {
             convert,
             parent: 0,
             lod: 0,
+            key: 0,
+            place: 0,
         })
     }
 }
@@ -254,6 +261,28 @@ pub unsafe extern "C" fn set_image_lod(id: u32, level: u32) -> i32 {
     0
 }
 
+// An RGB key travels with the sampling parameters. The low three bits
+// already hold mirror flags. Bit 3 distinguishes a black key from no key.
+#[no_mangle]
+pub unsafe extern "C" fn set_image_key(id: u32, enabled: u32, raw: u32) -> i32 {
+    let Ok(i) = locate(id) else { return INVALID };
+    let img = &mut (*addr_of_mut!(IMAGES))[i];
+    if img.id != id || img.kind != 2 { return INVALID }
+    img.key = 0;
+    if enabled != 0 {
+        let packed = match img.format {
+            21 | 22 => raw,
+            23..=26 | 30 => u32::from_le_bytes(packed_texel(img.format, raw as u16)),
+            28 => 0xffffff,
+            50 | 51 => (raw & 255) * 0x010101,
+            52 => (raw & 15) * 0x111111,
+            _ => return 0,
+        };
+        img.key = (packed << 8) | 8;
+    }
+    0
+}
+
 pub unsafe fn reset() {
     (*addr_of_mut!(IMAGES)).fill(Image::ZERO);
 }
@@ -295,12 +324,19 @@ pub extern "C" fn surface_level(id: u32, parent: u32, level: u32, face: u32) -> 
         h: (texture.h >> level).max(1),
         levels: 1,
         parent,
+        place: level | face << 8,
         ..texture
     };
     match insert(view) {
         Ok(ptr) => ptr as i32,
         Err(e) => e,
     }
+}
+/// Whether two surfaces are one level and face of one texture, or one surface.
+pub fn one_subresource(a: u32, b: u32) -> bool {
+    a == b
+        || matches!((lookup(a), lookup(b)), (Ok(a), Ok(b))
+            if a.parent != 0 && a.parent == b.parent && a.place == b.place)
 }
 #[no_mangle]
 pub unsafe extern "C" fn release_image(id: u32) -> i32 {
@@ -343,7 +379,7 @@ pub extern "C" fn surface_update_span(
         Ok(image) => image,
         Err(_) => {
             // The implicit backbuffer has no independent image-table entry.
-            let Ok(([w, h], 1, _)) = crate::targets::color(id, true) else {
+            let Ok(([w, h], 1)) = crate::targets::color(id, true) else {
                 return INVALID;
             };
             let Ok(t) = Image::make(id, w, h, 1, 1, 1, 1, format, 0, 0) else {

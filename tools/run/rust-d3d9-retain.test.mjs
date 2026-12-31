@@ -54,7 +54,7 @@ function fixture(t, batchSubmits, backBufferCount = 1){
     assert.equal(factory.make({ ...services, gpuDevice,
         watchWrites: ()=>({ brought: ()=>0, take: ()=>[] }) }).CreateDevice(
         { ...PARAMETERS, backBufferCount }, out), 0);
-    return { d: out.device, services, gpu, stats: out.device.rustQueries.stats };
+    return { d: out.device, services, gpu, stats: out.device.countedBy.stats };
 }
 
 import { test } from 'node:test';

@@ -72,6 +72,29 @@ export class ByPlace {
     }
 
     /**
+     * Has `visit` told of each that meets the bytes from `from` to `to`, one over several frames
+     * for each of them.
+     *
+     * @param {number} from @param {number} to @param {(one: T) => void} visit  takes none out
+     */
+    each(from, to, visit){
+        const last = Math.floor((to - 1) / FRAME);
+        for (let frame = Math.floor(from / FRAME); this.size > 0 && frame <= last; frame++)
+        {
+            const list = /** @type {(T | null)[]} */ (this.lists[frame % LISTS]);
+            const count = this.counts[frame % LISTS];
+            for (let k = 0; k < count; k++)
+            {
+                const one = /** @type {T} */ (list[k]);
+                if (one.address < to && one.address + one.length > from)
+                {
+                    visit(one);
+                }
+            }
+        }
+    }
+
+    /**
      * How far from `at` on one reaches, `end` at the most; below zero, how far none does.
      *
      * @param {number} at @param {number} end
