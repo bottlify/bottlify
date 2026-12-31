@@ -112,6 +112,8 @@ const FILTER_NUMBERING = Object.freeze({
  *     What a device that draws needs; absent, the device is the pure model.
  * @property {any} [backend]
  * @property {boolean} [rust]
+ * @property {any} [attachRust]
+ * @property {any} [bufferWriter]
  * @property {import('../../../system/port.js').Port} [guest]
  *     The program's memory: what a draw reads, and where a render target's
  *     pixels read back off the GPU reach its bytes.
@@ -664,6 +666,7 @@ export function createDirect3D7(ddraw, services = {}){
         {
             return null;
         }
+        const writer = renderer ?? services.bufferWriter;
         let locked = false;
         // Whether the lock held is one the renderer was not told of.
         let inPlace = false;
@@ -721,9 +724,9 @@ export function createDirect3D7(ddraw, services = {}){
                     return D3D_OK;
                 }
                 locked = true;
-                if (renderer)
+                if (writer)
                 {
-                    renderer.lockBuffer(buffer, 0, length, bufferLockFlags(flags >>> 0));
+                    writer.lockBuffer(buffer, 0, length, bufferLockFlags(flags >>> 0));
                 }
                 return D3D_OK;
             },
@@ -734,9 +737,9 @@ export function createDirect3D7(ddraw, services = {}){
                     return D3D_OK;
                 }
                 locked = false;
-                if (renderer && !inPlace)
+                if (writer && !inPlace)
                 {
-                    renderer.unlockBuffer(buffer);
+                    writer.unlockBuffer(buffer);
                 }
                 inPlace = false;
                 return D3D_OK;
@@ -763,9 +766,9 @@ export function createDirect3D7(ddraw, services = {}){
                 out.data = base + from;
                 out.pBits = base + from;
                 out.size = extent;
-                if (renderer)
+                if (writer)
                 {
-                    renderer.lockBuffer(buffer, from, extent, bufferLockFlags(flags >>> 0));
+                    writer.lockBuffer(buffer, from, extent, bufferLockFlags(flags >>> 0));
                 }
                 return D3D_OK;
             },
@@ -1471,8 +1474,8 @@ export function createDirect3D7(ddraw, services = {}){
              * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
              */
             commands(records, objects = [], from, to){
-                return D3D7_COMMANDS.runCommands(device, records, objects,
-                    refusedCommand, from, to);
+                return D3D7_COMMANDS.runCommands(
+                    device, records, objects, refusedCommand, from, to);
             },
 
             /**
@@ -2332,6 +2335,7 @@ export function createDirect3D7(ddraw, services = {}){
             },
         };
 
+        services.attachRust?.(services, device, target, attachedDepth, ddraw, legacy);
         return device;
     }
 }

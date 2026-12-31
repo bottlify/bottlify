@@ -8,6 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createDirect3D7 } from '../d3d7/device.js';
+import { processorFor } from '../d3d7/process.js';
+import { sevenServices } from '../d3d9-core/live/seven.mjs';
+import { createHere } from '../d3d9-core/live/twin.fixture.mjs';
 import { D3D7_COMMANDS } from '../d3d7/commands.js';
 import { D3DRENDERSTATE, D3D_OK, DEVICE_IDS } from '../d3d7/constants.js';
 import { D3DCLEAR, D3DPT, D3DTA, D3DTOP, D3DTSS } from '../d3d8/constants.js';
@@ -150,6 +153,7 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
     /** @type {string[]} */
     const refused = [];
     const d3d = make(root, { ...deviceRooms(),
+        gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }),
         backend,
         guest: shared.guest,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
@@ -433,6 +437,81 @@ const loopback = (ddraw, services, shared)=>recordedDirect3D7(ddraw,
     { ...services, holdPages: shared.holdPages },
     playedAtOnce(/** @type {any} */ (playedDirect3D7({ ...deviceRooms(), ...services,
         borrower: shared.borrower, writeBack: shared.raw.setBytes })), shared));
+
+test('only the opted-in recording root requests the small CPU module', async t=>{
+    const shared = await sharedGuest({ ramBytes: 1 << 20 });
+    const guest = shared.guest;
+    const root = createDirectDraw({ version: 7, screenWidth: 16, screenHeight: 16 });
+    const services = { ...deviceRooms(), guest, divergence: (api = 'error')=>assert.fail(api) };
+    const played = playedDirect3D7({ ...services,
+        borrower: shared.borrower, writeBack: shared.raw.setBytes });
+    const transport = playedAtOnce(/** @type {any} */ (played), shared);
+    const open = (rust = false)=>recordedDirect3D7(root,
+        { ...services, rust, holdPages: shared.holdPages }, transport);
+    /** @type {any} */
+    let done;
+    const compiled = new Promise(resolve=>{ done = resolve; });
+    const compile = WebAssembly.compile;
+    /** @param {Uint8Array<ArrayBuffer>} bytes */
+    const compileCPU = bytes=>{
+        const answer = compile(bytes);
+        done(answer);
+        return answer;
+    };
+    const spy = t.mock.method(WebAssembly, 'compile', compileCPU);
+    open();
+    assert.equal(processorFor(guest), undefined);
+    assert.equal(spy.mock.callCount(), 0);
+    open(true);
+    const module = await compiled;
+    await new Promise(resolve=>setImmediate(resolve));
+    const kernel = processorFor(guest);
+    assert.ok(kernel);
+    open(true);
+    assert.equal(processorFor(guest), kernel);
+    assert.equal(spy.mock.callCount(), 1);
+    assert.ok(WebAssembly.Module.imports(module).every(entry=>entry.module === 'guest'));
+    assert.deepEqual(WebAssembly.Module.exports(module).map(e=>e.name).sort(),
+        ['execute', 'memory', 'parameters', 'process']);
+});
+
+test('Rust plays D3D7 ring draws with both generations of device and the same memory', async()=>{
+    for (const legacy of [false, true])
+    {
+        const js = await framesThrough(loopback, true, null, legacy);
+        let draws = 0;
+        /** @type {number[]} */
+        const uploads = [];
+        let normalize = -1;
+        const rust = await framesThrough((ddraw, services, shared)=>{
+            const options = sevenServices({ ...services, borrower: shared.borrower,
+                writeBack: shared.raw.setBytes }, (gpu = {}, w = 0, h = 0, opts = {})=>{
+                const probe = createHere(gpu, w, h, opts);
+                const destroy = probe.destroy;
+                const lock = probe.lock;
+                probe.lock = (id = 0, at = 0, n = 0, flags = 0, address = 0)=>{
+                    uploads.push(n);
+                    return lock(id, at, n, flags, address);
+                };
+                probe.destroy = ()=>{
+                    draws += probe.stats.draws;
+                    normalize = probe.numericState(0, 0, 143);
+                    destroy();
+                };
+                return probe;
+            });
+            return recordedDirect3D7(ddraw, { ...services, holdPages: shared.holdPages },
+                playedAtOnce(/** @type {any} */ (playedDirect3D7(options)), shared));
+        }, true, null, legacy);
+        assert.ok(draws > 0);
+        assert.equal(normalize, Number(legacy));
+        assert.deepEqual(uploads, [80, 40, 80, 40, 80, 40]);
+        assert.equal(rust.frames.length, js.frames.length);
+        assert.deepEqual(rust.ram, js.ram);
+        assert.deepEqual(rust.depthRead, js.depthRead);
+        assert.ok(rust.frames.some(frame=>frame.includes('depth-readback')));
+    }
+});
 
 test('Direct3D 7 frames played from a record ask of the GPU what the device itself asked',
     async()=>{
