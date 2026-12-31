@@ -61,6 +61,7 @@ export function createHeapHanded(){
             /** @type {Record<string, string>} */
             const said = {};
             CALLS.forEach((call, row)=>{
+                // cold: a report's
                 const kinds = [...NAMES, ...HANDED].map((kind, column)=>({ kind,
                     at: row * KINDS + column })).filter(({ at })=>count[at] > 0);
                 if (kinds.length > 0)

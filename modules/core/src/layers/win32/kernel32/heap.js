@@ -2851,27 +2851,25 @@ export function createHeapFunctions(host){
         globalAlloc: ['GlobalAlloc', p=>globalAllocLongCode(p, processHeap)],
         globalFree: ['GlobalFree', p=>globalFreeLongCode(p, processHeap)],
     };
-    /** HeapAlloc's and HeapFree's handlers as the guest's routines hand over to them: counted by
-     * why, and timed (`heap-handed.js`). @param {keyof typeof table} name
+    /** An export's handler as its guest routine hands over to it. @param {keyof typeof table} name
      * @returns {(args: number[]) => any} */
-    const handedOver = name=>{
-        if (name !== 'HeapAlloc' && name !== 'HeapFree' || !host.handed || !guestHeap)
-        {
-            return args=>/** @type {any} */ (table)[name].handler(args);
-        }
-        const { handed } = host;
-        const call = name === 'HeapFree' ? 1 : 0;
-        return args=>{
-            const why = guestHeap.whyHanded(call === 1, args[0] >>> 0, args[1],
-                wholeAddress(args[2]));
-            const bytes = guestHeap.handedBytes();
-            const from = performance.now();
-            const answer = /** @type {any} */ (table)[name].handler(args);
-            handed.note(call, why, bytes, performance.now() - from);
-            return answer;
-        };
+    const handedOver = name=>((name === 'HeapAlloc' || name === 'HeapFree') && host.handed
+        && guestHeap ? timed(/** @type {any} */ (table)[name].handler, name === 'HeapFree' ? 1 : 0,
+            host.handed, guestHeap) : args=>/** @type {any} */ (table)[name].handler(args));
+    /**
+     * HeapAlloc's or HeapFree's, counted by why it came and timed (`heap-handed.js`).
+     *
+     * @param {(args: number[]) => any} handler @param {0 | 1} call
+     * @param {NonNullable<typeof host.handed>} handed @param {NonNullable<typeof guestHeap>} small
+     */
+    const timed = (handler, call, handed, small)=>(/** @type {number[]} */ args)=>{
+        const why = small.whyHanded(call === 1, args[0] >>> 0, args[1], wholeAddress(args[2]));
+        const bytes = small.handedBytes();
+        const from = performance.now();
+        const answer = handler(args);
+        handed.note(call, why, bytes, performance.now() - from);
+        return answer;
     };
-
     /**
      * An export's guest routine where the small blocks are the guest's, and
      * its x86-64 for a 64-bit process.

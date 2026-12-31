@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { REFRESH_HZ, displayModes, refreshOf } from './display.js';
+import { REFRESH_HZ, displayModes, refreshOf, refreshRatesOf } from './display.js';
 
 /** Every size of the era, as the table lists them. */
 const ERA = ['640x480', '800x600', '1024x768', '1152x864', '1280x720', '1280x800', '1280x832',
@@ -82,4 +82,11 @@ test('a display of a rate of its own reports it, and lists no mode faster than i
     assert.deepEqual(rates(), [60, 120], 'none given');
     assert.deepEqual(names(displayModes({ width: 1024, height: 768, bitsPerPixel: 32,
         refresh: 120 })), ERA_MODES, 'one of the two, listed once');
+});
+
+test('the rates of a display are one list however often a frame asks, and another\'s its own', ()=>{
+    const rates = refreshRatesOf({ refresh: 90 });
+    assert.deepEqual([rates, refreshRatesOf({ refresh: 60 }), refreshRatesOf({}),
+        refreshRatesOf({ refresh: 144 })], [[60, 90], [60], [60, 120], [60, 120, 144]]);
+    assert.equal(refreshRatesOf({ refresh: 90 }), rates);
 });

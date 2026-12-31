@@ -39,20 +39,30 @@ export const REFRESH_HZ = 60;
 export const refreshOf = screen=>(screen.refresh !== undefined && screen.refresh > 0
     ? Math.round(screen.refresh) : REFRESH_HZ);
 
+/** The rates listed, by the display's own: Direct3D asks at each frame shown.
+ * @type {Map<number, readonly number[]>} */
+const ratesBy = new Map();
+
 /**
  * The rates every size is listed at: the era's two and the display's own, none
  * faster than the display shows -- a display of 60 lists 60 alone. Without a
  * rate of its own, the era's two.
  *
  * @param {{ refresh?: number }} screen
- * @returns {number[]}
+ * @returns {readonly number[]}
  */
 export const refreshRatesOf = screen=>{
     const own = screen.refresh !== undefined && screen.refresh > 0 ? refreshOf(screen) : Infinity;
-    return [...new Set([...REFRESH_RATES, ...(own === Infinity ? [] : [own])])]
-        .filter(rate=>rate <= own)
-        .sort((a, b)=>a - b);
+    return ratesBy.get(own) ?? ratesUpTo(own);
 };
+/** @param {number} own  the display's, Infinity where it says none */
+function ratesUpTo(own){
+    const rates = Object.freeze([...new Set([...REFRESH_RATES, ...(own === Infinity ? [] : [own])])]
+        .filter(rate=>rate <= own)
+        .sort((a, b)=>a - b));
+    ratesBy.set(own, rates);
+    return rates;
+}
 
 /**
  * The rates every size is listed at. A program that saved a rate the display
