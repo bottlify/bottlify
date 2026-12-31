@@ -55,8 +55,8 @@ import { NumberList } from '../internal/number-list.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
 import {
-    BUFFER, COMMAND, COMMAND_RING_BYTES, COMMAND_SLACK, COUNT_STATE, D3DFMT_D24S8,
-    D3DLOCK_DISCARD,
+    BOUND, BUFFER, COMMAND, COMMAND_RING_BYTES, COMMAND_SLACK, COUNT_STATE, D3DDMAPSAMPLER,
+    D3DFMT_D24S8, D3DLOCK_DISCARD,
     D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET,
     DEVICE_RING_BYTES, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE, HELD_HOST, HELD_WAIT_MS,
     LEVEL, LOCK_IN_PLACE, PAGE, PAGES, QUERY, SHADOW, SURFACE, TEXTURE, VERTEX_BUFFER7, WORLD_SLOT,
@@ -64,6 +64,7 @@ import {
 } from './block.js';
 import { D3DCREATE_MIXED_VERTEXPROCESSING, RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
+import { APART } from './apart.js';
 import { ringTally } from './ring-tally.js';
 import { TEB_GL_CONTEXT } from './routines/assemble.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
@@ -713,7 +714,8 @@ export function settledAfter(shadow, call, device, args, report, why){
 
 /**
  * A host entry first plays what the guest recorded. Its getters and draws
- * can then rely on the same state as the guest's.
+ * can then rely on the same state as the guest's. One of a method nothing recorded has to do
+ * with (`apart.js`) is made as it is, and the ring goes on.
  *
  * @param {Record<string, (device: any, args: number[]) => any>} methods
  * @param {(device: any) => { sync: (why?: string) => void,
@@ -724,6 +726,12 @@ export function syncedMethods(methods, shadowOf, refused){
     return Object.fromEntries(Object.entries(methods).map(([name, method])=>{
         /** @param {any} value @param {number[]} args */
         const report = (value, args)=>refused(name, value, args);
+        if (APART.has(name))
+        {
+            /** @param {any} device @param {number[]} args */
+            const apart = (device, args)=>settledAfter(null, method, device, args, report);
+            return [name, apart]; // cold: as the method tables are made
+        }
         /** @param {any} device @param {number[]} args */
         const call = (device, args)=>settledAfter(shadowOf(device), method, device, args, report,
             name);
@@ -813,6 +821,12 @@ export function createDeviceRings(ringAt){
  * @property {(target: any, depth: any) => void} targets
  * @property {(rect: ScissorRect) => void} scissor
  * @property {(on: boolean) => void} software
+ * @property {(moves: number) => boolean} rebound  whether the bindings are to be said again, as
+ *     the count of how often they moved is not the one they were last said at
+ * @property {(place: number, object: any) => void} bound  what is bound at a place (`BOUND`)
+ * @property {(stream: number, offset: number, stride: number) => void} streamPlace
+ * @property {(base: number) => void} baseVertex
+ * @property {(fvf: number) => void} vertexFormat
  */
 
 /**
@@ -835,6 +849,8 @@ export function createDeviceRings(ringAt){
  * @property {() => number} [pumpMemory]  answer page requests of a lock holder
  * @property {import('../remote/read-back.js').Outside} [outsideFrames]  the memory layer's
  * @property {ShadowDevice} device
+ * @property {(place: number, object: any) => number} [boundPointer]  the pointer the program
+ *     holds the object bound at a place (`BOUND`) by, zero for one it was never handed
  * @property {(surface: any) => number} [surfacePointer]  zero until handed to the program
  * @property {(surface: any) => number} [countCell]  zero for a count held by the host
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
@@ -1277,6 +1293,15 @@ export function createShadow(deps){
         return cell !== 0;
     };
 
+    /**
+     * What the host last wrote of the bindings: the objects and their pointers by place, how often
+     * the bindings had moved then, and whether one of them had no pointer to write.
+     */
+    const boundObjects = /** @type {any[]} */ (new Array(BOUND.COUNT).fill(null));
+    const boundPointers = new Uint32Array(BOUND.COUNT);
+    let boundMoves = -1;
+    let boundMissing = false;
+
     /** @type {RingWriter} */
     const write = {
         draw(drawable, width, height, planes, cooperative, elsewhere){
@@ -1324,6 +1349,45 @@ export function createShadow(deps){
         },
         software(on){
             guest.set32(address + SHADOW.SOFTWARE, on ? 1 : 0);
+        },
+        rebound(moves){
+            if (deps.boundPointer === undefined || (moves === boundMoves && !boundMissing))
+            {
+                return false;
+            }
+            boundMoves = moves;
+            boundMissing = false;
+            return true;
+        },
+        bound(place, object){
+            const at = address + SHADOW.BOUND + 4 * place;
+            const valid = address + SHADOW.BOUND_VALID + place;
+            // The guest's own setters wrote most of them. An object with no pointer yet is looked
+            // at again: its zero is not the one that says nothing is bound.
+            if (object === boundObjects[place] && guest.u8(valid) === 1
+                && guest.u32(at) === boundPointers[place]
+                && (object === null || boundPointers[place] !== 0))
+            {
+                return;
+            }
+            const pointer = object ? deps.boundPointer?.(place, object) ?? 0 : 0;
+            const known = !object || pointer !== 0;
+            boundMissing ||= !known;
+            boundObjects[place] = object;
+            boundPointers[place] = pointer;
+            guest.set32(at, pointer);
+            guest.set8(valid, known ? 1 : 0);
+        },
+        streamPlace(stream, offset, stride){
+            guest.set32(address + SHADOW.STREAM_PLACES + 8 * stream, offset);
+            guest.set32(address + SHADOW.STREAM_PLACES + 8 * stream + 4, stride);
+        },
+        baseVertex(base){
+            guest.set32(address + SHADOW.BASE_VERTEX, base);
+        },
+        vertexFormat(fvf){
+            guest.set32(address + SHADOW.VERTEX_FORMAT, fvf);
+            guest.set8(address + SHADOW.BOUND_VALID + BOUND.FORMAT, 1);
         },
         scissor(rect){
             guest.set32(address + SHADOW.SCISSOR, rect.left);
@@ -2806,6 +2870,34 @@ const hostRectWithin = (m, rect, owner)=>{
 };
 
 /**
+ * A pointer at its place of what is bound, as `boundPointer` keeps it.
+ * @param {GuestPort} m @param {number} block @param {number} place @param {number} pointer
+ */
+const boundWord = (m, block, place, pointer)=>{
+    m.set32(block + SHADOW.BOUND + 4 * place, pointer);
+    m.set8(block + SHADOW.BOUND_VALID + place, 1);
+    return true;
+};
+/**
+ * SetStreamSource's, as `BOUND_MIRRORS` keeps it: unbinding leaves the offset and the stride.
+ *
+ * @param {GuestPort} m @param {number} block @param {number} stream @param {number} buffer
+ * @param {number} offset @param {number} stride
+ */
+const boundStream = (m, block, stream, buffer, offset, stride)=>{
+    if (stream >= BOUND.STREAM_COUNT)
+    {
+        return false;
+    }
+    if (buffer !== 0)
+    {
+        m.set32(block + SHADOW.STREAM_PLACES + 8 * stream, offset);
+        m.set32(block + SHADOW.STREAM_PLACES + 8 * stream + 4, stride);
+    }
+    return boundWord(m, block, BOUND.STREAMS + stream, buffer);
+};
+
+/**
  * The mirrors of `RENDER_STATE_MIRROR` and its kin, in JavaScript: what the
  * host does in place of a command routine (`appendCommand`) keeps the block
  * as the routine would, which the gate holds them to, input by input.
@@ -2996,9 +3088,21 @@ export const HOST_MIRRORS = Object.freeze({
         return true;
     },
     /** @type {HostMirror} */
+    texture9: (m, block, [stage, texture])=>boundWord(m, block,
+        stage < BOUND.STAGE_COUNT ? stage : stage - D3DDMAPSAMPLER + BOUND.SAMPLERS, texture),
+    /** @type {HostMirror} */
+    texture8: (m, block, [stage, texture])=>boundWord(m, block, stage, texture),
+    /** @type {HostMirror} */
+    vertexShader: (m, block, [shader])=>boundWord(m, block, BOUND.VERTEX_SHADER, shader),
+    /** @type {HostMirror} */
+    pixelShader: (m, block, [shader])=>boundWord(m, block, BOUND.PIXEL_SHADER, shader),
+    /** @type {HostMirror} */
     fvf: (m, block, [fvf])=>{
         if (fvf !== 0)
         {
+            m.set32(block + SHADOW.VERTEX_FORMAT, fvf);
+            m.set8(block + SHADOW.BOUND_VALID + BOUND.FORMAT, 1);
+            m.set8(block + SHADOW.BOUND_VALID + BOUND.DECLARATION, 0);
             drawable(m, block, DRAW.DECLARED, (fvf & 0x0e) !== 0 ? DRAW.DECLARED : 0);
         }
         return true;
@@ -3006,7 +3110,8 @@ export const HOST_MIRRORS = Object.freeze({
     /** @type {HostMirror} */
     declaration: (m, block, [declaration])=>{
         drawable(m, block, DRAW.DECLARED, declaration !== 0 ? DRAW.DECLARED : 0);
-        return true;
+        m.set8(block + SHADOW.BOUND_VALID + BOUND.FORMAT, 0);
+        return boundWord(m, block, BOUND.DECLARATION, declaration);
     },
     /** @type {HostMirror} */
     streamSource9: (m, block, [stream, buffer, offset, stride])=>{
@@ -3015,20 +3120,25 @@ export const HOST_MIRRORS = Object.freeze({
             drawable(m, block, DRAW.STREAM, buffer !== 0 && stride !== 0
                 && ((offset % stride) & 3) === 0 ? DRAW.STREAM : 0);
         }
-        return true;
+        return boundStream(m, block, stream, buffer, offset, stride);
     },
     /** @type {HostMirror} */
-    streamSource8: (m, block, [stream, buffer])=>{
+    streamSource8: (m, block, [stream, buffer, stride])=>{
         if (stream === 0)
         {
             drawable(m, block, DRAW.STREAM, buffer !== 0 ? DRAW.STREAM : 0);
         }
-        return true;
+        return boundStream(m, block, stream, buffer, 0, stride);
     },
     /** @type {HostMirror} */
     indices: (m, block, [indices])=>{
         drawable(m, block, DRAW.INDEXED, indices !== 0 ? DRAW.INDEXED : 0);
-        return true;
+        return boundWord(m, block, BOUND.INDICES, indices);
+    },
+    /** Direct3D 8's, with the base vertex beside. @type {HostMirror} */
+    indices8: (m, block, [indices, base])=>{
+        m.set32(block + SHADOW.BASE_VERTEX, base);
+        return HOST_MIRRORS.indices(m, block, [indices]);
     },
 });
 

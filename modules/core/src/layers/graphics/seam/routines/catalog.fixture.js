@@ -26,6 +26,9 @@ import {
     getSurfaceLevelCode, getTargetCode, getTextureStageStateCode, getTransformCode, getViewportCode,
 } from './getters.js';
 import {
+    BOUND_GETTERS_8, BOUND_GETTERS_9, boundGetterCode, getFormatCode,
+} from './bound.js';
+import {
     lock7Code, lockCode, lockLevelCode, moveCopyCode, unlockCode, unlockLevelCode,
 } from './locks.js';
 import { COMMANDS as D3D9_COMMANDS, commandSlot as d3d9Slot } from '../../d3d9/commands.js';
@@ -82,6 +85,11 @@ function allFor(width){
         ['GetViewport', w=>/** @type {any} */ (getViewportCode)(AT, TRAP, w)],
         ['GetVertexShader', w=>/** @type {any} */ (getShaderCode)(AT, TRAP, 0, w)],
         ['GetPixelShader', w=>/** @type {any} */ (getShaderCode)(AT, TRAP, 1, w)],
+        ...Object.entries(BOUND_GETTERS_9).map(([name, getter])=>/** @type {any} */ ([
+            `Direct3D 9 ${name}`, (/** @type {any} */ w)=>boundGetterCode(AT, TRAP, getter, w)])),
+        ...Object.entries(BOUND_GETTERS_8).map(([name, getter])=>/** @type {any} */ ([
+            `Direct3D 8 ${name}`, (/** @type {any} */ w)=>boundGetterCode(AT, TRAP, getter, w)])),
+        ['GetFVF', w=>/** @type {any} */ (getFormatCode)(AT, TRAP, w)],
         ['GetSurfaceDesc', w=>/** @type {any} */ (getSurfaceDescCode)(AT, TRAP, w)],
         ['GetSamplerState', w=>/** @type {any} */ (getSamplerStateCode)(AT, TRAP, w)],
         ['GetSurfaceLevel', w=>/** @type {any} */ (getSurfaceLevelCode)(AT, TRAP, w)],

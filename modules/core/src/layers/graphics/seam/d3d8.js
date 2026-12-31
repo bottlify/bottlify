@@ -72,15 +72,19 @@ import {
     levelIndex, createDeviceRings,
 } from './shadow.js';
 import { compiledAt } from '../../../system/guest-code.js';
+import { APART } from './apart.js';
+import { BOUND } from './block.js';
 import {
-    DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, TRANSFORM_MIRROR, VIEWPORT_GUARD_8, VIEWPORT_MIRROR,
-    commandCode, depthStencilMirror, renderTargetMirror, COPY_GUARD_8, stageStateMirror,
+    DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, TRANSFORM_MIRROR, VIEWPORT_GUARD_8,
+    VIEWPORT_MIRROR, commandCode, depthStencilMirror, renderTargetMirror, COPY_GUARD_8,
+    stageStateMirror,
 } from './routines/command.js';
 import {
-    getDeviceCode, getLevelDescCode, getRenderStateCode, getSurfaceDescCode, getSurfaceLevelCode,
-    getTextureStageStateCode, getTransformCode, getViewportCode, getShaderCode, getTargetCode,
-    shaderMirror,
+    getDeviceCode, getLevelDescCode, getRenderStateCode,
+    getSurfaceDescCode, getSurfaceLevelCode, getTextureStageStateCode, getTransformCode,
+    getViewportCode, getShaderCode, getTargetCode, shaderMirror,
 } from './routines/getters.js';
+import { BOUND_GETTERS_8, BOUND_MIRRORS, boundGetterCode } from './routines/bound.js';
 import {
     lockCode, moveCopyCode, unlockCode, lockLevelCode, unlockLevelCode,
 } from './routines/locks.js';
@@ -119,10 +123,15 @@ export const COMMAND_MIRRORS = {
     EndScene: [...DRAWABLE_MIRRORS.EndScene],
     SetVertexShader: [...DRAWABLE_MIRRORS.SetVertexShader8, ...shaderMirror(0)],
     SetPixelShader: [...shaderMirror(1)],
-    SetStreamSource: [...DRAWABLE_MIRRORS.SetStreamSource8],
-    SetIndices: [...DRAWABLE_MIRRORS.SetIndices],
-    DrawPrimitiveUP: [...DRAWABLE_MIRRORS.DrawPrimitiveUP],
-    DrawIndexedPrimitiveUP: [...DRAWABLE_MIRRORS.DrawIndexedPrimitiveUP],
+    SetTexture: [...BOUND_MIRRORS.SetTexture8],
+    SetStreamSource: [...DRAWABLE_MIRRORS.SetStreamSource8,
+        ...BOUND_MIRRORS.SetStreamSource8],
+    SetIndices: [...DRAWABLE_MIRRORS.SetIndices,
+        ...BOUND_MIRRORS.SetIndices8],
+    DrawPrimitiveUP: [...DRAWABLE_MIRRORS.DrawPrimitiveUP,
+        ...BOUND_MIRRORS.DrawPrimitiveUP],
+    DrawIndexedPrimitiveUP: [...DRAWABLE_MIRRORS.DrawIndexedPrimitiveUP,
+        ...BOUND_MIRRORS.DrawIndexedPrimitiveUP],
     // The target is the first argument, the depth surface the second.
     SetRenderTarget: [...renderTargetMirror(1), ...depthStencilMirror(2)],
     CopyRects: [...COPY_GUARD_8],
@@ -140,8 +149,9 @@ export const HOST_COMMAND_MIRRORS = {
     SetTextureStageState: HOST_MIRRORS.stageState(STAGE_STATE_TYPES_8),
     BeginScene: HOST_MIRRORS.beginScene,
     EndScene: HOST_MIRRORS.endScene,
+    SetTexture: HOST_MIRRORS.texture8,
     SetStreamSource: HOST_MIRRORS.streamSource8,
-    SetIndices: HOST_MIRRORS.indices,
+    SetIndices: HOST_MIRRORS.indices8,
     SetRenderTarget: HOST_MIRRORS.renderTarget8,
     CopyRects: HOST_MIRRORS.copy8,
 };
@@ -403,7 +413,7 @@ export function createDirect3D8Seam(
     /** The getters a device answers in the guest, as against the calls its ring carries. */
     const GUEST_GETTERS = new Set(['GetRenderState', 'GetTransform', 'GetTextureStageState',
         'GetViewport', 'GetSamplerState', 'GetVertexShader', 'GetPixelShader', 'GetRenderTarget',
-        'GetDepthStencilSurface']);
+        'GetDepthStencilSurface', ...Object.keys(BOUND_GETTERS_8)]);
     const { guestsBut, deviceGroup } = createGuestSelection(traps, GUEST_GETTERS);
     const fields = createFields(memory);
     /**
@@ -510,8 +520,7 @@ export function createDirect3D8Seam(
                 {
                     levelLocks.hostLock(ownerOf(object), object, levelIndex(args));
                 }
-                // The device a resource is of is nothing a call before could change.
-                if (name !== 'GetDevice')
+                if (!APART.has(name))
                 {
                     shadow?.sync(name);
                 }
@@ -2593,6 +2602,12 @@ export function createDirect3D8Seam(
         DeletePixelShader: (device, [handle])=>device.DeletePixelShader(handle >>> 0),
     };
 
+    /**
+     * The pointer a program holds an object by, zero for one it was never handed.
+     * @param {any} object @param {any} interfaces
+     */
+    const handedPointer = (object, interfaces)=>(publisher.adapterFor(object)?.pointers.size
+        ? publisher.publish(object, interfaces, interfaces[0].id) : 0);
     const synced = syncedMethods(deviceMethods, shadowOf, loudRefusals('Direct3D 8', divergence));
     /** @type {Record<string, (builder: { trap: number }) => number>} */
     const deviceGuests = guestsBut(deviceGroup, allocate
@@ -2608,6 +2623,11 @@ export function createDirect3D8Seam(
                 { depth: false, indexed: false })),
             GetDepthStencilSurface: ({ trap })=>placeCode(at=>getTargetCode(at, trap,
                 { depth: true, indexed: false })),
+            // cold: as the method tables are made.
+            ...Object.fromEntries(Object.entries(BOUND_GETTERS_8).map(([name, getter])=>[name,
+                // cold: with them.
+                (/** @type {{ trap: number }} */ { trap })=>placeCode(at=>boundGetterCode(at, trap,
+                    getter))])),
             TestCooperativeLevel: ({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.TestCooperativeLevel.at(32), at, trap)),
             ...Object.fromEntries(Object.entries(D3D8_COMMANDS.COMMANDS).map(([name, shape])=>[
@@ -3057,6 +3077,10 @@ export function createDirect3D8Seam(
                     surfacePointer: surface=>(publisher.adapterFor(surface)?.pointers.size
                         ? publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface8)
                         : 0),
+                    boundPointer: (place, object)=>handedPointer(object,
+                        place < BOUND.STREAMS ? textureKind(object).interfaces
+                            : place < BOUND.INDICES ? vertexBufferInterfaces
+                                : indexBufferInterfaces),
                     countCell: surface=>publisher.countCell(surface),
                     commands: { take: records=>{
                         ringTally.finding();

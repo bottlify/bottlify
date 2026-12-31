@@ -101,6 +101,8 @@ export class HeldBindings extends Map {
     #keys = /** @type {number[]} */ ([]);
     #found = /** @type {any[]} */ ([]);
     #changed = 0;
+    /** How often a binding of it moved. */
+    moves = 0;
 
     begin(){
         this.#runs++;
@@ -142,6 +144,7 @@ export class HeldBindings extends Map {
         {
             return;
         }
+        this.moves++;
         if (this.#runs === 0)
         {
             value?.hold?.();
@@ -217,13 +220,18 @@ export function rebound(previous, next){
  * @extends {Map<number, Binding>}
  */
 export class BindingMap extends Map {
+    /** How often a stream was set here; one whose record is written in place is its device's. */
+    moves = 0;
+
     /** @param {number} index @param {Binding} record */
     set(index, record){
+        this.moves++;
         rebound(this.get(index)?.buffer ?? null, record.buffer);
         return super.set(index, record);
     }
 
     clear(){
+        this.moves++;
         // cold: at a Reset and at the device's or a state block's end.
         for (const record of this.values())
         {

@@ -197,8 +197,32 @@ export const SHADOW = {
      * both is the one that may change it (`CREATION`'s flags).
      */
     SOFTWARE: 5424 + 152,
-    SIZE: 5424 + 156,
+    /**
+     * What is bound, as the getters hand it out: the pointer the program holds each object by
+     * or zero, in the order of `BOUND`; what a stream was set with, its offset and its stride;
+     * Direct3D 8's base vertex; Direct3D 9's vertex format. Kept by the setters' command
+     * routines and written by the host after an entry that bound anything. A byte of
+     * `BOUND_VALID` for each, zero where the word is not what the device's getter answers.
+     */
+    BOUND: 5424 + 156,
+    STREAM_PLACES: 5580 + 41 * 4,
+    BASE_VERTEX: 5744 + 16 * 8,
+    VERTEX_FORMAT: 5872 + 4,
+    BOUND_VALID: 5876 + 4,
+    SIZE: 5880 + 44,
 };
+
+/**
+ * The places of `SHADOW.BOUND`: the stages, with Direct3D 9's displacement map's sampler and the
+ * vertex shader's four (256 to 260) after them, the streams, and one of each of the rest. The
+ * last has a byte of `BOUND_VALID` alone (`SHADOW.VERTEX_FORMAT`).
+ */
+export const BOUND = Object.freeze({
+    STAGES: 0, STAGE_COUNT: 16, SAMPLERS: 16, SAMPLER_COUNT: 5, STREAMS: 21, STREAM_COUNT: 16,
+    INDICES: 37, DECLARATION: 38, VERTEX_SHADER: 39, PIXEL_SHADER: 40, COUNT: 41, FORMAT: 41,
+});
+/** The first of the samplers past the stages. */
+export const D3DDMAPSAMPLER = 256;
 
 /** Byte offsets within a query's block. */
 export const QUERY = {

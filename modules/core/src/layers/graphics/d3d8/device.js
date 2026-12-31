@@ -61,6 +61,7 @@ import {
     createIndexRanges, reportDynamicReads, reportProcessorReads,
 } from './drawn.js';
 import { DeviceBuffer } from './device-buffer.js';
+import { BOUND } from '../seam/block.js';
 import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js';
 import { createOwedStates, settlingFirst } from './owed-states.js';
 import { processStreams } from './process.js';
@@ -777,6 +778,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     const textures = new HeldBindings();
     /** @type {any} */
     let indices = null;
+    /** How often a binding moved that no table of them counts (`ringState`). */
+    let bindingMoves = 0;
     let baseVertexIndex = 0;
 
     /**
@@ -1305,6 +1308,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             return { buffer: indices, base: baseVertexIndex };
         },
         set indices(value){
+            bindingMoves++;
             indices = rebound(indices, value.buffer);
             baseVertexIndex = value.base;
         },
@@ -1566,15 +1570,23 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * pointer lost every indexed draw after the first line of text.
      */
     const unbindStreamZero = ()=>{
+        bindingMoves++;
         stream(0).buffer?.letGo?.();
         stream(0).buffer = null;
         stream(0).stride = 0;
     };
     const unbindIndices = ()=>{
+        bindingMoves++;
         indices?.letGo?.();
         indices = null;
         baseVertexIndex = 0;
     };
+    /**
+     * What is bound as the program holds it: the recording device's stand-in for it.
+     * @param {any} object @param {((object: any) => any) | undefined} proxyOf
+     */
+    const boundAs = (object, proxyOf)=>(object ? proxyOf?.(object) ?? object : null);
+
     /** Nothing bound, as on a new device: every texture, stream, index buffer and shader. */
     const unbindAll = ()=>{
         textures.clear();
@@ -1583,6 +1595,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             record.buffer?.letGo?.();
         }
         streams.clear();
+        bindingMoves++;
         streamRecords.length = 0;
         unbindIndices();
         boundVertexShader = 0;
@@ -2012,6 +2025,21 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             write.shaders(boundVertexShader >>> 0, boundPixelShader >>> 0);
             write.targets(proxyOf && renderTarget ? proxyOf(renderTarget) : renderTarget ?? null,
                 proxyOf && depthStencil ? proxyOf(depthStencil) : depthStencil ?? null);
+            if (write.rebound(bindingMoves + textures.moves))
+            {
+                for (let stage = 0; stage < STAGE_COUNT; stage++)
+                {
+                    write.bound(BOUND.STAGES + stage, boundAs(textures.get(stage), proxyOf));
+                }
+                for (let index = 0; index < BOUND.STREAM_COUNT; index++)
+                {
+                    const held = streams.get(index);
+                    write.bound(BOUND.STREAMS + index, boundAs(held?.buffer, proxyOf));
+                    write.streamPlace(index, 0, held?.stride ?? 0);
+                }
+                write.bound(BOUND.INDICES, boundAs(indices, proxyOf));
+                write.baseVertex(baseVertexIndex);
+            }
         },
 
         /**
@@ -2721,6 +2749,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
+            bindingMoves++;
             applyBlock(block, stateView);
             marks.raiseAll();
             lightsVersion++;
@@ -2880,6 +2909,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 recording.indices = { buffer: buffer ?? null, base };
                 return D3D_OK;
             }
+            bindingMoves++;
             indices = rebound(indices, buffer ?? null);
             baseVertexIndex = base;
             return D3D_OK;
@@ -2918,6 +2948,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 marks.streams.raise();
             }
+            bindingMoves++;
             record.buffer = rebound(record.buffer, buffer ?? null);
             if (buffer)
             {
