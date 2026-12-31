@@ -2122,7 +2122,7 @@ export function createWin32Module(){
                             return false;
                         }
                     } }),
-                arena: lowArena, alignment,
+                arena: lowArena, alignment, run: config?.run,
                 memory: {
                     readU16: address=>memory.readU16(address),
                     readU32: address=>memory.readU32(address),
@@ -2134,6 +2134,8 @@ export function createWin32Module(){
                     fillBytes: (address, value, length)=>memory.fillBytes(address, value, length),
                     compareExchangeU32: (address, expected, value)=>
                         memory.compareExchangeU32(address, expected, value),
+                    wordToWrite: (address, length)=>memory.wordToWrite(address, length),
+                    adopt: (address, length)=>memory.adopt(address, length),
                 },
             });
             /**

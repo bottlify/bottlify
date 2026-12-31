@@ -1089,6 +1089,28 @@ export function createMemoryModule(){
                     return true;
                 },
                 /**
+                 * Where [address, address + length) starts in the run's memory, by the number
+                 * of its 32-bit word, for code that writes there by place: checked, taken from
+                 * whoever reads it and made this thread's as one write is, and good until the
+                 * call of the host it is asked in ends. What was written is told by `adopt`.
+                 * -1 where the range is not whole within one frame of a memory of the run's.
+                 *
+                 * @param {number} address  4-aligned @param {number} length
+                 * @returns {number}
+                 */
+                wordToWrite: (address, length)=>{
+                    const whole = wholeAddress(address);
+                    if (!live() || /** @type {any} */ (cpu).ramInRun() !== true || whole % 4 !== 0
+                        || whole % FRAME + length > FRAME || sharedWords(0) === null)
+                    {
+                        return -1;
+                    }
+                    const at = atomicDestination(whole, length);
+                    const shared = sharedWords(at + length);
+                    return shared !== null && within(shared, at, length)
+                        ? (shared.byteOffset + at) / 4 : -1;
+                },
+                /**
                  * The dword at `address` replaced by `value` if it is `expected`, as
                  * one indivisible step against the threads running on other
                  * executors where the RAM is shared; answers what it was. How the
