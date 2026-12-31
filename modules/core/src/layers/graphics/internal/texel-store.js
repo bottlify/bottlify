@@ -18,18 +18,16 @@ import { letGoOf } from './held-bytes.js';
  * A body is handed over (`put`) and is the store's from then on: readable at
  * once, in place (`with`), or taken back as the caller's own (`take`), until
  * it is dropped. Every body goes to the cache, where it takes its length in
- * grains (Cellar's one packing rule); it lies as it was handed over only
+ * grains (Cellar's one packing rule); it lies as it was handed over
  * while the cache has not granted its room (room is asked for without
- * waiting). A body whose room the cache refused, or that has no cache under
- * it, is a loss, as one it cannot give back. Each body is the only copy of
+ * waiting), and stays so where the cache refuses it. Each body is the only copy of
  * what it holds for this run (a level's texels as the program made them, an
  * upload's as they stood when it was recorded), which is why
  * the owner's names go to the disk when idle (`disk: 'run'`) and never away;
  * what a device can make again from guest memory at once (an upload that goes
  * to the GPU in the same call) is never kept here.
  *
- * A body the cache refused room for (none under the store refuses every
- * one), or cannot give back, is a loss: said
+ * A body the cache took and cannot give back is a loss: said
  * once a body (`divergence(detail, 'loss')`), counted, and read as zeros of
  * its length, so the level draws blank instead of the device stopping.
  */
@@ -71,7 +69,7 @@ export const IN_FLIGHT_LIMIT = 32 << 20;
 /**
  * @param {{ cache?: TexelCache | null,
  *     divergence?: ((detail: string, severity: 'loss') => void) | null }} [options]
- *     `cache`: the owner's names, none to refuse every body kept; `divergence`: where a
+ *     `cache`: the owner's names, none and every body stays here; `divergence`: where a
  *     loss is said
  */
 export function createTexelStore({ cache = null, divergence = null } = {}){
@@ -175,9 +173,9 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
     };
 
     /**
-     * A body the cache refused room for, or that has no cache under it: its
-     * bytes go all the same, and it is lost at its read; an offered body goes
-     * back to the one who offered it instead.
+     * A body the cache refused room for, or that has no cache under it: it stays here, the only
+     * copy there is, till it is let go of; an offered body goes back to the one who offered it
+     * instead. Not in the run's memory, which is what there is none of.
      *
      * @param {string} key @param {Body} body
      */
@@ -193,7 +191,13 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
             restore(bytes);
             return;
         }
-        gone(body);
+        if (body.staging && bytes !== null)
+        {
+            body.bytes = bytes.slice();
+            body.staging.dispose();
+            body.staging = undefined;
+        }
+        body.name = null;
         counts.refused++;
     };
 
@@ -259,7 +263,7 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
     };
 
     return {
-        /** Whether bodies go into the run's cache: without one, every body kept is lost. */
+        /** Whether bodies go into the run's cache: without one, each stays in this heap. */
         cached: cache !== null,
 
         /**
@@ -297,18 +301,20 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
                 }
             }
             const name = String(++names);
-            const kept = cache?.fill?.(name, length, write);
-            replace(key, { name: kept ? name : null, bytes: null, length, restore: null });
-            counts.cachedBytes += length;
-            if (kept)
+            if (cache?.fill?.(name, length, write))
             {
+                replace(key, { name, bytes: null, length, restore: null });
+                counts.cachedBytes += length;
                 counts.moved++;
                 counts.movedBytes += length;
+                return;
             }
-            else
-            {
-                counts.refused++;
-            }
+            const bytes = new Uint8Array(length);
+            write(bytes);
+            replace(key, { name: null, bytes, length, restore: null });
+            counts.plainBytes += length;
+            counts.peakPlainBytes = Math.max(counts.peakPlainBytes, counts.plainBytes);
+            counts.refused++;
         },
 
         /**
