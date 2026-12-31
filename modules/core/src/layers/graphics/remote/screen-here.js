@@ -9,6 +9,7 @@
  * to from the engine's.
  */
 
+import { goesBy, portOf } from '../webgpu/internal/shown-bitmaps.js';
 import { bufferReaching } from '@bottlify/cellar';
 import { windowsReader } from '../../../system/placed-windows.js';
 import { createRunScreen } from '../webgpu/internal/run-screen.js';
@@ -48,6 +49,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     const heard = (/** @type {any} */ { data })=>{
         if (data?.type === 'canvas')
         {
+            data.port && goesBy(data.canvas, data.port);
             give(data.canvas);
         }
         else if (data?.type === 'picture')
@@ -329,6 +331,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             uploads.forEach(each=>each.dispose());
             uploads.clear();
             screen?.dispose();
+            // Of such a canvas the page has the last picture: it need not keep the device for it.
+            kept && portOf(kept) && kept.getContext('webgpu')?.unconfigure();
             // The canvas keeps it, and it whoever waits for its loss, until it is ended.
             ownDevice?.destroy?.();
             screen = windows = make = device = ownDevice = null;

@@ -134,7 +134,7 @@ async function finished(code, data, cork){
 /** @param {object} cork */
 const open = cork=>createCorkHost({ memoryBudget: testAccount(), engine, memorySize: 16 << 20,
     trapPort: 0xb077, entryVector: ENTRY_VECTOR, initialStack: 0x800000, bits: 64,
-    cork: { sliceMs: Infinity, ...cork } });
+    cork: { sliceMs: Infinity, hotThreshold: 32, ...cork } });
 
 /** @param {any} host @param {number[]} code @param {number[]} data */
 async function toItsEnd(host, code, data){

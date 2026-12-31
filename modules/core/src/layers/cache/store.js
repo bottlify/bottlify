@@ -15,6 +15,7 @@
 
 import { INDEX_FILES, packFile, readSaved, savedBodyWhole } from '@bottlify/cellar/advanced';
 import { utf8 } from '../../system/text.js';
+import { replaceWhole } from '../../system/opfs-file.js';
 
 const STORE_NAME = 'bottlify-cache';
 
@@ -130,9 +131,8 @@ export async function forgetLater(root, prefixes){
     const directory = await root.getDirectoryHandle(STORE_FOLDER, { create: true });
     const handle = await directory.getFileHandle(FORGET_FILE, { create: true });
     const before = await handle.getFile().then((/** @type {Blob} */ file)=>file.text());
-    const writable = await handle.createWritable();
-    await writable.write(before + prefixes.map(prefix=>`${prefix}\n`).join(''));
-    await writable.close();
+    await replaceWhole(directory, FORGET_FILE,
+        [utf8.encode(before + prefixes.map(prefix=>`${prefix}\n`).join(''))], { atomic: true });
 }
 
 /**

@@ -1,0 +1,111 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  What each way of replacing a file of the origin private file system leaves behind outside it.
+  WebKit writes a `createWritable` stream into a file `FileSystemWritableStream*` of its temporary
+  folder and, read in its source, deletes that only when the stream is aborted, never after a
+  close. A page cannot see that folder: count it before and after each button.
+
+      ls "$TMPDIR" | grep -c FileSystemWritableStream
+
+  Each button replaces one file `?n=` times (20) with `?mb=` megabytes (10) in a worker, says how
+  long that took and that the last bytes are there, and takes its file away. `?run=close` presses
+  one by itself: `close`, `abort` or `move`, a draft written through a synchronous handle and moved
+  over the file, which is what the engine does.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Write drafts</title>
+</head>
+<body>
+<p><button data-way="close">stream, closed</button>
+<button data-way="abort">stream, aborted</button>
+<button data-way="move">draft, moved</button></p>
+<pre id="out"></pre>
+<script id="work" type="text/plain">
+const NAME = 'write-drafts.probe';
+const ways = {
+    async close(root, bytes){
+        const file = await root.getFileHandle(NAME, { create: true });
+        const stream = await file.createWritable();
+        await stream.write(bytes);
+        await stream.close();
+    },
+    async abort(root, bytes){
+        const file = await root.getFileHandle(NAME, { create: true });
+        const stream = await file.createWritable();
+        await stream.write(bytes);
+        await stream.abort();
+    },
+    async move(root, bytes){
+        const draft = await root.getFileHandle(`${NAME}.draft`, { create: true });
+        const access = await draft.createSyncAccessHandle();
+        access.truncate(0);
+        const wrote = access.write(bytes, { at: 0 });
+        access.flush();
+        access.close();
+        if (wrote !== bytes.length)
+        {
+            throw new Error(`${wrote} of ${bytes.length} bytes written`);
+        }
+        await draft.move(root, NAME);
+    },
+};
+onmessage = async({ data: { way, n, mb } })=>{
+    const root = await navigator.storage.getDirectory();
+    const bytes = new Uint8Array(mb * 1048576);
+    const began = performance.now();
+    let said;
+    try
+    {
+        for (let k = 1; k <= n; k++)
+        {
+            bytes.fill(k);
+            await ways[way](root, bytes);
+        }
+        const file = await (await root.getFileHandle(NAME)).getFile();
+        const last = new Uint8Array(await file.slice(-1).arrayBuffer())[0];
+        const whole = way === 'abort' ? file.size === 0 : file.size === bytes.length && last === n;
+        said = `${n} x ${mb} MB in ${Math.round(performance.now() - began)} ms, the file `
+            + (whole ? 'as it should be' : `WRONG: ${file.size} bytes, the last ${last}`);
+    }
+    catch (e){
+        said = `failed: ${e.name}: ${e.message}`;
+    }
+    for (const name of [NAME, `${NAME}.draft`])
+    {
+        await root.removeEntry(name).catch(()=>{});
+    }
+    postMessage(`${way}: ${said}`);
+};
+</script>
+<script type="module">
+const asked = new URLSearchParams(location.search);
+const out = document.getElementById('out');
+const worker = new Worker(URL.createObjectURL(new Blob(
+    [document.getElementById('work').textContent], { type: 'text/javascript' })));
+const run = way=>new Promise(resolve=>{
+    worker.onmessage = ({ data })=>{
+        out.textContent += `${data}\n`;
+        document.title = data;
+        resolve(data);
+    };
+    worker.postMessage({ way, n: Number(asked.get('n') ?? 20), mb: Number(asked.get('mb') ?? 10) });
+});
+for (const button of document.querySelectorAll('button'))
+{
+    button.onclick = ()=>run(button.dataset.way);
+}
+if (asked.has('run'))
+{
+    const said = await run(asked.get('run'));
+    fetch('/said', { method: 'POST', body: said }).catch(()=>{});
+}
+</script>
+</body>
+</html>

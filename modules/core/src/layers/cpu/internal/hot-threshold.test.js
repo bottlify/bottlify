@@ -6,7 +6,8 @@
 
 /**
  * After how many jumps to it a loop is translated (`hotThreshold`), by the interpreter and by its
- * reference in JavaScript alike: past 128 a count of a byte stands for several jumps each.
+ * reference in JavaScript alike: past 128 a count of a byte stands for several jumps each, and
+ * from 64 on it is looked for in the slice after, too (`hot-starts.js`).
  */
 
 import { test } from 'node:test';
@@ -19,6 +20,8 @@ const RAM = 16 << 20;
 const CODE = 0x20000;
 /** L: dec ecx; jnz L; hlt */
 const TURNS = 1e6;
+/** Fewer than the count of a slice that waits for no other. */
+const TURNS_A_SLICE = 500;
 const LOOP = [0x49, 0x75, 0xfd, 0xf4];
 
 /** The jumps to L before it had a region. @param {number} hotThreshold
@@ -32,7 +35,7 @@ async function jumpsUntilTranslated(hotThreshold, wasmInterpreter){
     host.writeReg32('eip', CODE);
     for (let slices = 0; slices < 10_000; slices++)
     {
-        host.runSlice(1001);
+        host.runSlice(2 * TURNS_A_SLICE + 1);
         await host.cork().translatePending();
         if (host.cork().entryOf(CODE, 0) >= 0)
         {
@@ -50,7 +53,8 @@ test('a loop is translated once it was jumped to so often, whichever interpreter
         {
             const took = await jumpsUntilTranslated(threshold, wasm);
             // The start of a slice is no jump to the reference, one turn of five hundred.
-            assert.ok(took >= jumps && took <= jumps * 1.01 + 1, `${threshold}, ${wasm
+            const most = threshold < 64 ? jumps * 1.01 + 1 : 2.02 * jumps + TURNS_A_SLICE;
+            assert.ok(took >= jumps && took <= most, `${threshold}, ${wasm
                 ? 'the interpreter' : 'the reference'}: ${took} jumps`);
         }
     }

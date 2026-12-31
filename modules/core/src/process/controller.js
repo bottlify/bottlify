@@ -72,7 +72,7 @@ export function processController(deps){
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules,
         nextDeadlineMs, nextTimerDue,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
-        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
+        sessionFigures, showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
@@ -146,6 +146,9 @@ export function processController(deps){
                         // keeps are the run's cache's (`spaces.session`).
                         ...blocks()?.sessionReads ? { session: blocks().sessionReads() } : {},
                     },
+                    // What the run's session was written with: a program that changes a
+                    // byte of a large file has all of it written (`storage.js`).
+                    saved: sessionFigures(),
                     film: { ...film },
                     // Which of the program's own code the machine is spent on
                     // is not here: the kernel publishes its page counts and the

@@ -23,6 +23,8 @@
  * its own: it is a relay between whoever calls `app.log.*` and the keeper.
  */
 
+import { runsJavaScriptCore } from '../layers/cpu/internal/gc-nudge.js';
+import { installBitmaps } from '../layers/graphics/webgpu/internal/shown-bitmaps.js';
 import { createDomInput } from '../layers/input/dom.js';
 import { JOURNAL_READS, serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { journalPlaces } from './journal-places.js';
@@ -589,10 +591,17 @@ export async function createRemoteApp(wiring){
             };
         }
 
-        const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
+        // How the page shows them is the page's alone.
+        const { shownBy = runsJavaScriptCore() ? 'bitmap' : 'canvas', ...device }
+            = options.device ?? {};
+        const asked = options.device ? { ...options, device } : options;
+        const pictures = canvas && shownBy === 'bitmap' ? installBitmaps(canvas) : null;
+        const port = pictures?.port ?? null;
+        const offscreen = pictures?.canvas ?? canvas?.transferControlToOffscreen?.() ?? canvas
+            ?? null;
         const moved = [...transfer, ...((!worker.startLocal || transfer.length)
-            && offscreen && offscreen !== canvas ? [offscreen] : [])];
-        started = await sentAgain(given=>request('start', [given, offscreen], moved), options);
+            && offscreen && offscreen !== canvas ? [offscreen, ...port ? [port] : []] : [])];
+        started = await sentAgain(given=>request('start', [given, offscreen, port], moved), asked);
 
         running = true;
         // The engine subscribed for what was asked before the start: an event it
