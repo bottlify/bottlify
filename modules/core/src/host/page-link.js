@@ -40,6 +40,7 @@ export function pageControls(extra){
     const capacity = PAGE_LINK_BYTES;
     const stride = linkBytes({ capacity });
     const memory = new SharedArrayBuffer(2 * stride + extra);
+    // cold: once a run.
     return { memory, leaving: 2 * stride,
         page: createLinkMemory({ capacity, memory, at: 0 }),
         keeper: createLinkMemory({ capacity, memory, at: stride }) };
@@ -83,7 +84,8 @@ function prepare(value, memory, depth){
         {
             // null denotes a page that must not see the guest's backing store.
             // Cellar refuses views outside its mapping. Snapshot just these bytes.
-            return memory === null && value.buffer instanceof SharedArrayBuffer
+            return memory === null && typeof SharedArrayBuffer === 'function'
+                && value.buffer instanceof SharedArrayBuffer
                 ? value.slice() : value;
         }
         if (!(value instanceof DataView))
@@ -271,8 +273,7 @@ export const linkable = value=>prepare(value, undefined, 0);
  * The engine's end: `event` tells the page, never waiting for it; `handlers` answer the
  * page's `engine.request`, `input` and `visibility`. An event the link refuses is lost,
  * counted (`figures`) and said once (`said`); one refused because the link closed is not:
- * its run is over. A long value goes in a place of `run`, this thread's part of the run's
- * memory (`linkSide`).
+ * its run is over. A long value goes in a place of `run`, its part of the memory (`linkSide`).
  * @param {import('@bottlify/cellar').LinkEnd} end @param {(text: string) => void} [said]
  * @param {Record<string, Record<string, (...args: any[]) => unknown>>} handlers
  * @param {import('../system/run-link.js').PlacingRun | null} [run]

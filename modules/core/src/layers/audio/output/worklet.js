@@ -50,16 +50,22 @@ class BottlifyOutput extends AudioWorkletProcessor {
         }
         else
         {
-            // The log worker sends the directory straight to this processor.
-            // No samples or run memory pass through the window.
-            this.port.onmessage = ({ data: { port } })=>{
-                this.port.onmessage = null;
-                port.onmessage = (/** @type {MessageEvent} */ event)=>{
-                    port.close();
-                    this.attach(event.data);
-                };
-            };
+            this.attachLater();
         }
+    }
+
+    /**
+     * The log worker sends the directory straight to this processor. No samples or run memory
+     * pass through the window.
+     */
+    attachLater(){
+        this.port.onmessage = ({ data: { port } })=>{
+            this.port.onmessage = null;
+            port.onmessage = (/** @type {MessageEvent} */ event)=>{
+                port.close();
+                this.attach(event.data);
+            };
+        };
     }
 
     /** @param {Parameters<typeof deviceOf>[0]} output */

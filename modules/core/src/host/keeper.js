@@ -402,6 +402,7 @@ export function serveKeeper(port, options = {}){
             if (data?.type === 'direct')
             {
                 direct?.close();
+                // cold: once a run.
                 direct = keepRun(data.port, join, line=>link?.tell('page', 'stall', [line]));
                 return;
             }
@@ -455,6 +456,7 @@ export function serveKeeper(port, options = {}){
             }
             direct?.close();
             direct = null;
+            // cold: once a run.
             processes.clear();
             link?.close();
             // Of the run's memory, both: a keeper on the page's own thread is held as long

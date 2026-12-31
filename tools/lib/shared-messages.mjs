@@ -39,6 +39,12 @@ const SET_UPS = [
         && Array.isArray(message.result) && message.result.every((/** @type {any} */ one)=>
         one instanceof SharedArrayBuffer || one instanceof ArrayBuffer)],
     ['the page\'s log keeper joining its link', message=>message.type === 'join'],
+    ['the run\'s memory, its frame clock and its sound told once to the log keeper of a page that'
+        + ' holds none of them, on a port of theirs', message=>message.type === 'run'
+        || message.type === 'clock' || message.type === 'sound'],
+    ['the clock such a page reads, told once to its log keeper', message=>message.type === 'meter'],
+    ['the sound output such a page\'s audio thread mixes, told it once by the log keeper',
+        message=>message.memory?.ram !== undefined],
     // Its pages are the run's in a process, whose messages `rust-forming.itest.js` looks through.
     ['the program\'s memory where it is no run\'s: the package\'s machine in a test',
         message=>typeof message.batch === 'number' && message.ram !== undefined],

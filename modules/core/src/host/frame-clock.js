@@ -37,8 +37,10 @@ const SHAPE = { records: SLOTS - 1, bytes: SLOTS * 16 };
 
 /** A clock an isolated page can keep without keeping the run. */
 export function meterClock(){
-    const memory = createJournalMemory(SHAPE);
-    return new Uint8Array(memory.buffer, memory.at, memory.bytes);
+    const memory = new SharedArrayBuffer(journalBytes(SHAPE));
+    // cold: once a page.
+    createJournalMemory({ ...SHAPE, memory, at: 0 });
+    return new Uint8Array(memory);
 }
 
 /** @param {DataView} record */

@@ -48,6 +48,13 @@
     "reason": "install resume stamp computed once"
    }
   },
+  "core/src/host/keep-run.js": {
+   "postMessage": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the sound output handed once to an isolated page's audio thread"
+   }
+  },
   "core/src/host/opfs-trace.js": {
    "JSON.stringify": {
     "count": 1,
@@ -78,9 +85,16 @@
   },
   "core/src/host/serve.js": {
    "postMessage": {
-    "count": 3,
+    "count": 4,
     "repeating": 0,
-    "reason": "startup and link handles, a data-only retry for diagnostics and a separate one-shot file volume handoff that must never clone the volume on refusal"
+    "reason": "startup and link handles, a data-only retry for diagnostics and a separate one-shot file volume handoff that must never clone the volume on refusal, and what the log keeper of an isolated page is told once a run on a port of its own"
+   }
+  },
+  "core/src/host/speaker.js": {
+   "postMessage": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "a port handed once to the audio thread, for the log keeper to send it the sound output"
    }
   },
   "core/src/layers/audio/dsound/effects.js": {
@@ -550,18 +564,18 @@
     "reason": "a setting's value held to its kind and said, once a run"
    }
   },
-  "cork/src/runtime/translator.js": {
-   "postMessage": {
-    "count": 2,
-    "repeating": 2,
-    "reason": "the worker's post (a browser's or node's, one per run): per translate request; its answer is a compiled WebAssembly.Module, which only a message carries"
-   }
-  },
   "cork/src/runtime/translating.js": {
    "postMessage": {
     "count": 3,
     "repeating": 3,
     "reason": "per translate answer: a compiled WebAssembly.Module, which only a message carries (three posts: a port's, a browser's, node's)"
+   }
+  },
+  "cork/src/runtime/translator.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "the worker's post (a browser's or node's, one per run): per translate request; its answer is a compiled WebAssembly.Module, which only a message carries"
    }
   },
   "cork/src/testing/x64-corpus.js": {

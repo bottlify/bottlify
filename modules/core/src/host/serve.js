@@ -362,6 +362,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     let pageLink = null;
     /** @type {MessagePort | null} The private engine-to-keeper transport. */
     let direct = null;
+    /** What the log keeper of an isolated page is told on that port. @param {any} message */
+    const tellDirect = message=>/** @type {any} */ (direct).postMessage(message);
     /** Where the run's threads say what they sleep on (`sleeps`), 0 for nowhere. */
     let sleepsAt = 0;
     /** Where the page says that it goes for good (`leaving.js`), in the run's memory. */
@@ -441,7 +443,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         if (controls && direct)
         {
             const leaving = initialiseLeaving(controls.memory, controls.leaving);
-            direct.postMessage({ type: 'run', ram: run.memory, controls: controls.memory,
+            tellDirect({ type: 'run', ram: run.memory, controls: controls.memory,
                 keeperAt, leaving, leavingAt, sleepsAt });
             post({ type: 'page-link', memory: controls.memory, pageAt, keeperAt, leaving });
         }
@@ -711,7 +713,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             const onRunMemory = (run, turn)=>{
                 const { link } = linkPage(run);
                 frameClock = createFrameClock(run);
-                direct?.postMessage({ type: 'clock', clock: frameClock.memory });
+                direct && tellDirect({ type: 'clock', clock: frameClock.memory });
                 return { ...deviceOptions ? { device: { ...deviceOptions, frameClock } } : {},
                     ...enginePacing({ run, link, turn, concurrency, threaded,
                         hidden: ()=>hidden, now: clock, cork }) };
@@ -855,7 +857,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             {
                 if (soundOptions.drained)
                 {
-                    direct.postMessage({ type: 'sound', output: app.soundOutput() });
+                    tellDirect({ type: 'sound', output: app.soundOutput() });
                 }
                 audio.memory = null;
             }

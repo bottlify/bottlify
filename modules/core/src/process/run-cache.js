@@ -579,6 +579,14 @@ export async function openRunCache(opened = {}){
         .map(space=>[space, keeper.under(`${space}/`)]));
     const peak = placedPeak(keeper, weighSpaces);
     const everGiven = pages ? givenPages(pages) : null;
+    const homesNow = ()=>{
+        const all = keeper.onHomes();
+        for (const one of all)
+        {
+            one.at -= (pages?.homesAt ?? 0) * 65536;
+        }
+        return all;
+    };
     const look = ()=>{
         // Asked for: at the peak now, the spaces are weighed at it exactly.
         const most = peak.look();
@@ -593,8 +601,7 @@ export async function openRunCache(opened = {}){
             persistent, saves: { ...saves },
             // Whose bodies lie where the program's frames belong, by its address, and what keeps
             // them there.
-            onHomes: keeper.onHomes().map(one=>({ ...one,
-                at: one.at - (pages?.homesAt ?? 0) * 65536 })) };
+            onHomes: homesNow() };
     };
     /** Whether what the run keeps (`disk: 'kept'`) is the next run's: the store is the disk. */
     const persistent = storeLost === null && store !== null;

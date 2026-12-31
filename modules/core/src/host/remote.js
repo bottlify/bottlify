@@ -80,6 +80,10 @@ function wholeOnDemand(file){
     }));
 }
 
+/** What a message that hands no port over has. @type {MessagePort[]} */
+const NO_PORTS = [];
+Object.freeze(NO_PORTS);
+
 /**
  * The worker needs only its link end. Without workers the keeper opens
  * that end here, with no port or second message queue.
@@ -97,13 +101,12 @@ function openKeeper(given, failed){
     port.addEventListener?.('messageerror', failed);
     return {
         /** @param {any} message @param {MessagePort[]} [ports] */
-        send(message, ports = []){
+        send(message, ports = NO_PORTS){
             port.postMessage(message, ports);
         },
         /** @param {import('@bottlify/cellar').LinkEnd} link */
         join(link){
-            port.postMessage({ type: 'join', memory: link.memory,
-                at: link.out.control.byteOffset });
+            this.send({ type: 'join', memory: link.memory, at: link.out.control.byteOffset });
         },
         close(){
             port.removeEventListener?.('error', failed);
@@ -339,7 +342,7 @@ export async function createRemoteApp(wiring){
     // neither the run's memory nor a journal view into its backing store.
     const isolate = options.isolatePage && 'send' in keeper && !worker.startLocal;
     /** @param {any} message @param {MessagePort[]} [ports] */
-    const tellKeeper = (message, ports = [])=>{
+    const tellKeeper = (message, ports = NO_PORTS)=>{
         if (gone || keeperGone || !('send' in keeper))
         {
             throw refused('keeper');
@@ -428,6 +431,7 @@ export async function createRemoteApp(wiring){
                 /** @param {string} line */
                 stall(line){
                     console.warn(`stall: ${line}`);
+                    // cold: a thread that stands.
                     request('note', ['stall', line]).catch(()=>{});
                 },
             } }, lost: pageLoss('the log keeper\'s link') });
@@ -929,6 +933,7 @@ export async function createRemoteApp(wiring){
         soundOutput(){
             if (isolate && hasSpeaker)
             {
+                // cold: once a run.
                 return {
                     /** @param {MessagePort} port */
                     connectPort(port){
@@ -941,6 +946,7 @@ export async function createRemoteApp(wiring){
                                 tellKeeper({ type, id });
                             }
                         };
+                        // cold: once a speaker.
                         return { close: ()=>notify('close'), stopped: ()=>notify('stopped') };
                     },
                 };

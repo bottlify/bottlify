@@ -68,6 +68,7 @@ export function keepRun(port, join, stall){
             const { ram, controls, keeperAt, leaving, leavingAt, sleepsAt } = data;
             unwatch?.();
             unlisten?.();
+            // cold: once a run.
             unlisten = whenLeaving(controls, leaving, ()=>sayLeaving(ram, leavingAt));
             unwatch = sleepsAt ? watchStalls({ memory: ram, at: sleepsAt,
                 shown: framesByClock(ram, sleepsAt), say: stall }) : undefined;
@@ -85,6 +86,7 @@ export function keepRun(port, join, stall){
             startSound();
         }
     };
+    // cold: once a run.
     return {
         /** @param {any} data */
         receive(data){

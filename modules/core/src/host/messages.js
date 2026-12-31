@@ -157,9 +157,7 @@
  */
 
 /**
- * With isolatePage and dedicated workers, memory is a fixed control buffer.
- * Raw log and audio views stay in workers. The controller reads the journal
- * through its keeper, reads a mirror clock and connects an audio port.
+ * With isolatePage, memory is a fixed control buffer, and the log and the sound stay in workers.
  * The run's links (`page-link.js`), posted once a run: the page's end of the
  * engine's, and both ends of its keeper's (`b` handed to the keeper).
  * @typedef {Object} PageLinkMessage
@@ -183,14 +181,10 @@
 /** @typedef {AnswerMessage | PageLinkMessage | SharedEventMessage} FromEngine */
 
 /*
- * The keeper's own wire, spoken between the page and `log.worker.js`. Only the
- * page's log reads cross it; the writer's gate (`setLevel`) stays a request to
- * the engine, because only the thread keeping a record can be told what to
- * keep.
+ * The keeper's own wire, spoken between the page and `log.worker.js`. Only the page's log reads
+ * cross it; the writer's gate (`setLevel`) stays a request to the engine, whose record it is.
  *
- * Normally the page sends { type: 'join', memory, at }. With isolatePage
- * it transfers one end of a MessageChannel to each worker. The engine tells
- * the keeper where the journal lies, without exposing guest memory to the UI.
+ * To the keeper, posted once: { type: 'join', memory, at }; with isolatePage a port to the engine.
  * On the links: page.journal(places, base) then keeper.attach(places, base),
  * for every block including the first. The places name the run's memory, in
  * order with the reads; `keeper.request(name, args)`, one log read answered with

@@ -24,6 +24,12 @@
   "src/gog/content.js": {
    "block into a JS array (Array.from)": 1
   },
+  "src/host/keep-run.js": {
+   "cloned to another thread (postMessage)": 1
+  },
+  "src/host/page-link.js": {
+   "block copied (.slice)": 1
+  },
   "src/host/process-worker.js": {
    "cloned to another thread (postMessage)": 2
   },
@@ -35,7 +41,13 @@
    "cloned to another thread (postMessage)": 2
   },
   "src/host/serve.js": {
-   "cloned to another thread (postMessage)": 3
+   "cloned to another thread (postMessage)": 4
+  },
+  "src/host/sound-meter.js": {
+   "block into block (.set)": 1
+  },
+  "src/host/speaker.js": {
+   "cloned to another thread (postMessage)": 1
   },
   "src/layers/audio/asi/layer3.js": {
    "block into block (.set)": 1
