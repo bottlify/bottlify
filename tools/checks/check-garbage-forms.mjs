@@ -15,10 +15,10 @@
  *
  * What is there already is in `garbage-forms-baseline.json`, by file, function and form, and only
  * shrinks: `--write` takes off what is gone; `--anew` makes it anew, for a merge of others' code.
- * Let be: a module's own statements, those of a function that makes the engine's parts or tells
- * of them (`COLD`), what is handed to
- * `once` (`system/once.js`), what is thrown, a line with `cold: <why>` in a comment on it or above it, and
- * a module whose opening comment says it: one made only to answer a report.
+ * Let be: a module's own statements, those of a function that makes the engine's parts or tells of
+ * them (`COLD`), what is handed to `once` (`system/once.js`), what is thrown, a line with `cold:
+ * <why>` in a comment on it or above it, and a module whose opening comment says it: one made only
+ * to answer a report.
  *
  *     node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list [PATH-PIECE]]
  */
