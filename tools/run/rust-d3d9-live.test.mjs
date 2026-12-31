@@ -21,17 +21,12 @@ function source(file){
     return liveHooks.script(path, readFileSync(url, 'utf8'));
 }
 
-test('the opt-in worker routes D3D9 to Rust and rejects a second renderer', ()=>{
+test('a capture is played by the Rust alone, and a changed source is said', ()=>{
     const routes = source('remote/plays-d3d.js');
-    assert.match(routes, /d3d9: play,/);
+    assert.match(routes, /d3d9: RUST\.d3d9,/);
     assert.doesNotMatch(routes, /createDirect3D9/);
     assert.match(routes, /createDirect3D8/);
-    assert.match(source('remote/worker.js'), /sharing, gpuDevice: device/);
-    const device = source('d3d9/device.js');
-    assert.match(device, /JS D3D9 renderer disabled/);
-    assert.match(device, /renderer = device.rustQueries/);
-    assert.match(source('d3d9/shader.js'), /return readRust\(tokens, room\)/);
-    assert.throws(()=>liveHooks.script('/layers/graphics/remote/worker.js', ''), /hook/);
+    assert.throws(()=>liveHooks.script('/layers/graphics/remote/plays-d3d.js', ''), /hook/);
 });
 
 function bridge(){

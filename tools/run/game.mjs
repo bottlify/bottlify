@@ -304,11 +304,11 @@ function parse(argv){
         throw new Error('game: --rust-d3d9 requires --worker --graphics-worker --coi'
             + ' and a real GPU, without --rust-d3d9-bytecode');
     }
-    const rustTest = rustBytecode || rustD3d9;
-    if (rustTest && (['--as-shipped', '--rust-gl-direct'].some(v=>argv.includes(v))
-        || (rustBytecode && rustGl)))
+    if ((rustBytecode && (rustGl || argv.includes('--as-shipped')))
+        || (rustD3d9 && argv.includes('--rust-gl-direct')))
     {
-        throw new Error('game: the Rust Direct3D 9 goes with --rust-gl alone');
+        throw new Error('game: --rust-d3d9-bytecode goes with the sources and no Rust renderer,'
+            + ' --rust-gl-direct with no graphics worker');
     }
     const compactGl = argv.includes('--rust-gl-compact');
     if (compactGl && !argv.includes('--rust-gl-page'))
@@ -331,7 +331,7 @@ function parse(argv){
         throw new Error('game: --rust-gl-direct requires --worker --coi and an in-thread GPU');
     }
     if (rustGl && (!argv.includes('--worker') || !argv.includes('--graphics-worker')
-        || !argv.includes('--coi') || argv.includes('--fake-gpu') || argv.includes('--as-shipped')))
+        || !argv.includes('--coi') || argv.includes('--fake-gpu')))
     {
         throw new Error('game: --rust-gl requires --worker --graphics-worker --coi and a real GPU');
     }
@@ -528,7 +528,7 @@ function parse(argv){
             : null,
         // The instruments a shipped bundle leaves out are left out here too (`shippedScript`):
         // what a run costs or makes is then a player's, and the report says less.
-        rustBytecode, rustD3d9, rustD3d9Page,
+        rustBytecode, rustD3d9Page,
         asShipped: argv.includes('--as-shipped'),
         // V8 flags for the browser ("--no-liftoff", "--liftoff-only"): how a run
         // depends on the wasm tiers.
@@ -789,8 +789,10 @@ function parse(argv){
         // Fields of the graphics layer's configuration, as `createApp` takes
         // them: `--graphics-config {"compressedTextures":false}`. Generic, so a
         // run can turn any switch the layer has without a flag of its own.
-        graphics: argv.includes('--graphics-config')
-            ? settingsOf(argv, '--graphics-config')
+        graphics: argv.includes('--graphics-config') || rustGl || rustD3d9
+            ? { ...argv.includes('--graphics-config') ? settingsOf(argv, '--graphics-config') : {},
+                ...rustGl || rustD3d9
+                    ? { rust: rustGl && rustD3d9 ? true : rustGl ? 'opengl' : 'direct3d9' } : {} }
             : null,
         // Everything the graphics worker is sent, written to FILE for
         // `tools/read/graphics-replay.mjs`: `--graphics-capture FILE`, with the
@@ -846,7 +848,6 @@ function parse(argv){
         // It has the canvas and shows there, as the player's does; on SwiftShader, which
         // loses `mapAsync` beside a canvas but for some flags, its frames are sent back as
         // bytes. `canvas`, `bitmap` or `pixels` after the flag names the way.
-        rustGl: rustGl || argv.includes('--rust-gl-direct'),
         yieldMs, compactGl,
         rustGlPage: argv.includes('--rust-gl-page'),
         directGl: argv.includes('--rust-gl-direct'),
@@ -2815,11 +2816,11 @@ export async function game(options){
     let automatic = '';
     const compactDir = join(entryDirectory, 'compact');
     const server = await serveStatic({
-        ...hooked([options.rustD3d9
+        ...hooked([options.rustD3d9Page
             ? (await import('./rust-d3d9-live.mjs')).workerHooks(()=>automatic) : {},
         options.rustBytecode ? (await import('./rust-d3d9-bytecode.mjs')).bytecodeHooks : {},
         options.asShipped ? { script: shippedScript } : {},
-        options.rustGl ? {
+        options.directGl ? {
             script(path, code){
                 if (options.compactGl && path.endsWith('/test/page/game/harness.js'))
                 {
@@ -2839,10 +2840,6 @@ export async function game(options){
                     }
                     code = code.replace(worker, "new URL('/compact/worker.js', import.meta.url)");
                 }
-                if (path.endsWith('/layers/graphics/remote/plays-opengl.js'))
-                {
-                    return "export * from '../opengl-core/live/entry.mjs';";
-                }
                 if (path.endsWith('/test/page/game/game.js'))
                 {
                     return "import '/rust-gl/rust-gl-page.mjs';\n"
@@ -2855,12 +2852,12 @@ export async function game(options){
                     patched = code.replace('threaded ? WORKER_YIELD_MS :',
                         'threaded ? ' + options.yieldMs + ' :');
                 }
-                else if (options.directGl && path.endsWith('/layers/graphics/module.js'))
+                else if (path.endsWith('/layers/graphics/module.js'))
                 {
                     patched = code.replace("apiCode.get('opengl').createOpengl({",
                         "apiCode.get('opengl').createOpengl({ gpuDevice: device.device,");
                 }
-                else if (options.directGl && path.endsWith('/layers/graphics/opengl/exports.js'))
+                else if (path.endsWith('/layers/graphics/opengl/exports.js'))
                 {
                     const direct = code.replace(': createOpenglRoot(rootServices);',
                         ': directRoot(rootServices, services.gpuDevice);')
@@ -2872,12 +2869,6 @@ export async function game(options){
                         throw new Error('game: missing direct GL entry points');
                     }
                     return "import { directRoot } from '../opengl-core/live/direct.mjs';\n" + direct;
-                }
-                else if (path.endsWith('/layers/graphics/remote/worker.js'))
-                {
-                    patched = code.replace(/run: here,\s+texelCache,/,
-                        'run: here, gpuDevice: device, texelCache,'
-                        + ' glRing: places.length ? rings.calls.data.buffer : null,');
                 }
                 else if (path.endsWith('/layers/graphics/opengl/gpu.js'))
                 {
@@ -2907,7 +2898,7 @@ export async function game(options){
         srcDir: join(PACKAGE_DIR, 'src'),
         extra: [
             ...options.compactGl ? [{ prefix: '/compact/', root: compactDir }] : [],
-            ...options.rustGl ? [{ prefix: '/rust-gl/', root: TOOL_ROOT }] : [],
+            ...options.directGl ? [{ prefix: '/rust-gl/', root: TOOL_ROOT }] : [],
             { prefix: '/bundle/', root: directory },
             { prefix: '/entry/', root: entryDirectory },
             ...(options.disc ? [{ prefix: '/disc/', root: dirname(options.disc) }] : []),

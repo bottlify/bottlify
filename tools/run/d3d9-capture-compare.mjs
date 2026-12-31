@@ -71,14 +71,9 @@ async function bundle(rust){
             if (rust)
             {
                 contents = liveHooks.script(path, contents);
-                if (path.endsWith('/live/entry.mjs'))
+                if (path.endsWith('/plays-d3d9-rust.js'))
                 {
-                    contents = contents.replace("'../d3d9.wasm'", "'./d3d9.wasm'");
-                }
-                if (path.endsWith('/d3d9/shader.js'))
-                {
-                    contents = contents.replace("'../d3d9-core/bytecode-probe.wasm'",
-                        "'./bytecode-probe.wasm'");
+                    contents = replaceHook(contents, "'../d3d9-core/d3d9.wasm'", "'./d3d9.wasm'");
                 }
             }
             if (!rust && path.endsWith('/d3d9/device.js'))

@@ -1,8 +1,8 @@
 # D3D9 command replay in Rust and WebGPU
 
-This standalone experiment consumes the same contiguous, little-endian records as
-`d3d9/commands.js`. The production renderer remains unchanged. The experimental worker can consume the
-probe through the separate test-server hook in tools/run/rust-d3d9-live.mjs.
+It consumes the same contiguous, little-endian records as `d3d9/commands.js`. A run asks for it with
+`graphics.rust` (`remote/plays-d3d9-rust.js`, off by default); the JavaScript renderer is otherwise
+what draws. The tools that play a capture put it in by tools/run/rust-d3d9-live.mjs.
 
 From the repository root, with the development dependencies installed, run
 

@@ -33,8 +33,7 @@ Object.assign(globalThis, {
     GPUMapMode: { READ: 1 },
     GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
 });
-const routes = new Set(['remote/plays-d3d.js', 'remote/worker.js', 'd3d9/device.js',
-    'd3d9/shader.js', 'd3d9-core/live/entry.mjs'].map(name=>new URL(name, graphics).href));
+const routes = new Set(['remote/plays-d3d.js', 'remote/plays-d3d9-rust.js'].map(name=>new URL(name, graphics).href));
 let presented = 0;
 const report = Symbol.for('bottlify.d3d9.replay.report');
 const tally = { batches: 0, records: 0, bytes: 0, direct: 0, comUpdates: 0 };
@@ -70,11 +69,11 @@ const hooks = registerHooks({
             return result;
         }
         let source = liveHooks.script(new URL(url).pathname, result.source.toString());
-        if (url.endsWith('/live/entry.mjs'))
+        if (url.endsWith('/plays-d3d9-rust.js'))
         {
             source = [
                 "import { readFileSync } from 'node:fs';",
-                "import { playRust } from './root.mjs';",
+                "import { playRust } from '../d3d9-core/live/root.mjs';",
                 'import { createProbeSync } from '
                     + JSON.stringify(new URL('adapter.mjs', core)) + ';',
                 'const wasm = readFileSync(new URL(' + JSON.stringify(new URL('d3d9.wasm', core))
@@ -82,17 +81,9 @@ const hooks = registerHooks({
                 'const module = new WebAssembly.Module(wasm);',
                 'const create = (d, w, h, settings)=>createProbeSync(d, module, w, h, settings);',
                 "const notify = globalThis[Symbol.for('bottlify.d3d9.replay.report')];",
-                'export const play = s=>playRust({ ...s, reportAll: true, audit: notify.audit },'
-                    + ' create, notify);',
+                'export const PLAY = { d3d9: s=>playRust({ ...s, reportAll: true,'
+                    + ' audit: notify.audit }, create, notify) };',
             ].join('\n');
-        }
-        if (url.endsWith('/d3d9/shader.js'))
-        {
-            source = "import { readFileSync } from 'node:fs';\n"
-                + source.replace('WebAssembly.instantiateStreaming(fetch(binary))',
-                    'WebAssembly.instantiate(readFileSync(binary))')
-                    .replace(/fetch\('\/rust-bytecode-status'[\s\S]*?\.catch\(\(\)=>\{\}\);/,
-                        "if (count < 0) throw Error('Rust rejected a shader');");
         }
         return { ...result, source };
     },

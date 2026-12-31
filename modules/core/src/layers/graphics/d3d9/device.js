@@ -5716,11 +5716,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const createQuery = type=>{
         const queryCount = explicitCount();
         const occlusion = type === D3DQUERYTYPE.OCCLUSION;
+        // Who counts: another core drawing for this device (`d3d9-core`), or its own renderer.
+        const counter = /** @type {any} */ (device).countedBy ?? renderer;
         // An occlusion query counts what the GPU drew between its BEGIN and
         // its END; a device without one counts nothing, or, drawing nothing
         // on purpose, the whole target.
-        const counted = occlusion && renderer?.createOcclusionQuery
-            ? renderer.createOcclusionQuery()
+        const counted = occlusion && counter?.createOcclusionQuery
+            ? counter.createOcclusionQuery()
             : null;
         // A query is signalled as created: its data is available, if empty,
         // until a BEGIN opens it, and again once END closes it. A program
@@ -5783,7 +5785,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     measurement++;
                     if (counted)
                     {
-                        renderer.beginOcclusion(counted);
+                        counter.beginOcclusion(counted);
                     }
                     return D3D_OK;
                 }
@@ -5792,7 +5794,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 measurement++;
                 if (counted)
                 {
-                    renderer.endOcclusion(counted);
+                    counter.endOcclusion(counted);
                 }
                 return D3D_OK;
             },
@@ -5841,7 +5843,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     const desc = target ? describe(target) : null;
                     return queryAnswered(out, size, desc ? desc.Width * desc.Height : 0);
                 }
-                const result = renderer.occlusionResult(counted,
+                const result = counter.occlusionResult(counted,
                     (flags & D3DGETDATA_FLUSH) !== 0);
                 switch (result.state)
                 {

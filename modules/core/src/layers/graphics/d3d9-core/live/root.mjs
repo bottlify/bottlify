@@ -64,7 +64,7 @@ export function rustFactory(services, create, notify, replayed = false){
                         /** @type {number} */ w, /** @type {number} */ h)=>
                         store.readTexture(id, level, face, x, y, w, h, true),
                 });
-                device.rustQueries = probe;
+                device.countedBy = probe;
                 const store =
                     resources(device, guest, probe, memory, backend, parameters, replayed);
                 const pipe = packets(probe, store.identify);
@@ -486,6 +486,6 @@ export function rustFactory(services, create, notify, replayed = false){
 export function playRust(services, create, notify){
     const { make, closeAll } = rustFactory(services, create, notify, true);
     const played = playedDirect3D(make, services);
-    played.root.closeRust = closeAll;
+    played.root.close = closeAll;
     return played;
 }
