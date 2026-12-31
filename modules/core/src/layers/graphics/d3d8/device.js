@@ -366,7 +366,7 @@ function isTransformType(type){
  *     waits.
  * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
- * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
+ * @property {(buffer: any, from: number, to: number) => boolean | void} [drawsFrom]
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
  *     device that records for one drawing elsewhere, which has to be sent
  *     what the program wrote there after the unlock.

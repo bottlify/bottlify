@@ -36,6 +36,9 @@ export class RingTally {
     crossings = {};
     /** Draws by which of their buffers the program may write. @type {Record<string, number>} */
     draws = {};
+    /** Of them those from buffers neither locked nor written where read since the last draw.
+     * @type {Record<string, number>} */
+    unfed = {};
     /** @type {Record<string, Kind>} */
     kinds = {};
     /** When what is being told of began: a run's part, its calls, the last call timed. */
@@ -45,9 +48,22 @@ export class RingTally {
     /** Runs open, one within another: the inner one is in the outer one's time. */
     depth = 0;
 
+    /** Buffers under a lock that may write since the last draw from them. @type {WeakSet<object>} */
+    #locked = new WeakSet();
+
     /** @param {() => number} [now] */
     constructor(now = ()=>performance.now()){
         this.now = now;
+    }
+
+    /** @param {object} buffer */
+    locked(buffer){
+        this.#locked.add(buffer);
+    }
+
+    /** Whether one was, forgotten by the asking: a draw reads it. @param {any} buffer */
+    wasLocked(buffer){
+        return !!buffer && this.#locked.delete(buffer);
     }
 
     clear(){
@@ -56,6 +72,7 @@ export class RingTally {
         this.asked = {};
         this.crossings = {};
         this.draws = {};
+        this.unfed = {};
         this.kinds = {};
         countCalls(null);
     }
@@ -69,9 +86,15 @@ export class RingTally {
         this.crossings[why] = (this.crossings[why] ?? 0) + 1;
     }
 
-    /** A draw recorded, its buffers the program may be writing named. @param {string} written */
-    drew(written){
+    /**
+     * A draw recorded, its buffers the program may be writing named.
+     *
+     * @param {string} written @param {boolean} fed  one of them was locked since the last draw
+     *     from it, or what it reads of them written
+     */
+    drew(written, fed){
         this.draws[written] = (this.draws[written] ?? 0) + 1;
+        this.unfed[written] = (this.unfed[written] ?? 0) + (fed ? 0 : 1);
     }
 
     /**
@@ -148,7 +171,7 @@ export class RingTally {
         return { ms: this.now() - this.since, runs: this.runs, objectsMs: this.objectsMs,
             playMs: this.callsMs, recordMs: this.wholeMs - this.callsMs,
             asked: this.asked, crossings: this.crossings, draws: this.draws,
-            kinds: this.kinds };
+            unfed: this.unfed, kinds: this.kinds };
     }
 }
 
@@ -177,7 +200,8 @@ export function ringPlay(on, tally = ringTally){
  * @param {ReturnType<RingTally['figures']>} figures
  */
 export function ringLines(figures){
-    const { ms, runs, objectsMs, playMs, recordMs, asked, crossings, draws, kinds } = figures;
+    const { ms, runs, objectsMs, playMs, recordMs, asked, crossings, draws, unfed, kinds }
+        = figures;
     if (runs === 0)
     {
         return [`command ring: not measured (no run in ${(ms / 1000).toFixed(1)} s)`];
@@ -199,6 +223,9 @@ export function ringLines(figures){
         perSecond(drawn)}, by which the program may be writing: ${Object.entries(draws)
         .sort((a, b)=>b[1] - a[1]).map(([written, count])=>
             `${written} ${(100 * count / drawn).toFixed(1)} %`).join(', ')}`);
+    drawn > 0 && lines.push('  of all of them, from none locked or written since the last draw: '
+        + Object.entries(unfed).sort((a, b)=>b[1] - a[1]).map(([written, count])=>
+            `${written} ${(100 * count / drawn).toFixed(1)} %`).join(', '));
     // The timed runs' share, laid over all of the kind's calls.
     const costs = Object.entries(kinds).map(([name, kind])=>({ name, ...kind,
         us: kind.timed > 0 ? kind.timedMs * 1000 / kind.timed : null }));

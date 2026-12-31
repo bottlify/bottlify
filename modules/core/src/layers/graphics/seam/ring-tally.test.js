@@ -50,13 +50,14 @@ test('a tally tells what asked for the ring, and what a run spent on each part o
     }
     // A question with nothing in the ring plays none, and is one all the same.
     ['GetTransform', 'Present', 'GetTransform'].forEach(why=>tally.crossed(why));
-    ['none', 'none', 'vertices', 'none'].forEach(written=>tally.drew(written));
+    [['none', false], ['none', false], ['vertices', true], ['none', false]].forEach(
+        ([written, fed])=>tally.drew(/** @type {string} */ (written), fed === true));
     pass(970);
     assert.deepEqual(tally.figures(), { ms: 1000, runs: 3, objectsMs: 3, playMs: 12, recordMs: 15,
         asked: { Present: { plays: 1, calls: 2, ms: 10 },
             'the drain between turns': { plays: 2, calls: 4, ms: 20 } },
         crossings: { GetTransform: 2, Present: 1 },
-        draws: { none: 3, vertices: 1 },
+        draws: { none: 3, vertices: 1 }, unfed: { none: 3, vertices: 0 },
         // The first run in sixteen is the timed one.
         kinds: { SetRenderState: { calls: 6, timed: 2, timedMs: 4 } } });
     const lines = ringPlay(undefined, tally);
@@ -65,8 +66,10 @@ test('a tally tells what asked for the ring, and what a run spent on each part o
     assert.equal(lines[3], '  came to the engine, a second: GetTransform 2.0, Present 1.0');
     assert.equal(lines[4], '  draws from buffers, a second: 4.0, by which the program may be'
         + ' writing: none 75.0 %, vertices 25.0 %');
-    assert.match(lines[5], /SetRenderState: 6\.0 calls, 2000\.00 us each \(2 timed\), 12\.0 ms/);
-    assert.equal(ringPlay(false, tally).length, 6, 'the last lines as it stops');
+    assert.equal(lines[5], '  of all of them, from none locked or written since the last draw:'
+        + ' none 75.0 %, vertices 0.0 %');
+    assert.match(lines[6], /SetRenderState: 6\.0 calls, 2000\.00 us each \(2 timed\), 12\.0 ms/);
+    assert.equal(ringPlay(false, tally).length, 7, 'the last lines as it stops');
     assert.deepEqual(ringPlay(undefined, tally), []);
 });
 

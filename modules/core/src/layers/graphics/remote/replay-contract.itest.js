@@ -56,6 +56,7 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from '../d3d9/shader.js';
 import { COMMANDS, commandSlot } from '../d3d9/commands.js';
+import { ringPlay, ringTally } from '../seam/ring-tally.js';
 import { createHere, rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
 import { eightRoot } from '../d3d9-core/legacy.mjs';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
@@ -5652,6 +5653,50 @@ test('Direct3D 8: a managed texture copied into in the program\'s memory is draw
         for (const inRust of [false, true])
         {
             assert.deepEqual(await drawn(way, inRust), expected, `${way}${inRust ? ', Rust' : ''}`);
+        }
+    }
+});
+
+test('ringPlay tells the draws from buffers nobody locked or wrote since the last', async()=>{
+    for (const version of /** @type {const} */ ([8, 9]))
+    {
+        const run = runner(await rig(version, 'ring'));
+        const { device } = version === 9 ? await device9(run) : await device8(run);
+        /** @type {any} */
+        const out = {};
+        await run.call('CreateVertexBuffer', ()=>device.CreateVertexBuffer(4 * STRIDE,
+            D3DUSAGE.DYNAMIC, FVF_LIT, D3DPOOL.DEFAULT, out), [out]);
+        const { buffer } = out;
+        const write = async()=>{
+            /** @type {{ pBits?: any }} */
+            const at = {};
+            await run.call('Lock', ()=>buffer.Lock(0, 0, at, 0), [at]);
+            writeVertices(run, at.pBits, 2);
+            await run.call('Unlock', ()=>buffer.Unlock());
+        };
+        await write();
+        await run.call('SetFVF', ()=>(version === 9 ? device.SetFVF(FVF_LIT)
+            : device.SetVertexShader(FVF_LIT)));
+        await run.call('SetStreamSource', ()=>(version === 9
+            ? device.SetStreamSource(0, buffer, 0, STRIDE)
+            : device.SetStreamSource(0, buffer, STRIDE)));
+        await run.call('BeginScene', ()=>device.BeginScene());
+        const draw = ()=>run.call('DrawPrimitive', ()=>device.DrawPrimitive(D3DPT.TRIANGLESTRIP,
+            0, 2));
+        ringPlay(true);
+        try
+        {
+            for (const [writes, unfed] of [[true, 0], [false, 1], [false, 2], [true, 2]])
+            {
+                writes && await write();
+                await draw();
+                assert.equal(ringTally.unfed.vertices, unfed, `Direct3D ${version}`);
+            }
+        }
+        finally
+        {
+            ringPlay(false);
+            run.on.close();
         }
     }
 });
