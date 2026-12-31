@@ -39,7 +39,7 @@ import { DRIVE_ROOT, REGISTRY_PATH, collect, prefixOptions } from './prefix.js';
 import { isDiscMedia } from './disc.js';
 import { packBundle } from './pack.js';
 import { bundleManifest, finish, partSink } from './upload.js';
-import { HEADER_SIZE } from '@bottlify/core/bundle';
+import { HEADER_SIZE, replacePlaced } from '@bottlify/core/bundle';
 import { programWindows } from '@bottlify/core/windows';
 import { graphicsChoice, windowsChoice } from './windows.js';
 
@@ -286,16 +286,20 @@ export async function saveLayer({ files, directory, id, manifest = {}, report })
  * @returns {Promise<import('./pack.js').PackedSummary>}
  */
 async function packInto(folder, prefix, report){
-    const stream = await (await folder.getFileHandle('bundle.btl', { create: true }))
-        .createWritable();
-    try
-    {
-        await stream.write({ type: 'seek', position: HEADER_SIZE });
+    /** @type {import('./pack.js').PackedSummary | undefined} */
+    let packed;
+    await replacePlaced(folder, 'bundle.btl', async put=>{
         report?.({ stage: 'packing', detail: `${prefix.files.length} files under ${prefix.root}` });
-        const packed = await packBundle({
+        let at = HEADER_SIZE;
+        const next = (/** @type {Uint8Array} */ bytes)=>{
+            const from = at;
+            at += bytes.length;
+            return put(bytes, from);
+        };
+        packed = await packBundle({
             files: prefix.files,
             directories: prefix.directories ?? [],
-            write: bytes=>stream.write(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)),
+            write: next,
             onProgress: progress=>report?.({
                 stage: 'packing',
                 detail: progress.path,
@@ -303,21 +307,13 @@ async function packInto(folder, prefix, report){
             }),
         });
         report?.({ stage: 'finishing' });
-        await stream.write(/** @type {Uint8Array<ArrayBuffer>} */ (packed.index));
-        await stream.write({ type: 'write', position: 0,
-            data: /** @type {Uint8Array<ArrayBuffer>} */ (packed.header) });
-        await stream.close();
-        return packed;
-    }
-    catch (e){
-        await stream.abort?.();
-        throw e;
-    }
+        await next(packed.index);
+        await put(packed.header, 0);
+    });
+    return /** @type {import('./pack.js').PackedSummary} */ (packed);
 }
 
 /** @param {FileSystemDirectoryHandle} folder @param {string} name @param {Uint8Array} bytes */
-async function put(folder, name, bytes){
-    const writing = await (await folder.getFileHandle(name, { create: true })).createWritable();
-    await writing.write(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
-    await writing.close();
-}
+const put = (folder, name, bytes)=>replacePlaced(folder, name, async place=>{
+    await place(bytes, 0);
+});

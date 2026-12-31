@@ -3784,4 +3784,5 @@ them, 110.9 GB, after three days, and a save cut short in that copy left half of
 well. In a worker the draft goes through a synchronous handle and leaves nothing outside; a page has
 only the stream, whose copy WebKit still keeps, but the move makes the save whole there too. A draft of a
 thread that was gone is dropped by a later run's first save, once an hour old, as another holder may be
-writing a younger one. *2026-12-31.*
+writing a younger one. The installer keeps a bottle and a
+layer the same way (`replacePlaced`), where each stream's copy was as large as the game. *2026-12-31.*

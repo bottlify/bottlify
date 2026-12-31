@@ -156,23 +156,24 @@ export function fakeOpfs({ quota = Infinity, takes = Infinity, moves = true, syn
             {
                 throw new DOMException(`"${name}" is in use`, 'NoModificationAllowedError');
             }
-            /** @type {Uint8Array[]} */
-            const chunks = [];
+            let whole = new Uint8Array(0);
+            let at = 0;
             return {
-                write: async(/** @type {string | Uint8Array} */ data)=>{
-                    chunks.push(typeof data === 'string' ? utf8.encode(data) : data);
+                /** @param {string | Uint8Array | { position: number, data: Uint8Array }} what */
+                async write(what){
+                    const placed = typeof what === 'object' && 'position' in what;
+                    const data = typeof what === 'string' ? utf8.encode(what)
+                        : placed ? what.data : what;
+                    at = placed ? what.position : at;
+                    const next = new Uint8Array(Math.max(whole.length, at + data.length));
+                    next.set(whole);
+                    next.set(data, at);
+                    whole = next;
+                    at += data.length;
                 },
                 abort: async()=>{},
                 close: async()=>{
                     step('stream');
-                    const whole = new Uint8Array(chunks.reduce((sum, chunk)=>sum
-                        + chunk.length, 0));
-                    let at = 0;
-                    for (const chunk of chunks)
-                    {
-                        whole.set(chunk, at);
-                        at += chunk.length;
-                    }
                     node.data = whole;
                     node.modified = ++clock;
                 },
