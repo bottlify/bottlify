@@ -1,0 +1,134 @@
+# One ring for Direct3D 9: the guest's records played once, by the side that draws
+
+Status: plan, no code, agreed to 2026-12-31; begun once the Rust core stands on its own. It goes on
+from [`one-transport.md`](one-transport.md), whose
+measured numbers are repeated here with their source; a number that is not from there is marked.
+
+## What it is for
+
+A Direct3D 9 call that needs no answer is a record in a ring of the guest's memory. The engine's
+thread plays the ring on a device of its own that draws nothing, and sends the same bytes to the
+graphics worker, which plays them on the device that draws. The first playing is JavaScript in the
+hottest place there is.
+
+In the bench of `one-transport.md` (2,400 draws a frame, node 24.24.0) the engine's thread took 4.0
+ms a frame, and 1.7 with nothing played on its device. States, matrices and constants are left out
+since (`d3d8/owed-states.js`). Draws, streams, indices and textures are not, and are what is here.
+
+Dead Space on a Mac, a second of play, of the program's own profile: CreateVertexBuffer 212 ms,
+Release 229 ms, SetSamplerState 269 ms. Each plays the ring before it is made, so most of that is
+thought to be the draws waiting there. **Not proved**: `ringPlay` in the game says it, and this plan
+waits for its numbers in Dead Space, The Sims 2 and Call of Duty 4.
+
+## What the engine must see of a record
+
+| What | Why today | What takes its place |
+| --- | --- | --- |
+| the bytes of a dynamic buffer a draw reads | it lends the worker those, copied where the program may write again | the storage itself, below |
+| the object a pointer names | the record has a COM pointer, the worker's objects have numbers | a table of the worker's by pointer, told as an object is published and let go of |
+| that a target was drawn into | a later lock or copy of it waits for the GPU | the ring's place at its last draw, kept by the routine in the surface's block; no draw is played to know it |
+| what a state block captures | the values as they were in the middle of the ring | as now: `owed-states.js` lays them by from the records, with no device |
+| the count of references a binding holds | `Release` of what the ring may still bind | the ring names the pointer: the look there is today (`syncFor`) |
+| a draw refused | D3DERR_INVALIDCALL is answered at once | proved in the guest already (`SHADOW.DRAWABLE`), else the call crosses |
+
+**The dynamic buffer is the one that decides it.** A lend is made because the program writes again
+into bytes the worker has not read. Direct3D says when it may: NOOVERWRITE promises not to touch what
+was drawn from, and DISCARD gives other memory. The guest's Lock moves a buffer to another storage by
+itself where the device made one ahead (`leftBehind`). So:
+
+- the Unlock routine writes the range into the ring, as a record;
+- the worker reads it in place when it comes to it, and its place in the ring is a word the guest sees;
+- a storage left by DISCARD is taken again once that word has passed the last draw of it;
+- a Lock with neither flag over bytes not read yet is the host's, and waits, as it does today.
+
+No lend, no hold of pages and no copy, for the buffers that go this way. A program that writes with no
+lock, or under NOOVERWRITE over what it drew, is not caught by it: such a buffer is found by the
+pages it writes, as now, and goes back to being lent.
+
+## Who answers a draw
+
+The guest does already. A routine takes a draw into the ring only where it has proved the device
+would answer D3D_OK (`commandChecks` in `seam/routines/command.js`), and the program has that answer
+before the engine sees the record. What it cannot prove crosses, and the engine answers. Nothing of
+this changes: a draw the ring has can no longer be refused, by whoever plays it.
+
+| the device's check (`drawPreconditions`) | 8 | 9 | what the routine has of it |
+| --- | --- | --- | --- |
+| between BeginScene and EndScene | yes | no | `DRAW.SCENE` |
+| a count of primitives that makes a vertex, a type there is | yes | yes | the arguments (`within`) |
+| a declaration, or an FVF with a position | yes | yes | `DRAW.DECLARED` |
+| stream zero holds a buffer, where the declaration reads it | D3D_OK, nothing drawn | D3D_OK, nothing drawn, or folded into the base | `DRAW.STREAM`, else it crosses |
+| an index buffer | D3D_OK, nothing drawn | D3D_OK, nothing drawn | `DRAW.INDEXED`, else it crosses |
+| a stream's offset that no base folds | - | refused | in `DRAW.STREAM` |
+| a shader for software processing on a mixed device with hardware on | - | the first draw refused | `guardDraws`: while such a shader lives every draw crosses |
+| a user pointer's bytes, stride and count | yes | yes | the arguments; the bytes are in the record |
+
+**The block has to stay true.** After each of its own entries the host writes the block from the
+engine's device (`ringState`): what is declared, the streams, the indices, the targets, what is
+bound. A device that no longer plays the bindings would write old ones over the routines' new ones,
+and the next draw would be proved from them. So bindings go on being played there until the block is
+their only home and `ringState` writes what the crossing call itself changed.
+
+## With the core in Rust
+
+The reader must be the Rust one, or the work is done twice. The contract is the ring, not a class:
+
+- **records**: the command table's, whose stamp the module has to match; new ones join that table;
+- **words**: the worker's place, a storage's last draw and a surface's last draw, in `seam/block.js`,
+  with the offsets in Rust made from them by the build;
+- **the JavaScript renderer reads the same ring** by the same table: it is what the Rust is held to.
+
+A record is copied once, into the module's own memory: it does not see the program's. Direct3D 8
+goes by the same steps with 9, as its records are read by the same code (`legacy.rs`).
+
+Three records are asked of the seam's side, their words to be settled there:
+
+| record | words | written by |
+| --- | --- | --- |
+| an object published | its pointer, its kind, the number the worker made it by | the host, as the object is made |
+| an object let go of | its pointer | the host, before the pointer can be another's |
+| a range unlocked | the buffer's pointer, the storage's address, the first byte, the count, the lock's flags | the Unlock routine |
+
+## Steps
+
+Each stands alone, is measured by the pair in Call of Duty 4 and Warcraft 3, and can be the last.
+None may lengthen the engine's list of files (`tools/checks/thread-loads-baseline.json`).
+
+0. **What the playing costs.** Call of Duty 4 in JavaScript on a stand-in GPU: some 337 ms of each
+   second of the engine's thread (`ringPlay`, one reading, not this side's). With the Rust core:
+   not measured. And **the questions in the middle of a frame**, counted by name in the same run:
+   each will wait for the worker, so a game that asks many keeps today's way for what they read.
+1. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
+   goes, and the work of making it.
+2. **Draws over static buffers are not made on the engine's device.** They need no lend; the
+   target's mark is the ring's place at its last draw, kept by the routine in the surface's block.
+3. **The range as a record, storages by the worker's place.** What waits for the worker is bounded
+   as the stash is, 16 MB or a share of the bottle if that is less: an Unlock or a DISCARD past it
+   waits until there is room for its own bytes, not until all is read. A write outside a lock, and
+   one under NOOVERWRITE over what a waiting draw reads, are found by the pages written, as now, and
+   that buffer goes back to being lent.
+4. **The worker reads the guest's ring itself.** A call that crosses says after which place of the
+   ring it comes. The second writing goes.
+
+## Gates
+
+- `replay-contract.itest.js` and `frames-contract-9-*`: each step a way of its own beside those there,
+  the seeded programs down it and through the device that draws on the program's thread, everything
+  the GPU was asked compared.
+- A draw refused by each check above, on both versions: the same answer at the same call, and the
+  next draw proved from the state it left.
+- Step 3, a write outside every lock and one under NOOVERWRITE over bytes a waiting draw reads, and
+  the bound reached: the Unlock goes on as soon as its bytes fit.
+- Step 3, a program of its own: DISCARD, NOOVERWRITE and plain locks in every order with draws, a
+  worker held back at any record, a storage taken again too early made to show.
+- An object let go of and its pointer given to another while records name both.
+- The Rust and the JavaScript over one recorded ring, word for word.
+- A game each of a run of draws over static buffers and over dynamic ones: the frame rate, the engine's
+  thread and the memory, none worse.
+
+## What may stop it
+
+- The worker is the busier thread in some games: what is taken from the engine is not added there, as
+  it plays the records already, but reading in place holds storages longer.
+- A program that asks in the middle of a frame waits for the worker each time. Nothing here makes a
+  new question; one the engine's device answers from a draw it made is to be looked for in step 1.
