@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "66bd55d85",
+  "commit": "d90dc5ee3",
   "node": "v24.24.0"
  },
  "scenarios": {
@@ -617,6 +617,101 @@
      "mark cellar/src/stamps.js": 3.77
     },
     "numbers": 187
+   },
+   "translator": {
+    "sites": {},
+    "numbers": 0
+   }
+  },
+  "gl-patches": {
+   "engine": {
+    "sites": {
+     "(no JS caller)": 591,
+     "answerOf modules/core/src/layers/graphics/remote/replay.js": 22.5,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 229,
+     "aside modules/core/src/layers/cpu/internal/cork-host.js": 86.7,
+     "bindUnit modules/core/src/layers/graphics/opengl/context-textures.js": 256,
+     "call modules/core/src/layers/graphics/remote/replay.js": 38.8,
+     "called modules/core/src/layers/graphics/remote/channel.js": 291,
+     "claim modules/core/src/layers/memory/internal/page-holds.js": 100,
+     "contiguousPhysical modules/core/src/layers/cpu/internal/cork-host.js": 5480,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 126,
+     "enterRegion modules/cork/src/emit/module.js": 60.9,
+     "fault modules/cork/src/interp-wasm.js": 52.4,
+     "leave modules/core/src/layers/cpu/internal/cork-host.js": 74.3,
+     "lookAsync cellar/src/bell.js": 357,
+     "make modules/core/src/layers/graphics/opengl/commands.js": 53.2,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 30.5,
+     "nextTurn cellar/src/bell.js": 284,
+     "ownAnswer cellar/src/bell.js": 13.3,
+     "recordOf modules/core/src/layers/memory/internal/page-holds.js": 53.7,
+     "run modules/core/src/process/controller.js": 720,
+     "settleLater modules/core/src/layers/bridge/module.js": 147,
+     "sleptAsync cellar/src/bell.js": 261,
+     "soon modules/core/src/layers/graphics/remote/channel.js": 63.8,
+     "sweepNext cellar/src/keeper.js": 16.7,
+     "woken cellar/src/bell.js": 219
+    },
+    "sometimes": {
+     "clear modules/core/src/layers/graphics/internal/number-list.js": 14.1,
+     "clockCrossing modules/core/src/layers/kernel/internal/threads.js": 17.3,
+     "drain modules/core/src/layers/graphics/opengl/exports.js": 18.5,
+     "emit8 modules/core/src/layers/graphics/remote/wire.js": 13,
+     "inPrimitive modules/core/src/layers/graphics/opengl/context.js": 57.6,
+     "keep modules/core/src/process/given-pages.js": 10.4,
+     "listOf modules/core/src/layers/graphics/remote/replay.js": 30.3,
+     "longNow cellar/src/pages.js": 11.4,
+     "now modules/core/src/layers/graphics/remote/channel.js": 16.5,
+     "publish modules/core/src/layers/graphics/remote/ring.js": 14.6,
+     "read modules/core/src/system/slot-rows.js": 15.3,
+     "runMissed modules/cork/src/runtime/variants.js": 11.1,
+     "settle modules/core/src/layers/graphics/opengl/doubts.js": 19,
+     "spaceAt cellar/src/pages.js": 9.37,
+     "storesAsked modules/core/src/layers/graphics/opengl/context-arrays.js": 24.4,
+     "takeBound modules/core/src/layers/graphics/opengl/context.js": 12.4,
+     "takeError modules/core/src/layers/graphics/opengl/exports.js": 26.4,
+     "unwrapInto modules/core/src/layers/graphics/remote/replay.js": 29.1,
+     "writing modules/core/src/layers/graphics/remote/channel.js": 41.7,
+     "wrote cellar/src/ring.js": 12.8
+    },
+    "numbers": 1230,
+    "waits": 1.04,
+    "numbersWaits": 1.04
+   },
+   "graphics": {
+    "sites": {
+     "(anonymous) modules/core/src/layers/graphics/opengl/gpu.js": 27100,
+     "(no JS caller)": 2040,
+     "ByteRange modules/core/src/system/byte-range.js": 3740,
+     "NoRoom cellar/src/reader.js": 40500,
+     "answered modules/core/src/layers/graphics/webgpu/internal/uploads.js": 277,
+     "beginFrame modules/core/src/layers/graphics/remote/worker.js": 34.9,
+     "drop modules/core/src/layers/graphics/internal/texel-store.js": 2690,
+     "fill modules/core/src/layers/graphics/internal/texel-store.js": 13200,
+     "grown modules/core/src/layers/graphics/opengl/gpu.js": 45.8,
+     "hold modules/core/src/layers/cache/scratch.js": 8250,
+     "keepTexels modules/core/src/layers/graphics/opengl/gpu.js": 712,
+     "markDirty modules/core/src/layers/graphics/opengl/objects.js": 2900,
+     "pasteRect modules/core/src/layers/graphics/opengl/context-textures.js": 87100,
+     "present modules/core/src/layers/graphics/remote/channel.js": 58.5,
+     "replace modules/core/src/layers/graphics/internal/texel-store.js": 6730,
+     "reserve modules/core/src/system/byte-range.js": 4840,
+     "roomDenied modules/core/src/system/byte-range.js": 91.7,
+     "settle modules/core/src/layers/graphics/webgpu/internal/uploads.js": 367,
+     "sleptAsync cellar/src/bell.js": 13.6,
+     "texSubImage modules/core/src/layers/graphics/opengl/context-textures.js": 3010,
+     "uploadKept modules/core/src/layers/graphics/opengl/gpu.js": 4910,
+     "uploadWritten modules/core/src/layers/graphics/opengl/gpu.js": 17700,
+     "window modules/core/src/layers/graphics/remote/in-place.js": 5580,
+     "woken cellar/src/bell.js": 10.7,
+     "wordsOf modules/core/src/layers/graphics/internal/buffer-words.js": 5200,
+     "writeSubImage modules/core/src/layers/graphics/opengl/context-textures.js": 1800
+    },
+    "sometimes": {
+     "put modules/core/src/layers/graphics/internal/part.js": 13.3,
+     "set modules/core/src/layers/graphics/opengl/objects.js": 20.9
+    },
+    "numbers": 211
    },
    "translator": {
     "sites": {},
