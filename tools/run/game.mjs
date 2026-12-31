@@ -42,6 +42,7 @@
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations] [--watch-left]
  *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
+ *                                  [--resident-memory MB]
  *                                  [--gpu-trace FROM,TO]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
@@ -439,6 +440,8 @@ function parse(argv){
         openedBy: argv.includes('--opened-by') ? argv[argv.indexOf('--opened-by') + 1] : undefined,
         // Seconds with no frame after which each thread's place is told; 0, never.
         stands: number('--stands', 0),
+        // How much of --memory lies in memory at once, in megabytes (`residentMemory`); 0, all.
+        residentMemory: number('--resident-memory', 0),
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
@@ -1179,7 +1182,8 @@ function describeCork(cork, say){
         // Modules of which little ran (`coldShare`): what ran of them gathered anew.
         + `; mostly cold: ${cork.thinned === undefined ? 'not measured' : `${cork.thinned.modules
         } let go (${mib(cork.thinned.bytes)} MB), ${cork.thinned.moved} regions of them gathered`
-            + ` anew in ${cork.thinned.steps} modules, ${cork.thinned.letGo} not`}`
+            + ` anew in ${cork.thinned.steps} modules, ${cork.thinned.letGo} not, at most ${
+                mib(cork.thinned.most)} MB more held meanwhile`}`
         + `; brought back ${describeReturns(cork.returns)}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             // Run here too, so held above as well; taken by a runtime from the keeping.
@@ -1775,7 +1779,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeOnHomes(result.runCache)}`);
     say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
-    say(`  ${describeGuestHeld(result.layers)}`);
+    say(`  ${describeGuestHeld(result.guestHeld)}`);
     say(`  ${describePaging(result.layers, result.elapsedMs / 1000)}`);
     result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);
@@ -2955,6 +2959,8 @@ export async function game(options){
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
             watchLeft: options.watchLeft || undefined,
             cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
+            residentMemory: options.residentMemory > 0
+                ? options.residentMemory * 1024 * 1024 : undefined,
             machineMemory: options.machineMemory > 0
                 ? options.machineMemory * 1024 * 1024 : undefined,
             watch: options.watchImports.length > 0

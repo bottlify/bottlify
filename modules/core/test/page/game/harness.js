@@ -2479,6 +2479,8 @@ export function createHarness(canvas, how = {}){
         result.machineMemory = metrics('cpu').machineMemory ?? null;
         const { fileMappings: mappings = null, roomWaits = null } = metrics('cpu');
         result.fileMappings = mappings && { mappings, roomWaits };
+        // Beside the tables, which keep nothing nested (`scalars`).
+        result.guestHeld = metrics('win32').guestHeld ?? null;
         result.tabMemory = metrics('cpu').tabMemory ?? null;
         // When the sound played a lap it had played before, host times: a
         // list longer than the table keeps, read beside the translator's stalls.

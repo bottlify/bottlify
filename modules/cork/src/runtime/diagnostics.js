@@ -289,7 +289,7 @@ export function createDiagnostics(state){
         adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
         relinkBytes: 0, unrunLetGo: 0, unrunCameBack: 0,
         lightened: { steps: 0, regions: 0, dead: 0 },
-        thinned: { steps: 0, modules: 0, bytes: 0, moved: 0, letGo: 0 },
+        thinned: { steps: 0, modules: 0, bytes: 0, moved: 0, letGo: 0, most: 0 },
         merges: 0, merged: 0, reforms: 0, copied: 0,
         // Whence a relink's or merge's functions came: taken from the store's modules, or why
         // emitted again (`BuiltBatch.how`).
@@ -664,6 +664,12 @@ export function createDiagnostics(state){
             forcedAt.set(at, firstForced(at, top, why, registers, vector));
         }
     };
+    /** The milliseconds of every part of translating, together, as last summed. */
+    const translatedMs = new Float64Array(1);
+    const sumTranslated = ()=>{
+        translatedMs[0] = counts.formingMs + counts.lookupMs + counts.emitMs + counts.encodeMs
+            + counts.storeMs + counts.instantiateMs + counts.publishMs;
+    };
     // The numbers a slice's counters want, and nothing that costs more
     // than reading them: the frame counters ask every slice, and the
     // whole snapshot below sorts the exit targets and names each one's
@@ -683,8 +689,14 @@ export function createDiagnostics(state){
             return import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true;
         },
         get translateMs(){
-            return counts.formingMs + counts.lookupMs + counts.emitMs + counts.encodeMs
-                + counts.storeMs + counts.instantiateMs + counts.publishMs;
+            sumTranslated();
+            return translatedMs[0];
+        },
+        // The same in whole microseconds, wrapping: an executor asks at each slice, and a fraction
+        // answered was an object each time.
+        get translateUs(){
+            sumTranslated();
+            return translatedMs[0] * 1000 | 0;
         },
         exits,
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
@@ -737,7 +749,7 @@ export function createDiagnostics(state){
             // Gathered modules built again without their dead functions (`lightenStep`).
             lightened: { ...counts.lightened },
             // Those of which little ran: how many and their bytes, their regions gathered anew and
-            // those let go (`thinStep`).
+            // those let go, and the most held besides while a new one came (`thinStep`).
             thinned: counts.thinned,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.

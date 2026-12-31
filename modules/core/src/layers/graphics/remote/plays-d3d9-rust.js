@@ -11,12 +11,15 @@
 
 import { createProbeSync } from '../d3d9-core/adapter.mjs';
 import { playRust } from '../d3d9-core/live/root.mjs';
+import { COMMANDS, commandSlot } from '../d3d9/commands.js';
+import { ofTable, stampOf } from '../internal/command-table.js';
 import { compiledAt } from './rust-module.js';
 
 /** A build names it with its digest. */
 const FILE = /** @type {{ BOTTLIFY_D3D9_RUST?: string }} */ (import.meta).BOTTLIFY_D3D9_RUST
     ?? '../d3d9-core/d3d9.wasm';
-const core = await compiledAt(new URL(FILE, import.meta.url));
+const core = ofTable(await compiledAt(new URL(FILE, import.meta.url)),
+    stampOf({ COMMANDS, commandSlot }));
 
 /** @param {any} gpu @param {number} width @param {number} height @param {any} settings */
 const create = (gpu, width, height, settings)=>createProbeSync(gpu, core, width, height, settings);

@@ -1034,6 +1034,8 @@ class ResourceSurface {
         this.#locks = how.locks ?? new SurfaceLocks();
         this.base = base;
         this.pitch = pitchFor(how, width);
+        /** As a texture's. */
+        this.lines = pixelRowsTaken(how.format) ? 1 : FORMAT_INFO[how.format]?.blockSize ?? 1;
         // Where guest code may count its references (`ReferenceCount.place`).
         this.counter = how.count;
         if (container)
@@ -1667,6 +1669,12 @@ class ResourceTexture {
 
     get destroyed(){
         return this.counter.destroyed;
+    }
+
+    /** The lines a row of its levels, `levelPitch` to the next, is of: a block's in one of them. */
+    get lines(){
+        return pixelRowsTaken(this.#how.format) ? 1
+            : FORMAT_INFO[this.#how.format]?.blockSize ?? 1;
     }
 
     /** Its top level's width, height and depth; null for a cube, whose faces are given whole. */

@@ -390,7 +390,7 @@ export function engineContractProblem(engineModule, url){
  *     or crossing reached lately: a module is held or let go whole. Default 128.
  * @property {number} [coldShare]  The share of a gathered module's code not entered for a minute,
  *     or in no region any more, from which on what runs of it is gathered anew and the rest let
- *     go. Default 0.75; 0: never.
+ *     go. Default 0.75, on JavaScriptCore 0; 0: never.
  * @property {number} [deadShare]  The share of a gathered module's functions no region has any
  *     more from which on the others are gathered anew without them, 0 for never.
  *     Default 0.25.
@@ -1072,7 +1072,7 @@ export function engineContractProblem(engineModule, url){
  *     walk of what it holds, so it may be asked while the program plays.
  * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
- *     & { timed: boolean }} counters
+ *     & { timed: boolean, translateUs: number }} counters
  *     The slice-cheap subset, read by the frame counters every slice: one record the
  *     runtime fills again at each call, read at once and not kept.
  */

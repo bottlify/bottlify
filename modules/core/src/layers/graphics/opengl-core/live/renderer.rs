@@ -1558,6 +1558,10 @@ unsafe fn apply(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             emit($code, p.as_ptr(), p.len() as u32, mode);
         }};
     }
+    // No list holds one, and between Begin and End it says so itself.
+    if matches!(op, glPushDebugGroup | glPopDebugGroup | glDebugMessageInsert | glObjectLabel) {
+        return debug::command(s, op, p);
+    }
     // Like context.js, accept edge flags even inside Begin/End and save
     // their values in display lists. Line mode always draws every edge.
     if op == glEdgeFlag {

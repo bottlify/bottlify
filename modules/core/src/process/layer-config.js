@@ -993,9 +993,9 @@ export async function layerConfig(deps){
             },
             // The machine's RAM as the program is told it (`AppOptions.memorySize`), and
             // the page file's room beside it: in a space, whose RAM is the run's memory,
-            // the run's commit limit past its RAM.
+            // the run's commit limit past the RAM told.
             ramLimit,
-            ...options.run ? { pageFile: options.run.limit - options.run.hot } : {},
+            ...options.run ? { pageFile: options.run.limit - ramLimit } : {},
             // A 64-bit space's arena reaches to the space's end, split where the heap ends:
             // past it only reservations, from 4 GiB (`app.js` holds the rest below).
             arena: { base: HEAP_BASE,

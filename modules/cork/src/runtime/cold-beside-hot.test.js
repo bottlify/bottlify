@@ -22,13 +22,15 @@ const at = i=>0x2000 + i * 0x40;
 /**
  * All of a program's regions gathered into modules, then `running` of them run alone for
  * `windows` windows.
- * @param {{ seed: number, running: number, windows: number, coldShare?: number }} of
+ * @param {{ seed: number, running: number, windows: number, coldShare?: number,
+ *     relinks?: boolean }} of
  */
-async function played({ seed, running, windows, coldShare = 0.75 }){
+async function played({ seed, running, windows, coldShare = 0.75, relinks = true }){
     let now = 0;
     const next = random(seed);
     const m = machine({ worker: true, translators: 1, batchRegions: 11, maxBatchRegions: 11,
-        relinkAfter: REGIONS, relinkQuiet: 0, relinkUnrun: true, absorb: false, mergeAfter: 0,
+        relinkAfter: relinks ? REGIONS : 0, relinkQuiet: 0, relinkUnrun: true, absorb: false,
+        mergeAfter: 0,
         deadShare: 0, relinkPauseMs: 0, coldMs: 0, coldShare }, { now: ()=>now });
     const figures = ()=>/** @type {any} */ (m.runtime.diagnostics());
     const all = Array.from({ length: REGIONS }, (_, i)=>i).sort(()=>next() - 0.5);
@@ -71,7 +73,7 @@ async function played({ seed, running, windows, coldShare = 0.75 }){
     all.forEach(i=>m.write(at(i), piece(i * 7919, 1 + i % 5, i).code));
     await bring(all);
     all.forEach(run);
-    await looks(()=>figures().relinked >= REGIONS);
+    await looks(()=>!relinks || figures().relinked >= REGIONS);
     all.forEach(run);
     // Some in each module.
     const hot = all.filter((_, i)=>i % (REGIONS / running) === 0);
@@ -94,6 +96,8 @@ test('what still runs of a cold module is gathered anew, and the rest of it let 
                 `${p.before.heldBytes} bytes to ${after.heldBytes}`);
             assert.deepEqual([after.thinned.moved, after.thinned.letGo],
                 [p.hot.length, p.cold.length]);
+            assert.ok(after.thinned.most > 0 && after.thinned.most < p.before.heldBytes / 4,
+                `${after.thinned.most} bytes more while both were held`);
             assert.ok(p.hot.every(p.has) && !p.cold.some(p.has));
             // All of it answers as before, and what came back is not let go a second time.
             const back = p.cold.slice(0, 20);
@@ -110,9 +114,10 @@ test('what still runs of a cold module is gathered anew, and the rest of it let 
     }
 });
 
-test('it waits for three windows, for the share, and not at all where it is off', async()=>{
+test('it waits for three windows, for the share, and not at all where it is off or no relink'
+    + ' gathers', async()=>{
     for (const of of [{ running: 6, windows: 2 }, { running: 60, windows: 5 },
-        { running: 6, windows: 5, coldShare: 0 }])
+        { running: 6, windows: 5, coldShare: 0 }, { running: 6, windows: 5, relinks: false }])
     {
         const p = await played({ seed: 4, ...of });
         try

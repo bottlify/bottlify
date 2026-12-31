@@ -8252,12 +8252,13 @@ export function createWin32Module(){
                     // leak -- it tells the program to stop keeping things.
                     heap: current ? current.heap().diagnostics() : null,
                     heapHanded: current ? current.heapHanded() : null,
-                    guestHeld: current ? current.heap().heldBy() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
                     exitCode: current ? current.exitCode() : null,
                 },
                 whole: ()=>({
+                    // Every block of the heap and every frame of the space.
+                    guestHeld: current ? current.heap().heldBy() : null,
                     // Of all the handles, the pipes'; every window, and the messages each is in.
                     pipes: current ? current.pipes() : [],
                     windows: current ? current.windows() : [],

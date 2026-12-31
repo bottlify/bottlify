@@ -24,10 +24,10 @@ const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>
 
 /**
  * @param {Uint8Array} executable
- * @param {{ ram: number, cores?: number, says?: number, takes?: number }} how  in MiB: the RAM,
- *     what the disk says it has and what it takes
+ * @param {{ ram: number, resident?: number, cores?: number, says?: number, takes?: number }} how
+ *     in MiB: the RAM, how much of it in memory, what the disk says it has and what it takes
  */
-async function run(executable, { ram, cores = 1, says = 4096, takes = says }){
+async function run(executable, { ram, resident, cores = 1, says = 4096, takes = says }){
     const disk = fakeOpfs({ quota: takes * MIB });
     const storage = Object.getOwnPropertyDescriptor(navigator, 'storage');
     Object.defineProperty(navigator, 'storage', { configurable: true, value: {
@@ -35,6 +35,7 @@ async function run(executable, { ram, cores = 1, says = 4096, takes = says }){
     try
     {
         const app = await createApp({ executable, memorySize: ram * MIB, cpu: { cores },
+            ...resident === undefined ? {} : { residentMemory: resident * MIB },
             pageFile: { root: disk.root } });
         try
         {
@@ -76,6 +77,42 @@ for (const [heap, ram] of [[260, 256], [330, 256], [500, 256], [700, 512]])
         });
     }
 }
+
+/** A program that answers what `GlobalMemoryStatus` says of the machine: the RAM in MiB, and the
+ * RAM with the page file in the upper half. */
+const asks = buildExe({
+    imports: { 'KERNEL32.dll': ['GlobalMemoryStatus', 'ExitProcess'] },
+    data: { status: new Array(32).fill(0) },
+    code: ({ iat, at })=>[0x68, ...u32(at('status')), 0xff, 0x15, ...u32(iat('GlobalMemoryStatus')),
+        0xa1, ...u32(at('status') + 16), 0xc1, 0xe8, 20, 0xc1, 0xe0, 16, // its commit limit
+        0x8b, 0x0d, ...u32(at('status') + 8), 0xc1, 0xe9, 20, 0x09, 0xc8, // or the RAM
+        0x50, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+});
+
+test('a program is told its RAM though less of it lies in memory, and no more than the disk holds',
+    async()=>{
+        const said = async(/** @type {any} */ how)=>{
+            const { code } = await run(asks, how);
+            return [code & 0xffff, code >>> 16];
+        };
+        assert.deepEqual(await said({ ram: 512 }), [512, 1536]);
+        assert.deepEqual(await said({ ram: 512, resident: 256 }), [512, 768]);
+        assert.deepEqual(await said({ ram: 512, resident: 1024 }), [512, 1536], 'the RAM at most');
+        assert.deepEqual(await said({ ram: 512, resident: 256, says: 256 }), [384, 384]);
+    });
+
+test('a program within its RAM and past what lies in memory finds what it wrote',
+    { timeout: 120_000 },
+    async()=>{
+        const program = heapProgram({ heap: 330 * MIB, stretch: 32768, repeats: 1, passes: 2,
+            scattered: true });
+        const roomy = await run(program, { ram: 1024 });
+        assert.equal(roomy.frames.pagesIn, 0);
+        const short = await run(program, { ram: 1024, resident: 256 });
+        assert.equal(short.code, roomy.code);
+        assert.ok(short.frames.pagesIn > 0);
+        assert.deepEqual(short.lost, []);
+    });
 
 /** Blocks of a MiB a program asks for at the most, and what it answers where one went bad. */
 const BLOCKS = 600;
