@@ -9,7 +9,7 @@
  * part of the emitter that wrote it (the innermost one of its call stack that says what
  * the byte is for), against the guest bytes the live regions hold.
  *   node tools/translator/emit-bytes.mjs [--bits 32|64] [--space GIB] [--warm N] [--top N]
- *       [workload... | --stretch FILE | --exe FILE [--args TEXT]]
+ *       [--cork JSON] [--weights FILE] [workload... | --stretch FILE | --exe FILE [--args TEXT]]
  * The workloads are the stand's (`modules/cork/bench/micro`), run as the stand runs them
  * (`tools/bench/stand.js`), translation in this thread. "written" is the bytes written
  * into bodies, the dropped and the rewritten among them; "made" the modules' own.
@@ -17,6 +17,8 @@
  * a Windows process runs (2 at 32 bits, 8 to 64 at 64); without it the RAM lies flat.
  * `--stretch` plays a recorded stretch of a program (`lib/stretch-host.mjs`) and `--exe` runs a
  * program as the app does, its memory flat over the run where it is in the product.
+ * `--weights FILE` counts in place of bytes what each instruction weighs, by its opcode, in what an
+ * engine makes of it (`jsc-code.mjs --weights`); `--cork JSON` translates so configured.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +46,11 @@ const space = Number(option('--space', '0')) * 2 ** 30;
 const RAM = 16 << 20;
 const stretch = option('--stretch', '');
 const exe = option('--exe', '');
+const settings = JSON.parse(option('--cork', '{}'));
+/** By opcode, what one instruction weighs, null for its bytes in the wasm.
+ * @type {Record<number, number> | null} */
+const weights = option('--weights', '') === '' ? null
+    : JSON.parse(readFileSync(option('--weights', ''), 'utf8'));
 const names = args.filter((arg, i)=>!arg.startsWith('--') && !args[i - 1]?.startsWith('--'));
 
 /** The parts, by file and function: the first that matches from the innermost frame out. */
@@ -150,7 +157,9 @@ for (const method of ['byte', 'u32', 's32', 'op', 'i32const', 'i64const', 'f32co
             depth--;
             if (depth === 0 && this.size !== before)
             {
-                attribute(this.size - before);
+                const bytes = weights === null ? this.size - before
+                    : method === 'byte' || method === 'op' ? weights[given[0]] ?? 0 : 0;
+                bytes > 0 && attribute(bytes);
             }
         }
     };
@@ -173,7 +182,7 @@ const add = d=>{
 if (stretch !== '')
 {
     const root = fileURLToPath(new URL('../..', import.meta.url));
-    const { host, play } = await (await import('../lib/stretch-host.mjs')).stretchHost(root, stretch);
+    const { host, play } = await (await import('../lib/stretch-host.mjs')).stretchHost(root, stretch, settings);
     play({});
     add(host.cork().diagnostics());
 }
@@ -182,7 +191,7 @@ if (exe !== '')
     const { createApp } = await import('../../modules/core/src/app.js');
     const app = await createApp({ memorySize: 2 ** 30, executable: readFileSync(exe),
         commandLine: `program.exe ${option('--args', '')}`, exitNotice: false,
-        cork: { config: { clock: 'virtual', worker: false } } });
+        cork: { config: { clock: 'virtual', worker: false, ...settings } } });
     // Looked at as it runs: a translator that has ended says no more what its regions held.
     /** @type {any} */
     let seen = null;
@@ -205,7 +214,7 @@ for (const file of files)
     const host = createCorkHost({ memoryBudget: createRunAccount(run), engine, memorySize: RAM,
         trapPort: 0xb077, entryVector: 0x7000, initialStack: 0x800000, stack: [0x700000, 0x810000],
         ...bits === 64 ? { bits: 64 } : {}, ...space > 0 ? { space, run } : {},
-        cork: { clock: 'virtual', worker: false } });
+        cork: { clock: 'virtual', worker: false, ...settings } });
     if (space > 0)
     {
         host.back(0, RAM);
@@ -235,14 +244,15 @@ const what = stretch !== '' ? `stretch ${stretch.split('/').pop()}`
     : exe !== '' ? `${exe.split('/').pop()} ${option('--args', '')}`.trim()
         : `${bits}-bit ${space > 0 ? 'in a space' : 'flat'}`
             + ` ${files.map(file=>file.slice(0, -4)).join(' ')}`;
-console.log(`${what}: written ${written} B,`
+console.log(`${what}: ${weights === null ? 'written' : 'weighed'} ${Math.round(written)} B,`
     + ` made ${made} B; guest code in live regions ${guest} B (${distinct} distinct):`
     + ` ${(made / guest).toFixed(1)} wasm B a guest byte, ${(made / distinct).toFixed(1)} a distinct one`);
 for (const [part, { bytes, by }] of [...parts].sort((a, b)=>b[1].bytes - a[1].bytes))
 {
     const most = [...by].sort((a, b)=>b[1] - a[1]).slice(0, top)
         .map(([name, n])=>`${name} ${share(n)}`).join(', ');
-    console.log(`  ${part.padEnd(16)} ${String(bytes).padStart(9)} ${share(bytes).padStart(6)}`
-        + `  ${(bytes / guest).toFixed(2).padStart(6)} a guest byte;  ${most}`);
+    console.log(`  ${part.padEnd(16)} ${String(Math.round(bytes)).padStart(9)} `
+        + `${share(bytes).padStart(6)}  ${(bytes / guest).toFixed(2).padStart(6)} a guest byte;`
+        + `  ${most}`);
 }
 process.exit(0);
