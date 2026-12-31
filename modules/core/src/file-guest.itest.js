@@ -9,7 +9,7 @@
  * programs of either width down both roads, compared by all a program can see - each answer, the
  * last error, the counts and the buffers. What ends a window is in them: a writer of the file, a
  * cut, a mapping, a lock, a handle closed and its number given again, a duplicate, a buffer that
- * reaches a closed page.
+ * reaches a closed page. And more files open at once than there are rows, read by turns.
  */
 
 import { test } from 'node:test';
@@ -227,10 +227,13 @@ function notedBy(steps, word){
         && one.call !== 'GetLastError');
 }
 
-/** @param {Uint8Array} executable @param {boolean} guest */
-async function run(executable, guest){
-    const { bundle, cleanup } = await countedBundle(Object.fromEntries(
-        Object.entries(SIZES).map(([name, size])=>[name, patterned(size)])));
+const filesOf = ()=>Object.fromEntries(
+    Object.entries(SIZES).map(([name, size])=>[name, patterned(size)]));
+
+/** @param {Uint8Array} executable @param {boolean} guest
+ * @param {Record<string, Uint8Array>} files */
+async function run(executable, guest, files = filesOf()){
+    const { bundle, cleanup } = await countedBundle(files);
     const app = await createApp({ executable, bundle, exitNotice: false,
         ...guest ? {} : { win32: { handleWords: false } } });
     try
@@ -269,6 +272,66 @@ for (const bits of /** @type {const} */ ([32, 64]))
         }
         assert.ok(came.host > SEEDS * 20 && came.host - came.guest > SEEDS * 4,
             `${came.guest} reads of ${came.host} came to the host: the guest answers the rest`);
+    });
+}
+
+/** More than the rows there are (`file-rows.js`), a file each, of bytes no other has. */
+const MANY = 21;
+const manyFiles = ()=>Object.fromEntries(Array.from({ length: MANY }, (_, k)=>
+    [`${k}.bin`, patterned(50_000).map(byte=>byte ^ (k * 11 + 1))]));
+
+/**
+ * Files read in small pieces, a few reads of one and then another's: each has a row for as long
+ * as it is not the one longest unused, and is come back to after its row is another's.
+ *
+ * @param {number} seed
+ */
+function turnsOf(seed){
+    const draw = drawsOf(seed);
+    /** @type {any[]} */
+    const steps = [{ call: 'VirtualAlloc', with: [AREA, 4096, COMMIT, PAGE_READWRITE],
+        into: 'area' }];
+    /** @param {string} call @param {any[]} args */
+    const told = (call, args)=>void steps.push({ call, with: args, into: 'answer' },
+        { note: 'answer' });
+    for (let k = 0; k < MANY; k++)
+    {
+        steps.push({ call: 'CreateFileA', with: [{ text: `C:\\${k}.bin` }, READ, 3, 0, 3, 0, 0],
+            into: `h${k}` });
+    }
+    for (let turn = 0; turn < 90; turn++)
+    {
+        // By turns first, so that every row is taken from one; then as it comes.
+        const of = { of: `h${turn < MANY * 2 ? turn % MANY : draw(MANY)}` };
+        for (let k = 0; k < 3; k++)
+        {
+            told('ReadFile', [of, AREA, [4, 8, 60][draw(3)], { to: 'v:count' }, 0]);
+            steps.push({ note: 'count' }, { sweep: 'area', at: 0, stride: 4, count: 2 });
+        }
+        draw(3) === 0 && told('SetFilePointer', [of, -draw(12) >>> 0, 0, 1]);
+        draw(4) === 0 && told('GetFileSize', [of, 0]);
+        told('SetFilePointer', [of, 0, 0, 1]);
+    }
+    return steps;
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`more files than the guest has rows for, read by turns: each its own bytes, at ${bits}`
+        + ' bits', { timeout: 120_000 }, async()=>{
+        for (let seed = 1; seed <= 4; seed++)
+        {
+            const steps = turnsOf(seed);
+            const executable = programOf(bits, steps);
+            const guest = await run(executable, true, manyFiles());
+            const host = await run(executable, false, manyFiles());
+            assert.ok(guest.words && host.words, `seed ${seed}: it ran to its end`);
+            const word = guest.words.findIndex((one, k)=>one !== host.words?.[k]);
+            assert.equal(word, -1, `seed ${seed}: word ${word}: ${
+                guest.words[word]} by the guest, ${host.words[word]} by the host, at ${
+                JSON.stringify(notedBy(steps, word))}`);
+            assert.ok(guest.reads < host.reads, `${guest.reads} of ${host.reads} reads came`);
+        }
     });
 }
 
