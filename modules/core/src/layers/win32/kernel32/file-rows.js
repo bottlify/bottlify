@@ -61,7 +61,8 @@ const keyOf = node=>node.key ?? node.path ?? '';
 /** @typedef {{ guest: import('../common/guest.js').Guest, files: () => Files, alone: () => boolean,
  *     changes?: () => Changes | null,
  *     compareExchange: (address: number, expected: number, value: number) => number,
- *     allocate: (bytes: number) => number, giveWord: (handle: number, address: number) => number | null,
+ *     allocate: (bytes: number) => number,
+ *     giveWord: (handle: number, address: number) => number | null,
  *     copy: (to: number, from: number, length: number) => void }} RowsHost
  */
 /** @param {RowsHost} host */
