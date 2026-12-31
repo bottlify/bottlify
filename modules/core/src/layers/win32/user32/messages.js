@@ -268,6 +268,23 @@ function sideOf(vk, { lParam = 0, side }){
     return right ? sides[1] : sides[0];
 }
 
+/** How late ticks were: how many, by how much on average and at worst. */
+function lateness(){
+    let ticks = 0;
+    /** All of them together, and the worst. */
+    const ms = new Float64Array(2);
+    return {
+        /** @param {number} late */
+        add(late){
+            ticks++;
+            ms[0] += late;
+            ms[1] = Math.max(ms[1], late);
+        },
+        told: ()=>({ ticks, averageMs: ticks === 0 ? 0 : Math.round(ms[0] / ticks),
+            worstMs: Math.round(ms[1]) }),
+    };
+}
+
 /**
  * @param {Object} [options]
  * @param {() => number} [options.timeNow]  `now` brought up to the host's clock: what a
@@ -479,7 +496,7 @@ export function createMessageQueue(options = {}){
         let look = looks.get(thread);
         if (!look)
         {
-            look = { changed: 0, synthetic: 0, at: -Infinity };
+            look = { changed: 0, synthetic: 0, at: -Infinity, slept: false };
             looks.set(thread, look);
         }
         return look;
@@ -705,9 +722,8 @@ export function createMessageQueue(options = {}){
 
     /** How well a timer's ticks are delivered against what it asked for. */
     let timerTicks = 0;
-    let timerLateTicks = 0;
-    let timerLateMs = 0;
-    let worstTimerLateMs = 0;
+    const lateAsleep = lateness();
+    const lateAway = lateness();
 
     /**
      * Where the windows that need painting are, when the window half has
@@ -855,6 +871,8 @@ export function createMessageQueue(options = {}){
         /** @type {any} */
         found: null,
         times: new Float64Array(2),
+        /** Whether the thread that looks was just woken from its sleep for messages. */
+        slept: false,
     };
 
     /**
@@ -961,11 +979,11 @@ export function createMessageQueue(options = {}){
         // not the rate it asked for, and lateness here is a frame rate lost
         // somewhere nobody would think to look.
         const late = at - due;
-        if (late > 0)
+        if (late >= 1)
         {
-            timerLateMs += late;
-            timerLateTicks++;
-            worstTimerLateMs = Math.max(worstTimerLateMs, late);
+            // Asleep for messages as it came due, its thread was woken late; else it was at
+            // something else and asked for none, as Windows would have it wait too.
+            (scan.slept ? lateAsleep : lateAway).add(late);
         }
         timerTicks++;
         // Against the moment it came due rather than against now, so a
@@ -1669,6 +1687,8 @@ export function createMessageQueue(options = {}){
             const look = lookOf(asking);
             look.changed = 0;
             look.at = now();
+            scan.slept = look.slept;
+            look.slept = false;
             // A loop rather than findIndex, and the filter copied only where
             // it names no thread: an empty queue is looked at hundreds of
             // thousands of times a second, and each look's garbage counts.
@@ -1759,6 +1779,12 @@ export function createMessageQueue(options = {}){
                 pumped.set(WM_TIMER, (pumped.get(WM_TIMER) ?? 0) + 1);
             }
             return due ?? null;
+        },
+
+        /** A thread's sleep for messages has ended: its next look is of one just woken.
+         * @param {number | null} thread */
+        slept(thread){
+            lookOf(whose(thread)).slept = true;
         },
 
         /** The message most recently taken, or null before the first. */
@@ -1973,11 +1999,10 @@ export function createMessageQueue(options = {}){
             // not say which or how often it wanted to fire.
             timerIntervals: timersSet().map(timer=>timer.elapse),
             timerTicks,
-            timerLateTicks,
-            averageTimerLateMs: timerLateTicks === 0
-                ? 0
-                : Math.round(timerLateMs / timerLateTicks),
-            worstTimerLateMs: Math.round(worstTimerLateMs),
+            // Handed over a millisecond late or more: to a thread that slept for messages, which
+            // is the engine's lateness, and to one that had not asked for any.
+            timerLateAsleep: lateAsleep.told(),
+            timerLateAway: lateAway.told(),
         }),
     };
 }

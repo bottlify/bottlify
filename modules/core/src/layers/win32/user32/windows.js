@@ -9079,6 +9079,7 @@ export function createWindowFunctions(host){
                 return WAIT_TIMEOUT;
             }
             await host.idle(thread, deadline);
+            host.queue.slept?.(waiter);
             const answer = messageOrObject(args, waiter);
             if (answer !== null)
             {
@@ -9129,6 +9130,7 @@ export function createWindowFunctions(host){
                 while (!entry)
                 {
                     await host.idle();
+                    host.queue.slept?.(wanted.thread);
                     // Waited for only where it is a promise: one with nothing to take
                     // parks again at once, as the run loop tells it by (`parkedCallers`).
                     const taken = next();
