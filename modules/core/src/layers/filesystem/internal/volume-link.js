@@ -37,7 +37,7 @@ import { CHANGE_WORDS } from '../../../system/change-kinds.js';
 const OPERATIONS = new Set(['stat', 'list', 'size', 'read', 'write', 'truncate', 'createFile',
     'createDirectory', 'moveFile', 'removeFile', 'removeDirectory', 'setModified', 'link',
     'setReparse', 'reparseOf', 'setAttributes', 'namesOf', 'fileId', 'pathOfId',
-    'finalPath', 'placeOf', 'makeRoom', 'sayFull']);
+    'finalPath', 'placeOf', 'makeRoom', 'sayFull', 'copyWithin']);
 
 /**
  * What the system answers about the run's volume, as a link's handlers.

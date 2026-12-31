@@ -1488,6 +1488,25 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         },
 
         /**
+         * An open file's bytes made another's by the volume, none of them by way of this process:
+         * false where they are to be read and written instead.
+         *
+         * @param {any} from @param {any} to @param {number} size  how long the first is
+         */
+        copyWithin(from, to, size){
+            if (viewsOf(from)?.settle(from, 0, size) || !fs.copyWithin(from, to))
+            {
+                return false;
+            }
+            const path = watches.size > 0 ? openedAt.get(to) : undefined;
+            if (path !== undefined)
+            {
+                changed(path, CHANGE_SIZE | CHANGE_LAST_WRITE, FILE_ACTION_MODIFIED);
+            }
+            return true;
+        },
+
+        /**
          * `readInto` once the file's views are in it. A function of its own, as every rare road
          * here that needs a closure: one written in `readInto` has JavaScriptCore make a scope
          * at each of its calls.

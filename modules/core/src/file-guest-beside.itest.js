@@ -8,9 +8,9 @@
  * The files the guest reads by itself (`kernel32/file-guest.js`) while another process of the run
  * changes them: two programs that take turns by events, each in a worker of its own, down both
  * roads. The other writes the file, cuts it, makes it longer, by its own name and by a hard link's,
- * renames it and puts another in its place; the first reads before and after each turn, through
- * opens that stay, and folds what it saw into its exit code. By the guest a read comes to the host
- * only where something changed.
+ * renames it, copies another over it and puts another in its place; the first reads before and
+ * after each turn, through opens that stay, and folds what it saw into its exit code. By the guest
+ * a read comes to the host only where something changed.
  */
 
 import { test } from 'node:test';
@@ -39,7 +39,7 @@ function turnsOf(seed){
     const pick = random(seed);
     return Array.from({ length: TURNS }, (_, turn)=>({
         what: turn < 2 ? 'write' : ['write', 'write', 'write', 'cut', 'grow', 'same', 'rename',
-            'replace', 'nothing', 'nothing'][pick(10)],
+            'replace', 'copy', 'copy', 'nothing', 'nothing'][pick(12)],
         file: FILES[pick(3)], place: pick(12_000) * 4, value: pick(2 ** 30),
         /** Whether the first writes too, and by which name. */
         mine: pick(4) === 0 ? FILES[pick(3)] : null,
@@ -58,6 +58,12 @@ function change(w, turn, name){
         // Written as what it is called now: the opens there are follow it.
         change(w, { ...turn, what: 'write' }, 'spare');
         w.call('MoveFileA', [at('spare'), at(name)]);
+        w.fold();
+        return;
+    }
+    if (what === 'copy')
+    {
+        w.call('CopyFileA', [at(name === 'two' ? 'one' : 'two'), at(name), 0]);
         w.fold();
         return;
     }
@@ -87,7 +93,7 @@ function change(w, turn, name){
 
 const KERNEL = ['CreateEventA', 'SetEvent', 'WaitForSingleObject', 'CreateFileA', 'ReadFile',
     'WriteFile', 'SetFilePointer', 'SetEndOfFile', 'GetFileSize', 'CloseHandle', 'MoveFileA',
-    'CreateProcessA', 'CreateHardLinkA', 'ExitProcess'];
+    'CreateProcessA', 'CreateHardLinkA', 'CopyFileA', 'ExitProcess'];
 
 /** @param {Turn[]} turns @param {32 | 64} bits */
 const other = (turns, bits)=>widthProgram(bits, { imports: { 'KERNEL32.dll': KERNEL },
