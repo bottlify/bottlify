@@ -641,7 +641,9 @@ them, by `destroy()` or by forgetting them. The page cannot read the graphics pr
 outside before a step, after it, after `end` (the device destroyed, the canvas unconfigured) and
 after the tab is closed. By address, `?do=groups` runs one step and stands still, its state in the
 title and in `window.answer`; `&times=5` repeats it, `&worker=1` runs it in a worker, `&end=1` ends
-with `end`. A step whose memory grows with `times` and does not come back is kept by the browser.
+with `end`. `frame` makes 3,000 frames as the engine does, and `frame-writes`, `frame-shown` and
+`frame-idle` the same with parts left out: the one that stops growing says which part is kept. A
+step whose memory grows with `times` and does not come back is kept by the browser.
 Chrome 159 on SwiftShader: at most 330 MB in any step, and back where it began after `end`.
 
 ## `../webkit-probe/tab-closed.html`: what does a browser's graphics process keep of a closed tab
