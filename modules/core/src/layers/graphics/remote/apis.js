@@ -40,6 +40,8 @@ export const PLAYED_APIS = Object.freeze({
  * @type {Readonly<Record<string, () => Promise<PlayedPart>>>}
  */
 export const RUST_APIS = Object.freeze({
+    d3d7: ()=>import('./plays-d3d9-rust.js'),
+    d3d8: ()=>import('./plays-d3d9-rust.js'),
     d3d9: ()=>import('./plays-d3d9-rust.js'),
     opengl: ()=>import('./plays-opengl-rust.js'),
 });

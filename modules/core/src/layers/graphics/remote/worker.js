@@ -932,7 +932,34 @@ export function serveGraphics(scope, deps){
             /** @type {Promise<any>} */ (opened),
             // A memory64's addresses are past what the Rust holds too.
             bringPart(api, lending?.entryBytes === 8 ? 8 : options.pointerSize)]);
-        const play = part.PLAY[api];
+        const useRust = !unloadable[api] && drawnInRust(rust, api,
+            lending?.entryBytes === 8 ? 8 : options.pointerSize ?? 4);
+        let play = part.PLAY[api];
+        /** @type {any} */
+        let declined;
+        if (useRust && (api === 'd3d7' || api === 'd3d8' || api === 'd3d9'))
+        {
+            /** @param {string} detail */
+            const fallback = detail=>tellDisplay('late',
+                [`${api} is drawn in JavaScript: ${detail}`]);
+            play = (/** @type {any} */ services)=>{
+                services.gpuDevice = device;
+                try
+                {
+                    const player = part.PLAY[api](services);
+                    if (player)
+                    {
+                        return player;
+                    }
+                    fallback('Rust declined the device');
+                }
+                catch (e){
+                    fallback(e instanceof Error ? e.message : String(e));
+                }
+                declined = services;
+                return null;
+            };
+        }
         // A root brings what was asked of DXT blocks; this device grants it, for every API.
         const blocks = blockTexturesOn(options.compressedTextures === true,
             device.features ?? new Set());
@@ -1151,6 +1178,13 @@ export function serveGraphics(scope, deps){
                 occlusionCounted,
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
             });
+        }
+        if (declined)
+        {
+            // cold: before the first batch only. Never restart a live stream on failure.
+            await apis.load(api);
+            setSwitches();
+            played = apis.get(api).PLAY[api](declined);
         }
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.

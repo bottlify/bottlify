@@ -360,3 +360,38 @@ resource is released. Dirty visible mips still upload on the next use.
 - GPU process footprint includes driver and compiler memory. Neither it
   nor logical texture sizes measure dedicated VRAM. A faster worker in
   synchronized replay does not establish a higher in-game frame rate.
+
+## Earlier command rings
+
+In a 32-bit process, `graphics.rust: true` selects the Rust renderer for Direct3D 7, 8 and 9.
+The narrower `direct3d9` option still selects only version 9. The default is off.
+A missing module or declined root keeps the JS player and reports the reason. The choice is
+fixed for the life of a root. A malformed record fails the batch before submission.
+
+The build derives the on-wire slots from the device tables. `replay_legacy` reads each
+record in the input arena. `Batch::legacy` adapts its arguments to `Batch::issue` in the
+same transaction as the version 9 commands. Rust maintains render state, resolves layouts,
+reads buffer ranges and prepares the GPU work. There is no host import for playing a record.
+The worker owns the COM lifetimes, memory port and WebGPU objects. It receives the surviving
+bindings once per batch. Immediate calls share the device and the GPU resources of the ring.
+
+For D3D9, a refused advance lend can precede a texture's first binding. The worker takes up
+the affected faces and levels before releasing the writer. A later draw may have no lend.
+Partial coverage updates only the handed blocks and leaves the other texels intact.
+
+Run `node tools/run/d3d9-compare.mjs --legacy` with a hardware adapter to check seeded
+programs. A blank image, a different pixel, different return values, state or memory,
+a fallback or a validation error fails the comparison.
+
+Direct3D 7 surfaces follow the address of their pixels across flips. The old address
+remains presentable while the program draws into the next one.
+Only opening Direct3D 7 with the flag set requests the separate `processor.wasm` on the
+game thread. A synchronous call while loading, or a load failure, uses JS and reports it.
+The guest port keys the processor shared with Direct3D 8's fixed-function vertex processing.
+
+`execute` reads each header and branch when reached. It calls the existing device methods
+in order, within the current viewport. A storage failure preserves completed operations.
+`process` uses port reads and writes for individual words. The port resolves residency.
+Overlapping ranges defer stores in the module until all source vertices have been read.
+The JS side prepares matrices, material and lights and supplies the same fog function.
+The module computes vertex blending, projection, lighting, attributes and the final RHW.
