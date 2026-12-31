@@ -77,7 +77,7 @@ import {
     commandCode, depthStencilMirror, renderTargetMirror, COPY_GUARD_8, stageStateMirror,
 } from './routines/command.js';
 import {
-    getLevelDescCode, getRenderStateCode, getSurfaceDescCode, getSurfaceLevelCode,
+    getDeviceCode, getLevelDescCode, getRenderStateCode, getSurfaceDescCode, getSurfaceLevelCode,
     getTextureStageStateCode, getTransformCode, getViewportCode, getShaderCode, getTargetCode,
     shaderMirror,
 } from './routines/getters.js';
@@ -510,7 +510,11 @@ export function createDirect3D8Seam(
                 {
                     levelLocks.hostLock(ownerOf(object), object, levelIndex(args));
                 }
-                shadow?.sync(name);
+                // The device a resource is of is nothing a call before could change.
+                if (name !== 'GetDevice')
+                {
+                    shadow?.sync(name);
+                }
                 return method(object, args);
             }]));
     /**
@@ -533,8 +537,15 @@ export function createDirect3D8Seam(
      * @returns {import('./com.js').InterfaceDescriptor}
      */
     const describeResource = (id, slots, methods, guests, released, state)=>({ settles,
-        state: state && inBlock(state),
-        ...describe(id, slots, playedFirst(methods), guests, released) });
+        maker: deviceOf, state: state && inBlock(state),
+        ...describe(id, slots, playedFirst(methods), methods?.GetDevice
+            ? { ...deviceGuest(), ...guests } : guests, released) });
+    /** The device a resource is of. @param {any} object */
+    const deviceOf = object=>ownerOf(object);
+    /** GetDevice in the guest, for every resource: one routine to a trap. */
+    const deviceGuest = ()=>guestsBut('getters', allocate
+        // cold: as the method tables are made.
+        ? { GetDevice: ({ trap })=>placeCode(at=>getDeviceCode(at, trap)) } : {});
     /**
      * The program let go of a resource. A call in the command ring that names
      * it is made now, while its pointer still resolves; after this the pointer
@@ -879,8 +890,9 @@ export function createDirect3D8Seam(
             return D3DERR_INVALIDCALL;
         }
         device.addRef();
-        guest.setPtr(out,
-            publisher.publish(device, deviceInterfaces, IID_IDirect3DDevice8));
+        const pointer = publisher.publish(device, deviceInterfaces, IID_IDirect3DDevice8);
+        publisher.hands(device, pointer);
+        guest.setPtr(out, pointer);
         return D3D_OK;
     };
 

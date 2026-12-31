@@ -108,10 +108,10 @@ function gate(version, list){
     let handed = 0;
     /** Each routine's records written with a rectangle in them. @type {Map<string, number>} */
     const withRects = new Map();
-    // Four hundred rounds for every setter, each its own; eight times as many
+    // Six hundred rounds for every setter, each its own; eight times as many
     // for one that copies rectangles, which it takes only when both are good.
     const order = list.flatMap((entry, i)=>new Array(entry.shape.rects ? 8 : 1).fill(i));
-    for (let round = 0; round < 400 * order.length; round++)
+    for (let round = 0; round < 600 * order.length; round++)
     {
         const which = order[round % order.length];
         const entry = list[which];

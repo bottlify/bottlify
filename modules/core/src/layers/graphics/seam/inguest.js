@@ -16,6 +16,7 @@
  * - TestCooperativeLevel answers D3D_OK from the device's block while the
  *   host's last answer was that (`SHADOW.COOPERATIVE`); a lost device is the
  *   host's.
+ * - GetSoftwareVertexProcessing answers what the device's block keeps (`SHADOW.SOFTWARE`).
  * - An event query is signalled as soon as it is issued, as the device has
  *   it: its Issue and its GetData take nothing from the host. An occlusion
  *   query's count is the GPU's: once the host has asked for it, a poll is
@@ -65,6 +66,8 @@ const D3DISSUE_BEGIN = 2;
 const FLAG_SLOW_PATH = 1;
 /** `SHADOW.CREATION`. */
 const CREATION = 5544;
+/** `SHADOW.SOFTWARE`. */
+const SOFTWARE = 5576;
 
 /**
  * HRESULT TestCooperativeLevel(this)
@@ -111,6 +114,23 @@ export function GetCreationParameters({ u32, setU32, host, pointerBytes }, self,
         setU32(out + 12, u32(block + CREATION + 12));
     }
     return 0;
+}
+
+/**
+ * BOOL GetSoftwareVertexProcessing(this), from the device's block, one that holds how the device
+ * was made.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self
+ * @returns {u32}
+ */
+export function GetSoftwareVertexProcessing({ u32, host, pointerBytes }, self){
+    const block = u32(self + pointerBytes);
+    if (block === 0 || (u32(block) & FLAG_SLOW_PATH) !== 0 || u32(block + CREATION + 4) === 0)
+    {
+        return host();
+    }
+    return u32(block + SOFTWARE);
 }
 
 /**

@@ -22,6 +22,7 @@ import { I386 } from './assemble.js';
 import { commandCode } from './command.js';
 import {
     getLevelDescCode, getRenderStateCode, getSamplerStateCode, getShaderCode, getSurfaceDescCode,
+    getDeviceCode,
     getSurfaceLevelCode, getTargetCode, getTextureStageStateCode, getTransformCode, getViewportCode,
 } from './getters.js';
 import {
@@ -84,6 +85,7 @@ function allFor(width){
         ['GetSurfaceDesc', w=>/** @type {any} */ (getSurfaceDescCode)(AT, TRAP, w)],
         ['GetSamplerState', w=>/** @type {any} */ (getSamplerStateCode)(AT, TRAP, w)],
         ['GetSurfaceLevel', w=>/** @type {any} */ (getSurfaceLevelCode)(AT, TRAP, w)],
+        ['GetDevice', w=>/** @type {any} */ (getDeviceCode)(AT, TRAP, w)],
         ['GetLevelDesc', w=>/** @type {any} */ (getLevelDescCode)(AT, TRAP, w)],
     ];
     /** @type {CatalogRoutine[]} */

@@ -36,10 +36,11 @@ import { createComPublisher } from '../../bridge/com-seam.js';
 
 /**
  * What the descriptions of a kind of object say for every one of it, read once: what each is told
- * at the end, and the kind's `settles` and `state`.
+ * at the end, and the kind's `settles`, `state` and `maker`.
  *
  * @typedef {{ released: NonNullable<InterfaceDescriptor['released']>[],
- *     settles: InterfaceDescriptor['settles'], state: InterfaceDescriptor['state'] }} Kind
+ *     settles: InterfaceDescriptor['settles'], state: InterfaceDescriptor['state'],
+ *     maker: InterfaceDescriptor['maker'] }} Kind
  */
 /** By its descriptions. @type {WeakMap<object, Kind>} */
 const kinds = new WeakMap();
@@ -50,7 +51,9 @@ const kindOf = declared=>{
     {
         const all = [...declared.values()];
         kind = { released: all.flatMap(one=>one.released ?? []),
-            settles: all.find(one=>one.settles)?.settles, state: all.find(one=>one.state)?.state };
+            settles: all.find(one=>one.settles)?.settles, state: all.find(one=>one.state)?.state,
+            // cold: once a kind.
+            maker: all.find(one=>one.maker)?.maker };
         kinds.set(declared, kind);
     }
     return kind;
@@ -202,6 +205,18 @@ class CountedByTheApi {
         return cells && owner ? cells.of(owner) : 0;
     }
 
+    /** Where the count of the object that made this one is kept, for its GetDevice. */
+    makerCell(){
+        const { maker } = this.#kind;
+        if (maker === undefined)
+        {
+            return undefined;
+        }
+        const { cells } = this.#shared;
+        const made = maker(this.#seat.api);
+        return cells && made ? cells.of(made.counter) : 0;
+    }
+
     /** The calls into the program a release left owing (`owe`). */
     afterRelease(){
         return this.#shared.settleOwed();
@@ -320,6 +335,8 @@ class CountedByTheApi {
  * @property {(counter: Counter | undefined) => number} of  The address of the
  *           word the counter keeps its count in, placing it there first; 0 for
  *           none.
+ * @property {(counter: Counter, pointer: number) => void} hands  The interface pointer the guest
+ *           hands out for its object (`getDeviceCode`), after the count.
  * @property {(counter: Counter) => void} giveBack  The counter keeps its count on
  *           the host again, and its word goes back.
  */
@@ -328,7 +345,7 @@ class CountedByTheApi {
  * Words of guest memory for objects' reference counts, so that the guest's
  * AddRef and Release (`bridge/internal/vtable.js`) can answer one that is
  * not a zero crossing without coming into the host. They come out of pages
- * of the guest's heap, a word at a time: a heap block per object would cost
+ * of the guest's heap, two words at a time (`hands`): a heap block per object would cost
  * the arena a block's overhead for every texture a program makes.
  *
  * @param {{ allocate: (bytes: number) => number,
@@ -340,6 +357,7 @@ class CountedByTheApi {
  */
 export function createCountCells({ allocate, memory }){
     const PAGE = 4096;
+    const CELL = 8;
     /** @type {number[]} */
     const spare = [];
     let next = 0;
@@ -361,7 +379,7 @@ export function createCountCells({ allocate, memory }){
             end = page + PAGE;
         }
         const at = next;
-        next += 4;
+        next += CELL;
         return at;
     };
     return {
@@ -377,6 +395,7 @@ export function createCountCells({ allocate, memory }){
                 {
                     return 0;
                 }
+                memory.writeU32(address + 4, 0);
                 counter.place({
                     address,
                     read: ()=>memory.readU32(address),
@@ -390,11 +409,18 @@ export function createCountCells({ allocate, memory }){
             }
             return counter.placed;
         },
+        hands(counter, pointer){
+            if (counter.placed !== 0)
+            {
+                memory.writeU32(counter.placed + 4, pointer);
+            }
+        },
         giveBack(counter){
             const address = counter.placed;
             if (address !== 0)
             {
                 counter.place(null);
+                memory.writeU32(address + 4, 0);
                 spare.push(address);
             }
         },
@@ -424,7 +450,7 @@ export function createCountCells({ allocate, memory }){
  * @param {() => unknown} [deps.currentThread]  The thread whose call is being answered.
  * @returns {import('../../bridge/com-seam.js').ComPublisher & {
  *             owe: (call: (thread: unknown) => unknown) => void,
- *             countCell: (api: any) => number }}
+ *             countCell: (api: any) => number, hands: (api: any, pointer: number) => void }}
  */
 export function createPublisher({ publishInterface, unpublishInterface, cells, currentThread }){
     /**
@@ -491,5 +517,12 @@ export function createPublisher({ publishInterface, unpublishInterface, cells, c
          * @param {any} api
          */
         countCell: api=>(cells ? cells.of(api.counter) : 0),
+        /**
+         * The pointer the guest hands out for an object from now on, where its count is the
+         * guest's: what its resources' GetDevice answers.
+         *
+         * @param {any} api @param {number} pointer
+         */
+        hands: (api, pointer)=>void (api.counter && cells?.hands(api.counter, pointer)),
     };
 }

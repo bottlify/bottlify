@@ -12,6 +12,7 @@
 export function ringStateOf(device){
     const state = {
         drawable: 0, targetWidth: 0, targetHeight: 0, clipPlanes: 0, cooperative: 1, elsewhere: 0,
+        software: 0,
         taken: /** @type {number[]} */ ([]),
         strides: /** @type {readonly [number, number][]} */ ([]),
         targets: /** @type {any[]} */ ([]),
@@ -40,6 +41,9 @@ export function ringStateOf(device){
         },
         shaders(){},
         scissor(){},
+        software(on){
+            state.software = on ? 1 : 0;
+        },
     });
     return state;
 }

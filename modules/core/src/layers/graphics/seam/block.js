@@ -190,7 +190,14 @@ export const SHADOW = {
      * the host after each of its entries.
      */
     SCISSOR: 5424 + 136,
-    SIZE: 5424 + 152,
+    /**
+     * Whether Direct3D 9's device processes vertices in software, 1 or 0, as
+     * GetSoftwareVertexProcessing answers it: kept by SetSoftwareVertexProcessing's
+     * routine and written by the host after each of its entries. A device made for
+     * both is the one that may change it (`CREATION`'s flags).
+     */
+    SOFTWARE: 5424 + 152,
+    SIZE: 5424 + 156,
 };
 
 /** Byte offsets within a query's block. */
