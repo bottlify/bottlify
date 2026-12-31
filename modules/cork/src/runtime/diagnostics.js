@@ -664,6 +664,12 @@ export function createDiagnostics(state){
             forcedAt.set(at, firstForced(at, top, why, registers, vector));
         }
     };
+    /** The milliseconds of every part of translating, together, as last summed. */
+    const translatedMs = new Float64Array(1);
+    const sumTranslated = ()=>{
+        translatedMs[0] = counts.formingMs + counts.lookupMs + counts.emitMs + counts.encodeMs
+            + counts.storeMs + counts.instantiateMs + counts.publishMs;
+    };
     // The numbers a slice's counters want, and nothing that costs more
     // than reading them: the frame counters ask every slice, and the
     // whole snapshot below sorts the exit targets and names each one's
@@ -683,8 +689,14 @@ export function createDiagnostics(state){
             return import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true;
         },
         get translateMs(){
-            return counts.formingMs + counts.lookupMs + counts.emitMs + counts.encodeMs
-                + counts.storeMs + counts.instantiateMs + counts.publishMs;
+            sumTranslated();
+            return translatedMs[0];
+        },
+        // The same in whole microseconds, wrapping: an executor asks at each slice, and a fraction
+        // answered was an object each time.
+        get translateUs(){
+            sumTranslated();
+            return translatedMs[0] * 1000 | 0;
         },
         exits,
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };

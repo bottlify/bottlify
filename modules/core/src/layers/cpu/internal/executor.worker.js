@@ -336,7 +336,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const counters = host.cork().counters();
         words.store(Word.INTERPRETED, host.interpretedSteps() | 0);
         words.store(Word.MODULES, counters.modules | 0);
-        words.store(Word.TRANSLATED, counters.translateMs * 1000 | 0);
+        words.store(Word.TRANSLATED, counters.translateUs);
         words.store(Word.EXITS, counters.exits.untranslated + counters.exits.budget | 0);
     };
     /**
