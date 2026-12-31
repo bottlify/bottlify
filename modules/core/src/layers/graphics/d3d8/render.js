@@ -12557,9 +12557,11 @@ export function createRenderer(options){
          * A rectangle of one surface into another, on the GPU, when both live
          * there: a render target's pixels are the GPU's and nothing else has
          * them. Answers false when the copy is not one this can make -- a
-         * plain surface on either side, a depth format, two formats the GPU
-         * stores differently, or one texture on both sides -- and the caller
-         * then moves guest bytes as before.
+         * plain surface on either side, a depth format or two formats the GPU
+         * stores differently -- and the caller then moves guest bytes as before.
+         * Two levels or faces of one texture are copied as two textures are; a
+         * surface onto itself goes by way of another, as WebGPU copies no
+         * subresource into itself.
          *
          * @param {any} source
          * @param {{ left: number, top: number, right: number, bottom: number }} rect
@@ -12584,7 +12586,7 @@ export function createRenderer(options){
             }
             const from = surfaceFor(source);
             const into = surfaceFor(destination);
-            if (from.format !== into.format || from.texture === into.texture)
+            if (from.format !== into.format)
             {
                 return false;
             }
@@ -12599,8 +12601,20 @@ export function createRenderer(options){
                     markMips(tracked);
                 }
             }
-            ensureFrame().commands.copy(from, rect.left, rect.top, into, point.x, point.y,
-                rect.right - rect.left, rect.bottom - rect.top);
+            const { commands } = ensureFrame();
+            const width = rect.right - rect.left;
+            const height = rect.bottom - rect.top;
+            if (source === destination)
+            {
+                const between = backend.createSurface({ width, height, format: from.format,
+                    label: 'target-snapshot',
+                    usage: TextureUsage.COPY_SRC | TextureUsage.COPY_DST });
+                commands.copy(from, rect.left, rect.top, between, 0, 0, width, height);
+                commands.copy(between, 0, 0, into, point.x, point.y, width, height);
+                retiring.push(between);
+                return true;
+            }
+            commands.copy(from, rect.left, rect.top, into, point.x, point.y, width, height);
             return true;
         },
 
