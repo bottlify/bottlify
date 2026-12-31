@@ -2352,6 +2352,7 @@ export function createProbeSync(device, compiledModule, width, height,
             images.api.takeTexture(id);
             spend(TAKEN, began);
         },
+        giveUp: images.api.giveUp,
         /** @param {number} id */
         releaseSurface(id){
             // A texture keeps the underlying image alive even after its

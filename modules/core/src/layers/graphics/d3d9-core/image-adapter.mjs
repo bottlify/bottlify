@@ -7,6 +7,12 @@
 import { HANDED } from '../internal/handed.js';
 import { textureBytes } from '../webgpu/ledger.js';
 
+/** A level the GPU has none of: read whole where it lies, whatever was handed over of it. Of the
+ * others 1 is one to upload and 2 one with a part to upload (`parts`). */
+const ANEW = 3;
+/** For how many submits no command read what the program let go of, before the GPU does too. */
+const IDLE = 60;
+
 // Hardware-facing part only. Wasm owns format, conversion, sampler and target decisions.
 const formats = [null, 'bgra8unorm', 'rgba8unorm', 'depth24plus-stencil8', 'rg16float',
     'rgba16float', 'r32float', 'bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm',
@@ -294,7 +300,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         const layers = Math.max(1, t.d >> level);
         const start = base + y / block * pitch + x / block * unit;
         const length = (layers - 1) * slicePitch + (rows - 1) * pitch + row;
-        const has = handed(start, length);
+        const has = t.pending[face * t.levels + level] === ANEW ? HANDED.ALL
+            : handed(start, length);
         // An unwritten compressed block can decode to opaque black. Convert its
         // initial zeros once, preserving resident texels on every later partial upload.
         const place = face * t.levels + level;
@@ -1068,7 +1075,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const place = face * t.levels + level;
             const at = place * 4;
             const old = t.pending[place] === 2 ? t.parts : null;
-            const ptr = rect && t.pending[place] !== 1 && core.image_part(id, level,
+            const whole = t.pending[place] === 1 || t.pending[place] === ANEW;
+            const ptr = rect && !whole && core.image_part(id, level,
                 Number(fromTop), rect.left, rect.top, rect.right, rect.bottom,
                 old ? old[at] : 0, old ? old[at + 1] : 0,
                 old ? old[at + 2] : 0, old ? old[at + 3] : 0, Number(options.blockRows));
@@ -1084,8 +1092,29 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                     parts[at + i] = regionWords[ptr / 4 + i];
                 }
             }
-            t.pending[place] = ptr ? 2 : 1;
+            t.pending[place] = t.pending[place] === ANEW ? ANEW : ptr ? 2 : 1;
             t.dirty ||= level >= t.lod;
+        },
+        /**
+         * The GPU's copy of a texture goes, whose bytes the program's memory has: bound again, it
+         * is made and written from there. Not one read lately, drawn into, or with a surface held.
+         *
+         * @param {number} id
+         */
+        giveUp(id){
+            const t = images.get(id);
+            if (!t?.gpu || t.refs > 1 || t.depthOnly || t.usage & 3 || kept - t.read <= IDLE
+                || !options.readTexture)
+            {
+                return;
+            }
+            unlink(t);
+            destroyTexture(t.gpu);
+            t.gpu = t.view = t.srgbView = t.footprint = t.srgbFootprint = null;
+            t.base = 0;
+            t.sent?.fill(0);
+            t.pending.fill(ANEW);
+            t.dirty = true;
         },
         /**
          * @param {number} id @param {number} level @param {Uint8Array} bytes
@@ -1175,7 +1204,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             one.count++;
             one.bytes += textureBytes({ format: t.format, mipLevelCount: levels,
                 size: extent(t, t.base, 1), dimension: t.kind === 4 ? '3d' : '2d' });
-            one.lately += Number(idle <= 60);
+            one.lately += Number(idle <= IDLE);
             one.idle = Math.min(one.idle, idle);
             one.surfaced += Number(t.refs > 1);
             kinds.set(kind, one);
