@@ -157,7 +157,7 @@ export function heapAllocLongCode(p){
     return assembleLong([
         [0xf7, 0xc2, ...imm32(~ALLOC_FLAGS)],                // test edx, ~flags
         { jump: JNZ, to: 'slow' },
-        [0x49, 0x81, 0xf8, ...imm32(SMALL_LIMIT)],           // cmp r8, 1024
+        [0x49, 0x81, 0xf8, ...imm32(SMALL_LIMIT)],           // cmp r8, 4096
         { jump: JA, to: 'slow' },
         [0x41, 0x89, 0xca],                                  // mov r10d, ecx
         [0x41, 0x8d, 0x82, ...imm32(-p.dirBase)],            // lea eax, [r10 - dirBase]
@@ -177,7 +177,7 @@ export function heapAllocLongCode(p){
  */
 export function mallocLongCode(p, heap){
     return assembleLong([
-        [0x48, 0x81, 0xf9, ...imm32(SMALL_LIMIT)],           // cmp rcx, 1024
+        [0x48, 0x81, 0xf9, ...imm32(SMALL_LIMIT)],           // cmp rcx, 4096
         { jump: JA, to: 'slow' },
         [0x49, 0x89, 0xc8],                                  // mov r8, rcx
         [0x41, 0xba, ...imm32(heap)],                        // mov r10d, heap
@@ -187,7 +187,7 @@ export function mallocLongCode(p, heap){
 
 /**
  * void *calloc(size_t count, size_t size): both under 2^32, so that the
- * product is whole in 64 bits, and the product at most a kilobyte; zeroed.
+ * product is whole in 64 bits, and the product at most 4 KB; zeroed.
  *
  * @param {Placement} p @param {number} heap
  * @returns {LongRoutine}
@@ -200,7 +200,7 @@ export function callocLongCode(p, heap){
         { jump: JNZ, to: 'slow' },
         [0x49, 0x89, 0xc8],                                  // mov r8, rcx
         [0x4c, 0x0f, 0xaf, 0xc2],                            // imul r8, rdx
-        [0x49, 0x81, 0xf8, ...imm32(SMALL_LIMIT)],           // cmp r8, 1024
+        [0x49, 0x81, 0xf8, ...imm32(SMALL_LIMIT)],           // cmp r8, 4096
         { jump: JA, to: 'slow' },
         [0x41, 0xba, ...imm32(heap)],                        // mov r10d, heap
         ...allocBody(p, 'always'),
@@ -339,7 +339,7 @@ export function msizeLongCode(p){
  */
 function resizeBody(zero){
     return [
-        [0x49, 0x81, 0xfa, ...imm32(SMALL_LIMIT)],           // cmp r10, 1024
+        [0x49, 0x81, 0xfa, ...imm32(SMALL_LIMIT)],           // cmp r10, 4096
         { jump: JA, to: 'bad' },
         [0x45, 0x3b, 0x51, RECORD.CELL],                     // cmp r10d, [r9 + cell]
         { jump: JA, to: 'bad' },
@@ -427,7 +427,7 @@ export function globalAllocLongCode(p, heap){
         { jump: JZ, to: 'slow' },
         [0xf6, 0xc1, 0x02],                                  // test cl, GMEM_MOVEABLE
         { jump: JNZ, to: 'slow' },
-        [0x48, 0x81, 0xfa, ...imm32(SMALL_LIMIT)],           // cmp rdx, 1024
+        [0x48, 0x81, 0xfa, ...imm32(SMALL_LIMIT)],           // cmp rdx, 4096
         { jump: JA, to: 'slow' },
         [0x49, 0x89, 0xd0],                                  // mov r8, rdx
         [0x41, 0xba, ...imm32(heap)],                        // mov r10d, heap

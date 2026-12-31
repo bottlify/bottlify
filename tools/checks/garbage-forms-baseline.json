@@ -9735,19 +9735,6 @@
   "recode: awaited": 4,
   "recode: view made": 1
  },
- "modules/core/src/system/opfs-file.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): awaited": 7,
-  "(anonymous): object answered": 1,
-  "inTurn: arrow handed over": 3,
-  "intoStream: arrow handed over": 1,
-  "intoStream: awaited": 3,
-  "openSync: awaited": 4,
-  "openSync: empty default": 1,
-  "replaceWhole: arrow handed over": 1,
-  "replaceWhole: empty default": 1,
-  "writeAt: arrow handed over": 1
- },
  "modules/core/src/process/module-table.js": {
   "atPath: set or map walked": 1,
   "bring: arrow handed over": 2,

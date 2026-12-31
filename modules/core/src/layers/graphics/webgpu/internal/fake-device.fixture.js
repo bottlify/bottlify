@@ -371,17 +371,18 @@ export function createFakeDevice(options = {}){
     /** @type {((event: any) => void)[]} */
     const errorListeners = [];
     /**
-     * The buffers whose indices a draw encoded and not submitted reads, by its encoder. A write
-     * into one is what WebGPU allows and Safari 26 loses the frame's draws over: it holds the new
-     * indices to what an earlier frame's draw of the same range was proven against. No device
-     * refuses it, so it throws: whoever does it is red, whether or not the test looks at `errors`.
+     * The indices that draws encoded and not submitted read, by their encoder: from and to a byte
+     * of a buffer. A write into them is what WebGPU allows and Safari 26 loses the frame's draws
+     * over: it holds the new indices to what an earlier frame's draw of the same range was proven
+     * against. One beside them it has right (webkit-probe/index-order.html). No device refuses
+     * it, so it throws: whoever does it is red, whether or not the test looks at `errors`.
      *
-     * @type {Map<any, any>}
+     * @type {Map<any, { encoder: any, from: number, to: number }[]>}
      */
     const indexed = new Map();
-    /** @param {any} buffer @param {string} op */
-    const beforeDraws = (buffer, op)=>{
-        if (indexed.has(buffer))
+    /** @param {any} buffer @param {string} op @param {number} [from] @param {number} [bytes] */
+    const beforeDraws = (buffer, op, from = 0, bytes = Infinity)=>{
+        if (indexed.get(buffer)?.some(read=>read.from < from + bytes && from < read.to))
         {
             throw new Error(`${op}: "${buffer.descriptor?.label}" is written after a draw that`
                 + ' reads its indices is encoded, before its submit');
@@ -846,9 +847,20 @@ export function createFakeDevice(options = {}){
         };
         /** @type {any} */
         let indices = null;
+        let indicesAt = 0;
+        let indexBytes = 2;
+        /** What a draw reads: all from the binding on where the GPU says how much. */
+        const reads = (first = 0, count = Infinity)=>{
+            const from = indicesAt + first * indexBytes;
+            const read = { encoder, from, to: from + count * indexBytes };
+            const had = indexed.get(indices);
+            had ? had.push(read) : indexed.set(indices, [read]);
+        };
         /** @param {any} buffer @param {string} format @param {number} offset */
         const setIndices = (buffer, format, offset)=>{
             indices = buffer;
+            indicesAt = offset ?? 0;
+            indexBytes = format === 'uint32' ? 4 : 2;
             record('setIndexBuffer', { buffer, format, offset });
         };
         pass.setIndexBuffer = setIndices;
@@ -862,7 +874,7 @@ export function createFakeDevice(options = {}){
             stats.draws++;
             slotsSet();
             hold(rules.indexed());
-            indexed.set(indices, encoder);
+            reads(args[2], args[0]);
             record('drawIndexed', { args });
         };
         pass.drawIndirect = (/** @type {any} */ buffer, /** @type {number} */ offset)=>{
@@ -874,7 +886,7 @@ export function createFakeDevice(options = {}){
             stats.draws++;
             slotsSet();
             hold(rules.indexed());
-            indexed.set(indices, encoder);
+            reads();
             record('drawIndexedIndirect', { buffer, offset });
         };
         pass.end = ()=>{
@@ -1342,7 +1354,7 @@ export function createFakeDevice(options = {}){
                 refuse(broken);
                 return;
             }
-            beforeDraws(buffer, 'writeBuffer');
+            beforeDraws(buffer, 'writeBuffer', bufferOffset, length);
             const source = ArrayBuffer.isView(data)
                 ? new Uint8Array(data.buffer, data.byteOffset + sourceAt, length)
                 : new Uint8Array(data, sourceAt, length);
@@ -1404,12 +1416,11 @@ export function createFakeDevice(options = {}){
         /** @param {any[]} buffers */
         submit(buffers){
             stats.submits++;
-            for (const [read, encoder] of indexed)
+            for (const [buffer, reads] of indexed)
             {
-                if (buffers.some(({ encoder: sent })=>sent === encoder))
-                {
-                    indexed.delete(read);
-                }
+                const left = reads.filter(({ encoder })=>
+                    !buffers.some(({ encoder: sent })=>sent === encoder));
+                left.length > 0 ? indexed.set(buffer, left) : indexed.delete(buffer);
             }
             // One command buffer refused, for what it encoded or for an object gone or mapped
             // since, takes the whole submit with it: none of its copies or clears lands.

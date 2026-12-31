@@ -11,7 +11,7 @@
  * in doubt and by which call, and what programs ask the context and how long they wait.
  */
 
-import { GL_DOUBT } from '../seam/block.js';
+import { GL_DOUBT, GL_NO_ERROR_KEPT } from '../seam/block.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 import { ASKS, ASKS_BY_ENUM, HARMLESS, IMAGES } from './proofs.js';
@@ -83,6 +83,11 @@ export function createDoubts({ guest, divergence }){
          */
         settle(ring, error, made, cause){
             runs.played += made ? 1 : 0;
+            if (error !== GL.NO_ERROR)
+            {
+                // Before the doubt is lowered: glGetError in the guest reads both.
+                guest.set32(ring.block + GL_NO_ERROR_KEPT, 0);
+            }
             const slot = ring.reader.raised();
             if (slot !== 0)
             {
@@ -112,6 +117,7 @@ export function createDoubts({ guest, divergence }){
         failure(ring, error, what){
             count(failed, `${what} 0x${error.toString(16)}`);
             ring.failed ||= error;
+            guest.set32(ring.block + GL_NO_ERROR_KEPT, 0);
             // A refused call is kept in the block's words, which the context left as they were.
             ring.wrong = true;
             // Found before its run's doubt is settled, where it was played between turns.

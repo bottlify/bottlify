@@ -75,6 +75,7 @@ import {
 import { compiledAt } from '../../../system/guest-code.js';
 import { APART } from './apart.js';
 import { createLockTimes } from './lock-times.js';
+import { createLockTouches } from './lock-touches.js';
 import { BOUND } from './block.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, TRANSFORM_MIRROR, VIEWPORT_GUARD_8,
@@ -405,6 +406,8 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {Set<string>} [deps.traps]  Guest routines kept as traps, by name or group
  *     (`guestsBut`).
  * @param {import('./shadow.js').ShadowPhases} [deps.phases]  Where a device's entry work is timed.
+ * @param {boolean} [deps.lockTouches]  What is touched of a locked target is counted
+ *     (`lock-touches.js`).
  */
 export function createDirect3D8Seam(
     { focus: focusWindows = null, publisher, memory, screen, allocate, free, allocateCode,
@@ -412,7 +415,7 @@ export function createDirect3D8Seam(
         divergence, cursor, placeCursor, cursorAt, resolution, card = videoCard(), callGuest,
         currentThread, windowClientSize, windowExists, windowShown, shownIn,
         now = ()=>performance.now(), waitUntil, presented, refresh = ()=>REFRESH_HZ, onModeSet,
-        traps = new Set(), phases, ringBytes },
+        traps = new Set(), phases, ringBytes, lockTouches = false },
 )
 {
     /** The getters a device answers in the guest, as against the calls its ring carries. */
@@ -539,6 +542,7 @@ export function createDirect3D8Seam(
                 return method(object, args);
             }]));
     const lockTimes = createLockTimes();
+    const touches = lockTouches ? createLockTouches({ memory }) : null;
     /**
      * A lock of a level, made as any method is, and what it cost written down.
      *
@@ -987,11 +991,17 @@ export function createDirect3D8Seam(
             return hr;
         },
         /** @param {any} surface @param {number[]} args */
-        LockRect: (surface, [out, rect, flags])=>clearRefused(surface, out,
-            noteLevelLock(surface, null, true, lockRectInto(fields, out,
-                locked=>surface.LockRect(locked, readRect(rect), flags)))),
+        LockRect: (surface, [out, rect, flags])=>{
+            const hr = clearRefused(surface, out,
+                noteLevelLock(surface, null, true, lockRectInto(fields, out,
+                    locked=>surface.LockRect(locked, readRect(rect), flags))));
+            return touches === null ? hr : touches.after(hr, surface, readRect(rect), flags);
+        },
         /** @param {any} surface */
-        UnlockRect: surface=>noteLevelLock(surface, null, false, surface.UnlockRect()),
+        UnlockRect: surface=>{
+            touches?.unlocked(surface);
+            return noteLevelLock(surface, null, false, surface.UnlockRect());
+        },
     }, guestsBut(levelGroup, allocate
         ? { GetDesc: (/** @type {{ trap: number }} */ { trap })=>
             placeCode(at=>getSurfaceDescCode(at, trap)), ...levelGuests('surface') }
@@ -3232,7 +3242,8 @@ export function createDirect3D8Seam(
         shadow: ()=>{
             const figures = lastDevice ? shadowOf(lastDevice)?.diagnostics() : null;
             // cold: for a report.
-            return figures ? { ...figures, levelLockTimes: lockTimes.lines() } : null;
+            return figures ? { ...figures, levelLockTimes: lockTimes.lines(),
+                lockTouches: touches?.lines() ?? null } : null;
         },
 
         /** The window the last picture shown went into, and whether full screen; or null. */

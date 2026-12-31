@@ -73,6 +73,7 @@ export function createDirect3DLibraries(services){
         render, allocate, free, allocateCode, divergence, cursor, placeCursor, cursorAt, resolution,
         windowClientSize, windowExists, windowShown, windowClient, gamma, deactivated,
         deactivations, now, waitUntil, presented, refresh, onModeSet, phases, ringBytes, guestTraps,
+        lockTouches,
         pointerSize, floatResult, user32, procedure, answering, cover, schedule, guestCode,
         guestCode9, privateHeap, shownIn, created } = services;
     const fields = createFields(memory);
@@ -198,6 +199,7 @@ export function createDirect3DLibraries(services){
     const d3d8 = once(()=>createDirect3D8Seam({
         publisher, memory, screen, allocate: guestAllocate, free, allocateCode: guestAllocateCode,
         privateHeap,
+        lockTouches,
         traps: new Set(guestTraps), divergence, cursor, placeCursor, cursorAt, resolution,
         ringBytes,
         windowClientSize, windowExists, windowShown, shownIn, now, waitUntil, presented, refresh,
@@ -214,6 +216,7 @@ export function createDirect3DLibraries(services){
         waitUntil, presented, refresh, onModeSet, phases,
         allocate: guestCode9 ? allocate : undefined, free,
         allocateCode: guestCode9 ? allocateCode : undefined,
+        lockTouches,
         traps: new Set(guestTraps), ringBytes, pointerSize, floatResult,
         card: graphics.card(),
     }));

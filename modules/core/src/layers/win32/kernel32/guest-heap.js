@@ -9,7 +9,7 @@
  *
  * HeapAlloc and HeapFree -- and malloc and free above them -- are the calls a
  * program makes most while it loads, and each was a crossing into the host
- * for a lookup in the host's own maps. A block of up to a kilobyte is now
+ * for a lookup in the host's own maps. A block of up to 4 KB is now
  * handed out and taken back by a few dozen instructions in the guest, the
  * way the heap's front end does it on Windows, and only what those do not
  * keep reaches the host: a class with nothing cached, a cache that is full, a
@@ -61,12 +61,14 @@ import { imm32 } from '../../../system/x86.js';
 export const zeroedTo = (size, pointerBytes)=>Math.ceil(size / pointerBytes) * pointerBytes;
 
 /** The largest block the guest's own path hands out. */
-export const SMALL_LIMIT = 1024;
+export const SMALL_LIMIT = 4096;
 
-/** The cells of each size class, in bytes: at most an eighth of a large one unused. */
+/** The cells of each size class, in bytes: at most an eighth of one up to 1 KB unused, a fifth of
+ * a larger, whose sizes are what a slab of 16 KB holds 12, 10, 9, 8, 7, 6, 5 and 4 of. */
 const CELL_SIZES = Object.freeze([
     8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256,
     320, 384, 448, 512, 640, 768, 896, 1024,
+    1280, 1536, 1792, 2048, 2336, 2720, 3264, 4096,
 ]);
 
 /**
@@ -99,9 +101,15 @@ export const CONTROL = Object.freeze({
     SIZE: 0x40 + CELL_SIZES.length * 0x400,
 });
 
-/** How many a dry cache is given, and a full one gives back, at once. */
+/** How many a dry cache is given, and a full one gives back, at once; of cells past a kilobyte, as
+ * many as one slab has, or a class asked for once would hold a quarter of a megabyte. */
 const REFILL = 64;
 const DRAIN = 64;
+const REFILLS = CELL_SIZES.map(size=>(size > 1024 ? Math.floor(SLAB / size) : REFILL));
+
+/** Slabs taken of the arena together: each begins where 16 KiB do, and one alone leaves a gap
+ * before it that no block of a heap's may be small enough for. */
+const SLABS_AT_ONCE = 4;
 
 /** `HANDED`'s places (`heap-handed.js`). */
 const WHY = Object.freeze({ LOCKED: 0, CACHE: 1, FLAGS: 2, NO_BLOCK: 3, RACED: 4 });
@@ -289,6 +297,58 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
         return heap.kinds === 0 ? 0 : rows.kindOf(heap.kinds, cls);
     };
 
+    /** Where slabs taken together and not given out yet lie, and how many of each taking are out.
+     * @type {number[]} */
+    const spare = [];
+    /** By where each four begin. @type {Map<number, number>} */
+    const together = new Map();
+    /** Room for a slab, or 0. */
+    const takeRoom = ()=>{
+        let base = spare.pop() ?? 0;
+        if (base === 0)
+        {
+            const first = allocator.allocate(SLAB * SLABS_AT_ONCE,
+                { alignment: SLAB * SLABS_AT_ONCE, owner: OWN });
+            if (first === 0)
+            {
+                // One by itself, which a full arena may have yet.
+                return allocator.allocate(SLAB, { alignment: SLAB, owner: OWN });
+            }
+            together.set(first, 0);
+            for (let at = SLABS_AT_ONCE - 1; at > 0; at--)
+            {
+                spare.push(first + at * SLAB);
+            }
+            base = first;
+        }
+        const first = base - base % (SLAB * SLABS_AT_ONCE);
+        together.set(first, (together.get(first) ?? 0) + 1);
+        return base;
+    };
+    /** @param {number} base */
+    const giveRoom = base=>{
+        const first = base - base % (SLAB * SLABS_AT_ONCE);
+        const out = together.get(first);
+        if (out === undefined)
+        {
+            allocator.free(base);
+            return;
+        }
+        spare.push(base);
+        together.set(first, out - 1);
+        if (out === 1)
+        {
+            // All four are back: the arena's again.
+            together.delete(first); // cold: once 64 KB of small blocks are all free
+            for (let at = spare.length - 1; at >= 0; at--)
+            {
+                spare[at] >= first && spare[at] < first + SLAB * SLABS_AT_ONCE
+                    && spare.splice(at, 1);
+            }
+            allocator.free(first);
+        }
+    };
+
     /**
      * A new slab for a heap's class: its row, or 0 when the arena or the run has no room.
      *
@@ -299,8 +359,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
         const cellSize = CELL_SIZES[cls];
         const cells = Math.floor(SLAB / cellSize);
         const kind = kindOf(heap, cls);
-        const base = kind === 0 ? 0
-            : allocator.allocate(SLAB, { alignment: SLAB, owner: OWN });
+        const base = kind === 0 ? 0 : takeRoom();
         if (base === 0)
         {
             return 0;
@@ -311,7 +370,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
         if (slab === 0)
         {
             record !== 0 && allocator.free(record);
-            allocator.free(base);
+            giveRoom(base);
             return 0;
         }
         zeroed(record, RECORD.SIZES + cells * 2);
@@ -343,7 +402,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
         memory.writeU32(directory + (base - dirBase) / SLAB * 4, 0);
         rows.remove(slab);
         allocator.free(record);
-        allocator.free(base);
+        giveRoom(base);
         counts.slabs--;
         counts.released++;
     };
@@ -416,11 +475,12 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
     const refill = (heap, cls)=>{
         const kind = kindOf(heap, cls);
         const area = classArea(heap.handle, cls);
+        const most = REFILLS[cls];
         let more = kind !== 0;
         while (more)
         {
             // Asked again of the slab just made, where there was none to ask.
-            more = rows.refill(kind, area, REFILL) < REFILL && newSlab(heap, cls) !== 0;
+            more = rows.refill(kind, area, most) < most && newSlab(heap, cls) !== 0;
         }
         counts.refills++;
     };
@@ -921,7 +981,7 @@ const REALLOC_FLAGS = ALLOC_FLAGS | 0x10;
  *     mov ecx, [esp+12]           ; the size
  *     test dword [esp+8], ~flags  ; a flag this path does not take
  *     jnz slow
- *     cmp ecx, 1024
+ *     cmp ecx, 4096
  *     ja slow
  *     lea eax, [edx - arena]      ; a handle whose block lies in the arena
  *     cmp eax, span - control
@@ -940,7 +1000,7 @@ export function heapAllocCode(p, at, trap){
         [0x8b, 0x4c, 0x24, 0x0c],                            // mov ecx, [esp + 12]
         [0xf7, 0x44, 0x24, 0x08, ...imm32(~ALLOC_FLAGS)],    // test dword [esp + 8], ~flags
         { jump: JNZ, to: 'slow' },
-        [0x81, 0xf9, ...imm32(SMALL_LIMIT)],                 // cmp ecx, 1024
+        [0x81, 0xf9, ...imm32(SMALL_LIMIT)],                 // cmp ecx, 4096
         { jump: JA, to: 'slow' },
         [0x8d, 0x82, ...imm32(-p.dirBase)],                  // lea eax, [edx - dirBase]
         [0x3d, ...imm32(p.dirSpan - CONTROL.SIZE)],          // cmp eax, dirSpan - control
@@ -959,7 +1019,7 @@ export function heapAllocCode(p, at, trap){
 export function mallocCode(p, at, trap, heap){
     return assembleTo([
         [0x8b, 0x4c, 0x24, 0x04],                            // mov ecx, [esp + 4]
-        [0x81, 0xf9, ...imm32(SMALL_LIMIT)],                 // cmp ecx, 1024
+        [0x81, 0xf9, ...imm32(SMALL_LIMIT)],                 // cmp ecx, 4096
         { jump: JA, to: 'slow' },
         [0xba, ...imm32(heap)],                              // mov edx, heap
         ...allocBody(p, 'never', 0),
@@ -967,7 +1027,7 @@ export function mallocCode(p, at, trap, heap){
 }
 
 /**
- * void *calloc(size_t count, size_t size): the product, at most a kilobyte
+ * void *calloc(size_t count, size_t size): the product, at most 4 KB
  * and not past 32 bits, zeroed.
  *
  * @param {Placement} p @param {number} at @param {number} trap @param {number} heap
@@ -977,7 +1037,7 @@ export function callocCode(p, at, trap, heap){
         [0x8b, 0x44, 0x24, 0x04],                            // mov eax, [esp + 4]
         [0xf7, 0x64, 0x24, 0x08],                            // mul dword [esp + 8]
         { jump: JB, to: 'slow' },                            // jc: past 32 bits
-        [0x3d, ...imm32(SMALL_LIMIT)],                       // cmp eax, 1024
+        [0x3d, ...imm32(SMALL_LIMIT)],                       // cmp eax, 4096
         { jump: JA, to: 'slow' },
         [0x89, 0xc1],                                        // mov ecx, eax
         [0xba, ...imm32(heap)],                              // mov edx, heap

@@ -76,7 +76,7 @@ for (const [name, shape] of Object.entries({
     'client arrays and immediate mode': {},
     'client arrays written before each draw': { moves: true },
     'a texture patched before each draw': { patches: true },
-    'buffers, a list of indices each, where it is cut aside': { buffered: true, lists: true },
+    'buffers, a list of indices each': { buffered: true, lists: true },
     'buffers and textures made and deleted': { makes: true },
     'stores of every size, four writes a frame aside': { stream: true },
 }))
@@ -85,11 +85,7 @@ for (const [name, shape] of Object.entries({
         { timeout: 240000 }, async()=>{
             const [wanted, had] = [await workOf(shape, false), await workOf(shape, true)];
             assert.ok(wanted.submits >= FRAMES, wanted.said);
-            // A list new since the last draw cuts the frame there but in Chrome, till Safari is
-            // known to have it right otherwise (`APPENDS_INDICES`).
-            const cut = 'lists' in shape;
-            for (const what of /** @type {('passes' | 'submits' | 'textures')[]} */ (cut
-                ? ['textures'] : ['passes', 'submits', 'textures']))
+            for (const what of /** @type {const} */ (['passes', 'submits', 'textures']))
             {
                 assert.ok(had[what] <= wanted[what] + ONCE, `${what}: ${had.said}; in JavaScript ${
                     wanted.said}`);

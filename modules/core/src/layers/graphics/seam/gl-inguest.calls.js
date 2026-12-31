@@ -19,6 +19,14 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u8', 'u32', 'setU32', 'copyUp', 'compareExchange', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
+    glGetError: {
+        convention: 'stdcall',
+        sig: 'GLenum glGetError()',
+        params: [],
+        returns: 'u32',
+        uses: ['u32', 'teb', 'host', 'pointerBytes'],
+        wide: true,
+    },
 });
 
 export const COMPILED = declareGuestCode('layers/graphics/seam/gl-inguest.js', FUNCTIONS, {
