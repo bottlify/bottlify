@@ -358,7 +358,10 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
 
     /**
      * Takes the heap's lock for the host: whether it was free. What the guest's
-     * `xchg` leaves there is 1 as well.
+     * `xchg` leaves there is 1 as well. A cache's count and entries are plain words, read and
+     * written between a take and a give alone, the Rust's too: each take (`xchg`, this) sees what
+     * was written before the give it follows (`lock and`, `unlock`), all four being atomics in
+     * one order, on a host that reorders stores as on one that does not.
      *
      * @param {number} hcb
      */
