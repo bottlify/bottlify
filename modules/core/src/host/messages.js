@@ -28,7 +28,8 @@
  * Everything in `AppOptions` that is data crosses as it is. What does not
  * cross -- a fetch function, a GPU device, a storage provider, a watch
  * predicate -- is named here by what it is built from, and the worker builds
- * it: a bundle by URL, Blob or an OPFS file handle, read a range at a time,
+ * it: a bundle by URL, Blob or a file of the origin's file system (its handle, or where a
+ * browser clones none its place there: `crossing-files.js`), read a range at a time,
  * a device from the worker's own `navigator.gpu`, a
  * seeded volume by its files, a watch by the libraries and ordinals it covers.
  * A disc crosses as the `Blob` the person chose, which is cloned by reference
