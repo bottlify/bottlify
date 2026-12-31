@@ -1,0 +1,41 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { countWork, sentEarly } from './gpu-work.js';
+
+test('a device\'s passes, submits and writes are counted, and reach it as they were made', ()=>{
+    /** @type {any[][]} */
+    const made = [];
+    /** One encoder handed out again, as a stand-in may. */
+    const encoder = { beginRenderPass(/** @type {any} */ descriptor){
+        assert.equal(this, encoder);
+        made.push(['pass', descriptor]);
+        return 'a pass';
+    } };
+    const device = { createCommandEncoder: ()=>encoder, queue: {
+        submit: (/** @type {any[]} */ ...args)=>void made.push(['submit', ...args]),
+        writeBuffer: (/** @type {any[]} */ ...args)=>void made.push(['write', ...args]),
+        writeTexture: (/** @type {any[]} */ ...args)=>void made.push(['texture', ...args]) } };
+    const told = countWork(device);
+    for (let k = 0; k < 2; k++)
+    {
+        assert.equal(/** @type {any} */ (device.createCommandEncoder()).beginRenderPass(k),
+            'a pass');
+    }
+    device.queue.submit([1]);
+    // Counted in bytes: elements of a typed array, bytes of a buffer.
+    device.queue.writeBuffer('b', 0, new Float32Array(1 << 18), 0, 1 << 17);
+    device.queue.writeBuffer('b', 4, new ArrayBuffer(1 << 19));
+    device.queue.writeTexture('t', 'data', 'layout', 'size');
+    sentEarly('a reason');
+    assert.deepEqual(made.map(([what])=>what),
+        ['pass', 'pass', 'submit', 'write', 'write', 'texture']);
+    assert.deepEqual(made[3].slice(4), [0, 1 << 17]);
+    assert.match(told(), /^2 passes, 1 submits, 2 writeBuffer of 1\.0 MB, 1 writeTexture;/);
+    assert.match(told(), /sent before a frame's end: a reason 1$/);
+});

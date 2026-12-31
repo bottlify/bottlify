@@ -67,6 +67,10 @@
  *   old entry stays.
  *   Read by `load`, `list` and `read` at the next start.
  *
+ * - The installer (`replacePlaced`, by `@bottlify/core/bundle`): a bottle or a
+ *   layer kept in this browser, its container and what describes it, on the
+ *   caller's thread. A draft moved into place, as a session's entry.
+ *
  * Not writers: `storage-budget.js` lists and removes
  * whole entries; `bundle-in-place.js` writes a container through a handle its
  * caller opened and hands in (a launcher's download).
@@ -224,6 +228,41 @@ export const isDraft = name=>DRAFT.test(name);
 /** A draft not written to for so long is of a thread that is gone. Chosen, generously. */
 const DRAFT_MS = 60 * 60 * 1000;
 
+/** Bytes put at their place in the file being written. @typedef {(bytes: Uint8Array, at: number)
+ *     => void | Promise<void>} PutAt */
+
+/**
+ * Hands `fill` a new file's bytes to put, each at its place: through the handle, or a stream.
+ *
+ * @param {SyncFile | null} access @param {any} file @param {(put: PutAt) => Promise<void>} fill
+ */
+async function intoPlaces(access, file, fill){
+    if (access)
+    {
+        try
+        {
+            access.truncate(0);
+            await fill((bytes, at)=>writeAll(access, bytes, at));
+            access.flush();
+        }
+        finally
+        {
+            access.close();
+        }
+        return;
+    }
+    const stream = await file.createWritable();
+    try
+    {
+        await fill((data, position)=>stream.write({ type: 'write', position, data }));
+    }
+    catch (e){
+        await Promise.resolve(stream.abort?.()).catch(()=>{});
+        throw e;
+    }
+    await stream.close();
+}
+
 /**
  * Writes the parts into an open file from its start, and flushes it.
  *
@@ -249,12 +288,13 @@ async function intoFile(access, parts){
 
 /**
  * Writes `name` of `directory` beside itself and moves it into place: until the move the old file
- * is there whole, from it on the new one. False, with no part taken, where this browser has no
+ * is there whole, from it on the new one. False, with nothing written, where this browser has no
  * `move`: one that swaps a stream's copy in at its close, so the stream does as well.
  *
- * @param {any} directory @param {string} name @param {Parts<Uint8Array>} parts
+ * @param {any} directory @param {string} name
+ * @param {(access: SyncFile | null, file: any) => Promise<void>} write  all of it, and closes it
  */
-async function movedIn(directory, name, parts){
+async function movedIn(directory, name, write){
     // A name of its own: another holder of the same file may be writing one too.
     const own = `${name}.${Math.floor(Math.random() * 2 ** 48).toString(16)}.draft`;
     const draft = await directory.getFileHandle(own, { create: true });
@@ -265,8 +305,7 @@ async function movedIn(directory, name, parts){
             // Refused on a file nobody else knows of, it is a browser that has the call and no
             // handles behind it (WebKit off Apple's systems): a stream, as on a page.
             const access = await openSync(draft).catch(()=>null);
-            await (access ? intoFile(access, parts)
-                : intoStream(await draft.createWritable(), parts));
+            await write(access, draft);
             await draft.move(directory, name);
             return true;
         }
@@ -315,7 +354,8 @@ export async function dropDrafts(directory, olderMs = DRAFT_MS){
  */
 export function replaceWhole(directory, name, parts, { atomic = false } = {}){
     return inTurn(named(directory, name), async()=>{
-        if (atomic && await movedIn(directory, name, parts))
+        if (atomic && await movedIn(directory, name, async(access, draft)=>(access
+            ? intoFile(access, parts) : intoStream(await draft.createWritable(), parts))))
         {
             return;
         }
@@ -327,6 +367,23 @@ export function replaceWhole(directory, name, parts, { atomic = false } = {}){
             return;
         }
         await intoFile(access, parts);
+    });
+}
+
+/**
+ * Replaces a file of `directory` whole as `replaceWhole` does with `atomic`, its bytes put by
+ * `fill` in any order: a container's header is known once all behind it is written. Drafts left
+ * there by threads that are gone are dropped first, each as large as a game may be.
+ *
+ * @param {any} directory @param {string} name @param {(put: PutAt) => Promise<void>} fill
+ */
+export function replacePlaced(directory, name, fill){
+    return inTurn(named(directory, name), async()=>{
+        await dropDrafts(directory);
+        if (!await movedIn(directory, name, (access, file)=>intoPlaces(access, file, fill)))
+        {
+            await intoPlaces(null, await directory.getFileHandle(name, { create: true }), fill);
+        }
     });
 }
 

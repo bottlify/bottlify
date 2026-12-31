@@ -43,7 +43,7 @@ export function rustCompiler(who){
 /** The compiler's own library where its sources lie on this machine (`rust-src`), and what has it
  * told as the compiler tells it with no sources there: a panic in it names its file, by that place,
  * and the bytes were another's wherever the compiler is installed otherwise. */
-const ownLibrary = ()=>{
+export const ownLibrary = ()=>{
     const sysroot = execFileSync('rustc', ['--print', 'sysroot']).toString().trim();
     const commit = /commit-hash: (\w+)/.exec(execFileSync('rustc', ['-vV']).toString())?.[1];
     const library = join(sysroot, 'lib', 'rustlib', 'src', 'rust', 'library');

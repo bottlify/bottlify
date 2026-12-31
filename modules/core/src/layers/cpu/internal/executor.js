@@ -663,6 +663,41 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         }
     }, { bell: bell.memory });
     const loans = translatorSender(link, worker);
+    /**
+     * What its worker answers on its link, between its runs of guest code. A slice out has its
+     * side pumped by `step`; between slices nothing else does, so this pumps it, woken by the
+     * bell every send to it rings.
+     *
+     * @template T @param {Promise<T>} asked @returns {Promise<T>}
+     */
+    const answerOf = async asked=>{
+        const quit = { asleep: false, ended: false };
+        let settled = false;
+        const done = ()=>{
+            settled = true;
+            bell.quit(quit);
+        };
+        asked.then(done, done);
+        for (;;)
+        {
+            if (settled)
+            {
+                return asked;
+            }
+            if (lost !== null || closing)
+            {
+                throw new Error(`executor ${index}: ${lost ?? 'closed'} before it answered`);
+            }
+            const seen = bell.rung();
+            if (!running)
+            {
+                link.pump();
+            }
+            quit.ended = false;
+            // cold: an answer asked for by a report or a stop.
+            await bell.waitAsync(seen, Infinity, quit);
+        }
+    };
     const executor = {
         index,
         /**
@@ -855,41 +890,14 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             return one.all;
         },
         /**
-         * Its translator's diagnostics, asked on its link and answered between its runs of
-         * guest code. A slice out has its side pumped by `step`; between slices nothing
-         * else does, so this pumps it, woken by the bell every send to it rings.
+         * Its translator's diagnostics, asked on its link.
          *
          * @param {boolean} [whole]  with what its regions are walked for, else its counts
          * @returns {Promise<Record<string, any> | null>}
          */
-        async diagnostics(whole = true){
-            const asked = callInParts(link, 'worker', 'diagnostics', [whole]);
-            const quit = { asleep: false, ended: false };
-            let settled = false;
-            const done = ()=>{
-                settled = true;
-                bell.quit(quit);
-            };
-            asked.then(done, done);
-            for (;;)
-            {
-                if (settled)
-                {
-                    return asked;
-                }
-                if (lost !== null || closing)
-                {
-                    throw new Error(`executor ${index}: ${lost ?? 'closed'} before it answered`);
-                }
-                const seen = bell.rung();
-                if (!running)
-                {
-                    link.pump();
-                }
-                quit.ended = false;
-                await bell.waitAsync(seen, Infinity, quit);
-            }
-        },
+        diagnostics: (whole = true)=>answerOf(callInParts(link, 'worker', 'diagnostics', [whole])),
+        /** What it ran since the last asking, and where most (`paceOver`). */
+        paceOver: ()=>answerOf(link.call('worker', 'paceOver', [])),
         lendTranslator: loans.lend,
         recallTranslator: loans.recall,
         /** The milliseconds its translator emitted on its own thread, ever. */

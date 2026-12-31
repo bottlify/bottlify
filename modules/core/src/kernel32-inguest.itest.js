@@ -549,6 +549,7 @@ test('what a program did till now is told by thread, interpreter and function', 
             const [after] = (await app.debug.work()).processes;
             assert.ok(after.at > before.at && after.instructions > before.instructions);
             assert.ok(after.interpreted > 0 && after.interpreted <= after.instructions);
+            assert.ok(Array.isArray(after.paces));
             const byThread = after.threads.reduce((/** @type {number} */ sum,
                 /** @type {[number, string, number]} */ [, , ran])=>sum + ran, 0);
             assert.equal(byThread, after.instructions);

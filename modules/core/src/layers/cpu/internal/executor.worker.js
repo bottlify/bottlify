@@ -170,6 +170,8 @@ const side = linkSide({ handlers: { translator: loans.handlers, parts: inParts.h
         ? await new Promise(resolve=>{
             reportsAsked.push({ resolve, whole });
         }) : report(whole)),
+    // In a slice too: a sum over what is kept of the slices before it.
+    paceOver: ()=>running?.paceOver() ?? null,
 } }, lost: detail=>{
     if (opened !== null)
     {

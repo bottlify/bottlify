@@ -335,12 +335,11 @@ export function createDiagnostics(state){
     const stalls = [];
     const stretches = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
         ? createStretches() : null;
-    const regionPace = import.meta.BOTTLIFY_DIAGNOSTICS !== false
-        ? createRegionPace(undefined, settings.timings === true) : null;
+    const regionPace = createRegionPace(undefined, settings.timings === true);
     /** What was timed since the last look, and more from here on. */
     const lookAtPace = ()=>{
-        const said = regionPace?.report(20, paceOf);
-        regionPace?.ask();
+        const said = regionPace.report(20, paceOf);
+        regionPace.ask();
         return said;
     };
     const madeFrom = rt.nowMs();

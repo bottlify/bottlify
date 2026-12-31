@@ -336,3 +336,25 @@ MB/s by 20 s: 1.7 0.3 0.1 3.0 4.1 0.6 0.7 1.3 0.9 1.1 0.7 0.0
 | 0.4 | 0.0 | 0.4 | object | unspecified < setBindings < bindGroup | 29 |
 | 0.4 | 0.4 | 0.0 | object | Level < texImage < glTexImage2D | 29 |
 | 0.4 | 0.4 | 0.0 | butterfly | weigh < follow < told | 9 |
+
+## When the room for machine code is full
+
+Read in WebKitGTK 2.52.6 and tried there, 2026-12-31. A compile may take three quarters of the room an engine
+reserves once for all of a process, JavaScript and wasm alike. Past that it is refused, and the refusal is kept:
+a wasm function the first compiler (BBQ) has no room for stays in the interpreter (IPInt) for good
+(`CompilationStatus::Failed`), and one the second (OMG) has none for stays with the first's code, as its state is
+left at `StartCompilation`. Neither is tried again when there is room; a new module begins anew.
+
+| Doom 3's demo, 200 s, 512 MB, one executor, one run each | the usual room | 128 MB |
+| --- | --- | --- |
+| machine code at the end | 133 MB | 83 MB |
+| an instruction in play | 2.55 ns | 8.15 ns |
+| frames a second in play | 17.2 | 2.4 |
+| wasm held, play from | 29.1 MB, 68 s | 28.7 MB, 71 s |
+
+The same code by who compiled it, the stand's workloads there, millions of guest instructions a second: IPInt 21 to
+76, BBQ 240 to 1510, OMG 710 to 4710. So one instruction in twenty left to IPInt halves the pace.
+
+OMG is asked for after 50,000 counts of a function, an entry 15 and a turn of a loop 1, and begun within 0.1 s of it:
+its queue held 0 to 11 functions through a load (4362 asked). From BBQ to OMG was 7 to 48 s at the median, and 3395 of
+8386 functions never came to it. Machine code made in 170 s: BBQ 79 MB, OMG 32, JavaScript's Baseline 23, DFG 12, FTL 5.

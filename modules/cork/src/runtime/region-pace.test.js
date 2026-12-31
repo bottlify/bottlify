@@ -48,3 +48,21 @@ test('slices are timed for whoever looks and no longer, each look after a pause 
     pace.ask();
     assert.equal(told(), 0);
 });
+
+test('what was run between two looks is told with the region most of its time went to', ()=>{
+    const pace = createRegionPace();
+    const [busy, slow] = [{ entry: 0x401000 }, { entry: 0x402000 }];
+    assert.equal(pace.over(), null, 'nothing was timed before the first');
+    pace.slice(busy, 1, 1e6, 0, 0);
+    assert.ok(pace.over() !== null);
+    pace.slice(busy, 2, 4e6, 0, 0);
+    pace.slice(slow, 9, 1e6, 0, 0);
+    pace.slice(slow, 100, 1e6, 0, 3);
+    // A call of 60 ms, 20 of them guest code it ran as a slice of its own; and one interpreted.
+    pace.slice(busy, 20, 1000, 0, 1, 0, true);
+    pace.slice(null, 100, 1000, 0, 1, 40);
+    pace.slice(null, 7, 1000, 500, 0);
+    assert.deepEqual(pace.over(), { translatedMs: 171, interpretedMs: 7, hostMs: 40,
+        instructions: 5e6, ms: 11, entry: slow.entry, own: 1e6, ownMs: 9 });
+    assert.equal(pace.over(), null);
+});

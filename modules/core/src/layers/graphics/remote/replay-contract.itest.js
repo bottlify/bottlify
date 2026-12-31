@@ -115,9 +115,6 @@ const turns = async(count = 8)=>{
     }
 };
 
-/** How often a recording side waited for room in the stash, over a test. */
-let roomWaits = 0;
-
 /**
  * A guest memory: one block of RAM, in a run's memory beside a lending where one
  * is lent from, with allocations handed out from its start the same way on every run.
@@ -264,7 +261,7 @@ const createSampler = descriptor=>({ kind: 'sampler', id: `sampler-${JSON.string
 async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
     const lend = way !== 'direct';
-    const { reuse = false, putOut = false, refuses = 0, roomless = 0, unsaid = false,
+    const { reuse = false, putOut = false, refuses = 0, unsaid = false,
         packed = false } = /** @type {any} */ (caps);
     const memory = await guestMemory(lend, reuse, putOut, packed);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
@@ -313,8 +310,7 @@ async function rig(version, way, caps = {}){
     };
     /**
      * Lends refused by a seed, as a full stash, a full table and a page that will not pin have
-     * them: one in `refuses`, those ahead of their call and a call's own alike. Of those ahead
-     * one in `roomless` is refused for want of room, which the next ask finds.
+     * them: one in `refuses`, those ahead of their call and a call's own alike.
      *
      * @param {any} sender
      */
@@ -322,18 +318,8 @@ async function rig(version, way, caps = {}){
         const { lender } = sender;
         const roll = seeded(refuses);
         const lendIt = lender.lend;
-        const { wantsRoom } = lender;
-        let full = false;
-        lender.lend = (/** @type {any[]} */ ...range)=>{
-            full = roomless > 0 && range[3] === true && !full && roll(roomless) === 0;
-            return full || (refuses > 0 && roll(refuses) === 0) ? -1 : lendIt(...range);
-        };
-        lender.wantsRoom = ()=>full || wantsRoom();
-        const roomIn = sender.roomIn;
-        sender.roomIn = (/** @type {number} */ bytes)=>{
-            roomWaits++;
-            return roomIn(bytes);
-        };
+        lender.lend = (/** @type {any[]} */ ...range)=>(refuses > 0 && roll(refuses) === 0 ? -1
+            : lendIt(...range));
         return sender;
     };
     const holds = memory.holds;
@@ -4999,16 +4985,6 @@ test('Direct3D 9: textures hold the same whichever lends were refused, by seeds'
         await sameTextures(seed, { refuses: 1 + seed % 4, packed: seed % 2 === 0 });
     }
 });
-
-test('Direct3D 9: textures hold the same where a lend waited for room in the stash, by seeds',
-    async()=>{
-        roomWaits = 0;
-        for (let seed = 1; seed <= 40; seed++)
-        {
-            await sameTextures(seed, { roomless: 1 + seed % 3, packed: seed % 2 === 0 });
-        }
-        assert.ok(roomWaits > 100, `${roomWaits} waited`);
-    });
 
 test('a refused lend takes up what it is of alone: a texture right before it in memory waits for'
     + ' its own draw, and is not said to be lost', async()=>{

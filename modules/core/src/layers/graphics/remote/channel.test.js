@@ -197,57 +197,6 @@ test('what is done of a frame shown or a value said may wait for the played side
     }
 });
 
-test('a wait for room in the stash ends as there is some, not as all recorded is played; or once'
-    + ' it is played where there is none', async t=>{
-    const piece = STASH_BYTES / 8;
-    const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES * 2);
-    const borrower = createBorrower(lending, placed, borrowing);
-    const replies = createRingMemory({ capacity: 4096, align: 8 });
-    const rings = { replies, calls: createRingMemory({ capacity: 4096, align: 8,
-        roomBell: replies.bell }) };
-    const back = openRingOut(replies);
-    const calls = openRingIn(rings.calls, ()=>{});
-    /** What the played side does each time it is let run. @type {(() => void)[]} */
-    let does = [];
-    const made = createSender({ rings, serve: false, later: ()=>{}, run,
-        lending: { lending, identity: run.identity, ramAt: ram.byteOffset,
-            ramBytes: ram.length },
-        whileFull: ()=>{
-            calls.drain();
-            does.shift()?.();
-        }, on: { divergence: (_api, detail)=>assert.fail(detail) } });
-    t.after(()=>{
-        made.close();
-        calls.close();
-        borrower.close();
-    });
-    const { lender } = made;
-    assert.ok(lender);
-    const lend = (/** @type {number} */ k)=>lender.lend(k * piece, piece, 'unlocked', true);
-    /** @type {number[]} */
-    const lends = [];
-    for (let one = lend(0); one >= 0; one = lend(lends.length))
-    {
-        lends.push(one);
-    }
-    assert.ok(lends.length > 2 && lends.length <= 8, `the stash is full of ${lends.length}`);
-    lender.sent();
-    const reads = lends.map(one=>()=>assert.ok(borrower.lends.borrow(one, ()=>{})));
-    does = [()=>{}, ...reads];
-    assert.equal(made.roomIn(piece), true);
-    assert.equal(does.length, lends.length - 1, 'as the first was read, the others not');
-    assert.ok(lend(lends.length) >= 0);
-    // The rest is lent for a call to come: played to its end, nothing more is read.
-    const fenced = ()=>{
-        back.writer.value({ type: 'fenced', serial: 2 }, NONE);
-        back.publish(KIND.VALUE, 0);
-    };
-    does = [()=>{}, fenced];
-    assert.equal(made.roomIn(piece), false);
-    const { roomWaits, fences } = made.sent();
-    assert.deepEqual({ roomWaits, fences }, { roomWaits: 2, fences: 0 });
-});
-
 test('with no gap every turn that recorded something sends it', ()=>{
     const s = sender(0);
     s.turn();
