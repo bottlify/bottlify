@@ -27,8 +27,9 @@
  * 2: `takeWrites`' last argument is the first untested page of a range, not one page's answer;
  * the `rdtsc` import leaves its count in the state page and gives nothing back.
  * 3: `takeWrites` is asked of pages, the first and the last, not of bytes.
+ * 4: the interpreter takes no `statics`; `STATE_SPARE_AT` and `STATE_HELD` are the state page's.
  */
-export const ENGINE_CONTRACT = 3;
+export const ENGINE_CONTRACT = 4;
 
 /**
  * Why an engine module cannot run here, or null when it can.
@@ -525,6 +526,7 @@ export function engineContractProblem(engineModule, url){
  *     `WasmExit` with what it retired above the low byte, added to the counter word already;
  *     the module is instantiated if it was not
  * @property {() => number} entered     instructions those calls have retired, all told
+ * @property {() => number} [instructionsRead]  read anew, having no record of them
  * @property {Uint8Array} hotCounts     the counts, a slot per `(address >>> 2) & (HOT_SLOTS - 1)`
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped

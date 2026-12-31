@@ -17,7 +17,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { MODE_64, decode } from './decode/decoder.js';
 import { blockState, interpret } from './interp.js';
 import { blockState64, interpret64 } from './interp64.js';
-import { WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter }
+import { WASM_INTERPRETER_AREA, WasmExit, createWasmInterpreter }
     from './interp-wasm.js';
 import { eflagsOf } from './emit/flags.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
@@ -60,7 +60,6 @@ function machine(bits){
     const ports = { trapPort: TRAP_PORT, read: (/** @type {number} */ port)=>port * 0x10001,
         write: (/** @type {number[]} */ ...what)=>void written.push(what) };
     const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 200,
-        statics: (bits === 64 ? layout.regs : 0) + WASM_INTERPRETER_STATICS_AT,
         trapPort: TRAP_PORT, parkBase: 0x100000, ports });
     assert.ok(tier);
     const state = ()=>/** @type {any} */ ((bits === 64 ? blockState64 : blockState)({ memory,
@@ -293,19 +292,22 @@ const LEFT = {
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
-    test(`each form runs on the tier as on the JavaScript interpreter, at ${bits} bits`, t=>{
-        const { left, differ, ran } = leftOf(bits);
+    const all = leftOf(bits);
+
+    test(`each form the tier runs is as on the JavaScript interpreter, at ${bits} bits`, t=>{
+        t.diagnostic(`${all.ran} compared`);
+        assert.deepEqual(all.differ, []);
+        assert.ok(all.ran > 5000, 'the tier runs most of the integer forms at the least');
+    });
+
+    test(`the tier leaves no other form, at ${bits} bits`, ()=>{
         /** @type {Record<string, string[]>} */
         const still = {};
-        for (const [op, under] of left)
+        for (const [op, under] of all.left)
         {
             (still[ORDER.filter(name=>under.has(name)).join(' ')] ??= []).push(op);
         }
-        const wanted = Object.fromEntries(Object.entries(still)
-            .map(([under, ops])=>[under, ops.sort().join(' ')]));
-        t.diagnostic(`${ran} compared, ${Object.values(still).flat().length} instructions left`
-            + ' under some prefix');
-        assert.deepEqual(differ, []);
-        assert.deepEqual(wanted, LEFT[bits]);
+        assert.deepEqual(Object.fromEntries(Object.entries(still)
+            .map(([under, ops])=>[under, ops.sort().join(' ')])), LEFT[bits]);
     });
 }

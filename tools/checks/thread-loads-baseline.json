@@ -1634,6 +1634,7 @@
   "cork/src/identity.js",
   "cork/src/index-rust.js",
   "cork/src/instruction-reader.js",
+  "cork/src/interp-builds.js",
   "cork/src/interp-wasm.js",
   "cork/src/kept-list.js",
   "cork/src/region-hash.js",

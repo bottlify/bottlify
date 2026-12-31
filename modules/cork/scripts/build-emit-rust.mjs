@@ -128,6 +128,13 @@ const LAYERS = {
         'mfence', 'sfence', 'clflush'],
 };
 export const MINE = Object.values(LAYERS).flat();
+/** The interpreter's builds, of 32-bit code and of long mode's, for either memory. A locked
+ * instruction's store is an atomic of wasm's, and SSE runs by its vectors. */
+const RUNS = ['', '-m64'].flatMap(memory=>['', '64'].map(bits=>({
+    file: new URL(`../src/interp-run${bits}${memory}.bytes.js`, import.meta.url),
+    whole: memory !== '',
+    own: ['-C', 'target-feature=+atomics,+simd128', '--check-cfg', 'cfg(long)',
+        ...bits === '' ? [] : ['--cfg', 'long']] })));
 /** Those neither emitter has code for: a region leaves before one, for the interpreter. */
 export const LEFT = ['iret', 'in', 'cli', 'sti', 'fxsave', 'fxrstor', 'rdrand'];
 /** An operation by a condition, by the name all sixteen have here. */
@@ -299,6 +306,8 @@ export function placesOf(){
         ...placeLines('sampled', 'Which calls are kept (`sampleCall`).', 'i32',
             { HASH: CALL_HASH, SHIFT: Math.log2(CALL_STRIDE) }),
         ...placeLines('page', 'A page\'s flags (`PageFlag`).', 'i32', PageFlag),
+        ...placeLines('page_code', 'Where on a page its code lies, by granules.', 'u32',
+            { GRANULE_SHIFT: Tables.CODE_GRANULE_SHIFT }),
         ...placeLines('frame', 'A frame entry\'s bits under its delta, Cellar\'s.', 'i32',
             { ENTRY_BITS: FRAME_ENTRY_BITS, CHECK: FRAME_CHECK, SEAM: FRAME_SEAM,
                 CLOSED: FRAME_CLOSED, OUT: FRAME_OUT, TRIMMED: FRAME_TRIMMED }),
@@ -543,7 +552,7 @@ function isBuilt(){
     const held = existsSync(BUILT) ? readFileSync(BUILT, 'utf8') : '';
     return held.includes(`SOURCE_SHA256 = '${digestOf()}'`)
         && FILES.every(file=>existsSync(file) && held.includes(sha256(readFileSync(file))))
-        && TEXTS.every(file=>existsSync(file)
+        && [...TEXTS, ...RUNS.map(({ file })=>file)].every(file=>existsSync(file)
             && readFileSync(file, 'utf8').includes(`SOURCE_SHA256 = '${digestOf()}'`))
         && !/^(<{7}|={7}|>{7})/m.test(held);
 }
@@ -600,7 +609,13 @@ function build(){
             writeFileSync(TEXTS[k], textOf(bytes, place.statics, names, compiler));
             return { shared: bytes, ...place };
         });
-        const sizes = [...made, ...read].map(({ shared, statics })=>
+        const run = RUNS.map(({ file, whole, own })=>{
+            const bytes = (whole ? wide : narrow)(dir, RUN, own);
+            const place = placeOf(bytes);
+            writeFileSync(file, textOf(bytes, place.statics, [], compiler));
+            return { shared: bytes, ...place };
+        });
+        const sizes = [...made, ...read, ...run].map(({ shared, statics })=>
             `${shared.length} bytes, statics ${statics}`);
         console.log(`emit-rust: ${sizes.join('; ')}; ${compiler}`);
     }
@@ -617,12 +632,13 @@ const FLAGS = ['-C', 'target-feature=+bulk-memory,+mutable-globals',
     '-C', 'link-arg=--import-memory',
     // The same bytes wherever the tree lies.
     `--remap-path-prefix=${fileURLToPath(SOURCES)}=`];
-/** The two roots: the translator's, and that of the threads that run a program. */
-const [LIBRARY, INTERPRETER] = ['lib.rs', 'interp.rs'].map(name=>
+/** The roots: the translator's, that of the threads that run a program, and the interpreter's. */
+const [LIBRARY, INTERPRETER, RUN] = ['lib.rs', 'interp.rs', 'run.rs'].map(name=>
     fileURLToPath(new URL(name, SOURCES)));
 
-/** The interpreter's half as a module of JavaScript.
- * @param {Uint8Array} bytes @param {number} statics @param {string[]} names
+/** What is read as text as a module of JavaScript.
+ * @param {Uint8Array} bytes @param {number} statics @param {string[]} names  of its operations,
+ *     where it answers them
  * @param {string} compiler */
 const textOf = (bytes, statics, names, compiler)=>[
     ...LICENSE,
@@ -638,11 +654,13 @@ const textOf = (bytes, statics, names, compiler)=>[
     '/** The bytes its statics take. */',
     `export const STATICS = ${statics};`,
     '',
-    '/** The operations by the number it gives each. */',
-    'export const OPERATIONS = `',
-    names.join(' ').replace(/(.{1,95})( |$)/g, '$1\n').trim(),
-    '`.trim().split(/\\s/);',
-    '',
+    ...names.length === 0 ? [] : [
+        '/** The operations by the number it gives each. */',
+        'export const OPERATIONS = `',
+        names.join(' ').replace(/(.{1,95})( |$)/g, '$1\n').trim(),
+        '`.trim().split(/\\s/);',
+        '',
+    ],
     '/** The module, base64. */',
     'export const MODULE_BASE64 = [',
     ...(/** @type {string[]} */ (Buffer.from(bytes).toString('base64').match(/.{1,92}/g)))
@@ -651,12 +669,13 @@ const textOf = (bytes, statics, names, compiler)=>[
     '',
 ].join('\n');
 
-/** @param {string} dir @param {string} root */
-function narrow(dir, root){
+/** @param {string} dir @param {string} root @param {string[]} [own]  what this root asks beside */
+function narrow(dir, root, own = []){
     const out = join(dir, 'emit.wasm');
     execFileSync('rustc', ['--edition', '2021', '--crate-type', 'cdylib', '--target',
         'wasm32-unknown-unknown', '-C', 'opt-level=3', '-C', 'panic=abort', '-C', 'lto=fat',
         '-C', 'codegen-units=1', '-C', 'strip=symbols', '-C', 'overflow-checks=off', ...FLAGS,
+        ...own,
         '-D', 'warnings', '-o', out, root], { stdio: 'inherit' });
     return readFileSync(out);
 }
@@ -665,9 +684,9 @@ function narrow(dir, root){
  * The same sources for a memory of 64-bit addresses. No library of its own comes with the compiler
  * for that target: `core` is built from its sources (`rustup component add rust-src`), which the
  * compiler does under a switch of its nightly's. The switch is this script's alone.
- * @param {string} dir @param {string} root
+ * @param {string} dir @param {string} root @param {string[]} [own]
  */
-function wide(dir, root){
+function wide(dir, root, own = []){
     const sysroot = execFileSync('rustc', ['--print', 'sysroot']).toString().trim();
     const library = join(sysroot, 'lib', 'rustlib', 'src', 'rust', 'library');
     if (!existsSync(library))
@@ -694,7 +713,7 @@ overflow-checks = false
     execFileSync('cargo', ['rustc', '--quiet', '--release', '-Zbuild-std=core', '--target', target,
         '--', '-D', 'warnings'], { cwd: dir, stdio: 'inherit', env: { ...process.env,
         RUSTC_BOOTSTRAP: '1', CARGO_TARGET_DIR: join(dir, 'target'),
-        CARGO_ENCODED_RUSTFLAGS: [...FLAGS, `--remap-path-prefix=${library}=library`]
+        CARGO_ENCODED_RUSTFLAGS: [...FLAGS, ...own, `--remap-path-prefix=${library}=library`]
             .join('\x1f') } });
     return readFileSync(join(dir, 'target', target, 'release', 'emit.wasm'));
 }

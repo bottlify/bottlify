@@ -32,7 +32,7 @@ export const keyOf = (eip, top)=>eip * 16 + top;
 
 /**
  * The slot an address hashes to: the formula translated code (`hashSlot`) and the interpreter
- * (`slotOf` in interp-wasm.c) probe with. A block of 8 KB of code has 1024 slots of its own,
+ * (`arrived` in run_step.rs) probe with. A block of 8 KB of code has 1024 slots of its own,
  * three pages, where its entries are spread; the blocks are spread over the hash. So a hash
  * takes memory by the code a program met, where one spread whole had all of its 12 MB in use.
  *

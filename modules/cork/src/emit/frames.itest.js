@@ -17,7 +17,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter }
+import { WASM_INTERPRETER_AREA, WasmExit, createWasmInterpreter }
     from '../interp-wasm.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
@@ -276,7 +276,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 assert.equal(view.getUint32(layout.eip, true), pc + 17, 'at the read');
                 // The interpreter makes the read and goes on.
                 const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
-                    statics: layout.regs + WASM_INTERPRETER_STATICS_AT, parkBase: 0 });
+                    parkBase: 0 });
                 assert.ok(tier);
                 assert.equal(tier.run(10), WasmExit.HALT);
                 const reg = (/** @type {number} */ r)=>view.getUint32(
@@ -320,7 +320,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             if (executor === 'wasm interpreter')
             {
                 const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
-                    statics: layout.regs + WASM_INTERPRETER_STATICS_AT, parkBase: 0 });
+                    parkBase: 0 });
                 assert.ok(tier);
                 assert.equal(tier.run(10), WasmExit.HALT);
             }
@@ -388,7 +388,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 if (executor === 'wasm interpreter')
                 {
                     const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
-                        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, parkBase: 0 });
+                        parkBase: 0 });
                     assert.ok(tier);
                     assert.notEqual(tier.run(10), WasmExit.HALT);
                 }

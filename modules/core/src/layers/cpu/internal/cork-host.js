@@ -195,8 +195,7 @@ const ENGINE_EXPORTS = Object.freeze([
     'createEngine', 'ownLayout', 'pagesFor', 'Tables', 'STATE_BLOCK_SIZE',
     'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes',
     'tablesSize', 'blockFields',
-    'sharedCodeBytes', 'WASM_INTERPRETER_STATICS_AT', 'WASM_INTERPRETER_STATICS',
-    'HOT_SLOTS',
+    'sharedCodeBytes', 'STATE_SPARE_AT', 'STATE_HELD', 'HOT_SLOTS',
 ]);
 
 /**
@@ -739,7 +738,7 @@ export function createCorkHost(config){
     }
     const { createEngine, ownLayout, pagesFor, Tables, STATE_BLOCK_SIZE, interpret, blockState,
         eflagsOf, setEflags, WasmExit, executorLayout, executorBytes, tablesSize,
-        blockFields, WASM_INTERPRETER_STATICS_AT, WASM_INTERPRETER_STATICS } = engine;
+        blockFields, STATE_SPARE_AT, STATE_HELD } = engine;
     if (!(executor >= 0 && executor < executors))
     {
         throw new Error(`cpu: executor ${executor} of ${executors}`);
@@ -785,13 +784,12 @@ export function createCorkHost(config){
     }
     let own = ownLayout(layoutOptions);
     const blockSize = long ? engine.STATE_BLOCK_SIZE_64 : STATE_BLOCK_SIZE;
-    // The guest's addresses the state page and the wasm interpreter's statics
-    // past it hold: closed to the program for good. Its first page stays open,
-    // where a read through a null pointer finds zeroes as on a page nobody
-    // maps, and so does the rest of the range, as the program's. None where the
-    // state page lies past the RAM.
+    // The guest's addresses the engine's part of the state page holds: closed to the program for
+    // good. Its first page stays open, where a read through a null pointer finds zeroes as on a
+    // page nobody maps, and so does the rest of the range, as the program's. None where the state
+    // page lies past the RAM.
     const enginePages = own.ramBase === 0 && !spaced
-        ? { from: own.regs, to: own.regs + WASM_INTERPRETER_STATICS_AT + WASM_INTERPRETER_STATICS }
+        ? { from: own.regs, to: own.regs + STATE_HELD }
         : { from: 0, to: 0 };
     /** Whether the engine holds a guest address. @param {number} address */
     const engineHolds = address=>acrossEngine(address, 1);
@@ -1245,8 +1243,7 @@ export function createCorkHost(config){
     const eflagsWord = ()=>eflagsOf(blockView, inBlock) >>> 0;
     /**
      * A host write that would reach the engine's pages -- the whole RAM made
-     * new at once -- writes around them: the machine's state and the
-     * interpreter's statics stay as they were.
+     * new at once -- writes around them: the machine's state stays as it was.
      *
      * @param {number} address @param {number} length
      */
@@ -3124,7 +3121,6 @@ export function createCorkHost(config){
     // The park loop (hlt; jmp at the thunk base) is where a thread waits, not
     // a path: its starts are left out so the ring keeps how the thread got there.
     const parkBase = (config.thunkBase ?? 0x100000) >>> 0;
-    const statics = stateBase + WASM_INTERPRETER_STATICS_AT;
     /**
      * The interpreter (`interp-wasm.js`): instructions run straight from guest memory, the
      * counts of hot starts and the ring of recent ones in its area past the tables.
@@ -3134,7 +3130,7 @@ export function createCorkHost(config){
      */
     const wasmTier = wasmWanted
         ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
-            statics, hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
+            hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
             atomic: corkConfig?.atomic === true,
             bring: bringBeside, rdtsc: (/** @type {number} */ budget)=>putTsc(budget),
             // Made below: the machine's clock is theirs too.
@@ -3151,9 +3147,10 @@ export function createCorkHost(config){
         ? (read, address)=>engine.decode(read, address, { bits })
         : engine.createInstructionReader({ memory, bits, address: layout.address,
             at: wasmArea + engine.INSTRUCTION_READER_AT });
-    // The wasm tier records offsets in its code block. With JavaScript alone
-    // its statics are free and the ring can keep whole addresses.
-    const starts = wasmTier?.starts ?? new Float64Array(stateBuffer, statics, 256).fill(0);
+    // The wasm tier records offsets in its code block. With JavaScript alone the ring keeps whole
+    // addresses, in the host's part of the state page.
+    const starts = wasmTier?.starts
+        ?? new Float64Array(stateBuffer, stateBase + STATE_SPARE_AT, 256).fill(0);
     let ownStartAt = 0;
     const startIndex = wasmTier ? wasmTier.startIndex : ()=>ownStartAt;
     /** @param {number} at */
@@ -5320,6 +5317,8 @@ export function createCorkHost(config){
             interpretedByScript: interpreter?.retired ?? 0,
             // And by either interpreter, the tier in wasm's runs from translated code included.
             interpreted: interpretedSoFar(),
+            // Of them read anew, the tier having no record of the instruction.
+            instructionsRead: wasmTier?.instructionsRead?.(),
             ...untiered.length === 0 ? {} : { untiered: [...untiered] },
         }),
         /** The translator's whole report: its regions, the store and every frame walked. */
