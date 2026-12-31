@@ -57,10 +57,10 @@ export function after(obj, name, done){
 
 /**
  * @param {any} device @param {any} guest @param {any} probe @param {any} memory
- * @param {any} [backend] @param {any} [parameters] @param {any} [loans]
+ * @param {any} [backend] @param {any} [parameters] @param {any} [loans] @param {boolean} [eight]
  */
 export function resources(device, guest, probe, memory, backend, parameters, replayed = false,
-    loans = null)
+    loans = null, eight = false)
 {
     const held = new WeakMap();
     const images = new Map();
@@ -94,6 +94,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
     }
     takers?.add(takeUpAt);
+    const byId = eight ? new Map() : null;
     let next = 0;
     /** @param {any} owner @param {string} kind @param {any} [make] */
     function resource(owner, kind, make){
@@ -126,6 +127,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             ref.make?.(ref.id);
             ref.active = true;
             live.add(ref);
+            byId?.set(ref.id, owner);
             if (ref.clears)
             {
                 for (const [target, color] of ref.clears)
@@ -160,6 +162,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 }
                 images.delete(ref.id);
                 live.delete(ref);
+                byId?.delete(ref.id);
                 held.delete(ref.owner);
             }
         }
@@ -217,13 +220,16 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     }
     /** @type {any} */
     let chain;
+    /** @param {number} i @param {any} out */
+    const backAt = (i, out)=>eight ? device.GetBackBuffer(i, 0, out)
+        : device.GetBackBuffer(0, i, 0, out);
     /** @param {any} settings */
     function defaults(settings){
         // Register implicit surfaces once, including a backbuffer without
         // auto depth. Neither getter is guaranteed to be called by the game.
         // Querying an existing surface must never rebind it to the device.
         const /** @type {any} */ color = {}, /** @type {any} */ depth = {};
-        if (device.GetBackBuffer(0, 0, 0, color) !== 0)
+        if (backAt(0, color) !== 0)
         {
             throw new Error('D3D9 device has no implicit backbuffer');
         }
@@ -248,7 +254,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             {
                 /** @type {any} */
                 const following = {};
-                if (device.GetBackBuffer(0, i, 0, following) !== 0)
+                if (backAt(i, following) !== 0)
                 {
                     throw new Error('D3D9 device has no backbuffer ' + i);
                 }
@@ -268,10 +274,10 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         resource(surface, 'Surface', (/** @type {number} */ id)=>probe.createRenderTarget(id, Width, Height, Format));
         targetLocks(surface);
     }
-    after(device, 'GetBackBuffer', (/** @type {any} */ _chain, /** @type {number} */ i, /** @type {any} */ _type, /** @type {any} */ out)=>{
-        if (i !== 0)
+    after(device, 'GetBackBuffer', (/** @type {any[]} */ ...args)=>{
+        if (args[eight ? 0 : 1] !== 0)
         {
-            backBuffer(out.surface);
+            backBuffer(args[eight ? 2 : 3].surface);
         }
     });
     after(device, 'CreateAdditionalSwapChain', (/** @type {any} */ _parameters, /** @type {any} */ out)=>{
@@ -305,17 +311,26 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         after(device, 'Create'+kind, (/** @type {any} */ n, /** @type {number} */ usage, /** @type {number} */ fmt, /** @type {number} */ pool, /** @type {any} */ out)=>
             buffer(out.buffer, kind, [n, usage, fmt, pool]));
     }
-    after(device, 'CreateVertexDeclaration', (/** @type {any} */ elements, /** @type {any} */ out)=>{
-        const bytes = declaration(elements);
-        resource(out.declaration, 'VertexDeclaration',
-            (/** @type {number} */ id)=>probe.createVertexDeclaration(id, bytes));
-    });
-    for (const kind of ['VertexShader', 'PixelShader'])
+    if (!eight)
     {
-        after(device, 'Create'+kind, (/** @type {any} */ _tokens, /** @type {any} */ out)=>{
-            const shader = out.shader;
-            resource(shader, kind, (/** @type {number} */ id)=>probe['create'+kind](id, shader.tokens, 0));
+        installShaders();
+    }
+    function installShaders(){
+        after(device, 'CreateVertexDeclaration', (
+            /** @type {any} */ elements, /** @type {any} */ out)=>
+        {
+            const bytes = declaration(elements);
+            resource(out.declaration, 'VertexDeclaration',
+                (/** @type {number} */ id)=>probe.createVertexDeclaration(id, bytes));
         });
+        for (const kind of ['VertexShader', 'PixelShader'])
+        {
+            after(device, 'Create'+kind, (/** @type {any} */ _tokens, /** @type {any} */ out)=>{
+                const shader = out.shader;
+                resource(shader, kind, (/** @type {number} */ id)=>
+                    probe['create'+kind](id, shader.tokens, 0));
+            });
+        }
     }
     /**
      * @param {any} owner @param {any} kind @param {any} args @param {number} w
@@ -441,7 +456,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             after(owner, 'GetSurfaceLevel', (/** @type {number} */ level, /** @type {any} */ out)=>levelOf(0, level, out));
         }
     }
-    after(device, 'EvictManagedResources', ()=>{
+    after(device, eight ? 'ResourceManagerDiscardBytes' : 'EvictManagedResources', ()=>{
         // Keep texture and view identities. Mark all mips, including those
         // below the current LOD, to reload their guest bytes on next use.
         for (const [id, image] of images)
@@ -479,7 +494,12 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
         });
     }
-    after(device, 'CreateOffscreenPlainSurface', (/** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ format, /** @type {number} */ pool, /** @type {any} */ out)=>{
+    after(device, eight ? 'CreateImageSurface' : 'CreateOffscreenPlainSurface',
+        (/** @type {any[]} */ ...args)=>plainSurface(args[0], args[1], args[2],
+            eight ? D3DPOOL.SYSTEMMEM : args[3], args[eight ? 3 : 4]));
+    /** @param {number} w @param {number} h @param {number} format
+     * @param {number} pool @param {any} out */
+    function plainSurface(w, h, format, pool, out){
         const owner = out.surface;
         const ref = resource(owner, 'Surface', (/** @type {number} */ id)=>{
             images.set(id, { owner, format, w, h, depth: 1, spans: [], plain: true });
@@ -492,45 +512,56 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
         };
         after(owner, 'UnlockRect', ref.dirty);
-    });
-    // The COM layer validates the pools, translates the source address and
-    // maintains guest storage. Mirror its accepted move before that lend ends.
-    const copySurface = device.UpdateSurface;
-    device.UpdateSurface = function(/** @type {any} */ source, /** @type {any} */ rect, /** @type {any} */ target, /** @type {any} */ point, /** @type {any} */ out = {}){
-        const result = copySurface.call(this, source, rect, target, point, out);
-        if (result === 0)
+    }
+    if (!eight)
+    {
+        installSurfaceUpdates();
+    }
+    function installSurfaceUpdates(){
+        // The COM layer validates the pools, translates the source address and
+        // maintains guest storage. Mirror its accepted move before that lend ends.
+        const copySurface = device.UpdateSurface;
+        device.UpdateSurface = function(/** @type {any} */ source, /** @type {any} */ rect,
+            /** @type {any} */ target, /** @type {any} */ point, /** @type {any} */ out = {})
         {
-            /** @type {any} */
-            const info = {};
-            source.GetDesc(info);
-            const { Width, Height, Format } = info.desc;
-            const move = out.moves[0];
-            probe.updateSurface(identify(target), Format, point?.x ?? 0, point?.y ?? 0,
-                rect ? rect.right - rect.left : Width, rect ? rect.bottom - rect.top : Height,
-                // D3D9 playback lends the rows the recording wrote, not the
-                // source which the application is free to reuse immediately.
-                guest, replayed ? move.to : move.from, replayed ? move.toPitch : move.fromPitch);
-        }
-        return result;
-    };
-    after(device, 'ColorFill', (/** @type {any} */ target, /** @type {any} */ rect, /** @type {any} */ color)=>{
-        // A whole clear replaces all earlier contents until the first GPU use.
-        const item = held.get(target);
-        // Plain surfaces have already been filled in guest memory by COM,
-        // including DXT blocks. Fetch them only if a GPU copy reads them.
-        if (item?.dirty)
+            const result = copySurface.call(this, source, rect, target, point, out);
+            if (result === 0)
+            {
+                /** @type {any} */
+                const info = {};
+                source.GetDesc(info);
+                const { Width, Height, Format } = info.desc;
+                const move = out.moves[0];
+                probe.updateSurface(identify(target), Format, point?.x ?? 0, point?.y ?? 0,
+                    rect ? rect.right - rect.left : Width, rect ? rect.bottom - rect.top : Height,
+                    // D3D9 playback lends the rows the recording wrote, not the
+                    // source which the application is free to reuse immediately.
+                    guest, replayed ? move.to : move.from,
+                    replayed ? move.toPitch : move.fromPitch);
+            }
+            return result;
+        };
+        after(device, 'ColorFill', (/** @type {any} */ target, /** @type {any} */ rect,
+            /** @type {any} */ color)=>
         {
-            item.dirty();
-            return;
-        }
-        const parent = held.get(item?.parent) ?? item;
-        if (!rect && parent && !parent.active && parent.kind !== 'Default')
-        {
-            (parent.clears ??= new Map()).set(target, color);
-            return;
-        }
-        probe.colorFill(identify(target), rect, color);
-    });
+            // A whole clear replaces all earlier contents until the first GPU use.
+            const item = held.get(target);
+            // Plain surfaces have already been filled in guest memory by COM,
+            // including DXT blocks. Fetch them only if a GPU copy reads them.
+            if (item?.dirty)
+            {
+                item.dirty();
+                return;
+            }
+            const parent = held.get(item?.parent) ?? item;
+            if (!rect && parent && !parent.active && parent.kind !== 'Default')
+            {
+                (parent.clears ??= new Map()).set(target, color);
+                return;
+            }
+            probe.colorFill(identify(target), rect, color);
+        });
+    }
     after(device, 'Clear', (/** @type {number} */ count, /** @type {any} */ rects, /** @type {number} */ flags, /** @type {number} */ color, /** @type {number} */ depth, /** @type {number} */ stencil)=>{
         // Keep the COM validation and translate direct clears to ordinary ring records.
         if (rects && !count)
@@ -558,7 +589,34 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
         }
     });
-    after(device, 'StretchRect', (/** @type {any} */ source, /** @type {any} */ area, /** @type {any} */ target, /** @type {any} */ region, /** @type {number} */ filter)=>{
+    if (eight)
+    {
+        after(device, 'CopyRects', (/** @type {any[]} */ ...args)=>{
+            const [source, rects, count, target, points, out] = args;
+            if (out?.moves?.length)
+            {
+                return;
+            }
+            if (!count || !rects || !points)
+            {
+                stretch(source, null, target, null, 0);
+                return;
+            }
+            for (let i = 0; i < count; i++)
+            {
+                const r = rects[i], p = points[i];
+                stretch(source, r, target, { left: p.x, top: p.y,
+                    right: p.x + r.right - r.left, bottom: p.y + r.bottom - r.top }, 0);
+            }
+        });
+    }
+    else
+    {
+        after(device, 'StretchRect', stretch);
+    }
+    /** @param {any} source @param {any} area @param {any} target
+     * @param {any} region @param {number} filter */
+    function stretch(source, area, target, region, filter){
         const item = held.get(target);
         if (item?.dirty)
         {
@@ -587,7 +645,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         {
             throw new Error('Expected one direct D3D9 StretchRect');
         }
-    });
+    }
     /**
      * @param {number} w @param {number} h @param {any} autoDepth @param {any} [autoDepthFormat]
      * @param {any} [settings]
@@ -746,6 +804,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         return { bytes, pitch, slicePitch };
     }
     return { identify, sweep, readTexture, reset, rotate,
+        resolve: (id = 0)=>byId?.get(id),
         close(){
             takers?.delete(takeUpAt);
         },

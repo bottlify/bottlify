@@ -151,6 +151,26 @@ impl Changes {
             [slot, if slot == SETFVF { NONE } else { index }, a[0], 0, 0],
         )
     }
+    pub fn capture(&mut self, id: u32, slot: u32, a: &[u32]) -> Checked<()> {
+        // A saved resource uses a stable ID. A ring reference is only valid for this batch.
+        let (op, object, stage, value) = match slot {
+            SETSTREAMSOURCE => (256, a[1], a[0], a[2]),
+            SETTEXTURE => (257, a[1], a[0], 0),
+            SETINDICES => (258, a[0], 0, a[1]),
+            _ => return Ok(()),
+        };
+        self.push([op, object | 0x80000000, id, stage, value])
+    }
+    pub fn legacy_shader(&mut self, slot: u32, handle: u32) -> Checked<()> {
+        let key = if slot == SETVERTEXSHADER { VS } else { PS };
+        self.set(key, [slot, NONE, handle, 0, 0])
+    }
+    pub fn legacy_index(&mut self, base: u32) {
+        self.entries[self.at[INDICES]][2] = base;
+    }
+    pub fn legacy_depth(&mut self, index: u32) {
+        self.entries[self.at[TARGETS]][3] = index;
+    }
     pub fn finish(&mut self) -> Checked<()> {
         while self.unbind != 0 {
             let stream = self.unbind.trailing_zeros();

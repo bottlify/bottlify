@@ -16,6 +16,7 @@ mod bytecode;
 mod com;
 mod declarations;
 mod fixed;
+mod legacy;
 mod process;
 mod regions;
 mod stages;
@@ -226,6 +227,22 @@ pub unsafe extern "C" fn numeric_state(table: u32, slot: u32, kind: usize) -> f6
         3 if slot < 16 => DEVICE.frequency[slot as usize] as f64,
         4 if kind < 6 => DEVICE.view[kind] as f64,
         5 if kind < 4 => DEVICE.scissor[kind] as f64,
+        6 if kind < N_RS => n.render[kind] as f64,
+        7 | 8 if slot < 8 && kind < 33 => {
+            let k = if table == 7 && kind == 12 { 13 } else { kind as u32 };
+            if let Some(key) = legacy::sampler(k) {
+                let v = n.samplers[slot as usize][key as usize];
+                let value = match (table, key, v) {
+                    (7, 5, 3) => 5,
+                    (7, 5, 4 | 5) => v - 1,
+                    (7, 7, _) => v.wrapping_add(1),
+                    _ => v,
+                };
+                value as f64
+            } else {
+                n.stages[slot as usize][kind] as f64
+            }
+        }
         _ => -1.,
     }
 }
@@ -283,6 +300,8 @@ struct State {
     clip: bool,
     scene: bool,
     fvf_width: u32,
+    index_base: u32,
+    world_normals: bool,
     vb: usize,
     streams: [(usize, u32, u32); 15],
     frequency: [u32; 16],
@@ -313,6 +332,8 @@ impl State {
             clip: false,
             scene: false,
             fvf_width: 0,
+            index_base: 0,
+            world_normals: false,
             vb: 0,
             streams: [(0, 0, 0); 15],
             frequency: [1; 16],
@@ -633,6 +654,7 @@ struct Batch<'a> {
     played: bool,
     refused: [u32; 6],
     mixed_refusal: bool,
+    captured: bool,
     undrawn: u32,
 }
 fn shape(pt: u32, n: usize) -> Checked<(u32, usize)> {
@@ -975,6 +997,15 @@ impl Batch<'_> {
                 &[16, 8, 0, 24].map(|shift| (((color >> shift) & 255u32) as f32 / 255.0).to_bits()),
             );
         }
+        if self.state.world_normals {
+            self.tail[at + 23] |= 8;
+        }
+        let key = |slot: usize| -> Checked<u32> {
+            if self.numeric.render[41] == 0 || b.textures[slot] == 0 {
+                return Ok(0);
+            }
+            Ok(textures::lookup(b.textures[slot])?.key)
+        };
         let mut world_view = fog;
         if textured || points {
             let decl = if b.declaration != 0 {
@@ -1052,7 +1083,8 @@ impl Batch<'_> {
                     self.tail[at..at + 12].copy_from_slice(&[
                         b.samplers[i] & !(1 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
                         if bias.is_finite() { bias.to_bits() } else { 0 },
-                        mirror, bump, prev[22], prev[23], prev[7], prev[8], prev[9], prev[10],
+                        mirror | key(i)?, bump, prev[22], prev[23],
+                        prev[7], prev[8], prev[9], prev[10],
                     ]);
                 }
             }
@@ -1075,7 +1107,7 @@ impl Batch<'_> {
                 t[11],
                 if b.textures[first] == 0 { 0 } else { textures::lookup(b.textures[first])?.lod },
                 if bias.is_finite() { bias.to_bits() } else { 0 },
-                mirror,
+                mirror | key(first)?,
                 t[28],
             ]);
             if second {
@@ -1104,7 +1136,7 @@ impl Batch<'_> {
                     0,
                     if b.textures[next] == 0 { 0 } else { textures::lookup(b.textures[next])?.lod },
                     if bias.is_finite() { bias.to_bits() } else { 0 },
-                    mirror,
+                    mirror | key(next)?,
                     0,
                 ]);
             }
@@ -1252,6 +1284,11 @@ impl Batch<'_> {
     }
     fn geometry(&mut self, a: &[u32], args_at: usize, indexed: bool, external: usize,
         refused: bool) -> Checked<()> {
+        let args = if indexed { 8 } else { 4 };
+        self.geometry_data(a, args_at, indexed, external, refused, a.get(args..).ok_or(INVALID)?)
+    }
+    fn geometry_data(&mut self, a: &[u32], args_at: usize, indexed: bool, external: usize,
+        refused: bool, data: &[u32]) -> Checked<()> {
         let s = self.state;
         let programmable =
             self.stages.active_vertex() != 0 || (self.stages.ps.id != 0 && s.custom_transformed());
@@ -1317,11 +1354,10 @@ impl Batch<'_> {
         } else {
             vertices
         };
-        let data = &a[args..];
         // The ring copies at most 16 KiB per UP draw. Larger calls come
         // through the direct host path as one standalone record, bounded
         // by capacity() and the same vertex and index checks below.
-        let standalone = args_at == 2 && a.len() + 2 == self.base;
+        let standalone = args_at == 2 && args + data.len() + 2 == self.base;
         if external != 0 {
             // Only the indices were copied into the command. Validate the
             // complete borrowed vertex span before allowing a GPU allocation.
@@ -1846,7 +1882,431 @@ impl Batch<'_> {
         }
         Ok(())
     }
-    fn parse(&mut self, words: &[u32], external: usize) -> Checked<i32> {
+    // Native and legacy records share validation, state, resource reads and GPU emission.
+    fn issue(&mut self, slot: u32, a: &[u32], at: usize, calls: i32, external: usize,
+        refs: usize, changes: &mut Option<&mut com::Changes>) -> Checked<()> {
+        match slot {
+            CLEAR => self.make_room(64, 63 + 8),
+            STRETCHRECT => self.make_room(1, 63 + 4),
+            _ => {}
+        }
+        let index = refs - self.ids.map_or(0, |ids| ids.len());
+        let first = self.ids.and_then(|ids| ids.first()).copied();
+        let mut resolve = |raw: u32| -> Checked<u32> {
+            if let Some(ids) = self.ids {
+                let (&id, tail) = ids.split_first().ok_or(INVALID)?;
+                self.ids = Some(tail);
+                Ok(id)
+            } else {
+                Ok(raw)
+            }
+        };
+        let s = &mut self.state;
+        match (slot, a) {
+            (STRETCHRECT, [source, sr, dest, dr, filter, values @ ..]) if *filter <= 2 => {
+                let src = resolve(*source)?;
+                let dst = resolve(*dest)?;
+                if src == dst
+                    || !(values.len() == 8 || values.is_empty() && *sr == 0 && *dr == 0)
+                {
+                    return Err(INVALID);
+                }
+                let (size, source_format, source) = targets::color(src, true)?;
+                let (destination_size, target_format, destination) =
+                    targets::color(dst, false)?;
+                // Different surface extents on one texture guarantee distinct mips.
+                // Both blit views cover one mip only. Equal extents can alias even
+                // through different surface handles, regardless of the rectangles.
+                if source == destination && size == destination_size {
+                    return Err(UNSUPPORTED);
+                }
+                let from = targets::rect(size, *sr, values.get(..4).unwrap_or_default())?;
+                let to =
+                    targets::rect(destination_size, *dr, values.get(4..).unwrap_or_default())?;
+                // Depth copies require matching D3D formats and complete
+                // subresources. A depth surface cannot use a color blit pass.
+                if (source_format | target_format) & targets::DEPTH != 0
+                    && (source_format != target_format
+                        || size != destination_size
+                        || from != [0, 0, size[0], size[1]]
+                        || to != from)
+                {
+                    return Err(INVALID);
+                }
+                if from[2..] == to[2..] && source_format == target_format {
+                    // Internal mode 3 is a direct WebGPU copy. It requires
+                    // neither a render pass nor an upload of blit constants.
+                    self.push(Op::Stretch(src, dst, from, to, 3, 0))?;
+                } else {
+                    let base = self.reserve(4, 64)?;
+                    let start = base - self.base;
+                    for k in 0..2 {
+                        let factor = from[k + 2] as f32 / (size[k] as f32 * to[k + 2] as f32);
+                        self.tail[start + k] = factor.to_bits();
+                        self.tail[start + k + 2] =
+                            (from[k] as f32 / size[k] as f32 - to[k] as f32 * factor).to_bits();
+                    }
+                    self.has_draw = true;
+                    self.push(Op::Stretch(src, dst, from, to, *filter, base * 4))?;
+                }
+            }
+            (SETTEXTURE, [stage, raw]) => {
+                if *stage <= 1 || (*stage < 8 && self.stages.ps.id == 0) {
+                    self.uniform = None;
+                }
+                s.bindings.texture(*stage, resolve(*raw)?)?
+            }
+            (SETSAMPLERSTATE, [stage, kind, value]) => {
+                if !(1..=13).contains(kind) {
+                    return Err(INVALID);
+                }
+                let i = targets::sampler_slot(*stage)?;
+                if i <= 1 || (i < 8 && self.stages.ps.id == 0) {
+                    self.uniform = None;
+                }
+                self.numeric.samplers[i][*kind as usize] = *value;
+                s.bindings.sampler(*stage, *kind, *value)?
+            }
+            (SETTEXTURESTAGESTATE, [stage, kind, value]) => {
+                let row = self
+                    .numeric
+                    .stages
+                    .get_mut(*stage as usize)
+                    .ok_or(INVALID)?;
+                if VALID_TSS.get(*kind as usize) == Some(&true) {
+                    if self.stages.ps.id == 0 || matches!(*kind, 11 | 24) {
+                        self.uniform = None;
+                    }
+                    if (*stage < 4 && *kind == 24)
+                        || ((*stage as usize) < stages::bump_count(self.stages.ps.aux)
+                            && matches!(*kind, 7..=10 | 22 | 23))
+                    {
+                        self.stages.ps.offset = None;
+                    }
+                    row[*kind as usize] = *value;
+                    if *stage <= 1 && *kind == 1 {
+                        s.bindings.second_stage = (self.numeric.stages[0][1] != 1
+                            && self.numeric.stages[1][1] != 1) as u32;
+                    }
+                }
+            }
+            (SETRENDERTARGET, [slot, raw]) if *slot < 4 => {
+                let dims = s.bindings.target(*slot, resolve(*raw)?)?;
+                if *slot == 0 {
+                    let was_luminance = s.luminance();
+                    s.target_format = s.bindings.primary_format()?;
+                    if self.numeric.render[SRGBWRITEENABLE as usize] != 0
+                        || was_luminance != s.luminance()
+                    {
+                        self.stages.ps.offset = None;
+                    }
+                    // A NULL RT resets the viewport, but never limits the
+                    // depth attachment after a subsequent SetViewport.
+                    s.size = if s.target_format == u32::from_le_bytes(*b"NULL")
+                        && s.bindings.depth != 0
+                    {
+                        s.bindings.depth_size()?
+                    } else {
+                        dims
+                    };
+                    let [w, h] = dims;
+                    s.scissor = [0, 0, s.size[0], s.size[1]];
+                    s.view = [0, 0, w, h, 0, 1f32.to_bits()];
+                    self.stages.vs.offset = None;
+                    self.uniform = None;
+                }
+            }
+            (SETDEPTHSTENCILSURFACE, [raw]) => {
+                let id = resolve(*raw)?;
+                let dims = s.bindings.target(4, id)?;
+                if id != 0 && s.target_format == u32::from_le_bytes(*b"NULL") {
+                    let [w, h] = dims;
+                    s.size = dims;
+                    s.scissor = [0, 0, w, h];
+                }
+            }
+            (SETVERTEXSHADER, [raw]) => {
+                let id = resolve(*raw)?;
+                let (count, layout, aux, unavailable, sw) = stages::signature(id, false)?;
+                if self.stages.vs.id != id {
+                    self.stages.suppressed = false;
+                }
+                self.stages.software_only = sw;
+                self.stages.vs.bind(id, count, aux, unavailable);
+                self.stages.vertex_layout = layout;
+            }
+            (SETPIXELSHADER, [raw]) => {
+                let id = resolve(*raw)?;
+                if (self.stages.ps.id == 0) != (id == 0) {
+                    self.uniform = None;
+                }
+                let (count, _, aux, unavailable, _) = stages::signature(id, true)?;
+                self.stages.ps.bind(id, count, aux, unavailable);
+            }
+            (SETVERTEXSHADERCONSTANTF, args) => {
+                self.stages.write_vertex(args)?;
+            }
+            (SETPIXELSHADERCONSTANTF, args) => {
+                self.stages.ps.write(args)?;
+            }
+            (
+                SETVERTEXSHADERCONSTANTI
+                | SETPIXELSHADERCONSTANTI
+                | SETVERTEXSHADERCONSTANTB
+                | SETPIXELSHADERCONSTANTB,
+                args,
+            ) => {
+                let ps = matches!(slot, SETPIXELSHADERCONSTANTI | SETPIXELSHADERCONSTANTB);
+                let boolean =
+                    matches!(slot, SETVERTEXSHADERCONSTANTB | SETPIXELSHADERCONSTANTB);
+                self.extra
+                    .get_or_insert_with(stages::begin_extra)
+                    .write(ps, boolean, args)?;
+                if ps && self.stages.ps.aux != 0 {
+                    self.stages.ps.offset = None;
+                } else if !ps && self.stages.vs.aux != 0 {
+                    self.stages.vs.offset = None;
+                }
+            }
+            (BEGINSCENE, []) if !s.scene => s.scene = true,
+            (ENDSCENE, []) if s.scene => s.scene = false,
+            (SETFVF, [0]) => {}
+            (SETFVF, [value]) => {
+                // The JS declaration converter accepts up to 8 coordinate sets.
+                if value >> 8 & 15 > 8 {
+                    return Err(INVALID);
+                }
+                s.bindings.declaration = 0;
+                self.uniform = None;
+                s.fvf_width = declarations::from_fvf(*value).map_or(0, |(_, n)| n);
+                s.bindings.fvf = *value
+            }
+            (SETVERTEXDECLARATION, [id]) => {
+                s.bindings.declaration = resolve(*id)?;
+                self.uniform = None;
+                s.fvf_width = 0;
+                s.bindings.fvf = declarations::resolve(s.bindings.declaration)?;
+            }
+            (TEXTURE_ADDDIRTYRECT | VOLUMETEXTURE_ADDDIRTYBOX, [raw, _, region @ ..]) => {
+                let image = textures::lookup(resolve(*raw)?)?;
+                let volume = slot == VOLUMETEXTURE_ADDDIRTYBOX;
+                if image.kind != if volume { 4 } else { 2 }
+                    || region.len() != if volume { 6 } else { 4 }
+                    || region[0] >= region[2]
+                    || region[1] >= region[3]
+                    || region[2] > image.w
+                    || region[3] > image.h
+                    || volume && (region[4] >= region[5] || region[5] > image.d)
+                {
+                    return Err(INVALID);
+                }
+                if !volume && image.pool == 1 && self.ids.is_some() && regions::tracked() {
+                    // Commit prior draws before exposing a new texture region.
+                    // Like an arena split, only publish after validating the
+                    // entire packet, even when the dirty record comes first.
+                    self.make_room(MAX_OPS, 0);
+                    self.split = true;
+                    if self.emitting {
+                        unsafe { regions::publish(image.id, image.levels, region) }
+                    }
+                }
+            }
+            (TEXTURE_ADDDIRTYRECT | VOLUMETEXTURE_ADDDIRTYBOX, _) => return Err(INVALID),
+            (BUFFER_RENAME, [id, address]) if *address != 0 => {
+                let owner = self.buffers.lookup(resolve(*id)?)?;
+                self.buffers.bound(self.physical(owner)?)?;
+                let target = self.buffers.storage(owner, *address)?;
+                self.buffers.bound(target)?;
+                *self.renames.get_mut(self.renamed).ok_or(FULL)? = (owner, target);
+                self.renamed += 1;
+            }
+            (SETRENDERSTATE, [rs, v]) => {
+                if VALID_RS.get(*rs as usize) != Some(&true) {
+                    return Err(INVALID);
+                }
+                self.numeric.render[*rs as usize] = *v;
+                s.set(*rs, *v);
+                if matches!(
+                    *rs,
+                    ALPHAFUNC | ALPHAREF | ALPHATESTENABLE | SRGBWRITEENABLE
+                        | FOGENABLE | FOGSTART | FOGEND | FOGDENSITY | FOGCOLOR | FOGTABLEMODE
+                ) {
+                    self.stages.ps.offset = None;
+                    self.uniform = None;
+                }
+                if matches!(*rs, POINTSIZE | POINTSIZE_MIN | POINTSIZE_MAX | 156..=160
+                    | CLIPPING | CLIPPLANEENABLE)
+                {
+                    self.uniform = None;
+                    self.stages.vs.offset = None;
+                }
+                if matches!(
+                    *rs,
+                    ZENABLE
+                        | 60 // D3DRS_TEXTUREFACTOR
+                        | FOGENABLE
+                        | FOGCOLOR
+                        | FOGTABLEMODE
+                        | FOGSTART
+                        | FOGEND
+                        | FOGDENSITY
+                        | RANGEFOGENABLE
+                        | FOGVERTEXMODE
+                        | LIGHTING
+                        | AMBIENT
+                        | COLORVERTEX
+                        | DIFFUSEMATERIALSOURCE
+                        | AMBIENTMATERIALSOURCE
+                        | EMISSIVEMATERIALSOURCE
+                        | LOCALVIEWER
+                        | SPECULARENABLE
+                        | SPECULARMATERIALSOURCE
+                        | NORMALIZENORMALS
+                ) {
+                    self.uniform = None;
+                }
+            }
+            (SETSCISSORRECT, [_, l, t, r, b]) => s.scissor = [*l, *t, *r, *b],
+            (SETVIEWPORT, [_, x, y, dx, dy, n, f]) => {
+                let (near, far) = (f32::from_bits(*n), f32::from_bits(*f));
+                // The viewport can extend past the target. Preserve its mapping and
+                // let the target bounds clip rasterization. Clear intersects it below.
+                if *dx == 0
+                    || *dy == 0
+                    || x.checked_add(*dx).is_none()
+                    || y.checked_add(*dy).is_none()
+                    || !near.is_finite()
+                    || !far.is_finite()
+                {
+                    return Err(INVALID);
+                }
+                if s.view[..4] != [*x, *y, *dx, *dy] {
+                    self.stages.vs.offset = None;
+                }
+                s.view = [*x, *y, *dx, *dy, *n, *f];
+                self.uniform = None;
+            }
+            (SETMATERIAL, [_, m @ ..]) if m.len() == 17 => {
+                self.uniform = None;
+                self.fixed.begin().material(m)
+            }
+            (SETCLIPPLANE, [id, _, p @ ..]) if p.len() == 4 => {
+                self.uniform = None;
+                self.stages.vs.offset = None;
+                self.fixed.begin().plane(*id, p);
+            }
+            (SETLIGHT, [id, _, words @ ..]) if words.len() == 26 => {
+                self.uniform = None;
+                self.fixed.begin().light(*id)?[..26].copy_from_slice(words);
+            }
+            (LIGHTENABLE, [id, enabled]) => {
+                self.uniform = None;
+                self.fixed.begin().light(*id)?[26] = if *enabled != 0 { 128 } else { 0 };
+            }
+            // The shared ring only emits the hardware selector on hardware devices.
+            (SETSOFTWAREVERTEXPROCESSING, [value]) if *value <= 1 => {
+                self.stages.switch(*value != 0)?;
+            }
+            (SETTRANSFORM | MULTIPLYTRANSFORM, [kind, _, m @ ..]) if m.len() == 16 => {
+                let m = self.fixed.begin().matrix(*kind, m, slot == MULTIPLYTRANSFORM)?;
+                if (16..24).contains(kind) {
+                    self.uniform = None;
+                }
+                if *kind == 3 && s.bindings.fog != 0 {
+                    self.stages.ps.offset = None;
+                }
+                let which = match *kind {
+                    256 => 0,
+                    2 => 1,
+                    3 => 2,
+                    _ => 3,
+                };
+                if let Some(transform) = s.transforms.get_mut(which) {
+                    for (dst, word) in transform.iter_mut().zip(m) {
+                        *dst = f32::from_bits(*word);
+                    }
+                    self.uniform = None;
+                }
+            }
+            (CLEAR, args) => self.clear_areas(args)?,
+            (SETSTREAMSOURCE, [0, id, offset, stride]) => {
+                s.vb = self.buffers.bind(resolve(*id)?, false)?;
+                if s.vb != 0 {
+                    s.offset = *offset;
+                    s.stride = *stride;
+                }
+            }
+            (SETSTREAMSOURCE, [index, id, offset, stride]) if (1..16).contains(index) => {
+                let stream = &mut s.streams[*index as usize - 1];
+                stream.0 = self.buffers.bind(resolve(*id)?, false)?;
+                if stream.0 != 0 {
+                    stream.1 = *offset;
+                    stream.2 = *stride;
+                }
+            }
+            (SETSTREAMSOURCEFREQ, [index, freq])
+                if *index < 16
+                    && *freq != 0
+                    && *freq < 0xc000_0000
+                    && !(*index == 0 && *freq >= 0x8000_0000) =>
+            {
+                s.frequency[*index as usize] = *freq;
+            }
+            (SETINDICES, [id]) => s.ib = self.buffers.bind(resolve(*id)?, true)?,
+            // A recorder has already returned to its guest. Account for
+            // the dropped draw, keep packet validation transactional and
+            // allow later commands to bind a working program.
+            (DRAWPRIMITIVE | DRAWINDEXEDPRIMITIVE | DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _)
+                if self.stages.vs.unavailable || self.stages.ps.unavailable
+                    || (self.stages.needs_software() && !s.custom_transformed()
+                        && s.bindings.fvf & 0x400e != 4) =>
+            {
+                let mixed = self.stages.needs_software() && !self.stages.ps.unavailable;
+                if !mixed && !self.played {
+                    return Err(SHADER_UNAVAILABLE);
+                }
+                match (slot, a) {
+                    (DRAWPRIMITIVE, [pt, _, n])
+                    | (DRAWINDEXEDPRIMITIVE, [pt, _, _, _, _, n]) => {
+                        shape(*pt, *n as usize)?;
+                    }
+                    (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
+                        self.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, true)?;
+                    }
+                    _ => return Err(INVALID),
+                }
+                if mixed {
+                    self.stages.suppressed = true;
+                    self.mixed_refusal = true;
+                } else {
+                    if self.refused[0] == 0 {
+                        self.refused = [0, calls as u32, slot, (at * 4) as u32,
+                            self.stages.vs.id, self.stages.ps.id];
+                    }
+                    self.refused[0] += 1;
+                }
+            }
+            (DRAWPRIMITIVE, [_, _, _]) | (DRAWINDEXEDPRIMITIVE, [_, _, _, _, _, _]) => {
+                self.drawn(|batch| batch.streamed(a))?;
+            }
+            (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
+                self.drawn(|batch| {
+                    batch.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, false)
+                })?;
+            }
+            (
+                BEGINSCENE | ENDSCENE | SETSCISSORRECT | SETVIEWPORT | SETRENDERSTATE
+                | SETSTREAMSOURCEFREQ,
+                _,
+            ) => return Err(INVALID),
+            _ => return Err(UNSUPPORTED),
+        }
+        if let Some(com) = changes {
+            com.record(slot, a, index as u32, first)?;
+        }
+        Ok(())
+    }
+    fn parse(&mut self, words: &[u32], external: usize, api: u32) -> Checked<i32> {
         let mut at = 0;
         let mut calls = 0;
         let refs = self.ids.map_or(0, |ids| ids.len());
@@ -1861,425 +2321,11 @@ impl Batch<'_> {
                 return Err(INVALID);
             }
             let next = at + bytes / 4;
-            match slot {
-                CLEAR => self.make_room(64, 63 + 8),
-                STRETCHRECT => self.make_room(1, 63 + 4),
-                _ => {}
-            }
             let a = &words[at + 2..next];
-            let index = refs - self.ids.map_or(0, |ids| ids.len());
-            let first = self.ids.and_then(|ids| ids.first()).copied();
-            let mut resolve = |raw: u32| -> Checked<u32> {
-                if let Some(ids) = self.ids {
-                    let (&id, tail) = ids.split_first().ok_or(INVALID)?;
-                    self.ids = Some(tail);
-                    Ok(id)
-                } else {
-                    Ok(raw)
-                }
-            };
-            let s = &mut self.state;
-            match (slot, a) {
-                (STRETCHRECT, [source, sr, dest, dr, filter, values @ ..]) if *filter <= 2 => {
-                    let src = resolve(*source)?;
-                    let dst = resolve(*dest)?;
-                    if src == dst
-                        || !(values.len() == 8 || values.is_empty() && *sr == 0 && *dr == 0)
-                    {
-                        return Err(INVALID);
-                    }
-                    let (size, source_format, source) = targets::color(src, true)?;
-                    let (destination_size, target_format, destination) =
-                        targets::color(dst, false)?;
-                    // Different surface extents on one texture guarantee distinct mips.
-                    // Both blit views cover one mip only. Equal extents can alias even
-                    // through different surface handles, regardless of the rectangles.
-                    if source == destination && size == destination_size {
-                        return Err(UNSUPPORTED);
-                    }
-                    let from = targets::rect(size, *sr, values.get(..4).unwrap_or_default())?;
-                    let to =
-                        targets::rect(destination_size, *dr, values.get(4..).unwrap_or_default())?;
-                    // Depth copies require matching D3D formats and complete
-                    // subresources. A depth surface cannot use a color blit pass.
-                    if (source_format | target_format) & targets::DEPTH != 0
-                        && (source_format != target_format
-                            || size != destination_size
-                            || from != [0, 0, size[0], size[1]]
-                            || to != from)
-                    {
-                        return Err(INVALID);
-                    }
-                    if from[2..] == to[2..] && source_format == target_format {
-                        // Internal mode 3 is a direct WebGPU copy. It requires
-                        // neither a render pass nor an upload of blit constants.
-                        self.push(Op::Stretch(src, dst, from, to, 3, 0))?;
-                    } else {
-                        let base = self.reserve(4, 64)?;
-                        let start = base - self.base;
-                        for k in 0..2 {
-                            let factor = from[k + 2] as f32 / (size[k] as f32 * to[k + 2] as f32);
-                            self.tail[start + k] = factor.to_bits();
-                            self.tail[start + k + 2] =
-                                (from[k] as f32 / size[k] as f32 - to[k] as f32 * factor).to_bits();
-                        }
-                        self.has_draw = true;
-                        self.push(Op::Stretch(src, dst, from, to, *filter, base * 4))?;
-                    }
-                }
-                (SETTEXTURE, [stage, raw]) => {
-                    if *stage <= 1 || (*stage < 8 && self.stages.ps.id == 0) {
-                        self.uniform = None;
-                    }
-                    s.bindings.texture(*stage, resolve(*raw)?)?
-                }
-                (SETSAMPLERSTATE, [stage, kind, value]) => {
-                    if !(1..=13).contains(kind) {
-                        return Err(INVALID);
-                    }
-                    let i = targets::sampler_slot(*stage)?;
-                    if i <= 1 || (i < 8 && self.stages.ps.id == 0) {
-                        self.uniform = None;
-                    }
-                    self.numeric.samplers[i][*kind as usize] = *value;
-                    s.bindings.sampler(*stage, *kind, *value)?
-                }
-                (SETTEXTURESTAGESTATE, [stage, kind, value]) => {
-                    let row = self
-                        .numeric
-                        .stages
-                        .get_mut(*stage as usize)
-                        .ok_or(INVALID)?;
-                    if VALID_TSS.get(*kind as usize) == Some(&true) {
-                        if self.stages.ps.id == 0 || matches!(*kind, 11 | 24) {
-                            self.uniform = None;
-                        }
-                        if (*stage < 4 && *kind == 24)
-                            || ((*stage as usize) < stages::bump_count(self.stages.ps.aux)
-                                && matches!(*kind, 7..=10 | 22 | 23))
-                        {
-                            self.stages.ps.offset = None;
-                        }
-                        row[*kind as usize] = *value;
-                        if *stage <= 1 && *kind == 1 {
-                            s.bindings.second_stage = (self.numeric.stages[0][1] != 1
-                                && self.numeric.stages[1][1] != 1) as u32;
-                        }
-                    }
-                }
-                (SETRENDERTARGET, [slot, raw]) if *slot < 4 => {
-                    let dims = s.bindings.target(*slot, resolve(*raw)?)?;
-                    if *slot == 0 {
-                        let was_luminance = s.luminance();
-                        s.target_format = s.bindings.primary_format()?;
-                        if self.numeric.render[SRGBWRITEENABLE as usize] != 0
-                            || was_luminance != s.luminance()
-                        {
-                            self.stages.ps.offset = None;
-                        }
-                        // A NULL RT resets the viewport, but never limits the
-                        // depth attachment after a subsequent SetViewport.
-                        s.size = if s.target_format == u32::from_le_bytes(*b"NULL")
-                            && s.bindings.depth != 0
-                        {
-                            s.bindings.depth_size()?
-                        } else {
-                            dims
-                        };
-                        let [w, h] = dims;
-                        s.scissor = [0, 0, s.size[0], s.size[1]];
-                        s.view = [0, 0, w, h, 0, 1f32.to_bits()];
-                        self.stages.vs.offset = None;
-                        self.uniform = None;
-                    }
-                }
-                (SETDEPTHSTENCILSURFACE, [raw]) => {
-                    let id = resolve(*raw)?;
-                    let dims = s.bindings.target(4, id)?;
-                    if id != 0 && s.target_format == u32::from_le_bytes(*b"NULL") {
-                        let [w, h] = dims;
-                        s.size = dims;
-                        s.scissor = [0, 0, w, h];
-                    }
-                }
-                (SETVERTEXSHADER, [raw]) => {
-                    let id = resolve(*raw)?;
-                    let (count, layout, aux, unavailable, sw) = stages::signature(id, false)?;
-                    if self.stages.vs.id != id {
-                        self.stages.suppressed = false;
-                    }
-                    self.stages.software_only = sw;
-                    self.stages.vs.bind(id, count, aux, unavailable);
-                    self.stages.vertex_layout = layout;
-                }
-                (SETPIXELSHADER, [raw]) => {
-                    let id = resolve(*raw)?;
-                    if (self.stages.ps.id == 0) != (id == 0) {
-                        self.uniform = None;
-                    }
-                    let (count, _, aux, unavailable, _) = stages::signature(id, true)?;
-                    self.stages.ps.bind(id, count, aux, unavailable);
-                }
-                (SETVERTEXSHADERCONSTANTF, args) => {
-                    self.stages.write_vertex(args)?;
-                }
-                (SETPIXELSHADERCONSTANTF, args) => {
-                    self.stages.ps.write(args)?;
-                }
-                (
-                    SETVERTEXSHADERCONSTANTI
-                    | SETPIXELSHADERCONSTANTI
-                    | SETVERTEXSHADERCONSTANTB
-                    | SETPIXELSHADERCONSTANTB,
-                    args,
-                ) => {
-                    let ps = matches!(slot, SETPIXELSHADERCONSTANTI | SETPIXELSHADERCONSTANTB);
-                    let boolean =
-                        matches!(slot, SETVERTEXSHADERCONSTANTB | SETPIXELSHADERCONSTANTB);
-                    self.extra
-                        .get_or_insert_with(stages::begin_extra)
-                        .write(ps, boolean, args)?;
-                    if ps && self.stages.ps.aux != 0 {
-                        self.stages.ps.offset = None;
-                    } else if !ps && self.stages.vs.aux != 0 {
-                        self.stages.vs.offset = None;
-                    }
-                }
-                (BEGINSCENE, []) if !s.scene => s.scene = true,
-                (ENDSCENE, []) if s.scene => s.scene = false,
-                (SETFVF, [0]) => {}
-                (SETFVF, [value]) => {
-                    // The JS declaration converter accepts up to 8 coordinate sets.
-                    if value >> 8 & 15 > 8 {
-                        return Err(INVALID);
-                    }
-                    s.bindings.declaration = 0;
-                    self.uniform = None;
-                    s.fvf_width = declarations::from_fvf(*value).map_or(0, |(_, n)| n);
-                    s.bindings.fvf = *value
-                }
-                (SETVERTEXDECLARATION, [id]) => {
-                    s.bindings.declaration = resolve(*id)?;
-                    self.uniform = None;
-                    s.fvf_width = 0;
-                    s.bindings.fvf = declarations::resolve(s.bindings.declaration)?;
-                }
-                (TEXTURE_ADDDIRTYRECT | VOLUMETEXTURE_ADDDIRTYBOX, [raw, _, region @ ..]) => {
-                    let image = textures::lookup(resolve(*raw)?)?;
-                    let volume = slot == VOLUMETEXTURE_ADDDIRTYBOX;
-                    if image.kind != if volume { 4 } else { 2 }
-                        || region.len() != if volume { 6 } else { 4 }
-                        || region[0] >= region[2]
-                        || region[1] >= region[3]
-                        || region[2] > image.w
-                        || region[3] > image.h
-                        || volume && (region[4] >= region[5] || region[5] > image.d)
-                    {
-                        return Err(INVALID);
-                    }
-                    if !volume && image.pool == 1 && self.ids.is_some() && regions::tracked() {
-                        // Commit prior draws before exposing a new texture region.
-                        // Like an arena split, only publish after validating the
-                        // entire packet, even when the dirty record comes first.
-                        self.make_room(MAX_OPS, 0);
-                        self.split = true;
-                        if self.emitting {
-                            unsafe { regions::publish(image.id, image.levels, region) }
-                        }
-                    }
-                }
-                (TEXTURE_ADDDIRTYRECT | VOLUMETEXTURE_ADDDIRTYBOX, _) => return Err(INVALID),
-                (BUFFER_RENAME, [id, address]) if *address != 0 => {
-                    let owner = self.buffers.lookup(resolve(*id)?)?;
-                    self.buffers.bound(self.physical(owner)?)?;
-                    let target = self.buffers.storage(owner, *address)?;
-                    self.buffers.bound(target)?;
-                    *self.renames.get_mut(self.renamed).ok_or(FULL)? = (owner, target);
-                    self.renamed += 1;
-                }
-                (SETRENDERSTATE, [rs, v]) => {
-                    if VALID_RS.get(*rs as usize) != Some(&true) {
-                        return Err(INVALID);
-                    }
-                    self.numeric.render[*rs as usize] = *v;
-                    s.set(*rs, *v);
-                    if matches!(
-                        *rs,
-                        ALPHAFUNC | ALPHAREF | ALPHATESTENABLE | SRGBWRITEENABLE
-                            | FOGENABLE | FOGSTART | FOGEND | FOGDENSITY | FOGCOLOR | FOGTABLEMODE
-                    ) {
-                        self.stages.ps.offset = None;
-                        self.uniform = None;
-                    }
-                    if matches!(*rs, POINTSIZE | POINTSIZE_MIN | POINTSIZE_MAX | 156..=160
-                        | CLIPPING | CLIPPLANEENABLE)
-                    {
-                        self.uniform = None;
-                        self.stages.vs.offset = None;
-                    }
-                    if matches!(
-                        *rs,
-                        ZENABLE
-                            | 60 // D3DRS_TEXTUREFACTOR
-                            | FOGENABLE
-                            | FOGCOLOR
-                            | FOGTABLEMODE
-                            | FOGSTART
-                            | FOGEND
-                            | FOGDENSITY
-                            | RANGEFOGENABLE
-                            | FOGVERTEXMODE
-                            | LIGHTING
-                            | AMBIENT
-                            | COLORVERTEX
-                            | DIFFUSEMATERIALSOURCE
-                            | AMBIENTMATERIALSOURCE
-                            | EMISSIVEMATERIALSOURCE
-                            | LOCALVIEWER
-                            | SPECULARENABLE
-                            | SPECULARMATERIALSOURCE
-                            | NORMALIZENORMALS
-                    ) {
-                        self.uniform = None;
-                    }
-                }
-                (SETSCISSORRECT, [_, l, t, r, b]) => s.scissor = [*l, *t, *r, *b],
-                (SETVIEWPORT, [_, x, y, dx, dy, n, f]) => {
-                    let (near, far) = (f32::from_bits(*n), f32::from_bits(*f));
-                    // The viewport can extend past the target. Preserve its mapping and
-                    // let the target bounds clip rasterization. Clear intersects it below.
-                    if *dx == 0
-                        || *dy == 0
-                        || x.checked_add(*dx).is_none()
-                        || y.checked_add(*dy).is_none()
-                        || !near.is_finite()
-                        || !far.is_finite()
-                    {
-                        return Err(INVALID);
-                    }
-                    if s.view[..4] != [*x, *y, *dx, *dy] {
-                        self.stages.vs.offset = None;
-                    }
-                    s.view = [*x, *y, *dx, *dy, *n, *f];
-                    self.uniform = None;
-                }
-                (SETMATERIAL, [_, m @ ..]) if m.len() == 17 => {
-                    self.uniform = None;
-                    self.fixed.begin().material(m)
-                }
-                (SETCLIPPLANE, [id, _, p @ ..]) if p.len() == 4 => {
-                    self.uniform = None;
-                    self.stages.vs.offset = None;
-                    self.fixed.begin().plane(*id, p);
-                }
-                (SETLIGHT, [id, _, words @ ..]) if words.len() == 26 => {
-                    self.uniform = None;
-                    self.fixed.begin().light(*id)?[..26].copy_from_slice(words);
-                }
-                (LIGHTENABLE, [id, enabled]) => {
-                    self.uniform = None;
-                    self.fixed.begin().light(*id)?[26] = if *enabled != 0 { 128 } else { 0 };
-                }
-                // The shared ring only emits the hardware selector on hardware devices.
-                (SETSOFTWAREVERTEXPROCESSING, [value]) if *value <= 1 => {
-                    self.stages.switch(*value != 0)?;
-                }
-                (SETTRANSFORM | MULTIPLYTRANSFORM, [kind, _, m @ ..]) if m.len() == 16 => {
-                    let m = self.fixed.begin().matrix(*kind, m, slot == MULTIPLYTRANSFORM)?;
-                    if (16..24).contains(kind) {
-                        self.uniform = None;
-                    }
-                    if *kind == 3 && s.bindings.fog != 0 {
-                        self.stages.ps.offset = None;
-                    }
-                    let which = match *kind {
-                        256 => 0,
-                        2 => 1,
-                        3 => 2,
-                        _ => 3,
-                    };
-                    if let Some(transform) = s.transforms.get_mut(which) {
-                        for (dst, word) in transform.iter_mut().zip(m) {
-                            *dst = f32::from_bits(*word);
-                        }
-                        self.uniform = None;
-                    }
-                }
-                (CLEAR, args) => self.clear_areas(args)?,
-                (SETSTREAMSOURCE, [0, id, offset, stride]) => {
-                    s.vb = self.buffers.bind(resolve(*id)?, false)?;
-                    if s.vb != 0 {
-                        s.offset = *offset;
-                        s.stride = *stride;
-                    }
-                }
-                (SETSTREAMSOURCE, [index, id, offset, stride]) if (1..16).contains(index) => {
-                    let stream = &mut s.streams[*index as usize - 1];
-                    stream.0 = self.buffers.bind(resolve(*id)?, false)?;
-                    if stream.0 != 0 {
-                        stream.1 = *offset;
-                        stream.2 = *stride;
-                    }
-                }
-                (SETSTREAMSOURCEFREQ, [index, freq])
-                    if *index < 16
-                        && *freq != 0
-                        && *freq < 0xc000_0000
-                        && !(*index == 0 && *freq >= 0x8000_0000) =>
-                {
-                    s.frequency[*index as usize] = *freq;
-                }
-                (SETINDICES, [id]) => s.ib = self.buffers.bind(resolve(*id)?, true)?,
-                // A recorder has already returned to its guest. Account for
-                // the dropped draw, keep packet validation transactional and
-                // allow later commands to bind a working program.
-                (DRAWPRIMITIVE | DRAWINDEXEDPRIMITIVE | DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _)
-                    if self.stages.vs.unavailable || self.stages.ps.unavailable
-                        || (self.stages.needs_software() && !s.custom_transformed()
-                            && s.bindings.fvf & 0x400e != 4) =>
-                {
-                    let mixed = self.stages.needs_software() && !self.stages.ps.unavailable;
-                    if !mixed && !self.played {
-                        return Err(SHADER_UNAVAILABLE);
-                    }
-                    match (slot, a) {
-                        (DRAWPRIMITIVE, [pt, _, n])
-                        | (DRAWINDEXEDPRIMITIVE, [pt, _, _, _, _, n]) => {
-                            shape(*pt, *n as usize)?;
-                        }
-                        (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
-                            self.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, true)?;
-                        }
-                        _ => return Err(INVALID),
-                    }
-                    if mixed {
-                        self.stages.suppressed = true;
-                        self.mixed_refusal = true;
-                    } else {
-                        if self.refused[0] == 0 {
-                            self.refused = [0, calls as u32, slot, (at * 4) as u32,
-                                self.stages.vs.id, self.stages.ps.id];
-                        }
-                        self.refused[0] += 1;
-                    }
-                }
-                (DRAWPRIMITIVE, [_, _, _]) | (DRAWINDEXEDPRIMITIVE, [_, _, _, _, _, _]) => {
-                    self.drawn(|batch| batch.streamed(a))?;
-                }
-                (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
-                    self.drawn(|batch| {
-                        batch.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, false)
-                    })?;
-                }
-                (
-                    BEGINSCENE | ENDSCENE | SETSCISSORRECT | SETVIEWPORT | SETRENDERSTATE
-                    | SETSTREAMSOURCEFREQ,
-                    _,
-                ) => return Err(INVALID),
-                _ => return Err(UNSUPPORTED),
-            }
-            if let Some(com) = &mut changes {
-                com.record(slot, a, index as u32, first)?;
+            if api == 7 || api == 8 {
+                self.legacy(api, slot, a, at, calls, refs, &mut changes)?;
+            } else {
+                self.issue(slot, a, at, calls, external, refs, &mut changes)?;
             }
             calls += 1;
             at = next;
@@ -2416,7 +2462,7 @@ pub unsafe extern "C" fn replay_played(bytes: usize, count: usize) -> i32 {
     if count > MAX_IDS || bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), false, 0, true)
+    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), false, 0, 9)
 }
 /// Passed a byte length in the instance-owned input area. Returns the command count or
 /// a negative error. Host imports must be synchronous and must not re-enter this instance.
@@ -2428,7 +2474,7 @@ unsafe fn run(bytes: usize, ids: Option<&[u32]>) -> i32 {
     if bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
         return INVALID;
     }
-    run_parts(bytes / 4, ids, false, 0, false)
+    run_parts(bytes / 4, ids, false, 0, 0)
 }
 
 /// A single direct UP call. The adapter lends the validated vertex bytes
@@ -2442,12 +2488,13 @@ pub unsafe extern "C" fn replay_up(bytes: usize, vertex_bytes: usize) -> i32 {
     {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&[]), false, vertex_bytes, false)
+    run_parts(bytes / 4, Some(&[]), false, vertex_bytes, 0)
 }
 
 // Ordinary packets validate and emit in one pass. Oversized live packets
 // reuse the fixed arena by replaying the immutable input once after validation.
-unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool, external: usize, played: bool) -> i32 {
+unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
+    external: usize, api: u32) -> i32 {
     let (words, tail) = (&mut *addr_of_mut!(WORD_ARENA)).split_at_mut(base);
     let mut batch = Batch {
         fixed: fixed::Edit::default(),
@@ -2472,19 +2519,23 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool, external: 
         upload_from: WORDS,
         split: false,
         emitting,
-        played,
+        played: api != 0,
         refused: [0; 6],
         mixed_refusal: false,
+        captured: false,
         undrawn: 0,
     };
-    let parsed = batch.parse(words, external);
+    let parsed = batch.parse(words, external, api);
+    if batch.captured {
+        batch.buffers.settle_blocks(parsed.is_ok() && (!batch.split || emitting));
+    }
     batch.buffers.flush(parsed.is_ok());
     let calls = match parsed {
         Ok(n) => n,
         Err(e) => return e,
     };
     if batch.split && !emitting {
-        return run_parts(base, ids, true, external, played);
+        return run_parts(base, ids, true, external, api);
     }
     batch.emit_part();
     let next = batch.state;
