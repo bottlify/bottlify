@@ -983,7 +983,8 @@ export function createProbeSync(device, compiledModule, width, height,
     function stretch(src, dst, sx, sy, sw, sh, dx, dy, dw, dh, mode, uniform){
         finishPass();
         releaseBindings();
-        const from = images.copySource(src >>> 0), to = images.surface(dst >>> 0);
+        let from = images.copySource(src >>> 0);
+        const to = images.surface(dst >>> 0);
         // A ring StretchRect bypasses COM's copy and its picture invalidation.
         to.lockedTarget?.pixelsLost();
         if (to.parent?.autoGen)
@@ -991,6 +992,12 @@ export function createProbeSync(device, compiledModule, width, height,
             to.parent.dirty = true;
         }
         writing(to);
+        if (mode & 4)
+        {
+            from = images.takenOut(from, sx, sy, sw, sh);
+            sx = sy = 0;
+            mode &= 3;
+        }
         const source = from.gpu, target = to.gpu;
         if (mode === 3)
         {
@@ -2189,6 +2196,7 @@ export function createProbeSync(device, compiledModule, width, height,
             written(images.peek(id));
             return images.api.updateSurface(id, kind, x, y, w, h, guest, address, pitch);
         },
+        takeFrom: images.api.takeFrom,
         /** @param {number} id @param {number[]} rect @param {number} value */
         colorFill(id, rect, value){
             written(images.peek(id), !rect);

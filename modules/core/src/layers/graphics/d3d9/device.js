@@ -2406,7 +2406,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             services.updatesFrom?.(from, (rows - 1) * fromPitch + rowBytes);
             pictures.drew(update.written[k]);
         }
-        renderer?.takeFrom?.(update);
+        // Who draws: another core (`d3d9-core`), or its own renderer.
+        (/** @type {any} */ (device).drawnBy ?? renderer)?.takeFrom?.(update);
     };
 
     /**

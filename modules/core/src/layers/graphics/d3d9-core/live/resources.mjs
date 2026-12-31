@@ -71,7 +71,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         // cold: only while the writer waits for a refused lend.
         nextImage: for (const ref of live)
         {
-            if (!ref.image || ref.owner.destroyed)
+            if (!ref.image || ref.owner.destroyed || ref.owner.kept === false)
             {
                 continue;
             }
@@ -531,7 +531,12 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 const info = {};
                 source.GetDesc(info);
                 const { Width, Height, Format } = info.desc;
+                // One into a texture with no storage was taken from its source (`takeFrom`).
                 const move = out.moves[0];
+                if (!move)
+                {
+                    return result;
+                }
                 probe.updateSurface(identify(target), Format, point?.x ?? 0, point?.y ?? 0,
                     rect ? rect.right - rect.left : Width, rect ? rect.bottom - rect.top : Height,
                     // D3D9 playback lends the rows the recording wrote, not the
@@ -771,6 +776,11 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         const height = levelExtent(h, level);
         const size = surfaceBytes(format, width, height);
         const z = levelExtent(depth, level);
+        if (owner.kept === false)
+        {
+            // Asking where it lies would give it storage.
+            return null;
+        }
         const base = plain ? owner.base : owner.volume ? volumeSpan(owner, spans, level).at
             : owner.levelBase(face, level);
         if (!base)
@@ -803,6 +813,20 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         const bytes = guest.view(base, slicePitch*(z-1) + pitch*(rows-1) + last, 0, 0, reuse);
         return { bytes, pitch, slicePitch };
     }
+    /**
+     * An update into a texture with no storage of its own (`LevelsUpdate`).
+     *
+     * @param {{ count: number, written: any[], moves: any[], parts: any[] }} update
+     */
+    function takeFrom({ count, written, moves, parts }){
+        for (let k = 0; k < count; k++)
+        {
+            const { container, place } = written[k];
+            probe.takeFrom(identify(container), place % container.levels,
+                Math.floor(place / container.levels), parts[k], moves[k], guest, scratch);
+        }
+    }
+    device.drawnBy = { takeFrom };
     return { identify, sweep, readTexture, reset, rotate,
         resolve: (id = 0)=>byId?.get(id),
         close(){

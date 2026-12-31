@@ -1020,9 +1020,7 @@ export function createGraphicsModule(){
                     compressedTextures: blocksFor(caps).on,
                     astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
-                    // The renderer in Rust reads a texture where it lies.
-                    takesSources: !drawnInRust(config?.rust, 'd3d9',
-                        config?.pointerSize === 8 ? 8 : 4),
+                    takesSources: true,
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
                     // everything was seen, so the program culls nothing it would

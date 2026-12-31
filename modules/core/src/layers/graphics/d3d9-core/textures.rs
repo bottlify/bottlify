@@ -47,6 +47,8 @@ pub struct Image {
     pub parent: u32,
     pub lod: u32,
     pub key: u32,
+    // A surface's level and face in its parent.
+    pub place: u32,
 }
 impl Image {
     const ZERO: Self = Self {
@@ -66,6 +68,7 @@ impl Image {
         parent: 0,
         lod: 0,
         key: 0,
+        place: 0,
     };
     fn make(
         id: u32,
@@ -176,6 +179,7 @@ impl Image {
             parent: 0,
             lod: 0,
             key: 0,
+            place: 0,
         })
     }
 }
@@ -320,12 +324,19 @@ pub extern "C" fn surface_level(id: u32, parent: u32, level: u32, face: u32) -> 
         h: (texture.h >> level).max(1),
         levels: 1,
         parent,
+        place: level | face << 8,
         ..texture
     };
     match insert(view) {
         Ok(ptr) => ptr as i32,
         Err(e) => e,
     }
+}
+/// Whether two surfaces are one level and face of one texture, or one surface.
+pub fn one_subresource(a: u32, b: u32) -> bool {
+    a == b
+        || matches!((lookup(a), lookup(b)), (Ok(a), Ok(b))
+            if a.parent != 0 && a.parent == b.parent && a.place == b.place)
 }
 #[no_mangle]
 pub unsafe extern "C" fn release_image(id: u32) -> i32 {
@@ -368,7 +379,7 @@ pub extern "C" fn surface_update_span(
         Ok(image) => image,
         Err(_) => {
             // The implicit backbuffer has no independent image-table entry.
-            let Ok(([w, h], 1, _)) = crate::targets::color(id, true) else {
+            let Ok(([w, h], 1)) = crate::targets::color(id, true) else {
                 return INVALID;
             };
             let Ok(t) = Image::make(id, w, h, 1, 1, 1, 1, format, 0, 0) else {

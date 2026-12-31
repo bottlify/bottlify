@@ -1906,20 +1906,11 @@ impl Batch<'_> {
             (STRETCHRECT, [source, sr, dest, dr, filter, values @ ..]) if *filter <= 2 => {
                 let src = resolve(*source)?;
                 let dst = resolve(*dest)?;
-                if src == dst
-                    || !(values.len() == 8 || values.is_empty() && *sr == 0 && *dr == 0)
-                {
+                if !(values.len() == 8 || values.is_empty() && *sr == 0 && *dr == 0) {
                     return Err(INVALID);
                 }
-                let (size, source_format, source) = targets::color(src, true)?;
-                let (destination_size, target_format, destination) =
-                    targets::color(dst, false)?;
-                // Different surface extents on one texture guarantee distinct mips.
-                // Both blit views cover one mip only. Equal extents can alias even
-                // through different surface handles, regardless of the rectangles.
-                if source == destination && size == destination_size {
-                    return Err(UNSUPPORTED);
-                }
+                let (size, source_format) = targets::color(src, true)?;
+                let (destination_size, target_format) = targets::color(dst, false)?;
                 let from = targets::rect(size, *sr, values.get(..4).unwrap_or_default())?;
                 let to =
                     targets::rect(destination_size, *dr, values.get(4..).unwrap_or_default())?;
@@ -1933,21 +1924,32 @@ impl Batch<'_> {
                 {
                     return Err(INVALID);
                 }
-                if from[2..] == to[2..] && source_format == target_format {
+                // WebGPU copies no subresource into itself: mode 4 has the host take the
+                // rectangle out first, and what follows reads that.
+                let by_copy = if textures::one_subresource(src, dst) { 4 } else { 0 };
+                let copies = from[2..] == to[2..] && source_format == target_format;
+                if by_copy != 0 && copies && (from == to || source_format & targets::DEPTH != 0) {
+                    // Each texel onto itself.
+                } else if copies {
                     // Internal mode 3 is a direct WebGPU copy. It requires
                     // neither a render pass nor an upload of blit constants.
-                    self.push(Op::Stretch(src, dst, from, to, 3, 0))?;
+                    self.push(Op::Stretch(src, dst, from, to, 3 | by_copy, 0))?;
                 } else {
                     let base = self.reserve(4, 64)?;
                     let start = base - self.base;
+                    let (read, size) = if by_copy != 0 {
+                        ([0, 0, from[2], from[3]], [from[2], from[3]])
+                    } else {
+                        (from, size)
+                    };
                     for k in 0..2 {
-                        let factor = from[k + 2] as f32 / (size[k] as f32 * to[k + 2] as f32);
+                        let factor = read[k + 2] as f32 / (size[k] as f32 * to[k + 2] as f32);
                         self.tail[start + k] = factor.to_bits();
                         self.tail[start + k + 2] =
-                            (from[k] as f32 / size[k] as f32 - to[k] as f32 * factor).to_bits();
+                            (read[k] as f32 / size[k] as f32 - to[k] as f32 * factor).to_bits();
                     }
                     self.has_draw = true;
-                    self.push(Op::Stretch(src, dst, from, to, *filter, base * 4))?;
+                    self.push(Op::Stretch(src, dst, from, to, *filter | by_copy, base * 4))?;
                 }
             }
             (SETTEXTURE, [stage, raw]) => {

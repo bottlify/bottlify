@@ -272,6 +272,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             t.dirty = true;
         }
     }
+    /** @param {any} t @param {number} level @param {number} x @param {number} y
+     * @param {number} w @param {number} h */
+    const partial = (t, level, x, y, w, h)=>x || y || w !== Math.max(1, t.width >> level)
+        || h !== Math.max(1, t.height >> level);
     /**
      * The GPU keeps the gaps. A later guest write there may already belong to another call.
      *
@@ -352,6 +356,36 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         tookIn?.(start, length);
         return true;
     }
+    /**
+     * A level nobody wrote: zeros in its own format, which the GPU's zeros are not once it is
+     * stored in another (DXT1's are opaque black).
+     *
+     * @param {any} t @param {number} level @param {number} face
+     */
+    function blank(t, level, face){
+        const place = face * t.levels + level;
+        if (!t.convert || t.sent?.[place])
+        {
+            return;
+        }
+        const w = Math.max(1, t.width >> level), h = Math.max(1, t.height >> level);
+        const cols = Math.ceil(w / t.block), rows = Math.ceil(h / t.block);
+        const pitch = cols * t.unit, wide = cols * t.block * t.outputUnit;
+        const step = Math.min(rows, Math.floor(core.texel_capacity() / pitch));
+        new Uint8Array(core.memory.buffer, core.texels(), step * pitch).fill(0);
+        const offset = checked(core.convert_texels(t.convert, cols, step, pitch));
+        const texels = new Uint8Array(core.memory.buffer);
+        for (let z = 0; z < Math.max(1, t.d >> level); z++)
+        {
+            for (let y = 0; y < h; y += step * t.block)
+            {
+                const high = Math.min(h - y, step * t.block);
+                put(t, { texture: t.gpu, mipLevel: level - t.base, origin: [0, y, z + face] },
+                    texels, { offset, bytesPerRow: wide }, [w, high], wide, high);
+            }
+        }
+        (t.sent ??= new Uint8Array(t.pending.length))[place] = 1;
+    }
     /** @type {any} */
     let regionWords;
     /** @param {any} t @param {number} level @param {number} face */
@@ -372,6 +406,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         if (data)
         {
             write(t.id, level, data.bytes, data.pitch, face, data.slicePitch, t, x, y, w, h);
+        }
+        else
+        {
+            blank(t, level, face);
         }
         t.pending[face * t.levels + level] = 0;
         return !!data;
@@ -861,19 +899,45 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                     outputUnit: 4, d: 1, levels: 1, faces: 1, base: 0, inputFormat: format,
                     width: color.width, height: color.height, pending: new Uint8Array(1) });
             }
-            const partial = x || y || w !== Math.max(1, parent.width >> level)
-                || h !== Math.max(1, parent.height >> level);
-            if (partial && parent.pending[face * parent.levels + level])
+            // The COM copy is already reflected in this level's storage.
+            if (partial(parent, level, x, y, w, h)
+                && parent.pending[face * parent.levels + level] && readLevel(parent, level, face))
             {
-                // A first partial update must preserve the untouched texels.
-                // The COM copy is already reflected in this level's storage.
-                if (readLevel(parent, level, face))
-                {
-                    return;
-                }
+                return;
             }
             write(parent.id, level, guest.view(address, length), pitch, face, 0,
                 parent, x, y, w, h);
+        },
+        /**
+         * A rectangle of a texture with no storage of its own, from the memory it comes from.
+         *
+         * @param {number} id @param {number} level @param {number} face
+         * @param {{ left: number, top: number, right: number, bottom: number }} part
+         * @param {any} move  `LevelsUpdate`'s
+         * @param {any} guest @param {(length: number) => Uint8Array | undefined} reuse
+         */
+        takeFrom(id, level, face, part, move, guest, reuse){
+            const t = get(id);
+            checkLevel(t, level, face);
+            if (!t.gpu || t.base > level)
+            {
+                allocate(t, Math.min(t.lod, level));
+            }
+            const { block } = t;
+            const x = Math.floor(part.left / block) * block;
+            const y = Math.floor(part.top / block) * block;
+            const w = Math.min(Math.max(1, t.width >> level),
+                Math.ceil(part.right / block) * block) - x;
+            const h = Math.min(Math.max(1, t.height >> level),
+                Math.ceil(part.bottom / block) * block) - y;
+            if (partial(t, level, x, y, w, h))
+            {
+                blank(t, level, face);
+            }
+            const row = Math.ceil(w / block) * t.unit;
+            const length = (Math.ceil(h / block) - 1) * move.fromPitch + row;
+            write(id, level, guest.view(move.from, length, move.fromPitch, row, reuse),
+                move.fromPitch, face, 0, t, x, y, w, h);
         },
         /** @param {number} id @param {any} rect @param {number} value */
         colorFill(id, rect, value){
@@ -1061,6 +1125,21 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             }
         },
     };
+    /**
+     * A surface's rectangle in a texture of its own, for a copy or a blit back into the surface.
+     *
+     * @param {any} from @param {number} x @param {number} y @param {number} w @param {number} h
+     */
+    function takenOut(from, x, y, w, h){
+        // cold: a program that copies a surface into itself.
+        const gpu = device.createTexture({ label: 'taken-out', size: [w, h],
+            format: from.gpu.format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
+                | GPUTextureUsage.TEXTURE_BINDING });
+        commands().copyTextureToTexture({ texture: from.gpu, mipLevel: from.level ?? 0,
+            origin: [x, y, from.face ?? 0] }, { texture: gpu }, [w, h]);
+        superseded.push(gpu);
+        return { gpu, view: gpu.createView() };
+    }
     /** @type {any[]} */
     const superseded = [];
     function submitted(){
@@ -1095,7 +1174,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         layouts.clear();
         samplers.clear();
     }
-    return { api, fixedBinding, binding, dispose, submitted,
+    return { api, fixedBinding, binding, dispose, submitted, takenOut,
         /** @param {any} next @param {any} z */
         reset(next, z){
             for (const [id, t] of surfaces)

@@ -375,6 +375,11 @@ reads buffer ranges and prepares the GPU work. There is no host import for playi
 The worker owns the COM lifetimes, memory port and WebGPU objects. It receives the surviving
 bindings once per batch. Immediate calls share the device and the GPU resources of the ring.
 
+A texture of video memory nobody can lock has no storage in the program's memory. `takeFrom` takes
+an update of it from the rows it comes from, lent for that call. A level nobody updated is drawn
+with as zeros in its own format (`blank`). A copy within one level goes by way of a texture of its
+own (`takenOut`): Rust tells by the parent, the level and the face, not by the handle.
+
 For D3D9, a refused advance lend can precede a texture's first binding. The worker takes up
 the affected faces and levels before releasing the writer. A later draw may have no lend.
 Partial coverage updates only the handed blocks and leaves the other texels intact.

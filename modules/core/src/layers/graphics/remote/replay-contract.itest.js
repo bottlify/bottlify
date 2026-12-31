@@ -5187,12 +5187,13 @@ test('a copy into a part of a texture lends the rows it wrote, whatever the text
  * A texture updated whole and then in part, over again, from one of another shape or size.
  *
  * @param {string} way @param {boolean} takesSources @param {{ cube?: boolean, usage?: number,
- *     from?: number, levels?: number[], format?: number }} shape
+ *     from?: number, levels?: number[], format?: number }} shape @param {boolean} [inRust]
  */
-async function carriedInto(way, takesSources, shape){
+async function carriedInto(way, takesSources, shape, inRust = false){
     const { cube = false, usage = 0, from = 32, levels = [3, 3],
         format = D3DFMT.A8R8G8B8 } = shape;
-    const run = runner(await rig(9, way, { putOut: true, takesSources }));
+    const run = runner(await rig(9, way, { putOut: true, takesSources,
+        rustTwin: inRust }));
     const stop = serveWhileWaiting(run.on.meanwhile);
     try
     {
@@ -5254,6 +5255,7 @@ async function carriedInto(way, takesSources, shape){
 test('a texture with no storage holds what one with it does, of every shape it is updated from',
     async()=>{
         for (const shape of [{}, { cube: true }, { format: D3DFMT.DXT1 },
+            { format: D3DFMT.DXT1, cube: true },
             { from: 64, levels: [4, 3] }, { from: 64, levels: [4, 3], format: D3DFMT.DXT1 },
             { levels: [1, 1] },
             { usage: D3DUSAGE.AUTOGENMIPMAP, levels: [1, 0] }])
@@ -5264,6 +5266,12 @@ test('a texture with no storage holds what one with it does, of every shape it i
             {
                 assert.deepEqual(await carriedInto(way, true, shape), expected,
                     `${way} ${JSON.stringify(shape)}`);
+                if (way !== 'direct' && !shape.usage)
+                {
+                    // The mips each core draws for itself are not of one shape.
+                    assert.deepEqual(await carriedInto(way, true, shape, true), expected,
+                        `Rust, ${way} ${JSON.stringify(shape)}`);
+                }
             }
         }
     });
@@ -5353,6 +5361,93 @@ test('copies out of a texture with no storage bring what they do out of one with
     for (const way of ['direct', 'held', 'ring'])
     {
         assert.deepEqual(await copied(way, true), expected, way);
+    }
+});
+
+/**
+ * Copies inside one texture and one surface: between faces, between levels, and a surface onto
+ * itself beside and over what it is copied from. What the two targets then hold.
+ *
+ * @param {string} way @param {boolean} [inRust]
+ */
+async function copiedWithin(way, inRust = false){
+    const run = runner(await rig(9, way, { rustTwin: inRust }));
+    /** @type {string[]} */
+    const refused = [];
+    run.on.gpu.device.addEventListener('uncapturederror', (/** @type {any} */ event)=>
+        void refused.push(event.error.message));
+    const stop = serveWhileWaiting(run.on.meanwhile);
+    /** @type {number[]} */
+    const answers = [];
+    try
+    {
+        const { device } = await device9(run);
+        /** @param {(out: any) => number} make */
+        const made = async make=>{
+            /** @type {any} */
+            const out = {};
+            await run.call('Create', ()=>make(out), [out]);
+            return out.surface ?? out.texture;
+        };
+        const target = [D3DUSAGE.RENDERTARGET, D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT];
+        const system = await made(out=>device.CreateTexture(32, 32, 2, 0, D3DFMT.A8R8G8B8,
+            D3DPOOL.SYSTEMMEM, out));
+        const flat = await made(out=>device.CreateTexture(32, 32, 2, ...target, out));
+        const cube = await made(out=>device.CreateCubeTexture(32, 1, ...target, out));
+        await fillLevel(run, system, 'system', 0, 7, { size: 32 });
+        await fillLevel(run, system, 'system', 1, 9, { size: 16 });
+        const levels = [];
+        for (const level of [0, 1])
+        {
+            const from = await made(out=>system.GetSurfaceLevel(level, out));
+            const into = await made(out=>flat.GetSurfaceLevel(level, out));
+            await run.call('UpdateSurface', ()=>device.UpdateSurface(from, null, into, null));
+            levels.push(into);
+        }
+        const faces = [];
+        for (const face of [0, 1])
+        {
+            faces.push(await made(out=>cube.GetCubeMapSurface(face, 0, out)));
+        }
+        const small = { left: 2, top: 3, right: 12, bottom: 11 };
+        const beside = { left: 14, top: 5, right: 24, bottom: 13 };
+        const over = { left: 5, top: 6, right: 15, bottom: 14 };
+        const within = { left: 1, top: 2, right: 11, bottom: 10 };
+        for (const [from, rect, into, at] of [[levels[0], null, faces[0], null],
+            [faces[0], small, faces[1], beside], [levels[0], small, levels[1], within],
+            [levels[0], small, levels[0], beside], [levels[0], small, levels[0], over],
+            [faces[1], beside, faces[1], small], [faces[1], null, faces[1], null]])
+        {
+            answers.push(await run.call('StretchRect', ()=>device.StretchRect(from, rect, into, at,
+                0)));
+        }
+        await run.call('Present', ()=>device.Present());
+        await run.look('end');
+    }
+    finally
+    {
+        stop();
+    }
+    await turns(12);
+    const held = run.on.textures.map(texture=>heldBy(texture).join(' ')).sort();
+    run.on.close();
+    assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+    assert.deepEqual(refused, [], `${way}: the GPU took it all`);
+    return { answers, held };
+}
+
+test('copies between the faces and levels of one texture, and of a surface into itself, leave the'
+    + ' same whoever draws', async()=>{
+    const expected = await copiedWithin('direct');
+    assert.ok(expected.answers.every(hr=>hr === D3D_OK), expected.answers.join());
+    assert.equal(expected.held.filter(lines=>lines.length > 0).length, 2);
+    for (const way of ['held', 'ring'])
+    {
+        for (const inRust of [false, true])
+        {
+            assert.deepEqual(await copiedWithin(way, inRust), expected,
+                `${way}${inRust ? ', Rust' : ''}`);
+        }
     }
 });
 

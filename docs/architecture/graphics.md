@@ -99,7 +99,7 @@ flowchart TB
   place of its own in the run and lent from there (`putApart`). A write that comes only once the call has returned - a lock's, a
   storage a `DISCARD` left - is claimed at the record's end where it finds no room (`claimAtEnd`). A Direct3D 9 texture of video memory
   nobody can lock has no storage in the program's memory (`takesSources`): what updates it is lent
-  and taken up from there, except where Rust draws. A texture is taken up from what was lent alone
+  and taken up from there, whichever core draws. A texture is taken up from what was lent alone
   (`handed`, `in-place.js`): in a full bottle a page nothing holds goes to the disk, where the worker cannot
   bring it back from, and one still there may be written since. Rows nobody lent stay as the GPU has them,
   so the recording side lends whatever a level going up is to have of the program: the rows a lock wrote, whole;
