@@ -601,6 +601,9 @@ export function createDevice(services, s, f, wasm, holder){
         p.draw(3);
         last = null;
     }
+    /** As JavaScript's are, by which a report says what holds them (`webgpu/ledger.js`).
+     * @param {any} image */
+    const labelOf = image=>`gl-texture:${image.id}`;
     /** @param {any} id */
     function texture(id){
         let t = imageOf(id);
@@ -653,7 +656,7 @@ export function createDevice(services, s, f, wasm, holder){
             retired.push(t.gpu);
         }
         t.gpu = gpu.createTexture({ format, size: [w, h, cube ? 6 : 1], mipLevelCount: levels,
-            usage: format === colourFormat ? 23 : 7, label: 'gl-texture' });
+            usage: format === colourFormat ? 23 : 7, label: labelOf(t) });
         t.attachments = [];
         t.inFrame = 0;
         t.views = null;
@@ -1909,7 +1912,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     {
                         const t = texture(length);
                         const isColour = w[i+2] === 1;
-                        t.gpu = gpu.createTexture({ size: [w[i], w[i+1]],
+                        t.gpu = gpu.createTexture({ size: [w[i], w[i+1]], label: labelOf(t),
                             format: isColour ? colourFormat : depthFormat,
                             usage: isColour ? 23 : 16 });
                         t.attachments = [];
@@ -1966,7 +1969,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     t.view = null;
                     t.attachments = [];
                     t.inFrame = 0;
-                    t.gpu = gpu.createTexture({
+                    t.gpu = gpu.createTexture({ label: labelOf(t),
                         format: mode >= 2 ? arrayFormats[mode-2] : colourFormat,
                         usage: mode >= 2 ? 7 : 23,
                         dimension: t.solid ? '3d' : '2d', size: [w[i+1], w[i+2], w[i+3]] });

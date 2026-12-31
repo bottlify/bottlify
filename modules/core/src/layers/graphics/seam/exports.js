@@ -143,6 +143,8 @@ export function createGraphicsLibraries(deps){
                 openglDoubts: gl ? gl.doubts : null,
                 // Draws the guest's routine left to the host, by the call and why.
                 openglDrawsLeft: gl ? gl.drawsLeft : null,
+                // Of these each is Rust's to compile too, where it draws.
+                glslPrograms: gl ? gl.glslPrograms : null,
                 // Buffer objects' bytes this side asked the worker for, by the call.
                 openglStoresAsked: gl ? gl.storesAsked : null,
                 // Of the host time OpenGL's entry points took, what playing the
