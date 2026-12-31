@@ -37,7 +37,7 @@ const flagsOf = root=>['-C', 'target-feature=+bulk-memory,+mutable-globals',
     `--remap-path-prefix=${dirname(root)}${sep}=`];
 
 /** For a memory of 32-bit addresses. @param {string} dir  to work in @param {string} root  the
- * file of the sources' root @returns {Uint8Array} */
+ * file of the sources' root @returns {Uint8Array<ArrayBuffer>} */
 export function narrowModule(dir, root){
     const out = join(dir, 'emit.wasm');
     execFileSync('rustc', ['--edition', '2021', '--crate-type', 'cdylib', '--target',

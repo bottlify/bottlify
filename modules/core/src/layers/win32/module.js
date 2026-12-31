@@ -2115,6 +2115,8 @@ export function createWin32Module(){
             const guestHeap = createGuestHeap({
                 allocator: createHeapAllocator({ ...arena, alignment, run: config?.run,
                     back: arenaBack, unback: arenaUnback, returning,
+                    isRead: (/** @type {number} */ from, /** @type {number} */ to)=>
+                        memory.isRead(from, to),
                     // A gone process's bytes under a block handed out, zeroed as
                     // fresh arena is; not before the machine has its memory.
                     clean: (/** @type {number} */ address, /** @type {number} */ length)=>{

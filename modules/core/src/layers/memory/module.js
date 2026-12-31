@@ -605,6 +605,13 @@ export function createMemoryModule(){
                     }
                 },
                 /**
+                 * Whether a page of [from, to) is lent and read in place still, so that
+                 * `unback` of it would wait for the reader.
+                 *
+                 * @param {number} from @param {number} to
+                 */
+                isRead: (from, to)=>live() && holds.isRead(from, to - from),
+                /**
                  * The program's word about its memory (the cpu layer's `hint`), a page
                  * of the range lent in place read out first where contents may go.
                  *

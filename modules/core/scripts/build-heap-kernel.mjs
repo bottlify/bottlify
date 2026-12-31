@@ -41,7 +41,8 @@ export const sourceDigest = ()=>createHash('sha256').update(readFileSync(SOURCE)
 /** Made ready for a shared memory. @param {Uint8Array} bytes */
 function shared(bytes){
     // Position-independent, it would import where its stack and its statics are.
-    const asked = WebAssembly.Module.imports(new WebAssembly.Module(bytes))
+    const asked = WebAssembly.Module.imports(new WebAssembly.Module(
+        /** @type {BufferSource} */ (bytes)))
         .map(({ name })=>name).join();
     if (asked !== IMPORTS || sectionsOf(bytes).some(({ id })=>id === DATA))
     {
