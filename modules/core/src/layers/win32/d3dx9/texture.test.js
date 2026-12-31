@@ -131,6 +131,24 @@ function rig(images = freshSpace('d3dx-images')){
             {
                 return 0x8876086c;
             }
+            if (slot === 34)
+            {
+                // Rectangles of one size, as a copy that is no stretch has them.
+                const [, , from4, , to4] = args;
+                const corner = (/** @type {number} */ rect)=>(rect === 0 ? [0, 0]
+                    : [view.getUint32(rect, true), view.getUint32(rect + 4, true)]);
+                const [left, top] = corner(from4);
+                const [toLeft, toTop] = corner(to4);
+                const width = from4 === 0 ? source.width : view.getUint32(from4 + 8, true) - left;
+                const height = from4 === 0 ? source.height : view.getUint32(from4 + 12, true) - top;
+                for (let row = 0; row < height; row++)
+                {
+                    const at = source.data + ((top + row) * source.width + left) * 4;
+                    memory.copyWithin(target.data + ((toTop + row) * target.width + toLeft) * 4,
+                        at, at + width * 4);
+                }
+                return target.takes === false ? 0x8876086c : 0;
+            }
             memory.copyWithin(target.data, source.data,
                 source.data + source.width * source.height * 4);
             return 0;
@@ -162,7 +180,8 @@ function rig(images = freshSpace('d3dx-images')){
         if (self.surface && slot === 12)
         {
             const [, desc] = args;
-            [self.format, 1, 0, self.pool, 0, 0, self.width, self.height]
+            // Of the default pool these are all render targets.
+            [self.format, 1, self.pool === 0 ? 1 : 0, self.pool, 0, 0, self.width, self.height]
                 .forEach((value, i)=>view.setUint32(desc + i * 4, value, true));
             return 0;
         }
@@ -405,14 +424,51 @@ for (const samples of [0, 4])
         const at = textures.get(dest).data;
         assert.deepEqual([...memory.subarray(at, at + 16)],
             [9, 10, 11, 12, 13, 14, 15, 16, 25, 26, 27, 28, 29, 30, 31, 32]);
-        assert.deepEqual(calls.map(([name])=>name), ['LockRect', 'GetDevice',
+        assert.deepEqual(calls.map(([name])=>name), ['GetDevice',
             'CreateOffscreenPlainSurface', 'GetRenderTargetData', ...samples === 0 ? []
                 : ['CreateRenderTarget', 'StretchRect', 'GetRenderTargetData', 'Release'],
             'LockRect', 'UnlockRect', 'Release', 'Release', 'LockRect', 'UnlockRect']);
-        assert.deepEqual(calls.at(2), ['CreateOffscreenPlainSurface', 4, 2, FMT.A8R8G8B8, 2]);
+        assert.deepEqual(calls.at(1), ['CreateOffscreenPlainSurface', 4, 2, FMT.A8R8G8B8, 2]);
         assert.deepEqual(diverged, []);
     });
 }
+
+test('between two render targets the device copies, and the program\'s memory sees none of it: the'
+    + ' texels are those the way through memory brings', async()=>{
+    const { textures, calls, diverged, loader, place, surface, memory } = rig();
+    const source = surface(4, 4, FMT.A8R8G8B8, 0);
+    memory.set(Array.from({ length: 64 }, (_, k)=>k + 1), textures.get(source).data);
+    const from = place([1, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0]);
+    const to = place([2, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0]);
+    /** @param {boolean} takes  whether the device takes the copy @param {number[]} rects */
+    const loaded = async(takes, ...rects)=>{
+        const dest = surface(4, 4, FMT.A8R8G8B8, 0);
+        textures.get(dest).takes = takes;
+        calls.length = 0;
+        assert.equal(await loader.loadSurface([dest, 0, rects[1], source, 0, rects[0],
+            1, 0]), 0);
+        const at = textures.get(dest).data;
+        return [...memory.subarray(at, at + 64)];
+    };
+    for (const rects of [[0, 0], [from, to]])
+    {
+        const copied = await loaded(true, ...rects);
+        assert.deepEqual(calls, [['GetDevice'], ['StretchRect'], ['Release']]);
+        assert.deepEqual(copied, await loaded(false, ...rects));
+        assert.ok(calls.some(([name])=>name === 'UpdateSurface'), 'the way through memory');
+    }
+    // Another size, another format and a colour to leave out are no copy of a device's.
+    for (const [format, rects, key] of /** @type {[number, number[], number][]} */ ([
+        [FMT.A8R8G8B8, [from, 0], 0], [FMT.X8R8G8B8, [0, 0], 0],
+        [FMT.A8R8G8B8, [0, 0], 0xff000000]]))
+    {
+        const dest = surface(4, 4, format, 0);
+        calls.length = 0;
+        assert.equal(await loader.loadSurface([dest, 0, rects[1], source, 0, rects[0], 1, key]), 0);
+        assert.ok(!calls.some(([name])=>name === 'StretchRect'), `${format} ${rects} ${key}`);
+    }
+    assert.deepEqual(diverged, []);
+});
 
 test('a surface neither locked nor copied is answered as its lock was, and said', async()=>{
     const { textures, diverged, loader, surface } = rig();
