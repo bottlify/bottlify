@@ -119,6 +119,8 @@ One scheme for both, in one Rust file each module includes.
    written late, no more submits than the JavaScript's. Its bytes may be 1.4 times the JavaScript's
    there (1.33 measured, 2.0 before equal uniform blocks were laid once): a run's uniforms are laid
    anew though the run before had the same, until step 5.
+   An occlusion query still costs a submit as it ends, for its count to be read: a program with five
+   a pass (`d3d9-scene-program.mjs`) has 10 submits and 22 passes a frame.
 4. **Next.** The Direct3D 9 module over the run's memory, its mirror unchanged: same pictures, same
    calls. Its buffers (`d3d9-core/buffers.rs`, up to 256 MiB of a wasm memory of its own) lie outside
    the bottle today. All it keeps for good - stack, uniforms, ring - is one place taken once as the
@@ -133,6 +135,9 @@ One scheme for both, in one Rust file each module includes.
    (Cork Master, one run on a Mac). JavaScript OpenGL in Doom 3 holds 8.7 MiB of the run's memory for
    good and 1 MiB in reserve (`demo_mc_underground`, graphics worker).
 8. The stand: a game on each, memory, uploads and frame time against the step before. Safari on a Mac.
+
+`tools/run/game.mjs --rust-graphics` is the one switch: this server puts both renderers in as it
+serves the sources. A build holds neither, and no page loads a byte of them.
 
 ## Measured side by side
 

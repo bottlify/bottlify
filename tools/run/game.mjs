@@ -287,7 +287,10 @@ function parse(argv){
         throw new Error('game: --rust-gl-page requires --rust-gl-direct without Steam');
     }
     const rustBytecode = argv.includes('--rust-d3d9-bytecode');
-    const rustD3d9 = argv.includes('--rust-d3d9');
+    // One switch for the graphics in Rust; the two it turns on are for a tool that wants one.
+    const rustGraphics = argv.includes('--rust-graphics');
+    const rustD3d9 = rustGraphics || argv.includes('--rust-d3d9');
+    const rustGl = rustGraphics || argv.includes('--rust-gl');
     const rustD3d9Page = argv.includes('--rust-d3d9-page');
     if (rustD3d9Page && (!rustD3d9
         || argv.includes('--steam-ticket') || argv.includes('--steam')))
@@ -302,9 +305,10 @@ function parse(argv){
             + ' and a real GPU, without --rust-d3d9-bytecode');
     }
     const rustTest = rustBytecode || rustD3d9;
-    if (rustTest && ['--as-shipped', '--rust-gl', '--rust-gl-direct'].some(v=>argv.includes(v)))
+    if (rustTest && (['--as-shipped', '--rust-gl-direct'].some(v=>argv.includes(v))
+        || (rustBytecode && rustGl)))
     {
-        throw new Error('game: choose one D3D9, OpenGL or as-shipped test mode');
+        throw new Error('game: the Rust Direct3D 9 goes with --rust-gl alone');
     }
     const compactGl = argv.includes('--rust-gl-compact');
     if (compactGl && !argv.includes('--rust-gl-page'))
@@ -321,12 +325,12 @@ function parse(argv){
         && argv.includes('--rust-gl-direct')
         && !argv.includes('--turns') && !argv.includes('--run-seconds');
     if (argv.includes('--rust-gl-direct') && (!argv.includes('--worker')
-        || argv.includes('--graphics-worker') || argv.includes('--rust-gl')
+        || argv.includes('--graphics-worker') || rustGl
         || !argv.includes('--coi') || argv.includes('--fake-gpu') || argv.includes('--as-shipped')))
     {
         throw new Error('game: --rust-gl-direct requires --worker --coi and an in-thread GPU');
     }
-    if (argv.includes('--rust-gl') && (!argv.includes('--graphics-worker')
+    if (rustGl && (!argv.includes('--worker') || !argv.includes('--graphics-worker')
         || !argv.includes('--coi') || argv.includes('--fake-gpu') || argv.includes('--as-shipped')))
     {
         throw new Error('game: --rust-gl requires --worker --graphics-worker --coi and a real GPU');
@@ -842,7 +846,7 @@ function parse(argv){
         // It has the canvas and shows there, as the player's does; on SwiftShader, which
         // loses `mapAsync` beside a canvas but for some flags, its frames are sent back as
         // bytes. `canvas`, `bitmap` or `pixels` after the flag names the way.
-        rustGl: argv.includes('--rust-gl') || argv.includes('--rust-gl-direct'),
+        rustGl: rustGl || argv.includes('--rust-gl-direct'),
         yieldMs, compactGl,
         rustGlPage: argv.includes('--rust-gl-page'),
         directGl: argv.includes('--rust-gl-direct'),
@@ -2690,6 +2694,42 @@ function describe(result, context, calls, symbols){
 }
 
 /**
+ * Several sets of the test server's hooks as one: a script goes through each, a request is
+ * answered by the first that knows it.
+ *
+ * @param {{ script?: (path: string, code: string) => string,
+ *     answer?: (url: URL, body: string | null) => any }[]} sets
+ */
+function hooked(sets){
+    const [scripts, answers] = [sets.flatMap(({ script })=>script ?? []),
+        sets.flatMap(({ answer })=>answer ?? [])];
+    return {
+        ...scripts.length === 0 ? {} : {
+            /** @param {string} path @param {string} code */
+            script(path, code){
+                for (const script of scripts)
+                {
+                    code = script(path, code);
+                }
+                return code;
+            } },
+        ...answers.length === 0 ? {} : {
+            /** @param {URL} url @param {string | null} body */
+            answer(url, body){
+                for (const answer of answers)
+                {
+                    const found = answer(url, body);
+                    if (found)
+                    {
+                        return found;
+                    }
+                }
+                return null;
+            } },
+    };
+}
+
+/**
  * Runs the scenario end to end.
  *
  * @param {ReturnType<typeof parse>} options
@@ -2775,11 +2815,11 @@ export async function game(options){
     let automatic = '';
     const compactDir = join(entryDirectory, 'compact');
     const server = await serveStatic({
-        ...options.rustD3d9
+        ...hooked([options.rustD3d9
             ? (await import('./rust-d3d9-live.mjs')).workerHooks(()=>automatic) : {},
-        ...options.rustBytecode ? (await import('./rust-d3d9-bytecode.mjs')).bytecodeHooks : {},
-        ...options.asShipped ? { script: shippedScript } : {},
-        ...options.rustGl ? {
+        options.rustBytecode ? (await import('./rust-d3d9-bytecode.mjs')).bytecodeHooks : {},
+        options.asShipped ? { script: shippedScript } : {},
+        options.rustGl ? {
             script(path, code){
                 if (options.compactGl && path.endsWith('/test/page/game/harness.js'))
                 {
@@ -2862,7 +2902,7 @@ export async function game(options){
                 console.log('[Rust GL]', body.slice(0, 1500).replace(/[\r\n]/g, ' '));
                 return { json: true };
             },
-        } : {},
+        } : {}]),
         sandboxDir: PACKAGE_DIR,
         srcDir: join(PACKAGE_DIR, 'src'),
         extra: [

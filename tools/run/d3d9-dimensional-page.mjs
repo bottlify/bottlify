@@ -262,7 +262,7 @@ export async function run(batchSubmits, reference, extra, linear){
                     const i = (/** @type {any} */ (axis)+j)%3;
                     modes[i] = [4, 5, 3][j];
                     uvw[i] = [k, -.375, 1.125][j];
-                    index[i] = [/** @type {any} */ (k)<.5?0:3, 1, 3][j];
+                    index[i] = [(k ?? 0)<.5?0:3, 1, 3][j];
                 }
                 c = /** @type {any} */
                     (k)<0||/** @type {any} */ (k)>1?[70, 55, 30]
