@@ -67,6 +67,7 @@ pub struct Encoder {
     bytes: u32,
     submitted: bool,
     batch_indices: bool,
+    append_indices: bool,
     recent: [Range; 8192],
     hits: u32,
     missed: u32,
@@ -97,10 +98,15 @@ pub extern "C" fn encoder_size() -> u32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn encoder_init(e: *mut Encoder, batch_indices: bool) {
+pub unsafe extern "C" fn encoder_init(
+    e: *mut Encoder,
+    batch_indices: bool,
+    append_indices: bool,
+) {
     e.write_bytes(0, 1);
     (*e).submitted = true;
     (*e).batch_indices = batch_indices;
+    (*e).append_indices = append_indices;
     (*e).pixels.init();
     (*e).reset();
 }
@@ -180,7 +186,9 @@ pub(super) fn reclaim_indices(e: &mut Encoder, keep: u32) {
 
 // The streaming index arena is append-only until a wrap or presentation.
 // Chromium can take the entire suffix just before queue submission. WebKit
-// validates at encode time and needs the data before drawing. Never change
+// validates at encode time and needs the data before drawing: what is new is
+// written past all that draws of this frame read, or, where that is not known
+// to be right (`append_indices`), the frame so far goes first. Never change
 // native element buffers here: their contents can be overwritten mid-frame.
 #[no_mangle]
 pub unsafe extern "C" fn stage_indices(e: &mut Encoder, count: u32) -> bool {
@@ -189,7 +197,7 @@ pub unsafe extern "C" fn stage_indices(e: &mut Encoder, count: u32) -> bool {
     }
     let bytes = count * 4;
     if !e.batch_indices && bytes > e.uploaded {
-        if e.used != 0 {
+        if e.used != 0 && !e.append_indices {
             return false;
         }
         emit(27, core::ptr::null(), e.uploaded, bytes - e.uploaded);

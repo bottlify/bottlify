@@ -95,6 +95,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { deviceLoss } from '../webgpu/loss.js';
 import { trackDevice } from '../webgpu/ledger.js';
+import { countWork } from '../webgpu/internal/gpu-work.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
@@ -317,6 +318,8 @@ export function serveGraphics(scope, deps){
     let lostWith = null;
     /** What the device holds, weighed (`ledger.js`). @type {ReturnType<typeof trackDevice> | null} */
     let ledger = null;
+    /** What it was asked to do. @type {(() => string) | null} */
+    let workDone = null;
     /** What the backend's dynamic buffers hold (`dynamicHeld`). @type {(() => any) | null} */
     let heldBy = null;
     /** What the backend's bind-group cache holds (`bindGroups`). @type {(() => any) | null} */
@@ -838,6 +841,7 @@ export function serveGraphics(scope, deps){
         const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
+        workDone = countWork(device);
         const unwatched = watchDevice(device, name=>{
             for (let k = 0; k < watches.length; k++)
             {
@@ -1192,6 +1196,7 @@ export function serveGraphics(scope, deps){
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 // cold: for a report.
                 drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
+                work: workDone && `${screenOn.figures()?.shown ?? 0} frames shown, ${workDone()}`,
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 longPass: longPassesBy?.() ?? null,

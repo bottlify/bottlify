@@ -104,6 +104,7 @@ async function measure(frames, say){
         }
         for (let k = 0; k < (how.half ? DRAWS / 2 : DRAWS); k++)
         {
+            how.before?.(k);
             pass.drawIndexed(PER_DRAW, 1, at / 4 + k * PER_DRAW);
         }
         pass.end();
@@ -217,6 +218,13 @@ async function measure(frames, say){
                 await smallDrawn(buffer);
                 queue.writeBuffer(buffer, 0, whole);
                 queue.submit([encoded(buffer, 0)]);
+            } },
+        // The OpenGL in Rust gives a frame's indices as they come.
+        { name: 'f) as e, each draw\'s indices written right before it, in the one open pass',
+            frame: async buffer=>{
+                await smallDrawn(buffer);
+                queue.submit([encoded(buffer, 0, { before: k=>queue.writeBuffer(buffer,
+                    k * PER_DRAW * 4, whole, k * PER_DRAW, PER_DRAW) })]);
             } },
     ];
     const rows = [];

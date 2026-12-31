@@ -424,6 +424,8 @@ Reading it:
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
 - Which renderer draws: `drawnBy` on the graphics line, `opengl in Rust: 1`, by the roots each was
   made for; `graphics.rust` asked for and not there means it did not reach the engine or did not load.
+- What the GPU is asked to do: `gpuWork`, frames, passes, submits and writes from the start (take two reports
+  and their difference), and why a frame's commands went before its end, each a pass more.
 - What the GPU holds for the run: `gpuHeld` on the graphics line, in a shipped bundle too - the
   textures and buffers alive, by who holds them, by format (what the program asked for `>` what it
   is kept in), by shape and by kind of buffer. The canvas's own textures are the browser's.
@@ -627,7 +629,8 @@ in a worker. The two rows named CHECK say whether it can answer. WebGPU allows e
 so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d and in e, a larger
 mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
 before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
-stop once Safari is right in e.
+stop once Safari is right in e. In f each draw's indices are written right before it in one pass, as
+the OpenGL in Rust gives them: Safari not measured yet.
 
 ## `../webkit-probe/stencil-reference.html`: does a long pass keep its stencil reference
 
