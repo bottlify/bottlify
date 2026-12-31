@@ -21,7 +21,7 @@ cache are theirs in part. The Sims 2 is not counted: it does not run on the stan
 | room by powers of two (`buddy`) | 1.2 | 4 300 | never |
 | frames and their table | 0.7 | 85 500 | the disk, for a page that is not there |
 | pages | 0.5 | 8 300 | the memory's growth |
-| owners, names, quiet reads (`shared`, `identity`, `quiet`) | 0.7 | 109 500 | never, but for one notify |
+| owners, names, quiet reads (`shared`, `identity`, `quiet`) | 0.7 | 110 200 | never, but for one notify |
 | figures (`table`, `seqlock`) | 0.2 | 177 600 | never |
 | copies within a run (`same-memory`) | under 0.1 | 209 900 | never: 23 000 copies a second, nine calls each |
 | all of Cellar | 11.3 | 750 000 | |
