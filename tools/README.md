@@ -341,6 +341,20 @@ heap 0x7fe6e36ac0f8: 2 collections, 1 full; 0.6 MB of cells alive at the last fu
 no losses
 ```
 
+**What one run can tell.** Eight runs of one build, Doom 3's `game/demo_mars_city2`, five minutes, WebKitGTK 2.52.6, an 8 GB machine's rule (`JSC_forceRAMSize=8589934592`) and a pressure limit of 1.5 GB:
+
+| of the run | from - to | spread (standard deviation) | runs an arm to see 10 % |
+| --- | --- | --- | --- |
+| the tab after 200 s | 1,073 - 1,293 MB | 7 % | 9 |
+| the tab's peak | 1,230 - 1,576 MB | 7 % | 8 |
+| frames a second | 18.2 - 29.6 | 14 % | 32 |
+| machine code | 123 - 164 MB | 10 % | 17 |
+| the modules' bytes | 24.8 - 26.8 MB | 2 % | 1 |
+
+So a pair of runs says nothing of the tab or the frames under some 15 %. The bottle's pages, the modules' bytes, what was lost and how many collections there were are the same from run to run and may be judged by one.
+
+**Machine code by kind.** `mkdir -p /tmp/jd`, then `JSC_useJITDump=1 JSC_jitDumpDirectory=/tmp/jd` before the same command: the largest file there is the page's, a perf jitdump whose names begin with the kind (`JSC-Baseline`, `JSC-DFG`, `JSC-FTL`, `JSC-WasmBBQ`, `JSC-WasmOMG`). It holds all that was made, and nothing of what was freed: what is held now is the `code` of the tool's `regions` line.
+
 From `node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --gc, Doom 3's demo in its first level, a bottle of 512 MB, WebKitGTK 2.52.6, the minified dist of 549f04d74 with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-25; the page answered after the tool had stopped waiting for its wasm, which it now waits longer for`. Until 2026-12-25 every run had the SIMD interpreter on, now --simd-interpreted: figures from before are to be compared with runs that ask for it. The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. A byte of wasm held costs the tab some 3.9 in a game (webkit-holds.mjs), 2.6 compiled and never run, 7.5 where all of it is hot. The program's memory is told apart: a page of zeros in it costs what any page does, and WebKit writes them itself over all that a memory grows by. With --gc a heap is a thread: the log has a line for a collection that was, none for one that does not come, so what was made since the last is in neither figure: the engine puts a collection off by the length of every buffer alive. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, a disk's speed (its files are the tool's, hundreds of times slower than Chrome's own), and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside.
 
 ### Whose is the memory of a program's tab in WebKit, by the function that asked for it: our JavaScript, its compilers, wasm's records, machine code?
