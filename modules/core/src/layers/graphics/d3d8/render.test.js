@@ -2386,10 +2386,11 @@ test('recorded: a clear of only the viewport leaves the rest of the target alone
  * what the GPU was given for both.
  *
  * @param {number[]} order  the strip's four indices
- * @param {{ flat?: boolean }} [how]
+ * @param {{ flat?: boolean, base?: number, vertices?: number,
+ *     divergence?: (api: string, detail: string) => void }} [how]
  */
 async function indexedStrip(order, how = {}){
-    const h = harness();
+    const h = harness({ divergence: how.divergence });
     const { device, gpu } = h;
     /** @type {{ buffer?: any }} */
     const vertices = {};
@@ -2411,8 +2412,9 @@ async function indexedStrip(order, how = {}){
         assert.equal(device.SetRenderState(D3DRS.SHADEMODE, 1), D3D_OK);
     }
     assert.equal(device.SetStreamSource(0, vertices.buffer, 20), D3D_OK);
-    assert.equal(device.SetIndices(indices.buffer, 7), D3D_OK);
-    assert.equal(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, 4, 0, 2), D3D_OK);
+    assert.equal(device.SetIndices(indices.buffer, how.base ?? 7), D3D_OK);
+    assert.equal(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, how.vertices ?? 4, 0, 2),
+        D3D_OK);
     assert.equal(device.DrawIndexedPrimitive(D3DPT.TRIANGLELIST, 0, 3, 1, 1), D3D_OK);
     assert.equal(device.EndScene(), D3D_OK);
     await h.present();
@@ -2439,6 +2441,20 @@ test('recorded: an indexed strip is drawn as a strip from the program\'s own ind
     assert.deepEqual(primitives.map((/** @type {any} */ p)=>[p.topology, p.stripIndexFormat]),
         [['triangle-strip', 'uint16'], ['triangle-list', undefined]],
         'a strip pipeline built for the index format');
+});
+
+test('a draw with an index past the end of its vertices is told of once, and one whose range alone'
+    + ' goes past is not', async()=>{
+    // Seven added to each index of four vertices; then none, and a range of nine claimed.
+    for (const [base, vertices, told] of [[7, 4, 1], [0, 4, 0], [0, 9, 0]])
+    {
+        /** @type {string[]} */
+        const said = [];
+        await indexedStrip([3, 2, 1, 0], { base, vertices, divergence: (_api, detail)=>
+            void said.push(detail) });
+        assert.equal(said.filter(detail=>/index past the end/.test(detail)).length, told,
+            `base ${base}, ${vertices} vertices: ${said}`);
+    }
 });
 
 test('recorded: an indexed strip WebGPU would cut, or one flat-shaded, is still a list', async()=>{
