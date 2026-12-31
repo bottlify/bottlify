@@ -18,6 +18,7 @@ import { IN_PIECES, IN_PLACE } from '@bottlify/cellar';
 import { wholeAddress } from '../../../system/address.js';
 import { putBytes } from '../../../system/byte-source.js';
 import { writeMade } from '../../../system/port.js';
+import { ByPlace } from './by-place.js';
 import { HANDED } from '../internal/handed.js';
 
 /**
@@ -61,67 +62,32 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
     /** Which of them the device took in, by the place of their start. @type {boolean[]} */
     const unlentIn = [];
     /**
-     * What was written and could not be lent ahead of the call that reads it, a start and an end
-     * each: read in place, at whichever call, until the device took it in.
-     *
-     * @type {number[]}
+     * The lends of `taken` by where they lie, and what was written and could not be lent ahead of
+     * the call that reads it, read in place, at whichever call, until the device took it in: a
+     * level's first frame has thousands of either.
      */
-    const owes = [];
-    let owesCount = 0;
+    const lent = new ByPlace();
+    const owes = new ByPlace();
     /** Those of the record being read. @type {number[]} */
     const owedNow = [];
     let owedCount = 0;
-    /** As `covers`, for them: a level loaded under a full stash owes thousands. */
-    const owesOver = new Uint32Array(COVERS);
-    /** @param {number} from @param {number} to @param {1 | -1} by */
-    const coverOwed = (from, to, by)=>{
-        const last = Math.floor((to - 1) / FRAME);
-        for (let frame = Math.floor(from / FRAME); frame <= last; frame++)
-        {
-            owesOver[frame % COVERS] += by;
-        }
-    };
-    /** @param {number} from @param {number} to */
-    const mayOwe = (from, to)=>{
-        const last = Math.floor((to - 1) / FRAME);
-        for (let frame = Math.floor(from / FRAME); frame <= last; frame++)
-        {
-            if (owesOver[frame % COVERS] > 0)
-            {
-                return true;
-            }
-        }
-        return false;
-    };
     /** @param {number} from @param {number} to */
     const owe = (from, to)=>{
-        owes[owesCount++] = from;
-        owes[owesCount++] = to;
-        coverOwed(from, to, 1);
+        // cold: only of what could not be lent.
+        owes.add({ address: from, length: to - from });
     };
     /**
      * The bytes from `from` to `to` owed no more: taken in, or another object's now. Asked only
-     * where some are (`owesCount`): past 2 GiB each address handed over is a number on the heap.
+     * where some are (`owes.size`): past 2 GiB each address handed over is a number on the heap.
      *
      * @param {number} from @param {number} to
      */
     const oweNoMore = (from, to)=>{
-        if (!mayOwe(from, to))
+        for (let one = owes.first(from, to); one !== null; one = owes.first(from, to))
         {
-            return;
-        }
-        for (let k = owesCount - 2; k >= 0; k -= 2)
-        {
-            const start = owes[k];
-            const end = owes[k + 1];
-            if (start >= to || end <= from)
-            {
-                continue;
-            }
-            coverOwed(start, end, -1);
-            owes[k] = owes[owesCount - 2];
-            owes[k + 1] = owes[owesCount - 1];
-            owesCount -= 2;
+            const start = one.address;
+            const end = start + one.length;
+            owes.remove(one);
             start < from && owe(start, from);
             end > to && owe(to, end);
         }
@@ -205,6 +171,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
     /** Lend `one` counted into `covers`, or out of it.
      * @param {typeof taken[number]} one @param {1 | -1} by */
     const cover = (one, by)=>{
+        by > 0 ? lent.add(one) : lent.remove(one);
         const last = Math.floor((one.address + one.length - 1) / FRAME);
         for (let frame = Math.floor(one.address / FRAME); frame <= last; frame++)
         {
@@ -319,7 +286,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
     const tookIn = (base, length)=>{
         const from = wholeAddress(base);
         const to = from + length;
-        owesCount > 0 && oweNoMore(from, to);
+        owes.size > 0 && oweNoMore(from, to);
         if (!mayReach(Math.floor(from / FRAME), Math.floor((to - 1) / FRAME)))
         {
             return;
@@ -586,16 +553,12 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
      * @param {number} at @param {number} end
      */
     const handedTo = (at, end)=>{
-        let next = end;
-        for (let t = takenCount - 1; t >= 0; t--)
+        const given = lent.reach(at, end);
+        if (given > 0)
         {
-            const one = taken[t];
-            if (one.address <= at && one.address + one.length > at)
-            {
-                return Math.min(end, one.address + one.length);
-            }
-            next = one.address > at ? Math.min(next, one.address) : next;
+            return given;
         }
+        let next = -given;
         for (let k = 0; k < unlentCount; k += 2)
         {
             if (unlent[k] <= at && unlent[k + 1] > at)
@@ -604,16 +567,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
             }
             next = unlent[k] > at ? Math.min(next, unlent[k]) : next;
         }
-        const owed = owesCount > 0 && mayOwe(at, end) ? owesCount : 0;
-        for (let k = 0; k < owed; k += 2)
-        {
-            if (owes[k] <= at && owes[k + 1] > at)
-            {
-                return Math.min(end, owes[k + 1]);
-            }
-            next = owes[k] > at ? Math.min(next, owes[k]) : next;
-        }
-        return -next;
+        return owes.reach(at, next);
     };
 
     /**
@@ -731,7 +685,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
             const from = wholeAddress(address);
             asked[0] = from;
             asked[1] = from + length;
-            owesCount > 0 && oweNoMore(from, from + length);
+            owes.size > 0 && oweNoMore(from, from + length);
             endWhere(aheadReaches);
         },
         /**
@@ -749,18 +703,21 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
             }
             let from = at;
             let to = at + length;
-            for (let t = 0; t < takenCount; t++)
+            if (lent.first(at, to) !== null)
             {
-                const one = taken[t];
-                if (one.ahead && one.address < to && one.address + one.length > from)
+                for (let t = 0; t < takenCount; t++)
                 {
-                    from = Math.min(from, one.address);
-                    to = Math.max(to, one.address + one.length);
+                    const one = taken[t];
+                    if (one.ahead && one.address < to && one.address + one.length > from)
+                    {
+                        from = Math.min(from, one.address);
+                        to = Math.max(to, one.address + one.length);
+                    }
                 }
+                asked[0] = at;
+                asked[1] = at + length;
+                endWhere(aheadReaches);
             }
-            asked[0] = at;
-            asked[1] = at + length;
-            endWhere(aheadReaches);
             oweNoMore(from, to);
             owe(from, to);
             owedNow[owedCount++] = from;
@@ -786,11 +743,15 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
         ahead(lend, address, length){
             const at = wholeAddress(address);
             markLend(lend, at, length);
+            const over = lent.first(at, at + length) !== null;
             add(lend, at, length, true);
-            // One wholly under newer ones is given back, not left holding its slot and its copy.
-            asked[0] = at;
-            asked[1] = at + length;
-            endWhere(aheadHidden);
+            if (over)
+            {
+                // One wholly under newer ones is given back, not left holding its slot and copy.
+                asked[0] = at;
+                asked[1] = at + length;
+                endWhere(aheadHidden);
+            }
         },
         /**
          * A range the call about to be played reads in place, not lent: it was fenced.
@@ -883,11 +844,12 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
             const end = address + length;
             let held = false;
             let missing = false;
-            for (let at = address; at < end; at = Math.abs(handedTo(at, end)))
+            for (let at = address; at < end;)
             {
-                const covered = handedTo(at, end) > 0;
-                held ||= covered;
-                missing ||= !covered;
+                const next = handedTo(at, end);
+                held ||= next > 0;
+                missing ||= next < 0;
+                at = Math.abs(next);
             }
             return !missing ? HANDED.ALL : held ? HANDED.PART : HANDED.NONE;
         },

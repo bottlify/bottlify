@@ -116,9 +116,11 @@ const turns = async(count = 8)=>{
  * A guest memory: one block of RAM, in a run's memory beside a lending where one
  * is lent from, with allocations handed out from its start the same way on every run.
  *
- * @param {boolean} lend
+ * @param {boolean} lend @param {boolean} [reuse] @param {boolean} [putOut]
+ * @param {boolean} [packed]  a block right after another, as a heap lays large ones: with no room
+ *     between, a look past the end of one is a look at the next
  */
-async function guestMemory(lend, reuse = false, putOut = false){
+async function guestMemory(lend, reuse = false, putOut = false, packed = false){
     const shared = lend ? await sharedGuest({ ramBytes: RAM_SIZE, base: RAM_BASE,
         lost: detail=>assert.fail(detail) }) : null;
     const ram = shared?.ram ?? new Uint8Array(RAM_SIZE);
@@ -169,7 +171,8 @@ async function guestMemory(lend, reuse = false, putOut = false){
         lastWrite: shared?.lastWrite,
         /** @param {number} bytes */
         allocate: bytes=>{
-            const size = ((Math.max(bytes, 1) + 0xff) & ~0xff) + 0x100;
+            const size = packed ? Math.max(bytes, 1) + 15 & ~15
+                : ((Math.max(bytes, 1) + 0xff) & ~0xff) + 0x100;
             // As a heap does: a block given back that is large enough.
             const again = reuse ? free.findIndex(block=>block.size >= size) : -1;
             if (again >= 0)
@@ -255,8 +258,9 @@ const createSampler = descriptor=>({ kind: 'sampler', id: `sampler-${JSON.string
 async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
     const lend = way !== 'direct';
-    const { reuse = false, putOut = false, refuses = 0, unsaid = false } = /** @type {any} */ (caps);
-    const memory = await guestMemory(lend, reuse, putOut);
+    const { reuse = false, putOut = false, refuses = 0, unsaid = false,
+        packed = false } = /** @type {any} */ (caps);
+    const memory = await guestMemory(lend, reuse, putOut, packed);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
     // copies have landed: the bytes its draws read.
@@ -4901,7 +4905,46 @@ test('Direct3D 9: textures hold the same whichever lends were refused, by seeds'
     // Nothing is out on the disk then: a range that could not be lent is read where it lies.
     for (let seed = 1; seed <= 40; seed++)
     {
-        await sameTextures(seed, { refuses: 1 + seed % 4 });
+        await sameTextures(seed, { refuses: 1 + seed % 4, packed: seed % 2 === 0 });
+    }
+});
+
+test('a refused lend takes up what it is of alone: a texture right before it in memory waits for'
+    + ' its own draw, and is not said to be lost', async()=>{
+    for (const way of ['held', 'ring'])
+    {
+        const run = runner(await rig(9, way, { refuses: 1, packed: true }));
+        const stop = serveWhileWaiting(run.on.meanwhile);
+        try
+        {
+            const { device, vertices, indices } = await device9(run);
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            const options = { size: 256, levels: 1, format: D3DFMT.A8R8G8B8 };
+            const made = [];
+            for (let k = 0; k < 4; k++)
+            {
+                made.push(await makeTexture(run, device, `t${k}`, { ...options, seed: k + 1 }));
+            }
+            const drawn = ()=>run.on.textures.filter(texture=>heldBy(texture).length > 0).length;
+            await run.call('BeginScene', ()=>device.BeginScene());
+            for (const [at, k] of [3, 2, 0, 1].entries())
+            {
+                await drawQuad9(run, device, `draw ${k}`, made[k], 0);
+                await turns(4);
+                assert.equal(drawn(), at + 1, `${way}: ${k} alone went up`);
+            }
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+        }
+        finally
+        {
+            stop();
+        }
+        await turns(12);
+        run.on.close();
+        assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
     }
 });
 

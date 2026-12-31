@@ -1445,6 +1445,7 @@
   "core/src/layers/graphics/opengl/wgl-bitmap.js",
   "core/src/layers/graphics/opengl/wgl.js",
   "core/src/layers/graphics/parts/opengl.js",
+  "core/src/layers/graphics/remote/by-place.js",
   "core/src/layers/graphics/remote/counted.js",
   "core/src/layers/graphics/remote/draw-check.js",
   "core/src/layers/graphics/remote/fence.js",

@@ -29,7 +29,7 @@ test('an engine\'s own defaults stand under what a host asks, and no other engin
     assert.deepEqual([{}, { engine: 'V8' }, { engine: 'JavaScriptCore' }]
         .map(config=>runtimeSettings(config).relinkAfter), [160, 160, 0], 'no relink there');
     assert.deepEqual([{}, { engine: 'V8' }, { engine: 'JavaScriptCore' }]
-        .map(config=>runtimeSettings(config).coldShare), [0.75, 0.75, 0], 'nor any thinned');
+        .map(config=>runtimeSettings(config).coldShare), [0, 0, 0], 'none thinned unasked');
 });
 
 test('a region has no more blocks than its engine\'s bound, and is stored for that', async()=>{

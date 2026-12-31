@@ -129,12 +129,10 @@ export class DirtyLevels {
         this.#unsent[place] = false;
     }
 
-    /** All written so far is on the GPU, and each stays to be looked at by the draw to come. */
-    sent(){
-        for (let place = 0; place < this.#how.length; place++)
-        {
-            this.#unsent[place] &&= this.#how[place] === CLEAN;
-        }
+    /** What is written of it is on the GPU, and it stays to be looked at by the draw to come.
+     * @param {number} place */
+    sent(place){
+        this.#unsent[place] = false;
     }
 
     clear(){
