@@ -46,10 +46,19 @@ function spend(on, from){
         on.ms[1] = took;
     }
 }
-/** Its line of a report. */
-export const spentLine = ()=>[RECORDS, TAKEN, TRANSLATED, PIPELINES, BACK, TARGETS]
-    .map(({ name, calls, ms: [ms, worst] })=>
-        `${name} ${calls} in ${Math.round(ms)} ms, the longest ${worst.toFixed(1)}`).join('; ');
+/** What ended a pass before its frame did, how often: each costs a tiled GPU the load and the
+ * store of its targets. @type {Map<string, number>} */
+const CUTS = new Map();
+/** What each device of the thread holds, said when asked. @type {Set<() => string>} */
+const HELD = new Set();
+/** Their line of a report. */
+export const spentLine = ()=>[
+    ...[RECORDS, TAKEN, TRANSLATED, PIPELINES, BACK, TARGETS].map(
+        ({ name, calls, ms: [ms, worst] })=>`${name} ${calls} in ${Math.round(ms)} ms, `
+            + `the longest ${worst.toFixed(1)}`),
+    `passes ended by: ${[...CUTS].sort((a, b)=>b[1] - a[1])
+        .map(([why, count])=>`${why} ${count}`).join(', ') || 'none'}`,
+    ...[...HELD].map(held=>held())].join('; ');
 
 /** What each of the two gathered writes holds at most. */
 const LANE = 1 << 18;
@@ -254,7 +263,7 @@ export function createProbeSync(device, compiledModule, width, height,
     function written(surface, discard){
         if (front.shows(surface))
         {
-            finishPass();
+            finishPass('the picture shown is drawn over');
         }
         if (writing(surface, discard))
         {
@@ -262,10 +271,12 @@ export function createProbeSync(device, compiledModule, width, height,
         }
     }
     const drawState = passState(stats);
+    const held = ()=>images.held();
+    HELD.add(held);
     const queries = queryAdapter(device, options);
     const images = imageAdapter(device, core, stats, options, texture, depth, checked, unsigned,
         drain, regenerate, ()=>{
-            finishPass();
+            finishPass('an image copied or made');
             return encoder;
         }, stageTexels);
     /** @param {number} slot @param {any} bytes @param {any} index */
@@ -443,7 +454,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 if (packed && !(usages[slot] & GPUBufferUsage.INDEX)
                     && roomFor(bytes))
                 {
-                    finishPass();
+                    finishPass('vertices written past the room for copies');
                     stage(encoder, slot, offset, ptr, bytes);
                     staged[slot] = serial;
                     return 2;
@@ -533,7 +544,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             used = at + bytes;
         }
-        finishPass();
+        finishPass('texels written that a draw reads');
         encoder.copyBufferToTexture({ buffer: own ?? arena, offset: at, bytesPerRow: row,
             rowsPerImage: rows }, { ...to, origin: [...to.origin] }, [...size]);
         stats.stagedWrites++;
@@ -913,7 +924,7 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {any} z @param {any} sampled
      */
     function depthSnapshot(z, sampled){
-        finishPass();
+        finishPass('its own depth read');
         const w = Math.max(1, z.gpu.width >> z.level);
         const h = Math.max(1, z.gpu.height >> z.level);
         const { gpu, view } = temporary(w, h, z.gpu.format, -2);
@@ -1028,7 +1039,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 {
                     continue;
                 }
-                finishPass();
+                finishPass('its own target read');
                 if (targets.colors[i] === t)
                 {
                     const w = Math.max(1, t.gpu.width >> t.level);
@@ -1039,9 +1050,11 @@ export function createProbeSync(device, compiledModule, width, height,
             }
         }
     }
-    function finishPass(){
+    /** @param {string} why */
+    function finishPass(why){
         if (pass)
         {
+            CUTS.set(why, (CUTS.get(why) ?? 0) + 1);
             drawState.begin(null);
             queries.finish(pass, encoder);
             if (active?.copies)
@@ -1060,7 +1073,7 @@ export function createProbeSync(device, compiledModule, width, height,
     let mips;
     /** @param {any} t @param {any} linear */
     function regenerate(t, linear){
-        finishPass();
+        finishPass('levels made of a level');
         if (!mips)
         {
             const code = utf8.decode(new Uint8Array(core.memory.buffer,
@@ -1122,7 +1135,7 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {number} dh @param {number} mode @param {number} uniform
      */
     function stretch(src, dst, sx, sy, sw, sh, dx, dy, dw, dh, mode, uniform){
-        finishPass();
+        finishPass('StretchRect');
         releaseBindings();
         let from = images.copySource(src >>> 0);
         const to = images.surface(dst >>> 0);
@@ -1252,7 +1265,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return active;
         }
-        finishPass();
+        finishPass('other targets');
         releaseBindings();
         const primary = images.surface(id, false);
         let count = primary.none ? 0 : 1;
@@ -1298,7 +1311,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         if (pass && depthAttachment.depthReadOnly)
         {
-            finishPass();
+            finishPass('depth written after it was read alone');
         }
         if (!pass)
         {
@@ -1369,7 +1382,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return; // A NULL color target without depth has no WebGPU attachments.
         }
-        finishPass();
+        finishPass('Clear');
         // The first pass of every draw or clear passes here, including
         // partial clears. A staged attachment copies back to the real one.
         for (let i = 0; i < slots.length; i++)
@@ -1585,10 +1598,13 @@ export function createProbeSync(device, compiledModule, width, height,
         const snapshot = aliasesDepth && !readOnly ? depthSnapshot(targets.z, sampled) : null;
         // Keep passes below WebKit's stencil reset at indexed draw 511 (see
         // webgpu/internal/long-pass.js). A reference of 0 is what it resets to.
-        if (pass && ((passDraws >= 480 && drawState.referenced())
-            || (targets.z && depthAttachment.depthReadOnly !== readOnly)))
+        if (pass && targets.z && depthAttachment.depthReadOnly !== readOnly)
         {
-            finishPass();
+            finishPass('depth read alone, or not');
+        }
+        if (pass && passDraws >= 480 && drawState.referenced())
+        {
+            finishPass('480 draws by a stencil reference');
         }
         if (!pass)
         {
@@ -1693,6 +1709,23 @@ export function createProbeSync(device, compiledModule, width, height,
         passDraws++;
         stats.draws++;
     }
+    /** Why a pass does not go on over the next run, in a report's words. */
+    function whyNotOn(){
+        if (!packed)
+        {
+            return 'a submit for every run';
+        }
+        if (active?.copies)
+        {
+            return 'targets of unequal sizes';
+        }
+        if (directUp)
+        {
+            return 'vertices given outside';
+        }
+        return queries.counting() || queries.pending() ? 'an occlusion query'
+            : 'a texture to refresh';
+    }
     function submit(){
         // A pass goes on over the runs of calls, as every pass begun costs a tiled GPU the load
         // and the store of its targets. Arena offsets stay disjoint until submission; what
@@ -1702,7 +1735,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return;
         }
-        finishPass();
+        finishPass(whyNotOn());
         releaseBindings();
         if (managed && state[managed])
         {
@@ -1733,7 +1766,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return;
         }
-        finishPass();
+        finishPass('the submit');
         releaseBindings();
         writeAppends();
         if (used)
@@ -2325,7 +2358,7 @@ export function createProbeSync(device, compiledModule, width, height,
             // surface handle is released. The handle can then be reused.
             if (active && (active.id === id || active.zId === id))
             {
-                finishPass();
+                finishPass('a target let go of');
                 releaseBindings();
             }
             images.api.releaseSurface(id);
@@ -2333,7 +2366,7 @@ export function createProbeSync(device, compiledModule, width, height,
         ...queries.api,
         /** @param {any} query */
         beginOcclusion(query){
-            finishPass();
+            finishPass('an occlusion query');
             queries.api.beginOcclusion(query);
         },
         /**
@@ -2661,6 +2694,7 @@ export function createProbeSync(device, compiledModule, width, height,
             front.reset();
             queries.dispose();
             renames.dispose();
+            HELD.delete(held);
             images.dispose();
             declarations.clear();
             shapes.clear();
