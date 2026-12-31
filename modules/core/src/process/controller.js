@@ -1097,13 +1097,16 @@ export function processController(deps){
             letGoModules: ()=>core.api('cpu').letGoModules(),
             /**
              * What the program did till now, to be held against a later answer: instructions by
-             * thread, those interpreted, and how often it called each function of the host. A
-             * fraction of a millisecond. This process alone: `app.debug.work` asks each of the
-             * run's (`work-now.js`), as a page's watch does when frames stop (`sleeps`).
+             * thread, those interpreted, how often it called each function of the host, and what
+             * each executor ran since the last such answer (`paces`, a promise: they answer
+             * between slices). A fraction of a millisecond. This process alone: `app.debug.work`
+             * asks each of the run's (`work-now.js`), as a page's watch does when frames stop
+             * (`sleeps`).
              */
             // cold: as frames stop.
             work: ()=>({ at: performance.now(), ...core.api('cpu').worked(),
-                threads: core.api('kernel').worked(), calls: bridge.called() }),
+                threads: core.api('kernel').worked(), calls: bridge.called(),
+                paces: core.api('cpu').paceOver() }),
             /**
              * A program of the volume started beside this one, as its
              * CreateProcess would start it: the child's process id, or null.

@@ -9,7 +9,8 @@
  * one's module was made: code an engine never compiled, having no room for it (JavaScriptCore,
  * past its bound on machine code), is told by a pace several times the rest's, and an old one.
  * Kept while somebody looks: a report asked for has the slices after it timed, `ASKED` of them,
- * and the next says what they were; with `timings` it is the whole run's. A slice is given to the
+ * and the next says what they were; with `timings` it is the whole run's. `over` begins anew
+ * at each look: what a stop of the frames was spent in. A slice is given to the
  * region it ended in, so the figures are a sample: one that crossed into the host or was
  * interpreted for a tenth or more is in none.
  */
@@ -20,12 +21,17 @@ const KEPT = 4096;
 /** The slices timed after a look: a minute and more of a busy executor. */
 const ASKED = 1 << 19;
 
+/** The milliseconds of all slices by what they went to: translated code, slices interpreted for a
+ * tenth or more, and the host's calls in either. */
+const TRANSLATED = 0, INTERPRETED = 1, HOST = 2;
+
 /** @param {number} [room] @param {boolean} [always]  timed whoever looks */
 export function createRegionPace(room = KEPT, always = false){
     let left = always ? 1 : 0;
     /** By region. @type {Map<any, { slices: number, instructions: number, ms: number }>} */
     const by = new Map();
     let lost = 0;
+    const spent = new Float64Array(3);
     return {
         /** Whether a slice begun now is to be timed, and handed to `slice`. */
         wanted: ()=>left > 0,
@@ -36,13 +42,45 @@ export function createRegionPace(room = KEPT, always = false){
                 // cold: a look after a pause
                 by.clear();
                 lost = 0;
+                spent.fill(0);
             }
             left = always ? 1 : ASKED;
         },
+        /**
+         * What was timed since the look before, and from here on anew: all of it, and the region
+         * most of its time went to, null where nothing was.
+         * @returns {import('../../../core/src/layers/cpu/engine.js').PaceOver | null}
+         */
+        over(){
+            let instructions = 0, ms = 0;
+            /** @type {[any, { instructions: number, ms: number }] | null} */
+            let most = null;
+            // cold: a look
+            for (const [region, one] of by)
+            {
+                instructions += one.instructions;
+                ms += one.ms;
+                most = most === null || one.ms > most[1].ms ? [region, one] : most;
+            }
+            const [translatedMs, interpretedMs, hostMs] = spent;
+            left = 0;
+            this.ask();
+            // cold: a look
+            return translatedMs + interpretedMs + hostMs === 0 ? null : { translatedMs,
+                interpretedMs, hostMs, instructions, ms, entry: most?.[0].entry ?? -1,
+                own: most?.[1].instructions ?? 0, ownMs: most?.[1].ms ?? 0 };
+        },
         /** @param {any} region  the one it ended in, by its record @param {number} ms
-         * @param {number} instructions @param {number} interpreted @param {number} crossings */
-        slice(region, ms, instructions, interpreted, crossings){
+         * @param {number} instructions @param {number} interpreted @param {number} crossings
+         * @param {number} [hostMs]  of its calls into the host, the guest code they run apart
+         * @param {boolean} [inCall]  run by such a call, inside another slice, whose time has it */
+        slice(region, ms, instructions, interpreted, crossings, hostMs = 0, inCall = false){
             left -= always ? 0 : 1;
+            if (!inCall)
+            {
+                spent[HOST] += hostMs;
+                spent[interpreted * 10 >= instructions ? INTERPRETED : TRANSLATED] += ms - hostMs;
+            }
             if (region === null || crossings > 0 || instructions <= 0
                 || interpreted * 10 >= instructions)
             {
