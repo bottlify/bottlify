@@ -3027,3 +3027,18 @@ test('GetAvailableTextureMem falls as default-pool resources are made and comes 
         }
         assert.equal(device.GetAvailableTextureMem(), start);
     });
+
+test('streams stop at the last slot mirrored by the ring and state blocks', ()=>{
+    const device = createDevice();
+    const out = { buffer: 42, stride: 24 };
+    assert.equal(device.GetStreamSource(15, {}), D3D_OK);
+    for (const index of [16, 0xffffffff])
+    {
+        assert.equal(device.GetStreamSource(index, out), D3DERR_INVALIDCALL);
+        assert.deepEqual(out, { buffer: 42, stride: 24 });
+        assert.equal(device.SetStreamSource(index, null, 12), D3DERR_INVALIDCALL);
+    }
+    assert.equal(device.BeginStateBlock(), D3D_OK);
+    assert.equal(device.SetStreamSource(16, null, 12), D3DERR_INVALIDCALL);
+    assertFullyReleased(device);
+});

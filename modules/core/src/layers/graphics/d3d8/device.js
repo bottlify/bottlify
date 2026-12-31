@@ -89,7 +89,7 @@ import { fullTarget } from '../webgpu/internal/viewport.js';
 import {
     constantsWithin, declaredShader, parseDeclaration, readableByFixedFunction, registerOf,
 } from './declaration.js';
-import { elementsOfFvf, fixedFunctionLayoutOf } from '../d3d9/declaration.js';
+import { MAX_STREAMS, elementsOfFvf, fixedFunctionLayoutOf } from '../d3d9/declaration.js';
 import {
     REGISTER, SHADER_KIND, ShaderFunction, createConstantFile, functionOf, readPassing,
 } from '../d3d9/shader.js';
@@ -2947,6 +2947,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {number} stride
          */
         SetStreamSource(index, buffer, stride){
+            if (index < 0 || index >= MAX_STREAMS)
+            {
+                return D3DERR_INVALIDCALL;
+            }
             if (recording)
             {
                 const held = recording.streams.get(index) ?? { buffer: null, stride: 0 };
@@ -2974,9 +2978,13 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {{ buffer?: any, stride?: number }} out
          */
         GetStreamSource(index, out){
-            const record = stream(index);
-            out.buffer = handOut(record.buffer, 'GetStreamSource');
-            out.stride = record.stride;
+            if (index < 0 || index >= MAX_STREAMS)
+            {
+                return D3DERR_INVALIDCALL;
+            }
+            const record = streams.get(index);
+            out.buffer = handOut(record?.buffer ?? null, 'GetStreamSource');
+            out.stride = record?.stride ?? 0;
             return D3D_OK;
         },
 
