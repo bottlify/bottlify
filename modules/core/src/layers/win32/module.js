@@ -8248,6 +8248,8 @@ export function createWin32Module(){
                 version: '0.2.0',
                 status: current ? 'ready' : 'created',
                 metrics: {
+                    // Each that reads the program's memory apart: a page that is out leaves out one
+                    // figure of a report (`core.js`).
                     libraries: counts,
                     // An assembly's own version of a library is an image of its
                     // own beside system32's of the same name, so a count of the
@@ -8255,6 +8257,7 @@ export function createWin32Module(){
                     faces: current ? Object.keys(current.faces()) : [],
                     implemented: Object.values(counts)
                         .reduce((/** @type {number} */ total, count)=>total + (count ?? 0), 0),
+<<<<<<< HEAD
                     ioCompletionWaits: current ? current.ioCompletionWaits() : [],
                     waveDevices: current ? current.waveDevices() : [],
                     waveThread: current ? current.waveThread() : null,
@@ -8265,14 +8268,48 @@ export function createWin32Module(){
                     runTables: current ? current.runTables() : null,
                     com: current ? current.comChannel() : null,
                     messages: current ? current.messages() : {},
+=======
+                    get ioCompletionWaits(){
+                        return current ? current.ioCompletionWaits() : [];
+                    },
+                    get waveDevices(){
+                        return current ? current.waveDevices() : [];
+                    },
+                    get waveThread(){
+                        return current ? current.waveThread() : null;
+                    },
+                    get multimediaTimers(){
+                        return current ? current.multimediaTimers() : null;
+                    },
+                    get wasapiStreams(){
+                        return current ? current.wasapiStreams() : null;
+                    },
+                    get criticalSections(){
+                        return current ? current.criticalSections() : null;
+                    },
+                    get runTables(){
+                        return current ? current.runTables() : null;
+                    },
+                    get com(){
+                        return current ? current.comChannel() : null;
+                    },
+                    get messages(){
+                        return current ? current.messages() : {};
+                    },
+>>>>>>> report-pages
                     // Apart from the queues' other figures, which a report leaves out
                     // as too many and too deep.
-                    looks: current ? current.messages().looks : null,
-                    targetDraws: current ? current.targetDraws() : null,
+                    get looks(){
+                        return current ? current.messages().looks : null;
+                    },
+                    get targetDraws(){
+                        return current ? current.targetDraws() : null;
+                    },
                     // What is left of the one arena everything the guest is handed
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely
                     // leak -- it tells the program to stop keeping things.
+<<<<<<< HEAD
                     heap: current ? current.heap().diagnostics() : null,
                     heapHanded: current ? current.heapHanded() : null,
                     fileReads: current ? current.fileReads() : null,
@@ -8280,14 +8317,36 @@ export function createWin32Module(){
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
                     exitCode: current ? current.exitCode() : null,
+=======
+                    get heap(){
+                        return current ? current.heap().diagnostics() : null;
+                    },
+                    get mappings(){
+                        return current ? current.mappings() : null;
+                    },
+                    get refusedOpens(){
+                        return current ? current.refusedOpens() : [];
+                    },
+                    get exitCode(){
+                        return current ? current.exitCode() : null;
+                    },
+>>>>>>> report-pages
                 },
                 whole: ()=>({
                     // Every block of the heap and every frame of the space.
-                    guestHeld: current ? current.heap().heldBy() : null,
+                    get guestHeld(){
+                        return current ? current.heap().heldBy() : null;
+                    },
                     // Of all the handles, the pipes'; every window, and the messages each is in.
-                    pipes: current ? current.pipes() : [],
-                    windows: current ? current.windows() : [],
-                    windowProcedures: current ? current.windowProcedures() : [],
+                    get pipes(){
+                        return current ? current.pipes() : [];
+                    },
+                    get windows(){
+                        return current ? current.windows() : [];
+                    },
+                    get windowProcedures(){
+                        return current ? current.windowProcedures() : [];
+                    },
                 }),
             };
         },

@@ -1496,7 +1496,9 @@ export function createBridgeModule(){
                 },
                 whole: ()=>({
                     ...instance.dispatcher.diagnostics(),
-                    recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
+                    get recentDetailed(){
+                        return instance.dispatcher.detailed(DETAILED_IN_TABLE);
+                    },
                     // The order calls arrived in, not just how many of each.
                     // A program stuck between two functions, or one that took
                     // a branch nobody expected, is legible here and nowhere

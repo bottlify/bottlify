@@ -99,6 +99,17 @@ test('a layer whose table wants what is not in memory says so, the others are wh
     assert.deepEqual(tables.map(({ name, issues })=>[name, issues]),
         [['a', undefined], ['b', [`not read: ${wants.message}`]], ['c', undefined]]);
     assert.equal(tables[2].metrics?.count, 3);
+    // One figure of a layer that wants it is left out by its name, whether the layer counts it or
+    // walks for it, and its others are told.
+    modules[1].diagnostics = ()=>/** @type {any} */ ({ name: 'b', status: 'ready', metrics: {
+        held: 5, get locks(){
+            throw wants;
+        } }, whole: ()=>({ windows: 2, get pipes(){
+        throw wants;
+    } }) });
+    const [, told] = core.diagnostics(null, true);
+    assert.deepEqual([told.metrics, told.issues], [{ held: 5, windows: 2 },
+        [`pipes: not read: ${wants.message}`, `locks: not read: ${wants.message}`]]);
     modules[1].diagnostics = ()=>{
         throw new TypeError('a mistake of ours');
     };
