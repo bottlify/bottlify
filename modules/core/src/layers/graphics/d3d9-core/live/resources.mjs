@@ -227,11 +227,10 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     function bringTarget(surface, locked){
         /** @type {any} */
         const { desc } = describedAs(surface);
-        return probe.readTarget(identify(surface), backend, desc.Width, desc.Height, locked)
-            .then((/** @type {any} */ image)=>{
-                probe.writeTarget(image.data, guest, surface.base, desc);
-                return 0;
-            });
+        return probe.readTarget(identify(surface), backend, desc.Width, desc.Height, locked,
+            // cold: a whole picture read back, for which the program waits.
+            (/** @type {Uint8Array} */ pixels)=>
+                probe.writeTarget(pixels, guest, surface.base, desc)).then(()=>0);
     }
     const describedAs = (/** @type {any} */ surface)=>{
         const out = {};

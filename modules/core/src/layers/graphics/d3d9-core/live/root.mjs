@@ -99,12 +99,10 @@ export function rustFactory(services, create, notify, replayed = false){
                         return D3DERR_INVALIDCALL;
                     }
                     const { Width, Height } = from.desc;
-                    const capture =
-                        probe.readTarget(store.identify(target), backend, Width, Height);
-                    return capture.then((/** @type {any} */ image)=>{
-                        probe.writeTarget(image.data, guest, into.base, to.desc);
-                        return 0;
-                    });
+                    // cold: a whole picture read back, for which the program waits.
+                    return probe.readTarget(store.identify(target), backend, Width, Height, null,
+                        (/** @type {Uint8Array} */ pixels)=>
+                            probe.writeTarget(pixels, guest, into.base, to.desc)).then(()=>0);
                 };
                 const status = ()=>({ ...counts, ...probe.stats });
                 let screens = new WeakMap();

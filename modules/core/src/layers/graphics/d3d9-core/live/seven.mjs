@@ -259,8 +259,9 @@ function surfaces(on, device, initial, depthOf, draw, probe, memory){
         {
             return null;
         }
-        return probe.readTarget(id, backend, s.width, s.height)
-            .then((/** @type {any} */ image)=>probe.writeTarget(image.data, guest, s.buffer,
+        // cold: a whole picture read back, for which the program waits.
+        return probe.readTarget(id, backend, s.width, s.height, null,
+            (/** @type {Uint8Array} */ pixels)=>probe.writeTarget(pixels, guest, s.buffer,
                 { Width: s.width, Height: s.height, Format: d3dFormatOf(s.pixelFormat) }));
     }
     /** @param {any} s */
