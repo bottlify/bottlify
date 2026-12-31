@@ -1133,7 +1133,8 @@ export function createOverlay({
          */
         copyWithin(from, to){
             mustBeWritable(to);
-            const [mine, its] = [mustFind(from), mustFind(to)];
+            const mine = mustFind(from);
+            const its = mustFind(to);
             if (mine.directory || its.directory)
             {
                 throw fsError(ErrorCode.IS_A_DIRECTORY, 'A directory is not copied so');

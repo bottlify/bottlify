@@ -273,13 +273,14 @@ function lateness(){
     let ticks = 0;
     /** All of them together, and the worst. */
     const ms = new Float64Array(2);
-    return {
+    return { // cold: twice a process
         /** @param {number} late */
         add(late){
             ticks++;
             ms[0] += late;
             ms[1] = Math.max(ms[1], late);
         },
+        // cold: a report
         told: ()=>({ ticks, averageMs: ticks === 0 ? 0 : Math.round(ms[0] / ticks),
             worstMs: Math.round(ms[1]) }),
     };
@@ -487,7 +488,7 @@ export function createMessageQueue(options = {}){
      * clock: a timer that came due after it is news to a wait, one already due
      * then is not.
      *
-     * @typedef {{ changed: number, synthetic: number, at: number }} Look
+     * @typedef {{ changed: number, synthetic: number, at: number, slept: boolean }} Look
      * @type {Map<number | null, Look>}
      */
     const looks = new Map();
