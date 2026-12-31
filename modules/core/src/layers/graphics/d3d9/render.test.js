@@ -3073,6 +3073,45 @@ test('a light enabled between two draws lights the second, before a pixel shader
             pipelines.length} pipelines set`);
     });
 
+test('a DXT1 texture with no storage, on a device of ASTC, given the fourth colour after others is'
+    + ' drawn over into one of texels, all it held with it', async()=>{
+    // Three stops, the last texel of the fourth; and one red all over.
+    const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0, 0, 0, 0xc0);
+    const red = Uint8Array.of(0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0);
+    const h = harness({ services: { astcTextures: true, takesSources: true } });
+    const { device, gpu } = h;
+    const [from, to] = [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT].map(pool=>{
+        /** @type {{ texture?: any }} */
+        const made = {};
+        assert.equal(device.CreateTexture(8, 8, 1, 0, D3DFMT.DXT1, pool, made), D3D_OK);
+        return made.texture;
+    });
+    /** @param {any} rect @param {Uint8Array[]} blocks */
+    const update = (rect, blocks)=>{
+        /** @type {any} */
+        const locked = {};
+        assert.equal(from.LockRect(0, locked, rect, 0), D3D_OK);
+        blocks.forEach((block, k)=>h.write(locked.pBits + k * 8, block));
+        assert.equal(from.UnlockRect(0), D3D_OK);
+        assert.equal(device.UpdateTexture(from, to), D3D_OK);
+    };
+    /** The textures made of the program's. */
+    const images = ()=>gpu.of('createTexture').filter((/** @type {any} */ { descriptor })=>
+        descriptor.label === 'texture').map((/** @type {any} */ { descriptor })=>descriptor.format);
+    update(null, [red, red, red, red]);
+    assert.deepEqual(images(), ['astc-4x4-unorm']);
+    update({ left: 4, top: 4, right: 8, bottom: 8 }, [fourth]);
+    assert.deepEqual(images(), ['astc-4x4-unorm', 'bgra8unorm']);
+    await h.present();
+    const pass = gpu.of('beginRenderPass').find((/** @type {any} */ { descriptor })=>
+        [...descriptor.colorAttachments].some(one=>one?.view?.texture?.descriptor?.label
+            === 'texture'));
+    assert.ok(pass, 'what it held is drawn into the new one');
+    assert.deepEqual(device.diagnostics().failures, []);
+    assert.deepEqual(gpu.errors, []);
+    assert.equal(to.kept, false);
+});
+
 test('UpdateTexture sends each level of a new texture once', async()=>{
     const h = harness({ width: 8, height: 8 });
     const { device, gpu } = h;
