@@ -118,6 +118,34 @@ test('3.8.1: a proxy image too large sets the proxy state to zero, with no error
         [0]);
 });
 
+test('CURRENT_BIT restores each unit’s live texture coordinates and preserves active unit', ()=>{
+    const context = gl();
+    context.glMultiTexCoord4fARB(GL.TEXTURE0, 0.125, 0.25, 0, 1);
+    context.glMultiTexCoord4fARB(GL.TEXTURE1, 0.5, 0.75, 1, 1);
+    context.glPushAttrib(GL.CURRENT_BIT);
+    context.glMultiTexCoord4fARB(GL.TEXTURE0, 1, 2, 3, 4);
+    context.glMultiTexCoord4fARB(GL.TEXTURE1, 5, 6, 7, 8);
+    context.glActiveTextureARB(GL.TEXTURE1);
+    context.glPopAttrib();
+    assert.deepEqual(context.glGetIntegerv(GL.ACTIVE_TEXTURE), [GL.TEXTURE1]);
+    assert.deepEqual(context.glGetFloatv(GL.CURRENT_TEXTURE_COORDS), [0.5, 0.75, 1, 1]);
+    context.glActiveTextureARB(GL.TEXTURE0);
+    assert.deepEqual(context.glGetFloatv(GL.CURRENT_TEXTURE_COORDS), [0.125, 0.25, 0, 1]);
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+});
+
+test('a refused proxy probe leaves a reusable level for the next compressed image', ()=>{
+    const context = gl();
+    const proxy = GL.PROXY_TEXTURE_2D;
+    context.glTexImage2D(proxy, 0, GL.RGBA, 8, 8, 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
+    context.glTexImage2D(proxy, 0, GL.RGBA, 65536, 8, 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
+    assert.deepEqual(context.glGetTexLevelParameteriv(proxy, 0, GL.TEXTURE_WIDTH), [0]);
+    context.glCompressedTexImage2DARB(proxy, 0, GL.COMPRESSED_RGBA_S3TC_DXT1_EXT,
+        8, 8, 0, 32, null);
+    assert.deepEqual(context.glGetTexLevelParameteriv(proxy, 0, GL.TEXTURE_COMPRESSED), [1]);
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+});
+
 test('3.8.8 (1.4): GL_TEXTURE_LOD_BIAS is a texture parameter, default 0', ()=>{
     const context = gl();
     bindNew(context, GL.TEXTURE_2D);

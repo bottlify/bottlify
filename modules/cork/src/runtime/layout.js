@@ -288,11 +288,16 @@ export const LOW_STATE = 4096;
 /**
  * Where in the first executor's state page the word lies that says how far a space's run
  * reaches (`runTop`): the page's last, past the state block, the NaN record, the interrupt word
- * and the call stack's return addresses (`CallStack`, to 3620 at its deepest), short of the
- * wasm interpreter's statics (`state-page.test.js` holds them apart). One word, the process's:
+ * and the call stack's return addresses (`CallStack`, to 3620 at its deepest), short of what the
+ * host uses (`STATE_SPARE_AT`; `state-page.test.js` holds them apart). One word, the process's:
  * every executor reads it.
  */
 export const RUN_TOP_WORD = 4092;
+
+/** From where an executor's state page is the host's to use, and the bytes from its start that are
+ * closed to the program where the page lies among the program's own addresses. */
+export const STATE_SPARE_AT = 4096;
+export const STATE_HELD = 16384;
 
 /** Where in it the host puts the count an `rdtsc` answers (`layout.tsc`), past the executors'
  * words (`executorControls`). */
@@ -449,7 +454,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         // The entry hash's slot is the top bits of eip times the golden ratio,
         // as many as the hash has slots for.
         hashShift: 32 - Math.log2(hashSlots),
-        // Past `nanFirst` and short of the wasm interpreter's statics: a word
+        // Past `nanFirst` and short of the host's part of the page: a word
         // another executor stores when it needs this one's answer, which the
         // translated code reads at every back edge as the floor its budget is
         // looked at against (`spentTest`), so a slice ends there however long
@@ -1059,8 +1064,8 @@ export const usedSlot = eip=>Math.imul(eip | 0, HASH_FACTOR) >>> USED_SHIFT;
 
 /**
  * Bytes an executor past the first keeps of a memory for its own, past the
- * first executor's: a state page -- the state block, `nanFirst`, the wasm
- * interpreter's statics -- then the tables that are its own (`Tables.OWN`).
+ * first executor's: a state page -- the state block, `nanFirst`, the
+ * host's part (`STATE_SPARE_AT`) -- then the tables that are its own (`Tables.OWN`).
  * Its translations, its entry hash and its call stack are its own; guest RAM
  * and the other tables are the process's.
  *

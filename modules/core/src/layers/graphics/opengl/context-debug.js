@@ -112,6 +112,11 @@ const SEVERITIES = new Set([DEBUG.SEVERITY_HIGH, DEBUG.SEVERITY_MEDIUM, DEBUG.SE
  *     ids: ReadonlySet<number> | null, enabled: boolean }} DebugRule
  */
 
+/** @returns {DebugMessage} a group's, to be written by each pushed at its depth.
+ * cold: once a depth. */
+const newGroup = ()=>({ source: 0, type: DEBUG.TYPE_PUSH_GROUP, id: 0,
+    severity: DEBUG.SEVERITY_NOTIFICATION, text: '' });
+
 /**
  * @param {any} context
  * @param {import('./kernel.js').ContextKernel} kernel
@@ -121,9 +126,11 @@ export function installDebugCalls(context, kernel){
 
     /** @type {DebugMessage[]} */
     const log = [];
-    /** Each group's rules, the first the context's own. @type {DebugRule[][]} */
+    /** Each group's rules, the first the context's own: a list changed is another list, as a
+     * group pushed has the one below's. @type {DebugRule[][]} */
     const groups = [[]];
-    /** The pushed groups, for the pop's message. @type {DebugMessage[]} */
+    /** The pushed groups by their depth, for the pop's message, each written again by the next at
+     * its depth. @type {DebugMessage[]} */
     const pushed = [];
     /** The program's callback and its parameter, zero for none. */
     let callback = { entry: 0, parameter: 0 };
@@ -155,6 +162,8 @@ export function installDebugCalls(context, kernel){
         return on;
     };
 
+    const output = ()=>record(DEBUG.DEBUG_OUTPUT).values[0] !== 0;
+
     /**
      * A message made: logged, or handed back for the callback; null when
      * debug output is off or its rules leave it off, or the log is full.
@@ -163,7 +172,7 @@ export function installDebugCalls(context, kernel){
      * @returns {{ message: DebugMessage, entry: number, parameter: number } | null}
      */
     const deliver = message=>{
-        if (record(DEBUG.DEBUG_OUTPUT).values[0] === 0 || !enabled(message))
+        if (!output() || !enabled(message))
         {
             return null;
         }
@@ -237,13 +246,14 @@ export function installDebugCalls(context, kernel){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
-            groups[groups.length - 1].push({
+            // cold: a program sets its rules as it starts.
+            groups[groups.length - 1] = [...groups[groups.length - 1], {
                 source: source === DEBUG.DONT_CARE ? null : source,
                 type: type === DEBUG.DONT_CARE ? null : type,
                 severity: severity === DEBUG.DONT_CARE ? null : severity,
                 ids: ids.length > 0 ? new Set(ids) : null,
                 enabled: on,
-            });
+            }];
         },
 
         /**
@@ -347,13 +357,13 @@ export function installDebugCalls(context, kernel){
                 setError(GL.STACK_OVERFLOW);
                 return null;
             }
-            /** @type {DebugMessage} */
-            const message = { source, type: DEBUG.TYPE_PUSH_GROUP, id,
-                severity: DEBUG.SEVERITY_NOTIFICATION, text };
-            const delivered = deliver(message);
-            groups.push([...groups[groups.length - 1]]);
-            pushed.push(message);
-            return delivered;
+            const rules = groups[groups.length - 1];
+            const group = pushed[groups.length] ??= newGroup();
+            group.source = source;
+            group.id = id;
+            group.text = text;
+            groups.push(rules);
+            return output() ? deliver({ ...group }) : null; // cold: with debug output on
         },
 
         /** @returns {{ message: DebugMessage, entry: number, parameter: number } | null} */
@@ -368,8 +378,8 @@ export function installDebugCalls(context, kernel){
                 return null;
             }
             groups.pop();
-            const group = /** @type {DebugMessage} */ (pushed.pop());
-            return deliver({ ...group, type: DEBUG.TYPE_POP_GROUP });
+            return output() // cold: with debug output on
+                ? deliver({ ...pushed[groups.length], type: DEBUG.TYPE_POP_GROUP }) : null;
         },
 
         /**
@@ -437,4 +447,6 @@ export function installDebugCalls(context, kernel){
                 : object ? object.label ?? '' : '';
         },
     });
+    // Whether a message goes to a function of the program's: read here, not sent to a recording.
+    Object.defineProperty(context, 'debugHeard', { get: ()=>callback.entry !== 0 });
 }

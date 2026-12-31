@@ -3894,8 +3894,8 @@ for (const translated of [false, true])
 {
     test(`the engine's pages under 64 KiB are closed to the guest's stores, the rest of the range`
         + ` is not, ${translated ? 'translated' : 'interpreted'}`, async()=>{
-        // Guest RAM starts at the memory's start, and the state page and the wasm
-        // interpreter's statics lie in the range a Windows program never maps:
+        // Guest RAM starts at the memory's start, and the engine's part of the
+        // state page lies in the range a Windows program never maps:
         // a store there faults rather than rewriting the machine's registers.
         const store = host({ cork: { translate: translated } });
         const before = store.block().slice();
@@ -3949,7 +3949,7 @@ test('a host write across the engine\'s pages, the whole RAM made new, leaves th
         assert.deepEqual(h.block(), before, 'the state block');
         assert.equal(h.readU32(0x800), 0xa5a5a5a5, 'the guest\'s first page took the writes');
         assert.equal(h.readU32(0x5000), 0xa5a5a5a5, 'and the range past the engine\'s pages');
-        // mov ecx, 2000; L: dec ecx; jnz L; hlt -- the interpreter's statics whole.
+        // mov ecx, 2000; L: dec ecx; jnz L; hlt -- the interpreter runs on.
         load(h, 0x20000, [0xb9, 0xd0, 0x07, 0, 0, 0x49, 0x75, 0xfd, 0xf4]);
         for (let slices = 0; !h.halted() && slices < 1000; slices++)
         {

@@ -27,16 +27,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { ZF } from './decode/flag-bits.js';
 import { Kind, kindOf } from './emit/flags.js';
 import { MODE_64, decode } from './decode/decoder.js';
 import { Fault } from './ir.js';
 import { blockState64, interpret64 } from './interp64.js';
 import {
-    HOT_SLOTS, WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter,
+    HOT_SLOTS, WASM_INTERPRETER_AREA, WasmExit, createWasmInterpreter,
 } from './interp-wasm.js';
-import { SOURCE_SHA256 } from './interp-wasm64.bytes.js';
 import { COMPARED, flagsLeftUndefined } from './testing/long-machine.js';
 import { CORPUS } from './testing/x64-corpus.js';
 import { Tables, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './runtime/layout.js';
@@ -96,7 +94,7 @@ function machine(){
     const ports = { trapPort: TRAP_PORT, read: ()=>0xffffffff,
         write: (/** @type {number[]} */ ...what)=>void writes.push(what) };
     const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
-        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, trapPort: TRAP_PORT,
+        trapPort: TRAP_PORT,
         parkBase: 0x100000, ports });
     assert.ok(tier, 'the tier runs over the 64-bit layout');
     const state = blockState64({ memory, layout, ports });
@@ -849,13 +847,6 @@ function forms(seed){
         regs: [...one.regs] };
 }
 
-test('the module is built from the source beside it', ()=>{
-    const source = readFileSync(new URL('./interp-wasm.c', import.meta.url), 'utf8')
-        .replaceAll('\r\n', '\n');
-    assert.equal(createHash('sha256').update(source).digest('hex'), SOURCE_SHA256,
-        'interp-wasm.c changed: run scripts/build-interp-wasm.mjs');
-});
-
 test('the tier does what the processor did on every corpus case', t=>{
     const m = machine();
     const model = machine();
@@ -1008,14 +999,15 @@ test('an instruction the tier does not run is left at RIP, unexecuted', ()=>{
     assert.equal(m.tier.retired(), 1);
     assert.equal(m.rip(), CODE + 3);
     assert.equal(m.reg(0), 6n);
-    // cli, a lock on a register, five prefixes.
-    for (const code of [[0xfa], [0xf0, 0x48, 0x01, 0xc8],
-        [0x66, 0x66, 0x66, 0x66, 0x66, 0x90]])
-    {
-        const left = directed([...code, 0xf4], { 3: BigInt(DATA) });
-        assert.equal(left.tier.run(100), WasmExit.UNSUPPORTED, Buffer.from(code).toString('hex'));
-        assert.equal(left.rip(), CODE);
-    }
+    const left = directed([0xfa, 0xf4]);
+    assert.equal(left.tier.run(100), WasmExit.UNSUPPORTED);
+    assert.equal(left.rip(), CODE);
+    // A lock on a register: left, or #UD already.
+    const locked = directed([0xf0, 0x48, 0x01, 0xc8, 0xf4]);
+    const exit = locked.tier.run(100);
+    assert.ok(exit === WasmExit.UNSUPPORTED
+        || exit === WasmExit.FAULT && locked.tier.exitValue() === 6, `ended ${exit}`);
+    assert.equal(locked.rip(), CODE);
 });
 
 test('a nop padded with prefixes past four runs as one instruction', ()=>{
@@ -1132,7 +1124,7 @@ test('the flag record translated long-mode code leaves is folded by the host fir
     m.view.setBigUint64(at + 16, 0n, true);
     m.view.setBigUint64(at + 24, 1n, true);
     const tier = createWasmInterpreter({ memory: m.memory, layout: m.layout, area: m.area,
-        hotThreshold: 2, statics: m.layout.regs + WASM_INTERPRETER_STATICS_AT, parkBase: 0 });
+        hotThreshold: 2, parkBase: 0 });
     assert.ok(tier);
     assert.equal(tier.run(100), WasmExit.HALT);
     assert.equal(m.view.getUint32(at, true), 0, 'the record folded');

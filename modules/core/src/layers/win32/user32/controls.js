@@ -2146,7 +2146,9 @@ export function createControlProcedures(host){
      */
     const replaceText = (record, from, to, text)=>{
         const before = record.title;
-        record.title = before.slice(0, from) + text + before.slice(to);
+        const { lines } = editState(record);
+        record.title = lines && from === before.length ? lines.append(before, text)
+            : before.slice(0, from) + text + before.slice(to);
         editState(record).formats?.replaced(before, record.title, from, to);
     };
 

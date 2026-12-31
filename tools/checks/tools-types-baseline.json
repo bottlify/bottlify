@@ -1,8 +1,6 @@
 {
     "tools/bench/emit-stages.mjs": 2,
     "tools/bench/emit-stages.test.js": 4,
-    "tools/bench/gl-ring-draws.mjs": 8,
-    "tools/bench/gpu-upload.mjs": 7,
     "tools/bench/stand.mjs": 2,
     "tools/bench/stand.test.js": 1,
     "tools/bundles/import-audit.mjs": 1,
@@ -34,7 +32,6 @@
     "tools/live/commands/drive.mjs": 2,
     "tools/live/commands/profile.mjs": 4,
     "tools/live/commands/watch.mjs": 1,
-    "tools/read/graphics-replay.mjs": 2,
     "tools/read/wav-scan.mjs": 3,
     "tools/run/drop-repeat.mjs": 2,
     "tools/run/drop-repeat.test.js": 1,

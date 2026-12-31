@@ -18,7 +18,8 @@ import {
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, LEVEL,
-    COUNT_STATE, LOCK_IN_PLACE, QUERY, SHADOW, SURFACE, TEXTURE, transformSlot, transformType,
+    BOUND, COUNT_STATE, LOCK_IN_PLACE, QUERY, SHADOW, SURFACE, TEXTURE, transformSlot,
+    transformType,
 } from './block.js';
 import {
     getRenderStateCode, getSurfaceLevelCode, getTextureStageStateCode, getTransformCode,
@@ -293,7 +294,12 @@ test('the block fits its two pages and its regions follow one another', ()=>{
     // The creation parameters, four dwords, and the scissor rectangle, four.
     assert.equal(SHADOW.CREATION + 16, SHADOW.SCISSOR);
     assert.equal(SHADOW.SCISSOR + 16, SHADOW.SOFTWARE);
-    assert.equal(SHADOW.SOFTWARE + 4, SHADOW.SIZE);
+    assert.equal(SHADOW.SOFTWARE + 4, SHADOW.BOUND);
+    assert.equal(SHADOW.BOUND + 4 * BOUND.COUNT, SHADOW.STREAM_PLACES);
+    assert.equal(SHADOW.STREAM_PLACES + 8 * BOUND.STREAM_COUNT, SHADOW.BASE_VERTEX);
+    assert.equal(SHADOW.BASE_VERTEX + 4, SHADOW.VERTEX_FORMAT);
+    assert.equal(SHADOW.VERTEX_FORMAT + 4, SHADOW.BOUND_VALID);
+    assert.equal(SHADOW.BOUND_VALID + ((BOUND.FORMAT + 1 + 3) & ~3), SHADOW.SIZE);
     assert.equal(BUFFER.QUEUED + 4, BUFFER.SPARES);
     // A dynamic buffer's other storages, then whether each is the guest's to move onto.
     assert.equal(BUFFER.SPARES + BUFFER.SPARE_COUNT * 4, BUFFER.SPARE_FREE);

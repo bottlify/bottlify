@@ -20,6 +20,7 @@ import {
     D3D8, D3D9, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine,
     random, workerRun,
 } from './guest-machine.itest.js';
+import { rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
 
 /** @typedef {import('./guest-machine.itest.js').Call} Call */
 
@@ -36,13 +37,14 @@ const SETTERS = ['SetStreamSource', 'SetIndices', 'SetTexture', 'SetRenderTarget
 /**
  * @param {import('./guest-machine.itest.js').Version} version @param {number} seed
  * @param {Awaited<ReturnType<typeof workerRun>> | null} worker
+ * @param {((services: any) => any) | undefined} plays  the twin, where not the version's own
  */
-async function program(version, seed, worker){
+async function program(version, seed, worker, plays){
     const { below, pick } = random(seed);
     const nine = version === D3D9;
     /** @type {any} */
     let device = null;
-    const m = machine(version, true, { gpu: true, worker, traps: seed % 2 ? SETTERS : [],
+    const m = machine(version, true, { gpu: true, worker, plays, traps: seed % 2 ? SETTERS : [],
         onDevice: made=>{
             device = made;
         } });
@@ -163,13 +165,15 @@ async function program(version, seed, worker){
 
 for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D8], ['9', D3D9]]))
 {
-    for (const drawn of ['here', 'by a graphics worker'])
+    for (const drawn of ['here', 'by a graphics worker',
+        ...version === D3D9 ? ['by the Rust device'] : []])
     {
         test(`Direct3D ${name}: what goes by an unbinding ends after that call, drawn ${
             drawn}`, { timeout: 120_000 }, async()=>{
             for (let seed = 1; seed <= 12; seed++)
             {
-                await program(version, seed, drawn === 'here' ? null : await workerRun());
+                await program(version, seed, drawn === 'here' ? null : await workerRun(),
+                    drawn === 'by the Rust device' ? rustTwin : undefined);
             }
         });
     }

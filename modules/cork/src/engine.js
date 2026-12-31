@@ -17,7 +17,7 @@
 import { createRuntimeBy, translatorWorkerUrl } from './runtime/runtime.js';
 
 /** The version of the core's engine contract (`ENGINE_CONTRACT` in its `engine.js`) this implements. */
-export const contract = 3;
+export const contract = 4;
 
 /** This package's version, which the core names the processor after. */
 export { VERSION as version } from './version.js';
@@ -28,14 +28,14 @@ export {
     basesOf, pagesFor, layoutId, Tables,
     LOW_SPACE, SPACES, spaceBits, mmuBytes,
     tablesSize, blockFields, writeStackBounds, mmuAt, nullFrameOf,
-    LOW_STATE,
+    LOW_STATE, STATE_SPARE_AT, STATE_HELD,
     STATE_BLOCK_SIZE, STATE_BLOCK_SIZE_64, stateBlockSize, PAGE, apicWord,
 } from './runtime/layout.js';
 export { createInstructionReader } from './instruction-reader.js';
 export { createWriteTrace, storeObserver, writeTraceBytes } from './runtime/write-trace.js';
 export {
     createWasmInterpreter, loadInterpreter, WasmExit, WASM_INTERPRETER_AREA,
-    WASM_INTERPRETER_STATICS, WASM_INTERPRETER_STATICS_AT, HOT_SLOTS, INSTRUCTION_READER_AT,
+    HOT_SLOTS, INSTRUCTION_READER_AT,
 } from './interp-wasm.js';
 export { eflagsOf, setEflags } from './emit/flags.js';
 export { sharedCodeBytes } from './runtime/shared-code.js';

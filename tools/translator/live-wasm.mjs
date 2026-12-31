@@ -12,8 +12,10 @@
  *     node tools/translator/live-wasm.mjs PROGRAM.exe [ARGUMENT...] [--cork JSON] [--cores N]
  *     node tools/translator/live-wasm.mjs REPORT.json SEED
  *
- * The first lines part the whole; those after them each look at the live regions' functions
- * another way, and overlap. A module not among the translations is said, and in no line.
+ * The first lines are the process's modules, each once, by what still runs. The next part what
+ * the executors hold, a module they share at each of them; those after it each look at the live
+ * regions' functions another way, and overlap. A module not among the translations is said, and
+ * in no line.
  */
 
 import { readFileSync } from 'node:fs';
@@ -183,6 +185,81 @@ export function account(rows, held, moduleOf){
     return { sum, again, ages, kinds, sequences: sequencesOf(functions) };
 }
 
+/** The shares of a module's code gone or cold from which it would be gathered anew. */
+const GATHERED = [0.25, 0.5, 0.75, 0.9];
+/** A window's age from which a region is cold: a minute, at `enteredMs`'s 20 s. */
+const COLD = 3;
+
+/**
+ * The modules of a process, each once whichever executors run it: a function is live, or hot,
+ * where it is on any of them. A module goes whole, so what is cold beside something hot stays.
+ * @param {Map<number, Row[]>} rows @param {(key: string) => Uint8Array | null} moduleOf
+ */
+export function ofProcess(rows, moduleOf){
+    /** @type {Map<string, Map<string, boolean>>} */
+    const live = new Map();
+    for (const { module, cutFrom, name, age } of [...rows.values()].flat())
+    {
+        const key = module ?? cutFrom;
+        if (key !== null && name !== null)
+        {
+            const regions = live.get(key) ?? new Map();
+            live.set(key, regions.set(name, regions.get(name) === true || Number(age) < COLD));
+        }
+    }
+    const sum = { all: 0, hot: 0, beside: 0, cold: 0, dead: 0, rest: 0, modules: 0 };
+    /** By `GATHERED`: the modules, the bytes that would go and those made again. */
+    const gathered = GATHERED.map(share=>({ share, modules: 0, freed: 0, made: 0 }));
+    for (const [key, regions] of live)
+    {
+        const wasm = moduleOf(key);
+        if (wasm === null)
+        {
+            continue;
+        }
+        let hot = 0, cold = 0, dead = 0;
+        for (const [name, region] of partsOf(wasm).regions)
+        {
+            const bytes = sizeOf(region);
+            hot += regions.get(name) === true ? bytes : 0;
+            cold += regions.get(name) === false ? bytes : 0;
+            dead += regions.has(name) ? 0 : bytes;
+        }
+        sum.modules++;
+        sum.all += wasm.length;
+        sum.hot += hot;
+        sum[hot > 0 ? 'beside' : 'cold'] += cold;
+        sum.dead += dead;
+        sum.rest += wasm.length - hot - cold - dead;
+        for (const one of gathered)
+        {
+            if (hot > 0 && cold + dead >= one.share * (hot + cold + dead))
+            {
+                one.modules++;
+                one.freed += cold + dead;
+                one.made += hot;
+            }
+        }
+    }
+    return { sum, gathered };
+}
+
+/** @param {ReturnType<typeof ofProcess>} found */
+export function tellProcess({ sum, gathered }){
+    const mib = (/** @type {number} */ bytes)=>(bytes / 2 ** 20).toFixed(2);
+    const line = (/** @type {string} */ name, /** @type {number} */ bytes)=>`  ${name.padEnd(58)}${
+        mib(bytes).padStart(8)}${(100 * bytes / Math.max(1, sum.all)).toFixed(1).padStart(7)} %`;
+    return [`the process's modules, each once: ${sum.modules}, ${mib(sum.all)} MiB`,
+        line('regions entered in the last three windows', sum.hot),
+        line('regions not entered in them, in a module with one that was', sum.beside),
+        line('regions not entered in them, in a module with none', sum.cold),
+        line('functions no executor has a region of any more', sum.dead),
+        line('functions regions share, names, types, imports', sum.rest),
+        'modules gathered anew of their entered regions alone, by the share of the rest:',
+        ...gathered.map(({ share, modules, freed, made })=>`  from ${100 * share} %: ${
+            modules} modules, ${mib(freed)} MiB gone, ${mib(made)} made`)].join('\n');
+}
+
 /**
  * What taking repeated runs of instructions out into functions could save at the most: a run
  * counts where the same instructions, their locals and constants apart, stand elsewhere too.
@@ -236,7 +313,7 @@ export function tell({ sum, again, ages, kinds, sequences }){
     'the whole, parted:',
     line('the live regions\' functions', sum.own),
     line('their functions of copies', sum.copies),
-    line('functions no live region has any more', sum.dead),
+    line('functions no live region of the executor has any more', sum.dead),
     line('functions a module\'s regions share', sum.shared),
     line('modules but their functions: names, types, imports', sum.frame),
     line('the same of modules cut out for a few regions', sum.cutFrame),
@@ -355,6 +432,7 @@ if (isMain(import.meta.url))
     {
         throw new Error('not measured: no executor\'s rows; made with cork\'s regionRows?');
     }
+    console.log(tellProcess(ofProcess(rows, moduleOf)));
     console.log(tell(account(rows, heldOf(report), moduleOf)));
     process.exit(0);
 }

@@ -46,10 +46,14 @@ export function describeRelinked(cork){
  * @returns {string}
  */
 export function describeShare(cork){
-    const { translatedShare: share, retired = 0, allRetired = 'not measured' } = cork;
-    return share >= 0 && share <= 1 && allRetired > 0
+    const { translatedShare: share, retired = 0, allRetired = 'not measured', interpreted = 0,
+        instructionsRead } = cork;
+    const byInterpreter = interpreted > 0 ? `, interpreted ${interpreted}${
+        instructionsRead === undefined ? '' : `, read anew ${instructionsRead} (${
+            (100 * instructionsRead / interpreted).toFixed(1)}%)`}` : '';
+    return (share >= 0 && share <= 1 && allRetired > 0
         ? `share ${(share * 100).toFixed(1)}% (retired ${retired})`
-        : `share not measured (retired ${retired} of ${allRetired})`;
+        : `share not measured (retired ${retired} of ${allRetired})`) + byInterpreter;
 }
 
 /**
@@ -878,6 +882,25 @@ export function describeRunPlaces(places){
         + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
             .map((/** @type {any} */ one)=>`${one.name ? `${one.name} ` : ''}${mb(one.bytes)} (${
                 mb(one.touched)})`).join(', ')}`;
+}
+
+/**
+ * Whose the pages of the program's own memory are, by kind and the largest one by one (the win32
+ * layer's `guestHeld`): what of them is the engine's is what it can give back.
+ *
+ * @param {any} held
+ */
+export function describeGuestHeld(held){
+    if (!held)
+    {
+        return 'the program\'s memory by owner: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    const kinds = [...Object.entries(held.kinds), ['held for no block', held.slack]];
+    return `the program's memory by owner: ${mb(held.bytes)}; ${kinds.sort((a, b)=>b[1] - a[1])
+        .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}; the largest ${held.areas
+        .map((/** @type {any} */ one)=>`${one.what} at 0x${one.at.toString(16)} ${mb(one.held)
+        } of ${mb(one.bytes)}`).join(', ')}`;
 }
 
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */

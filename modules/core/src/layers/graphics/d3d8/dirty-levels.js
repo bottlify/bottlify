@@ -28,6 +28,8 @@ export class DirtyLevels {
     #edges = [];
     /** What `part` answers, filled again by the next. @type {Edges} */
     #part = { left: 0, top: 0, right: 0, bottom: 0 };
+    /** Whether each is still to go up for the first time (`addFresh`). @type {boolean[]} */
+    #unsent = [];
     /** How many are written. */
     size = 0;
 
@@ -36,6 +38,7 @@ export class DirtyLevels {
         for (let place = 0; place < places; place++)
         {
             this.#how.push(CLEAN);
+            this.#unsent.push(false);
         }
     }
 
@@ -65,15 +68,19 @@ export class DirtyLevels {
         this.#how[place] = PART;
     }
 
-    /** Every level, all of it. */
+    /** Every level, all of it; one nobody wrote is still to go up for the first time. */
     addAll(){
-        this.#how.fill(WHOLE);
+        for (let place = 0; place < this.#how.length; place++)
+        {
+            this.#how[place] = this.#how[place] === FRESH ? FRESH : WHOLE;
+        }
         this.size = this.#how.length;
     }
 
     /** The same of a new texture's. */
     addFresh(){
         this.#how.fill(FRESH);
+        this.#unsent.fill(true);
         this.size = this.#how.length;
     }
 
@@ -110,7 +117,25 @@ export class DirtyLevels {
         return part;
     }
 
+    /** Whether the GPU was never given it: it has nothing of its own there. @param {number} place */
+    unsent(place){
+        return this.#unsent[place];
+    }
+
+    /** All written so far is on the GPU, and each stays to be looked at by the draw to come. */
+    sent(){
+        for (let place = 0; place < this.#how.length; place++)
+        {
+            this.#unsent[place] &&= this.#how[place] === CLEAN;
+        }
+    }
+
     clear(){
+        // Those written: a texture's go up together.
+        for (let place = 0; this.size > 0 && place < this.#how.length; place++)
+        {
+            this.#unsent[place] &&= this.#how[place] === CLEAN;
+        }
         this.#how.fill(CLEAN);
         this.size = 0;
     }

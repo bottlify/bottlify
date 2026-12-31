@@ -514,7 +514,7 @@ export function createRelink(state){
     /** Whether it is too soon for another the program runs: only where frames pace the run. */
     const pausing = ()=>rt.holding() && rt.nowMs() - portionAt < settings.relinkPauseMs;
     const relinkDue = ()=>(relinkQueue !== null ? !pausing()
-        : relinkGathered() && relinkMayBegin());
+        : relinkGathered() && relinkMayBegin() || thinDue());
     /** Whether a region waits to be formed again with its calls' callees, and need not wait
      * longer. */
     const reformDue = ()=>callSamples.due > 0
@@ -661,6 +661,7 @@ export function createRelink(state){
         if (relinkQueue === null)
         {
             waveOver();
+            thinOver();
             if (mergeStep(store))
             {
                 return true;
@@ -668,6 +669,10 @@ export function createRelink(state){
             if (takeRelinked(store))
             {
                 return false;
+            }
+            if (thinDue() && thinStep(store))
+            {
+                return true;
             }
             if (!relinkGathered())
             {
@@ -1076,6 +1081,132 @@ export function createRelink(state){
         counts.lightened.dead += lighten.dead;
         relinkQueue = portionsOf(chunk);
         return nextPortion(store);
+    };
+
+    /** The windows without an entry after which a region is cold: a minute. */
+    const COLD_WINDOWS = 3;
+    let weighedAt = rt.nowMs?.() ?? 0;
+    /** The modules of which little ran, as last weighed. @type {Held[]} */
+    const thin = [];
+    /** Whether a region of a module goes with it. One that came back once would again.
+     * @param {RegionRecord} record */
+    const isCold = record=>rt.entered.coldFor(record.entry, COLD_WINDOWS)
+        && rt.goneRegions.times(record) === 0;
+    /** The share of a module's code that is cold or no region's, by the guest code of its regions;
+     * 0 where it may not be gathered anew. @param {Held} held */
+    const goneShare = held=>{
+        if (held.thinned === true || rt.nowMs() - held.since < COLD_WINDOWS * settings.enteredMs)
+        {
+            return 0;
+        }
+        let all = 0, hot = 0;
+        // cold: once a window, and as a module is thinned
+        for (const record of held.records)
+        {
+            if (record.linked !== true || record.staysPut === true)
+            {
+                return 0;
+            }
+            let bytes = 0;
+            for (const [start, end] of rt.facts.spans(record.facts))
+            {
+                bytes += end - start;
+            }
+            all += bytes;
+            hot += isCold(record) ? 0 : bytes;
+        }
+        // With nothing that runs it goes by itself (`evictCold`).
+        return hot === 0 ? 0 : 1 - hot / all * Math.min(1, held.records.size / held.functions);
+    };
+    /** What was held as the last of them began, -1 where its answer was looked at. */
+    let thinFrom = -1;
+    /** The last one is in: by how much more was held while both its modules were. */
+    const thinOver = ()=>{
+        if (thinFrom >= 0)
+        {
+            counts.thinned.most = Math.max(counts.thinned.most, rt.heldMost - thinFrom);
+            thinFrom = -1;
+        }
+    };
+    /** @param {Held} held */
+    const noteThin = held=>{
+        if (goneShare(held) >= settings.coldShare)
+        {
+            thin.push(held);
+        }
+    };
+    /** Whether a module is to be thinned now. They are weighed once a window. */
+    const thinDue = ()=>{
+        if (!(settings.coldShare > 0 && settings.enteredMs > 0))
+        {
+            return false;
+        }
+        if (rt.nowMs() - weighedAt >= settings.enteredMs)
+        {
+            weighedAt = rt.nowMs();
+            thin.length = 0;
+            rt.heldModules.forEach(noteThin);
+        }
+        return thin.length > 0 && !pausing();
+    };
+    /**
+     * What runs of a few modules most of which is cold, gathered into one, and the cold let go: a
+     * module goes whole, and one region of it held the rest for as long as it ran. No more at once
+     * than a relink's portion, and the next once this one is in.
+     *
+     * @param {any} store @returns {boolean} whether a chunk was taken this call
+     */
+    const thinStep = store=>{
+        /** @type {RegionRecord[]} */
+        const moved = [];
+        /** @type {RegionRecord[]} */
+        const cold = [];
+        /** @type {Held[]} */
+        const from = [];
+        while (thin.length > 0)
+        {
+            const held = thin[thin.length - 1];
+            // Weighed again: it may have run since, or be gone.
+            if (held.records.size === 0 || goneShare(held) < settings.coldShare)
+            {
+                thin.pop();
+                continue;
+            }
+            const first = moved.length, firstCold = cold.length;
+            // cold: once for a module
+            for (const record of held.records)
+            {
+                (isCold(record) ? cold : moved).push(record);
+            }
+            if (from.length > 0 && moved.length > settings.relinkLive)
+            {
+                // The next one's.
+                moved.length = first;
+                cold.length = firstCold;
+                break;
+            }
+            thin.pop();
+            from.push(held);
+        }
+        if (!relinkChunk(moved, store))
+        {
+            // No room for it: looked at again with the next window, not at every turn.
+            thin.length = 0;
+            return false;
+        }
+        thinFrom = rt.heldMost = rt.heldBytes;
+        const { thinned } = counts;
+        thinned.steps++;
+        thinned.modules += from.length;
+        thinned.moved += moved.length;
+        thinned.letGo += cold.length;
+        for (const held of from)
+        {
+            held.thinned = true;
+            thinned.bytes += held.bytes;
+        }
+        rt.letGo(cold, 'cold');
+        return true;
     };
 
     // Samples of one call before its callees are looked at: sixteen come in

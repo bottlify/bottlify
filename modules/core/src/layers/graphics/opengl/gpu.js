@@ -6160,7 +6160,7 @@ export function createGpuRenderer(services){
         command.stencilReference = scene.stencil ? scene.stencil.reference : 0;
         command.target = target;
         command.readsDepth = samplesDepth;
-        command.blendConstant = blendConstantOf(scene.blend, scene.blendColor ?? NO_BLEND_COLOUR);
+        command.blendConstant = blendConstantOf(scene, target);
         command.probe = probe;
         command.probeDraw = recording.drawCount - 1;
         // The occlusion query counting the samples this draw passes.
@@ -6375,46 +6375,75 @@ export function createGpuRenderer(services){
         return zeros.gpu;
     };
 
+    /** Which constant the RGB component needs. @param {number} factor */
+    const constantKind = factor=>factor === GL.CONSTANT_COLOR
+        || factor === GL.ONE_MINUS_CONSTANT_COLOR
+        ? 1 : factor === GL.CONSTANT_ALPHA || factor === GL.ONE_MINUS_CONSTANT_ALPHA ? 2 : 0;
+
     /**
-     * Whether a blend's factors read a constant: `factor` or `inverse` among them.
+     * WebGPU has a single pass constant. Only RGB can require that its RGB
+     * channels hold GL's alpha. Both kinds use the same alpha component.
+     * MIN and MAX ignore their factors.
      *
-     * @param {any} blend @param {number} factor @param {number} inverse
+     * @param {import('./pipeline.js').SceneBlend} blend @param {number} mask
      */
-    const readsConstant = (blend, factor, inverse)=>{
-        const srcAlpha = blend.srcAlpha ?? blend.src;
-        const dstAlpha = blend.dstAlpha ?? blend.dst;
-        return blend.src === factor || blend.src === inverse || blend.dst === factor
-            || blend.dst === inverse || srcAlpha === factor || srcAlpha === inverse
-            || dstAlpha === factor || dstAlpha === inverse;
+    const constantNeeds = (blend, mask)=>{
+        let needs = 0;
+        if ((mask & 7) && blend.equation !== GL.MIN && blend.equation !== GL.MAX)
+        {
+            needs = constantKind(blend.src) | constantKind(blend.dst);
+        }
+        if ((mask & 8) && blend.equationAlpha !== GL.MIN && blend.equationAlpha !== GL.MAX
+            && (constantKind(blend.srcAlpha ?? blend.src)
+                || constantKind(blend.dstAlpha ?? blend.dst)))
+        {
+            needs |= 4;
+        }
+        return needs;
     };
 
     /**
-     * The constant colour a draw's blend reads: GL's, or for constant-alpha
-     * factors alone its alpha in every channel, which is how WebGPU's one
-     * constant stands for them (`wgsl.js` BLEND_FACTOR). Null when the blend
-     * reads none.
+     * Use the same GL slots as targetsOf, skipping disabled and missing targets.
      *
-     * @param {any} blend @param {readonly number[]} colour
+     * @param {import('./pipeline.js').Scene} scene @param {DrawTarget} target
      * @returns {{ r: number, g: number, b: number, a: number } | null}
      */
-    const blendConstantOf = (blend, colour)=>{
+    const blendConstantOf = (scene, target)=>{
+        const { blend, perBuffer } = scene;
         if (!blend)
         {
             return null;
         }
-        const colours = readsConstant(blend, GL.CONSTANT_COLOR, GL.ONE_MINUS_CONSTANT_COLOR);
-        const alphas = readsConstant(blend, GL.CONSTANT_ALPHA, GL.ONE_MINUS_CONSTANT_ALPHA);
-        if (!colours && !alphas)
+        let needs = 0;
+        if (target.flipped && perBuffer)
+        {
+            for (let k = 0; k < target.formats.length; k++)
+            {
+                const format = target.formats[k];
+                if (perBuffer.blend[k] && format && !INTEGER_FORMAT.test(format))
+                {
+                    needs |= constantNeeds(perBuffer.functions?.[k] ?? blend,
+                        perBuffer.masks[k] & target.masks[k]);
+                }
+            }
+        }
+        else
+        {
+            needs = constantNeeds(blend, 0xf);
+        }
+        if (!needs)
         {
             return null;
         }
+        const colours = needs & 1;
+        const alphas = needs & 2;
         if (colours && alphas)
         {
             diverge('a blend read both the constant colour and the constant alpha: WebGPU has'
                 + ' one constant, and the colour was used for both');
         }
-        const [r, g, b, a] = colour;
-        return colours ? { r, g, b, a } : { r: a, g: a, b: a, a };
+        const [r, g, b, a] = scene.blendColor ?? NO_BLEND_COLOUR;
+        return colours || !alphas ? { r, g, b, a } : { r: a, g: a, b: a, a };
     };
 
     /**

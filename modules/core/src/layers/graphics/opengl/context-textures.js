@@ -612,6 +612,8 @@ export function installTextureCalls(context, kernel){
         (_, count)=>Object.freeze(activeEntries.slice(0, count)));
     /** The coordinates a call gives one by one, for `setTexCoord` to read. */
     const GIVEN = new Float64Array(4);
+    /** Room for coordinates saved, not in use. @type {Float64Array[]} */
+    const spareCoordinates = [];
     /** The current texture coordinates, per unit. */
     const texCoords = Array.from({ length: TEXTURE_UNITS }, ()=>Float64Array.of(0, 0, 0, 1));
     /**
@@ -860,6 +862,42 @@ export function installTextureCalls(context, kernel){
             const name = unit.bindings.get(target) ?? 0;
             return name === 0 ? unit.defaults.get(target) ?? null
                 : kernel.shareGroup().textures.objects.get(name) ?? null;
+        },
+
+        /**
+         * The current coordinates of every unit, which glPushAttrib(GL_CURRENT_BIT) keeps, four
+         * numbers a unit; given back to be filled again (`restoreCoordinates`).
+         *
+         * @param {number} mask
+         */
+        saveCoordinates(mask){
+            if ((mask & GL.CURRENT_BIT) === 0)
+            {
+                return null;
+            }
+            const kept = spareCoordinates.pop() ?? new Float64Array(TEXTURE_UNITS * 4);
+            for (let at = 0; at < kept.length; at++)
+            {
+                kept[at] = texCoords[at >> 2][at & 3];
+            }
+            return kept;
+        },
+
+        /** @param {Float64Array | null} kept */
+        restoreCoordinates(kept){
+            if (kept === null)
+            {
+                return;
+            }
+            for (let unit = 0; unit < TEXTURE_UNITS; unit++)
+            {
+                for (let k = 0; k < 4; k++)
+                {
+                    GIVEN[k] = kept[unit * 4 + k];
+                }
+                kernel.side.setTexCoord(unit, GIVEN);
+            }
+            spareCoordinates.push(kept);
         },
 
         /** @param {number} mask @returns {any} */
@@ -1561,8 +1599,9 @@ export function installTextureCalls(context, kernel){
         const fits = width <= maxSize && height <= maxSize;
         if (isProxy)
         {
-            setProxyLevel(target, level, fits ? { width, height, internalFormat: internal,
-                border, baseFormat, texels: null, compressed: null } : null);
+            // Proxy levels return to the same pool as ordinary texture levels.
+            setProxyLevel(target, level, fits ? levelOf({ width, height, internalFormat: internal,
+                border, baseFormat, texels: null, compressed: null }) : null);
             return;
         }
         if (!fits)

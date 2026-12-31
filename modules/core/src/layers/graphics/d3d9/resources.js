@@ -101,6 +101,8 @@ export class HeldBindings extends Map {
     #keys = /** @type {number[]} */ ([]);
     #found = /** @type {any[]} */ ([]);
     #changed = 0;
+    /** How often a binding of it moved. */
+    moves = 0;
 
     begin(){
         this.#runs++;
@@ -142,6 +144,7 @@ export class HeldBindings extends Map {
         {
             return;
         }
+        this.moves++;
         if (this.#runs === 0)
         {
             value?.hold?.();
@@ -217,13 +220,18 @@ export function rebound(previous, next){
  * @extends {Map<number, Binding>}
  */
 export class BindingMap extends Map {
+    /** How often a stream was set here; one whose record is written in place is its device's. */
+    moves = 0;
+
     /** @param {number} index @param {Binding} record */
     set(index, record){
+        this.moves++;
         rebound(this.get(index)?.buffer ?? null, record.buffer);
         return super.set(index, record);
     }
 
     clear(){
+        this.moves++;
         // cold: at a Reset and at the device's or a state block's end.
         for (const record of this.values())
         {
@@ -1026,6 +1034,8 @@ class ResourceSurface {
         this.#locks = how.locks ?? new SurfaceLocks();
         this.base = base;
         this.pitch = pitchFor(how, width);
+        /** As a texture's. */
+        this.lines = pixelRowsTaken(how.format) ? 1 : FORMAT_INFO[how.format]?.blockSize ?? 1;
         // Where guest code may count its references (`ReferenceCount.place`).
         this.counter = how.count;
         if (container)
@@ -1561,6 +1571,8 @@ export function levelExtent(size, level){
  *     Gives a level's storage back when the last reference goes. Absent in a
  *     build whose storage is a fabricated address rather than guest memory.
  * @property {boolean} [tight]  Its one level is the program's memory, its rows tight.
+ * @property {(texture: any, base: number) => void} [redirtied]  Told of a dirty region the
+ *     program added, by where the chain of levels it is of lies.
  * @property {boolean} [cube]
  * @property {boolean} [rejectsMalformedRects]  Passed to every level's surface.
  * @property {boolean} [strictFaces]  A cube's faces refuse a malformed rectangle in
@@ -1572,6 +1584,14 @@ export function levelExtent(size, level){
 
 /** A dirty region that is all of a face: what a texture starts with. */
 const ALL = Symbol('all of it');
+
+/**
+ * Optional played-device implementation. A negative level marks an
+ * explicit AddDirty call. A null result refuses it without changing held.
+ * @template T
+ * @typedef {(width: number, height: number, depth: number, faces: number, face: number,
+ *     level: number, held: T | null, area: T | null) => T | null} DirtyMerger
+ */
 
 /** @param {LockRectangle} rect @param {number} width @param {number} height */
 const rectWithin = (rect, width, height)=>rect.left >= 0 && rect.top >= 0
@@ -1606,6 +1626,13 @@ class ResourceTexture {
      * @type {(LockRectangle | typeof ALL | null)[]}
      */
     #dirty;
+    /** @type {DirtyMerger<LockRectangle | typeof ALL> | undefined} */
+    #mergeDirty;
+
+    /** @param {DirtyMerger<LockRectangle | typeof ALL>} merge */
+    useDirtyMerger(merge){
+        this.#mergeDirty = merge;
+    }
     #priority = 0;
     /** The most detailed level a managed texture lets a sample reach. */
     #lod = 0;
@@ -1642,6 +1669,12 @@ class ResourceTexture {
 
     get destroyed(){
         return this.counter.destroyed;
+    }
+
+    /** The lines a row of its levels, `levelPitch` to the next, is of: a block's in one of them. */
+    get lines(){
+        return pixelRowsTaken(this.#how.format) ? 1
+            : FORMAT_INFO[this.#how.format]?.blockSize ?? 1;
     }
 
     /** Its top level's width, height and depth; null for a cube, whose faces are given whole. */
@@ -1740,6 +1773,16 @@ class ResourceTexture {
         const { width, height } = this.#how;
         const face = Math.floor(place / this.levels);
         const level = place % this.levels;
+        if (this.#mergeDirty)
+        {
+            const held = this.#dirty[face];
+            if (held !== ALL)
+            {
+                this.#dirty[face] = this.#mergeDirty(width, height, 0, this.#faces, face,
+                    level, held, rect);
+            }
+            return;
+        }
         const part = rect && rectWithin(rect, levelExtent(width, level),
             levelExtent(height, level)) ? rect : null;
         this.#addDirty(face, part && {
@@ -1916,12 +1959,25 @@ class ResourceTexture {
      * @param {number} [face]
      */
     AddDirtyRect(rect, face = 0){
+        if (this.#mergeDirty)
+        {
+            const held = this.#dirty[face];
+            const next = this.#mergeDirty(this.#how.width, this.#how.height, 0, this.#faces,
+                face, -1, held, rect);
+            if (!next)
+            {
+                return D3DERR_INVALIDCALL;
+            }
+            this.#dirty[face] = next;
+            return D3D_OK;
+        }
         if (face < 0 || face >= this.#faces
             || (rect && !rectWithin(rect, this.#how.width, this.#how.height)))
         {
             return D3DERR_INVALIDCALL;
         }
         this.#addDirty(face, rect);
+        this.#how.redirtied?.(this, this.#chainOf(face));
         return D3D_OK;
     }
 
@@ -2205,6 +2261,7 @@ function createVolume(options){
  * @property {number} pool
  * @property {number} usage
  * @property {() => ReferenceCount} count  made once it has room for its bytes
+ * @property {(texture: any, base: number) => void} [redirtied]  As `TextureOptions`'.
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} [free]
  */
@@ -2238,6 +2295,8 @@ export function createVolumeTexture(options){
      * @type {LockBox | null}
      */
     let dirty = whole();
+    /** @type {DirtyMerger<LockBox> | undefined} */
+    let mergeDirty;
     /** @param {LockBox} box */
     const addDirty = box=>{
         dirty = dirty
@@ -2275,14 +2334,20 @@ export function createVolumeTexture(options){
             base: bases[level],
             count,
             // A level's box is a box of the top level scaled up.
-            dirtied: box=>addDirty(box
-                ? {
+            dirtied: box=>{
+                if (mergeDirty)
+                {
+                    dirty = mergeDirty(options.width, options.height, options.depth, 1, 0,
+                        level, dirty, box);
+                    return;
+                }
+                addDirty(box ? {
                     left: box.left << level, top: box.top << level, front: box.front << level,
                     right: Math.min(options.width, box.right << level),
                     bottom: Math.min(options.height, box.bottom << level),
                     back: Math.min(options.depth, box.back << level),
-                }
-                : whole()),
+                } : whole());
+            },
         });
         volume.container = texture;
         volumes.set(level, volume);
@@ -2303,6 +2368,10 @@ export function createVolumeTexture(options){
         type: D3DRTYPE.VOLUMETEXTURE,
         ...createPriority(options.pool),
         ...createAutoGenFilter(),
+        /** @param {DirtyMerger<LockBox>} merge */
+        useDirtyMerger(merge){
+            mergeDirty = merge;
+        },
 
         /**
          * As a texture's: a managed texture's alone, the last level at most.
@@ -2330,11 +2399,26 @@ export function createVolumeTexture(options){
          * @param {LockBox | null} box
          */
         AddDirtyBox(box){
+            if (mergeDirty)
+            {
+                const next = mergeDirty(options.width, options.height, options.depth, 1, 0,
+                    -1, dirty, box);
+                if (!next)
+                {
+                    return D3DERR_INVALIDCALL;
+                }
+                dirty = next;
+                return D3D_OK;
+            }
             if (box && !boxWithin(box, options.width, options.height, options.depth))
             {
                 return D3DERR_INVALIDCALL;
             }
             addDirty(box ?? whole());
+            for (let level = 0; options.redirtied && level < bases.length; level++)
+            {
+                options.redirtied(texture, bases[level]);
+            }
             return D3D_OK;
         },
 

@@ -674,7 +674,6 @@
     "sites": {
      "(no JS caller)": 0.441,
      "cellOf cellar/src/table.js": 0.14,
-     "copyIn modules/core/src/layers/cpu/internal/cork-host.js": 116,
      "foldPieces modules/core/src/layers/cpu/internal/cork-host.js": 117,
      "get modules/core/src/system/slot-rows.js": 0.0426,
      "longNow cellar/src/pages.js": 0.0295,
@@ -692,6 +691,7 @@
     },
     "sometimes": {
      "(anonymous) modules/core/src/layers/bridge/internal/dispatch.js": 0.0251,
+     "copyIn modules/core/src/layers/cpu/internal/cork-host.js": 116,
      "countWrite modules/core/src/layers/cpu/internal/cork-host.js": 0.0547,
      "frameOf modules/core/src/layers/cpu/internal/cork-host.js": 0.0675,
      "get cellar/src/table.js": 0.0228,

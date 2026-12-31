@@ -61,6 +61,7 @@ import {
     createIndexRanges, reportDynamicReads, reportProcessorReads,
 } from './drawn.js';
 import { DeviceBuffer } from './device-buffer.js';
+import { BOUND } from '../seam/block.js';
 import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js';
 import { createOwedStates, settlingFirst } from './owed-states.js';
 import { processStreams } from './process.js';
@@ -295,6 +296,12 @@ function isTransformType(type){
  * @property {(address: number, length: number) => number | null} [lastWrite]
  *     The number of the last write to a range's pages, another after any.
  * @property {import('./drawn.js').IndexReads} [indexReads]  Counted into.
+ * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
+ *     [readHanded]  what of a range is, zeros between
+ * @property {Set<(address: number, length: number) => void>} [takers]
+ *     Who takes up now what lies in a range that could not be lent.
+ * @property {(base: number, length: number) => number} [handed]
+ *     How much of a range is there to be read (`remote/in-place.js`, `HANDED`).
  * @property {(base: number, length: number) => void} [tookIn]
  *     Told the range of the program's memory the renderer has copied and reads no more
  *     during this call (`remote/in-place.js`).
@@ -363,6 +370,7 @@ function isTransformType(type){
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
  *     device that records for one drawing elsewhere, which has to be sent
  *     what the program wrote there after the unlock.
+ * @property {(texture: any, base: number) => void} [redirtied]  `TextureOptions`'
  * @property {(address: number, length: number, buffer: any) => void} [leftStorage]
  *     Told of a storage a buffer moved off (`storages.js`), by a device that
  *     records for one drawing elsewhere: what was lent of it is claimed before
@@ -484,8 +492,9 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
-        drawReads, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
+        drawReads, occlusionCounted, leftStorage, redirtied,
+        rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
+        readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         gone, ...caps
@@ -497,8 +506,9 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
-        drawReads, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
+        drawReads, occlusionCounted, leftStorage, redirtied,
+        rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
+        readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
@@ -777,6 +787,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     const textures = new HeldBindings();
     /** @type {any} */
     let indices = null;
+    /** How often a binding moved that no table of them counts (`ringState`). */
+    let bindingMoves = 0;
     let baseVertexIndex = 0;
 
     /**
@@ -912,6 +924,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
             tookIn: services.tookIn,
+            handed: services.handed,
+            readHanded: services.readHanded,
+            takers: services.takers,
             textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws === true,
@@ -1305,6 +1320,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             return { buffer: indices, base: baseVertexIndex };
         },
         set indices(value){
+            bindingMoves++;
             indices = rebound(indices, value.buffer);
             baseVertexIndex = value.base;
         },
@@ -1566,15 +1582,23 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * pointer lost every indexed draw after the first line of text.
      */
     const unbindStreamZero = ()=>{
+        bindingMoves++;
         stream(0).buffer?.letGo?.();
         stream(0).buffer = null;
         stream(0).stride = 0;
     };
     const unbindIndices = ()=>{
+        bindingMoves++;
         indices?.letGo?.();
         indices = null;
         baseVertexIndex = 0;
     };
+    /**
+     * What is bound as the program holds it: the recording device's stand-in for it.
+     * @param {any} object @param {((object: any) => any) | undefined} proxyOf
+     */
+    const boundAs = (object, proxyOf)=>(object ? proxyOf?.(object) ?? object : null);
+
     /** Nothing bound, as on a new device: every texture, stream, index buffer and shader. */
     const unbindAll = ()=>{
         textures.clear();
@@ -1583,6 +1607,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             record.buffer?.letGo?.();
         }
         streams.clear();
+        bindingMoves++;
         streamRecords.length = 0;
         unbindIndices();
         boundVertexShader = 0;
@@ -2012,6 +2037,21 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             write.shaders(boundVertexShader >>> 0, boundPixelShader >>> 0);
             write.targets(proxyOf && renderTarget ? proxyOf(renderTarget) : renderTarget ?? null,
                 proxyOf && depthStencil ? proxyOf(depthStencil) : depthStencil ?? null);
+            if (write.rebound(bindingMoves + textures.moves))
+            {
+                for (let stage = 0; stage < STAGE_COUNT; stage++)
+                {
+                    write.bound(BOUND.STAGES + stage, boundAs(textures.get(stage), proxyOf));
+                }
+                for (let index = 0; index < BOUND.STREAM_COUNT; index++)
+                {
+                    const held = streams.get(index);
+                    write.bound(BOUND.STREAMS + index, boundAs(held?.buffer, proxyOf));
+                    write.streamPlace(index, 0, held?.stride ?? 0);
+                }
+                write.bound(BOUND.INDICES, boundAs(indices, proxyOf));
+                write.baseVertex(baseVertexIndex);
+            }
         },
 
         /**
@@ -2721,6 +2761,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
+            bindingMoves++;
             applyBlock(block, stateView);
             marks.raiseAll();
             lightsVersion++;
@@ -2880,6 +2921,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 recording.indices = { buffer: buffer ?? null, base };
                 return D3D_OK;
             }
+            bindingMoves++;
             indices = rebound(indices, buffer ?? null);
             baseVertexIndex = base;
             return D3D_OK;
@@ -2918,6 +2960,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 marks.streams.raise();
             }
+            bindingMoves++;
             record.buffer = rebound(record.buffer, buffer ?? null);
             if (buffer)
             {
@@ -3038,6 +3081,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             const chain = levels || fullChainOf(width, height);
             const texture = createTexture({
+                redirtied: services.redirtied,
                 width,
                 height,
                 levels: chain,
@@ -3080,6 +3124,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             const chain = levels || volumeLevelCount(width, height, depth);
             const texture = createVolumeTexture({
+                redirtied: services.redirtied,
                 width, height, depth, levels: chain, format, pool, usage,
                 count: ()=>textureCount(pool, usage,
                     chainBytes(format, width, height, depth, chain)),
@@ -3110,6 +3155,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             const chain = levels || fullChainOf(edgeLength, edgeLength);
             const texture = createTexture({
+                redirtied: services.redirtied,
                 width: edgeLength,
                 height: edgeLength,
                 levels: chain,
@@ -3401,13 +3447,14 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 // it, which is what the next UpdateTexture from it carries.
                 for (const copy of copies)
                 {
-                    destination.noteWritten?.({
+                    const part = {
                         left: copy.at.x, top: copy.at.y,
                         right: copy.at.x + copy.rect.right - copy.rect.left,
                         bottom: copy.at.y + copy.rect.bottom - copy.rect.top,
-                    });
+                    };
+                    destination.noteWritten?.(part);
+                    renderer?.markDirty(destination, part);
                 }
-                renderer?.markDirty(destination);
                 return D3D_OK;
             };
             // A render target's pixels are the GPU's, and its memory holds
@@ -3533,7 +3580,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                     if (one && other)
                     {
                         update.carry(one, other, region, skip + level);
-                        renderer?.markDirty(other);
+                        renderer?.markDirty(other, update.parts[update.count - 1]);
                         drew(other);
                     }
                 }

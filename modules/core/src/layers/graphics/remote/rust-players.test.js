@@ -1,0 +1,91 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Which renderer the graphics worker loads (`graphics.rust`): the Rust in place of the JavaScript
+ * and never beside it, nothing of it where it is not asked for, and the JavaScript where it does
+ * not load.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import '../webgpu/internal/gpu-flags.fixture.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
+import { roomy } from '../../cache/testing.fixture.js';
+import { RUST_APIS, drawnInRust } from './apis.js';
+import { lendingOver } from './lending.fixture.js';
+import { serveGraphics } from './worker.js';
+import { linkedGraphics } from './worker.fixture.js';
+
+/**
+ * A graphics worker opened with `rust`, asked to bring `api` for a process of `pointerSize`.
+ *
+ * @param {boolean | 'opengl' | 'direct3d9' | undefined} rust @param {string} api
+ * @param {{ pointerSize?: number, fails?: boolean }} [how]
+ */
+async function brought(rust, api, { pointerSize = 4, fails = false } = {}){
+    const gpu = createFakeDevice();
+    const linking = linkedGraphics(await lendingOver(1 << 20));
+    /** @type {string[]} */
+    const loaded = [];
+    const parts = Object.fromEntries(['opengl', 'd3d9'].map(name=>[name, async()=>{
+        loaded.push(name);
+        if (fails)
+        {
+            throw new Error('renderer.wasm: 404');
+        }
+        return { PLAY: { [name]: ()=>null } };
+    }]));
+    const space = roomy.api.space('rust-players');
+    const served = serveGraphics({ postMessage: ()=>{} }, {
+        run: linking.run, handlers: linking.handlers, rustParts: parts,
+        hold: (key, length, options)=>space.hold(key, length, options),
+        gpu: { requestAdapter: async()=>({ features: gpu.device.features, info: {},
+            requestDevice: async()=>gpu.device }) },
+    });
+    await linking.shows.call('graphics', 'open', [{ frames: 'count' }]);
+    if (rust)
+    {
+        await linking.shows.call('graphics', 'rust', [rust]);
+    }
+    await linking.shows.call('graphics', 'bring', [api, pointerSize]);
+    await linking.shows.call('graphics', 'bring', [api, pointerSize]);
+    const said = linking.told.filter(({ type })=>type === 'late').map(({ message })=>message);
+    await served.close?.();
+    await linking.close();
+    return { loaded, said };
+}
+
+test('nothing of the Rust is loaded unless it is asked for, of an API that has it', async()=>{
+    assert.deepEqual(await brought(undefined, 'opengl'), { loaded: [], said: [] });
+    assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
+    assert.deepEqual(await brought('direct3d9', 'opengl'), { loaded: [], said: [] });
+    assert.deepEqual(await brought(true, 'd3d8'), { loaded: [], said: [] });
+});
+
+test('asked for, it is loaded once, as a library is brought', async()=>{
+    assert.deepEqual(await brought(true, 'opengl'), { loaded: ['opengl'], said: [] });
+    assert.deepEqual(await brought('direct3d9', 'd3d9'), { loaded: ['d3d9'], said: [] });
+});
+
+test('a 64-bit process draws in JavaScript, whose addresses the Rust does not hold', async()=>{
+    assert.deepEqual(await brought(true, 'opengl', { pointerSize: 8 }), { loaded: [], said: [] });
+});
+
+test('where it does not load the JavaScript draws, and it is said once', async()=>{
+    const { loaded, said } = await brought(true, 'opengl', { fails: true });
+    assert.deepEqual(loaded, ['opengl'], 'not asked for again');
+    assert.deepEqual(said, ['opengl is drawn in JavaScript: its renderer in Rust did not load:'
+        + ' renderer.wasm: 404']);
+});
+
+test('the parts themselves load, each playing its API', async()=>{
+    for (const [api, load] of Object.entries(RUST_APIS))
+    {
+        assert.ok(drawnInRust(true, api, 4));
+        assert.equal(typeof (await load()).PLAY[api], 'function');
+    }
+});

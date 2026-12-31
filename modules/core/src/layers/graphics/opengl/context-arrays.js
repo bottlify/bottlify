@@ -221,7 +221,7 @@ const OF_PIXELS = new RegExp('^gl((Compressed)?(Multi)?Tex(ture)?(Sub)?Image|Dra
     + '|PolygonStipple|PixelMap|Color(Sub)?Table|Convolution|Separable'
     + '|GetPolygonStipple|GetPixelMap)');
 export const READS_STORES = new RegExp(`${OF_ONE_BUFFER.source}|${OF_PIXELS.source}`
-    + '|^gl(Multi)?Draw(Arrays|Elements|Range)');
+    + '|^glArrayElement$|^gl(Multi)?Draw(Arrays|Elements|Range)');
 
 /** What `storesAsked` answers. @type {number[]} */
 const STORES = [];
@@ -1918,6 +1918,37 @@ export function installArrayCalls(context, kernel){
      */
     function storesAsked(name, first, access){
         STORES.length = 0;
+        // Unlike a draw, glArrayElement also updates the current attributes
+        // on the recording side. Ask only for enabled arrays that gather()
+        // reads. askStore deduplicates interleaved buffers and skips local data.
+        if (name === 'glArrayElement')
+        {
+            if ((first | 0) < 0)
+            {
+                return STORES;
+            }
+            if (vertexArray.values[0])
+            {
+                askStore(pointers.vertex.buffer);
+            }
+            for (let k = 0; k < SOURCE_ARRAYS.length; k++)
+            {
+                const key = SOURCE_ARRAYS[k];
+                if (record(ARRAYS[key].enable).values[0])
+                {
+                    askStore(pointers[key].buffer);
+                }
+            }
+            for (let unit = 0; unit < TEXTURE_COORDS; unit++)
+            {
+                const pointer = texCoordPointers[unit];
+                if (pointer.enabled)
+                {
+                    askStore(pointer.buffer);
+                }
+            }
+            return STORES;
+        }
         if (OF_ONE_BUFFER.test(name))
         {
             const target = BINDING_QUERIES.get(first >>> 0);
@@ -2843,6 +2874,7 @@ export function installArrayCalls(context, kernel){
                 }
                 giveBackBuffer(object);
                 group.buffers.remove(name);
+                kernel.side.detachIndexedBuffer?.(name);
                 for (let at = 0; at < bindings.length; at++)
                 {
                     if (bindings[at].values[0] === name)
@@ -3137,9 +3169,10 @@ export function installArrayCalls(context, kernel){
          * @param {number} target
          * @param {number} offset
          * @param {number} size
+         * @param {{id:number, bytes:Uint8Array} | null} [reply] a worker read, never cached here
          * @returns {Uint8Array | null} the bytes, for the caller to write out
          */
-        glGetBufferSubDataARB(target, offset, size){
+        glGetBufferSubDataARB(target, offset, size, reply){
             if (!enter('glGetBufferSubDataARB', target, offset, size))
             {
                 return null;
@@ -3160,6 +3193,10 @@ export function installArrayCalls(context, kernel){
                 return null;
             }
             refreshMapped();
+            if (reply && reply.id === buffer.name && reply.bytes.length === size)
+            {
+                return reply.bytes;
+            }
             // What a shader or transform feedback wrote is the device's: read
             // back, every command before this one done first (4.3 section 7.13).
             const device = buffer.captured ? kernel.side.readDeviceBuffer?.(buffer) : null;

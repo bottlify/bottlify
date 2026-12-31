@@ -10,6 +10,7 @@ What changes for someone who uses `@bottlify/cork`.
   read past its end faults, where it found the RAM's own bytes.
 - **Removed:** `createMachine({ growing })` and the machine's `grow()`; `readUndoLog`,
   `resetUndoLog` and `spansOf`.
+- **Changed:** the interpreter is in Rust, a third faster on average than the one in C before it.
 - **Changed:** an engine without WebAssembly SIMD is refused as the machine is made.
 - **Fixed:** `createMachine()` threw at its first translation unless the caller had placed the
   translator's workspace, and a machine disposed of kept its memory.

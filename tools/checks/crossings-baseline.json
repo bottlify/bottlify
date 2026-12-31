@@ -703,6 +703,13 @@
     "repeating": 1,
     "reason": "per guest name resolve request: decoder made each call"
    }
+  },
+  "core/src/layers/graphics/opengl-core/live/direct.mjs": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the test server's page told how the run stands, once in 4 s; no product loads it"
+   }
   }
  }
 }

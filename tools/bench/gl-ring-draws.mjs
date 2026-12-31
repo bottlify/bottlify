@@ -30,6 +30,10 @@
  *       [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--beside]
  *       [--models 1]
  *       [--fresh 0] [--warm 3] [--doubted]
+ *       [--capture FILE [--scene triangle|random --seed 1]]
+ *
+ * --capture writes the same stream a graphics worker sees, for gl-core-stand.mjs.
+ * The two small scenes use the same context and ring but need no level's resources.
  *
  * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
  * room). --batch is how many draws the ring holds when the host reads it (a crossing call
@@ -60,6 +64,10 @@
  * bind groups: made, held and let go of, and the pipelines its draws had made.
  */
 
+import { commitHere } from '../lib/commit.mjs';
+import { pieceFile } from '../lib/piece-file.mjs';
+import { createCapture } from '../../modules/core/src/layers/graphics/remote/capture.js';
+import { triangle } from './gl-core-scenes.mjs';
 import { writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
 import { MARKS, allocatedBySide, createMarks } from '../lib/side-allocations.mjs';
@@ -88,6 +96,9 @@ const copyFigures = (await import(inGraphics('../../system/byte-source.js'))).co
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
 const flag = (name, fallback)=>(args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
+const captureOut = flag('--capture', '');
+const scene = flag('--scene', 'doom');
+const seed = Number(flag('--seed', '1'));
 const lights = Number(flag('--lights', '30'));
 const indexCount = Number(flag('--indices', '300'));
 const frames = Number(flag('--frames', '24'));
@@ -151,11 +162,12 @@ const engineSide = (work, value = undefined)=>marks.side('engine', work, value);
  * One run: µs a draw for each frame measured, and the wire's bytes a draw; profiled, the
  * frames measured are sampled for what they allocate (`allocatedBySide`).
  * @param {Session | null} [profiler]
+ * @param {ReturnType<typeof createCapture> | null} [capture]
  */
-async function run(profiler = null){
+async function run(profiler = null, capture = null){
     const shared = await sharedGuest({ ramBytes: 64 << 20, cacheBytes: CACHE_BYTES,
         reserve: GROW_BYTES,
-        lost: detail=>{
+        lost: (/** @type {string} */ detail)=>{
             throw new Error(detail);
         } });
     // The run's cache in the run's memory, as a run opens it (`run-cache.js`): a scratch
@@ -179,7 +191,9 @@ async function run(profiler = null){
     };
     const clock = createWriteClock({
         // By its first page and its last, into the clock's list, as the engine's `takeWrites`.
-        take: (first, last, out)=>{
+        take: (/** @type {number} */ first, /** @type {number} */ last,
+            /** @type {Uint32Array} */ out)=>
+        {
             if (!(first <= last && last < dirty.length))
             {
                 throw new RangeError(`the clock asked for pages ${first} to ${last}`);
@@ -217,7 +231,7 @@ async function run(profiler = null){
             };
         }
     }
-    const backend = createBackend({ scratches: name=>cache.api.scratch(name),
+    const backend = createBackend({ scratches: (/** @type {string} */ name)=>cache.api.scratch(name),
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {any} */
     let sender = null;
@@ -227,8 +241,8 @@ async function run(profiler = null){
     const ends = [];
     let workerMs = 0;
     let holdsAsked = 0;
-    /** The worker's side, played in this thread. @type {(() => void) | null} */
-    let take = null;
+    /** The worker's side, played in this thread. */
+    let take = /** @type {(() => void) | null} */ (null);
     const opengl = createOpengl({
         run: glRun, guest: shared.guest,
         watchWrites: clockWatch ? clock.watch : shared.watchWrites,
@@ -252,9 +266,18 @@ async function run(profiler = null){
         },
         remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
             const rings = placeRings(shared.run);
-            const played = playedOpengl(made=>factory(made), { ...services, texelCache: null,
+            const id = capture?.root({ api: 'opengl', options: {}, lending: true,
+                memory: bytes.length }) ?? 0;
+            if (capture)
+            {
+                shared.borrower.reading = (/** @type {any} */ memory)=>capture.reading(()=>id, memory);
+            }
+            const played = playedOpengl(factory, { ...services, texelCache: null,
                 writeBack: services.guest.setBytes, borrower: shared.borrower });
-            const receiver = createReceiver({ played, rings, run: shared.run });
+            const receiver = createReceiver({ played, rings, run: shared.run,
+                seen: !capture ? undefined : (/** @type {ArrayBufferLike} */ buffer,
+                    /** @type {number} */ start, /** @type {number} */ length)=>
+                    capture.calls(id, buffer, length, start) });
             take = ()=>{
                 const t0 = performance.now();
                 marks.mark(MARKS.worker);
@@ -283,6 +306,85 @@ async function run(profiler = null){
     gl('wglSetPixelFormat', 0x900d, 1, 0);
     gl('wglMakeCurrent', 0x900d, gl('wglCreateContext', 0x900d));
 
+    // The ring's records as the routines write them: slot, length, arguments, what is copied.
+    const ringAt = 0x2000000;
+    let write = ringAt;
+    /** @param {string} name @param {number[]} words */
+    const record = (name, ...words)=>{
+        view.setUint32(write, GL_COMMANDS.commandSlot(name), true);
+        view.setUint32(write + 4, 8 + words.length * 4, true);
+        for (const [k, word] of words.entries())
+        {
+            view.setUint32(write + 8 + k * 4, word >>> 0, true);
+        }
+        write += 8 + words.length * 4;
+    };
+    const flush = ()=>sender?.flush();
+    /**
+     * Plays what was sent until the swap is: a batch that filled a recording holds the ring
+     * until that is on the queue (`remote/opengl.js` spent), what came after it a turn later.
+     */
+    const takeFrame = async()=>{
+        take?.();
+        for (let turn = 0; turn < 100; turn++)
+        {
+            if (queued !== undefined)
+            {
+                return;
+            }
+            await new Promise(resolve=>setImmediate(resolve));
+            take?.();
+        }
+    };
+    const present = async()=>{
+        const swapped = gl('wglSwapBuffers', 0x900d);
+        // The played frame ends here, on its own: the worker's.
+        marks.mark(MARKS.worker);
+        await swapped;
+        await takeFrame();
+        if (queued === undefined)
+        {
+            throw new Error('the swap did not queue a frame');
+        }
+        if (queued)
+        {
+            await queued;
+        }
+        queued = undefined;
+        marks.mark(MARKS.worker);
+    };
+    if (scene !== 'doom')
+    {
+        const play = triangle({ gl, record, view, writing, random: scene === 'random', seed });
+        for (let frame = 0; frame < frames; frame++)
+        {
+            if (frame === warm)
+            {
+                capture?.mark(frames - warm);
+            }
+            write = ringAt;
+            epoch++;
+            writing(ringAt, 64 << 10);
+            play();
+            const records = new GuestSpan(shared.guest, ringAt, write - ringAt);
+            opengl.withContext((/** @type {any} */ context)=>playRing(context, records, 0,
+                { kept: 0, handed: 0, written: 0 }));
+            const error = gl('glGetError');
+            if (scene === 'triangle' ? error !== GL.NO_ERROR
+                : error !== GL.INVALID_ENUM && error !== GL.INVALID_VALUE)
+            {
+                throw new Error(`${scene} frame ${frame}: unexpected GL error ${error}`);
+            }
+            flush();
+            take?.();
+            await present();
+        }
+        for (const end of ends)
+        {
+            end();
+        }
+        return null;
+    }
     // A static buffer of 60-byte vertices (idDrawVert).
     const VERTS = 65536;
     const STRIDE = 60;
@@ -449,19 +551,6 @@ async function run(profiler = null){
         gl('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
     };
 
-    // The ring's records as the routines write them: slot, length, arguments, what is copied.
-    const ringAt = 0x2000000;
-    let write = ringAt;
-    /** @param {string} name @param {number[]} words */
-    const record = (name, ...words)=>{
-        view.setUint32(write, GL_COMMANDS.commandSlot(name), true);
-        view.setUint32(write + 4, 8 + words.length * 4, true);
-        for (const [k, word] of words.entries())
-        {
-            view.setUint32(write + 8 + k * 4, word >>> 0, true);
-        }
-        write += 8 + words.length * 4;
-    };
     const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1].map(floatBits);
     /** An entity's modelview: each surface of another entity loads its own. @param {number} d */
     const entity = d=>[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, d % 13, d % 7, -(d % 5), 1]
@@ -771,23 +860,6 @@ async function run(profiler = null){
     {
         play(d, Math.min(batch, ranges - d));
     }
-    const flush = ()=>sender?.flush();
-    /**
-     * Plays what was sent until the swap is: a batch that filled a recording holds the ring
-     * until that is on the queue (`remote/opengl.js` spent), what came after it a turn later.
-     */
-    const takeFrame = async()=>{
-        take?.();
-        for (let turn = 0; turn < 100; turn++)
-        {
-            if (queued !== undefined)
-            {
-                return;
-            }
-            await new Promise(resolve=>setImmediate(resolve));
-            take?.();
-        }
-    };
     const copiesBefore = copyFigures();
     let grown = { from: 0, to: 0 };
     for (let f = 0; f < frames; f++)
@@ -799,6 +871,10 @@ async function run(profiler = null){
             const from = shared.run.memory.buffer.byteLength;
             shared.run.place(GROW_BYTES, { reaching: true });
             grown = { from, to: shared.run.memory.buffer.byteLength };
+        }
+        if (f === warm)
+        {
+            capture?.mark(frames - warm);
         }
         if (f === warm && profiler)
         {
@@ -827,21 +903,7 @@ async function run(profiler = null){
             wire += (sender?.sent().bytes ?? 0) - wireBefore;
             holds += holdsAsked - holdsBefore;
         }
-        const swapped = gl('wglSwapBuffers', 0x900d);
-        // The played frame ends here, on its own: the worker's.
-        marks.mark(MARKS.worker);
-        await swapped;
-        await takeFrame();
-        if (queued === undefined)
-        {
-            throw new Error('the swap did not queue a frame');
-        }
-        if (queued)
-        {
-            await queued;
-        }
-        queued = undefined;
-        marks.mark(MARKS.worker);
+        await present();
     }
     marks.marking(false);
     const profile = profiler ? (await profiler.post('HeapProfiler.stopSampling')).profile : null;
@@ -861,6 +923,35 @@ async function run(profiler = null){
 
 /** @param {number[]} values */
 const median = values=>[...values].sort((a, b)=>a - b)[values.length >> 1];
+if (captureOut)
+{
+    if (!remote || !['doom', 'triangle', 'random'].includes(scene) || !(frames > warm && warm >= 0))
+    {
+        throw new Error('capture needs remote mode, a known scene and frames after warm-up');
+    }
+    const capture = createCapture({ out: pieceFile(captureOut), commit: commitHere() });
+    capture.open('count');
+    await run(null, capture);
+    capture.finish();
+    const { presents, failed } = capture.counts();
+    if (failed || presents !== frames)
+    {
+        throw new Error(failed || `only ${presents} of ${frames} presents`);
+    }
+    process.exit(0);
+}
+if (scene !== 'doom')
+{
+    throw new Error('--scene requires --capture');
+}
+const measure = async(/** @type {Session | null} */ session = null)=>{
+    const measured = await run(session);
+    if (!measured)
+    {
+        throw new Error('a capture has no timing');
+    }
+    return measured;
+};
 console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
     + `${draws} draws a frame of ${indexCount} indices, ${batch} a ring run, `
     + `${resident} other ranges kept, ${frames} frames (median of the last ${frames - warm}); `
@@ -868,7 +959,7 @@ console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
 for (let r = 0; r < runs; r++)
 {
     const { perDraw, workerPerDraw, wireBytes, holds, groups, grown, copies,
-        pipelinesMade } = await run();
+        pipelinesMade } = await measure();
     const sorted = [...perDraw].sort((a, b)=>a - b);
     const worker = [...workerPerDraw].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: ${median(perDraw).toFixed(2)} µs a draw `
@@ -889,7 +980,7 @@ for (let r = 0; r < runs; r++)
 const profiler = new Session();
 profiler.connect();
 await profiler.post('HeapProfiler.enable');
-const { profile } = await run(profiler);
+const { profile } = await measure(profiler);
 if (args.includes('--profile'))
 {
     writeFileSync(flag('--profile', ''), JSON.stringify(profile));

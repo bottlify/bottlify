@@ -22,7 +22,7 @@ import { FRAME_CHECK, deltaOf } from '@bottlify/cellar';
 /**
  * Page flag bits. CLOSED marks a page holding a block with no entry inside a
  * translated region's loop, which the runtime forms copies for once translated
- * code keeps leaving for it: the interpreter tier in wasm (`interp-wasm.c`, the
+ * code keeps leaving for it: the interpreter tier in wasm (`run_step.rs`, the
  * same bit) leaves a miss of the hash there to the host, which counts it.
  * NO_EXECUTE marks a page that reads but runs nothing -- the null range: a
  * fetch there leaves the wasm tier for the host, which faults it, and nothing

@@ -9,7 +9,7 @@
  * than one executor (`atomic`): seeded programs of every form `lock` may stand before, and of
  * `xchg`, against the JavaScript interpreters, at both widths; and two threads on the same words,
  * a tier each and a tier beside a JavaScript interpreter, where a step not indivisible loses
- * counts.
+ * counts; and one that writes an instruction the other runs.
  */
 
 import { test } from 'node:test';
@@ -19,7 +19,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { blockState, interpret } from './interp.js';
 import { blockState64, interpret64 } from './interp64.js';
 import {
-    WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter,
+    WASM_INTERPRETER_AREA, WasmExit, createWasmInterpreter,
     loadInterpreter,
 } from './interp-wasm.js';
 import { PAGE, executorBytes, executorLayout, ownLayout, pagesFor, tablesSize }
@@ -31,6 +31,8 @@ const CODE = 0x1000;
 const DATA = 0x8000;
 const DATA_BYTES = 128;
 const TIMES = 50_000;
+/** Rounds of one thread's writes into code another runs. */
+const ROUNDS = 20_000;
 
 /** @typedef {32 | 64} Bits */
 
@@ -45,11 +47,10 @@ function machine(bits, given){
     const pages = first + Math.ceil((executorBytes(own) + WASM_INTERPRETER_AREA) / PAGE);
     const memory = given
         ?? new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
-    const sides = [{ layout: own, base: 0 }, { layout: executorLayout(own, first * PAGE),
-        base: first * PAGE }].map(({ layout, base })=>{
+    const sides = [own, executorLayout(own, first * PAGE)].map(layout=>{
         const table = createPageTable(memory, layout);
         const tier = createWasmInterpreter({ memory, layout, atomic: true, hotThreshold: 2,
-            area: layout.tables + tablesSize(layout), statics: base + WASM_INTERPRETER_STATICS_AT,
+            area: layout.tables + tablesSize(layout),
             trapPort: 0xb077, parkBase: 0x100000 });
         assert.ok(tier);
         // The JavaScript interpreter's, which keeps the 32-bit code it met decoded.
@@ -221,7 +222,7 @@ if (isMainThread)
             /** @type {number[]} */
             const told = [];
             const tier = createWasmInterpreter({ memory: m.memory, layout, hotThreshold: 2,
-                area: layout.tables + tablesSize(layout), statics: WASM_INTERPRETER_STATICS_AT,
+                area: layout.tables + tablesSize(layout),
                 trapPort: 0xb077, parkBase: 0x100000, rdtsc: budget=>{
                     told.push(budget);
                     m.view.setFloat64(layout.tsc, 0x12_3456_789a, true);
@@ -302,11 +303,12 @@ if (isMainThread)
             side.table.set(DATA >>> 12, PageFlag.INACCESSIBLE);
             assert.equal(run(inc), WasmExit.FAULT);
             assert.equal(m.view.getUint32(at + DATA, true), 42);
-            // lock mov, and lock inc of a register: #UD.
-            for (const [code, exit] of /** @type {const} */ ([[[0xf0, 0x89, 0x03], WasmExit.FAULT],
-                [[0xf0, 0xff, 0xc3], WasmExit.UNSUPPORTED]]))
+            // lock mov, and lock inc of a register: #UD, by the tier or by whom it leaves it to.
+            for (const code of [[0xf0, 0x89, 0x03], [0xf0, 0xff, 0xc3]])
             {
-                assert.equal(run([...code]), exit);
+                const exit = run(code);
+                assert.ok(exit === WasmExit.UNSUPPORTED
+                    || exit === WasmExit.FAULT && side.tier.exitValue() === 6, `ended ${exit}`);
                 assert.equal(m.view.getUint32(side.layout.eip, true), CODE, 'nothing of it ran');
                 side.state = side.fresh();
                 assert.throws(()=>runJs(m, side, 1), { vector: 6 });
@@ -344,6 +346,54 @@ if (isMainThread)
                 [all, all, all & 0xffff, all & 0xff, all, all, all]);
             });
         }
+
+        test('an instruction another thread writes as it is read is run as its bytes then say, at '
+            + `${bits} bits`, async()=>{
+            const m = machine(bits);
+            const [side] = m.sides;
+            const at = side.layout.ramBase + CODE;
+            // nop; nop; nop; mov eax, imm32; hlt - the immediate at a dword of its own
+            m.bytes.set([0x90, 0x90, 0x90, 0xb8, 0, 0, 0, 0, 0xf4], at);
+            const gate = new Int32Array(new SharedArrayBuffer(8));
+            const worker = new Worker(new URL(import.meta.url), { workerData:
+                { bits, memory: m.memory, gate, writes: at + 4, rounds: ROUNDS } });
+            const ended = once(worker, 'exit');
+            let stale = 0;
+            for (let round = 1; round <= ROUNDS; round++)
+            {
+                const run = ()=>{
+                    stand(m, side, CODE, [0, 0, 0, DATA, 0, 0, 0, 0], 0);
+                    assert.equal(side.tier.run(100), WasmExit.HALT);
+                };
+                Atomics.store(gate, 0, round);
+                while (Atomics.load(gate, 1) !== round)
+                {
+                    run();
+                }
+                run();
+                const [ran, says] = [regAt(m, side, 0), at + 4].map(place=>
+                    m.view.getUint32(place, true));
+                stale += ran === says ? 0 : 1;
+            }
+            await ended;
+            assert.equal(stale, 0, `${stale} of ${ROUNDS} ran what the bytes no longer say`);
+        });
+    }
+}
+else if (workerData.writes !== undefined)
+{
+    // The writer of an instruction's immediate: a round of it, and then it stands.
+    const { memory, writes, rounds } = workerData;
+    const gate = /** @type {Int32Array} */ (workerData.gate);
+    const words = new Int32Array(memory.buffer);
+    for (let round = 1; round <= rounds; round++)
+    {
+        while (Atomics.load(gate, 0) !== round);
+        for (let k = 0; k < 40 + round % 60; k++)
+        {
+            Atomics.store(words, writes / 4, round * 256 + k);
+        }
+        Atomics.store(gate, 1, round);
     }
 }
 else

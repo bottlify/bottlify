@@ -235,7 +235,7 @@ export function readsKept(memory, readsOf){
     /**
      * A reader of `memory`, a range of it or a number of `size` bytes.
      *
-     * @template {'readU8' | 'readU16' | 'readU32' | 'readBytes' | 'readInto' | 'window'
+     * @template {'readU8' | 'readU16' | 'readU32' | 'readBytes' | 'readInto'
      *     | 'foldRuns'} K
      * @param {K} name @param {number} [size] @returns {M[K]}
      */
@@ -257,9 +257,9 @@ export function readsKept(memory, readsOf){
             memory.ahead(lend, address, length);
             readsOf()?.ahead(lend, address, length);
         },
-        playing(now){
+        playing(now, name){
             readsOf()?.forget();
-            memory.playing(now);
+            memory.playing(now, name);
         },
         unlend(){
             memory.unlend();
@@ -270,7 +270,26 @@ export function readsKept(memory, readsOf){
         readU32: kept('readU32', 4),
         readBytes: kept('readBytes'),
         readInto: kept('readInto'),
-        window: kept('window'),
+        // A pitched texture view may span gaps that were never lent or
+        // captured. Only the visible bytes are inputs. Validate and read
+        // every row, keeping padding zero in the instrumented copy.
+        /** @type {ReadMemory['window']} */
+        window(address, length, pitch = 0, row = 0, scratch){
+            const reads = readsOf();
+            if (reads && Number.isSafeInteger(pitch) && Number.isSafeInteger(row)
+                && pitch > row && row > 0 && length > row && (length - row) % pitch === 0)
+            {
+                const result = new Uint8Array(length);
+                for (let offset = 0; offset < length; offset += pitch)
+                {
+                    reads.reads(memory, address + offset, row);
+                    memory.readInto(address + offset, row, result, offset);
+                }
+                return result;
+            }
+            reads?.reads(memory, address, length);
+            return memory.window(address, length, pitch, row, scratch);
+        },
         foldRuns: kept('foldRuns'),
     };
 }

@@ -721,7 +721,8 @@ export function createGraphicsModule(){
                             here.add(code);
                         }),
                     workerLink === null || played === undefined || inWorker.has(played) ? null
-                        : workerLink.call('graphics', 'bring', [played]).then(()=>{
+                        : workerLink.call('graphics', 'bring',
+                            [played, config?.pointerSize === 8 ? 8 : 4]).then(()=>{
                             inWorker.add(played);
                         }),
                 ]);

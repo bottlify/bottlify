@@ -15,7 +15,8 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeRunPlaces, describeStanding, describeBottle, describeEntryHash,
+    describeRunCache, describeGuestHeld, describeRunPlaces,
+    describeStanding, describeBottle, describeEntryHash,
     describePaging,
     describeWatchedLeft, describeSpoiled, describeEmitters, describeNoTranslator, describeStart,
     describeStoreModules, describeStoresOnCode, describeOnHomes,
@@ -195,8 +196,8 @@ test('the run cache line tells the bodies its disk should have had from those le
         holeBytes: 2 * MIB, memoryBytes: 512 * MIB,
         given: { bytes: 344 * MIB, freeBytes: 40 * MIB, heldBackBytes: 8 * MIB,
             letOut: [{ cause: 'stood', fromS: 30, pages: 64 }], most: { atBytes: 344 * MIB,
-            frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
-            free: 10 * MIB } },
+                frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
+                free: 10 * MIB } },
         spacesBack: { texels: { times: 2, bytes: MIB } },
         spacesWritten: { reads: { times: 0, bytes: 0, unread: 0, unreadBytes: 0 }, late: null,
             texels: { times: 5, bytes: 4 * MIB, unread: 3, unreadBytes: 2 * MIB } } });
@@ -390,6 +391,9 @@ test('the share line is of what its own executor retired, no share of more than 
     assert.equal(describeShare({ translatedShare: 0, retired: 0, allRetired: 0 }),
         'share not measured (retired 0 of 0)');
     assert.equal(describeShare({}), 'share not measured (retired 0 of not measured)');
+    assert.equal(describeShare({ translatedShare: 0.9, retired: 900, allRetired: 1000,
+        interpreted: 100, instructionsRead: 20 }),
+    'share 90.0% (retired 900), interpreted 100, read anew 20 (20.0%)');
 });
 
 test('what two executors hold alike is told by module and by region', ()=>{
@@ -758,4 +762,14 @@ test('what the program stood for pages is said by the half minute it did', ()=>{
         + ' 1.3');
     assert.equal(describeStanding([]), 'stood for pages: never');
     assert.match(describeStanding(null), /not measured/);
+});
+
+test('whose the program\'s pages are is said by kind and by its largest areas', ()=>{
+    const MB = 2 ** 20;
+    assert.equal(describeGuestHeld({ bytes: 9 * MB, slack: MB,
+        kinds: { image: 3 * MB, heaps: 5 * MB },
+        areas: [{ what: 'heaps', at: 0x400000, bytes: 6 * MB, held: 5 * MB }] }),
+    'the program\'s memory by owner: 9.0 MB; heaps 5.0 MB, image 3.0 MB, held for no block'
+        + ' 1.0 MB; the largest heaps at 0x400000 5.0 MB of 6.0 MB');
+    assert.match(describeGuestHeld(null), /not measured/);
 });

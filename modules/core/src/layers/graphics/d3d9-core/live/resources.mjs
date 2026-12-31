@@ -1,0 +1,699 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { commandSlot } from '../../d3d9/commands.js';
+import { D3DLOCK } from '../../d3d8/constants.js';
+import { D3DPOOL, FORMAT_INFO, surfaceBytes } from '../../d3d9/constants.js';
+import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../../d3d9/resources.js';
+
+/** @param {Uint32Array} words @param {number} at @param {any} rect */
+function writeRect(words, at, rect){
+    words[at] = rect?.left ?? 0;
+    words[at + 1] = rect?.top ?? 0;
+    words[at + 2] = rect?.right ?? 0;
+    words[at + 3] = rect?.bottom ?? 0;
+}
+
+/** @param {any} elements */
+export function declaration(elements){
+    const bytes = new Uint8Array(elements.length*8);
+    const v = new DataView(bytes.buffer);
+    for (let i = 0; i < elements.length; i++)
+    {
+        const e = elements[i];
+        v.setUint16(8*i, e.Stream, true);
+        v.setUint16(8*i+2, e.Offset, true);
+        bytes[8*i+4] = e.Type;
+        bytes[8*i+5] = e.Method;
+        bytes[8*i+6] = e.Usage;
+        bytes[8*i+7] = e.UsageIndex;
+    }
+    return bytes;
+}
+
+/**
+ * Wrap successful creation and lifetime calls on the COM side of the worker.
+ *
+ * @param {any} obj @param {string} name @param {any} done
+ */
+export function after(obj, name, done){
+    const original = obj[name];
+    if (typeof original !== 'function')
+    {
+        throw new Error('D3D9 method unavailable ' + name);
+    }
+    obj[name] = function(/** @type {any[]} */ ...args){
+        const result = original.apply(this, args);
+        if (result === 0)
+        {
+            done(...args);
+        }
+        return result;
+    };
+}
+
+/**
+ * @param {any} device @param {any} guest @param {any} probe @param {any} memory
+ * @param {any} [backend] @param {any} [parameters]
+ */
+export function resources(device, guest, probe, memory, backend, parameters, replayed = false){
+    const held = new WeakMap();
+    const images = new Map();
+    const live = new Set();
+    let next = 0;
+    /** @param {any} owner @param {string} kind @param {any} [make] */
+    function resource(owner, kind, make){
+        let ref = held.get(owner);
+        if (ref)
+        {
+            return ref;
+        }
+        ref = { id: ++next, kind, owner, make, active: false };
+        held.set(owner, ref);
+        return ref;
+    }
+    /** @param {any} owner */
+    function identify(owner){
+        const ref = held.get(owner);
+        if (!ref)
+        {
+            throw new Error('Unregistered D3D9 object ' + owner.constructor?.name);
+        }
+        if (!ref.active)
+        {
+            if (ref.parent)
+            {
+                identify(ref.parent);
+                if (ref.active)
+                {
+                    return ref.id;
+                }
+            }
+            ref.make?.(ref.id);
+            ref.active = true;
+            live.add(ref);
+            if (ref.clears)
+            {
+                for (const [target, color] of ref.clears)
+                {
+                    probe.colorFill(identify(target), null, color);
+                }
+                ref.clears = null;
+            }
+        }
+        return ref.id;
+    }
+    function sweep(){
+        for (const ref of live)
+        {
+            if (ref.owner.destroyed)
+            {
+                // Shader and declaration bindings do not own a COM reference.
+                // Keep the active GPU object until it is unbound.
+                const shader = ref.kind === 'VertexShader' || ref.kind === 'PixelShader';
+                if ((shader && probe.boundShader(ref.kind === 'PixelShader') === ref.id)
+                    || (ref.kind === 'VertexDeclaration' && probe.boundDeclaration() === ref.id))
+                {
+                    continue;
+                }
+                if (ref.kind !== 'Default')
+                {
+                    probe['release'+ref.kind](ref.id);
+                }
+                if (ref.kind === 'Buffer')
+                {
+                    memory.release(ref.owner, ref.id);
+                }
+                images.delete(ref.id);
+                live.delete(ref);
+                held.delete(ref.owner);
+            }
+        }
+    }
+    /**
+     * For lockable targets COM owns lock validation and the guest allocation,
+     * but Rust's texture owns the pixels. Only wait when TargetPictures asked.
+     *
+     * @param {any} surface
+     */
+    function targetLocks(surface){
+        const ref = held.get(surface);
+        if (!backend || ref.locks)
+        {
+            return;
+        }
+        ref.locks = true;
+        /** @type {any} */
+        const desc = {};
+        surface.GetDesc(desc);
+        const { Width, Height, Format } = desc.desc;
+        for (const name of ['LockRect', 'GetDC'])
+        {
+            const take = surface[name];
+            surface[name] = function(/** @type {any[]} */ ...args){
+                const result = take.apply(this, args);
+                if (result !== 0 || !this.pixelsAsked)
+                {
+                    return result;
+                }
+                return probe.readTarget(identify(this), backend, Width, Height, this)
+                    .then((/** @type {any} */ image)=>{
+                        probe.writeTarget(image.data, guest, this.base, desc.desc);
+                        return 0;
+                    }).catch((/** @type {any} */ error)=>{
+                        this.pixelsLost();
+                        throw error;
+                    });
+            };
+        }
+        const unlock = surface.UnlockRect;
+        surface.UnlockRect = function(){
+            const write = this.locked && !(this.lockFlags & D3DLOCK.READONLY);
+            const rect = this.lockRect;
+            const result = unlock.call(this);
+            if (result === 0 && write)
+            {
+                const x = rect?.left ?? 0, y = rect?.top ?? 0;
+                const w = (rect?.right ?? Width) - x, h = (rect?.bottom ?? Height) - y;
+                const address = this.base + y * this.pitch + x * FORMAT_INFO[Format].bytesPerPixel;
+                probe.updateSurface(identify(this), Format, x, y, w, h, guest, address, this.pitch);
+            }
+            return result;
+        };
+    }
+    /** @type {any} */
+    let chain;
+    /** @param {any} settings */
+    function defaults(settings){
+        // Register implicit surfaces once, including a backbuffer without
+        // auto depth. Neither getter is guaranteed to be called by the game.
+        // Querying an existing surface must never rebind it to the device.
+        const /** @type {any} */ color = {}, /** @type {any} */ depth = {};
+        if (device.GetBackBuffer(0, 0, 0, color) !== 0)
+        {
+            throw new Error('D3D9 device has no implicit backbuffer');
+        }
+        const rt = resource(color.surface, 'Default').id;
+        if (settings?.lockableBackBuffer)
+        {
+            targetLocks(color.surface);
+        }
+        color.surface.release();
+        let ds = 0;
+        if (device.GetDepthStencilSurface(depth) === 0)
+        {
+            ds = resource(depth.surface, 'Default').id;
+            depth.surface.release();
+        }
+        probe.setDefaultSurfaces(rt, ds);
+        chain = null;
+        if (settings?.backBufferCount > 1)
+        {
+            chain = [rt];
+            for (let i = 1; i < settings.backBufferCount; i++)
+            {
+                /** @type {any} */
+                const following = {};
+                if (device.GetBackBuffer(0, i, 0, following) !== 0)
+                {
+                    throw new Error('D3D9 device has no backbuffer ' + i);
+                }
+                backBuffer(following.surface);
+                chain.push(identify(following.surface));
+                following.surface.release();
+            }
+        }
+    }
+    defaults(parameters);
+    /** @param {any} surface */
+    function backBuffer(surface){
+        /** @type {any} */
+        const info = {};
+        surface.GetDesc(info);
+        const { Width, Height, Format } = info.desc;
+        resource(surface, 'Surface', (/** @type {number} */ id)=>probe.createRenderTarget(id, Width, Height, Format));
+        targetLocks(surface);
+    }
+    after(device, 'GetBackBuffer', (/** @type {any} */ _chain, /** @type {number} */ i, /** @type {any} */ _type, /** @type {any} */ out)=>{
+        if (i !== 0)
+        {
+            backBuffer(out.surface);
+        }
+    });
+    after(device, 'CreateAdditionalSwapChain', (/** @type {any} */ _parameters, /** @type {any} */ out)=>{
+        for (const surface of out.swapChain.backBuffers)
+        {
+            backBuffer(surface);
+        }
+    });
+    /** @param {any} owner @param {string} kind @param {any} args */
+    function buffer(owner, kind, args){
+        resource(owner, 'Buffer', (/** @type {number} */ id)=>{
+            probe['create'+kind](id, ...args);
+            probe.addStorage(id, owner.base, true);
+            memory.add(id, owner.base, owner.length, true);
+        });
+        const id = identify(owner);
+        memory.attach(probe, owner, id);
+        const add = owner.AddStorage;
+        owner.AddStorage = function(){
+            const address = add.call(this);
+            if (address)
+            {
+                probe.addStorage(id, address);
+                memory.add(id, address, owner.length, false);
+            }
+            return address;
+        };
+    }
+    for (const kind of ['VertexBuffer', 'IndexBuffer'])
+    {
+        after(device, 'Create'+kind, (/** @type {any} */ n, /** @type {number} */ usage, /** @type {number} */ fmt, /** @type {number} */ pool, /** @type {any} */ out)=>
+            buffer(out.buffer, kind, [n, usage, fmt, pool]));
+    }
+    after(device, 'CreateVertexDeclaration', (/** @type {any} */ elements, /** @type {any} */ out)=>{
+        const bytes = declaration(elements);
+        resource(out.declaration, 'VertexDeclaration',
+            (/** @type {number} */ id)=>probe.createVertexDeclaration(id, bytes));
+    });
+    for (const kind of ['VertexShader', 'PixelShader'])
+    {
+        after(device, 'Create'+kind, (/** @type {any} */ _tokens, /** @type {any} */ out)=>{
+            const shader = out.shader;
+            resource(shader, kind, (/** @type {number} */ id)=>probe['create'+kind](id, shader.tokens, 0));
+        });
+    }
+    /**
+     * @param {any} owner @param {any} kind @param {any} args @param {number} w
+     * @param {number} h @param {number} depth @param {any} format
+     */
+    function texture(owner, kind, args, w, h, depth, format){
+        // SYSTEMMEM and never-bound resources must participate as well.
+        if (probe.mergeDirty)
+        {
+            owner.useDirtyMerger(probe.mergeDirty);
+        }
+        let lod = 0;
+        /** @type {any[]} */
+        const spans = [];
+        if (owner.autoGen)
+        {
+            // The filter is sampled when generating, not when requesting mips.
+            args.push(()=>owner.GetAutoGenFilterType());
+            owner.GenerateMipSubLevels = ()=>{
+                if (ref.active)
+                {
+                    probe.generateMipSubLevels(ref.id);
+                }
+            };
+        }
+        const ref = resource(owner, 'Texture', (/** @type {number} */ id)=>{
+            images.set(id, { owner, format, w, h, depth, spans });
+            probe['create'+kind](id, ...args);
+            if (owner.volume)
+            {
+                // Both entry points call the very same level's UnlockBox.
+                // Attach once per level, only after this texture has a GPU copy.
+                for (let level = 0; level < owner.levels; level++)
+                {
+                    const volume = volumeSpan(owner, spans, level).volume;
+                    const unlock = volume.UnlockBox;
+                    volume.UnlockBox = function(){
+                        const flags = volume.lockFlags;
+                        const result = unlock.call(this);
+                        if (result === 0 && !keepsCopy(flags))
+                        {
+                            dirty(level);
+                        }
+                        return result;
+                    };
+                }
+            }
+            if (lod)
+            {
+                probe.setLOD(id, lod);
+            }
+        });
+        /** @param {number} level @param {any} [rect] */
+        const dirty = (level, face = 0, rect, fromTop = false)=>{
+            if (ref.active)
+            {
+                probe.invalidateTexture(ref.id, level, face, rect, fromTop);
+            }
+        };
+        const set = owner.SetLOD;
+        owner.SetLOD = function(/** @type {any} */ value){
+            const previous = set.call(this, value);
+            lod = this.GetLOD();
+            if (ref.active && previous !== lod)
+            {
+                probe.setLOD(ref.id, lod);
+            }
+            return previous;
+        };
+        /** @param {number} face @param {number} level @param {any} out */
+        function levelOf(face, level, out){
+            const sub = resource(out.surface, 'Surface',
+                (/** @type {number} */ id)=>probe.getSurfaceLevel(id, ref.id, level, face));
+            sub.parent = owner;
+        }
+        /** @param {any} flags */
+        const keepsCopy = flags=>owner.pool === D3DPOOL.MANAGED
+            && (flags & (D3DLOCK.READONLY | D3DLOCK_NO_DIRTY_UPDATE)) !== 0;
+        /** @param {any} _area */
+        function markChain(_area, face = 0){
+            // COM still records the region for future UpdateTexture calls.
+            // Rust already applied this packet's marks ahead of its draws.
+            if (owner.pool === D3DPOOL.MANAGED && !owner.volume && probe.managedRegionApplied)
+            {
+                return;
+            }
+            if (ref.active)
+            {
+                for (let level = 0; level < owner.levels; level++)
+                {
+                    dirty(level, face, owner.volume ? null : _area, true);
+                }
+            }
+        }
+        if (owner.volume)
+        {
+            after(owner, 'AddDirtyBox', markChain);
+            return;
+        }
+        // LockRect on the texture can be paired with UnlockRect on a surface
+        // and vice versa. The COM lock table reports either route exactly once.
+        owner.watchUnlocks((/** @type {number} */ place, /** @type {any} */ flags, /** @type {any} */ rect)=>{
+            if (!keepsCopy(flags))
+            {
+                dirty(place % owner.levels, Math.floor(place / owner.levels), rect);
+            }
+        });
+        after(owner, 'AddDirtyRect', markChain);
+        if (kind === 'CubeTexture')
+        {
+            after(owner, 'GetCubeMapSurface', levelOf);
+        }
+        else
+        {
+            after(owner, 'GetSurfaceLevel', (/** @type {number} */ level, /** @type {any} */ out)=>levelOf(0, level, out));
+        }
+    }
+    after(device, 'EvictManagedResources', ()=>{
+        // Keep texture and view identities. Mark all mips, including those
+        // below the current LOD, to reload their guest bytes on next use.
+        for (const [id, image] of images)
+        {
+            const owner = image.owner;
+            if (image.plain || owner.destroyed || owner.pool !== D3DPOOL.MANAGED)
+            {
+                continue;
+            }
+            for (let face = 0; face < (owner.cube ? 6 : 1); face++)
+            {
+                for (let level = 0; level < owner.levels; level++)
+                {
+                    probe.invalidateTexture(id, level, face);
+                }
+            }
+        }
+    });
+    after(device, 'CreateTexture', (/** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ n, /** @type {any} */ use, /** @type {number} */ fmt, /** @type {number} */ pool, /** @type {any} */ out)=>
+        texture(out.texture, 'Texture', [w, h, out.texture.levels, use, fmt, pool], w, h, 1, fmt));
+    after(device, 'CreateCubeTexture', (/** @type {number} */ w, /** @type {any} */ n, /** @type {any} */ use, /** @type {number} */ fmt, /** @type {number} */ pool, /** @type {any} */ out)=>
+        texture(out.texture, 'CubeTexture', [w, out.texture.levels, use, fmt, pool], w, w, 1, fmt));
+    after(device, 'CreateVolumeTexture', (/** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ z, /** @type {any} */ n, /** @type {any} */ use, /** @type {number} */ fmt, /** @type {number} */ pool, /** @type {any} */ out)=>
+        texture(out.texture, 'VolumeTexture', [w, h, z, out.texture.levels, use, fmt, pool],
+            w, h, z, fmt));
+    for (const kind of ['RenderTarget', 'DepthStencilSurface'])
+    {
+        const index = kind === 'RenderTarget' ? 4 : 3;
+        after(device, 'Create'+kind, (/** @type {any[]} */ ...args)=>{
+            resource(args[index].surface, 'Surface',
+                (/** @type {number} */ id)=>probe['create'+kind](id, args[0], args[1], args[2], args[3]));
+            if (kind === 'RenderTarget' && args[3])
+            {
+                targetLocks(args[index].surface);
+            }
+        });
+    }
+    after(device, 'CreateOffscreenPlainSurface', (/** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ format, /** @type {number} */ pool, /** @type {any} */ out)=>{
+        const owner = out.surface;
+        const ref = resource(owner, 'Surface', (/** @type {number} */ id)=>{
+            images.set(id, { owner, format, w, h, depth: 1, spans: [], plain: true });
+            probe.createOffscreenPlainSurface(id, w, h, format, pool);
+        });
+        ref.dirty = ()=>{
+            if (ref.active)
+            {
+                probe.invalidatePlainSurface(ref.id);
+            }
+        };
+        after(owner, 'UnlockRect', ref.dirty);
+    });
+    // The COM layer validates the pools, translates the source address and
+    // maintains guest storage. Mirror its accepted move before that lend ends.
+    const copySurface = device.UpdateSurface;
+    device.UpdateSurface = function(/** @type {any} */ source, /** @type {any} */ rect, /** @type {any} */ target, /** @type {any} */ point, /** @type {any} */ out = {}){
+        const result = copySurface.call(this, source, rect, target, point, out);
+        if (result === 0)
+        {
+            /** @type {any} */
+            const info = {};
+            source.GetDesc(info);
+            const { Width, Height, Format } = info.desc;
+            const move = out.moves[0];
+            probe.updateSurface(identify(target), Format, point?.x ?? 0, point?.y ?? 0,
+                rect ? rect.right - rect.left : Width, rect ? rect.bottom - rect.top : Height,
+                // D3D9 playback lends the rows the recording wrote, not the
+                // source which the application is free to reuse immediately.
+                guest, replayed ? move.to : move.from, replayed ? move.toPitch : move.fromPitch);
+        }
+        return result;
+    };
+    after(device, 'ColorFill', (/** @type {any} */ target, /** @type {any} */ rect, /** @type {any} */ color)=>{
+        // A whole clear replaces all earlier contents until the first GPU use.
+        const item = held.get(target);
+        // Plain surfaces have already been filled in guest memory by COM,
+        // including DXT blocks. Fetch them only if a GPU copy reads them.
+        if (item?.dirty)
+        {
+            item.dirty();
+            return;
+        }
+        const parent = held.get(item?.parent) ?? item;
+        if (!rect && parent && !parent.active && parent.kind !== 'Default')
+        {
+            (parent.clears ??= new Map()).set(target, color);
+            return;
+        }
+        probe.colorFill(identify(target), rect, color);
+    });
+    after(device, 'Clear', (/** @type {number} */ count, /** @type {any} */ rects, /** @type {number} */ flags, /** @type {number} */ color, /** @type {number} */ depth, /** @type {number} */ stencil)=>{
+        // Keep the COM validation and translate direct clears to ordinary ring records.
+        if (rects && !count)
+        {
+            return;
+        }
+        const { input } = probe;
+        const words = new Uint32Array(input.buffer, input.byteOffset, input.byteLength / 4);
+        const floats = new Float32Array(input.buffer, input.byteOffset, 8);
+        const total = rects ? Math.min(count, rects.length) : 0;
+        for (let first = 0; first < Math.max(total, 1); first += 64)
+        {
+            const n = Math.min(total-first, 64);
+            words.set([commandSlot('Clear'), 32 + n*16, n, Number(!!rects),
+                flags & 7, color, 0, stencil]);
+            floats[6] = depth;
+            for (let j = 0; j < n; j++)
+            {
+                const r = rects[first+j];
+                words.set([r.x1, r.y1, r.x2, r.y2], 8 + 4*j);
+            }
+            if (probe.replay(words[1]) !== 1)
+            {
+                throw new Error('Expected one direct D3D9 Clear');
+            }
+        }
+    });
+    after(device, 'StretchRect', (/** @type {any} */ source, /** @type {any} */ area, /** @type {any} */ target, /** @type {any} */ region, /** @type {number} */ filter)=>{
+        const item = held.get(target);
+        if (item?.dirty)
+        {
+            // COM moved the guest bytes between offscreen plain surfaces.
+            item.dirty();
+            return;
+        }
+        // A direct COM call has already passed the device's validation.
+        // Resolve both lazy resources before taking a view of growable memory.
+        const src = identify(source), dst = identify(target);
+        const { input } = probe;
+        const words = new Uint32Array(input.buffer, input.byteOffset, 15);
+        words[0] = commandSlot('StretchRect');
+        words[1] = area || region ? 60 : 28;
+        words[2] = src;
+        words[3] = area ? 1 : 0;
+        words[4] = dst;
+        words[5] = region ? 1 : 0;
+        words[6] = filter;
+        if (area || region)
+        {
+            writeRect(words, 7, area);
+            writeRect(words, 11, region);
+        }
+        if (probe.replay(words[1]) !== 1)
+        {
+            throw new Error('Expected one direct D3D9 StretchRect');
+        }
+    });
+    /**
+     * @param {number} w @param {number} h @param {any} autoDepth @param {any} [autoDepthFormat]
+     * @param {any} [settings]
+     */
+    function reset(w, h, autoDepth, autoDepthFormat, settings){
+        sweep();
+        probe.reset(w, h, autoDepth, device.extended, autoDepthFormat);
+        defaults(settings);
+    }
+    function rotate(){
+        if (chain)
+        {
+            probe.rotateBackBuffers(chain);
+        }
+    }
+    /**
+     * A volume populated by UpdateTexture may never have been locked by the
+     * guest. Its existing COM level owns both the address and the real pitches.
+     *
+     * @param {any} owner @param {any} spans @param {number} level
+     */
+    function volumeSpan(owner, spans, level){
+        if (!spans[level])
+        {
+            /** @type {any} */
+            const out = {};
+            if (owner.GetVolumeLevel(level, out) !== 0)
+            {
+                throw new Error('D3D9 volume level unavailable');
+            }
+            const v = out.volume;
+            spans[level] = { volume: v, at: v.base, pitch: v.rowPitch, slicePitch: v.slicePitch };
+            v.release();
+        }
+        return spans[level];
+    }
+    // UpdateTexture writes guest memory without going through a destination
+    // lock. Invalidate only the levels hit by the device's actual copy list.
+    const update = device.UpdateTexture;
+    device.UpdateTexture = function(/** @type {any} */ source, /** @type {any} */ target, /** @type {any} */ out = {}){
+        const result = update.call(this, source, target, out);
+        if (result !== 0 || !out.moves?.length)
+        {
+            return result;
+        }
+        const ref = held.get(target);
+        if (!ref?.active)
+        {
+            return result; // first bind already fetches every level
+        }
+        const image = images.get(ref.id);
+        const { depth, spans } = image;
+        if (!target.volume)
+        {
+            // Guest allocations and pitch belong to COM. Resolve each face
+            // only once, then let Rust map every move to its mip rectangle.
+            if (!image.layout)
+            {
+                const count = target.levels * (target.cube ? 6 : 1);
+                const layout = new Uint32Array(2 * count);
+                for (let i = 0; i < count; i++)
+                {
+                    const level = i % target.levels;
+                    layout[i*2] = target.levelBase(Math.floor(i / target.levels), level);
+                    layout[i*2+1] = target.levelPitch(level);
+                }
+                image.layout = layout;
+            }
+            probe.invalidateMoves(ref.id, image.layout, out.moves);
+            return result;
+        }
+        // A volume can have one move per slice. Its upload is still 3D.
+        for (let level = 0; level < target.levels; level++)
+        {
+            const span = volumeSpan(target, spans, level);
+            const size = span.slicePitch * levelExtent(depth, level);
+            for (const move of out.moves)
+            {
+                if (move.to >= span.at && move.to - span.at < size)
+                {
+                    probe.invalidateTexture(ref.id, level, 0);
+                    break;
+                }
+            }
+        }
+        return result;
+    };
+    // Only the synchronous upload may reuse these bytes. A contiguous lend
+    // stays in place. Do not retain oversized one-off surfaces between draws.
+    /** @type {any} */
+    let upload;
+    /** @param {number} length */
+    function scratch(length){
+        if (length > 1024 * 1024)
+        {
+            return undefined;
+        }
+        if (!upload || upload.length < length)
+        {
+            upload = new Uint8Array(length);
+        }
+        return upload.length === length ? upload : upload.subarray(0, length);
+    }
+    /** @param {number} id @param {number} level */
+    function readTexture(id, level, face = 0, left = 0, top = 0, across = 0, rowsInPart = 0,
+        immediate = false)
+    {
+        const reuse = immediate ? scratch : undefined;
+        const { owner, format, w, h, depth, spans, plain } = images.get(id);
+        const width = levelExtent(w, level);
+        const height = levelExtent(h, level);
+        const size = surfaceBytes(format, width, height);
+        const z = levelExtent(depth, level);
+        const base = plain ? owner.base : owner.volume ? volumeSpan(owner, spans, level).at
+            : owner.levelBase(face, level);
+        if (!base)
+        {
+            return null;
+        }
+        const pitch = plain ? owner.pitch : owner.volume ? spans[level].pitch
+            : owner.levelPitch(level);
+        const slicePitch = spans[level]?.slicePitch ?? size;
+        // Row spacing includes padding, but the last texel ends the lend.
+        /** @type {any} */
+        const info = FORMAT_INFO[format];
+        if (across)
+        {
+            // Keep the source stride. WebGPU and the decoder both consume
+            // rows from a single view, excluding the last row's padding.
+            const unit = info.bytesPerPixel;
+            const start = base + top * pitch + left * unit;
+            const row = across * unit;
+            const bytes = guest.view(start, (rowsInPart - 1) * pitch + row, pitch, row, reuse);
+            return { bytes, pitch };
+        }
+        const rows = Math.ceil(height / (info.blockSize ?? 1));
+        const last = info.blockBytes ? Math.ceil(width / info.blockSize)*info.blockBytes
+            : width*info.bytesPerPixel;
+        const bytes = guest.view(base, slicePitch*(z-1) + pitch*(rows-1) + last, 0, 0, reuse);
+        return { bytes, pitch, slicePitch };
+    }
+    return { identify, sweep, readTexture, reset, rotate,
+        /** @param {any} surface */
+        written(surface){
+            surface.noteWritten(null);
+            held.get(surface)?.dirty?.();
+        } };
+}

@@ -26,7 +26,7 @@ import { MODE_64, decode } from '../decode/decoder.js';
 import { flagsDefined, flagsRead, flagsUndefined } from '../decode/flag-word.js';
 import { createRuntimeRunner64 } from './runtime-runner64.js';
 import {
-    WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, createWasmInterpreter,
+    WASM_INTERPRETER_AREA, createWasmInterpreter,
 } from '../interp-wasm.js';
 import { translatesLong } from '../emit/long-ops.js';
 
@@ -154,7 +154,7 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
         : new WebAssembly.Memory({ initial: pagesFor(layout, past) + lowPages });
     const tier = tiered ? createWasmInterpreter({ memory, layout,
         area: layout.tables + tablesSize(layout),
-        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, hotThreshold: tierHot, trapPort,
+        hotThreshold: tierHot, trapPort,
         parkBase: 0, ...low === undefined ? {} : { lowHash: low.tables + Tables.HASH } })
         : null;
     const runner = makeRunner !== null ? makeRunner(memory, layout, tier)
