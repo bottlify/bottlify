@@ -30,6 +30,7 @@ import { framesByClock, watchStalls } from './stall-watch.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
 import { sayLeaving } from '../system/leaving.js';
+import { sentAgain } from './crossing-files.js';
 import { receivedVolume } from './exit-volume.js';
 import { tellOpen } from '../system/link-tell.js';
 import { errorText } from '../system/error-text.js';
@@ -250,7 +251,15 @@ export async function createRemoteApp(wiring){
         }
         const id = nextId++;
         pending.set(id, { resolve, reject });
-        send({ type: 'request', id, method, args }, handOver);
+        try
+        {
+            send({ type: 'request', id, method, args }, handOver);
+        }
+        catch (e){
+            // cold: a start the browser would not send.
+            pending.delete(id);
+            throw e;
+        }
     });
 
     /** @param {import('./messages.js').Failure} failure */
@@ -437,7 +446,7 @@ export async function createRemoteApp(wiring){
             leaving = ()=>sayLeaving(memory, message.leaving);
             watching?.();
             watching = message.sleeps ? watchStalls({ memory, at: message.sleeps,
-                work: ()=>request('debug.work', []),
+                work: limit=>request('debug.work', [limit]),
                 shown: framesByClock(memory, message.sleeps), say: line=>{
                     console.warn(`stall: ${line}`);
                     request('note', ['stall', line]).catch(()=>{});
@@ -581,11 +590,9 @@ export async function createRemoteApp(wiring){
         }
 
         const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
-        started = await request('start',
-            [options, offscreen],
-            [...transfer, ...((!worker.startLocal || transfer.length)
-                && offscreen && offscreen !== canvas
-                ? [offscreen] : [])]);
+        const moved = [...transfer, ...((!worker.startLocal || transfer.length)
+            && offscreen && offscreen !== canvas ? [offscreen] : [])];
+        started = await sentAgain(given=>request('start', [given, offscreen], moved), options);
 
         running = true;
         // The engine subscribed for what was asked before the start: an event it

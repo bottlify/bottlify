@@ -30,7 +30,7 @@ import {
 import { lendBackend } from './layers/graphics/remote/connect.js';
 import { requireGraphicsWorker } from './host/graphics-worker.js';
 import {
-    DIR_EXPORT, imageKind, parsePe, readGuestExports,
+    DIR_EXPORT, LentFile, imageKind, lendingFile, parsePe, readGuestExports,
 } from './layers/loader/internal/pe.js';
 import { planDependencies } from './layers/loader/internal/dependencies.js';
 import { WINDOWS_LIBRARIES } from './layers/loader/internal/windows-libraries.js';
@@ -99,6 +99,7 @@ import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { createAccounts } from './process/accounts.js';
+import { workOfAll } from './process/work-now.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
 import { processSound } from './process/sound.js';
@@ -1575,6 +1576,7 @@ const everyOf = async all=>{
  * @returns {Promise<any>} an AppController
  */
 async function buildApp(options){
+    options = lendingFile(options);
     // What its parent handed it, and which are its standard handles.
     const handed = handedDown(options);
     /**
@@ -2952,9 +2954,9 @@ async function buildApp(options){
         bits: processBits,
         // A bundled worker was given the location of the image it parsed.
         // A synthesized substitute must not map the original file under it.
-        lies: options.executable instanceof Uint8Array
+        lies: options.executable instanceof LentFile
             ? await imageLies(filesystem, blocks, options.imagePath ?? 'C:\\app.exe') ?? undefined
-            : options.executable.place,
+            : /** @type {any} */ (options.executable).place,
         ...long || programLoaded.moved ? { base: programLoaded.imageBase } : {} });
     win32.imageMapped(image.base);
 
@@ -3431,7 +3433,11 @@ async function buildApp(options){
     kernel.beforeFirstSlice(holdLoaderState());
     // Everything the program's file was read for is read: its image lies in
     // the machine's memory, and what asks after it reads it there (decision
-    // A13). Not held for the process's life.
+    // A13). Not held for the process's life, by no copy of these options.
+    if (options.executable instanceof LentFile)
+    {
+        options.executable.end();
+    }
     /** @type {any} */ (options).executable = undefined;
     // Its thread-local blocks are the ones the startup stub hands TlsSetValue.
     holdBlock(mainThread, process.createThreadBlock({
@@ -3982,6 +3988,7 @@ async function bottleOf(options){
  * @returns {Promise<any>} an AppController
  */
 export async function createApp(options){
+    options = lendingFile(options);
     // Until startup hands ownership to dispose, unwind the keeper on failure.
     /** @type {() => any} */
     let release = ()=>{};
@@ -4084,9 +4091,10 @@ async function startApp(options, onFailure){
         watchBuffers(`thread of process ${options.processId}`, listedFrom(options.watchBuffers));
         // Listed while it is held, which is until its process has been built
         // (decision A13): a listing of it after that is a copy kept.
-        if (options.executable instanceof Uint8Array)
+        if (options.executable instanceof LentFile && options.executable.bytes)
         {
-            noteBuffer({ layer: 'loader', purpose: 'program file' }, options.executable.buffer);
+            noteBuffer({ layer: 'loader', purpose: 'program file' },
+                options.executable.bytes.buffer);
         }
     }
     // The run's accounts (`createRunAccount`), made once by the run and carried
@@ -4891,6 +4899,7 @@ async function startApp(options, onFailure){
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
      *     ask: () => Promise<import('./process/accounts.js').RunAccount | null>,
+     *     work: () => Promise<{ processes: import('./process/work-now.js').ProcessWork[] } | null>,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,
      *     standing: (journal: number) => Promise<{ image: string, diagnostics: any }[]
      *         | null> }>}
@@ -5214,6 +5223,15 @@ async function startApp(options, onFailure){
          */
         // cold: for a report
         accounts: ()=>accounts.read(accountables(), [...standingAcross]),
+        /** What each process of the run did till now (`work-now.js`), whichever the facade speaks
+         * for: that is the child started last, which may sleep while the program works.
+         * @param {number} [limit]  ms a process in a worker of its own is waited for */
+        // cold: as frames stop
+        work: limit=>workOfAll([...new Set([mainLine.current, current, ...processes.values()])]
+            // cold: the same
+            .map(made=>({ id: processIds.get(made) ?? programId,
+                image: images.get(made) || imagePath, work: ()=>made.debug.work() })), // cold: so
+        [...standingAcross], limit),
         /** The same as this thread ends with its processes: asked before they are taken down,
          * told by what it returns, after. */
         lastAccounts: ()=>accounts.leave(accountables()),

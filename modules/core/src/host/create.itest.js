@@ -12,7 +12,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { createApp as createEngine } from '../app.js';
 import { createApp } from '../index.js';
+import { serveEngine } from './serve.js';
 import { endsWithoutLoss } from '../loss.fixture.js';
 import { buildExe } from '../../../../tools/fixtures/make-pe.mjs';
 import { programOf } from '../../../../tools/fixtures/file-programs.mjs';
@@ -61,6 +65,50 @@ test('a local start borrows the executable unless its owner requests transfer',
                 await app.dispose();
             }
         }
+    });
+
+test('a copy of the start options holds nothing of the program\'s file once it is loaded',
+    { timeout: 60_000 }, async t=>{
+        setFlagsFromString('--expose-gc');
+        const gc = runInNewContext('gc');
+        const bytes = await readFile(FIXTURE);
+        // JavaScriptCore keeps what an async function held over an `await` as long as anything
+        // made in it, so the copies of the options made on the way outlive the start in Safari.
+        // Here the copy the engine is given is kept by hand.
+        /** @type {any[]} */
+        const copies = [];
+        /** @type {(app: any) => void} */
+        let made = ()=>{};
+        const engine = new Promise(resolve=>{
+            made = resolve;
+        });
+        const serving = serveEngine(null, {
+            createApp: async options=>{
+                copies.push(options);
+                const app = await createEngine(options);
+                made(app);
+                return app;
+            },
+            deliver(){} });
+        /** @type {any[]} */
+        const args = [{ executable: new Uint8Array(bytes) }, null];
+        const file = new WeakRef(args[0].executable.buffer);
+        // Not waited for: no page is there to take the journal the answer comes after. So the
+        // message stands, and what it brought is taken out of it.
+        serving.start({ data: { type: 'request', id: 1, method: 'start', args } });
+        const app = await engine;
+        args.length = 0;
+        t.after(async()=>{
+            await app.dispose();
+            serving.close();
+        });
+        for (let turn = 0; turn < 5 && file.deref(); turn++)
+        {
+            await new Promise(done=>setTimeout(done, 10));
+            gc();
+        }
+        assert.equal(copies.length, 1);
+        assert.equal(file.deref(), undefined, 'the copy of the options holds the file');
     });
 
 test('hello.exe runs through the package entry, headless, on this thread',

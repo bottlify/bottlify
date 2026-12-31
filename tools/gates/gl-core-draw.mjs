@@ -168,6 +168,11 @@ export async function buildProbe(device){
         cutsAt: 0, marksAt: 0, count: 1 };
     /** @param {string} name @param {number[]} args */
     function record(name, ...args){
+        // Those a program does not give - a draw's vertices, which the guest may carry - are 0.
+        for (const { args: most } = GL_COMMANDS.COMMANDS[name]; args.length < most;)
+        {
+            args.push(0);
+        }
         ring[used++] = GL_COMMANDS.commandSlot(name);
         ring[used++] = 8 + args.length * 4;
         ring.set(args, used);

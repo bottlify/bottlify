@@ -52,7 +52,7 @@ test('both address widths use only the supplied state and output, even on failur
             return result;
         };
         const frame = [slot('glClear'), 12, 0x4500,
-            slot('glDrawArrays'), 20, 4, 0, 3, slot('glDrawArrays'), 20, 4, 0, 3];
+            slot('glDrawArrays'), 28, 4, 0, 3, 0, 0, slot('glDrawArrays'), 28, 4, 0, 3, 0, 0];
         const expected = [GPU.BEGIN, 0, GPU.VERTEX, 0, 1, 0, GPU.GROUP, 0, 2,
             GPU.PIPELINE, 368, GPU.SCISSOR, 0, 0, 64, 64,
             GPU.DRAW, 3, 0, GPU.DRAW, 3, 0, GPU.END, GPU.SUBMIT];

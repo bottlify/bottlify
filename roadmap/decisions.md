@@ -93,7 +93,10 @@ built: its import slots as the file left them are taken by the loader before it 
 does not hold, is kept as a number for NtQuerySection. What a mapping does not hold (a section's raw
 data past its virtual size, an overlay, the certificate table) is read from the file system when
 asked, never from a kept file. `watchBuffers` lists a program file only while it is held
-(`loader`, `program file`); a listing of it after the process is built is a copy kept. A second
+(`loader`, `program file`); a listing of it after the process is built is a copy kept. The file
+goes through a start as a `LentFile`, which is emptied then: the options it comes in are copied on
+the way, and JavaScriptCore keeps what an async function held over an `await` as long as anything
+made in it, so clearing the last copy left five behind in Safari. A second
 `run()` of the same root program finds none to hand over and says so (a divergence, `did not
 start`): one run, one process of the root.
 *2026-09-07, `ea288f16`; withdrawn for libraries 2026-11-30; for the program 2026-11-30.*
@@ -3305,10 +3308,8 @@ work and 10 of wait by turns was late in 333 waits of 1666 beside one computing 
 35 beside seven. Now none that asks for no more than its part is (virtual clock,
 `kernel/internal/turns.itest.js`).
 
-A gap known and not mended yet: a thread back from a call of the host keeps the place it had, so of
-two whose answers both came before the scheduler looked, the one that stood first goes first,
-whoever was answered first. Under load it reddens `answered-elsewhere.itest.js`, "what two threads
-wait for", now and then; alone the test is green. It is to go with the scheduler's rows. *2026-12-31.*
+Of several threads whose slices ended on a call of the host, each to go on once it is answered, the
+one answered first goes on first; the place each had is from before it asked. *2026-12-31.*
 
 Windows raises a thread's priority when its wait ends and lowers it a level at each time slice it
 completes ([Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)).
@@ -3765,3 +3766,11 @@ Sims 2 has a second process and changes files some 200 000 times to her 470 573 
 drive would have stood still for none, and until these words she had one window in all. An open two
 processes share the pointer of has no window, nor a file a view of the program's writes, nor any
 where the memory is not the run's and another process is there. *2026-12-31.*
+
+**A371. The workers of a canvas end as the page says that it is over, or a second after it is off the
+page.** A canvas gives its control to a worker once, so the worker outlives its program for the next
+one in the same canvas (`host/create.js`). While it does, a browser's graphics process keeps its GPU
+objects: `device.destroy()` lets go of the device and not of them, Safari's at the least, and an idle
+worker collects nothing. A page that closes a game says `dispose({ canvas: 'over' })`; one that only
+drops the canvas had ten seconds of it before, and has one now, as a canvas that is moved comes back
+within a turn. *2026-12-31.*

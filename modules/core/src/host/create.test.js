@@ -63,17 +63,17 @@ test('a connected canvas needs no periodic look, even in a shadow tree', t=>{
     assert.equal(r.targets.size, 0);
 });
 
-test('a brief return between two removals starts a fresh ten seconds', t=>{
+test('a brief return between two removals starts a fresh second', t=>{
     const r = rig(t);
     r.connect(false);
-    r.advance(9_000);
+    r.advance(900);
     r.connect(true);
     r.advance(1);
     r.connect(false);
-    r.advance(6_000);
+    r.advance(600);
     r.changed();
     assert.equal(r.gone(), 0);
-    r.advance(4_000);
+    r.advance(400);
     assert.equal(r.gone(), 1);
     assert.equal(r.targets.size, 0);
     r.advance(60_000);
@@ -83,7 +83,7 @@ test('a brief return between two removals starts a fresh ten seconds', t=>{
 test('a canvas reused by another program retires both observation and deadline', t=>{
     const r = rig(t);
     r.connect(false);
-    r.advance(5_000);
+    r.advance(500);
     r.stop();
     r.changed();
     r.advance(60_000);
@@ -94,12 +94,12 @@ test('a canvas reused by another program retires both observation and deadline',
 test('a return to a different tree just before expiry keeps the host', t=>{
     const r = rig(t);
     r.connect(false);
-    r.advance(9_999);
+    r.advance(999);
     r.canvas.isConnected = true;
     r.advance(1);
     assert.equal(r.gone(), 0);
     r.connect(false);
-    r.advance(10_000);
+    r.advance(1_000);
     assert.equal(r.gone(), 1);
 });
 
