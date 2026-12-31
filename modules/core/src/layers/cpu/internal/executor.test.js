@@ -311,6 +311,17 @@ function watchedWorkers(){
     return { open, posted, heard };
 }
 
+/**
+ * A worker that failed says why on its link and posts nothing of it: its last account alone may
+ * come by a message, once, whenever its link has closed.
+ * @param {any[]} heard
+ */
+function assertSaidOnLink(heard){
+    assert.deepEqual(heard.filter(message=>message?.type !== 'report'), [],
+        'no message of its own');
+    assert.ok(heard.length <= 1, `${heard.length} last accounts`);
+}
+
 test('a slice waited for with the event loop held ends loudly where its worker died of a refused'
     + ' promise', { timeout: 60000 }, async()=>{
     // The word that the worker is gone comes by the loop this holds: it waited for good.
@@ -1208,7 +1219,7 @@ test('an executor whose worker fails to join the run fails its start at once wit
         config: { ...CONFIG, executors: 2 }, open,
         workerUrl: new URL('./executor-unjoined.fixture.js', import.meta.url) }),
     /executor 1: .*no memory to join/);
-    assert.deepEqual(heard, [], 'no message of its own');
+    assertSaidOnLink(heard);
 });
 
 test('an executor whose worker fails between slices is lost with why, told on its link ahead of'
@@ -1237,7 +1248,7 @@ test('an executor whose worker fails between slices is lost with why, told on it
         }
         assert.match(String(remote.lost()), /broken asleep/);
         await assert.rejects(remote.diagnostics(), /broken asleep/);
-        assert.deepEqual(heard, [], 'no message of its own');
+        assertSaidOnLink(heard);
     }
     finally
     {
@@ -1330,7 +1341,7 @@ for (const [how, url, said] of /** @type {[string, string, RegExp][]} */ ([
             assert.ok(testRun.figures().identities.fencedEver > 0, 'fenced as it went');
             assert.equal(testRun.figures().workers, 0, 'no worker attached any more');
             // Why it failed came on its link, or from the worker's runtime as it went.
-            assert.deepEqual(heard, [], 'no message of its own');
+            assertSaidOnLink(heard);
         }
         finally
         {
