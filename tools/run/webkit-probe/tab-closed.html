@@ -18,6 +18,10 @@
   &textures=N &buffers=N &side=N   how many, and a texture's side in texels (500, 500, 64)
   &pipelines=N   shader modules as well, each with a pipeline of its own and drawn with once (0):
                  neither has a destroy()
+  &gpus=N        N workers beside, each of which only reads navigator.gpu and stands
+  &sleeper=N     N workers beside, asleep on Atomics.wait as a game's threads: needs the page to be
+                 cross-origin isolated, and says so where it is not
+  &ends=1        in `pagehide`, after the act, the page ends every worker it has
   &lines=N       the statements of each fragment shader (120, as a game's of Direct3D 9)
   &same=1        of one text all of them, in place of a text each
   &fresh=1       texts no page before had, in place of the same ones at each opening
@@ -236,7 +240,7 @@ async function made(){
                 postMessage({ failed: String(e?.message ?? e) });
             }
         };`;
-    const worker = new Worker(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
+    const worker = workerOf(text);
     const ask = message=>new Promise((resolve, reject)=>{
         worker.onerror = e=>reject(new Error(e.message));
         worker.onmessage = ({ data })=>{
@@ -251,6 +255,48 @@ async function made(){
     });
     await ask({ sizes });
     return async name=>(name === 'terminate' ? worker.terminate() : ask({ name }));
+}
+
+/** Every worker the page has made, for `ends`. @type {Worker[]} */
+const workers = [];
+const workerOf = text=>{
+    const worker = new Worker(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
+    workers.push(worker);
+    return worker;
+};
+/** The workers that stand beside the device's: what they do, once each has said it does. */
+async function beside(){
+    const [gpus, sleepers] = [number('gpus', 0), number('sleeper', 0)];
+    if (sleepers > 0 && !globalThis.crossOriginIsolated)
+    {
+        throw new Error('a sleeper needs shared memory, and this page is not cross-origin isolated');
+    }
+    const stands = text=>new Promise((resolve, reject)=>{
+        const worker = workerOf(text);
+        worker.onerror = e=>reject(new Error(e.message));
+        worker.onmessage = ({ data })=>(data === 'here' ? resolve() : reject(new Error(data)));
+    });
+    for (let k = 0; k < gpus; k++)
+    {
+        await stands('postMessage(navigator.gpu ? "here" : "no navigator.gpu in a worker");');
+    }
+    if (sleepers === 0)
+    {
+        return;
+    }
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    for (let k = 0; k < sleepers; k++)
+    {
+        const worker = workerOf(`onmessage = ({ data })=>{
+            const words = new Int32Array(data.buffer);
+            postMessage('here');
+            for (;;) { Atomics.wait(words, 0, 0); } };`);
+        await new Promise((resolve, reject)=>{
+            worker.onerror = e=>reject(new Error(e.message));
+            worker.onmessage = resolve;
+            worker.postMessage(memory);
+        });
+    }
 }
 
 const wait = ms=>new Promise(resolve=>setTimeout(resolve, ms));
@@ -291,9 +337,10 @@ else
         }
         say(`the page before this one: ${noted() ?? 'none noted'}`);
         note(`${location.search}: made, and no pagehide came`);
+        await beside();
         const run = await made();
         say(`made: ${number('textures', 500)} textures, ${number('buffers', 500)} buffers,`
-            + ` ${number('pipelines', 0)} pipelines`);
+            + ` ${number('pipelines', 0)} pipelines, ${workers.length} workers`);
         if (when === 'before')
         {
             await wait(1000);
@@ -307,6 +354,16 @@ else
             if (when === 'hide')
             {
                 run(act).catch(()=>{});
+            }
+            if (asked.get('ends') === '1')
+            {
+                // The act was only asked of a worker: it is given a moment to be done.
+                const until = performance.now() + (inWorker && when === 'hide' ? 30 : 0);
+                while (performance.now() < until)
+                {
+                    // Nothing on this thread may wait otherwise.
+                }
+                workers.forEach(worker=>worker.terminate());
             }
             note(`${at}, ${when === 'hide' ? `${act} asked in it` : `${act} done before it`}`);
         });
