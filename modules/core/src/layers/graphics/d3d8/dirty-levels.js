@@ -68,9 +68,12 @@ export class DirtyLevels {
         this.#how[place] = PART;
     }
 
-    /** Every level, all of it. */
+    /** Every level, all of it; one nobody wrote is still to go up for the first time. */
     addAll(){
-        this.#how.fill(WHOLE);
+        for (let place = 0; place < this.#how.length; place++)
+        {
+            this.#how[place] = this.#how[place] === FRESH ? FRESH : WHOLE;
+        }
         this.size = this.#how.length;
     }
 
@@ -117,6 +120,14 @@ export class DirtyLevels {
     /** Whether the GPU was never given it: it has nothing of its own there. @param {number} place */
     unsent(place){
         return this.#unsent[place];
+    }
+
+    /** All written so far is on the GPU, and each stays to be looked at by the draw to come. */
+    sent(){
+        for (let place = 0; place < this.#how.length; place++)
+        {
+            this.#unsent[place] &&= this.#how[place] === CLEAN;
+        }
     }
 
     clear(){

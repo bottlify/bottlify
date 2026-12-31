@@ -675,6 +675,8 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {import('../d3d8/drawn.js').IndexReads} [indexReads]  Counted into.
  * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
  *     [readHanded]  what of a range is, zeros between
+ * @property {Set<(address: number, length: number) => void>} [takers]
+ *     Who takes up now what lies in a range that could not be lent.
  * @property {(base: number, length: number) => number} [handed]
  *     How much of a range is there to be read (`remote/in-place.js`, `HANDED`).
  * @property {(base: number, length: number) => void} [tookIn]
@@ -784,7 +786,7 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, leftStorage, redirtied, rectangleBump, drawsNothing,
         processRecorded, extendedVertexFloats,
-        watchWrites, lastWrite, indexReads, tookIn, handed, readHanded,
+        watchWrites, lastWrite, indexReads, tookIn, handed, readHanded, takers,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing = createShares().of(0, options.backend), gone, ...caps
     } = options;
@@ -799,7 +801,7 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, leftStorage, redirtied, rectangleBump, drawsNothing,
         processRecorded, extendedVertexFloats,
-        watchWrites, lastWrite, indexReads, tookIn, handed, readHanded,
+        watchWrites, lastWrite, indexReads, tookIn, handed, readHanded, takers,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
@@ -1341,6 +1343,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             tookIn: services.tookIn,
             handed: services.handed,
             readHanded: services.readHanded,
+            takers: services.takers,
             textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
             sharing: services.sharing,
@@ -5170,9 +5173,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             for (let k = 0; k < update.count; k++)
             {
                 pictures.drew(update.written[k]);
-                renderer?.markDirty(update.written[k], update.parts[k]);
+                k > 0 && renderer?.markDirty(update.written[k], update.parts[k]);
             }
-            // All its levels at once: by each, a new texture's lower ones went up twice.
+            // The first with all the others: by each, a new texture's lower ones went up twice.
             if (update.count > 0)
             {
                 renderer?.takeUp?.(update.written[0], update.parts[0]);

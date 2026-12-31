@@ -298,6 +298,8 @@ function isTransformType(type){
  * @property {import('./drawn.js').IndexReads} [indexReads]  Counted into.
  * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
  *     [readHanded]  what of a range is, zeros between
+ * @property {Set<(address: number, length: number) => void>} [takers]
+ *     Who takes up now what lies in a range that could not be lent.
  * @property {(base: number, length: number) => number} [handed]
  *     How much of a range is there to be read (`remote/in-place.js`, `HANDED`).
  * @property {(base: number, length: number) => void} [tookIn]
@@ -492,7 +494,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
         drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
-        readHanded,
+        readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         gone, ...caps
@@ -506,7 +508,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
         drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
-        readHanded,
+        readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
@@ -924,6 +926,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             tookIn: services.tookIn,
             handed: services.handed,
             readHanded: services.readHanded,
+            takers: services.takers,
             textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws === true,
@@ -3444,13 +3447,14 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 // it, which is what the next UpdateTexture from it carries.
                 for (const copy of copies)
                 {
-                    destination.noteWritten?.({
+                    const part = {
                         left: copy.at.x, top: copy.at.y,
                         right: copy.at.x + copy.rect.right - copy.rect.left,
                         bottom: copy.at.y + copy.rect.bottom - copy.rect.top,
-                    });
+                    };
+                    destination.noteWritten?.(part);
+                    renderer?.markDirty(destination, part);
                 }
-                renderer?.markDirty(destination);
                 return D3D_OK;
             };
             // A render target's pixels are the GPU's, and its memory holds
@@ -3576,7 +3580,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                     if (one && other)
                     {
                         update.carry(one, other, region, skip + level);
-                        renderer?.markDirty(other);
+                        renderer?.markDirty(other, update.parts[update.count - 1]);
                         drew(other);
                     }
                 }

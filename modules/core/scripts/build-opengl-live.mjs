@@ -19,6 +19,8 @@ import { baseFormatOf } from '../src/layers/graphics/opengl/texture.js';
 import { UNSIZED_FORMATS, copyFormatOf } from '../src/layers/graphics/opengl/texture-copy.js';
 import { uncompressedTwin } from '../src/layers/graphics/opengl/texture-levels.js';
 import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
+import { stampOf } from '../src/layers/graphics/internal/command-table.js';
+import { stamped } from './stamped.mjs';
 import { INDEXED_BUFFER_TARGETS } from '../src/layers/graphics/opengl/context-uniform-buffers.js';
 const root = fileURLToPath(new URL('../src/layers/graphics/opengl-core/live/', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'rust-gl-'));
@@ -169,7 +171,8 @@ try
             '-Clink-arg=--allow-undefined', '-Cstrip=symbols', '-Dwarnings',
             '-o', 'live.wasm', 'renderer.rs'],
         { cwd: dir, stdio: 'inherit' });
-        writeFileSync(path, withSharedMemoryImport(readFileSync(join(dir, 'live.wasm'))));
+        writeFileSync(path, stamped(withSharedMemoryImport(readFileSync(join(dir, 'live.wasm'))),
+            stampOf(GL_COMMANDS)));
     }
     const bytes = readFileSync(path);
     const sha = createHash('sha256').update(bytes).digest('hex');

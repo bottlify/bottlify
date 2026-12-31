@@ -161,6 +161,36 @@ fn deliver(s: &mut State, msg: &[u32]) -> bool {
 
 fn size(n: usize) -> usize { HEADER + n.div_ceil(4) }
 
+// A mark that rode the ring, its text copied after its arguments: as long as
+// told, or to its terminator. None has a callback, so nothing is delivered.
+pub(super) unsafe fn command(s: &mut State, op: u32, p: &[u32]) -> bool {
+    let mut msg = [0u32; HEADER + 256];
+    if op == glPopDebugGroup {
+        pop_debug_group(s, msg.as_mut_ptr());
+        return true;
+    }
+    let (args, told) = if op == glDebugMessageInsert { (6, 4) } else { (4, 2) };
+    if p.len() < args { return false; }
+    let text = core::slice::from_raw_parts(p[args..].as_ptr().cast::<u8>(), (p.len() - args) * 4);
+    let n = if (p[told] as i32) < 0 {
+        text.iter().position(|&letter| letter == 0).unwrap_or(text.len())
+    } else {
+        text.len().min(p[told] as usize)
+    };
+    if op == glObjectLabel {
+        set_debug_label(s, p[0], p[1], text.as_ptr(), n);
+        return true;
+    }
+    let held = n.min(1024);
+    core::ptr::copy_nonoverlapping(text.as_ptr(), msg[HEADER..].as_mut_ptr().cast(), held);
+    if op == glPushDebugGroup {
+        push_debug_group(s, p[0], p[1], n, msg.as_mut_ptr());
+    } else {
+        debug_message(s, p[0], p[1], p[2], p[3], n, msg.as_mut_ptr());
+    }
+    true
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn push_debug_group(
     s: &mut State, source: u32, id: u32, n: usize, p: *mut u32,
