@@ -39,7 +39,7 @@ import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createGraphicsLibraries } from './exports.js';
-import { COMMAND_RING_BYTES } from './block.js';
+import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { IID_IDirect3DDevice8, IID_IDirect3DTexture8 } from './iids.js';
 import {
     IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DSURFACE8_SLOTS,
@@ -96,6 +96,8 @@ const D3DPOOL_SYSTEMMEM = 2;
 const D3DUSAGE_RENDERTARGET = 1;
 const D3DUSAGE_DYNAMIC = 0x200;
 const D3DCREATE_HARDWARE_VERTEXPROCESSING = 0x40;
+/** Every way a device may process vertices: on the GPU, by itself, and by either as told. */
+const PROCESSING = [D3DCREATE_HARDWARE_VERTEXPROCESSING, 0x20, 0x80];
 const D3DDEVTYPE_HAL = 1;
 
 /** @param {number} value @returns {number[]} */
@@ -161,7 +163,7 @@ const D3D8 = {
  * kept as traps all the same (`guestTraps`), no room for the command ring,
  * or the device recorded and played as a graphics worker plays it.
  *
- * @typedef {{ guestCode: boolean, guestTraps?: string[], ringRoom?: boolean,
+ * @typedef {{ guestCode: boolean, guestTraps?: string[], ringRoom?: boolean, processing?: number,
  *     recorded?: Awaited<ReturnType<typeof createMemory>>[] }} Options  `recorded`, the
  *     runs' memories the processes recorded for a graphics worker lie in, one taken a
  *     process (`recordedRuns`)
@@ -470,7 +472,19 @@ function machine(version, options){
 
     const lose = ()=>losing.forEach(told=>told());
 
-    return { call, release, bound, put, lose, held, divergences, made, fellBack, version };
+    /** The bytes that wait in the device's ring. */
+    const ringHead = ()=>host.readU32((host.readU32((held.get('device')?.pointer ?? 0) + 4) >>> 0)
+        + SHADOW.COMMAND_HEAD) >>> 0;
+
+    /** Whether what GetDevice wrote is the device held, and the count its Release then leaves. */
+    const handedDevice = (/** @type {boolean} */ answered)=>{
+        const pointer = answered ? host.readU32(OUT) >>> 0 : 0;
+        return pointer === 0 ? 'none' : `${pointer === held.get('device')?.pointer} ${
+            run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, [])} left`;
+    };
+
+    return { call, release, bound, put, lose, held, divergences, made, fellBack, version,
+        ringHead, handedDevice, processing: options.processing };
 }
 
 /** @typedef {ReturnType<typeof machine>} Machine */
@@ -759,7 +773,8 @@ const setup = version=>[
     { label: 'CreateDevice', run: m=>{
         m.put(version.present(64, 64));
         return m.call('root', 'CreateDevice', [0, D3DDEVTYPE_HAL, HWND,
-            D3DCREATE_HARDWARE_VERTEXPROCESSING, DATA, KEPT], { keep: 'device', kind: 'device' });
+            m.processing ?? D3DCREATE_HARDWARE_VERTEXPROCESSING, DATA, KEPT],
+        { keep: 'device', kind: 'device' });
     } },
     ...acquire(version, 'target'),
     ...acquire(version, 'zbuffer'),
@@ -934,6 +949,25 @@ function randomStep(version, states, rng, skip){
             run: m=>{
                 m.put(words);
                 return m.call('device', 'SetScissorRect', [pointer], how);
+            } };
+        }],
+        ['SetSoftwareVertexProcessing', version.nine ? 6 : 0, ()=>{
+            const on = rng.pick([0, 0, 1, 1, 0x100, 0xffffffff]);
+            const how = through('SetSoftwareVertexProcessing');
+            return { label: `SetSoftwareVertexProcessing(${hex(on)})${how.host ? ' host' : ''}`,
+                run: m=>m.call('device', 'SetSoftwareVertexProcessing', [on], how) };
+        }],
+        ['GetSoftwareVertexProcessing', version.nine ? 6 : 0, ()=>({
+            label: 'GetSoftwareVertexProcessing()',
+            run: m=>m.call('device', 'GetSoftwareVertexProcessing', []) })],
+        ['GetDevice', 4, ()=>{
+            const [kind, name] = rng.pick([['texture', rng.pick(TEXTURE_NAMES)],
+                ['surface', rng.pick(SURFACES)]]);
+            const missing = none();
+            return { label: `${name}.GetDevice(${missing ? 'NULL' : ''}) of a ${kind}`, run: m=>{
+                // The pointer is each process's own: which object it is says whether they agree.
+                const answer = m.call(name, 'GetDevice', [missing ? 0 : OUT]);
+                return [answer, m.handedDevice(answer === hex(D3D_OK))];
             } };
         }],
         ['GetScissorRect', version.nine ? 5 : 0, ()=>get.scissor(none())],
@@ -1134,7 +1168,7 @@ function program(version, states, seed, length, skip = new Set()){
  */
 function differences(version, options, steps){
     const guest = machine(version, options);
-    const plain = machine(version, { guestCode: false });
+    const plain = machine(version, { guestCode: false, processing: options.processing });
     /** @type {string[]} */
     const found = [];
     /** @param {Step} step @param {Machine} m */
@@ -1198,7 +1232,8 @@ function gate(version, options, seeds, length, skip){
         (into.get(name) ?? 0) + count));
     for (const seed of seeds)
     {
-        const { found, divergences: refused, guest } = differences(version, options,
+        const { found, divergences: refused, guest } = differences(version,
+            { ...options, processing: PROCESSING[seed % PROCESSING.length] },
             program(version, states, seed, length, skip));
         wrong.push(...found.map(line=>`seed ${seed}: ${line}`),
             ...refused.map(line=>`seed ${seed}: refused when played: ${line}`));
@@ -1247,6 +1282,11 @@ function passed(version, { wrong, split }){
     const described = split('texture', 'GetLevelDesc');
     assert.ok(described.guest > 50 && described.host > 0,
         `GetLevelDesc: ${described.guest} in the guest, ${described.host} on the host`);
+    for (const kind of ['texture', 'surface'])
+    {
+        const { guest, host } = split(kind, 'GetDevice');
+        assert.ok(guest > 5, `GetDevice of a ${kind}: ${guest} in the guest, ${host} on the host`);
+    }
     if (version.nine)
     {
         const scissor = split('device', 'GetScissorRect');
@@ -1257,6 +1297,11 @@ function passed(version, { wrong, split }){
         const created = split('device', 'GetCreationParameters');
         assert.ok(created.guest > 5,
             `GetCreationParameters: ${created.guest} in the guest, ${created.host} on the host`);
+        for (const name of ['GetSoftwareVertexProcessing', 'SetSoftwareVertexProcessing'])
+        {
+            assert.ok(split('device', name).guest > 20,
+                `${name}: ${split('device', name).guest} in the guest`);
+        }
         const { guest } = split('surface', 'GetDesc');
         assert.ok(guest > 10, `GetDesc: ${guest} in the guest`);
         for (const name of ['Capture', 'Apply'])
@@ -1298,6 +1343,29 @@ test('a level only ever described is described in the guest from the second call
         assert.equal(m.fellBack.get(named), 1, `${version.dll}: the first call is the host's`);
         assert.equal(m.call('plain', 'GetLevelDesc', [2, OUT], { out: 32 }), first);
         assert.equal(m.fellBack.get(named), 1, `${version.dll}: the second is the guest's`);
+    }
+});
+
+test('a resource names its device in the guest from the second call on, the ring left as'
+    + ' it is', ()=>{
+    for (const version of [D3D9, D3D8])
+    {
+        const m = machine(version, { guestCode: true });
+        for (const step of setup(version))
+        {
+            step.run(m);
+        }
+        const named = `${version.iids.texture}::GetDevice`;
+        m.call('device', 'SetRenderState', [34, 0x123456]);
+        const waiting = m.ringHead();
+        assert.ok(waiting > 0, `${version.dll}: a call waits in the ring`);
+        const first = m.call('plain', 'GetDevice', [OUT], { out: 4 });
+        assert.equal(m.fellBack.get(named), 1, `${version.dll}: the first call is the host's`);
+        assert.equal(m.ringHead(), waiting, `${version.dll}: it plays nothing`);
+        assert.equal(m.call('plain', 'GetDevice', [OUT], { out: 4 }), first);
+        assert.equal(m.fellBack.get(named), 1, `${version.dll}: the second is the guest's`);
+        assert.equal(m.call('plain', 'GetDevice', [0]), hex(0x8876086c), 'D3DERR_INVALIDCALL');
+        assert.equal(m.ringHead(), waiting);
     }
 });
 

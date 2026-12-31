@@ -3133,6 +3133,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 services.renderedElsewhere === true || services.drawsNothing === true ? 1 : 0);
             write.validate(0, vertexDeclaration.fvf >>> 0);
             write.scissor(scissor);
+            write.software(softwareVertexProcessing);
             write.targets(proxyOf && target ? proxyOf(target) : target ?? null,
                 proxyOf && depthStencil ? proxyOf(depthStencil) : depthStencil ?? null);
         },

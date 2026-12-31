@@ -162,6 +162,8 @@ const IUNKNOWN_IN_HOST = Object.freeze(IUNKNOWN_METHODS.map(method=>(
  * @property {(target: any) => number} [state]
  *           Nor this: the object's state word (`ComCounting`), asked as it is published. Said of
  *           the kind, as closures of each object's own were most of what publishing one made.
+ * @property {(target: any) => any} [maker]
+ *           Nor this: the object that made this one, whose pointer its GetDevice answers.
  */
 
 /** By head, then by description. @type {WeakMap<object, WeakMap<object, readonly any[]>>} */
@@ -264,6 +266,8 @@ function adaptedRecord(description){
  * @property {() => number} [guestState]  `internal/vtable.js`'s state word.
  * @property {() => number} [countCell]   `internal/vtable.js`'s count word.
  * @property {() => number} [ownerCell]   `internal/vtable.js`'s owner word.
+ * @property {() => number | undefined} [makerCell]  And its maker's, undefined for one of a
+ *     kind that is made by no other.
  * @property {() => unknown} [afterRelease]
  *           The calls into the program a release left owing, which the bridge
  *           makes and waits for before it answers the Release.
@@ -483,6 +487,10 @@ class Adapter {
 
     ownerCell(){
         return this.#counts.ownerCell?.() ?? 0;
+    }
+
+    makerCell(){
+        return this.#counts.makerCell?.();
     }
 
     afterRelease(){

@@ -62,7 +62,7 @@ import {
     LEVEL, LOCK_IN_PLACE, PAGE, PAGES, QUERY, SHADOW, SURFACE, TEXTURE, VERTEX_BUFFER7, WORLD_SLOT,
     WORLD_TYPE, replayedFlags, transformSlot, transformType,
 } from './block.js';
-import { RECT_BYTES, usagesOf } from './routines/command.js';
+import { D3DCREATE_MIXED_VERTEXPROCESSING, RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
 import { ringTally } from './ring-tally.js';
 import { TEB_GL_CONTEXT } from './routines/assemble.js';
@@ -812,6 +812,7 @@ export function createDeviceRings(ringAt){
  * @property {(vertex: number, pixel: number) => void} shaders
  * @property {(target: any, depth: any) => void} targets
  * @property {(rect: ScissorRect) => void} scissor
+ * @property {(on: boolean) => void} software
  */
 
 /**
@@ -1321,6 +1322,9 @@ export function createShadow(deps){
                 const z = writeTarget(at + 8, depth);
                 guest.set32(at + 16, (color ? 1 : 0) | (z || !depth ? 2 : 0));
             }
+        },
+        software(on){
+            guest.set32(address + SHADOW.SOFTWARE, on ? 1 : 0);
         },
         scissor(rect){
             guest.set32(address + SHADOW.SCISSOR, rect.left);
@@ -2833,6 +2837,25 @@ const hostRectWithin = (m, rect, owner)=>{
  * as the routine would, which the gate holds them to, input by input.
  */
 export const HOST_MIRRORS = Object.freeze({
+    /** @type {HostMirror} */
+    software: (m, block, [on])=>{
+        const at = block + SHADOW.SOFTWARE;
+        const value = on === 0 ? 0 : 1;
+        if (m.u32(block + SHADOW.CREATION + 4) === 0)
+        {
+            return false;
+        }
+        if (m.u32(at) === value)
+        {
+            return 'same';
+        }
+        if ((m.u32(block + SHADOW.CREATION + 12) & D3DCREATE_MIXED_VERTEXPROCESSING) === 0)
+        {
+            return false;
+        }
+        m.set32(at, value);
+        return true;
+    },
     /** @type {HostMirror} */
     renderState: (m, block, [state, value])=>{
         if (state >= SHADOW.RENDER_STATE_COUNT

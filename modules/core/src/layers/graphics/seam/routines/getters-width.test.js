@@ -21,7 +21,8 @@ import { CODE_64, HIGH_64, KEPT_64, STACK_64, argumentOf, callLong, longMachine 
 import { ifRoom } from '../../../../../../cork/src/testing/memory64.js';
 import { X64 } from './assemble.js';
 import {
-    getLevelDescCode, getSamplerStateCode, getShaderCode, getSurfaceDescCode, getSurfaceLevelCode,
+    getDeviceCode, getLevelDescCode, getSamplerStateCode, getShaderCode, getSurfaceDescCode,
+    getSurfaceLevelCode,
     getTargetCode, getTextureStageStateCode, getTransformCode, getViewportCode,
 } from './getters.js';
 import { FLAG_SLOW_PATH, SHADOW, SURFACE, TEXTURE } from '../block.js';
@@ -242,6 +243,24 @@ test('a texture\'s GetSurfaceLevel: the level\'s pointer, eight bytes, and a ref
     assert.equal(answered(past, [THIS_ARG, argumentOf(3, 1), OUT_ARG]), D3DERR_INVALIDCALL);
     leftToHost(world(code, texture), [THIS_ARG, argumentOf(2, 1), OUT_ARG]);
     leftToHost(world(code, texture), [THIS_ARG, argumentOf(1, 1), 0n]);
+});
+
+test('a resource\'s GetDevice: the pointer after its maker\'s count, eight bytes, and a'
+    + ' reference', ()=>{
+    const code = getDeviceCode(CODE_64, TRAP, X64);
+    /** @param {number} pointer @param {number} held @param {number} [maker] */
+    const owned = (pointer, held, maker = COUNT)=>(/** @type {any} */ m)=>{
+        m.setQuad(THIS + 32, BigInt(maker));
+        writeWords(m, COUNT, [held, pointer]);
+    };
+    const m = world(code, owned(SURFACE_THIS, 5));
+    assert.equal(answered(m, [THIS_ARG, OUT_ARG]), D3D_OK);
+    assert.equal(m.quad(OUT), BigInt(SURFACE_THIS));
+    assert.equal(readWords(m, COUNT, 1)[0], 6);
+    leftToHost(world(code, owned(0, 5)), [THIS_ARG, OUT_ARG]);
+    leftToHost(world(code, owned(SURFACE_THIS, 0)), [THIS_ARG, OUT_ARG]);
+    leftToHost(world(code, owned(SURFACE_THIS, 5, 0)), [THIS_ARG, OUT_ARG]);
+    leftToHost(world(code, owned(SURFACE_THIS, 5)), [THIS_ARG, 0n]);
 });
 
 test('a texture\'s GetLevelDesc: read through the level\'s block, eight bytes past it', ()=>{

@@ -620,7 +620,7 @@ const ORIGIN = performance.timeOrigin;
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
  *     playedFirst: () => void, unplaced: (address: number) => void,
  *     moved: (buffer: any) => void,
- *     claim: (address: number, length: number) => void,
+ *     claimAtEnd: (address: number, length: number) => void,
  *     adopt: (object: object) => void, tell: (object: object, name: string) => void }}
  *     `allocated` records each allocation answer, including zero. For storage
  *     the device can lock, pass its byte count and call `freed` on release.
@@ -783,7 +783,7 @@ export function createRecording(options){
             {
                 writer.addressAt(lent, at);
                 writer.u32(lent.at(at + 1));
-                writer.whole(lent.at(at + 2));
+                writer.whole(lender.sentAs(lent.at(at + 2)));
             }
         }
         transport.recorded();
@@ -2626,7 +2626,7 @@ export function createRecording(options){
                     {
                         writer.addressAt(lent, at);
                         writer.u32(lent.at(at + 1));
-                        writer.whole(lent.at(at + 2));
+                        writer.whole(lender.sentAs(lent.at(at + 2)));
                     }
                 }
                 open = '';
@@ -3275,7 +3275,7 @@ export function createRecording(options){
             }
             freeBlock(address, give);
         },
-        claim: (address, length)=>claim(address, length),
+        claimAtEnd: (address, length)=>claimAtEnd(address, length),
         writing(address, length){
             if (runNow !== 0)
             {

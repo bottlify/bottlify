@@ -1114,6 +1114,29 @@ export const RENDER_STATE_MIRROR = Object.freeze([
     ...storeState(SHADOW.RENDER_STATES),
 ]);
 
+/** D3DCREATE_MIXED_VERTEXPROCESSING, in the block's behaviour flags (`SHADOW.CREATION`). */
+export const D3DCREATE_MIXED_VERTEXPROCESSING = 0x80;
+
+/**
+ * The same for SetSoftwareVertexProcessing, whose argument is a BOOL. What the device does already
+ * changes nothing, whatever the device; another answer is taken of one made for both alone, and of
+ * the rest it is the host's to refuse.
+ */
+export const SOFTWARE_MIRROR = Object.freeze([
+    [0x83, 0xb9, ...imm32(SHADOW.CREATION + 4), 0x00],           // cmp dword [ecx+disp], 0
+    { jcc: 0x74, to: 'out', near: true },                        // je out: a block that holds none
+    argAt([0x8b], EAX, 1),                                       // mov eax, [esp+8]
+    [0xf7, 0xd8],                                                // neg eax
+    [0x19, 0xc0],                                                // sbb eax, eax
+    [0xf7, 0xd8],                                                // neg eax: 0 or 1
+    [0x3b, 0x81, ...imm32(SHADOW.SOFTWARE)],                     // cmp eax, [ecx+disp]
+    { jcc: 0x74, to: 'same', near: true },                       // je same
+    [0xf7, 0x81, ...imm32(SHADOW.CREATION + 12),
+        ...imm32(D3DCREATE_MIXED_VERTEXPROCESSING)],             // test dword [ecx+disp], mixed
+    { jcc: 0x74, to: 'out', near: true },                        // jz out
+    [0x89, 0x81, ...imm32(SHADOW.SOFTWARE)],                     // mov [ecx+disp], eax
+]);
+
 /** The same for SetTransform: the matrix into its type's slot. */
 export const TRANSFORM_MIRROR = Object.freeze([
     argAt([0x8b], EAX, 1),                                       // mov eax, [esp+8]
