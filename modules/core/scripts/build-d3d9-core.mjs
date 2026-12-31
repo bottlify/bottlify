@@ -182,19 +182,30 @@ try
     {
         writeFileSync(file, data);
     }
+    writeFileSync(join(dir, 'processor.rs'), readFileSync(join(root, 'processor.rs')));
+    execFileSync('rustc', [...paths, '--edition=2021', '--crate-type=cdylib', '--target',
+        'wasm32-unknown-unknown', '-Dwarnings', '-Copt-level=s', '-Cpanic=abort', '-Cstrip=symbols',
+        '-Clto=fat', '-Clink-arg=-zstack-size=16384', '-o', 'processor.wasm', 'processor.rs'],
+    { cwd: dir, stdio: 'inherit' });
+    const cpu = readFileSync(join(dir, 'processor.wasm'));
+    const cpuFile = join(root, 'processor.wasm');
     const output = join(root, 'd3d9.wasm');
     const native = stamped(readFileSync(join(dir, 'd3d9.wasm')),
         stampOf({ COMMANDS, commandSlot }));
     const bytes = stamped(stamped(native, stampOf(D3D7_COMMANDS)), stampOf(D3D8_COMMANDS));
     for (const path of ['/Users/', '/private/', '/home/', sys, dir])
     {
-        if (data.includes(path) || bytes.includes(path))
+        if (cpu.includes(path) || data.includes(path) || bytes.includes(path))
         {
             throw new Error('Local path in the compiled device');
         }
     }
     if (process.argv.includes('--check'))
     {
+        if (!cpu.equals(readFileSync(cpuFile)))
+        {
+            throw new Error('D3D7 processor is stale');
+        }
         if (!bytes.equals(readFileSync(output)))
         {
             throw new Error('d3d9.wasm is stale or the compiler differs (rustc 1.100.1)');
@@ -202,6 +213,7 @@ try
     }
     else
     {
+        writeFileSync(cpuFile, cpu);
         writeFileSync(output, bytes);
     }
 }

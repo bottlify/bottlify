@@ -46,6 +46,7 @@ import {
     DDLOCK_NOOVERWRITE, DDLOCK_READONLY, DEVICE_IDS, transformStateOf,
 } from './constants.js';
 import { DEVICE_DESCRIPTIONS } from './caps.js';
+import { openProcessor } from './process.js';
 import { D3D7_COMMANDS } from './commands.js';
 import { commandRefusals } from '../d3d8/commands.js';
 import { DRAW } from '../seam/block.js';
@@ -110,6 +111,7 @@ const FILTER_NUMBERING = Object.freeze({
  * @typedef {Object} RenderServices
  *     What a device that draws needs; absent, the device is the pure model.
  * @property {any} [backend]
+ * @property {boolean} [rust]
  * @property {import('../../../system/port.js').Port} [guest]
  *     The program's memory: what a draw reads, and where a render target's
  *     pixels read back off the GPU reach its bytes.
@@ -386,6 +388,10 @@ function renderTargetRefusal(surface){
  * @param {RenderServices} [services]
  */
 export function createDirect3D7(ddraw, services = {}){
+    if (services.rust && services.guest)
+    {
+        void openProcessor(services.guest, services.divergence);
+    }
     const filled = createFilled();
     const renderer = services.backend
         ? createRenderer({
