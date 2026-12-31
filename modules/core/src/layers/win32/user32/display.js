@@ -57,10 +57,20 @@ export const refreshRatesOf = screen=>{
 };
 /** @param {number} own  the display's, Infinity where it says none */
 function ratesUpTo(own){
-    const rates = Object.freeze([...new Set([...REFRESH_RATES, ...(own === Infinity ? [] : [own])])]
-        .filter(rate=>rate <= own)
-        .sort((a, b)=>a - b));
-    ratesBy.set(own, rates);
+    /** @type {number[]} */
+    const rates = []; // cold: once for each rate a display has
+    for (const rate of REFRESH_RATES)
+    {
+        if (rate < own)
+        {
+            rates.push(rate);
+        }
+    }
+    if (own !== Infinity)
+    {
+        rates.push(own);
+    }
+    ratesBy.set(own, Object.freeze(rates));
     return rates;
 }
 

@@ -4125,6 +4125,11 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
+            if (options.graphics?.rust && drawing?.link)
+            {
+                // On the link every process's comes after: said before anything is brought.
+                drawing.link.link.tell('graphics', 'rust', [options.graphics.rust]);
+            }
             // `shows`: the worker has the canvas; else its context, and a device, where the
             // starter kept or made them.
             const { screen = local.screen, device = local.device, queue = local.queue,

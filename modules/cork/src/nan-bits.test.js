@@ -13,7 +13,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { blockState, interpret } from './interp.js';
-import { WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter }
+import { WASM_INTERPRETER_AREA, WasmExit, createWasmInterpreter }
     from './interp-wasm.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
 import { createPageTable } from './runtime/pages.js';
@@ -48,7 +48,7 @@ function byWasmTier(cases){
     const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
     createPageTable(memory, layout);
     const view = new DataView(memory.buffer);
-    const tier = createWasmInterpreter({ memory, layout, statics: WASM_INTERPRETER_STATICS_AT,
+    const tier = createWasmInterpreter({ memory, layout,
         area, hotThreshold: 2, trapPort: 0xb077, parkBase: 0x100000 });
     assert.ok(tier);
     return cases.map(one=>{

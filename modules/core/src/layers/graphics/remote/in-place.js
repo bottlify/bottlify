@@ -18,6 +18,7 @@ import { IN_PIECES, IN_PLACE } from '@bottlify/cellar';
 import { wholeAddress } from '../../../system/address.js';
 import { putBytes } from '../../../system/byte-source.js';
 import { writeMade } from '../../../system/port.js';
+import { HANDED } from '../internal/handed.js';
 
 /**
  * @param {Object} options
@@ -64,6 +65,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     const saidMissing = new Set();
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
+    let playedNow = '';
 
     /** Return the loan if Cellar cannot record its write history.
      * @param {number} lend @param {number} address @param {number} length */
@@ -394,10 +396,11 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                 const why = borrower.putOut(at, end - at)
                     ? 'are out on the disk, and no call was lent them'
                     : 'lie in no memory of the program';
-                if (!saidMissing.has(why))
+                const who = playedNow === '' ? 'a call' : `a ${playedNow}`;
+                if (!saidMissing.has(who + why))
                 {
-                    saidMissing.add(why);
-                    borrower.lost(`${end - at} bytes at 0x${at.toString(16)} a call`
+                    saidMissing.add(who + why);
+                    borrower.lost(`${end - at} bytes at 0x${at.toString(16)} ${who}`
                         + ` reads ${why}: read as zeros`);
                 }
             }
@@ -462,15 +465,20 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             : where === IN_PIECES ? -1 : placed(address, length);
     };
 
-    /** @param {number} signed @param {number} length */
-    const window = (signed, length)=>{
+    /** @type {import('../../../system/port.js').PortMemory['window']} */
+    const window = (signed, length, _pitch, _row, scratch)=>{
         const address = wholeAddress(signed);
         const at = runAt(address, length);
         if (at >= 0)
         {
             return borrower.memory(at + length).subarray(at, at + length);
         }
-        return copyOf(address, length);
+        const out = scratch?.(length);
+        if (out && out.byteLength !== length)
+        {
+            throw new RangeError('graphics window needs an exact scratch span');
+        }
+        return copyOf(address, length, out);
     };
 
     /**
@@ -499,6 +507,34 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             done += size;
         }
         return seed;
+    };
+
+    /**
+     * How far from `at` on, `end` at the most, the call was handed what lies there; as far as it
+     * was not, below zero.
+     *
+     * @param {number} at @param {number} end
+     */
+    const handedTo = (at, end)=>{
+        let next = end;
+        for (let t = takenCount - 1; t >= 0; t--)
+        {
+            const one = taken[t];
+            if (one.address <= at && one.address + one.length > at)
+            {
+                return Math.min(end, one.address + one.length);
+            }
+            next = one.address > at ? Math.min(next, one.address) : next;
+        }
+        for (let k = 0; k < unlentCount; k += 2)
+        {
+            if (unlent[k] <= at && unlent[k + 1] > at)
+            {
+                return Math.min(end, unlent[k + 1]);
+            }
+            next = unlent[k] > at ? Math.min(next, unlent[k]) : next;
+        }
+        return -next;
     };
 
     /**
@@ -718,9 +754,44 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             unlentCount = 0;
         },
         tookIn,
-        /** @param {boolean} now  whether a call is being played */
-        playing(now){
+        /** How much of a range the call was handed (`HANDED`). @param {number} signed @param {number} length */
+        handed(signed, length){
+            const address = wholeAddress(signed);
+            const end = address + length;
+            let held = false;
+            let missing = false;
+            for (let at = address; at < end; at = Math.abs(handedTo(at, end)))
+            {
+                const covered = handedTo(at, end) > 0;
+                held ||= covered;
+                missing ||= !covered;
+            }
+            return !missing ? HANDED.ALL : held ? HANDED.PART : HANDED.NONE;
+        },
+        /**
+         * What the call was handed of a range, zeros between.
+         *
+         * @param {number} signed @param {number} length @param {Uint8Array} [into]
+         * @param {number} [from]
+         */
+        readHanded(signed, length, into = new Uint8Array(length), from = 0){
+            const address = wholeAddress(signed);
+            const end = address + length;
+            for (let at = address; at < end;)
+            {
+                const next = handedTo(at, end);
+                const to = Math.abs(next);
+                const place = from + at - address;
+                next > 0 ? copyOf(at, to - at, into, place)
+                    : into.fill(0, place, from + to - address);
+                at = to;
+            }
+            return into;
+        },
+        /** @param {boolean} now  whether a call is being played @param {string} [name]  which */
+        playing(now, name = ''){
             playing = now;
+            playedNow = now ? name : '';
         },
         readU8: byteAt,
         /** @param {number} address */

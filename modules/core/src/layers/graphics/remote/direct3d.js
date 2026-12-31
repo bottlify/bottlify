@@ -130,13 +130,15 @@ export function recordedDirect3D(factory, services, transport){
         // (`reportProcessorReads`), sent with it.
         drawReads: (/** @type {number} */ address, /** @type {number} */ length)=>
             recording?.read(address, length),
-        // A buffer moved off a storage (`d3d8/storages.js`): the program may
-        // write there again once what was lent of it is claimed.
+        // A buffer moved off a storage (`d3d8/device-buffer.js`): the program may
+        // write there again once the call has returned.
         /** @param {number} address @param {number} length @param {any} buffer */
         leftStorage(address, length, buffer){
             recording?.moved(buffer);
-            recording?.claim(address, length);
+            recording?.claimAtEnd(address, length);
         },
+        redirtied: (/** @type {any} */ texture, /** @type {number} */ base)=>
+            recording?.redirtied(texture, base),
         // What the device writes there the played side is told of.
         guest: createPort(observed(memory, {
             writing: (address, length)=>recording?.writing(address, length),
@@ -201,6 +203,8 @@ export function playedDirect3D(factory, services){
         guest: memory.guest,
         watchWrites: memory.watch,
         tookIn: memory.tookIn,
+        handed: memory.handed,
+        readHanded: memory.readHanded,
         allocate: memory.allocate,
         free: memory.free,
         // The ramp reaches the display through the recorded device, which

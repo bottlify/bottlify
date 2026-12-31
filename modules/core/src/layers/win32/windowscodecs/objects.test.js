@@ -835,7 +835,7 @@ test('a split HICON applies its AND mask only when the colour bitmap has no alph
     const icon = ICONINFO.at(4);
     const bitmap = BITMAP_LAYOUT.at(4);
     let alpha = 0;
-    guest.view = guest.snapshot;
+    guest.view = (at, length)=>guest.snapshot(at, length);
     guest.foldBytes = (at, length, take, state)=>{
         for (let i = 0; i < length; i += 3)
         {

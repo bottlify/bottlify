@@ -59,6 +59,7 @@ import { createFirstAsked } from './first-asked.js';
 import { hasX87 } from './summary-words.js';
 import { createForming } from './forming.js';
 import { CallStack } from './state-places.js';
+import { Turn } from '../interp-wasm.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
 export { translatorWorkerUrl } from './translators.js';
@@ -145,8 +146,22 @@ export function createRuntimeBy(emitter, env){
         translated.all += (word - translated.last) >>> 0;
         translated.last = word;
     };
-    join(rt, { get corkRetired(){ return translated.retired; },
+    /** The turns in wasm (`run_turn.rs`), which count what they retire themselves, once the tier
+     * has them. @type {import('../../../core/src/layers/cpu/engine.js').RegionTurns | null} */
+    let turns = null;
+    /** A word of theirs. @param {number} word  of `Turn` */
+    const turnWord = word=>view().getUint32((turns?.at ?? 0) + word, true);
+    /** @param {number} word */
+    const turnSum = word=>(turns === null ? 0 : turnWord(word) + turnWord(word + 4) * 2 ** 32);
+    join(rt, { get corkRetired(){ return translated.retired + turnSum(Turn.TRANSLATED); },
+        /** How many turns were made in wasm. */
+        turnsMade: ()=>(turns === null ? 0 : turnWord(Turn.TURNS)),
         allRetired(){
+            if (turns !== null)
+            {
+                return translated.all + turnSum(Turn.ALL)
+                    + ((counterWord() - turnWord(Turn.LAST)) >>> 0);
+            }
             countAll(counterWord());
             return translated.all;
         } });
@@ -289,6 +304,17 @@ export function createRuntimeBy(emitter, env){
      */
     const enterAbove = (fn, label, budget, index)=>{
         const waiting = view().getInt32(depthAt, true);
+        if (turns !== null)
+        {
+            try
+            {
+                return turns.enter(label, budget, index) >>> 0;
+            }
+            catch (e){
+                view().setInt32(depthAt, waiting, true);
+                throw e;
+            }
+        }
         if (waiting > 0)
         {
             view().setUint32(layout.regs + CallStack.STACK + waiting * 4, NOWHERE, true);
@@ -435,8 +461,10 @@ export function createRuntimeBy(emitter, env){
             // One record, rewritten per run: a call-heavy program leaves
             // and re-enters per call, and an object per leave was the
             // collector's share of the cost.
-            const before = counterWord();
-            const tierBefore = tierEntered === null ? 0 : tierEntered();
+            // As it is entered: a trap on the way may bring the tier, and its turns with it.
+            const inWasm = turns !== null;
+            const before = inWasm ? 0 : counterWord();
+            const tierBefore = inWasm || tierEntered === null ? 0 : tierEntered();
             // A region left held before this run, and what was run since stored into
             // no code: the window it left for was one it did not reach (`heldMissed`),
             // unless this run ends in the fault it was left for.
@@ -446,11 +474,15 @@ export function createRuntimeBy(emitter, env){
             const answer = enterAbove(fn, label, budget, index);
             missedBy = answer >>> MARK_SHIFT;
             const code = answer & (1 << MARK_SHIFT) - 1;
-            const after = counterWord();
-            const retired = (after - before) >>> 0;
-            countAll(after);
-            translated.retired += tierEntered === null ? retired
-                : retired - ((tierEntered() - tierBefore) >>> 0);
+            const after = inWasm ? 0 : counterWord();
+            const retired = inWasm ? turnWord(Turn.RETIRED) : (after - before) >>> 0;
+            const moved = inWasm ? turnWord(Turn.MOVED) !== 0 : before !== heldCount;
+            if (!inWasm)
+            {
+                turns === null && countAll(after);
+                translated.retired += tierEntered === null ? retired
+                    : retired - ((tierEntered() - tierBefore) >>> 0);
+            }
             const left = KINDS[code & 0xff] ?? 'untranslated';
             // An untranslated exit's vector past every other is a far exit's (`FAR`), kept
             // where a store into code made it `stale`; a fault's vector is its own. Only a
@@ -484,7 +516,7 @@ export function createRuntimeBy(emitter, env){
                         ? 'table' : 'flat']++;
                 }
             }
-            if (leftHeld >= 0 && before === heldCount && retired === 0 && kind === 'untranslated')
+            if (leftHeld >= 0 && !moved && retired === 0 && kind === 'untranslated')
             {
                 // Nothing run since: the host's own interpreter takes the instruction. By the
                 // count, as two blocks of a loop that each leave at their start retire nothing.
@@ -819,13 +851,20 @@ export function createRuntimeBy(emitter, env){
         markWritten,
         takeCodeWrites,
         codeWaits,
-        interpretWith(entry, entered){
+        /** The table every region is in; null without tail calls. */
+        functionTable: ()=>table,
+        interpretWith(entry, entered, turnsOf){
             if (!resumable)
             {
                 return false;
             }
             /** @type {WebAssembly.Table} */ (table).set(TIER_SLOT, entry);
             tierEntered = entered;
+            if (settings.wasmRuntime && typeof rangeParam !== 'bigint' && turns === null)
+            {
+                countAll(counterWord());
+                turns = turnsOf?.(rangeParam) ?? null;
+            }
             return true;
         },
         /** The work charged to turns past what retired (`CallStack.WORK`), wrapping. */

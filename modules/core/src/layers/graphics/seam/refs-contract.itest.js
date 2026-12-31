@@ -595,7 +595,8 @@ function gate(version, programs, steps){
         + ' trap machine took to the host, so it was exercised');
     // Each getter that hands out a reference in the guest did so, on the
     // programs above: a path of its own the comparison has seen.
-    for (const method of ['GetRenderTarget', 'GetDepthStencilSurface'])
+    for (const method of ['GetRenderTarget', 'GetDepthStencilSurface', 'GetTexture',
+        'GetStreamSource', 'GetIndices'])
     {
         assert.ok((inGuest.get(method) ?? 0) > 0, `${method} was answered in the guest`);
     }

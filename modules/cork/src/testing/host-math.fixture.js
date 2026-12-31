@@ -20,7 +20,7 @@ const { placeTestWorkspace } = await import('./workspace.fixture.js');
 await placeTestWorkspace();
 const { atan2, signedAtan2 } = await import('../host-math.js');
 const { blockState, interpret } = await import('../interp.js');
-const { WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter }
+const { WASM_INTERPRETER_AREA, WasmExit, createWasmInterpreter }
     = await import('../interp-wasm.js');
 const { ownLayout, pagesFor, tablesSize } = await import('../runtime/layout.js');
 const { createPageTable } = await import('../runtime/pages.js');
@@ -59,7 +59,7 @@ const pages = pagesFor(layout, tablesSize(layout) + WASM_INTERPRETER_AREA);
 const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
 createPageTable(memory, layout);
 const view = new DataView(memory.buffer);
-const tier = createWasmInterpreter({ memory, layout, statics: WASM_INTERPRETER_STATICS_AT,
+const tier = createWasmInterpreter({ memory, layout,
     area, hotThreshold: 2, trapPort: 0xb077, parkBase: 0x100000 });
 assert.ok(tier);
 cases.forEach((one, n)=>{

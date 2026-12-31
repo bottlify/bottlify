@@ -145,6 +145,11 @@ pub mod page {
     pub const AWAY: i32 = 128;
 }
 
+/// Where on a page its code lies, by granules.
+pub mod page_code {
+    pub const GRANULE_SHIFT: u32 = 5;
+}
+
 /// A frame entry's bits under its delta, Cellar's.
 pub mod frame {
     pub const ENTRY_BITS: i32 = 65535;

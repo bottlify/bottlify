@@ -361,8 +361,8 @@ test('texels from a place in the caller\'s view: direct and staged alike, and sh
     const data = Uint8Array.from({ length: 4 * 4 * 4 + 10 }, (_, i)=>i);
     upload({ texture, format: 'rgba8unorm', width: 4, height: 4, data, offset: 10 });
     const direct = gpu.of('writeTexture')[0];
-    assert.equal(direct.layout.offset, 10);
-    assert.deepEqual([...direct.bytes.subarray(10, 14)], [10, 11, 12, 13]);
+    assert.equal(direct.from, 10);
+    assert.deepEqual([...direct.bytes.subarray(0, 4)], [10, 11, 12, 13]);
     upload({ texture, format: 'rgba8unorm', width: 4, height: 4, data, offset: 10,
         staging: true });
     assert.equal(copies.length, 1);

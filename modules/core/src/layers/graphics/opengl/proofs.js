@@ -110,6 +110,11 @@ export const PROOFS = {
         only: { arg: 0, values: [GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER] } }),
     // Fewer than none is the host's to refuse.
     glPrioritizeTextures: FREE,
+    // A group too many or too few is an error of how many are open.
+    glPushDebugGroup: UNKNOWN,
+    glPopDebugGroup: UNKNOWN,
+    glDebugMessageInsert: UNKNOWN,
+    glObjectLabel: UNKNOWN,
     glLoadIdentity: FREE,
     glPushMatrix: by(null, 0, { stack: 1 }),
     glPopMatrix: by(null, 0, { stack: -1 }),

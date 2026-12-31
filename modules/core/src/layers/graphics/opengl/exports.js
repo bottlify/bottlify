@@ -69,8 +69,8 @@ import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImag
 import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing, pointThread } from '../seam/shadow.js';
-import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
-    GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
+import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DEBUG_CALLBACK,
+    GL_DOUBT, GL_POINTERS, GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
 } from '../seam/block.js';
 import { verifyWords } from './block-words.js';
 import { keepStore } from '../seam/routines/proof.js';
@@ -105,6 +105,8 @@ const TAKEN = new Int32Array((GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4
     + GL_POINTERS.COUNT * GL_POINTERS.WORDS);
 /** `GL_REPEATS.STAMP` as it is written. */
 const STAMP = new Int32Array(1);
+/** Whether the context's messages are shown to a callback, on its way into a block. */
+const HEARD = new Int32Array(1);
 /** The most of a shader's source string read to its terminator. */
 const SOURCE_LIMIT = 4 * 1024 * 1024;
 /** How many calls into the host one timed call stands for (`ringMs`, `callMs`). */
@@ -803,6 +805,8 @@ export function createOpengl(services){
 
     /** The context a call is made in after a wait, whichever thread runs then. */
     let acting = /** @type {any} */ (null);
+    // Scoped to the synchronous getter invocation after the worker replied.
+    let storeReply = /** @type {{id:number, bytes:Uint8Array} | null} */ (null);
     /** @returns {any | null} the calling thread's context */
     const current = ()=>acting ?? wgl.wglGetCurrentContext();
 
@@ -889,7 +893,10 @@ export function createOpengl(services){
             take: records=>{
                 // With no doubt no call of the run is an error: those whose effect is known
                 // here by other means are the drawing side's alone.
-                const left = !services.remote || entry.reader.doubted() || context.listOpen ? null
+                // The in-thread renderer also enters through services.remote.
+                // Its WASM decoder executes every bind and pointer in order.
+                const left = !services.remote || 'takeRing' in context || entry.reader.doubted()
+                    || context.listOpen ? null
                     : settling === context || stands(context) ? PASSED.bound : PASSED.unread;
                 const calls = playRing(context, records, entry.since, ringIndices, left);
                 if (left === PASSED.bound)
@@ -920,6 +927,11 @@ export function createOpengl(services){
             },
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
+        // A direct device may pin individual frames if the whole span is split.
+        if ('attachRing' in context)
+        {
+            context.attachRing(reader, services, ring, DEVICE_RING_BYTES);
+        }
         const entry = { span, block, reader, parameters: 0, stamp: 1, since: 0,
             epoch: 1, proved: false,
             unsure: false, wrong: true, failed: 0,
@@ -1111,6 +1123,8 @@ export function createOpengl(services){
                 }
                 ring.pointers.fill(0);
             }
+            HEARD[0] = context.debugHeard ? 1 : 0;
+            writeChanged(ring, GL_DEBUG_CALLBACK, HEARD);
             stampRepeats(ring, context);
             ring.wrong = false;
             takeError(ring, context);
@@ -2769,7 +2783,7 @@ export function createOpengl(services){
             const drawable = wgl.pbufferDrawable(pbuffer);
             const right = (buffer >>> 0) === WGL.FRONT_RIGHT_ARB
                 || (buffer >>> 0) === WGL.BACK_RIGHT_ARB;
-            const blank = new Uint8Array(pbuffer.width * pbuffer.height * 4);
+            const blank = ()=>new Uint8Array(pbuffer.width * pbuffer.height * 4);
             const reading = right ? null
                 : drawable ? context.readDrawable?.(drawable) ?? null : null;
             if (right)
@@ -2780,11 +2794,11 @@ export function createOpengl(services){
             }
             if (!reading)
             {
-                pbufferImage(context, pbuffer, blank);
+                pbufferImage(context, pbuffer, blank());
                 return 1;
             }
             return reading.then((/** @type {Uint8Array | null} */ texels)=>{
-                pbufferImage(context, pbuffer, texels ?? blank);
+                pbufferImage(context, pbuffer, texels ?? blank());
                 return 1;
             });
         },
@@ -2804,8 +2818,11 @@ export function createOpengl(services){
                 return 0;
             }
             wgl.meetBitmap(context);
-            const packed = context.glReadPixels(
-                x | 0, y | 0, width | 0, height | 0, format >>> 0, type >>> 0);
+            const packed = 'readPixelsTo' in context && typeof context.readPixelsTo === 'function'
+                ? context.readPixelsTo(x | 0, y | 0, width | 0, height | 0, format >>> 0,
+                    type >>> 0, wholeAddress(out), null)
+                : context.glReadPixels(
+                    x | 0, y | 0, width | 0, height | 0, format >>> 0, type >>> 0);
             /** @param {Uint8Array | null} bytes */
             const write = bytes=>{
                 if (bytes && wholeAddress(out) !== 0)
@@ -2825,8 +2842,11 @@ export function createOpengl(services){
                 return 0;
             }
             wgl.meetBitmap(context);
-            const packed = context.glReadnPixels(x | 0, y | 0, width | 0, height | 0,
-                format >>> 0, type >>> 0, size | 0);
+            const packed = 'readPixelsTo' in context && typeof context.readPixelsTo === 'function'
+                ? context.readPixelsTo(x | 0, y | 0, width | 0, height | 0, format >>> 0,
+                    type >>> 0, wholeAddress(out), size | 0)
+                : context.glReadnPixels(x | 0, y | 0, width | 0, height | 0,
+                    format >>> 0, type >>> 0, size | 0);
             /** @param {Uint8Array | null} bytes */
             const write = bytes=>{
                 if (bytes && wholeAddress(out) !== 0)
@@ -2899,12 +2919,12 @@ export function createOpengl(services){
         glGetBufferSubDataARB: (/** @type {number[]} */ [target, offset, size, out])=>{
             const context = current();
             return context ? deliverRead(out, context.glGetBufferSubDataARB(target >>> 0,
-                offset | 0, size | 0)) : 0;
+                offset | 0, size | 0, storeReply)) : 0;
         },
         glGetNamedBufferSubData: (/** @type {number[]} */ [buffer, offset, size, out])=>{
             const context = current();
             return context ? deliverRead(out, context.namedBuffer('glGetBufferSubDataARB',
-                buffer >>> 0, [offset | 0, size | 0])) : 0;
+                buffer >>> 0, [offset | 0, size | 0, storeReply])) : 0;
         },
         // A compressed level's blocks: the device answers a level it holds alone.
         glGetCompressedTexImageARB: (/** @type {number[]} */ [target, level, out])=>readBack(
@@ -2953,6 +2973,26 @@ export function createOpengl(services){
                 z: a[4] | 0, width: a[5] | 0, height: a[6] | 0, depth: a[7] | 0 }, a[8] >>> 0,
             a[9] >>> 0, a[10] | 0), writeAt(a[11])),
     });
+    // A live context can write a pack buffer at the supplied offset.
+    // Recorded replies and native block copies may both park the caller.
+    if (services.remote)
+    {
+        delete implemented.glGetCompressedTextureImage;
+        delete implemented.glGetCompressedTextureSubImage;
+        // cold: here and below, the read waits for the device
+        swaps.glGetCompressedTexImageARB = ([target, level, out])=>readBack(context=>
+            context.glGetCompressedTexImageARB(target >>> 0, level | 0, wholeAddress(out)),
+        writeAt(out));
+        // cold: as above
+        swaps.glGetCompressedTextureImage = ([texture, level, size, out])=>readBack(context=>
+            context.glGetCompressedTextureImage(texture >>> 0, level | 0, size | 0,
+                wholeAddress(out)), writeAt(out));
+        // cold: as above
+        swaps.glGetCompressedTextureSubImage = a=>readBack(context=>
+            context.glGetCompressedTextureSubImage(a[0] >>> 0, a[1] | 0,
+                { x: a[2] | 0, y: a[3] | 0, z: a[4] | 0, width: a[5] | 0, height: a[6] | 0,
+                    depth: a[7] | 0 }, a[8] | 0, wholeAddress(a[9])), writeAt(a[9]));
+    }
     swaps.glGetnTexImageARB = swaps.glGetnTexImage;
     swaps.glGetCompressedTexImage = swaps.glGetCompressedTexImageARB;
     swaps.glGetBufferSubData = swaps.glGetBufferSubDataARB;
@@ -3025,20 +3065,32 @@ export function createOpengl(services){
     const onceStored = (make, name, args, context, asked)=>{
         storesFor[name] = (storesFor[name] ?? 0) + asked.length;
         const versions = asked.map(buffer=>context.storeVersion(buffer));
-        const coming = asked.map(buffer=>context.bufferStore(buffer));
+        const range = asked.length === 1 && (name === 'glGetBufferSubData'
+            || name === 'glGetBufferSubDataARB' || name === 'glGetNamedBufferSubData');
+        const coming = asked.map(buffer=>range
+            ? context.bufferStore(buffer, args[1] | 0, args[2] | 0)
+            : context.bufferStore(buffer));
         const answered = (/** @type {(Uint8Array | null)[]} */ stores)=>{
             stores.forEach((bytes, k)=>context.takeStore(asked[k], bytes, versions[k]));
-            const before = acting;
+            const before = acting, previous = storeReply;
             acting = context;
             try
             {
                 // Written through another context meanwhile: asked for again.
-                return asked.some((buffer, k)=>context.storeVersion(buffer) !== versions[k])
-                    ? afterStores(make, name, args) : make(args);
+                if (asked.some((buffer, k)=>context.storeVersion(buffer) !== versions[k]))
+                {
+                    return afterStores(make, name, args);
+                }
+                // A shorter reply cannot populate takeStore's complete cache.
+                // Keep it for this getter alone, after the normal GL validation.
+                storeReply = range && stores[0] && stores[0].length === (args[2] | 0)
+                    ? { id: asked[0], bytes: stores[0] } : null;
+                return make(args);
             }
             finally
             {
                 acting = before;
+                storeReply = previous;
             }
         };
         return coming.some(bytes=>bytes instanceof Promise)

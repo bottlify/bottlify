@@ -5,23 +5,24 @@
  */
 
 /**
- * The interpreter tier in wasm, over cork's own memory: `interp-wasm.c`, built
- * by `scripts/build-interp-wasm.mjs` into `interp-wasm.bytes.js`.
+ * The interpreter tier in wasm, over cork's own memory: `emit-rust/run.rs`, built by
+ * `scripts/build-emit-rust.mjs` into `interp-run.bytes.js` and those beside it.
  *
- * It runs instructions straight from guest memory, decoded as they are met, with the flags kept
- * lazy, x87 and SSE as `ir-x87.js` and `ir-simd.js` model them. Records and closures made of code
- * run a handful of times, and their garbage, were most of what it cost in JavaScript (`interp.js`,
- * the reference it is tested against). What it has no code for `run` answers as
- * `WasmExit.UNSUPPORTED`, eip at the instruction, nothing of it run.
+ * It runs instructions from guest memory, each read by the translator's decoder and kept as a
+ * record that is compared with its bytes at every step, with the flags kept lazy, x87 and SSE as
+ * `ir-x87.js` and `ir-simd.js` model them. Records and closures made of code run a handful of
+ * times, and their garbage, were most of what it cost in JavaScript (`interp.js`, the reference it
+ * is tested against). What it has no code for `run` answers as `WasmExit.UNSUPPORTED`, eip at the
+ * instruction, nothing of it run.
  *
  * It keeps the counts of hot starts and the ring of recent ones past the tables
  * (`WASM_INTERPRETER_AREA` bytes), and looks a jump's target up in the entry hash translated code
  * probes: a start with a region leaves the run.
  *
- * Over a 64-bit layout it is the same source built with LONG defined, whose reference is `ir64.js`.
- * Over a space past 4 GiB (`spaceLayout`) SPACE is defined too: an address is a quadword whole, its
- * frame found by it, and code is known to the hash, the counts and the ring by its offset in the
- * code block, as the translator knows it.
+ * Over a 64-bit layout it is the same source built for long mode, whose reference is `ir64.js`.
+ * Over a space past 4 GiB (`spaceLayout`) an address is a quadword whole, its frame found by it,
+ * and code is known to the hash, the counts and the ring by its offset in the code block, as the
+ * translator knows it.
  */
 
 import { bufferReaching } from '@bottlify/cellar';
@@ -31,9 +32,10 @@ import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runt
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 import { CallStack } from './runtime/state-places.js';
+import { BUILDS, OWN_BYTES, placesOf } from './interp-builds.js';
 import { INSTRUCTION_READER_BYTES, loadInstructionReader } from './instruction-reader.js';
 
-/** How a run of the tier ended. `interp-wasm.c` has the same numbers. */
+/** How a run of the tier ended. `run_machine.rs` has the same numbers. */
 export const WasmExit = Object.freeze({
     /** The budget is spent. */
     BUDGET: 1,
@@ -58,7 +60,7 @@ export const WasmExit = Object.freeze({
     STEP: 9,
 });
 
-/** `faultKind`'s of an access that would write: FAULT_WRITES in `interp-wasm.c`. */
+/** `faultKind`'s of an access that would write: of `run_machine.rs`. */
 const FAULT_WRITES = 2;
 
 /** Hot-count slots: a byte for every four bytes of four megabytes of code, wrapping there. A
@@ -69,18 +71,18 @@ export const HOT_SLOTS = 1 << 20;
 /** Starts the ring of recent ones holds. */
 const RING_STARTS = 256;
 /** Where the instruction reader's bytes lie in the area: past the counts, the ring, the ring's
- * next index and what the tier's runs from translated code have retired. */
-export const INSTRUCTION_READER_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
+ * next index, what the tier's runs from translated code have retired and the instructions read. */
+export const INSTRUCTION_READER_AT = HOT_SLOTS + RING_STARTS * 4 + 16 + 48;
+/** Where a turn's words lie from their start (`run_turn.rs`): what translated code retired in all
+ * and what the counter counted, 64 bits each; what the last turn retired, and whether anything ran
+ * between the one before and it; how many turns there were. */
+export const Turn = Object.freeze({ TRANSLATED: 0, ALL: 8, LAST: 16, RETIRED: 24, MOVED: 28,
+    TURNS: 32 });
+const TURN_AT = INSTRUCTION_READER_AT - 48;
+/** Where in the area an instance keeps what is its own. */
+const OWN_AT = INSTRUCTION_READER_AT + INSTRUCTION_READER_BYTES;
 /** Bytes the tier keeps past the tables. */
-export const WASM_INTERPRETER_AREA = INSTRUCTION_READER_AT + INSTRUCTION_READER_BYTES;
-/** Bytes an executor keeps for an instance's data and stack, its statics: the module is
- * position-independent, so each executor's instance has its own (the build fails past it). */
-export const WASM_INTERPRETER_STATICS = 12288;
-/** Where they lie from an executor's state block: in the page it keeps below guest RAM. */
-export const WASM_INTERPRETER_STATICS_AT = 4096;
-/** Of them, the stack's, below the top. */
-export const WASM_INTERPRETER_STACK = 8192;
-
+export const WASM_INTERPRETER_AREA = OWN_AT + OWN_BYTES;
 /** The transcendentals the module imports: the host's, as the JavaScript
  * interpreter's and translated code's are, so every tier computes the same. */
 const HOST_MATH = Object.freeze({
@@ -91,14 +93,6 @@ const HOST_MATH = Object.freeze({
 /** The word `rdrand` fills. */
 const RANDOM = new Uint32Array(1);
 
-/** The builds, by name, each in a file of its own: a process runs one of them. */
-const BUILDS = {
-    '32': ()=>import('./interp-wasm.bytes.js'), '64': ()=>import('./interp-wasm64.bytes.js'),
-    space: ()=>import('./interp-wasm-space.bytes.js'),
-    // A memory64's (MEMORY64, wasm64): its places i64.
-    '32m64': ()=>import('./interp-wasm-m64.bytes.js'),
-    spaceM64: ()=>import('./interp-wasm-space-m64.bytes.js'),
-};
 /** @typedef {keyof typeof BUILDS} Build */
 
 /** The builds this thread has: loaded, or compiled by a peer, whose text it never needs.
@@ -198,13 +192,12 @@ function wasmModule(key, shared, build){
  *
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
- *     area: number, statics: number, hotThreshold: number, trapPort?: number,
+ *     area: number, hotThreshold: number, trapPort?: number,
  *     parkBase: number, atomic?: boolean, lowHash?: number,
  *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void,
  *     ports?: Pick<NonNullable<import('./ir.js').EvalState['ports']>, 'read' | 'write'>,
- *     playing?: () => number | undefined }} options
- *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; statics: where the
- *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
+ *     playing?: () => number | undefined, table?: () => WebAssembly.Table | null }} options
+ *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out;
  *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
  *     lowHash: over a space whose code block is past 4 GiB, the entry hash of the
@@ -217,9 +210,9 @@ function wasmModule(key, shared, build){
  *     not the layout's own
  * @returns {WasmInterpreter | null}
  */
-export function createWasmInterpreter({ memory, layout, area, statics, hotThreshold,
+export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     trapPort, parkBase, atomic = false, lowHash = 0, bring = ()=>false,
-    rdtsc = ()=>{}, ports, playing = ()=>undefined })
+    rdtsc = ()=>{}, ports, playing = ()=>undefined, table = ()=>null })
 {
     const long = layout.bits === 64;
     const wide = layout.space !== undefined;
@@ -231,8 +224,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     const pointer = (at, mutable = false)=>new WebAssembly.Global(
         { value: m64 ? 'i64' : 'i32', mutable }, place(at));
     if (layout.fsBase < 0
-        || area + WASM_INTERPRETER_AREA > memory.buffer.byteLength
-        || statics + WASM_INTERPRETER_STATICS > memory.buffer.byteLength)
+        || area + WASM_INTERPRETER_AREA > memory.buffer.byteLength)
     {
         return null;
     }
@@ -251,6 +243,12 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     let shadowed = ()=>0;
     /** @type {(() => number) | null} */
     let step = null;
+    /** @type {import('../../core/src/layers/cpu/engine.js').RegionTurns['enter'] | undefined} */
+    let turn;
+    /** @type {((words: number, origin: number) => void) | undefined} */
+    let configureTurn;
+    /** @type {((at: number) => void) | undefined} */
+    let configureRange;
     /** @type {((budget: number) => number) | null} */
     let enter = null;
     const shared = typeof SharedArrayBuffer === 'function'
@@ -258,19 +256,24 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     const build = buildOf(layout);
     const { SOURCE_SHA256: source } = bytesOf(build);
     const key = `${build}${shared ? 's' : ''}`;
+    /** @param {number} register @param {number} value */
+    const answerIn = (register, value)=>{
+        const at = layout.regs + register * (long ? 8 : 4);
+        view.setUint32(at, value, true);
+        long && view.setUint32(at + 4, 0, true);
+    };
     /** `cpuid` of the leaf in eax and the subleaf in ecx, into the registers where they lie. */
     const answerCpuid = ()=>{
-        const width = long ? 8 : 4;
-        const at = (/** @type {number} */ r)=>layout.regs + r * width;
-        const { eax, ebx, ecx, edx } = cpuidLeaf(view.getUint32(at(0), true),
-            view.getUint32(at(1), true), topologyOf(layout, playing()));
-        for (const [r, value] of [[0, eax], [1, ecx], [2, edx], [3, ebx]])
-        {
-            view.setUint32(at(r), value, true);
-            long && view.setUint32(at(r) + 4, 0, true);
-        }
+        // A program that times itself asks at every reading: no list is made of the answer.
+        const answer = cpuidLeaf(view.getUint32(layout.regs, true),
+            view.getUint32(layout.regs + (long ? 8 : 4), true), topologyOf(layout, playing()));
+        answerIn(0, answer.eax);
+        answerIn(1, answer.ecx);
+        answerIn(2, answer.edx);
+        answerIn(3, answer.ebx);
     };
     const instantiate = ()=>{
+        const { data, stack, records, count } = placesOf(area + OWN_AT);
         const exports = /** @type {any} */ (new WebAssembly.Instance(wasmModule(key, shared, build), {
             env: {
                 memory, ...HOST_MATH,
@@ -283,13 +286,13 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
                     ports?.read(port, size) ?? -1,
                 portOut: (/** @type {number} */ port, /** @type {number} */ size,
                     /** @type {number} */ value)=>ports?.write(port, size, value >>> 0),
-                __memory_base: pointer(statics),
-                __stack_pointer: pointer(statics + WASM_INTERPRETER_STATICS, true),
+                __memory_base: pointer(data),
+                __stack_pointer: pointer(stack, true),
                 __table_base: pointer(0),
                 // A wasm64 build's table is a table64, as its memory is.
-                __indirect_function_table: new WebAssembly.Table(/** @type {any} */ ({
-                    initial: m64 ? 0n : 0, element: 'anyfunc',
-                    ...m64 ? { address: 'i64' } : {} })),
+                __indirect_function_table: (m64 ? null : table()) ?? new WebAssembly.Table(
+                    /** @type {any} */ ({ initial: m64 ? 0n : 0, element: 'anyfunc',
+                        ...m64 ? { address: 'i64' } : {} })),
             },
         }).exports);
         exports.__wasm_apply_data_relocs?.();
@@ -299,6 +302,10 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
             place(layout.fsBase), place(area), HOT_SLOTS, hotThreshold,
             // Past what a byte or a word can name: every port is the trap port then.
             trapPort ?? 0x10000, parkBase >>> 0, place(mmuAt(layout)));
+        if (records !== undefined)
+        {
+            exports.configureRecords(place(records), count);
+        }
         if (long)
         {
             exports.configureLong(place(layout.gsBase));
@@ -320,6 +327,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         exports.configureShared(place(layout.tsc), place(Math.max(layout.lockWord ?? 0, 0)));
         ({ retired, exitValue, exitSize, enter, step, faultKind, faultLow, faultHigh,
             shadowed } = exports);
+        ({ turn, configureTurn, configureRange } = exports);
         run = /** @type {(budget: number) => number} */ (exports.run);
         return run;
     };
@@ -356,6 +364,20 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
             return /** @type {(budget: number) => number} */ (enter);
         },
         entered: ()=>view.getUint32(index + 4, true),
+        turnsOf(range){
+            if (run === null)
+            {
+                instantiate();
+            }
+            if (turn === undefined || table() === null || layout.origin === undefined)
+            {
+                return null;
+            }
+            configureTurn?.(area + TURN_AT, layout.origin);
+            range === undefined || configureRange?.(range);
+            return { enter: turn, at: area + TURN_AT };
+        },
+        instructionsRead: ()=>view.getUint32(index + 8, true),
         hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
         starts,
         startIndex: ()=>view.getUint32(index, true),

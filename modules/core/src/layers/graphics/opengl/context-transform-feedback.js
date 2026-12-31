@@ -129,6 +129,17 @@ export function installTransformFeedbackCalls(context, kernel){
     };
 
     Object.assign(kernel.side, {
+        /** Unbound objects also retain points. @param {(points: any[]) => void} detach */
+        detachOtherFeedbackBuffers(detach){
+            // cold: as a buffer is deleted
+            for (const object of objects.values())
+            {
+                if (object && object !== current)
+                {
+                    detach(object.points);
+                }
+            }
+        },
         /** Whether capture is active and not paused: what fixes the program and buffers. */
         feedbackActive: ()=>current.active && !current.paused,
         /** What a draw captures into now, or null. */

@@ -44,8 +44,9 @@ for (const [exe, own, other] of [['hello.exe', '.x86.js', '.x64.js'],
         assert.ok(loaded.some(url=>url.endsWith(`/inguest${own}`)), 'its own width is loaded');
         assert.deepEqual(loaded.filter(url=>url.endsWith(other)
                 && !url.endsWith('/system/x86.js')), []);
-        const builds = loaded.filter(url=>/\/interp-wasm[^/]*\.bytes\.js$/.test(url));
-        assert.equal(builds.length, 1, `the interpreter's builds loaded: ${builds}`);
+        const builds = loaded.map(url=>/\/(interp-(?:run|wasm)[^/]*\.bytes\.js)$/.exec(url)?.[1])
+            .filter(name=>name !== undefined);
+        assert.deepEqual(builds, [`interp-run${exe === 'hello64.exe' ? '64' : ''}.bytes.js`]);
         assert.ok(LIBRARY_MODULES.length > 70, `${LIBRARY_MODULES.length} modules named`);
         assert.deepEqual(loaded.filter(url=>LIBRARY_MODULES.some(path=>url.endsWith(path))),
             []);

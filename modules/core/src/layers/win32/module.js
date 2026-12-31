@@ -35,6 +35,7 @@ import { createCodeArena } from './kernel32/code-arena.js';
 import { createHeapHanded } from './kernel32/heap-handed.js';
 import { createGuestRefusals } from './kernel32/guest-refusals.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
+import { guestHeld } from './kernel32/guest-held.js';
 import { createCriticalSections } from './kernel32/critical.js';
 import { CRITICAL_SECTION } from './kernel32/lock-code.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
@@ -2239,6 +2240,9 @@ export function createWin32Module(){
                 // through GlobalMemoryStatus, so anything that takes from the arena
                 // and does not give back changes how the program behaves.
                 diagnostics: ()=>allocator.diagnostics(),
+                /** Whose the pages of the program's memory are (`guest-held.js`). */
+                heldBy: ()=>guestHeld({ regions: memory.list(), inMemory: memory.inMemory,
+                    blockAbove: address=>allocator.blockAbove(address) }),
                 // Where the arena has never been handed out: the memory above
                 // it is still zero, for a process that takes this one's memory.
                 handedTo: ()=>allocator.handedTo(),
@@ -8248,6 +8252,7 @@ export function createWin32Module(){
                     // leak -- it tells the program to stop keeping things.
                     heap: current ? current.heap().diagnostics() : null,
                     heapHanded: current ? current.heapHanded() : null,
+                    guestHeld: current ? current.heap().heldBy() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
                     exitCode: current ? current.exitCode() : null,

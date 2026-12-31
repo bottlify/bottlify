@@ -420,7 +420,6 @@
   "build: object answered": 1,
   "decode: arrow handed over": 1,
   "encode: arrow handed over": 1,
-  "formsOf: spread": 1,
   "forwardTable: view made": 1
  },
  "modules/core/src/layers/win32/kernel32/locales.js": {
@@ -2311,6 +2310,7 @@
   "fresh: arrow handed over": 1,
   "giveBack: arrow handed over": 2,
   "giveBack: cleared": 3,
+  "guardDraws: arrow handed over": 1,
   "live: key taken off": 2,
   "locked: spread": 1,
   "noteLevelLocked: arrow handed over": 1,
@@ -2385,7 +2385,7 @@
   "recordConstants: arrow handed over": 1,
   "releasePalettes: cleared": 1,
   "releasePalettes: set or map walked": 1,
-  "resetState: cleared": 2,
+  "resetState: cleared": 1,
   "scissor: object answered": 1,
   "scissor: spread": 2,
   "solidBlock: spread": 3,
@@ -2396,7 +2396,6 @@
   "streamsOf: arrow handed over": 2,
   "streamsOf: spread": 1,
   "targetPixels: object answered": 2,
-  "teardown: cleared": 1,
   "white: object answered": 1,
   "wholeOf: object answered": 1
  },
@@ -2461,8 +2460,6 @@
   "(anonymous): arrow handed over": 1,
   "(anonymous): object answered": 2,
   "displayModes: arrow handed over": 4,
-  "refreshRatesOf: arrow handed over": 2,
-  "refreshRatesOf: spread": 3,
   "registryMode: object answered": 1
  },
  "modules/core/src/layers/graphics/seam/d3d-common.js": {
@@ -3072,7 +3069,6 @@
   "holdAsCounted: key taken off": 1,
   "holdNumbers: key taken off": 2,
   "holdWeakly: key taken off": 3,
-  "lockedLength: arrow handed over": 1,
   "madeAfter: arrow handed over": 1,
   "make: arrow handed over": 1,
   "make: object answered": 1,
@@ -4891,6 +4887,10 @@
   "figures: spread": 1,
   "look: arrow handed over": 1
  },
+ "modules/core/src/layers/graphics/opengl/context-uniform-buffers.js": {
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 1
+ },
  "modules/core/src/layers/graphics/opengl/context-sync.js": {
   "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
@@ -4899,7 +4899,7 @@
   "waitForFence: arrow handed over": 2
  },
  "modules/core/src/layers/graphics/opengl/exports-later.js": {
-  "(anonymous): arrow handed over": 11,
+  "(anonymous): arrow handed over": 12,
   "(anonymous): list answered": 12,
   "active: arrow handed over": 1,
   "addressList: list answered": 1,
@@ -4912,8 +4912,6 @@
   "forms[`glVertexAttribI${count}i`]: arrow handed over": 1,
   "forms[`glVertexAttribI${count}ui`]: arrow handed over": 1,
   "glBindAttribLocation: arrow handed over": 1,
-  "glBindBuffersBase: arrow handed over": 1,
-  "glBindBuffersRange: arrow handed over": 1,
   "glBindFragDataLocation: arrow handed over": 1,
   "glBindFragDataLocationIndexed: arrow handed over": 1,
   "glBindImageTextures: arrow handed over": 1,
@@ -5293,9 +5291,7 @@
   "debugCallback: object answered": 1,
   "debugCallback: spread": 1,
   "deliver: object answered": 1,
-  "glObjectLabel: key taken off": 1,
-  "glPopDebugGroup: spread": 1,
-  "glPushDebugGroup: spread": 1
+  "glObjectLabel: key taken off": 1
  },
  "modules/core/src/layers/graphics/opengl/texture-copy.js": {
   "copyFormatOf: object answered": 4,
@@ -5552,10 +5548,6 @@
   "glCreateVertexArrays: list answered": 2,
   "glDeleteVertexArrays: key taken off": 1,
   "glGenVertexArrays: list answered": 2
- },
- "modules/core/src/layers/graphics/opengl/context-uniform-buffers.js": {
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 1
  },
  "modules/core/src/layers/graphics/opengl/context-scene.js": {
   "(anonymous): object answered": 2,
@@ -6842,15 +6834,12 @@
  },
  "modules/core/src/layers/win32/kernel32/guest-heap.js": {
   "(anonymous): arrow handed over": 1,
-  "(anonymous): object answered": 1,
   "allocBody: list answered": 1,
   "allocBody: spread": 4,
   "blockOfCell: object answered": 1,
   "callocCode: spread": 3,
   "classesOf: arrow handed over": 1,
-  "destroyHeap: arrow handed over": 1,
   "destroyHeap: key taken off": 1,
-  "destroyHeap: set or map walked": 1,
   "freeBody: list answered": 1,
   "freeBody: spread": 3,
   "freeCode: spread": 2,
@@ -6868,10 +6857,8 @@
   "msizeCode: spread": 2,
   "placement: object answered": 1,
   "reallocCode: spread": 2,
-  "releaseIfEmpty: key taken off": 2,
   "resizeBody: list answered": 1,
   "resizeBody: spread": 1,
-  "scanCells: set or map walked": 1,
   "sizeBody: list answered": 1,
   "wrap: object answered": 1,
   "writeControl: arrow handed over": 1
@@ -11186,7 +11173,6 @@
  },
  "modules/cork/src/runtime/standing-region.js": {
   "(anonymous): object answered": 1,
-  "(anonymous): taken apart": 1,
   "sourcesOf: arrow handed over": 1
  },
  "modules/cork/src/emit/register-values.js": {

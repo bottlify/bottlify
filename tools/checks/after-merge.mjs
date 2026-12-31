@@ -33,7 +33,7 @@ export const DERIVED = [
     { files: /^modules\/core\/src\/process\/library-sizes\.js$/,
         make: 'modules/core/scripts/build-library-sizes.mjs' },
     { files: new RegExp('^modules/cork/src/(?:emit-rust(?:\\.built\\.js|(?:64)?\\.wasm)'
-        + '|interp-rust(?:-m64)?\\.bytes\\.js|emit-rust/tables\\.rs)$'),
+        + '|interp-(?:rust(?:-m64)?|run(?:64)?)\\.bytes\\.js|emit-rust/(?:tables|places)\\.rs)$'),
     make: 'modules/cork/scripts/build-emit-rust.mjs --changed' },
     { files: /^modules\/core\/src\/layers\/win32\/kernel32\/heap-kernel\.bytes\.js$/,
         make: 'modules/core/scripts/build-heap-kernel.mjs --changed' },

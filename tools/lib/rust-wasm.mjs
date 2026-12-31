@@ -37,13 +37,14 @@ const flagsOf = root=>['-C', 'target-feature=+bulk-memory,+mutable-globals',
     `--remap-path-prefix=${dirname(root)}${sep}=`];
 
 /** For a memory of 32-bit addresses. @param {string} dir  to work in @param {string} root  the
- * file of the sources' root @returns {Uint8Array<ArrayBuffer>} */
-export function narrowModule(dir, root){
+ * file of the sources' root @param {string[]} [own]  what this root asks beside
+ * @returns {Uint8Array<ArrayBuffer>} */
+export function narrowModule(dir, root, own = []){
     const out = join(dir, 'emit.wasm');
     execFileSync('rustc', ['--edition', '2021', '--crate-type', 'cdylib', '--target',
         'wasm32-unknown-unknown', '-C', 'opt-level=3', '-C', 'panic=abort', '-C', 'lto=fat',
         '-C', 'codegen-units=1', '-C', 'strip=symbols', '-C', 'overflow-checks=off',
-        ...flagsOf(root), '-D', 'warnings', '-o', out, root], { stdio: 'inherit' });
+        ...flagsOf(root), ...own, '-D', 'warnings', '-o', out, root], { stdio: 'inherit' });
     return readFileSync(out);
 }
 
@@ -51,9 +52,9 @@ export function narrowModule(dir, root){
  * The same sources for a memory of 64-bit addresses. No library of its own comes with the compiler
  * for that target: `core` is built from its sources (`rustup component add rust-src`), which the
  * compiler does under a switch of its nightly's. The switch is this script's alone.
- * @param {string} dir @param {string} root
+ * @param {string} dir @param {string} root @param {string[]} [own]
  */
-export function wideModule(dir, root){
+export function wideModule(dir, root, own = []){
     const sysroot = execFileSync('rustc', ['--print', 'sysroot']).toString().trim();
     const library = join(sysroot, 'lib', 'rustlib', 'src', 'rust', 'library');
     if (!existsSync(library))
@@ -80,7 +81,7 @@ overflow-checks = false
     execFileSync('cargo', ['rustc', '--quiet', '--release', '-Zbuild-std=core', '--target', target,
         '--', '-D', 'warnings'], { cwd: dir, stdio: 'inherit', env: { ...process.env,
         RUSTC_BOOTSTRAP: '1', CARGO_TARGET_DIR: join(dir, 'target'),
-        CARGO_ENCODED_RUSTFLAGS: [...flagsOf(root), `--remap-path-prefix=${library}=library`]
-            .join('\x1f') } });
+        CARGO_ENCODED_RUSTFLAGS: [...flagsOf(root), ...own,
+            `--remap-path-prefix=${library}=library`].join('\x1f') } });
     return readFileSync(join(dir, 'target', target, 'release', 'emit.wasm'));
 }

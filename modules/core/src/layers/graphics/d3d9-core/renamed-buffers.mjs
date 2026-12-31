@@ -1,0 +1,114 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * renamed-buffers - a buffer written after a kept draw reads it goes on in another one.
+ *
+ * The draws kept read the old buffer, the ones after it the new. What the write leaves alone is
+ * copied ahead of every pass of the submit, so no pass is cut for it. The old one is given out
+ * again once the submit has gone.
+ */
+
+/** Bytes copied for it in one submit, and bytes of old buffers kept to be given out again. */
+const COPIED_A_SUBMIT = 16 << 20;
+const KEPT = 32 << 20;
+
+export class RenamedBuffers {
+    /** @param {any} device @param {Record<string, number>} stats
+     * @param {import('./kept-commands.mjs').KeptCommands} before  Run ahead of the submit's passes. */
+    constructor(device, stats, before){
+        this.device = device;
+        this.stats = Object.assign(stats, { renamed: 0, renamedPast: 0 });
+        this.before = before;
+        /** Read by the submit being kept. @type {any[]} */
+        this.old = [];
+        /** @type {any[]} */
+        this.spent = [];
+        /** Free, the longest so first. @type {any[]} */
+        this.free = [];
+        this.freeBytes = 0;
+        this.copied = 0;
+    }
+
+    /**
+     * Another buffer holding what this one does but for `bytes` at `offset`, which the caller
+     * writes; null past what a submit may copy.
+     *
+     * @param {any} buffer @param {number} offset @param {number} bytes
+     */
+    rename(buffer, offset, bytes){
+        const { size, usage } = buffer;
+        const rest = size - bytes;
+        if (this.copied + rest > COPIED_A_SUBMIT)
+        {
+            this.stats.renamedPast++;
+            return null;
+        }
+        const next = this.taken(size, usage) ?? this.device.createBuffer({ size, usage });
+        const end = offset + bytes;
+        if (offset > 0)
+        {
+            this.before.copyBufferToBuffer(buffer, 0, next, 0, offset);
+        }
+        if (end < size)
+        {
+            this.before.copyBufferToBuffer(buffer, end, next, end, size - end);
+        }
+        this.copied += rest;
+        this.stats.renamed++;
+        this.old.push(buffer);
+        return next;
+    }
+
+    /** @param {number} size @param {number} usage */
+    taken(size, usage){
+        const at = this.free.findIndex(one=>one.size === size && one.usage === usage);
+        if (at < 0)
+        {
+            return null;
+        }
+        this.freeBytes -= size;
+        return this.free.splice(at, 1)[0];
+    }
+
+    /** A buffer the program let go of while kept draws read it. @param {any} buffer */
+    retire(buffer){
+        this.old.push(buffer);
+    }
+
+    /** One of a single use, by a kept copy. @param {any} buffer */
+    spend(buffer){
+        this.spent.push(buffer);
+    }
+
+    submitted(){
+        while (this.spent.length > 0)
+        {
+            this.spent.pop().destroy();
+        }
+        for (const buffer of this.old)
+        {
+            this.free.push(buffer);
+            this.freeBytes += buffer.size;
+        }
+        this.old.length = this.copied = 0;
+        while (this.freeBytes > KEPT)
+        {
+            const buffer = this.free.shift();
+            this.freeBytes -= buffer.size;
+            buffer.destroy();
+        }
+    }
+
+    dispose(){
+        this.submitted();
+        for (const buffer of this.free)
+        {
+            buffer.destroy();
+        }
+        this.free.length = this.freeBytes = 0;
+    }
+}

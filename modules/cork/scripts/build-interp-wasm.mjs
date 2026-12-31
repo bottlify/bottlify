@@ -27,7 +27,7 @@
  * at the `__memory_base` and its stack below the `__stack_pointer` it is
  * given, so every executor of a process runs an instance of its own over the
  * one memory, its statics and stack in its own state page
- * (`WASM_INTERPRETER_STATICS` bytes from 4096 past its state block). The build
+ * (`C_STATICS` bytes from 4096 past its state block). The build
  * fails if the data and the stack would not fit there.
  */
 
@@ -37,7 +37,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WASM_INTERPRETER_STACK, WASM_INTERPRETER_STATICS } from '../src/interp-wasm.js';
+import { C_STACK, C_STATICS } from '../src/testing/c-builds.js';
 
 const args = process.argv.slice(2);
 const docker = args.includes('--docker');
@@ -193,12 +193,12 @@ try
         {
             throw new Error(`${name}: the module wants a function table; the loader gives none`);
         }
-        const end = info.memorySize + WASM_INTERPRETER_STACK;
-        if (end > WASM_INTERPRETER_STATICS || info.memoryAlign > 4)
+        const end = info.memorySize + C_STACK;
+        if (end > C_STATICS || info.memoryAlign > 4)
         {
             throw new Error(`${name}: data (${info.memorySize}, aligned to 2^${info.memoryAlign})`
-                + ` and a stack of ${WASM_INTERPRETER_STACK} need ${end} of the`
-                + ` ${WASM_INTERPRETER_STATICS} bytes an executor keeps`);
+                + ` and a stack of ${C_STACK} need ${end} of the`
+                + ` ${C_STATICS} bytes an executor keeps`);
         }
         const compiler = compiled
             ?? execFileSync(clang, ['--version']).toString().split('\n')[0].trim();

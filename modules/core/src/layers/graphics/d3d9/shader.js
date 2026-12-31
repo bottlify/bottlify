@@ -500,9 +500,10 @@ export function parseShader(tokens, room = new ShaderRoom()){
  * @param {Uint32Array | ArrayLike<number>} tokens
  * @param {string} kind   A SHADER_KIND.
  * @param {{ major: number, minor: number }} supported
+ * @param {boolean} [extended]  SWVP can address the full first float bank in VS 2 and 3.
  * @returns {number} D3D_OK or D3DERR_INVALIDCALL
  */
-export function validateShader(tokens, kind, supported){
+export function validateShader(tokens, kind, supported, extended = false){
     const parsed = parseShader(tokens, passing);
     if (parsed.error || parsed.version.kind !== kind)
     {
@@ -521,6 +522,10 @@ export function validateShader(tokens, kind, supported){
     // A constant register past the version's last is refused (Wine's
     // test_vertex_shader_constant and test_pixel_shader_constant).
     const limits = constantLimits(kind, major, parsed.version.minor);
+    if (extended && kind === SHADER_KIND.VERTEX && major >= 2)
+    {
+        limits[REGISTER.CONST] = 2048;
+    }
     for (const instruction of parsed.instructions)
     {
         // A model 3 pixel shader's input of POSITION0 is the pixel's own

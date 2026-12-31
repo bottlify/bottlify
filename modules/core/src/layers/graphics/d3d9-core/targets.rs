@@ -1,0 +1,263 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+use crate::{Checked, INVALID, UNSUPPORTED};
+use core::ptr::{addr_of, addr_of_mut};
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Bindings {
+    pub colors: [u32; 4],
+    pub depth: u32,
+    pub textures: [u32; 20],
+    pub samplers: [u32; 20],
+    pub alpha_func: u32,
+    pub alpha_ref: u32,
+    pub alpha_test: u32,
+    pub dither: u32,
+    pub declaration: u32,
+    pub stencil: u32,
+    pub stencil_read: u32,
+    pub stencil_write: u32,
+    pub stencil_reference: u32,
+    pub slope: u32,
+    pub blend_op: u32,
+    pub stencil_on: u32,
+    pub instances: u32,
+    pub streams: [[u32; 3]; 15],
+    pub displacement: u32,
+    pub bias: u32,
+    pub alpha_blend: u32,
+    pub masks: u32,
+    pub blend_factor: u32,
+    pub ccw: u32,
+    pub fvf: u32,
+    pub second_stage: u32,
+    pub fog: u32,
+}
+impl Bindings {
+    pub const NEW: Self = Self {
+        colors: [0; 4],
+        depth: 0,
+        textures: [0; 20],
+        samplers: [1 | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 12); 20],
+        alpha_func: 8,
+        alpha_ref: 0,
+        alpha_test: 0,
+        dither: 0,
+        declaration: 0,
+        stencil: 0x8111,
+        stencil_read: 255,
+        stencil_write: 255,
+        stencil_reference: 0,
+        slope: 0,
+        blend_op: 1,
+        stencil_on: 0,
+        instances: 1,
+        streams: [[0; 3]; 15],
+        displacement: 0,
+        bias: 0,
+        alpha_blend: 0x112,
+        masks: 0xfff,
+        blend_factor: u32::MAX,
+        ccw: 0x8111,
+        fvf: 0,
+        second_stage: 0,
+        fog: 0,
+    };
+    pub fn texture(&mut self, stage: u32, texture: u32) -> Checked<()> {
+        let slot = sampler_slot(stage)?;
+        let mode = if texture == 0 {
+            0
+        } else {
+            let image = crate::textures::lookup(texture)?;
+            if image.kind == 1 {
+                return Err(INVALID);
+            }
+            match image.format {
+                75 | 77 | 80 => 1,
+                crate::textures::INTZ => 64,
+                111 | 114 => 2,
+                34 | 112 | 115 => 3,
+                _ if image.gpu == 17 => 32,
+                _ => 0,
+            }
+        };
+        if slot == 20 {
+            self.displacement = texture;
+            return Ok(());
+        }
+        self.samplers[slot] = (self.samplers[slot] & !(127 << 17)) | (mode << 17);
+        self.textures[slot] = texture;
+        Ok(())
+    }
+    pub fn sampler(&mut self, stage: u32, kind: u32, value: u32) -> Checked<()> {
+        let slot = sampler_slot(stage)?;
+        if slot == 20 {
+            return Ok(());
+        }
+        let target = &mut self.samplers[slot];
+        let value = match kind {
+            1..=3 if value == 5 => 3,
+            1..=3 if !(1..=4).contains(&value) => 1,
+            5 | 6 if !(1..=3).contains(&value) => 1,
+            7 if value > 2 => 1,
+            10 => (value as i32).clamp(1, 16) as u32,
+            4 | 8 | 12 | 13 => return Ok(()),
+            11 => (value != 0) as u32,
+            9 => value.min(31),
+            _ => value,
+        };
+        let (shift, mask) = match kind {
+            1..=3 if (1..=4).contains(&value) => ((kind - 1) * 2, 3),
+            5 | 6 if (1..=3).contains(&value) => ((kind - 2) * 2, 3),
+            7 if value <= 2 => (10, 3),
+            9 => (24, 31),
+            11 => (29, 1), // D3DSAMP_SRGBTEXTURE, independent of MAXMIPLEVEL
+            10 if (1..=16).contains(&value) => (12, 31),
+            _ => return Err(UNSUPPORTED),
+        };
+        *target = (*target & !(mask << shift)) | ((value & mask) << shift);
+        Ok(())
+    }
+    pub fn primary_format(&self) -> Checked<u32> {
+        let id = self.colors[0];
+        if id == 0 || id == unsafe { DEFAULTS[0] } {
+            return Ok(0);
+        }
+        Ok(crate::textures::lookup(id)?.format)
+    }
+    pub fn depth_size(&self) -> Checked<[u32; 2]> {
+        if self.depth == unsafe { DEFAULTS[1] } {
+            return Ok(unsafe { SIZE });
+        }
+        let z = crate::textures::lookup(self.depth)?;
+        Ok([z.w, z.h])
+    }
+    // A clear is clipped to the viewport and each attachment, not just RT0.
+    // The WebGPU pass covers their union. Narrower color slots copy back only
+    // their own extent. A depth buffer smaller than RT0 uses a temporary.
+    pub fn clear_size(&self, [mut w, mut h]: [u32; 2], flags: u32) -> Checked<[u32; 2]> {
+        if flags & 1 != 0 {
+            for &id in &self.colors[1..] {
+                if id != 0 {
+                    let [cw, ch] = color(id, false)?.0;
+                    w = w.max(cw);
+                    h = h.max(ch);
+                }
+            }
+        }
+        if flags & 6 != 0 && (self.depth != 0 || unsafe { DEFAULTS[1] } == 0) {
+            let [dw, dh] = self.depth_size()?;
+            if dw >= w && dh >= h {
+                return Ok([dw, dh]);
+            }
+        }
+        Ok([w, h])
+    }
+    pub fn target(&mut self, slot: u32, id: u32) -> Checked<[u32; 2]> {
+        let defaults = unsafe { &*addr_of!(DEFAULTS) };
+        let mut size = unsafe { *addr_of!(SIZE) };
+        if id == 0 {
+            if slot == 0 {
+                return Err(INVALID);
+            }
+        } else if !(slot < 4 && id == defaults[0] || slot == 4 && id == defaults[1]) {
+            let img = crate::textures::lookup(id)?;
+            if img.kind != 1 || img.usage & if slot == 4 { 2 } else { 1 } == 0 {
+                return Err(INVALID);
+            }
+            size = [img.w, img.h];
+        }
+        if slot == 4 {
+            self.depth = id;
+        } else {
+            self.colors[slot as usize] = id;
+        }
+        Ok(size)
+    }
+}
+pub fn sampler_slot(stage: u32) -> Checked<usize> {
+    match stage {
+        0..=15 => Ok(stage as usize),
+        256 => Ok(20),
+        257..=260 => Ok((stage - 241) as usize),
+        _ => Err(INVALID),
+    }
+}
+static mut DEFAULTS: [u32; 2] = [0; 2];
+static mut DEPTH_FORMAT: u32 = 75;
+pub const DEPTH: u32 = 1 << 31;
+#[no_mangle]
+pub unsafe extern "C" fn default_depth_format(format: u32) -> i32 {
+    let gpu = crate::textures::depth_gpu(format);
+    if gpu == 0 {
+        return UNSUPPORTED;
+    }
+    DEPTH_FORMAT = format;
+    gpu as i32
+}
+static mut SIZE: [u32; 2] = [0; 2];
+pub unsafe fn reset(w: u32, h: u32) {
+    *addr_of_mut!(SIZE) = [w, h];
+    *addr_of_mut!(DEFAULTS) = [0; 2];
+    DEPTH_FORMAT = 75;
+}
+#[no_mangle]
+pub unsafe extern "C" fn default_surfaces(color: u32, depth: u32) -> i32 {
+    if color == 0 || color == depth {
+        return INVALID;
+    }
+    *addr_of_mut!(DEFAULTS) = [color, depth];
+    let device = &mut *addr_of_mut!(crate::DEVICE);
+    device.target_format = 0;
+    let b = &mut device.bindings;
+    b.colors[0] = color;
+    b.depth = depth;
+    0
+}
+
+// Dimensions, WebGPU format token and backing allocation. The default
+// backbuffer uses the same BGRA8 storage as D3DFMT_A8R8G8B8/X8R8G8B8.
+pub fn color(id: u32, source: bool) -> Checked<([u32; 2], u32, u32)> {
+    if id == 0 {
+        return Err(INVALID);
+    }
+    if id == unsafe { DEFAULTS[0] } {
+        return Ok((unsafe { SIZE }, 1, id));
+    }
+    if id == unsafe { DEFAULTS[1] } {
+        return Ok((unsafe { SIZE }, DEPTH | unsafe { DEPTH_FORMAT }, id));
+    }
+    let img = crate::textures::lookup(id)?;
+    if img.kind == 1 && crate::textures::depth_gpu(img.format) != 0 {
+        let handle = if img.parent == 0 { id } else { img.parent };
+        return Ok(([img.w, img.h], DEPTH | img.format, handle));
+    }
+    // A non-target texture level is a valid StretchRect source. A scaled
+    // destination still needs RENDER_ATTACHMENT usage.
+    if img.kind != 1 || img.usage & 2 != 0 || !source && img.usage & 1 == 0 {
+        return Err(UNSUPPORTED);
+    }
+    Ok((
+        [img.w, img.h],
+        img.gpu,
+        if img.parent == 0 { id } else { img.parent },
+    ))
+}
+pub fn rect(size: [u32; 2], present: u32, words: &[u32]) -> Checked<[u32; 4]> {
+    let [w, h] = size;
+    if present == 0 {
+        return Ok([0, 0, w, h]);
+    }
+    let [l, t, r, b] = words else {
+        return Err(INVALID);
+    };
+    if l >= r || t >= b || *r > w || *b > h {
+        return Err(INVALID);
+    }
+    Ok([*l, *t, r - l, b - t])
+}
