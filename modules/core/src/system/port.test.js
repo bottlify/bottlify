@@ -230,12 +230,23 @@ test('both the order and matching byte count survive unequal frame boundaries', 
     assert.equal(guestBytesEqual(foldBytes, a, [0, 0, 1]), false);
 });
 
-test('split structure fields match a direct view without widening reads past its end', ()=>{
+test('a structure is viewed only where it is long', ()=>{
+    const port = bufferPort(Uint8Array.from({ length: 4096 }, (_, i)=>i * 7));
+    assert.ok(guestFields(port, 8, 2048) instanceof DataView);
+    const short = /** @type {any} */ (guestFields({ ...port,
+        contiguous: ()=>assert.fail('a view of a short structure'),
+        view: ()=>assert.fail('joined a structure') }, 8, 2047));
+    const out = new Uint8Array(12);
+    short.copyInto(out, 2, 9);
+    assert.deepEqual([...out], [0, 0, ...Array.from({ length: 9 }, (_, i)=>(i + 8) * 7 & 255), 0]);
+    assert.throws(()=>short.copyInto(out, 0, 2048), RangeError);
+});
+
+test('structure fields read by address match a view without widening reads past its end', ()=>{
     const bytes = Uint8Array.from({ length: 64 }, (_, i)=>i * 13);
     const port = bufferPort(bytes);
-    const direct = guestFields(port, 7, 31);
-    assert.ok(direct instanceof DataView);
-    const split = guestFields({ ...port, contiguous: ()=>null,
+    const direct = new DataView(bytes.buffer, 7, 31);
+    const split = guestFields({ ...port, contiguous: ()=>assert.fail('a view'),
         view: ()=>assert.fail('joined a structure') }, 7, 31);
     assert.equal(split.byteLength, 31);
     for (const get of /** @type {const} */ (['getUint16', 'getInt16', 'getUint32', 'getInt32',

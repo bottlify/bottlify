@@ -78,6 +78,15 @@ export function at(n){
 }`), ['6 later: object answered']);
 });
 
+test('what `once` runs is let be with what it hands over, a function kept from it is not', ()=>{
+    assert.deepEqual(formsOf(`${AROUND}export const table = once(()=>{
+    const all = [...list].map(one=>({ one }));
+    return { all, later: n=>({ n }) };
+});
+export const other = twice(()=>({ sum }));`), ['6 later: object answered',
+        '8 (anonymous): object answered']);
+});
+
 test('a module that says it is cold as it opens is let be, one that says it later not', ()=>{
     const made = 'export const later = n=>({ n });';
     assert.deepEqual(formsOf(`/**\n * A report.\n * cold: when asked\n */\n\nimport 'x';\n${made}`),

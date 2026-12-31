@@ -1404,6 +1404,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             : host.send(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
                 host.callerThread?.(), unicode, wide));
 
+    /** SendMessage where something is to do after the procedure.
+     * @param {number[]} args @param {Text} text */
+    const sendWaited = (args, text)=>{
+        const wide = wideOf(args, 2, 3, true);
+        return andThen(sendMessage(args[0], args[1], args[2], args[3], text.wide, undefined, wide),
+            result=>wholeAnswer(result, wide));
+    };
+
     /**
      * The character after the one at `at`, or `at` where the string ends.
      *
@@ -1495,9 +1503,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         {
             return 0;
         }
-        // What a 64-bit caller passed that the dwords do not say, and a holder
-        // for a quadword the procedure answers (`wideOf`).
-        const wide = wideOf(args, 3, 4, true);
         // A system class's procedure lives on this side, and a program
         // that subclassed one calls it through here with its address. An
         // address is called as a procedure of the call's own encoding; a
@@ -1507,6 +1512,16 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const behind = host.procBehind?.(previous) ?? null;
         /** @type {boolean} */
         const reads = behind ? behind.unicode : host.entryReads?.(previous) ?? unicode;
+        const going = behind || reads !== unicode ? null
+            : host.goOnIn?.(args, previous, hwnd, message, forwarded(args, 3),
+                forwarded(args, 4, true)) ?? null;
+        if (going !== null)
+        {
+            return going;
+        }
+        // What a 64-bit caller passed that the dwords do not say, and a holder
+        // for a quadword the procedure answers (`wideOf`).
+        const wide = wideOf(args, 3, 4, true);
         return andThen(host.callProcedure(behind ? behind.address : wholeAddress(previous), {
             hwnd: hwnd >>> 0,
             message: message >>> 0,
@@ -6236,11 +6251,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         SendMessage: {
             text: true,
             sig: 'LRESULT SendMessage(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
-            handler: (args, text)=>{
-                const wide = wideOf(args, 2, 3, true);
-                return andThen(sendMessage(args[0], args[1], args[2], args[3], text.wide, undefined,
-                    wide), result=>wholeAnswer(result, wide));
-            },
+            handler: (args, text)=>host.sendOn?.(args, text) ?? sendWaited(args, text),
         },
 
         /**

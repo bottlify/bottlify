@@ -54,7 +54,7 @@
  "modules/core/src/layers/bridge/internal/drive.js": 1,
  "modules/core/src/layers/bridge/internal/parking.js": 3,
  "modules/core/src/layers/bridge/internal/vtable.js": 10,
- "modules/core/src/layers/bridge/module.js": 15,
+ "modules/core/src/layers/bridge/module.js": 14,
  "modules/core/src/layers/bridge/replay.js": 3,
  "modules/core/src/layers/cache/account.js": 1,
  "modules/core/src/layers/cache/module.js": 7,

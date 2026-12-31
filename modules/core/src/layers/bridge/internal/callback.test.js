@@ -674,7 +674,7 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
             reserveTrap: ()=>({ id: 1, address: SENTINEL }),
         });
         made.reserve();
-        made.placeLongCall(()=>0x9000);
+        made.placeCode(()=>0x9000);
         made.call({ thread: thread('main'), entry: 0x402000,
             args: [0x40, 0x0400, 0x80000001, -1], stackAtRest: 0x2ff000 });
         // The thread starts a quadword below the frame, on the routine it pops.
@@ -714,7 +714,7 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
         reserveTrap: ()=>({ id: 1, address: SENTINEL }),
     });
     made.reserve();
-    made.placeLongCall(()=>0x9000);
+    made.placeCode(()=>0x9000);
     const args = [0x40, 0x9000_0000 | 0, 0x9000_0000n, 0x1_2345_6780n,
         0x8000_0000n | 1n, 0x1_4000_2fe8];
     args.slice = ()=>assert.fail('copied arguments');

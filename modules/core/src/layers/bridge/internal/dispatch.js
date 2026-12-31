@@ -200,6 +200,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  * @property {(number[] & { high?: number[] }) | null} args  Its arguments, while it waits.
  * @property {{ eip: number, esp: number, registers: Record<string, any> | null }} [sent]
  *     Where another thread sent its own meanwhile (callback.js `sendOn`).
+ * @property {number} ebx  As the 32-bit call was made, while it waits: a routine it calls
+ *     is to give them back (callback.js `KEPT`).
+ * @property {number} esi @property {number} edi @property {number} ebp
  */
 
 /**
@@ -250,6 +253,8 @@ const FELL_THROUGH = 2;
 const PARKED_KIND = 3;
 const WAITING = 4;
 const FORWARDED = 5;
+/** A handler's answer that the call goes on in guest code (`goOn`), whose answer is the call's. */
+export const GOES_ON = Symbol('goes on');
 
 /** Indices into the cpu's register file, in the encoding's order. */
 const EAX = 0;
@@ -464,6 +469,8 @@ const NO_ERROR = ()=>0;
  *        What a driven step's guest call is answered with in place, with no
  *        entry into the guest (`answerInPlace` of the vtables), or undefined
  *        for one that goes in.
+ * @param {(frame: any) => void} [deps.goOn]  Sends the thread on where a handler that
+ *        answered `GOES_ON` said.
  * @param {(record: any) => void} [deps.onCall]
  *        Read the text an argument points at while the call is being made
  *        rather than when the trace is read. Off by default: it costs a scan
@@ -566,6 +573,8 @@ class Dispatcher {
         this.suspend = deps.suspend ?? null;
         /** @type {Parameters<typeof createDispatcher>[0]['inPlace'] | null} */
         this.inPlace = deps.inPlace ?? null;
+        /** @type {((frame: any) => void) | null} */
+        this.goOn = deps.goOn ?? null;
 
         /**
          * The cpu's general registers as a view, when it lends one
@@ -1564,6 +1573,7 @@ class Dispatcher {
         const frame = this.frames[depth] ??= {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
             zeroExtends: false, thread: null, entry: null, args: null, sent: undefined, at: 0,
+            ebx: 0, esi: 0, edi: 0, ebp: 0,
         };
         frame.name = entry.name;
         frame.entry = entry;
@@ -1719,6 +1729,10 @@ class Dispatcher {
                 kinds[at] = result === true ? ANSWERED : FELL_THROUGH;
                 this.answers[at] = result === true ? 1 : 0;
             }
+            else if (result === GOES_ON)
+            {
+                kinds[at] = FORWARDED;
+            }
             else if (isParkedCall(result))
             {
                 kinds[at] = PARKED_KIND;
@@ -1833,6 +1847,11 @@ class Dispatcher {
         if (late)
         {
             this.settleLate(entry, args, at, result, frame);
+            return;
+        }
+        if (result === GOES_ON)
+        {
+            this.goOn?.(frame);
             return;
         }
         if (entry.hook)

@@ -134,6 +134,7 @@ function hostOver(replace = {}){
             park: ()=>0,
             useHeap: ()=>{},
             publishInterface: ()=>0,
+            placeCode: ()=>{},
             callGuest: ()=>Promise.resolve(0),
             callerThread: ()=>apis.kernel.currentThread(),
             label: ()=>{},

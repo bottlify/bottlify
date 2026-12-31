@@ -182,6 +182,16 @@ export function translated(memory, message, toUnicode, call, style = undefined){
  */
 export const crossesAsItCame = (message, toUnicode)=>(message.unicode === true) === toUnicode;
 
+/** The messages `converting` does something for; the item strings and paths beside them. */
+const CONVERTED = new Set([WM_CHAR, WM_DEADCHAR, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SETTEXT,
+    WM_GETTEXT, WM_GETTEXTLENGTH, EM_GETLINE, LB_GETTEXT, CB_GETLBTEXT, WM_NCCREATE, WM_CREATE]);
+/**
+ * Whether a message may carry text, or a character: any other is the same message in either
+ * encoding. @param {number} message
+ */
+export const carriesText = message=>CONVERTED.has(message) || PATH_IN.has(message)
+    || ITEM_STRING_IN.has(message);
+
 /**
  * `translated` for a message in the other encoding: apart, since what the conversions keep is
  * made on entry, for a message with none too.

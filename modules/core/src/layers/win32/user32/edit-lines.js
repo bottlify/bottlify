@@ -27,6 +27,8 @@ export class EditLines {
         this.starts = [];
         /** @type {number[]} */
         this.ends = [];
+        /** How wide each character of the font is, as measured. @type {Map<string, number>} */
+        this.widths = new Map();
     }
 
     get length(){
@@ -76,6 +78,7 @@ export class EditLines {
     forget(){
         this.starts.length = 0;
         this.ends.length = 0;
+        this.widths.clear(); // cold: at a font
     }
 
     /** `text` as one line, a break in it a character as any. @param {string} text @returns {this} */
@@ -109,11 +112,15 @@ export class EditLines {
                 start = this.#lastParagraph();
             }
         }
-        while (this.starts.length > 0 && this.starts[this.starts.length - 1] >= start)
+        // Written over in place, the storage kept: a game's console is broken anew at every line
+        // once its first ones are cut off.
+        const { starts, ends } = this;
+        let count = start === 0 ? 0 : starts.length;
+        while (count > 0 && starts[count - 1] >= start)
         {
-            this.starts.pop();
-            this.ends.pop();
+            count--;
         }
+        this.#count = count;
         this.text = text;
         this.room = room;
         for (let at = start; at <= text.length; at++)
@@ -126,15 +133,24 @@ export class EditLines {
             {
                 start = this.#wrapped(start, at, room, advance);
             }
-            this.starts.push(start);
-            this.ends.push(at);
+            this.#add(start, at);
             if (text[at] === '\r' && text[at + 1] === '\n')
             {
                 at++;
             }
             start = at + 1;
         }
+        starts.length = ends.length = this.#count;
         return this;
+    }
+
+    /** Lines laid so far, while they are. */
+    #count = 0;
+
+    /** @param {number} start @param {number} end */
+    #add(start, end){
+        this.starts[this.#count] = start;
+        this.ends[this.#count++] = end;
     }
 
     /** Where the paragraph of the last character begins, the break that ends it a part of it:
@@ -181,8 +197,7 @@ export class EditLines {
                 break;
             }
             const cut = space === start ? Math.max(end, start + 1) : space + 1;
-            this.starts.push(start);
-            this.ends.push(cut);
+            this.#add(start, cut);
             start = cut;
         }
         return start;

@@ -826,21 +826,24 @@ test('an overlapping user lock keeps unread scanlines intact even in reverse ord
 test('cloning and locking a narrow crop reads only its pixels, even on a wide bitmap', ()=>{
     const memory = new Uint8Array(0x10000);
     const guest = guestOver(memory);
-    const { view, contiguous } = guest;
+    const { view } = guest;
     const start = 0x200;
     const stride = 12000;
-    let reads = 0;
+    /** The bitmap's bytes read, by place. @type {Set<number>} */
+    const read = new Set();
     guest.view = ()=>assert.fail('no joined crop');
-    guest.contiguous = (address, length)=>{
-        if (address >= start && address < start + stride * 3)
-        {
-            assert.equal(length, 6);
-            assert.equal((address - start) % stride, 300);
-            reads++;
-            return null;
-        }
-        return contiguous(address, length);
-    };
+    guest.contiguous = ()=>assert.fail('no view of a short row');
+    for (const [name, size] of /** @type {const} */ ([['u8', 1], ['u16', 2], ['u32', 4]]))
+    {
+        const real = guest[name];
+        guest[name] = address=>{
+            for (let at = address; at < address + size; at++)
+            {
+                at >= start && at < start + stride * 3 && read.add(at - start);
+            }
+            return real(address);
+        };
+    }
     const fns = createGdiplusFunctions({ guest, allocate: ()=>0xb000, free: ()=>{} });
     for (let y = 0; y < 3; y++)
     {
@@ -857,7 +860,8 @@ test('cloning and locking a narrow crop reads only its pixels, even on a wide bi
     assert.equal(fns.GdipBitmapUnlockBits.handler([bitmap, 0x180]), Ok);
     assert.equal(fns.GdipCloneBitmapAreaI.handler(
         [100, 0, 2, 3, PixelFormat32bppARGB, bitmap, 0x110]), Ok);
-    assert.equal(reads, 6);
+    assert.deepEqual([...read].sort((a, b)=>a - b),
+        [0, 1, 2].flatMap(y=>[0, 1, 2, 3, 4, 5].map(x=>y * stride + 300 + x)));
     for (let y = 0; y < 3; y++)
     {
         const expected = [1, 2, 3, 255, 4, 5, y, 255];
