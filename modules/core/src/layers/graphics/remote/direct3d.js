@@ -198,6 +198,8 @@ export function recordedDirect3D(factory, services, transport){
  *     is the device made last's (`figures.js`), sent with every present
  */
 export function playedDirect3D(factory, services){
+    /** Each renderer's `takeUpAt`. @type {Set<(address: number, length: number) => void>} */
+    const takers = new Set();
     const played = playedInPlace(memory=>factory({
         ...services,
         guest: memory.guest,
@@ -205,6 +207,7 @@ export function playedDirect3D(factory, services){
         tookIn: memory.tookIn,
         handed: memory.handed,
         readHanded: memory.readHanded,
+        takers,
         allocate: memory.allocate,
         free: memory.free,
         // The ramp reaches the display through the recorded device, which
@@ -212,6 +215,7 @@ export function playedDirect3D(factory, services){
         gamma: services.gamma && { applies: ()=>services.gamma.applies(), set: ()=>{} },
     }), { write: services.writeBack, borrower: services.borrower,
         pointerSize: services.pointerSize, takesIn: true,
+        owing: (address, length)=>takers.forEach(take=>take(address, length)),
         lose: services.divergence && (detail=>services.divergence('Direct3D', detail, 'loss')) });
     const { root } = played;
     return {

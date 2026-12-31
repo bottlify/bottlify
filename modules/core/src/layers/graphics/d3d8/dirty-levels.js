@@ -119,6 +119,14 @@ export class DirtyLevels {
         return this.#unsent[place];
     }
 
+    /** All written so far is on the GPU, and each stays to be looked at by the draw to come. */
+    sent(){
+        for (let place = 0; place < this.#how.length; place++)
+        {
+            this.#unsent[place] &&= this.#how[place] === CLEAN;
+        }
+    }
+
     clear(){
         // Those written: a texture's go up together.
         for (let place = 0; this.size > 0 && place < this.#how.length; place++)

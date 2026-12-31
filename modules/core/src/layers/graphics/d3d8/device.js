@@ -298,6 +298,8 @@ function isTransformType(type){
  * @property {import('./drawn.js').IndexReads} [indexReads]  Counted into.
  * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
  *     [readHanded]  what of a range is, zeros between
+ * @property {Set<(address: number, length: number) => void>} [takers]
+ *     Who takes up now what lies in a range that could not be lent.
  * @property {(base: number, length: number) => number} [handed]
  *     How much of a range is there to be read (`remote/in-place.js`, `HANDED`).
  * @property {(base: number, length: number) => void} [tookIn]
@@ -492,7 +494,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
         drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
-        readHanded,
+        readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         gone, ...caps
@@ -506,7 +508,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
         drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
-        readHanded,
+        readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
@@ -924,6 +926,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             tookIn: services.tookIn,
             handed: services.handed,
             readHanded: services.readHanded,
+            takers: services.takers,
             textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws === true,

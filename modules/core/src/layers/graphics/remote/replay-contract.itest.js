@@ -254,7 +254,7 @@ const createSampler = descriptor=>({ kind: 'sampler', id: `sampler-${JSON.string
 async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
     const lend = way !== 'direct';
-    const { reuse = false, putOut = false } = /** @type {any} */ (caps);
+    const { reuse = false, putOut = false, refuses = 0 } = /** @type {any} */ (caps);
     const memory = await guestMemory(lend, reuse, putOut);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
@@ -297,6 +297,20 @@ async function rig(version, way, caps = {}){
         guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,
+    };
+    /**
+     * Lends refused by a seed, as a full stash, a full table and a page that will not pin have
+     * them: one in `refuses`, those ahead of their call and a call's own alike.
+     *
+     * @param {any} sender
+     */
+    const refusing = sender=>{
+        const { lender } = sender;
+        const roll = seeded(refuses);
+        const lendIt = lender.lend;
+        lender.lend = (/** @type {any[]} */ ...range)=>(refuses > 0 && roll(refuses) === 0 ? -1
+            : lendIt(...range));
+        return sender;
     };
     const holds = memory.holds;
     /** What the transport said it lost. @type {string[]} */
@@ -411,7 +425,7 @@ async function rig(version, way, caps = {}){
             close = carried.close;
             lent = ()=>sender.lentBy();
             d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
-                ...services, holdPages }, sender);
+                ...services, holdPages }, refusing(sender));
         }
         else if (way.startsWith('ring'))
         {
@@ -455,7 +469,7 @@ async function rig(version, way, caps = {}){
             };
             lent = ()=>sender.lentBy();
             d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
-                ...services, holdPages }, sender);
+                ...services, holdPages }, refusing(sender));
         }
     }
     return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
@@ -4749,8 +4763,21 @@ const texturing = (seed, steps)=>async(/** @type {any} */ run)=>{
     {
         const managed = made.filter(({ kind })=>kind !== 'system' && kind !== 'default');
         const one = managed[pick(Math.max(managed.length, 1))];
-        const what = pick(12);
-        if (!one || what === 0)
+        const what = pick(14);
+        if (one && what >= 12)
+        {
+            // Bound beside the texture a draw samples, by a stage that is off or past it: it is
+            // taken up at a later draw, whichever call its bytes were lent to.
+            const stage = pick(3);
+            await run.call('SetTexture unsampled', ()=>device.SetTexture(stage, one.texture));
+            if (stage === 0)
+            {
+                await run.call('SetTexture back', ()=>device.SetTexture(0, null));
+            }
+            await drawQuad9(run, device, `unsampled ${step}`,
+                stage === 0 ? null : drawn.texture, 0);
+        }
+        else if (!one || what === 0)
         {
             await make(...(/** @type {[string, number, number][]} */ ([
                 ['plain', D3DFMT.A8R8G8B8, D3DPOOL.MANAGED],
@@ -4797,6 +4824,41 @@ const texturing = (seed, steps)=>async(/** @type {any} */ run)=>{
 };
 
 /**
+ * A seed's program on the program's thread and through each transport: every texture holds the
+ * same, and nothing was read that was not there.
+ *
+ * @param {number} seed @param {object} caps
+ */
+async function sameTextures(seed, caps){
+    /** @type {string[] | null} */
+    let direct = null;
+    for (const way of ['direct', 'held', 'ring'])
+    {
+        const run = runner(await rig(9, way, caps));
+        // Both sides are this thread: a call that waits for the played one has it play.
+        const stop = serveWhileWaiting(run.on.meanwhile);
+        try
+        {
+            await texturing(seed, 30)(run);
+        }
+        finally
+        {
+            stop();
+        }
+        // The last frame's own commands reach the queue a turn or two on.
+        await turns(12);
+        // In no order: one taken up as its lend is refused is made before the draw that would.
+        const held = run.on.textures.map(texture=>heldBy(texture).join(' ')).sort();
+        run.on.close();
+        assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [],
+            `seed ${seed}, ${way}`);
+        direct ??= held;
+        assert.ok(direct.some(lines=>lines.length > 0), 'something was drawn with');
+        assert.deepEqual(held, direct, `seed ${seed}, ${way}`);
+    }
+}
+
+/**
  * The gate of what a texture is handed over with. The bottle full, a page goes to the disk as soon
  * as nothing lent holds it, and the drawing side cannot bring one back: whatever it reads has to
  * have been lent, and what it was not lent it leaves as the GPU has it. Every texture then holds
@@ -4806,22 +4868,15 @@ test('Direct3D 9: textures written whole and in parts hold the same with every p
     + ' on the disk, by seeds', async()=>{
     for (let seed = 1; seed <= 40; seed++)
     {
-        /** @type {string[][] | null} */
-        let direct = null;
-        for (const way of ['direct', 'held', 'ring'])
-        {
-            const run = runner(await rig(9, way, { putOut: true }));
-            await texturing(seed, 30)(run);
-            // The last frame's own commands reach the queue a turn or two on.
-            await turns(12);
-            const held = run.on.textures.map(heldBy);
-            run.on.close();
-            assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [],
-                `seed ${seed}, ${way}`);
-            direct ??= held;
-            assert.ok(direct.some(lines=>lines.length > 0), 'something was drawn with');
-            assert.deepEqual(held, direct, `seed ${seed}, ${way}`);
-        }
+        await sameTextures(seed, { putOut: true });
+    }
+});
+
+test('Direct3D 9: textures hold the same whichever lends were refused, by seeds', async()=>{
+    // Nothing is out on the disk then: a range that could not be lent is read where it lies.
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        await sameTextures(seed, { refuses: 1 + seed % 4 });
     }
 });
 

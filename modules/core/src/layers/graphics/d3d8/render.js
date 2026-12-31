@@ -60,7 +60,7 @@ import {
     isCompressed, surfaceBytes, surfacePitch,
 } from './constants.js';
 import { FVF, POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../d3d9/resources.js';
+import { D3DLOCK_NO_DIRTY_UPDATE, chainBytes, levelExtent } from '../d3d9/resources.js';
 import { D3DRS as D3DRS9, sampledOnes } from '../d3d9/constants.js';
 import { resourceId } from '../webgpu/internal/bindings.js';
 import { KeptBlock, UniformBlock } from '../webgpu/internal/kept-block.js';
@@ -3441,6 +3441,8 @@ const CLEAR_STRIDE = 20;
  *     before the guest runs again. Absent, a copy is read.
  * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
  *     [readHanded]  what of a range is, zeros between
+ * @property {Set<(address: number, length: number) => void>} [takers]
+ *     Who takes up now what lies in a range that could not be lent.
  * @property {(base: number, length: number) => number} [handed]
  *     How much of a range is there to be read (`remote/in-place.js`, `HANDED`).
  * @property {(base: number, length: number) => void} [tookIn]
@@ -3595,7 +3597,7 @@ export function createRenderer(options){
         ? createDynamicVerify(guest) : null;
     // The probe reads the program's memory after the draw did, as the run was lent it.
     const tookIn = verify ? undefined : options.tookIn;
-    const { handed, readHanded } = options;
+    const { handed, readHanded, takers } = options;
     /** The program's memory as far as a call was handed it, zeros where it was not. @type {typeof NO_TEXELS} */
     const handedTexels = {
         contiguous: ()=>null,
@@ -7090,12 +7092,13 @@ export function createRenderer(options){
         {
             return;
         }
-        texelsIn = has === HANDED.NONE || nobodyWrote(record.dirtyLevels.fresh(place), has)
+        texelsIn = has === HANDED.NONE || nobodyWrote(record.dirtyLevels, place, has)
             ? NO_TEXELS : guest;
         uploadTexels(record.gpu, partOf(
             gpuFormatOf(record.format, record.width, record.height, false, float32), level, width,
             height, 0, 0, 0, levelExtent(record.depth, level)), ordered, volume.base,
         record.format);
+        tookIn?.(volume.base, volume.slicePitch * depth);
         (record.written ??= new Set()).add(level);
     };
 
@@ -7103,9 +7106,11 @@ export function createRenderer(options){
      * Whether a level marked by no unlock was written by none, whatever its lock asked: the
      * zeros it was made with, not read where the memory may be somebody else's by now.
      *
-     * @param {boolean} fresh @param {number} has  `HANDED`
+     * @param {import('./dirty-levels.js').DirtyLevels} levels @param {number} place
+     * @param {number} has  `HANDED`
      */
-    const nobodyWrote = (fresh, has)=>fresh && has === HANDED.NONE;
+    const nobodyWrote = (levels, place, has)=>has === HANDED.NONE && levels.fresh(place)
+        && levels.unsent(place);
 
     /** What a level is asked for into. */
     const volumeHeld = { volume: /** @type {any} */ (null) };
@@ -7125,7 +7130,7 @@ export function createRenderer(options){
             const base = texture.levelBase(Math.floor(subresource / record.levels), level);
             const held = surfaceBytes(record.format, levelExtent(record.width, level),
                 levelExtent(record.height, level));
-            if (!nobodyWrote(dirtyLevels.fresh(subresource), handed?.(base, held) ?? HANDED.ALL)
+            if (!nobodyWrote(dirtyLevels, subresource, handed?.(base, held) ?? HANDED.ALL)
                 && hasFourthColour(texelsFrom(base,
                     record.format, levelExtent(record.width, level),
                     levelExtent(record.height, level), undefined, false, 4, true)))
@@ -7238,8 +7243,9 @@ export function createRenderer(options){
      * program has written it since the last draw that read it.
      *
      * @param {any} texture
+     * @param {boolean} [drawn]  a draw reads it; else it goes up ahead of one, which looks again
      */
-    const uploadIfDirty = texture=>{
+    const uploadIfDirty = (texture, drawn = true)=>{
         const record = textures.get(texture);
         if (!record)
         {
@@ -7359,7 +7365,7 @@ export function createRenderer(options){
                     const bytes = isCompressed(record.format)
                         ? surfaceBytes(record.format, width, height) : height * pitch;
                     const has = record.anew ? HANDED.ALL : handed?.(base, bytes) ?? HANDED.ALL;
-                    texelsIn = nobodyWrote(dirtyLevels.fresh(subresource), has) ? NO_TEXELS
+                    texelsIn = nobodyWrote(dirtyLevels, subresource, has) ? NO_TEXELS
                         : guest;
                     if (texelsIn === guest && has < HANDED.ALL)
                     {
@@ -7385,13 +7391,47 @@ export function createRenderer(options){
             {
                 texelsIn = guest;
             }
+            record.anew = false;
+            if (!drawn)
+            {
+                // Its first draw takes what is written until then, marked or not.
+                dirtyLevels.sent();
+                return record.gpu;
+            }
             dirtyLevels.clear();
             record.dirty = false;
-            record.anew = false;
         }
         record.usedIn = counters.frames;
         return record.gpu;
     };
+
+    /**
+     * The textures with bytes in a range taken up now: what was written there could not be lent,
+     * and the program is held only while this is played.
+     *
+     * @param {number} address @param {number} length
+     */
+    const takeUpAt = (address, length)=>{
+        // cold: only of what could not be lent.
+        for (const record of roster)
+        {
+            const { base, width, height, depth = 1, levels, faces, format } = record;
+            const bytes = faces * (chainBytes(format, width, height, depth, levels) + 16);
+            if (record.dirtyLevels.size > 0 && !record.texture.destroyed
+                && base < address + length && base + bytes > address)
+            {
+                try
+                {
+                    uploadIfDirty(record.texture, false);
+                }
+                catch (e){
+                    // Still dirty, and tried again by the draw that samples it.
+                    failure(e);
+                }
+            }
+        }
+    };
+    takers?.add(takeUpAt);
 
     /** A level, or a rectangle of it, of a texture to go up: one record, filled again. */
     const partGiven = { format: '', mipLevel: 0, width: 0, height: 0, layer: 0, x: 0, y: 0,
@@ -13183,6 +13223,7 @@ export function createRenderer(options){
          * @returns {Promise<void>}
          */
         dispose(){
+            takers?.delete(takeUpAt);
             chain = chain.then(()=>backend.giveBack?.()).catch(failure).then(()=>{
                 // Nothing replays after this: the frames' uniform memory goes too.
                 for (const arena of madeArenas)
