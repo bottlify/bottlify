@@ -1672,6 +1672,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     /** The states of the ring owed to a device that only records, null where one draws. */
     let owed = /** @type {ReturnType<typeof createOwedStates> | null} */ (null);
     const device = {
+        // Kept where the guest counts it, as Direct3D 9's.
+        counter: count,
         caps,
         get refCount(){
             return count.value;

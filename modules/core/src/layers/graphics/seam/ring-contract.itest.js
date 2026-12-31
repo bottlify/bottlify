@@ -99,7 +99,7 @@ const floats = values=>[...new Uint32Array(new Float32Array(values).buffer)];
  *
  * @typedef {{ label: string,
  *     args: (number | string | ((made: Record<string, any>) => number))[], data?: number[],
- *     caps?: object, setup?: (device: any, made: Record<string, any>) => void,
+ *     caps?: object, behaviour?: number, setup?: (device: any, made: Record<string, any>) => void,
  *     host?: boolean }} Case
  *     `host`: a call the routine must leave to the host, which the device on its
  *     own would take (a surface another device made, `OTHER_DEVICE`)
@@ -158,6 +158,9 @@ const machine = (bits = 32)=>{
         });
         words[(SHADOW.COOPERATIVE - SHADOW.DRAWABLE) / 4] = state.cooperative ?? 1;
         words[(SHADOW.ELSEWHERE - SHADOW.DRAWABLE) / 4] = state.elsewhere ?? 0;
+        words.set([1, 0, state.behaviour ?? 0],
+            (SHADOW.CREATION + 4 - SHADOW.DRAWABLE) / 4);
+        words[(SHADOW.SOFTWARE - SHADOW.DRAWABLE) / 4] = state.software ?? 0;
         state.visitStateBlocks?.((token, draws)=>{
             if (token < SHADOW.STATE_BLOCK_TOKENS)
             {
@@ -284,7 +287,7 @@ const renderStatesOf = device=>{
  * @property {(device: any, records: Uint8Array, objects: readonly any[],
  *     refused: (name: string, hr: number) => void) => number} runCommands
  * @property {Record<string, any[]>} mirrors
- * @property {(caps?: object) => any} device
+ * @property {(caps?: object, behaviour?: number) => any} device
  */
 
 /**
@@ -395,9 +398,10 @@ function gateAt(api, table, bits){
         const routine = commandCode(ROUTINE, TRAP,
             { ...shape, slot: api.commandSlot(name), mirror: api.mirrors[name] },
             bits === 64 ? X64 : I386);
-        for (const { label, args, data = [], caps, setup, host: toHost } of cases)
+        for (const { label, args, data = [], caps, setup, host: toHost,
+            behaviour } of cases)
         {
-            const device = api.device(caps);
+            const device = api.device(caps, behaviour);
             /** @type {Record<string, any>} */
             const made = {};
             setup?.(device, made);
@@ -414,7 +418,7 @@ function gateAt(api, table, bits){
             const valuesAt = at=>args.map(arg=>value(arg) + (typeof arg === 'string'
                 && arg.startsWith('data') ? at - DATA : 0));
             const values = args.map(value);
-            const state = ringStateOf(device);
+            const state = { ...ringStateOf(device), behaviour };
             const valid = renderStatesOf(device);
             const record = shape.self
                 ? run(routine, values[0], values.slice(1), state, valid)
@@ -474,7 +478,7 @@ function gateAt(api, table, bits){
 }
 
 /** Direct3D 9: a HAL device with a D24S8 depth surface, as programs make one. */
-const device9 = (caps = {})=>{
+const device9 = (caps = {}, behaviour = 0x40)=>{
     const d3d = createDirect3D9({ ...deviceRooms(), ...caps });
     /** @type {{ device?: any }} */
     const out = {};
@@ -482,7 +486,7 @@ const device9 = (caps = {})=>{
         swapEffect: D3DSWAPEFFECT_DISCARD, backBufferCount: 1, backBufferWidth: 64,
         backBufferHeight: 64, backBufferFormat: D3DFMT_X8R8G8B8, enableAutoDepthStencil: true,
         autoDepthStencilFormat: D3DFMT_D24S8,
-    }, out), D3D_OK);
+    }, out, behaviour), D3D_OK);
     return out.device;
 };
 
@@ -950,8 +954,12 @@ test('Direct3D 9: every call the command ring answers for in the guest is one th
             ],
             SetScissorRect: [{ label: 'a rectangle', args: ['data'], data: [0, 0, 8, 8] }],
             SetSoftwareVertexProcessing: [
-                { label: 'off', args: [0] },
-                { label: 'on, on a hardware device', args: [1] },
+                { label: 'off already', args: [0], behaviour: 0x40 },
+                { label: 'on, on a hardware device', args: [1], host: true, behaviour: 0x40 },
+                { label: 'off, on a software device', args: [0], host: true, behaviour: 0x20 },
+                { label: 'on, on a mixed device', args: [0x100], behaviour: 0x80 },
+                { label: 'off again, on a mixed device', args: [0], behaviour: 0x80,
+                    setup: device=>device.SetSoftwareVertexProcessing(true) },
             ],
             SetVertexShaderConstantF: [
                 { label: 'four registers', args: [0, 'data', 4], data: CONSTANTS },

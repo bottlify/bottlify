@@ -636,6 +636,56 @@ export function getSurfaceLevelCode(at, trap, width = I386){
 }
 
 /**
+ * HRESULT GetDevice(this, IDirect3DDevice9 **out), as guest code for any resource whose block
+ * names its device's count (`bridge/internal/vtable.js`, the fifth word): the device's pointer is
+ * kept in the word after that count (`createCountCells`), written by the host at the first call.
+ * Nothing the program called before changes it, so the command ring is left as it is. A device at
+ * no reference is the host's.
+ *
+ *     mov ecx, [esp+4]            ; this
+ *     mov edx, [ecx+16]           ; the device's count
+ *     test edx, edx
+ *     jz slow                     ; a count the host keeps
+ *     mov ecx, [edx+4]            ; the device's pointer
+ *     test ecx, ecx
+ *     jz slow                     ; not asked for yet
+ *     cmp dword [edx], 0
+ *     je slow
+ *     mov eax, [esp+8]            ; out
+ *     test eax, eax
+ *     jz slow
+ *     lock inc dword [edx]
+ *     mov [eax], ecx
+ *     xor eax, eax                ; D3D_OK
+ *     ret 8
+ *
+ * @param {number} at @param {number} trap
+ * @returns {Uint8Array}
+ */
+export function getDeviceCode(at, trap, width = I386){
+    return routine(at, trap, [
+        width.arg(ECX, 0),                                       // mov ecx, [esp+4]
+        [0x8b, 0x51, 4 * width.word],                            // mov edx, [ecx+16]
+        [0x85, 0xd2],                                            // test edx, edx
+        { jcc: 0x74, to: 'slow' },                               // jz slow
+        [0x85, 0xd2],                                            // test edx, edx
+        { jcc: 0x74, to: 'slow' },                               // jz slow
+        [0x8b, 0x4a, 0x04],                                      // mov ecx, [edx+4]
+        [0x85, 0xc9],                                            // test ecx, ecx
+        { jcc: 0x74, to: 'slow' },                               // jz slow
+        [0x83, 0x3a, 0x00],                                      // cmp dword [edx], 0
+        { jcc: 0x74, to: 'slow' },                               // je slow
+        width.pointer(EAX, 1),                                   // mov eax, [esp+8]
+        width.testPointer(EAX),                                  // test eax, eax
+        { jcc: 0x74, to: 'slow' },                               // jz slow
+        [0xf0, 0xff, 0x02],                                      // lock inc dword [edx]
+        width.storePointer(EAX, ECX, 0),                         // mov [eax], ecx
+        [0x31, 0xc0],                                            // xor eax, eax
+        width.ret(2),                                            // ret 8
+    ], {}, width);
+}
+
+/**
  * HRESULT GetLevelDesc(this, UINT level, D3DSURFACE_DESC *out), as guest
  * code for a texture: a level's description is its surface's, so it is read
  * out of the block of the surface the texture's table holds for that level
