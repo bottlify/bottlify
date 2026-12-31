@@ -738,7 +738,7 @@ export function createDiagnostics(state){
             lightened: { ...counts.lightened },
             // Those of which little ran: how many and their bytes, their regions gathered anew and
             // those let go (`thinStep`).
-            thinned: { ...counts.thinned },
+            thinned: counts.thinned,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.
             merged: counts.merged,

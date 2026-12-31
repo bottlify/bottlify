@@ -1086,7 +1086,7 @@ export function createRelink(state){
     const COLD_WINDOWS = 3;
     let weighedAt = rt.nowMs?.() ?? 0;
     /** The modules of which little ran, as last weighed. @type {Held[]} */
-    let thin = [];
+    const thin = [];
     /** Whether a region of a module goes with it. One that came back once would again.
      * @param {RegionRecord} record */
     const isCold = record=>rt.entered.coldFor(record.entry, COLD_WINDOWS)
@@ -1099,6 +1099,7 @@ export function createRelink(state){
             return 0;
         }
         let all = 0, hot = 0;
+        // cold: once a window, and as a module is thinned
         for (const record of held.records)
         {
             if (record.linked !== true || record.staysPut === true)
@@ -1116,6 +1117,13 @@ export function createRelink(state){
         // With nothing that runs it goes by itself (`evictCold`).
         return hot === 0 ? 0 : 1 - hot / all * Math.min(1, held.records.size / held.functions);
     };
+    /** @param {Held} held */
+    const noteThin = held=>{
+        if (goneShare(held) >= settings.coldShare)
+        {
+            thin.push(held);
+        }
+    };
     /** Whether a module is to be thinned now. They are weighed once a window. */
     const thinDue = ()=>{
         if (!(settings.coldShare > 0 && settings.enteredMs > 0))
@@ -1125,7 +1133,8 @@ export function createRelink(state){
         if (rt.nowMs() - weighedAt >= settings.enteredMs)
         {
             weighedAt = rt.nowMs();
-            thin = [...rt.heldModules.values()].filter(held=>goneShare(held) >= settings.coldShare);
+            thin.length = 0;
+            rt.heldModules.forEach(noteThin);
         }
         return thin.length > 0 && !pausing();
     };
@@ -1152,15 +1161,21 @@ export function createRelink(state){
                 thin.pop();
                 continue;
             }
-            const live = [...held.records].filter(record=>!isCold(record));
-            if (from.length > 0 && moved.length + live.length > settings.relinkLive)
+            const first = moved.length, firstCold = cold.length;
+            // cold: once for a module
+            for (const record of held.records)
             {
+                (isCold(record) ? cold : moved).push(record);
+            }
+            if (from.length > 0 && moved.length > settings.relinkLive)
+            {
+                // The next one's.
+                moved.length = first;
+                cold.length = firstCold;
                 break;
             }
             thin.pop();
             from.push(held);
-            moved.push(...live);
-            cold.push(...[...held.records].filter(isCold));
         }
         if (!relinkChunk(moved, store))
         {

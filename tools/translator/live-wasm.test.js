@@ -92,7 +92,7 @@ test('a module two executors run: hot where one entered it, dead where neither h
     const store = memoryTranslationStore();
     const rows = [...rowsOf([{ index: 0, cork: await ran(store, 5) }]).values()][0];
     const counts = Map.groupBy(rows.filter(({ module })=>module !== null), ({ module })=>module);
-    const [key] = [...counts].sort(([, a], [, b])=>b.length - a.length)[0];
+    const [key] = /** @type {[string, any][]} */ ([...counts]).sort(([, a], [, b])=>b.length - a.length)[0];
     const wasm = /** @type {any} */ (unpackRegion(/** @type {any} */ (await store.get(key)))).module;
     const inModule = rows.filter(({ module })=>module === key);
     assert.ok(inModule.length >= 2);
