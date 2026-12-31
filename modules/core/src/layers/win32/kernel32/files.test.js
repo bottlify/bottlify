@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NO_HEAP, guestOver } from '../common/guest.fixture.js';
 import { volumeName } from './drives.js';
+import { createFileReads } from './file-reads.js';
 import { createFileFunctions, withSystemLibraries, WIN32_FIND_DATAA } from './files.js';
 import { createHandleTable } from '../../kernel/internal/handles.js';
 import { HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
@@ -762,6 +763,33 @@ test('a request on a file bound to a completion port cannot also ask for an APC'
     assert.equal(natives.NtReadFile.handler([handle, 0, 0x4000, 0, 0x500, BUFFER, 2, 0, 0]), 0,
         'unbound, the APC is queued');
     assert.deepEqual(queued, [0x4000]);
+});
+
+test('each ReadFile of a file is told for a report, and a write between two of them', ()=>{
+    const fileReads = createFileReads({ onStack: address=>address === BUFFER,
+        fold: path=>path.toLowerCase() });
+    const { files, fns, open } = setup({ fileReads });
+    files.put('C:\\GAME\\A.PAK', 'abcdefgh');
+    const handle = open('C:\\GAME\\A.PAK', OPEN_EXISTING);
+    const read = ()=>assert.equal(fns.ReadFile.handler([handle, BUFFER, 2, OUT_COUNT, 0]), 1);
+    read();
+    read();
+    fns.WriteFile.handler([handle, BUFFER, 2, OUT_COUNT, 0]);
+    read();
+    assert.equal(fns.ReadFile.handler([HANDLE_STDIN, BUFFER, 2, OUT_COUNT, 0]), 0);
+    const { sizes, windows, opens, buffers, files: which } = fileReads.diagnostics();
+    assert.equal(opens, 'written too 3, 1 answered by 16 KB');
+    assert.match(buffers, /^3 on the caller's stack; /);
+    assert.match(sizes, /^to 4 B 3 in \d+ ms$/);
+    assert.match(windows, /^4 KB answers 1 of 3, \d+ ms, filled 2 times; /);
+    assert.equal(which, 'C:\\GAME\\A.PAK 3 of 2 B');
+    const beside = open('C:\\GAME\\A.PAK', OPEN_EXISTING, GENERIC_READ);
+    const readBeside = ()=>assert.equal(
+        fns.ReadFile.handler([beside, BUFFER, 2, OUT_COUNT, 0]), 1);
+    readBeside(); // the first handle may write it
+    fns.CloseHandle.handler([handle]);
+    readBeside();
+    assert.match(fileReads.diagnostics().guest, /^with 16 KB the guest answers 1 of 5, .* a writer 1,/);
 });
 
 test('NtReadFile and NtWriteFile move bytes where ByteOffset says, and fill the block', ()=>{

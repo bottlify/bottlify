@@ -1606,6 +1606,8 @@ const viewPageProtection = (view, page)=>{
  *           (`guest-heap.js`), with `allocator` its `wrap()`: a heap is then its
  *           control block, and HeapAlloc, HeapFree, HeapSize and HeapReAlloc are
  *           guest code that falls back to the handlers here.
+ * @property {(what: 'protect' | 'free') => void} [reprotected]  told of each VirtualProtect and
+ *     VirtualFree asked for, for a report
  * @property {ReturnType<typeof import('./heap-handed.js').createHeapHanded>} [handed]
  *           Told of the HeapAlloc and HeapFree the guest handed over.
  * @property {(bytes: number) => number} [allocateCode]  Pages of their own for
@@ -4013,6 +4015,7 @@ export function createHeapFunctions(host){
             sig: 'BOOL VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)',
             /** @param {number[]} args */
             handler: ([pointer, bytes, type])=>{
+                host.reprotected?.('free');
                 const address = wholeAddress(pointer);
                 const kind = type >>> 0;
                 const size = sizeOf(bytes);
@@ -4519,6 +4522,7 @@ export function createHeapFunctions(host){
                 + 'PDWORD lpflOldProtect)',
             /** @param {number[]} args */
             handler: ([address, bytes, protect, oldProtect])=>{
+                host.reprotected?.('protect');
                 const size = sizeOf(bytes);
                 if (address === 0 || size === 0)
                 {

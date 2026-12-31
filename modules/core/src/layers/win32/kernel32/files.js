@@ -730,6 +730,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(name: string) => string | undefined} [environmentVariable]
  *           The process's variable of that name, any case, as it stands now.
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
+ * @property {ReturnType<typeof import('./file-reads.js').createFileReads>} [fileReads]  told of
+ *     each ReadFile and each write of a file, for a report
  * @property {(record: { path: string, error: number, access: number, share: number,
  *     disposition: number, flags: number }) => void} [openRefused]  told of every open
  *     CreateFile or NtCreateFile refused, with the error and what was asked
@@ -1356,6 +1358,7 @@ export function createFileFunctions(host){
      * @returns {number | Promise<number> | typeof DISK_FULL}
      */
     const storeFrom = (node, at, address, count, parks = true)=>{
+        host.fileReads?.wrote(node);
         if (count === 0)
         {
             return store(node, at, EMPTY_WRITE, parks);
@@ -3471,6 +3474,7 @@ export function createFileFunctions(host){
             path, node, read, write, writeAttributes, position: 0, terms,
             mode: kept ?? modeOfFlags(flags), deleteOnClose, overlapped,
         }, mappedAccess('file', rights | implied | (deleteOnClose ? DELETE : 0)));
+        write && host.fileReads?.writer(path, 1);
         return openedAs(handle, exists);
     };
 
@@ -4218,6 +4222,10 @@ export function createFileFunctions(host){
             if (type === 'file' && closed?.path && locks.size > 0)
             {
                 unlock(foldName(closed.path), handle);
+            }
+            if (type === 'file' && closed?.write && closed.terms && !host.handles.holds?.(closed))
+            {
+                host.fileReads?.writer(closed.path, -1);
             }
             // A directory's hold goes with the last handle of its open.
             if (closed?.held && !host.handles.holds?.(closed))
@@ -6199,6 +6207,7 @@ export function createFileFunctions(host){
             sig: 'BOOL ReadFile(HANDLE, LPVOID, DWORD, LPDWORD lpNumberOfBytesRead, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, read, overlapped])=>{
+                const since = performance.now();
                 // Zeroed before anything is checked, as Windows documents: a
                 // caller that reads the count after a failure reads 0.
                 writeDwordIf(wholeAddress(read), 0);
@@ -6224,7 +6233,8 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (bufferRefused(wholeAddress(buffer), length >>> 0, false) !== null)
+                const into = wholeAddress(buffer);
+                if (bufferRefused(into, length >>> 0, false) !== null)
                 {
                     return fail(ERROR_NOACCESS);
                 }
@@ -6236,7 +6246,7 @@ export function createFileFunctions(host){
                 // One a parked read still fills is not handed back: the next makes its own.
                 const to = idleTarget ?? guestTarget(guest);
                 idleTarget = null;
-                to.aim(wholeAddress(buffer));
+                to.aim(into);
                 let reading;
                 try
                 {
@@ -6251,14 +6261,22 @@ export function createFileFunctions(host){
                     }
                     return unread(host.currentThread?.() ?? null, file, at, count, e);
                 }
+                const got = typeof reading === 'number' ? reading : -1;
+                let answer;
                 if (typeof reading !== 'number')
                 {
-                    return readParked(reading, handle, file, at, count, wholeAddress(read),
+                    answer = readParked(reading, handle, file, at, count, wholeAddress(read),
                         pointer);
                 }
-                idleTarget = to;
-                return transferred(handle, file, at, reading, wholeAddress(read), pointer,
-                    reading === 0 && count !== 0);
+                else
+                {
+                    idleTarget = to;
+                    answer = transferred(handle, file, at, reading, wholeAddress(read), pointer,
+                        reading === 0 && count !== 0);
+                }
+                host.fileReads?.read(file, at, count, into,
+                    performance.now() - since, pointer !== 0, got);
+                return answer;
             },
         },
 
