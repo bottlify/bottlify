@@ -5102,7 +5102,7 @@ export function createCorkHost(config){
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings)
         {
             runtime.noteSlice?.(sliceAt, clock(), interpreted + tiered, ran,
-                sliceCells[depth + 1]);
+                sliceCells[depth + 1], trapCrossings - trapsBefore);
         }
         totals[HOT] += ran;
         return ran;

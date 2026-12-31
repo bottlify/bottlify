@@ -1712,6 +1712,7 @@
   "cork/src/runtime/record-words.js",
   "cork/src/runtime/refused-module.js",
   "cork/src/runtime/region-facts.js",
+  "cork/src/runtime/region-pace.js",
   "cork/src/runtime/region-words.js",
   "cork/src/runtime/regions.js",
   "cork/src/runtime/relink-job.js",

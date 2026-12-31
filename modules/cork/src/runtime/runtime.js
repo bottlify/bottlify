@@ -242,6 +242,9 @@ export function createRuntimeBy(emitter, env){
     /** The count of instructions as it left: another by the next run, and what it left for is
      * past. */
     let heldCount = 0;
+    /** The region the last run's budget ended in, null where it left otherwise.
+     * @type {import('./state.js').RegionRecord | null} */
+    let endedIn = null;
     /** @type {Record<number, keyof typeof untranslatedBy>} */
     const VECTOR_NAMES = { 0: 'bare', [HELD]: 'held', [PRECISION]: 'precision', [SHAPE]: 'shape',
         [RANGE]: 'range', [MADE]: 'made', [RARE]: 'rare', [STACK_FRAME_MISS]: 'stackFrame',
@@ -506,12 +509,14 @@ export function createRuntimeBy(emitter, env){
                 && retired > 0 && entries.entryOf(view().getUint32(layout.eip, true),
                 view().getUint8(layout.x87Top)) >= 0 ? 'budget' : left;
             exits[kind]++;
+            endedIn = null;
             if (kind === 'budget')
             {
                 const ended = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
                     view().getUint8(layout.x87Top)));
                 if (ended !== undefined)
                 {
+                    endedIn = ended;
                     counts.sliceEnds[rt.mapped || (ended.frameFallback ?? 0) & FrameFallback.TABLE
                         ? 'table' : 'flat']++;
                 }
@@ -873,7 +878,12 @@ export function createRuntimeBy(emitter, env){
         addWork: units=>view().setInt32(layout.regs + CallStack.WORK,
             view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
-        noteSlice: stretches?.slice,
+        noteSlice: stretches === null ? undefined : (at, end, interpreted, ran, eip,
+            crossings = 0)=>
+        {
+            stretches.slice(at, end, interpreted, ran, eip);
+            rt.regionPace?.slice(endedIn, end - at, ran, interpreted, crossings);
+        },
         seenWith,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,

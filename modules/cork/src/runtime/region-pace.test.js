@@ -1,0 +1,31 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRegionPace } from './region-pace.js';
+
+test('a region\'s pace is of the slices that ended in it and were its kind of code alone', ()=>{
+    const pace = createRegionPace(3);
+    const [fast, slow, other, past] = [{ entry: 1 }, { entry: 2 }, { entry: 3 }, { entry: 4 }];
+    for (let i = 0; i < 10; i++)
+    {
+        pace.slice(fast, 1, 2e6, 0, 0);
+        pace.slice(slow, 5, 1e6, 99_999, 0);
+    }
+    // Crossed into the host, interpreted for a tenth, ended in none, retired nothing.
+    pace.slice(fast, 100, 1e6, 0, 1);
+    pace.slice(fast, 100, 1e6, 1e5, 0);
+    pace.slice(null, 100, 1e6, 0, 0);
+    pace.slice(fast, 100, 0, 0, 0);
+    pace.slice(other, 1, 1e6, 0, 0);
+    pace.slice(past, 1, 1e6, 0, 0);
+    const { regions, ...all } = pace.report(2, region=>({ entry: region.entry }));
+    assert.deepEqual(regions, [
+        { entry: 1, slices: 10, instructions: 2e7, ms: 10, nsAnInstruction: 0.5 },
+        { entry: 2, slices: 10, instructions: 1e7, ms: 50, nsAnInstruction: 5 }]);
+    assert.deepEqual(all, { slices: 21, instructions: 3.1e7, ms: 61, lost: 1 });
+});

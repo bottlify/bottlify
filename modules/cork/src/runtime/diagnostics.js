@@ -20,6 +20,7 @@ import { noEmitters } from './emitters.js';
 import { ANY_TOP } from './entries.js';
 import { COUNT } from './met-rows.js';
 import { EXIT_BACK, EXIT_FIRST, EXIT_HELD, EXIT_LAST, EXIT_TOPS, exitTime } from './queue.js';
+import { createRegionPace } from './region-pace.js';
 import { createStretches } from './untranslated-stretches.js';
 import { PageFlag } from './pages.js';
 import { Tables, frameRuns, hashSlotsOf } from './layout.js';
@@ -334,6 +335,15 @@ export function createDiagnostics(state){
     const stalls = [];
     const stretches = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
         ? createStretches() : null;
+    const regionPace = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
+        ? createRegionPace() : null;
+    const madeFrom = rt.nowMs();
+    /** @param {import('./state.js').RegionRecord} record */
+    // cold: for a report
+    const paceOf = record=>({ entry: record.entry, top: record.entryTop,
+        // Null once it was let go of.
+        madeMs: record.held === undefined ? null : Math.round(record.held.since - madeFrom),
+        wasm: record.held === undefined ? null : record.held.bytes });
     /** Of translation alone, and from `HELD_MS` on: by what it was, how often and the longest.
      * @type {Record<string, { times: number, longestMs: number }>} */
     const heldBy = {};
@@ -929,6 +939,9 @@ export function createDiagnostics(state){
             ...nanFirst(view(), layout),
             stalls: [...stalls],
             ...stretches === null ? {} : { stretches: stretches.report() },
+            // Where the program is and how fast, by region (`timings`), and when each one's module
+            // came to be held.
+            regionPace: regionPace?.report(20, paceOf),
             ...settings.timings === true
                 ? { heldOver: HELD_MS, held: Object.fromEntries(
                     Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
@@ -1139,7 +1152,7 @@ export function createDiagnostics(state){
         CALL_SITES_CAP,
         counts,
         noteStall,
-        stretches,
+        stretches, regionPace,
         noteHeld,
         exits,
         untranslatedBy,

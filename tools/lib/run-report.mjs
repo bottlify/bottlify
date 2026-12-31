@@ -436,6 +436,29 @@ export function describeModuleFlow(cork){
 }
 
 /**
+ * The regions a program was in most, how fast each went and when its module was made (cork's
+ * `regionPace`): one several times slower than all of them is code the engine has not compiled.
+ * @param {any} cork @returns {string[]}
+ */
+export function describeRegionPace(cork){
+    const pace = cork?.regionPace;
+    if (!pace || !(pace.instructions > 0))
+    {
+        return ['regions by their pace: not measured (timings, and slices with no call in them)'];
+    }
+    const { slices, instructions, ms, regions, lost } = pace;
+    const mean = ms * 1e6 / instructions;
+    return [`regions by their pace: ${slices} slices that crossed into nothing, ${
+        (instructions / 1e6).toFixed(0)} M instructions, ${mean.toFixed(2)} ns each${
+        lost > 0 ? `; ${lost} slices of regions past those kept` : ''}`,
+    ...regions.map((/** @type {any} */ one)=>`  0x${one.entry.toString(16).padStart(8, '0')} ${
+        (100 * one.instructions / instructions).toFixed(1)} % ${
+        one.nsAnInstruction.toFixed(2)} ns (${(one.nsAnInstruction / mean).toFixed(1)} of the`
+        + ` mean), module made at ${one.madeMs === null ? 'no time told: let go'
+            : `${(one.madeMs / 1000).toFixed(0)} s`}`)];
+}
+
+/**
  * The held modules by what made them (cork's `heldKinds`): many batch modules of a region
  * or two each are code no relink gathered.
  * @param {any} kinds

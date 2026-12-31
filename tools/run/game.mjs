@@ -93,6 +93,7 @@ import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
     describeLinks, describeMade, describeModuleFlow, describeModuleLives, describePageFile,
+    describeRegionPace,
     describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
     describeGuestHeld, describeRunPlaces, describeBottle, describeEntryHash, describePaging,
@@ -1171,6 +1172,7 @@ function describeCork(cork, say){
     // Modules alive past those held: code a relink replaced that something still keeps.
     say(`    ${describeModuleLives(cork)}`);
     say(`    ${describeModuleFlow(cork)}`);
+    describeRegionPace(cork).forEach(line=>say(`    ${line}`));
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`
