@@ -32,6 +32,7 @@ import { createLazyLibraries } from './lazy-libraries.js';
 import { D3DX10_VERSIONS, D3DX11_VERSIONS, D3DX9_VERSIONS, LIBRARY_CODE } from './library-code.js';
 import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
+import { createHeapHanded } from './kernel32/heap-handed.js';
 import { createGuestRefusals } from './kernel32/guest-refusals.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
 import { createCriticalSections } from './kernel32/critical.js';
@@ -2096,7 +2097,12 @@ export function createWin32Module(){
                 return true;
             };
             /** @param {number} from @param {number} to @param {string} [caller] */
-            const arenaUnback = (from, to, caller)=>memory.unback(from, to, caller);
+            const arenaUnback = (from, to, caller)=>{
+                const since = performance.now();
+                memory.unback(from, to, caller);
+                heapHanded.given(to - from, performance.now() - since);
+            };
+            const heapHanded = createHeapHanded();
             /** Who holds blocks let go of till they are read (`whenHeapFull`). @type {(() => boolean)[]} */
             const heapReturns = [];
             const returning = ()=>heapReturns.map(ask=>ask()).includes(true);
@@ -4193,7 +4199,7 @@ export function createWin32Module(){
                         guest,
                         pointerSize,
                         arena, physicalMemory, pageFile, commitRoom: memory.commitRoom, allocator,
-                        viewAt, back: commitBack, unback: arenaUnback,
+                        viewAt, back: commitBack, unback: arenaUnback, handed: heapHanded,
                         hint: (/** @type {'discard' | 'offer' | 'reclaim' | 'pageIn'} */ kind,
                             /** @type {number} */ from, /** @type {number} */ to)=>
                             memory.hint(kind, from, to),
@@ -7930,6 +7936,8 @@ export function createWin32Module(){
                 criticalSections: ()=>critical.diagnostics(),
                 /** Waits, sets and releases the guest handed over, by call and why. */
                 guestRefusals: ()=>refusals.diagnostics(),
+                /** HeapAlloc and HeapFree the guest handed over, by why and how long. */
+                heapHanded: ()=>heapHanded.diagnostics(),
                 /** The run's constant tables this process made, read from the cache and kept. */
                 runTables: ()=>tables.figures(),
                 /** Calls across processes this one sends, runs and has waiting. */
@@ -8239,6 +8247,7 @@ export function createWin32Module(){
                     // layer that takes from it and never gives back does not merely
                     // leak -- it tells the program to stop keeping things.
                     heap: current ? current.heap().diagnostics() : null,
+                    heapHanded: current ? current.heapHanded() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
                     exitCode: current ? current.exitCode() : null,

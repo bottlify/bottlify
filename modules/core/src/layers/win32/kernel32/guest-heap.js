@@ -103,6 +103,9 @@ export const CONTROL = Object.freeze({
 const REFILL = 64;
 const DRAIN = 64;
 
+/** `HANDED`'s places (`heap-handed.js`). */
+const WHY = Object.freeze({ LOCKED: 0, CACHE: 1, FLAGS: 2, NO_BLOCK: 3, RACED: 4 });
+
 /** Where a heap's handle is aligned, as HeapCreate's are on Windows. */
 const HEAP_ALIGNMENT = 0x10000;
 
@@ -543,7 +546,38 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
         return bytes;
     };
 
+    /** What `whyHanded` found the size of. */
+    let handedBytes = 0;
     const guestHeap = {
+        /**
+         * Why the guest's routine handed a HeapAlloc or a HeapFree over, as things are now: the
+         * place of the reason in `HANDED` (`heap-handed.js`), or -1 for a block past its sizes.
+         * Its bytes are `handedBytes`'s until the next.
+         *
+         * @param {boolean} freed @param {number} heap @param {number} flags
+         * @param {number} value  the bytes asked for, or the block
+         */
+        whyHanded(freed, heap, flags, value){
+            const slab = freed ? slabAt(value) : 0;
+            handedBytes = freed ? slab === 0 ? allocator.block(value)?.size ?? 0 : 0 : value;
+            if (handedBytes > SMALL_LIMIT)
+            {
+                return -1;
+            }
+            if (!freed && (flags & ~ALLOC_FLAGS) !== 0)
+            {
+                return WHY.FLAGS;
+            }
+            if (!ready || !heaps.has(heap) || freed && slab === 0)
+            {
+                return WHY.NO_BLOCK;
+            }
+            const cls = freed ? rows.get(slab + ROW.CLASS) : CLASS_OF[(value + 7) >>> 3];
+            const count = memory.readU32(classArea(heap, cls) + CONTROL.COUNT);
+            return memory.readU32(heap + CONTROL.LOCK) !== 0 ? WHY.LOCKED
+                : count === (freed ? CACHE : 0) ? WHY.CACHE : WHY.RACED;
+        },
+        handedBytes: ()=>handedBytes,
         /**
          * A heap: its control block's address, which is its handle. 0 when
          * the arena has no room.

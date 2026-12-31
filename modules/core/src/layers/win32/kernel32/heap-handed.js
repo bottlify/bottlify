@@ -1,0 +1,76 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+
+/**
+ * Why HeapAlloc and HeapFree came to the host, where the guest answers most of them
+ * (`guest-heap.js`), how large the blocks were and the milliseconds each kind took; and, of
+ * those, what giving the freed frames back took. For a report: a game's own run says so which
+ * of them to cure, and a bench seldom does.
+ */
+
+/** By size where the block is none the guest has: the last bound is no bound. */
+const SIZES = Object.freeze([1024, 2048, 4096, 16384, 65536, 1 << 20, Infinity]);
+const NAMES = Object.freeze(['to 1 KB', 'to 2 KB', 'to 4 KB', 'to 16 KB', 'to 64 KB', 'to 1 MB',
+    'over 1 MB']);
+/** Of the guest's own sizes, by what `whyHanded` says. */
+export const HANDED = Object.freeze(['lock taken', 'cache empty or full', 'flags', 'no such block',
+    'raced']);
+const KINDS = NAMES.length + HANDED.length;
+const CALLS = Object.freeze(['alloc', 'free', 'frames given back']);
+
+export function createHeapHanded(){
+    /** By the call and the kind: how many, their milliseconds and the longest. */
+    const count = new Float64Array(CALLS.length * KINDS);
+    const time = new Float64Array(CALLS.length * KINDS);
+    const most = new Float64Array(CALLS.length * KINDS);
+    /** @param {number} at @param {number} ms @param {number} [many] */
+    const add = (at, ms, many = 1)=>{
+        count[at] += many;
+        time[at] += ms;
+        most[at] = Math.max(most[at], ms);
+    };
+    /** @param {number} bytes */
+    const sizeOf = bytes=>{
+        let size = 0;
+        while (bytes > SIZES[size])
+        {
+            size++;
+        }
+        return size;
+    };
+    return {
+        /**
+         * One call. @param {0 | 1} call  0 HeapAlloc, 1 HeapFree @param {number} why  of
+         * `HANDED`, or -1 for a block past the guest's sizes @param {number} bytes
+         * @param {number} ms
+         */
+        note(call, why, bytes, ms){
+            add(call * KINDS + (why < 0 ? sizeOf(bytes) : NAMES.length + why), ms);
+        },
+        /** Memory given back within one. @param {number} bytes @param {number} ms */
+        given(bytes, ms){
+            add(2 * KINDS + sizeOf(bytes), ms);
+        },
+        /** A line for each call, its kinds by what they took: a report keeps no more than a few
+         * fields of a record. @returns {Record<string, string>} */
+        diagnostics(){
+            /** @type {Record<string, string>} */
+            const said = {};
+            CALLS.forEach((call, row)=>{
+                const kinds = [...NAMES, ...HANDED].map((kind, column)=>({ kind,
+                    at: row * KINDS + column })).filter(({ at })=>count[at] > 0);
+                if (kinds.length > 0)
+                {
+                    said[call] = kinds.sort((a, b)=>time[b.at] - time[a.at]).map(({ kind, at })=>
+                        `${kind} ${count[at]} in ${time[at].toFixed(0)} ms, ${
+                            most[at].toFixed(1)} at most`).join('; ');
+                }
+            });
+            return said;
+        },
+    };
+}

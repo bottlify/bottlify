@@ -1606,6 +1606,8 @@ const viewPageProtection = (view, page)=>{
  *           (`guest-heap.js`), with `allocator` its `wrap()`: a heap is then its
  *           control block, and HeapAlloc, HeapFree, HeapSize and HeapReAlloc are
  *           guest code that falls back to the handlers here.
+ * @property {ReturnType<typeof import('./heap-handed.js').createHeapHanded>} [handed]
+ *           Told of the HeapAlloc and HeapFree the guest handed over.
  * @property {(bytes: number) => number} [allocateCode]  Pages of their own for
  *           that code (`code-arena.js`).
  * @property {(address: number, length: number, open: boolean) => boolean} [pageAccess]
@@ -2804,8 +2806,7 @@ export function createHeapFunctions(host){
         const place = (label, name, code)=>{
             const trap = builder.register(label, {
                 ...table[name],
-                /** @param {number[]} args */
-                handler: args=>table[name].handler(args),
+                handler: handedOver(name),
             });
             if (placement === null || !host.allocateCode)
             {
@@ -2850,6 +2851,27 @@ export function createHeapFunctions(host){
         globalAlloc: ['GlobalAlloc', p=>globalAllocLongCode(p, processHeap)],
         globalFree: ['GlobalFree', p=>globalFreeLongCode(p, processHeap)],
     };
+    /** HeapAlloc's and HeapFree's handlers as the guest's routines hand over to them: counted by
+     * why, and timed (`heap-handed.js`). @param {keyof typeof table} name
+     * @returns {(args: number[]) => any} */
+    const handedOver = name=>{
+        if (name !== 'HeapAlloc' && name !== 'HeapFree' || !host.handed || !guestHeap)
+        {
+            return args=>/** @type {any} */ (table)[name].handler(args);
+        }
+        const { handed } = host;
+        const call = name === 'HeapFree' ? 1 : 0;
+        return args=>{
+            const why = guestHeap.whyHanded(call === 1, args[0] >>> 0, args[1],
+                wholeAddress(args[2]));
+            const bytes = guestHeap.handedBytes();
+            const from = performance.now();
+            const answer = /** @type {any} */ (table)[name].handler(args);
+            handed.note(call, why, bytes, performance.now() - from);
+            return answer;
+        };
+    };
+
     /**
      * An export's guest routine where the small blocks are the guest's, and
      * its x86-64 for a 64-bit process.
@@ -2868,8 +2890,7 @@ export function createHeapFunctions(host){
                 // signature's (`shapeOf`), an address answered widened with zeros.
                 return bindLong(builder, placement === null ? null : make(placement), {
                     ...shapeOf(/** @type {Record<string, any>} */ (table)[name]),
-                    /** @param {number[]} args */
-                    handler: args=>table[name].handler(args),
+                    handler: handedOver(name),
                 });
             },
         }
