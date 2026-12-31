@@ -358,3 +358,35 @@ The same code by who compiled it, the stand's workloads there, millions of guest
 OMG is asked for after 50,000 counts of a function, an entry 15 and a turn of a loop 1, and begun within 0.1 s of it:
 its queue held 0 to 11 functions through a load (4362 asked). From BBQ to OMG was 7 to 48 s at the median, and 3395 of
 8386 functions never came to it. Machine code made in 170 s: BBQ 79 MB, OMG 32, JavaScript's Baseline 23, DFG 12, FTL 5.
+
+## What lets go of code, and when Safari throws all of it away
+
+Read in WebKitGTK 2.52.6 and in WebKit's main of 2026-12-31, but for what is said to be measured.
+
+**Wasm a better compile replaced goes by a collection alone.** As OMG takes over from BBQ, the old code is
+handed to every heap of the process, the page's and each worker's, whether it ever ran there or not
+(`Callee::reportToVMsForDestruction`). A heap lets go of it as a collection of its own, a small one too, finds it
+on no stack (`~ConservativeRoots`), or as the heap itself ends. So it is there till every heap has collected
+since. Waking a thread, or having it leave wasm, does nothing.
+
+Measured, `webkit.mjs --gc`, Doom 3's demo, one run of 302 s in play from about 87: the five heaps collected
+last at 69, 66, 62, 25 and 2 s. None did in play, as we make next to no garbage there. The heap that stood
+since the second second alone keeps all that was replaced after it, so closing idle workers frees nothing
+while one such heap is left.
+
+**The room.** On ARM64 it is 512 MB, an eighth of it for jump islands, and a quarter of the rest is not for
+optional compiles: 336 MB.
+
+**Past 1.5 GB Safari on a Mac drops all compiled JavaScript every 30 s.** Its process looks at its own footprint
+each 30 s, and from half of 3 GB on (`MemoryUsagePolicy::Strict`) each heap forgets the code of all its functions
+(`Heap::deleteAllCodeBlocks`). Wasm stays. What runs again is compiled again, and the old code, with its tables, waits
+for a full collection.
+
+**That collection is only asked for.** On iOS a worker collects there and then; on a Mac it moves a timer nearer
+(`reportAbandonedObjectGraph`): the length of the last full collection over 0.0003125 of a second for each MB it
+hopes to free, which is what was made since, and a tenth of the heap for each time asked, by the share the last full
+collection freed. One that freed a tenth of a heap of 50 MB in 0.1 s puts the next minutes away; one that freed
+nothing, never. A collection by what was allocated does not come either: of compiled code the heap is told
+the instructions and not the tables beside them, which are the larger part, and we allocate little.
+So whether a run holds one generation of our functions or ten is how its last full collection of the load went.
+That this is what differs between two runs on a Mac is not measured.
