@@ -80,7 +80,7 @@ async function played({ seed, running, windows, coldShare = 0.75, relinks = true
     const before = figures();
     await pass(hot, windows);
     return { all, hot, cold: all.filter(i=>!hot.includes(i)), has, run, bring, pass, before,
-        figures, end: ()=>m.runtime.flush() };
+        figures, counts: ()=>/** @type {any} */ (m.runtime).figures(), end: ()=>m.runtime.flush() };
 }
 
 test('what still runs of a cold module is gathered anew, and the rest of it let go', async()=>{
@@ -91,6 +91,8 @@ test('what still runs of a cold module is gathered anew, and the rest of it let 
         {
             const after = p.figures();
             const { moduleFlow: flow } = after;
+            assert.ok(!['moduleFlow', 'regionPace'].some(name=>name in p.counts()),
+                'both take a walk: a look in play has neither');
             const sum = (/** @type {string} */ what)=>flow.reduce(
                 (/** @type {number} */ all, /** @type {any} */ row)=>all + row[what], 0);
             assert.deepEqual([sum('made') - sum('gone'), sum('madeBytes') - sum('goneBytes')],
