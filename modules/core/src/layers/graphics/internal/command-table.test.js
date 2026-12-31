@@ -9,7 +9,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ofTable, stampOf, stamped } from './command-table.js';
+import { stamped } from '../../../../scripts/stamped.mjs';
+import { ofTable, stampOf } from './command-table.js';
 import { GL_COMMANDS } from '../opengl/commands.js';
 import { COMMANDS, commandSlot } from '../d3d9/commands.js';
 
