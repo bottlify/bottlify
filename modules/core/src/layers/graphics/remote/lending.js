@@ -27,6 +27,7 @@ import { RESERVED_MOST, reservedOf } from '../../../system/reserved.js';
 import { WATCH_BYTES, watchWaits } from './worker-watch.js';
 import { createWriteStamps } from './write-stamps.js';
 import { lendTally } from './lend-tally.js';
+import { roomDenied } from '../../../system/byte-range.js';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
 export const LEND_SLOTS = 4096;
@@ -174,7 +175,8 @@ const NOT_THERE = FRAME_OUT | FRAME_TRIMMED;
 const lies = bits=>(bits & FRAME_CHECK) === 0
     || ((bits & FRAME_CLOSED) !== 0 && (bits & NOT_THERE) === 0);
 
-/** The place an address has by its frame's delta. @param {Int32Array | BigInt64Array} table @param {number} address @param {number} delta */
+/** The place an address has by its frame's delta.
+ * @param {Int32Array | BigInt64Array} table @param {number} address @param {number} delta */
 const placeBy = (table, address, delta)=>(table.BYTES_PER_ELEMENT === 8 ? address + delta
     : (address + delta) % 2 ** 32);
 
@@ -298,6 +300,8 @@ export function placeLending(run, stash = reservedOf(run)){
  *     overlaps made safe to write over; false where a read under way did not end
  *     in time, or where inside an open record a lend not sent has no room for its copy
  *     (`lost` said)
+ * @property {(lend: number) => number} sentAs  the lend to send for one: another where a claim
+ *     inside its own record had its bytes put apart (`putApart`)
  * @property {(address: number, length: number) => void} claimAtEnd  the same for a write that
  *     comes only once the open record has ended: what has no room for its copy inside it is
  *     claimed at its end (`recordEnded`), where it can be sent and its read waited for
@@ -347,11 +351,14 @@ export function placeLending(run, stash = reservedOf(run)){
  *     made: what is lent stays, its pages held (`holdPages` pins their frames)
  * @param {() => number} [options.clock]  the clock both threads read: with it and a place to
  *     (`lending.watch`), the longest waits for room are kept with what the played side did
+ * @param {{ place: (bytes: number, options?: { name?: string }) => number,
+ *     give: (at: number) => void } | null} [options.run]  the run's memory, where a lend's bytes
+ *     are put apart
  * @returns {Lender}
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
     entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false,
-    clock, outside = wait=>wait() })
+    clock, outside = wait=>wait(), run = null })
 {
     const watch = clock && lending.watch !== undefined
         ? watchWaits(lending.memory, lending.watch, clock) : null;
@@ -388,11 +395,13 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     let atEnd = null;
     const figures = ()=>({ ...lendsMade(), ...refusals, ...forRoom,
         // Blocks let go of that wait for their reads: the program's heap counts them full.
-        keptUsed, blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
+        keptUsed, putApart: apart.length, putApartBytes,
+        blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
         longWaits: watch?.figures() ?? 'not measured' });
     /** Cellar's own, less the room kept, which it counts for a lend. */
     const lendsMade = ()=>{
         const made = lender.figures();
+        // cold: a report's.
         return { ...made, lent: made.lent - keptTaken,
             outstanding: made.outstanding - (kept === null ? 0 : 1) };
     };
@@ -549,6 +558,79 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     /** How often it was given up for them, and taken. */
     let keptUsed = 0;
     let keptTaken = 0;
+    /**
+     * What was lent by the open record itself and is written over by it, past what is kept: its
+     * bytes put in a place of their own in the run, and lent from there under another number
+     * (`sentAs`), as the record says its lends at its end.
+     *
+     * @type {{ lend: number, was: number, at: number }[]}
+     */
+    let apart = [];
+    /** Whether every lend not sent over the run is apart now.
+     * @param {number} place @param {number} length */
+    // cold: a call that writes over megabytes it reads, which none we know of does
+    const putApart = (place, length)=>{
+        const count = lender.outOver(place, length, found);
+        for (let k = 0; k < count; k++)
+        {
+            const was = found[3 * k];
+            const from = found[3 * k + 1];
+            const bytes = found[3 * k + 2];
+            const index = unsent.indexOf(was);
+            if (index < 0)
+            {
+                continue;
+            }
+            let at = -1;
+            try
+            {
+                at = run === null ? -1 : run.place(bytes, { name: 'lend' });
+            }
+            catch (e){
+                if (!roomDenied(e))
+                {
+                    throw e;
+                }
+            }
+            if (at < 0)
+            {
+                return false;
+            }
+            const memory = new Uint8Array(bufferReaching(
+                /** @type {WebAssembly.Memory} */ (lending.memory), Math.max(at, from) + bytes));
+            memory.copyWithin(at, from, from + bytes);
+            const lend = lender.lend(at, bytes, WHOLE);
+            if (lend < 0)
+            {
+                run?.give(at);
+                return false;
+            }
+            const slot = lend % LEND_SLOTS;
+            kinds[slot] = kinds[was % LEND_SLOTS];
+            lastLent[slot] = lend;
+            lengths[slot] = bytes;
+            // Nobody finds it by the program's address: its bytes are there no more.
+            starts[slot] = -bytes;
+            unsent.set(index, lend);
+            lender.withdraw(was);
+            apart.push({ lend, was, at });
+            putApartBytes += bytes;
+        }
+        return true;
+    };
+    let putApartBytes = 0;
+    /** The places read by now given back. */
+    const giveApart = ()=>{
+        if (apart.length > 0)
+        {
+            // cold: only where something was put apart.
+            apart = apart.filter(({ lend, at })=>{
+                const read = lender.settled(lend);
+                read && run?.give(at);
+                return !read;
+            });
+        }
+    };
     /** The range `claimWaiting` claims, which makes no closure of a claim. */
     let waitedAt = 0;
     let waitedFor = 0;
@@ -572,9 +654,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 }
                 copyUnsent();
             }
-            if (unsent.length > 0 && recordOpen() && unsentOver(place, length))
+            if (unsent.length > 0 && recordOpen() && unsentOver(place, length)
+                && !putApart(place, length))
             {
-                // Lent by this very record, past what is kept.
+                // Lent by this very record, past what is kept, and the run has no memory left.
                 lost(`a claim of ${length} bytes inside an open record: a lend not sent`
                     + ' found no room in the stash for its copy, and is written under');
                 safe = false;
@@ -813,6 +896,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         },
         unsent: ()=>unsent.length > 0,
         sent(){
+            giveApart();
             unsent.clear();
             unsentRoom = 0;
             reader.look?.();
@@ -854,6 +938,16 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         leavingSent: ()=>leaving.some(({ lends })=>!lends.some(lend=>unsent.includes(lend))),
         leavingMost: ()=>leavingBytes > LEAVING_BYTES,
         claim,
+        sentAs(lend){
+            for (let k = 0; k < apart.length; k++)
+            {
+                if (apart[k].was === lend)
+                {
+                    return apart[k].lend;
+                }
+            }
+            return lend;
+        },
         claimAtEnd,
         recordEnded(){
             for (let at = 0; at < owed.length; at += 2)
@@ -871,6 +965,9 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 kept === null || lender.dropRoom(kept);
                 kept = null;
                 outside(closeWaiting);
+                // cold: once a root.
+                apart.forEach(({ at })=>run?.give(at));
+                apart = [];
                 giveRead();
                 // The rings close after this one: until then the place is the lending's.
                 atEnd = figures();

@@ -94,7 +94,8 @@ flowchart TB
   (`aheadRoomless`), but for one longer than the stash, which nothing copies. A claim inside a record still open cannot send the batch, so what is not
   sent has to have room for its copy whatever fills the stash: an eighth of it is kept for that alone, a record
   opens with no more unsent than that holds (`mustSend`, else the batch goes first), and a claim that finds no
-  room gives it up for the unsent. A write that comes only once the call has returned - a lock's, a
+  room gives it up for the unsent. What the record itself lent past that and then writes over is copied to a
+  place of its own in the run and lent from there (`putApart`). A write that comes only once the call has returned - a lock's, a
   storage a `DISCARD` left - is claimed at the record's end where it finds no room (`claimAtEnd`). A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played

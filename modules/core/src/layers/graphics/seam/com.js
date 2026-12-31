@@ -52,6 +52,7 @@ const kindOf = declared=>{
         const all = [...declared.values()];
         kind = { released: all.flatMap(one=>one.released ?? []),
             settles: all.find(one=>one.settles)?.settles, state: all.find(one=>one.state)?.state,
+            // cold: once a kind.
             maker: all.find(one=>one.maker)?.maker };
         kinds.set(declared, kind);
     }
@@ -335,8 +336,7 @@ class CountedByTheApi {
  *           word the counter keeps its count in, placing it there first; 0 for
  *           none.
  * @property {(counter: Counter, pointer: number) => void} hands  The interface pointer the guest
- *           hands out for the object that counter is of, kept in the word after its count
- *           (`getDeviceCode`); nothing for a count kept on the host.
+ *           hands out for its object (`getDeviceCode`), after the count.
  * @property {(counter: Counter) => void} giveBack  The counter keeps its count on
  *           the host again, and its word goes back.
  */

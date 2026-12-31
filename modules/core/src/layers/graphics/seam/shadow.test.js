@@ -292,7 +292,8 @@ test('the block fits its two pages and its regions follow one another', ()=>{
     assert.equal(SHADOW.MOVE_COPIED + 8, SHADOW.CREATION);
     // The creation parameters, four dwords, and the scissor rectangle, four.
     assert.equal(SHADOW.CREATION + 16, SHADOW.SCISSOR);
-    assert.equal(SHADOW.SCISSOR + 16, SHADOW.SIZE);
+    assert.equal(SHADOW.SCISSOR + 16, SHADOW.SOFTWARE);
+    assert.equal(SHADOW.SOFTWARE + 4, SHADOW.SIZE);
     assert.equal(BUFFER.QUEUED + 4, BUFFER.SPARES);
     // A dynamic buffer's other storages, then whether each is the guest's to move onto.
     assert.equal(BUFFER.SPARES + BUFFER.SPARE_COUNT * 4, BUFFER.SPARE_FREE);

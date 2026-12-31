@@ -544,6 +544,7 @@ export function createDirect3D8Seam(
     const deviceOf = object=>ownerOf(object);
     /** GetDevice in the guest, for every resource: one routine to a trap. */
     const deviceGuest = ()=>guestsBut('getters', allocate
+        // cold: as the method tables are made.
         ? { GetDevice: ({ trap })=>placeCode(at=>getDeviceCode(at, trap)) } : {});
     /**
      * The program let go of a resource. A call in the command ring that names

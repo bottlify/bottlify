@@ -162,6 +162,8 @@ const IUNKNOWN_IN_HOST = Object.freeze(IUNKNOWN_METHODS.map(method=>(
  * @property {(target: any) => number} [state]
  *           Nor this: the object's state word (`ComCounting`), asked as it is published. Said of
  *           the kind, as closures of each object's own were most of what publishing one made.
+ * @property {(target: any) => any} [maker]
+ *           Nor this: the object that made this one, whose pointer its GetDevice answers.
  */
 
 /** By head, then by description. @type {WeakMap<object, WeakMap<object, readonly any[]>>} */

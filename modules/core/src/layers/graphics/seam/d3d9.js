@@ -452,7 +452,9 @@ export function createDirect3D9Seam(
     const deviceOf = object=>owners.get(object) ?? owners.get(object.container);
     /** GetDevice in the guest, for every resource: one routine to a trap. */
     const deviceGuest = ()=>guestsBut('getters', allocate
+        // cold: as the method tables are made.
         ? { GetDevice: builtWide((/** @type {{ trap: number }} */ { trap })=>
+            // cold: as the method tables are made.
             placeCode(at=>getDeviceCode(at, trap, routineWidth))) }
         : {});
 
@@ -3176,6 +3178,7 @@ export function createDirect3D9Seam(
                 IN_GUEST.TestCooperativeLevel.at(bits), at, trap))),
             GetCreationParameters: builtWide(({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.GetCreationParameters.at(bits), at, trap))),
+            // cold: as the method tables are made.
             GetSoftwareVertexProcessing: builtWide(({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.GetSoftwareVertexProcessing.at(bits), at, trap))),
             ...Object.fromEntries(Object.entries(COMMANDS).map(([name, shape])=>[name,

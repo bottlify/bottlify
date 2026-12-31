@@ -48,15 +48,20 @@ export class NumberList {
     }
 
     /** @param {number} value */
-    includes(value){
+    indexOf(value){
         for (let index = 0; index < this.length; index++)
         {
             if (this.numbers[index] === value)
             {
-                return true;
+                return index;
             }
         }
-        return false;
+        return -1;
+    }
+
+    /** @param {number} value */
+    includes(value){
+        return this.indexOf(value) >= 0;
     }
 
     /** The list's numbers as an array, for whoever keeps or compares them. */

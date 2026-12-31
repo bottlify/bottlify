@@ -245,7 +245,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     const { writer } = out;
     // A claim that would wait for a lend with no room sends the batch first, where no
     // record is open; inside one it waits for no lend not sent (`writing`).
-    const lender = lending && createLender({ ...lending, outside,
+    const lender = lending && createLender({ ...lending, outside, run,
         lost: detail=>on.divergence?.('graphics', detail, 'loss'),
         beforeWait: ()=>{
             if (open === 0)

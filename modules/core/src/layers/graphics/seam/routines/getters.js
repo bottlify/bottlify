@@ -642,23 +642,6 @@ export function getSurfaceLevelCode(at, trap, width = I386){
  * Nothing the program called before changes it, so the command ring is left as it is. A device at
  * no reference is the host's.
  *
- *     mov ecx, [esp+4]            ; this
- *     mov edx, [ecx+16]           ; the device's count
- *     test edx, edx
- *     jz slow                     ; a count the host keeps
- *     mov ecx, [edx+4]            ; the device's pointer
- *     test ecx, ecx
- *     jz slow                     ; not asked for yet
- *     cmp dword [edx], 0
- *     je slow
- *     mov eax, [esp+8]            ; out
- *     test eax, eax
- *     jz slow
- *     lock inc dword [edx]
- *     mov [eax], ecx
- *     xor eax, eax                ; D3D_OK
- *     ret 8
- *
  * @param {number} at @param {number} trap
  * @returns {Uint8Array}
  */

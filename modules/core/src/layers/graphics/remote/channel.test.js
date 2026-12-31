@@ -15,7 +15,7 @@ import { FRAME, KIND, LAST_FRAME_COLUMNS, createRingMemory, openRingIn, openRing
 import { OP, WAIT, createReader } from './wire.js';
 import { ownRings } from './ring-fixtures.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
-import { createBorrower } from './lending.js';
+import { STASH_BYTES, createBorrower } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 
 /** What a value said back is read with: nothing in it is a device's object. */
@@ -974,7 +974,7 @@ async function lendingSender(t, ramBytes){
         }
         sentTo = 0;
     };
-    const sending = createSender({ rings, serve: false, later: ()=>{}, now: ()=>0,
+    const sending = createSender({ rings, serve: false, later: ()=>{}, now: ()=>0, run,
         on: { divergence: (/** @type {any} */ _api, /** @type {string} */ detail)=>
             lost.push(detail) },
         // A wait of this thread is the other's time: it plays what it was sent.
@@ -991,15 +991,19 @@ async function lendingSender(t, ramBytes){
         borrower.close();
         run.close();
     });
-    /** A record that lends `length` bytes. @param {number} address @param {number} length @param {() => void} [inside] */
-    const record = (address, length, inside)=>{
+    /** A record that lends `length` bytes. @param {number} address @param {number} length
+     * @param {() => void} [inside]
+     * @param {() => void} [over]  what it does once it has lent them */
+    const record = (address, length, inside, over)=>{
         sending.writing();
         inside?.();
         if (length > 0)
         {
             const lend = lender.lend(address, length, 'texels');
             assert.ok(lend >= 0, lender.whyRefused());
-            made.push({ lend, bytes: Buffer.from(ram.subarray(address, address + length)) });
+            const bytes = Buffer.from(ram.subarray(address, address + length));
+            over?.();
+            made.push({ lend: lender.sentAs(lend), bytes });
         }
         sending.writer.u8(1);
         sending.called(WAIT.NONE, 'Call');
@@ -1036,6 +1040,34 @@ test('a call that writes over what an earlier one lent and the batch has not sen
     play();
     assert.deepEqual(lost, []);
     assert.deepEqual(wrong, { reads: 3, bytes: 0 });
+});
+
+test('a call that writes over megabytes it was itself to read, the stash full, leaves the old bytes'
+    + ' to be read, in a place of their own that goes back', async t=>{
+    const { ram, lender, sending, record, play, lost, wrong }
+        = await lendingSender(t, 40 << 20);
+    ram.forEach((_, at)=>{
+        ram[at] = at * 7 >> 8;
+    });
+    record(1 << 20, 4096);
+    assert.ok(lender.lend(2 << 20, STASH_BYTES * 7 / 8 - 4096, 'texels', true) >= 0);
+    const length = 3 << 20;
+    for (const [at, from] of [[24 << 20, 24 << 20], [30 << 20, (30 << 20) + 4096]])
+    {
+        record(at, length, undefined, ()=>{
+            assert.equal(lender.claim(from, length), true, 'safe to write over');
+            ram.fill(0xee, from, from + length);
+            assert.equal(lender.claim(from, length), true, 'and again');
+        });
+    }
+    assert.equal(lender.diagnostics().putApartBytes, 2 * length);
+    sending.flush();
+    play();
+    assert.deepEqual(lost, []);
+    assert.deepEqual(wrong, { reads: 3, bytes: 0 });
+    lender.sent();
+    assert.equal(lender.sentAs(-7), -7);
+    assert.equal(lender.diagnostics().putApart, 0, 'every place given back');
 });
 
 test('whatever is lent, claimed inside a record and written over, every lend is read as it was,'

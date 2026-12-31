@@ -782,7 +782,7 @@ export function createRecording(options){
             {
                 writer.addressAt(lent, at);
                 writer.u32(lent.at(at + 1));
-                writer.whole(lent.at(at + 2));
+                writer.whole(lender.sentAs(lent.at(at + 2)));
             }
         }
         transport.recorded();
@@ -2600,7 +2600,7 @@ export function createRecording(options){
                     {
                         writer.addressAt(lent, at);
                         writer.u32(lent.at(at + 1));
-                        writer.whole(lent.at(at + 2));
+                        writer.whole(lender.sentAs(lent.at(at + 2)));
                     }
                 }
                 open = '';
