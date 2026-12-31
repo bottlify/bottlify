@@ -48,6 +48,7 @@
 
 import { wholeAddress } from '../../../system/address.js';
 import { assembleTo } from './code-arena.js';
+import { CACHE, ROW, SLAB, SLAB_SHIFT, createSlabRows } from './slab-rows.js';
 import { imm32 } from '../../../system/x86.js';
 
 /**
@@ -80,9 +81,7 @@ const classesOf = alignment=>Uint8Array.from({ length: SMALL_LIMIT / 8 + 1 },
     (_, eighths)=>CELL_SIZES.findIndex(size=>size % alignment === 0
         && size >= Math.max(8, eighths * 8)));
 
-/** A slab's size, and what one directory word covers. */
-export const SLAB = 16384;
-export const SLAB_SHIFT = 14;
+export { CACHE, SLAB, SLAB_SHIFT } from './slab-rows.js';
 
 /**
  * A heap's control block. The lock is 0 while free; each class keeps how
@@ -100,12 +99,12 @@ export const CONTROL = Object.freeze({
     SIZE: 0x40 + CELL_SIZES.length * 0x400,
 });
 
-/** The entries a class's cache holds: what fits in its 1 KiB after the two words. */
-export const CACHE = 127;
-
 /** How many a dry cache is given, and a full one gives back, at once. */
 const REFILL = 64;
 const DRAIN = 64;
+
+/** `HANDED`'s places (`heap-handed.js`). */
+const WHY = Object.freeze({ LOCKED: 0, CACHE: 1, FLAGS: 2, NO_BLOCK: 3, RACED: 4 });
 
 /** Where a heap's handle is aligned, as HeapCreate's are on Windows. */
 const HEAP_ALIGNMENT = 0x10000;
@@ -142,27 +141,14 @@ const OWN = GUEST_HEAP;
  * @property {(address: number, value: number, length: number) => void} fillBytes
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  *     one indivisible step against other threads where the memory is shared
- */
-
-/**
- * @typedef {Object} Slab
- * @property {number} base
- * @property {number} record
- * @property {HeapState} heap
- * @property {number} cls
- * @property {number} cellSize
- * @property {number} cells
- * @property {number} next     Cells from here on were never handed out.
- * @property {number[]} free   Free cells the host holds, by index: in no cache. The first
- *     `freed`; what is past them is storage kept, as a list popped shrinks and is grown again.
- * @property {number} freed
- * @property {boolean} partial  Whether its class's `partial` lists it.
+ * @property {(address: number, length: number) => number} [wordToWrite]
+ * @property {(address: number, length: number) => void} [adopt]  both `CacheMemory`'s
  */
 
 /**
  * @typedef {Object} HeapState
  * @property {number} handle
- * @property {{ slabs: Set<Slab>, partial: Slab[] }[]} classes
+ * @property {number} kinds  its classes' words (`slab-rows.js`), 0 until its first slab
  */
 
 /**
@@ -205,10 +191,11 @@ const OWN = GUEST_HEAP;
 
 /**
  * @param {{ allocator: Backend, arena: { base: number, size: number },
- *     memory: HeapMemory, alignment?: number }} options
+ *     memory: HeapMemory, alignment?: number, run?: import('./slab-rows.js').Room,
+ *     kernel?: boolean }} options
  *     alignment: where every block starts, the allocator's; 16 in a 64-bit process
  */
-export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
+export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, kernel }){
     const CLASS_OF = classesOf(alignment);
     /** The directory's first granule starts here, at or below the arena. */
     const dirBase = Math.floor(arena.base / SLAB) * SLAB;
@@ -217,8 +204,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
 
     /** @type {Map<number, HeapState>} */
     const heaps = new Map();
-    /** By granule, the slab there. @type {Map<number, Slab>} */
-    const slabs = new Map();
+    const rows = createSlabRows({ run, from: dirBase, span: dirSpan, memory, kernel });
     /** Control blocks made before guest memory could be written. @type {number[]} */
     const unwritten = [];
     let directory = 0;
@@ -280,62 +266,50 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
     /** @param {number} hcb @param {number} cls */
     const classArea = (hcb, cls)=>hcb + CONTROL.CLASSES + (cls << CONTROL.CLASS_SHIFT);
 
-    /** @param {Slab} slab @param {number} address */
-    const indexOf = (slab, address)=>(address - slab.base) / slab.cellSize;
+    /** The slab a cell that starts at `address` is in, or 0: a wide reservation may have the
+     * same low word. @param {number} address */
+    const slabAt = address=>rows.of(address);
 
-    /**
-     * Only the start of a cell names it. A wide reservation may have the same low word.
-     * @param {number} address
-     */
-    const slabAt = address=>{
-        const offset = address - dirBase;
-        if (offset < 0 || offset >= dirSpan)
-        {
-            return undefined;
-        }
-        const slab = slabs.get(Math.floor(offset / SLAB));
-        if (slab)
-        {
-            const index = indexOf(slab, address);
-            if (Number.isInteger(index) && index < slab.cells)
-            {
-                return slab;
-            }
-        }
-        return undefined;
-    };
+    /** @param {number} slab @param {number} index */
+    const slotOf = (slab, index)=>rows.get(slab + ROW.SLOTS) + index * 2;
 
-    /** @param {Slab} slab @param {number} index */
-    const slotOf = (slab, index)=>slab.record + RECORD.SIZES + index * 2;
+    /** @param {number} slab @param {number} index */
+    const addressOf = (slab, index)=>rows.get(slab + ROW.BASE) + index * rows.get(slab + ROW.CELL);
 
-    /** @param {Slab} slab */
-    const listPartial = slab=>{
-        if (!slab.partial)
+    /** Where a class of a heap's has its words, or 0 without room for them.
+     * @param {HeapState} heap @param {number} cls */
+    const kindOf = (heap, cls)=>{
+        if (heap.kinds === 0)
         {
-            slab.partial = true;
-            slab.heap.classes[slab.cls].partial.push(slab);
+            heap.kinds = rows.kinds(CELL_SIZES.length);
         }
+        return heap.kinds === 0 ? 0 : rows.kindOf(heap.kinds, cls);
     };
 
     /**
-     * A new slab for a heap's class, or null when the arena has no room.
+     * A new slab for a heap's class: its row, or 0 when the arena or the run has no room.
      *
      * @param {HeapState} heap @param {number} cls
-     * @returns {Slab | null}
+     * @returns {number}
      */
     const newSlab = (heap, cls)=>{
         const cellSize = CELL_SIZES[cls];
         const cells = Math.floor(SLAB / cellSize);
-        const base = allocator.allocate(SLAB, { alignment: SLAB, owner: OWN });
+        const kind = kindOf(heap, cls);
+        const base = kind === 0 ? 0
+            : allocator.allocate(SLAB, { alignment: SLAB, owner: OWN });
         if (base === 0)
         {
-            return null;
+            return 0;
         }
         const record = allocator.allocate(RECORD.SIZES + cells * 2, { owner: OWN });
-        if (record === 0)
+        const slab = record === 0 ? 0 : rows.add(kind, { base, slots: record + RECORD.SIZES,
+            cell: cellSize, cells, heap: heap.handle, cls });
+        if (slab === 0)
         {
+            record !== 0 && allocator.free(record);
             allocator.free(base);
-            return null;
+            return 0;
         }
         zeroed(record, RECORD.SIZES + cells * 2);
         memory.writeU32(record + RECORD.HEAP, heap.handle);
@@ -346,15 +320,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         memory.writeU32(record + RECORD.BASE, base);
         memory.writeU32(record + RECORD.CELLS, cells);
         memory.writeU32(record + RECORD.CLASS, cls);
-        const granule = (base - dirBase) / SLAB;
-        memory.writeU32(directory + granule * 4, record);
-        /** @type {Slab} */
-        const slab = {
-            base, record, heap, cls, cellSize, cells, next: 0, free: [], freed: 0, partial: false,
-        };
-        slabs.set(granule, slab);
-        heap.classes[cls].slabs.add(slab);
-        listPartial(slab);
+        memory.writeU32(directory + (base - dirBase) / SLAB * 4, record);
         counts.slabs++;
         return slab;
     };
@@ -362,24 +328,19 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
     /**
      * A slab whose cells are all back with the host goes back to the arena.
      *
-     * @param {Slab} slab
+     * @param {number} slab
      */
     const releaseIfEmpty = slab=>{
-        if (slab.freed !== slab.next)
-        {
-            return;
-        }
-        const granule = (slab.base - dirBase) / SLAB;
-        memory.writeU32(directory + granule * 4, 0);
-        slabs.delete(granule);
-        const kind = slab.heap.classes[slab.cls];
-        kind.slabs.delete(slab);
-        if (slab.partial)
-        {
-            kind.partial.splice(kind.partial.indexOf(slab), 1);
-        }
-        allocator.free(slab.record);
-        allocator.free(slab.base);
+        rows.isWhole(slab) && release(slab);
+    };
+    /** @param {number} slab */
+    const release = slab=>{
+        const base = rows.get(slab + ROW.BASE);
+        const record = rows.get(slab + ROW.SLOTS) - RECORD.SIZES;
+        memory.writeU32(directory + (base - dirBase) / SLAB * 4, 0);
+        rows.remove(slab);
+        allocator.free(record);
+        allocator.free(base);
         counts.slabs--;
         counts.released++;
     };
@@ -390,36 +351,22 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
      * @param {HeapState} heap @param {number} cls
      */
     const takeCell = (heap, cls)=>{
-        const { partial } = heap.classes[cls];
-        for (;;)
-        {
-            const slab = partial.length > 0 ? partial[partial.length - 1] : newSlab(heap, cls);
-            if (slab === null)
-            {
-                return 0;
-            }
-            const index = slab.freed > 0 ? slab.free[--slab.freed]
-                : slab.next < slab.cells ? slab.next++ : -1;
-            if (slab.freed === 0 && slab.next === slab.cells)
-            {
-                partial.pop();
-                slab.partial = false;
-            }
-            if (index >= 0)
-            {
-                return slab.base + index * slab.cellSize;
-            }
-        }
+        const kind = kindOf(heap, cls);
+        return kind === 0 ? 0 : rows.cell(kind)
+            || (newSlab(heap, cls) === 0 ? 0 : rows.cell(kind));
     };
 
     /**
      * Takes the heap's lock for the host: whether it was free. What the guest's
-     * `xchg` leaves there is 1 as well.
+     * `xchg` leaves there is 1 as well. A cache's count and entries are plain words, read and
+     * written between a take and a give alone, the Rust's too: each take (`xchg`, this) sees what
+     * was written before the give it follows (`lock and`, `unlock`), all four being atomics in
+     * one order, on a host that reorders stores as on one that does not.
      *
-     * @param {HeapState} heap
+     * @param {number} hcb
      */
-    const lock = heap=>{
-        const at = heap.handle + CONTROL.LOCK;
+    const lock = hcb=>{
+        const at = hcb + CONTROL.LOCK;
         if (memory.compareExchangeU32)
         {
             return memory.compareExchangeU32(at, 0, 1) === 0;
@@ -436,10 +383,10 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
      * the host wrote under it is there before another executor finds it free.
      * The host holds it, so it holds 1 -- a routine finding it taken writes 1 too.
      *
-     * @param {HeapState} heap
+     * @param {number} hcb
      */
-    const unlock = heap=>{
-        const at = heap.handle + CONTROL.LOCK;
+    const unlock = hcb=>{
+        const at = hcb + CONTROL.LOCK;
         if (memory.compareExchangeU32)
         {
             memory.compareExchangeU32(at, 1, 0);
@@ -448,44 +395,14 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         memory.writeU32(at, 0);
     };
 
-    /** The slabs `drain` gave cells back to, a few, empty between its calls.
-     * @type {(Slab | null)[]} */
-    const drained = [];
-
     /**
      * The oldest half of a full cache back to the host.
      *
-     * @param {HeapState} heap @param {number} cls
+     * @param {number} hcb @param {number} cls
      */
-    const drain = (heap, cls)=>{
-        const area = classArea(heap.handle, cls);
-        const count = memory.readU32(area + CONTROL.COUNT);
-        const taken = Math.min(DRAIN, count);
-        let touched = 0;
-        for (let i = 0; i < taken; i++)
-        {
-            const address = memory.readU32(area + CONTROL.ENTRIES + i * 8);
-            const slab = slabAt(address);
-            if (slab)
-            {
-                slab.free[slab.freed++] = indexOf(slab, address);
-                listPartial(slab);
-                if (drained.indexOf(slab) < 0)
-                {
-                    drained[touched++] = slab;
-                }
-            }
-        }
-        memory.copyBytes(area + CONTROL.ENTRIES, area + CONTROL.ENTRIES + taken * 8,
-            (count - taken) * 8);
-        memory.writeU32(area + CONTROL.COUNT, count - taken);
+    const drain = (hcb, cls)=>{
+        rows.drain(classArea(hcb, cls), DRAIN, releaseIfEmpty);
         counts.drains++;
-        while (touched > 0)
-        {
-            const slab = /** @type {Slab} */ (drained[--touched]);
-            drained[touched] = null;
-            releaseIfEmpty(slab);
-        }
     };
 
     /**
@@ -494,22 +411,14 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
      * @param {HeapState} heap @param {number} cls
      */
     const refill = (heap, cls)=>{
+        const kind = kindOf(heap, cls);
         const area = classArea(heap.handle, cls);
-        let count = memory.readU32(area + CONTROL.COUNT);
-        while (count < REFILL)
+        let more = kind !== 0;
+        while (more)
         {
-            const address = takeCell(heap, cls);
-            if (address === 0)
-            {
-                break;
-            }
-            const slab = /** @type {Slab} */ (slabAt(address));
-            memory.writeU32(area + CONTROL.ENTRIES + count * 8, address);
-            memory.writeU32(area + CONTROL.ENTRIES + count * 8 + 4,
-                slotOf(slab, indexOf(slab, address)));
-            count++;
+            // Asked again of the slab just made, where there was none to ask.
+            more = rows.refill(kind, area, REFILL) < REFILL && newSlab(heap, cls) !== 0;
         }
-        memory.writeU32(area + CONTROL.COUNT, count);
         counts.refills++;
     };
 
@@ -527,7 +436,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         }
         const cls = CLASS_OF[(size + 7) >>> 3];
         let address = 0;
-        if (lock(heap))
+        if (lock(heap.handle))
         {
             const area = classArea(heap.handle, cls);
             if (memory.readU32(area + CONTROL.COUNT) === 0)
@@ -540,7 +449,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                 address = memory.readU32(area + CONTROL.ENTRIES + (count - 1) * 8);
                 memory.writeU32(area + CONTROL.COUNT, count - 1);
             }
-            unlock(heap);
+            unlock(heap.handle);
         }
         if (address === 0)
         {
@@ -550,8 +459,8 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         {
             return 0;
         }
-        const slab = /** @type {Slab} */ (slabAt(address));
-        memory.writeU16(slotOf(slab, indexOf(slab, address)), size + 1);
+        const slab = slabAt(address);
+        memory.writeU16(slotOf(slab, rows.indexOf(slab, address)), size + 1);
         counts.hostAllocations++;
         return address;
     };
@@ -561,7 +470,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
      * the lock is free (half the cache handed back first when it is full),
      * otherwise to the host's own.
      *
-     * @param {Slab} slab @param {number} index
+     * @param {number} slab @param {number} index
      */
     const freeSmall = (slab, index)=>{
         const slot = slotOf(slab, index);
@@ -571,38 +480,38 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         }
         memory.writeU16(slot, 0);
         counts.hostFrees++;
-        const { heap } = slab;
-        if (!lock(heap))
+        const hcb = rows.get(slab + ROW.HEAP);
+        const cls = rows.get(slab + ROW.CLASS);
+        if (!lock(hcb))
         {
-            slab.free[slab.freed++] = index;
-            listPartial(slab);
+            rows.keep(slab, index);
             releaseIfEmpty(slab);
             return true;
         }
-        const area = classArea(heap.handle, slab.cls);
+        const area = classArea(hcb, cls);
         if (memory.readU32(area + CONTROL.COUNT) >= CACHE)
         {
-            drain(heap, slab.cls);
+            drain(hcb, cls);
         }
         const count = memory.readU32(area + CONTROL.COUNT);
-        memory.writeU32(area + CONTROL.ENTRIES + count * 8, slab.base + index * slab.cellSize);
+        memory.writeU32(area + CONTROL.ENTRIES + count * 8, addressOf(slab, index));
         memory.writeU32(area + CONTROL.ENTRIES + count * 8 + 4, slot);
         memory.writeU32(area + CONTROL.COUNT, count + 1);
-        unlock(heap);
+        unlock(hcb);
         return true;
     };
 
     /**
-     * @param {Slab} slab @param {number} index
+     * @param {number} slab @param {number} index
      * @returns {BlockInfo | null}
      */
     const blockOfCell = (slab, index)=>{
         const word = memory.readU16(slotOf(slab, index));
         return word === 0 ? null : {
-            address: slab.base + index * slab.cellSize,
+            address: addressOf(slab, index),
             size: word - 1,
-            capacity: slab.cellSize,
-            owner: slab.heap.handle,
+            capacity: rows.get(slab + ROW.CELL),
+            owner: rows.get(slab + ROW.HEAP),
             fresh: false,
         };
     };
@@ -620,17 +529,19 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
             return 0;
         }
         let bytes = 0;
-        for (const { slabs: held } of heap.classes)
+        for (let cls = 0; heap.kinds !== 0 && cls < CELL_SIZES.length; cls++)
         {
-            for (const slab of held)
+            for (let slab = rows.first(rows.kindOf(heap.kinds, cls)); slab !== 0;
+                slab = rows.get(slab + ROW.OWN_AFTER))
             {
-                for (let index = 0; index < slab.next; index++)
+                const next = rows.get(slab + ROW.NEXT);
+                for (let index = 0; index < next; index++)
                 {
                     const word = memory.readU16(slotOf(slab, index));
                     if (word !== 0)
                     {
                         bytes += word - 1 + header;
-                        addresses?.push(slab.base + index * slab.cellSize);
+                        addresses?.push(addressOf(slab, index));
                     }
                 }
             }
@@ -638,7 +549,38 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         return bytes;
     };
 
+    /** What `whyHanded` found the size of. */
+    let handedBytes = 0;
     const guestHeap = {
+        /**
+         * Why the guest's routine handed a HeapAlloc or a HeapFree over, as things are now: the
+         * place of the reason in `HANDED` (`heap-handed.js`), or -1 for a block past its sizes.
+         * Its bytes are `handedBytes`'s until the next.
+         *
+         * @param {boolean} freed @param {number} heap @param {number} flags
+         * @param {number} value  the bytes asked for, or the block
+         */
+        whyHanded(freed, heap, flags, value){
+            const slab = freed ? slabAt(value) : 0;
+            handedBytes = freed ? slab === 0 ? allocator.block(value)?.size ?? 0 : 0 : value;
+            if (handedBytes > SMALL_LIMIT)
+            {
+                return -1;
+            }
+            if (!freed && (flags & ~ALLOC_FLAGS) !== 0)
+            {
+                return WHY.FLAGS;
+            }
+            if (!ready || !heaps.has(heap) || freed && slab === 0)
+            {
+                return WHY.NO_BLOCK;
+            }
+            const cls = freed ? rows.get(slab + ROW.CLASS) : CLASS_OF[(value + 7) >>> 3];
+            const count = memory.readU32(classArea(heap, cls) + CONTROL.COUNT);
+            return memory.readU32(heap + CONTROL.LOCK) !== 0 ? WHY.LOCKED
+                : count === (freed ? CACHE : 0) ? WHY.CACHE : WHY.RACED;
+        },
+        handedBytes: ()=>handedBytes,
         /**
          * A heap: its control block's address, which is its handle. 0 when
          * the arena has no room.
@@ -650,10 +592,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
             {
                 return 0;
             }
-            heaps.set(hcb, {
-                handle: hcb,
-                classes: CELL_SIZES.map(()=>({ slabs: new Set(), partial: [] })),
-            });
+            heaps.set(hcb, { handle: hcb, kinds: 0 });
             if (ready)
             {
                 writeControl(hcb);
@@ -672,16 +611,15 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
             {
                 return false;
             }
-            for (const { slabs: owned } of heap.classes)
+            for (let cls = 0; heap.kinds !== 0 && cls < CELL_SIZES.length; cls++)
             {
-                for (const slab of owned)
+                const kind = rows.kindOf(heap.kinds, cls);
+                for (let slab = rows.first(kind); slab !== 0; slab = rows.first(kind))
                 {
-                    slab.free = Array.from({ length: slab.next }, (_, i)=>i);
-                    slab.freed = slab.next;
-                    slab.partial = false;
-                    releaseIfEmpty(slab);
+                    release(slab);
                 }
             }
+            heap.kinds !== 0 && rows.giveKinds(heap.kinds);
             if (ready)
             {
                 memory.writeU32(hcb + CONTROL.MAGIC, 0);
@@ -735,12 +673,14 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                 free(address){
                     const at = wholeAddress(address);
                     const slab = slabAt(at);
-                    return slab ? freeSmall(slab, indexOf(slab, at)) : allocator.free(at);
+                    return slab !== 0 ? freeSmall(slab, rows.indexOf(slab, at))
+                        : allocator.free(at);
                 },
                 block(address){
                     const at = wholeAddress(address);
                     const slab = slabAt(at);
-                    return slab ? blockOfCell(slab, indexOf(slab, at)) : allocator.block(at);
+                    return slab !== 0 ? blockOfCell(slab, rows.indexOf(slab, at))
+                        : allocator.block(at);
                 },
                 blockContaining: address=>allocator.blockContaining(address),
                 blockAtOrBefore: address=>allocator.blockAtOrBefore(address),
@@ -749,12 +689,12 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                 resize(address, bytes, trim = false){
                     const at = wholeAddress(address);
                     const slab = slabAt(at);
-                    if (!slab)
+                    if (slab === 0)
                     {
                         return allocator.resize(at, bytes, trim);
                     }
-                    const slot = slotOf(slab, indexOf(slab, at));
-                    if (bytes > slab.cellSize || memory.readU16(slot) === 0)
+                    const slot = slotOf(slab, rows.indexOf(slab, at));
+                    if (bytes > rows.get(slab + ROW.CELL) || memory.readU16(slot) === 0)
                     {
                         return false;
                     }
@@ -772,7 +712,8 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                 freeTotal: ()=>allocator.freeTotal(),
                 handedTo: ()=>allocator.handedTo(),
                 dirtyTo: ()=>allocator.dirtyTo?.() ?? arena.base,
-                diagnostics: ()=>allocator.diagnostics(),
+                diagnostics: ()=>({ ...allocator.diagnostics(), byKernel: rows.byKernel,
+                    refills: counts.refills, drains: counts.drains }),
                 owners: count=>allocator.owners?.(count) ?? [],
                 giveBackKept: ()=>allocator.giveBackKept?.(),
             };
@@ -800,7 +741,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                     }
                 }
             }
-            return { heaps: heaps.size, cached, ...counts };
+            return { heaps: heaps.size, cached, byKernel: rows.byKernel, ...counts };
         },
     };
     return guestHeap;
@@ -827,12 +768,13 @@ const JA = [0x0f, 0x87];
 /** @typedef {import('./code-arena.js').Piece} Piece */
 
 /**
- * EAX a pointer: ECX its slab's record, EDX its cell's index and ESI the
- * pointer, pushed first -- or `bad`, which pops ESI, for anything that is not
- * the start of a cell.
+ * EAX a pointer: ECX its slab's record, EDX its cell's index and ESI the pointer, pushed first --
+ * or `bad`, which pops ESI, for anything that is not the start of a cell. Read before the lock, by
+ * a thread the pointer may have come to with none: a directory word or a record not seen yet is
+ * zeros, which is `bad`, the host's. The record of a slab there before is not seen for it: each
+ * place is worked out of the pointer, and arm64 too keeps loads that hang on one another in order.
  *
- * @param {Placement} p
- * @returns {Piece[]}
+ * @param {Placement} p @returns {Piece[]}
  */
 function locate(p){
     return [

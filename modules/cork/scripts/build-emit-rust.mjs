@@ -20,13 +20,13 @@
  * (`after-merge.mjs`).
  */
 
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../../../tools/lib/common.mjs';
+import { narrowModule, rustCompiler, wideModule } from '../../../tools/lib/rust-wasm.mjs';
 import { CPUID_LEAVES } from '../src/cpuid.js';
 import * as table from '../src/decode/table.js';
 import { LOCKABLE, LONG_OPS, LONG_SIMD_LEFT, LONG_SIMD_QUAD, STRING_OPS, X87_LEFT }
@@ -59,9 +59,6 @@ const NAMES = new URL('../src/operations.built.js', import.meta.url);
 const LICENSE = ['/*', ' * Copyright © 2026 Bottlify Project',
     ' * Licensed under the Mozilla Public License, version 2.0',
     ' * See LICENSE for details', ' */', ''];
-
-/** The compiler the committed bytes come from: another one's are other bytes for the same code. */
-const RUSTC = '1.100.1';
 
 /** The operations the Rust emits, by the file that lowers them, any other answered as not its
  * own. A layer adds its own list; `tables.rs` gives each layer the range its numbers lie in. */
@@ -556,18 +553,7 @@ function isBuilt(){
         && !/^(<{7}|={7}|>{7})/m.test(held);
 }
 
-/** Whether the compiler the bytes are of is here: the version it names, null for none. */
-export function compilerHere(){
-    try
-    {
-        return execFileSync('rustc', ['--version'], { stdio: ['ignore', 'pipe', 'ignore'] })
-            .toString().trim();
-    }
-    catch {
-        return null;
-    }
-}
-export { FILES, RUNS, RUSTC };
+export { FILES, RUNS };
 
 /**
  * Every file the sources make, by where it lies, and what a build says of itself. Nothing is
@@ -576,17 +562,13 @@ export { FILES, RUNS, RUSTC };
  */
 export function made(){
     const { names } = tablesOf();
-    const compiler = compilerHere();
-    if (compiler?.split(' ')[1] !== RUSTC)
-    {
-        throw new Error(`build-emit-rust: the bytes are rustc ${RUSTC}'s, not ${compiler}'s`);
-    }
+    const compiler = rustCompiler('build-emit-rust');
     /** @type {Map<URL, string | Uint8Array>} */
     const files = new Map();
     const dir = mkdtempSync(join(tmpdir(), 'emit-rust-'));
     try
     {
-        const emitters = [narrow(dir, LIBRARY), wide(dir, LIBRARY)].map((bytes, k)=>{
+        const emitters = [narrowModule(dir, LIBRARY), wideModule(dir, LIBRARY)].map((bytes, k)=>{
             // As a run links it: compiled as it is fetched, no thread can change it then.
             const shared = withSharedMemoryImport(bytes);
             files.set(FILES[k], shared);
@@ -625,7 +607,7 @@ export function made(){
             '',
         ].join('\n'));
         const run = RUNS.map(({ file, whole, own })=>{
-            const bytes = (whole ? wide : narrow)(dir, RUN, own);
+            const bytes = (whole ? wideModule : narrowModule)(dir, RUN, own);
             const place = placeOf(bytes);
             files.set(file, textOf(bytes, place.statics, compiler));
             return { shared: bytes, ...place };
@@ -652,22 +634,6 @@ function build(){
     console.log(`emit-rust: ${said}`);
 }
 
-/** What either build is compiled with, past what its target is. */
-const FLAGS = ['-C', 'target-feature=+bulk-memory,+mutable-globals',
-    // Position-independent, in a memory it is given: as the interpreter's tier is.
-    '-C', 'relocation-model=pic', '-C', 'link-arg=--experimental-pic', '-C', 'link-arg=-shared',
-    '-C', 'link-arg=--import-memory',
-    // The same bytes wherever the tree lies.
-    `--remap-path-prefix=${fileURLToPath(SOURCES)}=`];
-/** The compiler's own library where its sources lie on this machine (`rust-src`): a panic in it
- * names its file, by that place, and the bytes were another's wherever the compiler is installed
- * otherwise. Told as the compiler tells it with no sources there. */
-const ownLibrary = ()=>{
-    const sysroot = execFileSync('rustc', ['--print', 'sysroot']).toString().trim();
-    const commit = /commit-hash: (\w+)/.exec(execFileSync('rustc', ['-vV']).toString())?.[1];
-    const library = join(sysroot, 'lib', 'rustlib', 'src', 'rust', 'library');
-    return { library, named: `--remap-path-prefix=${library}=/rustc/${commit}/library` };
-};
 /** The roots: the translator's, and the interpreter's. */
 const [LIBRARY, RUN] = ['lib.rs', 'run.rs'].map(name=>
     fileURLToPath(new URL(name, SOURCES)));
@@ -695,53 +661,6 @@ const textOf = (bytes, statics, compiler)=>[
     "].join('');",
     '',
 ].join('\n');
-
-/** @param {string} dir @param {string} root @param {string[]} [own]  what this root asks beside */
-function narrow(dir, root, own = []){
-    const out = join(dir, 'emit.wasm');
-    execFileSync('rustc', ['--edition', '2021', '--crate-type', 'cdylib', '--target',
-        'wasm32-unknown-unknown', '-C', 'opt-level=3', '-C', 'panic=abort', '-C', 'lto=fat',
-        '-C', 'codegen-units=1', '-C', 'strip=symbols', '-C', 'overflow-checks=off', ...FLAGS,
-        ownLibrary().named, ...own,
-        '-D', 'warnings', '-o', out, root], { stdio: 'inherit' });
-    return readFileSync(out);
-}
-
-/**
- * The same sources for a memory of 64-bit addresses. No library of its own comes with the compiler
- * for that target: `core` is built from its sources (`rustup component add rust-src`), which the
- * compiler does under a switch of its nightly's. The switch is this script's alone.
- * @param {string} dir @param {string} root @param {string[]} [own]
- */
-function wide(dir, root, own = []){
-    const { library, named } = ownLibrary();
-    if (!existsSync(library))
-    {
-        throw new Error('build-emit-rust: rustc has no sources of its library:'
-            + ' run `rustup component add rust-src`');
-    }
-    writeFileSync(join(dir, 'Cargo.toml'), `[package]
-name = "emit"
-version = "0.0.0"
-edition = "2021"
-[lib]
-path = ${JSON.stringify(root)}
-crate-type = ["cdylib"]
-[profile.release]
-opt-level = 3
-panic = "abort"
-lto = "fat"
-codegen-units = 1
-strip = "symbols"
-overflow-checks = false
-`);
-    const target = 'wasm64-unknown-unknown';
-    execFileSync('cargo', ['rustc', '--quiet', '--release', '-Zbuild-std=core', '--target', target,
-        '--', '-D', 'warnings'], { cwd: dir, stdio: 'inherit', env: { ...process.env,
-        RUSTC_BOOTSTRAP: '1', CARGO_TARGET_DIR: join(dir, 'target'),
-        CARGO_ENCODED_RUSTFLAGS: [...FLAGS, ...own, named].join('\x1f') } });
-    return readFileSync(join(dir, 'target', target, 'release', 'emit.wasm'));
-}
 
 if (isMain(import.meta.url))
 {

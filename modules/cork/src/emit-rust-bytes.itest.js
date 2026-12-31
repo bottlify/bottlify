@@ -15,7 +15,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FILES, RUSTC, RUNS, compilerHere, made } from '../scripts/build-emit-rust.mjs';
+import { RUSTC, compilerHere } from '../../../tools/lib/rust-wasm.mjs';
+import { FILES, RUNS, made } from '../scripts/build-emit-rust.mjs';
 
 const here = compilerHere();
 const missing = here?.split(' ')[1] === RUSTC ? false

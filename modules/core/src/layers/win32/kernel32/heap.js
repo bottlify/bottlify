@@ -136,6 +136,8 @@ const FRAME = 64 * 1024;
  */
 const KEPT_FRAMES_LEAST = 256;
 const KEPT_SHARE = 64;
+/** Kept frames past the bound looked at at a free, beside as many as it freed. */
+const LOOKED_AT = 8;
 
 /** HeapCreate's option that leaves a heap unserialised. */
 const HEAP_NO_SERIALIZE = 0x00000001;
@@ -629,6 +631,7 @@ const LARGER = 'larger than the arena';
  * @param {{ base: number, size: number, alignment?: number,
  *     back?: (from: number, to: number, caller?: string) => boolean,
  *     unback?: (from: number, to: number, caller?: string) => void,
+ *     isRead?: (from: number, to: number) => boolean,
  *     returning?: () => boolean, dirtyTo?: number,
  *     clean?: (address: number, length: number) => boolean, split?: number,
  *     keep?: number, run?: import('../../../system/keyed-rows.js').Run }} arena
@@ -637,6 +640,8 @@ const LARGER = 'larger than the arena';
  *        ALIGNMENT, or ALIGNMENT_64 in a 64-bit process. The base is on it. `back`
  *        makes the guest's memory hold a block before it is handed out, false where it
  *        cannot: the block is then refused as one nothing fits.
+ *        `isRead`: whether another thread reads a frame still, so that `unback` would wait for it:
+ *        a free does not, and has the frame given back by a later one.
  *        A reservation (`reserving`) is not held, only its commits are. `unback` gives
  *        back what holds the 64 KiB frames a freed block leaves wholly free.
  *        `dirtyTo`: where the bytes a gone process left end, when the memory is one it
@@ -657,6 +662,7 @@ const LARGER = 'larger than the arena';
  *        block of frames of its own placed on them has them zeroed by `clean`.
  */
 export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, back, unback,
+    isRead = ()=>false,
     returning = ()=>false, dirtyTo = base, clean, split = base + size,
     keep = KEPT_FRAMES_LEAST, run })
 {
@@ -1020,11 +1026,45 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         }
         runTo = frame + FRAME;
     };
-    /** Gives back the kept frames past `bound`, the oldest first. @param {number} bound */
-    const keepTo = bound=>{
-        while (kept.size > bound)
+    /**
+     * Gives back the kept frames past `bound`, the oldest first, but the ones read still, which
+     * go to the end: `most` looked at, as a program frees many while they are.
+     *
+     * @param {number} bound @param {number} [most]
+     */
+    const keepTo = (bound, most = Infinity)=>{
+        for (let looks = Math.min(most, kept.size - bound); looks > 0; looks--)
         {
-            giveFrame(kept.shift() * FRAME);
+            const frame = kept.shift() * FRAME;
+            if (!isRead(frame, frame + FRAME) || !kept.add(frame / FRAME))
+            {
+                giveFrame(frame);
+            }
+        }
+        giveRun();
+    };
+    /** Frames of a free put off as they were read, and whether some may be kept past the bound. */
+    let putOff = 0;
+    let owing = false;
+    /** Gives back a free's whole frames but the ones read, which are kept for a later free.
+     * @param {number} from @param {number} to @param {string | undefined} caller */
+    const giveUnread = (from, to, caller)=>{
+        if (!isRead(from, to))
+        {
+            /** @type {NonNullable<typeof unback>} */ (unback)(from, to, caller);
+            return;
+        }
+        owing = true;
+        for (let frame = from; frame < to; frame += FRAME)
+        {
+            if (isRead(frame, frame + FRAME) && kept.add(frame / FRAME))
+            {
+                putOff++;
+            }
+            else
+            {
+                giveFrame(frame);
+            }
         }
         giveRun();
     };
@@ -1063,10 +1103,18 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         {
             return false;
         }
-        keepTo(0);
+        // The ones read still too: here the memory has to come, and is waited for.
+        while (kept.size > 0)
+        {
+            giveFrame(kept.shift() * FRAME);
+        }
+        giveRun();
         return back(start, end, caller);
     };
 
+    /** How many frames are kept for a heap's next blocks. */
+    const keptMost = ()=>(keep === 0 ? 0
+        : Math.max(keep, Math.floor((size - freeBytes) / FRAME / KEPT_SHARE)));
     /** Return a whole block or the unused tail of a completed stream.
      * @param {number} address @param {number} capacity @param {any} owner
      * @param {FreeSpan | null} before  the free span that ends there */
@@ -1107,11 +1155,16 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                         giveFrame(frame);
                     }
                 }
-                keepTo(Math.max(keep, Math.floor((size - freeBytes) / FRAME / KEPT_SHARE)));
+                keepTo(keptMost(), (to - from) / FRAME + LOOKED_AT);
             }
             else if (to > from)
             {
-                unback(from, to, callerOf(owner, capacity >= OWN_FRAMES_FROM));
+                giveUnread(from, to, callerOf(owner, capacity >= OWN_FRAMES_FROM));
+            }
+            if (owing)
+            {
+                keepTo(keptMost(), LOOKED_AT);
+                owing = kept.size > keptMost();
             }
         }
     };
@@ -1413,7 +1466,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                     : typeof owner === 'string' ? owner
                         : String(owner.name ?? owner.kind ?? 'object'));
             return { blocks: liveBlocks, used, free: freeBytes, largestFree, handedTo, refused,
-                keptFrames: kept.size,
+                keptFrames: kept.size, framesPutOff: putOff,
                 highest: highest === null ? null : { address: highest.address,
                     capacity: highest.capacity, owner: ownerOf(highest.owner) } };
         },
@@ -1553,6 +1606,8 @@ const viewPageProtection = (view, page)=>{
  *           (`guest-heap.js`), with `allocator` its `wrap()`: a heap is then its
  *           control block, and HeapAlloc, HeapFree, HeapSize and HeapReAlloc are
  *           guest code that falls back to the handlers here.
+ * @property {ReturnType<typeof import('./heap-handed.js').createHeapHanded>} [handed]
+ *           Told of the HeapAlloc and HeapFree the guest handed over.
  * @property {(bytes: number) => number} [allocateCode]  Pages of their own for
  *           that code (`code-arena.js`).
  * @property {(address: number, length: number, open: boolean) => boolean} [pageAccess]
@@ -2751,8 +2806,7 @@ export function createHeapFunctions(host){
         const place = (label, name, code)=>{
             const trap = builder.register(label, {
                 ...table[name],
-                /** @param {number[]} args */
-                handler: args=>table[name].handler(args),
+                handler: handedOver(name),
             });
             if (placement === null || !host.allocateCode)
             {
@@ -2797,6 +2851,28 @@ export function createHeapFunctions(host){
         globalAlloc: ['GlobalAlloc', p=>globalAllocLongCode(p, processHeap)],
         globalFree: ['GlobalFree', p=>globalFreeLongCode(p, processHeap)],
     };
+    /** An export's handler as its guest routine hands over to it. @param {keyof typeof table} name
+     * @returns {(args: number[]) => any} */
+    const handedOver = name=>{
+        const { handler } = /** @type {any} */ (table)[name];
+        const call = ['HeapAlloc', 'HeapFree'].indexOf(name);
+        return call >= 0 && host.handed && guestHeap
+            ? timed(handler, /** @type {0 | 1} */ (call), host.handed, guestHeap) : handler;
+    };
+    /**
+     * HeapAlloc's or HeapFree's, counted by why it came and timed (`heap-handed.js`).
+     *
+     * @param {(args: number[]) => any} handler @param {0 | 1} call
+     * @param {NonNullable<typeof host.handed>} handed @param {NonNullable<typeof guestHeap>} small
+     */
+    const timed = (handler, call, handed, small)=>(/** @type {number[]} */ args)=>{
+        const why = small.whyHanded(call === 1, args[0] >>> 0, args[1], wholeAddress(args[2]));
+        const bytes = small.handedBytes();
+        const from = performance.now();
+        const answer = handler(args);
+        handed.note(call, why, bytes, performance.now() - from);
+        return answer;
+    };
     /**
      * An export's guest routine where the small blocks are the guest's, and
      * its x86-64 for a 64-bit process.
@@ -2815,8 +2891,7 @@ export function createHeapFunctions(host){
                 // signature's (`shapeOf`), an address answered widened with zeros.
                 return bindLong(builder, placement === null ? null : make(placement), {
                     ...shapeOf(/** @type {Record<string, any>} */ (table)[name]),
-                    /** @param {number[]} args */
-                    handler: args=>table[name].handler(args),
+                    handler: handedOver(name),
                 });
             },
         }

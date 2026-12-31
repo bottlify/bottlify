@@ -42,7 +42,11 @@ function arenaOf(seed){
     const live = [];
     /** @type {number[]} */
     const leaving = [];
-    const counts = { placed: 0, freed: 0, refused: 0, cameBack: 0, unbacked: 0, again: 0, told: 0 };
+    const counts = { placed: 0, freed: 0, refused: 0, cameBack: 0, unbacked: 0, again: 0, told: 0,
+        putOff: 0 };
+    /** Frames another thread reads, and whether a free is under way, which waits for none. */
+    const reading = new Set();
+    let freeing = false;
     /** @param {number} from @param {number} to @param {(frame: number) => void} each */
     const frames = (from, to, each)=>{
         for (let frame = Math.floor(from / FRAME); frame < Math.ceil(to / FRAME); frame++)
@@ -52,6 +56,13 @@ function arenaOf(seed){
     };
     const heap = createHeapAllocator({ base, size: SIZE, alignment, split, dirtyTo,
         keep: [0, 2, 8][seed % 5 % 3],
+        isRead(from, to){
+            let read = false;
+            frames(from, to, frame=>{
+                read ||= reading.has(frame);
+            });
+            return read;
+        },
         back(from, to){
             frames(from, to, frame=>backed.add(frame));
             return true;
@@ -60,6 +71,8 @@ function arenaOf(seed){
             assert.ok(live.every(({ at, room, reserving })=>reserving || at + room <= from
                 || at >= to), 'no frame goes from under a block');
             frames(from, to, frame=>{
+                assert.ok(!freeing || !reading.has(frame), 'a free waits for no reader');
+                reading.delete(frame);
                 counts.unbacked += Number(backed.delete(frame));
                 // Given again, a frame comes zeroed.
                 memory.fill(0, frame * FRAME - base, (frame + 1) * FRAME - base);
@@ -84,8 +97,14 @@ function arenaOf(seed){
     const give = at=>{
         const [block] = live.splice(live.findIndex(one=>one.at === at), 1);
         intact(block);
+        if (pick(8) === 0)
+        {
+            frames(at, at + block.room, frame=>void (backed.has(frame) && reading.add(frame)));
+        }
+        freeing = true;
         assert.equal(heap.free(at), true);
         assert.equal(heap.free(at), false, 'once');
+        freeing = false;
         counts.freed++;
     };
     /** The room between the blocks, in order. @returns {{ base: number, size: number }[]} */
@@ -131,18 +150,23 @@ function arenaOf(seed){
             'what is said to be fresh reads as zeroes');
         bytesOf(block).fill(block.tag);
     };
-    return { heap, pick, live, leaving, counts, gaps, give, placed, intact, base, split, wide,
-        alignment };
+    /** The reader is done with all it had. */
+    const readOut = ()=>{
+        counts.putOff += [...reading].filter(frame=>backed.has(frame)).length;
+        reading.clear();
+    };
+    return { heap, readOut, backed, pick, live, leaving, counts, gaps, give, placed, intact,
+        base, split, wide, alignment };
 }
 
 test('random programs find the blocks of a list: apart, aligned, whole, and none refused that fits',
     ()=>{
         const all = { placed: 0, freed: 0, refused: 0, cameBack: 0, unbacked: 0, again: 0,
-            told: 0 };
+            told: 0, putOff: 0 };
         for (let seed = 1; seed <= 24; seed++)
         {
-            const { heap, pick, live, leaving, counts, gaps, give, placed, intact, base, split,
-                wide, alignment } = arenaOf(seed);
+            const { heap, readOut, backed, pick, live, leaving, counts, gaps, give, placed,
+                intact, base, split, wide, alignment } = arenaOf(seed);
             // Rounds that fill the arena and rounds that empty it.
             for (let turn = 0; turn < 600; turn++)
             {
@@ -215,6 +239,7 @@ test('random programs find the blocks of a list: apart, aligned, whole, and none
                 }
                 else if (what === 19)
                 {
+                    pick(2) === 0 && readOut();
                     heap.giveBackKept();
                 }
             }
@@ -227,6 +252,9 @@ test('random programs find the blocks of a list: apart, aligned, whole, and none
                 assert.deepEqual([address, size, capacity], [block.at, block.bytes, block.room]);
             });
             [...live].forEach(({ at })=>give(at));
+            readOut();
+            heap.giveBackKept();
+            assert.equal(backed.size, 0, 'what was put off is given back once it is read');
             assert.deepEqual(heap.freeSpans().sort((a, b)=>a.base - b.base), gaps(),
                 'and all of it once they are gone');
             for (const key of /** @type {(keyof typeof all)[]} */ (Object.keys(all)))
