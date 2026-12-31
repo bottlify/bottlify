@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { HANDED } from '../internal/handed.js';
+
 // Hardware-facing part only. Wasm owns format, conversion, sampler and target decisions.
 const formats = [null, 'bgra8unorm', 'rgba8unorm', 'depth24plus-stencil8', 'rg16float',
     'rgba16float', 'r32float', 'bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm',
@@ -150,6 +152,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             }
         }
         const gpu = device.createTexture({ format: t.format, size: extent(t, base, 1),
+            label: t.kind === 1 ? 'surface' : t.kind === 3 ? 'cube'
+                : t.kind === 4 ? 'volume' : 'texture',
             mipLevelCount: t.gpuLevels - base, dimension: t.kind === 4 ? '3d' : '2d',
             usage: t.flags, viewFormats: twins[t.gpuFormat] });
         if (t.gpu)
@@ -198,12 +202,12 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     }
     /** @param {number} id @param {number} level @param {any} bytes @param {number} pitch */
     function write(id, level, bytes, pitch, face = 0, slicePitch = 0, t = get(id),
-        left = 0, top = 0, width = 0, height = 0)
+        left = 0, top = 0, width = 0, height = 0, slice = -1)
     {
         checkLevel(t, level, face);
         const w = width || Math.max(1, t.width >> level);
         const h = height || Math.max(1, t.height >> level);
-        const layers = Math.max(1, t.d >> level);
+        const layers = slice < 0 ? Math.max(1, t.d >> level) : 1;
         const cols = Math.ceil(w / t.block), rows = Math.ceil(h / t.block);
         const row = cols * t.unit;
         pitch ||= row;
@@ -217,7 +221,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         {
             allocate(t, Math.min(t.lod, level));
         }
-        const to = { texture: t.gpu, mipLevel: level - t.base, origin: [left, top, face] };
+        const to = { texture: t.gpu, mipLevel: level - t.base,
+            origin: [left, top, slice < 0 ? face : slice] };
         if (!t.convert && slicePitch % pitch === 0)
         {
             put(t, to, bytes, { bytesPerRow: pitch, rowsPerImage: slicePitch / pitch },
@@ -233,7 +238,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const input = new Uint8Array(core.memory.buffer, core.texels(), chunk);
             for (let z = 0; z < layers; z++)
             {
-                to.origin[2] = z + face;
+                to.origin[2] = z + (slice < 0 ? face : slice);
                 for (let y = 0; y < rows; y += step)
                 {
                     const count = Math.min(step, rows - y);
@@ -258,10 +263,94 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             }
         }
         t.pending[face * t.levels + level] = 0;
+        if (t.sent)
+        {
+            t.sent[face * t.levels + level] = 1;
+        }
         if (t.autoGen)
         {
             t.dirty = true;
         }
+    }
+    /**
+     * The GPU keeps the gaps. A later guest write there may already belong to another call.
+     *
+     * @param {any} t @param {number} level @param {number} face @param {any} source
+     * @param {number} x @param {number} y @param {number} w @param {number} h
+     */
+    function takeRows(t, level, face, source, x, y, w, h){
+        const { base, pitch, slicePitch, loans, reuse } = source;
+        const { handed, tookIn, guest } = loans;
+        const { block, unit } = t;
+        w ||= Math.max(1, t.width >> level);
+        h ||= Math.max(1, t.height >> level);
+        const row = Math.ceil(w / block) * unit;
+        const rows = Math.ceil(h / block);
+        const layers = Math.max(1, t.d >> level);
+        const start = base + y / block * pitch + x / block * unit;
+        const length = (layers - 1) * slicePitch + (rows - 1) * pitch + row;
+        const has = handed(start, length);
+        // An unwritten compressed block can decode to opaque black. Convert its
+        // initial zeros once, preserving resident texels on every later partial upload.
+        const place = face * t.levels + level;
+        const fresh = t.convert && (t.sent ??= new Uint8Array(t.pending.length))[place] === 0;
+        if (fresh && loans.readHanded && has !== HANDED.ALL)
+        {
+            const bytes = loans.readHanded(start, length, reuse(length));
+            write(t.id, level, bytes, pitch, face, slicePitch, t, x, y, w, h);
+            tookIn?.(start, length);
+            return true;
+        }
+        if (has === HANDED.NONE)
+        {
+            return false;
+        }
+        if (has === HANDED.ALL)
+        {
+            const bytes = guest.view(start, length, pitch, row, reuse);
+            write(t.id, level, bytes, pitch, face, slicePitch, t, x, y, w, h);
+        }
+        else
+        {
+            for (let z = 0; z < layers; z++)
+            {
+                for (let r = 0; r < rows; r++)
+                {
+                    const at = start + z * slicePitch + r * pitch;
+                    const whole = handed(at, row);
+                    if (whole === HANDED.NONE)
+                    {
+                        continue;
+                    }
+                    for (let i = 0; i < row;)
+                    {
+                        const first = i;
+                        if (whole === HANDED.ALL)
+                        {
+                            i = row;
+                        }
+                        else
+                        {
+                            while (i < row && handed(at + i, unit) === HANDED.ALL)
+                            {
+                                i += unit;
+                            }
+                        }
+                        if (i > first)
+                        {
+                            const n = i - first;
+                            write(t.id, level, guest.view(at + first, n, 0, 0, reuse), n, face,
+                                n, t, x + first / unit * block, y + r * block,
+                                Math.min(n / unit * block, w - first / unit * block),
+                                Math.min(block, h - r * block), t.kind === 4 ? z : -1);
+                        }
+                        i += unit;
+                    }
+                }
+            }
+        }
+        tookIn?.(start, length);
+        return true;
     }
     /** @type {any} */
     let regionWords;
@@ -274,6 +363,12 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         const w = part ? part[at + 2] : 0, h = part ? part[at + 3] : 0;
         const data = part ? options.readTexture?.(t.id, level, face, x, y, w, h)
             : options.readTexture?.(t.id, level, face);
+        if (data?.loans)
+        {
+            const sent = takeRows(t, level, face, data, x, y, w, h);
+            t.pending[place] = 0;
+            return sent;
+        }
         if (data)
         {
             write(t.id, level, data.bytes, data.pitch, face, data.slicePitch, t, x, y, w, h);
@@ -670,6 +765,32 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     }
     const api = {
         /** @param {number} id */
+        takeTexture(id){
+            const image = get(id);
+            // The same fence can carry other levels and cube faces. Their lends
+            // also end here, even when only one range was refused in advance.
+            for (let place = 0; place < image.pending.length; place++)
+            {
+                const pending = image.pending[place];
+                if (pending)
+                {
+                    readLevel(image, place % image.levels, Math.floor(place / image.levels));
+                    // A second lend may arrive before the first draw samples this region.
+                    image.pending[place] = pending;
+                    image.dirty = true;
+                }
+            }
+        },
+        /** @param {number} id */
+        takeMoves(id){
+            // A copy's destination is lent to this call. The next draw may have no lend.
+            const image = get(id);
+            if (image.dirty)
+            {
+                ready(image);
+            }
+        },
+        /** @param {number} id */
         generateMipSubLevels(id){
             const t = get(id);
             if (t.autoGen)
@@ -879,7 +1000,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const ptr = rect && t.pending[place] !== 1 && core.image_part(id, level,
                 Number(fromTop), rect.left, rect.top, rect.right, rect.bottom,
                 old ? old[at] : 0, old ? old[at + 1] : 0,
-                old ? old[at + 2] : 0, old ? old[at + 3] : 0);
+                old ? old[at + 2] : 0, old ? old[at + 3] : 0, Number(options.blockRows));
             if (ptr)
             {
                 if (regionWords?.buffer !== core.memory.buffer)

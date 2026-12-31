@@ -56,6 +56,7 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from '../d3d9/shader.js';
 import { COMMANDS, commandSlot } from '../d3d9/commands.js';
+import { rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
@@ -362,7 +363,11 @@ async function rig(version, way, caps = {}){
         };
         /** Told when the GPU has counted, as the worker tells its receiver. */
         let counted = ()=>{};
-        const played = playedDirect3D(factory, { ...deviceRooms(), ...caps,
+        const useRust = /** @type {any} */ (caps).rustTwin;
+        const playWith = useRust ? rustTwin
+            : (/** @type {any} */ options)=>playedDirect3D(factory, options);
+        const played = playWith({ ...deviceRooms(), ...caps,
+            ...useRust ? { gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }) } : {},
             backend: backendOf(gpu),
             divergence: (/** @type {string} */ api, /** @type {string} */ detail,
                 /** @type {string | undefined} */ severity)=>
@@ -4681,6 +4686,17 @@ test('seeded Direct3D 9 and 8 programs whose textures and buffers come and go ov
 const heldBy = texture=>[...texture.levels ?? texture.blocks ?? []]
     .map(([place, held])=>[place, held.bytes ?? held])
     .filter(([, bytes])=>bytes.some((/** @type {number} */ byte)=>byte !== 0))
+    .map(([place, bytes])=>{
+        if (texture.format === 'rgba8unorm')
+        {
+            bytes = bytes.slice();
+            for (let i = 0; i < bytes.length; i += 4)
+            {
+                [bytes[i], bytes[i + 2]] = [bytes[i + 2], bytes[i]];
+            }
+        }
+        return [place, bytes];
+    })
     .map(([place, bytes])=>`${place} ${createHash('sha1').update(bytes).digest('hex')
         .slice(0, 12)}`).sort();
 
@@ -4945,6 +4961,15 @@ test('the program writes on after a refused lend, and what was drawn before is w
     }
 });
 
+test('Rust consumes refused D3D9 texture writes before the next unreported store', async()=>{
+    const expected = await writtenOn('direct');
+    for (const way of ['held', 'ring'])
+    {
+        const actual = await writtenOn(way, { rustTwin: true });
+        assert.deepEqual(actual, expected, way);
+    }
+});
+
 test('a refused lend whose page is out on the disk is said to be lost', async()=>{
     for (const way of ['held', 'ring'])
     {
@@ -5147,5 +5172,13 @@ test('the rings carry addresses, not bytes: every record of every scenario above
         assert.ok(paths && paths.records > 0, `${way}: the ways through the rings ran before this`);
         assert.equal(paths.parts + paths.waited, 0,
             `${way}: none went as parts or waited for room`);
+    }
+});
+
+test('Rust seeded texture coverage', async()=>{
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        await sameTextures(seed, { rustTwin: true, refuses: 1 + seed % 4 });
+        await sameTextures(seed, { rustTwin: true, putOut: true });
     }
 });

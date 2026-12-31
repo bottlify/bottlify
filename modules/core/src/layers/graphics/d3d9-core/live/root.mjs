@@ -38,6 +38,7 @@ export function rustFactory(services, create, notify, replayed = false){
                 const memory = storageReads(options);
                 const probe = create(gpu, width, height, {
                     comBindings: true,
+                    blockRows: Boolean(options.handed),
                     vertexProcessing: flags & 0xa0,
                     deferShaderErrors: true,
                     recordedPackets: replayed,
@@ -66,7 +67,8 @@ export function rustFactory(services, create, notify, replayed = false){
                 });
                 device.countedBy = probe;
                 const store =
-                    resources(device, guest, probe, memory, backend, parameters, replayed);
+                    resources(device, guest, probe, memory, backend, parameters, replayed,
+                        options);
                 const pipe = packets(probe, store.identify);
                 // Recording writes the CPU result synchronously. Its WAIT.NONE
                 // record includes all and only the changed destination ranges.
@@ -147,6 +149,7 @@ export function rustFactory(services, create, notify, replayed = false){
                     {
                         closed = true;
                         open.delete(close);
+                        store.close();
                         probe.destroy();
                     }
                 };

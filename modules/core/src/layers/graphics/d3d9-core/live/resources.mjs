@@ -57,12 +57,43 @@ export function after(obj, name, done){
 
 /**
  * @param {any} device @param {any} guest @param {any} probe @param {any} memory
- * @param {any} [backend] @param {any} [parameters]
+ * @param {any} [backend] @param {any} [parameters] @param {any} [loans]
  */
-export function resources(device, guest, probe, memory, backend, parameters, replayed = false){
+export function resources(device, guest, probe, memory, backend, parameters, replayed = false,
+    loans = null)
+{
     const held = new WeakMap();
     const images = new Map();
     const live = new Set();
+    const takers = loans?.takers;
+    /** @param {number} address @param {number} length */
+    function takeUpAt(address, length){
+        // cold: only while the writer waits for a refused lend.
+        nextImage: for (const ref of live)
+        {
+            if (!ref.image || ref.owner.destroyed)
+            {
+                continue;
+            }
+            const { owner, format, w, h, depth, spans } = ref.image;
+            for (let face = 0; face < (owner.cube ? 6 : 1); face++)
+            {
+                for (let level = 0; level < owner.levels; level++)
+                {
+                    const span = owner.volume ? volumeSpan(owner, spans, level) : null;
+                    const base = span ? span.at : owner.levelBase(face, level);
+                    const size = span ? span.slicePitch * levelExtent(depth, level)
+                        : surfaceBytes(format, levelExtent(w, level), levelExtent(h, level));
+                    if (base && base < address + length && base + size > address)
+                    {
+                        probe.takeTexture(identify(owner));
+                        continue nextImage;
+                    }
+                }
+            }
+        }
+    }
+    takers?.add(takeUpAt);
     let next = 0;
     /** @param {any} owner @param {string} kind @param {any} [make] */
     function resource(owner, kind, make){
@@ -119,7 +150,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 {
                     continue;
                 }
-                if (ref.kind !== 'Default')
+                if (ref.active && ref.kind !== 'Default')
                 {
                     probe['release'+ref.kind](ref.id);
                 }
@@ -310,8 +341,9 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 }
             };
         }
+        const image = { owner, format, w, h, depth, spans };
         const ref = resource(owner, 'Texture', (/** @type {number} */ id)=>{
-            images.set(id, { owner, format, w, h, depth, spans });
+            images.set(id, image);
             probe['create'+kind](id, ...args);
             if (owner.volume)
             {
@@ -337,6 +369,13 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 probe.setLOD(id, lod);
             }
         });
+        // A refusal can arrive before the first binding. Track the owner until release
+        // without allocating a GPU image or visiting the live textures twice per present.
+        if (takers && owner.pool !== D3DPOOL.SYSTEMMEM && !(owner.usage & 3))
+        {
+            ref.image = image;
+            live.add(ref);
+        }
         /** @param {number} level @param {any} [rect] */
         const dirty = (level, face = 0, rect, fromTop = false)=>{
             if (ref.active)
@@ -597,7 +636,11 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         const ref = held.get(target);
         if (!ref?.active)
         {
-            return result; // first bind already fetches every level
+            if (!replayed || !loans?.handed || !ref)
+            {
+                return result;
+            }
+            identify(target);
         }
         const image = images.get(ref.id);
         const { depth, spans } = image;
@@ -618,6 +661,10 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 image.layout = layout;
             }
             probe.invalidateMoves(ref.id, image.layout, out.moves);
+            if (replayed && loans?.handed)
+            {
+                probe.takeMoves(ref.id);
+            }
             return result;
         }
         // A volume can have one move per slice. Its upload is still 3D.
@@ -633,6 +680,10 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                     break;
                 }
             }
+        }
+        if (replayed && loans?.handed)
+        {
+            probe.takeMoves(ref.id);
         }
         return result;
     };
@@ -674,6 +725,10 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         // Row spacing includes padding, but the last texel ends the lend.
         /** @type {any} */
         const info = FORMAT_INFO[format];
+        if (immediate && loans?.handed && !plain)
+        {
+            return { base, pitch, slicePitch, loans, reuse };
+        }
         if (across)
         {
             // Keep the source stride. WebGPU and the decoder both consume
@@ -691,6 +746,9 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         return { bytes, pitch, slicePitch };
     }
     return { identify, sweep, readTexture, reset, rotate,
+        close(){
+            takers?.delete(takeUpAt);
+        },
         /** @param {any} surface */
         written(surface){
             surface.noteWritten(null);
