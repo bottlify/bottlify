@@ -17,6 +17,7 @@ import { spentOnceSent } from '../internal/recorded.js';
 import { createRoom } from '../internal/room.js';
 import { createPort, observed } from '../../../system/port.js';
 import { createLender } from './lending.js';
+import { pixelsWritten } from '../d3d9/resources.js';
 
 /** D3DQUERYTYPE_EVENT. */
 const D3DQUERYTYPE_EVENT = 8;
@@ -165,6 +166,7 @@ export function recordedDirect3D(factory, services, transport){
         transport,
         answered: answeredByRenderer,
         answers: CANDIDATES,
+        readInto: pixelsWritten,
         // Each row is read where it lies and written at once, before the
         // guest runs again: no copy of it is kept.
         applyMoves: (/** @type {readonly any[]} */ moves)=>{
