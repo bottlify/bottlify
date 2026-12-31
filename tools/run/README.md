@@ -414,7 +414,9 @@ Reading it:
   cap (`capped`) or the bytes' (`cappedBytes`, `largest` the biggest such buffer), or `otherwise`); `unattachedMaps` counts maps of buffers with no guest block, by usage.
 - What Direct3D 8 and 9 resources take of the program's memory, by pool: `d3d9Held` on the
   graphics line. A managed texture's copy is owed by contract, a default one's is not. A default
-  buffer is counted by whether it is DYNAMIC. `d3d9Shadows` beside it is what the side that draws
+  buffer is counted by whether it is DYNAMIC. `texture-systemmem-idle` is what of
+  `texture-systemmem` an update carried and the program has not written since: a copy of what the
+  GPU has. `openglLevels` is the same question of OpenGL's levels, by why each is kept. `d3d9Shadows` beside it is what the side that draws
   keeps of the same buffers a second time.
 - What a program draws with GDI on a render target it took a context of (`GetDC`): `targetDraws` on
   the win32 line, null where none did. `spared` contexts were drawn on without need of the pixels

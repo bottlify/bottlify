@@ -2968,6 +2968,29 @@ test('the report counts a managed texture\'s bytes apart from a default one\'s, 
     assert.match(said(), /texture-managed 0: 0\.00 MiB \(most 1\.00\)/);
 });
 
+test('the report counts what an update carried and the program writes no more, till it does', ()=>{
+    const h = harness();
+    const [from, to] = [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT].map(pool=>{
+        /** @type {{ texture?: any }} */
+        const out = {};
+        assert.equal(h.device.CreateTexture(512, 512, 1, 0, D3DFMT.A8R8G8B8, pool, out), D3D_OK);
+        return out.texture;
+    });
+    const idle = ()=>/texture-systemmem-idle (\d+): ([\d.]+)/.exec(h.device.diagnostics().held)
+        ?.slice(1).join();
+    assert.equal(idle(), undefined);
+    assert.equal(h.device.UpdateTexture(from, to), D3D_OK);
+    assert.equal(h.device.UpdateTexture(from, to), D3D_OK);
+    assert.equal(idle(), '1,1.00');
+    assert.equal(from.LockRect(0, {}, null, 0), D3D_OK);
+    assert.equal(from.UnlockRect(0), D3D_OK);
+    assert.equal(idle(), '0,0.00', 'written again');
+    assert.equal(h.device.UpdateTexture(from, to), D3D_OK);
+    assert.equal(idle(), '1,1.00');
+    from.release();
+    assert.equal(idle(), '0,0.00', 'gone');
+});
+
 test('the report counts a default buffer by its being dynamic, and the copy kept beside it', ()=>{
     const h = harness();
     /** @param {number} usage @param {number} pool */

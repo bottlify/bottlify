@@ -1744,6 +1744,7 @@ class ResourceTexture {
      * and loads it again, for ever.
      */
     retire(){
+        this.#resume();
         if (this.#block)
         {
             this.#how.free?.(this.#block);
@@ -1754,6 +1755,29 @@ class ResourceTexture {
 
     /** Its top level whole, once an update asked for it. @type {LockRectangle | null} */
     #all = null;
+    /** Told once it is written again, or goes (`carried`). @type {((bytes: number) => void) | null} */
+    #resumed = null;
+    /**
+     * An update carried it, and unless the program writes it again it is a copy of what the
+     * GPU has.
+     *
+     * @param {(bytes: number) => void} idle  told its bytes, once until it is written again
+     * @param {(bytes: number) => void} resumed  told them then, or as it goes
+     */
+    carried(idle, resumed){
+        if (this.#resumed === null)
+        {
+            this.#resumed = resumed;
+            idle(this.#faceBytes * this.#faces);
+        }
+    }
+
+    #resume(){
+        const told = this.#resumed;
+        this.#resumed = null;
+        told?.(this.#faceBytes * this.#faces);
+    }
+
     /** @returns {LockRectangle} the whole top level */
     #whole(){
         return this.#all ??= Object.freeze({ left: 0, top: 0, right: this.#how.width,
@@ -1822,7 +1846,10 @@ class ResourceTexture {
             checksRectsInEveryPool: strict,
             clearsFailedLock: strict,
             locks: new SurfaceLocks(),
-            dirtied: (place, rect)=>this.#levelWritten(place, rect),
+            dirtied: (place, rect)=>{
+                this.#resume();
+                this.#levelWritten(place, rect);
+            },
             unlocked: (place, flags, rect)=>this.#unlocked?.(place, flags, rect),
         };
     }

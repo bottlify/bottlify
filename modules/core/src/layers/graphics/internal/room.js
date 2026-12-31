@@ -158,6 +158,9 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
         free,
         /** What is given out now, by kind, and the most of each: one line. */
         held: by.line,
+        /** A kind of its own in that line, of bytes given out as another. */
+        took: by.took,
+        gave: by.gave,
         /** Has `letGo` called if the call being made is refused after this. @param {() => void} letGo */
         ifRefused(letGo){
             taken?.push(letGo);

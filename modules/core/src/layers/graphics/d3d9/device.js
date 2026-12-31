@@ -2391,6 +2391,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     const takenFromSource = (texture, sameFormat)=>sameFormat && texture?.kept === false;
 
+    /** Textures of system memory carried and not written since: what a report says of them. */
+    const IDLE = 'texture-systemmem-idle';
+    const idle = (/** @type {number} */ bytes)=>storage.took(IDLE, bytes);
+    const resumed = (/** @type {number} */ bytes)=>storage.gave(IDLE, bytes);
+
     /** @param {LevelsUpdate} update  what it carries, taken up now */
     const giveFrom = update=>{
         for (let k = 0; k < update.count; k++)
@@ -5186,6 +5191,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 report('update-size', 'UpdateTexture between levels of two sizes: they were'
                     + ' carried where they overlap');
             }
+            source.carried?.(idle, resumed);
             const update = levelsUpdate;
             const placed = !takenFromSource(destination, from.Format === to.Format);
             update.begin();

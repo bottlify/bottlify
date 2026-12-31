@@ -332,6 +332,23 @@ const slowCallsLine = calls=>(calls
     : NOT_SAID_YET);
 
 /**
+ * What OpenGL's levels hold beside the device's copy (`gpu.js` heldTexels), flat for a report.
+ *
+ * @param {Record<string, number> | null | undefined} held
+ */
+const levelsLine = held=>{
+    if (!held)
+    {
+        return null;
+    }
+    const mib = (/** @type {number} */ bytes)=>`${(bytes / (1 << 20)).toFixed(2)} MiB`;
+    return `${held.textures} textures; texels of ${held.undrawn} never drawn `
+        + `${mib(held.undrawnBytes)}, past the device's levels ${mib(held.pastChainBytes)}, kept `
+        + `${mib(held.keptBytes)}; blocks ${mib(held.blockBytes)}, of the never drawn `
+        + `${mib(held.undrawnBlockBytes)}; ${held.cachedLevels} levels in the cache`;
+};
+
+/**
  * Direct3D 10's rings as one line a report prints: how often and how long
  * each was played on the host's way in, and why buffer maps reached the host.
  *
@@ -2174,6 +2191,8 @@ export function createGraphicsModule(){
                         d3d9Held: seam?.device?.held ?? null,
                         // And what the backend keeps beside it, which nobody is owed.
                         d3d9Shadows: seam?.device?.shadows ?? null,
+                        // OpenGL's levels kept beside the device's copy; null where it drew none.
+                        openglLevels: levelsLine(seam?.openglLevels),
                         // The texels a device keeps past the call that gave them.
                         texelsHeld: seam?.device?.texelsHeld ?? null,
                         // And the rooms of the graphics worker by who asked for them, its roots'
