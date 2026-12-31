@@ -393,7 +393,8 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         {
             // The target is read back before the program reads it, and what
             // it writes goes up before the next draw.
-            const whole = ()=>ram.slice(target.buffer, target.buffer + target.pitch * target.height);
+            const whole = ()=>ram.slice(target.buffer,
+                target.buffer + target.pitch * target.height);
             await target.pixelsCurrent();
             assert.equal(target.lock(null, 0).hr, D3D_OK);
             colours.push(whole());
