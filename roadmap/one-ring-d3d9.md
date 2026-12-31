@@ -163,4 +163,4 @@ None may lengthen the engine's list of files (`tools/checks/thread-loads-baselin
 - The worker is the busier thread in some games: what is taken from the engine is not added there, as
   it plays the records already, but reading in place holds storages longer.
 - A program that asks in the middle of a frame waits for the worker each time. Nothing here makes a
-  new question; one the engine's device answers from a draw it made is to be looked for in step 1.
+  new question; one the engine's device answers from a draw it made is to be looked for in step 3.
