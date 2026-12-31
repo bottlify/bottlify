@@ -668,6 +668,10 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {(address: number, length: number) => number | null} [lastWrite]
  *     The number of the last write to a range's pages, another after any.
  * @property {import('../d3d8/drawn.js').IndexReads} [indexReads]  Counted into.
+ * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
+ *     [readHanded]  what of a range is, zeros between
+ * @property {(base: number, length: number) => number} [handed]
+ *     How much of a range is there to be read (`remote/in-place.js`, `HANDED`).
  * @property {(base: number, length: number) => void} [tookIn]
  *     Told the range of the program's memory the renderer has copied and reads no more
  *     during this call (`remote/in-place.js`).
@@ -734,6 +738,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
  *     device that records for one drawing elsewhere, which has to be sent
  *     what the program wrote there after the unlock.
+ * @property {(texture: any, base: number) => void} [redirtied]  `TextureOptions`'
  * @property {(address: number, length: number, buffer: any) => void} [leftStorage]
  *     Told of a storage a buffer moved off (`storages.js`), by a device that
  *     records for one drawing elsewhere: what was lent of it is claimed before
@@ -769,8 +774,8 @@ export function createDirect3D9(options = {}){
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, lastWrite, indexReads, tookIn,
+        drawsFrom, drawReads, leftStorage, redirtied, rectangleBump, drawsNothing,
+        watchWrites, lastWrite, indexReads, tookIn, handed, readHanded,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing = createShares().of(0, options.backend), gone, ...caps
     } = options;
@@ -783,8 +788,8 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, lastWrite, indexReads, tookIn,
+        drawsFrom, drawReads, leftStorage, redirtied, rectangleBump, drawsNothing,
+        watchWrites, lastWrite, indexReads, tookIn, handed, readHanded,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
@@ -1318,6 +1323,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
             tookIn: services.tookIn,
+            handed: services.handed,
+            readHanded: services.readHanded,
             textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
             sharing: services.sharing,
@@ -2556,6 +2563,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         const none = spec.format === D3DFMT.NULL;
         const kept = storageFor(spec.usage, spec.pool);
         const texture = createTexture({
+            redirtied: services.redirtied,
             ...spec,
             count: ()=>textureCount(spec.pool, spec.usage, none ? 0 :
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
@@ -4765,6 +4773,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             const chain = levels || volumeLevelCount(width, height, depth);
             const texture = createVolumeTexture({
+                redirtied: services.redirtied,
                 width, height, depth, levels: chain, format, pool, usage,
                 count: ()=>textureCount(pool, usage,
                     chainBytes(format, width, height, depth, chain)),

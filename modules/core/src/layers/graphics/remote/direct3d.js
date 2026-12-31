@@ -137,6 +137,8 @@ export function recordedDirect3D(factory, services, transport){
             recording?.moved(buffer);
             recording?.claimAtEnd(address, length);
         },
+        redirtied: (/** @type {any} */ texture, /** @type {number} */ base)=>
+            recording?.redirtied(texture, base),
         // What the device writes there the played side is told of.
         guest: createPort(observed(memory, {
             writing: (address, length)=>recording?.writing(address, length),
@@ -201,6 +203,8 @@ export function playedDirect3D(factory, services){
         guest: memory.guest,
         watchWrites: memory.watch,
         tookIn: memory.tookIn,
+        handed: memory.handed,
+        readHanded: memory.readHanded,
         allocate: memory.allocate,
         free: memory.free,
         // The ramp reaches the display through the recorded device, which
