@@ -31,7 +31,7 @@ test('a module runs as the build writes it, and its places are the sources\'', (
     assert.notEqual(stdout, '', stderr);
     const [sum, text, said, name, at] = JSON.parse(stdout);
     assert.equal(sum, 4);
-    assert.match(text, /\$arguments\[0\]/);
+    assert.match(text, /a = \$list1\[0\], b = \$list1\[2\]/, 'a list taken apart by number');
     assert.deepEqual([said, name], ['shipped', 'kept']);
     assert.match(at, /a\.js:11:/);
 });
