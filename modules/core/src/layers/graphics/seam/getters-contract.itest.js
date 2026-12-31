@@ -1563,6 +1563,33 @@ test('an object let go of while bound is handed out again at the pointer it had'
     }
 });
 
+test('a surface handed out again after a Reset was refused is held once by the played device too',
+    async()=>{
+        for (const version of [D3D9, D3D8])
+        {
+            const [create] = setup(version);
+            const [depth] = acquire(version, 'depth');
+            const m = machine(version, { guestCode: true, recorded: await recordedRuns(1) });
+            const reset = (/** @type {number} */ side)=>{
+                m.put(version.present(side, side));
+                return m.call('device', 'Reset', [DATA]);
+            };
+            create.run(m);
+            depth.run(m);
+            createTexture(version, 'drawn').run(m);
+            m.release('depth');
+            assert.notEqual(reset(64), hex(D3D_OK), 'a target of the program\'s stands in its way');
+            m.call('device', 'BeginStateBlock', []);
+            depth.run(m);
+            m.release('drawn');
+            m.release('depth');
+            const said = m.divergences.length;
+            assert.equal(reset(32), hex(D3D_OK), version.dll);
+            assert.deepEqual(m.divergences.slice(said), [], `${version.dll}: the played device`
+                + ' holds nothing the program does not');
+        }
+    });
+
 /**
  * What each method without a routine, and not one the ring is nothing to (`apart.js`), has the
  * ring played for. A method in neither list is one nobody asked about: every call of it plays the
@@ -1649,7 +1676,7 @@ test('a device recorded for a graphics worker answers its getters as the device 
         for (const version of [D3D9, D3D8])
         {
             passed(version, gate(version, { guestCode: true,
-                recorded: await recordedRuns(SEEDS.length) }, SEEDS, 480, KNOWN));
+                recorded: await recordedRuns(SEEDS.length) }, SEEDS, LENGTH, KNOWN));
         }
     });
 
