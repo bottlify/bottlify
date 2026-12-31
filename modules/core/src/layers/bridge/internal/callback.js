@@ -57,6 +57,25 @@ export const LONG_CALL_CODE = Object.freeze([
 ]);
 
 
+/** What lies under a routine's arguments: on top of the stack once it returned as it should. */
+const STACK_MARK = 0xdcbaabcd;
+/**
+ * What a 32-bit routine a call goes on in returns to: the caller's registers and the call's own
+ * return. By the stack where the mark is on top, whatever became of EBP; by EBP where it is not,
+ * as after a window procedure that left its arguments. Windows forgives either, not both.
+ * `cmp [esp], STACK_MARK; jne off; add esp, 4; jmp on; off: lea esp, [ebp-12]; on: pop ebx;
+ * pop esi; pop edi; pop ebp; ret cleanup`.
+ *
+ * @param {number} cleanup
+ */
+const leaveCode = cleanup=>Uint8Array.of(0x81, 0x3c, 0x24, STACK_MARK & 0xff,
+    STACK_MARK >>> 8 & 0xff, STACK_MARK >>> 16 & 0xff, STACK_MARK >>> 24, 0x75, 0x05,
+    0x83, 0xc4, 0x04, 0xeb, 0x03, 0x8d, 0x65, 0xf4, 0x5b, 0x5e, 0x5f, 0x5d,
+    0xc2, cleanup & 0xff, cleanup >> 8);
+/** The registers a 32-bit routine is to keep, and Windows' callers of one give back where it did
+ * not: from the highest of `leaveCode`'s. */
+const KEPT = /** @type {const} */ (['ebp', 'edi', 'esi', 'ebx']);
+
 /** The quadwords a 64-bit frame always holds: four registers, the return, four homes, a spare.
  * An exception's walk knows such a call by where it returns (seh64.js `NESTED_REACH`). */
 const LONG_FRAME_SLOTS = 10;
@@ -86,8 +105,24 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      *
      * @type {((code: Uint8Array) => number) | null}
      */
-    let longCallPlacer = null;
+    let codePlacer = null;
+    /** Where each `leaveCode` is, by what it pops: 0 where there was no room.
+     * @type {Map<number, number>} */
+    const leaving = new Map();
+    /** @param {number} cleanup */
+    const leaveAt = cleanup=>{
+        let at = leaving.get(cleanup);
+        if (at === undefined)
+        {
+            at = codePlacer?.(leaveCode(cleanup)) ?? 0;
+            leaving.set(cleanup, at);
+        }
+        return at;
+    };
+    const longCallAt = ()=>longCallAddress ||=
+        (codePlacer?.(Uint8Array.from(LONG_CALL_CODE)) ?? 0) >>> 0;
     let calls = 0;
+    let goneOn = 0;
     let deepest = 0;
     let pending = 0;
     /** How often each host call suspended, by name: what keeps the run loop going to the
@@ -172,6 +207,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      * @param {any} thread
      * @returns {KeptList<{ name: string, restingStack: number, hostReturn: number,
      *     callerStack?: number, at?: number, entry?: any, soon?: boolean,
+     *     ebx?: number, esi?: number, edi?: number, ebp?: number,
      *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }>}
      */
     const hostCalls = thread=>(thread.hostCalls ??= new KeptList());
@@ -462,14 +498,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         // suspended call -- and the procedure returns into the park loop
         // once its call is answered, with nothing to say for itself.
         const long = cpu.bits() === 64;
-        if (long && longCallAddress === 0)
+        if (long && longCallAt() === 0)
         {
-            longCallAddress = (longCallPlacer?.(Uint8Array.from(LONG_CALL_CODE)) ?? 0) >>> 0;
-            if (longCallAddress === 0)
-            {
-                throw new Error(`bridge: ${by} called the guest back in a 64-bit process,`
-                    + ' which has nowhere to start a callback');
-            }
+            throw new Error(`bridge: ${by} called the guest back in a 64-bit process,`
+                + ' which has nowhere to start a callback');
         }
         const frameBase = long ? longFrame(resting, args, entry)
             : resting - 4 * (args.length + 2);
@@ -585,21 +617,67 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         sentinel: ()=>sentinelId,
 
         /**
-         * Who places `LONG_CALL_CODE`, which a 64-bit process's callbacks start
-         * at: this layer has no guest memory of its own to put code in.
+         * Who places the few guest instructions callbacks start at and go on by: this
+         * layer has no guest memory of its own to put code in.
          *
          * @param {(code: Uint8Array) => number} place  Writes the code into
          *     executable guest memory and answers its address, zero for none.
          */
-        placeLongCall(place){
-            longCallPlacer = place;
+        placeCode(place){
+            codePlacer = place;
+        },
+
+        /** Whether a call that pops `cleanup` bytes can go on in guest code. @param {number} cleanup */
+        goesOn: cleanup=>(cpu.bits() === 64 ? longCallAt() : leaveAt(cleanup)) !== 0,
+
+        /**
+         * The host call the thread is making goes on in a guest routine, in its slice: the
+         * routine finds `args`, at most four, and what it answers is the call's answer. No
+         * frame is kept of it, as the host has nothing left to do for the call.
+         *
+         * @param {any} thread @param {string} by @param {number} stack  Where the call's
+         *     return address is. @param {number} cleanup @param {number} entry
+         * @param {ArrayLike<number | bigint>} args
+         */
+        goOn(thread, by, stack, cleanup, entry, args){
+            calls++;
+            goneOn++;
+            noteStarted(entry, by, thread?.name ?? '-');
+            if (cpu.bits() === 64)
+            {
+                // Popped off again by the call code, which leaves the return address on top.
+                const at = stack - 40;
+                quad(at, entry);
+                for (let index = 0; index < 4; index++)
+                {
+                    quad(at + 8 + index * 8, args[index] ?? 0);
+                }
+                cpu.setStackPointer(at);
+                cpu.writeReg32('eip', longCallAt());
+                return;
+            }
+            let at = stack;
+            for (const name of KEPT)
+            {
+                memory.writeU32(at -= 4, cpu.readReg32(name) >>> 0);
+            }
+            cpu.writeReg32('ebp', stack - 4);
+            memory.writeU32(at -= 4, STACK_MARK);
+            for (let index = args.length - 1; index >= 0; index--)
+            {
+                memory.writeU32(at -= 4, Number(args[index]) >>> 0);
+            }
+            memory.writeU32(at -= 4, leaveAt(cleanup));
+            cpu.setStackPointer(at);
+            cpu.writeReg32('eip', entry);
         },
 
         /**
          * The suspended call owns its return frame until the thread resumes.
          * @param {any} thread
          * @param {{ name: string, restingStack: number, hostReturn: number, callerStack?: number,
-         *     at?: number, entry?: any, soon?: boolean }} call  `callerStack`: where the return
+         *     at?: number, entry?: any, soon?: boolean, ebx?: number, esi?: number,
+         *     edi?: number, ebp?: number }} call  `callerStack`: where the return
          *     address is; `soon`: whether its answer may come in microtasks
          */
         suspended(thread, call){
@@ -633,6 +711,13 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // the wait on the frame itself so a nested call has its own stamp.
             call.soon = call.entry?.answeredElsewhere !== true;
             call.at = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? Date.now() : 0;
+            if (cpu.bits() === 32)
+            {
+                for (const name of KEPT)
+                {
+                    call[name] = cpu.readReg32(name) | 0;
+                }
+            }
             hostCalls(thread).push(call);
         },
 
@@ -835,6 +920,17 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             {
                 suspended.pop();
                 pending--;
+            }
+            const made = suspended.last();
+            if (made?.ebp !== undefined && cpu.bits() === 32)
+            {
+                for (const name of KEPT)
+                {
+                    if ((cpu.readReg32(name) | 0) !== made[name])
+                    {
+                        cpu.writeReg32(name, /** @type {number} */ (made[name]));
+                    }
+                }
             }
             // Back inside whatever host call was waiting for it, which has not
             // answered yet: nothing for this thread to run until it does.
@@ -1057,6 +1153,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
 
         diagnostics: ()=>({
             callbacks: calls,
+            // Those a call went on in, which the host waited for none of.
+            goneOn,
             deepestCallback: deepest,
             suspended: pending,
             // Every call that suspended over the run, by name: the turns the run loop

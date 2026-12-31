@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LOCALES, lcidOfName, localeByLcid, localeByName } from './locales.js';
+import { locales, lcidOfName, localeByLcid, localeByName } from './locales.js';
 import { LCTYPE, localeValues } from './locale-data.js';
 
 test('an LCID names its locale and its pages; a neutral one stands for its default locale', ()=>{
@@ -40,9 +40,9 @@ test('a name finds its locale in any case; LocaleNameToLCID\'s LCID for it', ()=
 });
 
 test('every locale has one LCID and one name', ()=>{
-    assert.equal(new Set(LOCALES.map(locale=>locale.lcid)).size, LOCALES.length);
-    assert.equal(new Set(LOCALES.map(locale=>locale.name.toLowerCase())).size, LOCALES.length);
-    assert.ok(LOCALES.every(locale=>localeByLcid(locale.specific)?.neutral === false));
+    assert.equal(new Set(locales().map(locale=>locale.lcid)).size, locales().length);
+    assert.equal(new Set(locales().map(locale=>locale.name.toLowerCase())).size, locales().length);
+    assert.ok(locales().every(locale=>localeByLcid(locale.specific)?.neutral === false));
 });
 
 test('date pictures strip every direction mark from literal separators', t=>{

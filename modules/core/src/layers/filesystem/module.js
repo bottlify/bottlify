@@ -986,6 +986,13 @@ export function createFilesystemModule(){
                 },
 
                 /**
+                 * The device a path names, if it names one: `resolve` for that alone.
+                 *
+                 * @param {string} path @returns {string | null}
+                 */
+                deviceOf: path=>(live() ? resolveInView(path).device ?? null : null),
+
+                /**
                  * Resolves a path without touching the volume. This is what a
                  * caller uses to find out that a path names a device before it
                  * tries to open a file by that name.
@@ -1071,13 +1078,14 @@ export function createFilesystemModule(){
                 },
 
                 /** @param {string} path @returns {any} */
-                stat(path){
+                stat(path, into = undefined){
                     if (!live())
                     {
                         return null;
                     }
                     const { tree, drive, components } = locate(path);
-                    const entry = tree.stat(components);
+                    const entry = into && tree.look ? tree.look(components, into)
+                        : tree.stat(components);
                     return entry && onVolume(entry, drive, components, undefined, path);
                 },
 

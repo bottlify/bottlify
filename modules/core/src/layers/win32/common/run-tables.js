@@ -68,13 +68,23 @@ export function runTables(space){
          * @returns {RunTable<A>}
          */
         table(key, Type, make){
+            /** The last body's own words: a view for each read weighed in Safari as the whole
+             * memory. @type {Uint8Array | null} */
+            let of = null;
+            /** @type {A | null} */
+            let words = null;
             return {
                 read(reader){
                     let found = false;
                     const answer = space.with(key, body=>{
                         found = true;
-                        return reader(new Type(body.buffer, body.byteOffset,
-                            body.byteLength / Type.BYTES_PER_ELEMENT));
+                        if (words === null || body !== of)
+                        {
+                            of = body;
+                            words = new Type(body.buffer, body.byteOffset,
+                                body.byteLength / Type.BYTES_PER_ELEMENT);
+                        }
+                        return reader(words);
                     });
                     if (found)
                     {

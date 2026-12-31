@@ -105,6 +105,7 @@ function stubHost(){
         },
         bridge: {
             callerThread: ()=>apis.kernel.currentThread(),
+            placeCode: ()=>{},
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},

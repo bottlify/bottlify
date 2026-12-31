@@ -11,7 +11,7 @@
 
 import { englishNames } from '../kernel32/locale-data.js';
 import { ANSI_PAGE, OEM_PAGE } from '../kernel32/locale.js';
-import { localeByName, LOCALES } from '../kernel32/locales.js';
+import { localeByName, locales } from '../kernel32/locales.js';
 
 /** @typedef {{ name: string, lcid: number, page: number }} NamedLocale  `name`: as answered. */
 
@@ -63,7 +63,7 @@ function localeOf(language, country){
         return localeByName(spoken);
     }
     // In LCID order a language's default country is the first.
-    for (const locale of LOCALES)
+    for (const locale of locales())
     {
         if (!locale.neutral && speaks(locale, language, spoken, country === undefined)
             && (country === undefined || isIn(locale, country, region)))

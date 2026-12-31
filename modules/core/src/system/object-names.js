@@ -172,6 +172,8 @@ export class RunNames extends Map {
     #directory = null;
     /** Each name by its number, while a link asks by it. @type {KeyedRows | null} */
     #numbered = null;
+    /** What each object is named by, the first where it has several. @type {Map<any, Named>} */
+    #named = new Map();
     #readers = 0;
     #next = 1;
 
@@ -245,6 +247,10 @@ export class RunNames extends Map {
         entry.id = this.#next++;
         entry.name = name;
         this.#show(entry);
+        if (!this.#named.has(entry.object))
+        {
+            this.#named.set(entry.object, entry);
+        }
         return super.set(name, entry);
     }
 
@@ -256,7 +262,27 @@ export class RunNames extends Map {
             this.#numbered?.remove(/** @type {number} */ (entry.id));
             this.#directory?.remove(name);
         }
-        return super.delete(name);
+        const gone = super.delete(name); // cold: a name goes with its last handle
+        if (entry && this.#named.get(entry.object) === entry)
+        {
+            this.#named.delete(entry.object); // cold: the same
+            // cold: the same; another name of the object's is rare
+            for (const other of this.values())
+            {
+                if (other.object === entry.object)
+                {
+                    this.#named.set(other.object, other);
+                    break;
+                }
+            }
+        }
+        return gone;
+    }
+
+    /** What stands for an object: asked at every handle closed, most of them of no name.
+     * @param {any} object @returns {Named | null} */
+    of(object){
+        return this.#named.get(object) ?? null;
     }
 
     clear(){

@@ -233,7 +233,7 @@ export async function layerAt(base, { bits = 64, root = ROOT, machine = WIDEST }
             useHeap: ()=>{},
             publishInterface: ()=>0,
             label: ()=>{},
-            placeLongCall: ()=>{},
+            placeCode: ()=>{},
             onGuestFault: ()=>{},
             callerThread: ()=>thread,
             callGuest: ()=>new Promise(()=>{}),

@@ -2333,7 +2333,7 @@ test('CreateFile hands the volume the write sharing it was asked for', ()=>{
     const asked = [];
     const open = files.open.bind(files);
     files.open = (/** @type {string} */ path, /** @type {any} */ mode)=>{
-        asked.push(mode);
+        asked.push({ ...mode });
         return open(path, mode);
     };
     fns.CreateFileA.handler(

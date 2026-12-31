@@ -104,8 +104,8 @@ export function createSystemModules(host){
      * @param {string} library @param {string} exported @param {any} fn
      */
     const trapExport = (library, exported, fn)=>{
-        const systemCall = !long && !fn.guest && library.toLowerCase() === 'ntdll.dll'
-            && /^(Nt|Zw)[A-Z]/.test(exported);
+        const systemCall = !long && !fn.guest && /^(Nt|Zw)[A-Z]/.test(exported)
+            && library.toLowerCase() === 'ntdll.dll';
         const target = (fn.guest && (!long || fn.guestLong)
             ? fn.guest({
                 /** @param {string} label @param {any} trap */
@@ -138,20 +138,24 @@ export function createSystemModules(host){
         // a different function, silently.
         /** @type {Record<number, string>} */
         const byOrdinal = ordinalsOf[name] ?? {};
-        const declared = new Map(Object.entries(byOrdinal)
-            .map(([ordinal, exported])=>[exported, Number(ordinal)]));
-        return Object.entries(table).filter(([exported, fn])=>{
+        /** @type {Map<string, number>} */
+        const declared = new Map();
+        for (const ordinal in byOrdinal)
+        {
+            declared.set(byOrdinal[ordinal], Number(ordinal));
+        }
+        // One pass and no list between: a process has some ten thousand exports.
+        /** @type {any[]} */
+        const exports = [];
+        for (const exported in table)
+        {
+            const fn = table[exported];
             // Guest code that places its x86-64 itself (`guestLong`) runs there too.
-            const runs = !long || fn.long || fn.handler || fn.data || (fn.guest && fn.guestLong);
-            if (!runs)
+            if (long && !fn.long && !fn.handler && !fn.data && !(fn.guest && fn.guestLong))
             {
                 left(`${name}!${exported}`);
+                continue;
             }
-            return runs;
-        }).map(([exported, fn])=>({
-            name: exported,
-            ordinal: declared.get(exported),
-            ...host.offers?.(name, exported) === false ? { unlisted: true } : {},
             // An export is a function that is code of its own, a variable the
             // program reads through its address, a trap into the host, or
             // guest code that decides for itself when to trap: the builder
@@ -164,12 +168,20 @@ export function createSystemModules(host){
             // runs its x86-64 there (`long`), where the build made any, and
             // is a trap into its host handler where it did not.
             // A long export's pointers are its own: its code lays them out apart.
-            ...long && fn.long || fn.code && !(long && fn.handler)
+            /** @type {any} */
+            const made = long && fn.long || fn.code && !(long && fn.handler)
                 ? codeExport(long && fn.long ? longOf(fn) : fn, name, exported)
-                : fn.data ? {
-                    data: fn.data(), pointers: fn.pointers, entry: fn.entry,
-                } : trapExport(name, exported, fn),
-        }));
+                : fn.data ? { data: fn.data(), pointers: fn.pointers, entry: fn.entry }
+                    : trapExport(name, exported, fn);
+            made.name = exported;
+            made.ordinal = declared.get(exported);
+            if (host.offers?.(name, exported) === false)
+            {
+                made.unlisted = true;
+            }
+            exports.push(made);
+        }
+        return exports;
     };
 
     /**

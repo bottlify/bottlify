@@ -15,9 +15,10 @@
  *
  * What is there already is in `garbage-forms-baseline.json`, by file, function and form, and only
  * shrinks: `--write` takes off what is gone; `--anew` makes it anew, for a merge of others' code.
- * Let be: a module's own statements, those of a function that makes the engine's parts or tells
- * of them (`COLD`), what is thrown, a line with `cold: <why>` in a comment on it or above it, and
- * a module whose opening comment says it: one made only to answer a report.
+ * Let be: a module's own statements, those of a function that makes the engine's parts or tells of
+ * them (`COLD`), what is handed to `once` (`system/once.js`), what is thrown, a line with `cold:
+ * <why>` in a comment on it or above it, and a module whose opening comment says it: one made only
+ * to answer a report.
  *
  *     node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list [PATH-PIECE]]
  */
@@ -148,8 +149,9 @@ export function garbageForms(source, types){
     /**
      * @param {ts.Node} node @param {string | null} owner  the function it is in, null where what
      *     is made there is let be
+     * @param {boolean} [single]  inside what `once` runs, and what that hands over as it runs
      */
-    const visit = (node, owner)=>{
+    const visit = (node, owner, single = false)=>{
         if (ts.isThrowStatement(node))
         {
             return;
@@ -157,7 +159,11 @@ export function garbageForms(source, types){
         if (ts.isFunctionLike(node))
         {
             const name = nameOf(node);
-            const own = COLD.test(name) ? null : name;
+            const handedTo = ts.isCallExpression(node.parent) && node.parent.expression !== node
+                ? node.parent.expression : null;
+            const runsOnce = handedTo !== null
+                && (single || ts.isIdentifier(handedTo) && handedTo.text === 'once');
+            const own = runsOnce || COLD.test(name) ? null : name;
             for (const parameter of node.parameters)
             {
                 if (own !== null && EMPTY(parameter.initializer))
@@ -170,7 +176,7 @@ export function garbageForms(source, types){
             {
                 answered(body, own);
             }
-            ts.forEachChild(node, child=>visit(child, own));
+            ts.forEachChild(node, child=>visit(child, own, runsOnce));
             return;
         }
         if (owner !== null)
@@ -209,7 +215,7 @@ export function garbageForms(source, types){
                 called(node, owner);
             }
         }
-        ts.forEachChild(node, child=>visit(child, owner));
+        ts.forEachChild(node, child=>visit(child, owner, single));
     };
     visit(source, null);
     return found.sort((a, b)=>a.line - b.line);

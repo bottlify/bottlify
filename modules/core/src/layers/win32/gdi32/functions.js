@@ -2533,7 +2533,7 @@ export function createGdiFunctions(host){
         {
             const pixels = /** @type {Uint8Array} */ (attributes.pixels);
             return { size,
-                readInto: (address, length)=>guest.setBytes(address, pixels.subarray(0, length)),
+                readInto: (address, length)=>guest.setBytes(address, pixels, 0, length),
                 writeFrom: (address, length)=>guest.snapshot(address, length, pixels) };
         }
         if ((attributes.section >>> 0) === 0)

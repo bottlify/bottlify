@@ -417,6 +417,7 @@ async function build(){
             // a fault stays the error it is, which this counts as allowed.
             onGuestFault: ()=>{},
             callerThread: ()=>thread,
+            placeCode: ()=>{},
             callGuest: ()=>new Promise(()=>{}),
             /** @param {unknown} _ @param {() => unknown} fn */
             answering: (_, fn)=>fn(),

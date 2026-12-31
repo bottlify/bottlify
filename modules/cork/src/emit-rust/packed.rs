@@ -200,7 +200,7 @@ impl Emitter<'_> {
                     if k & 4 == base { base + (how as usize >> (2 * (k & 3)) & 3) } else { k }
                 }));
             }
-            MASKMOVDQU if one.segmented => {
+            MASKMOVDQU if one.segment.is_some() => {
                 self.refuse(Refused::NoLowering);
                 return;
             }

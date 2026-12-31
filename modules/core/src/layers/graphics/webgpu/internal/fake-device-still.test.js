@@ -152,3 +152,31 @@ test('a texture read in the pass that draws into it is refused with both views n
     assert.match(refused(texture.createView(), level(1)), new RegExp('"one".* Drawn into: all of 1'
         + ' level from 1, layer 0, rgba8unorm; read at 4: all of 3 levels from 0, layer 0'));
 });
+
+test('a group binds what its entries named as it was made, the list filled again after', ()=>{
+    for (const options of [{}, { quiet: true, empty: true }])
+    {
+        const { device, queue, errors } = createFakeDevice(options);
+        const made = (/** @type {string} */ label)=>device.createTexture({ label,
+            size: { width: 8, height: 8 }, format: 'rgba8unorm', usage: 0x14, mipLevelCount: 1 });
+        const target = made('target').createView();
+        const layout = device.createBindGroupLayout({ entries: [
+            { binding: 0, visibility: 2, texture: {} }] });
+        // One list and one entry for every group, as the backend has.
+        const entry = { binding: 0, resource: made('read').createView() };
+        const asked = { layout, entries: [entry] };
+        const first = device.createBindGroup(asked);
+        entry.resource = target;
+        const second = device.createBindGroup(asked);
+        const refused = [first, second].map(group=>{
+            const encoder = device.createCommandEncoder();
+            const pass = encoder.beginRenderPass({ colorAttachments: [
+                { view: target, loadOp: 'load', storeOp: 'store' }] });
+            pass.setBindGroup(0, group);
+            pass.end();
+            queue.submit([encoder.finish()]);
+            return errors.splice(0).length > 0;
+        });
+        assert.deepEqual(refused, [false, true], JSON.stringify(options));
+    }
+});

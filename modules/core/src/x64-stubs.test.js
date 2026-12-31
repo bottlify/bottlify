@@ -389,7 +389,7 @@ test('a callback in a 64-bit process enters its routine in the x64 convention', 
         reserveTrap: ()=>({ id: 1, address: sentinel }),
     });
     callbacks.reserve();
-    callbacks.placeLongCall(bytes=>{
+    callbacks.placeCode(bytes=>{
         placed.push(bytes);
         memory.place(code, bytes);
         return code;
