@@ -24,11 +24,19 @@ function worker(){
         return texture;
     } };
     class OffscreenCanvas {
-        width = 640;
-        height = 480;
+        /** @param {number} [width] @param {number} [height] */
+        constructor(width = 640, height = 480){
+            this.width = width;
+            this.height = height;
+        }
+
         /** @param {string} kind */
         getContext(kind){
             return `the browser's own ${kind}`;
+        }
+
+        transferToImageBitmap(){
+            return `a picture ${this.width} wide`;
         }
     }
     const globals = { OffscreenCanvas, WeakMap };
@@ -51,4 +59,11 @@ test('a WebGPU context hands out one texture of the canvas\'s size until that ch
 test('any other context is the browser\'s, and a thread with no canvas is left alone', ()=>{
     assert.equal(worker().canvas.getContext('2d'), 'the browser\'s own 2d');
     assert.doesNotThrow(()=>runInNewContext(CANVAS_ON_TEXTURE, {}));
+});
+
+test('a picture of such a canvas is of one pixel, another\'s is its own', ()=>{
+    const { canvas } = worker();
+    assert.equal(canvas.transferToImageBitmap(), 'a picture 640 wide');
+    canvas.getContext('webgpu');
+    assert.equal(canvas.transferToImageBitmap(), 'a picture 1 wide');
 });
