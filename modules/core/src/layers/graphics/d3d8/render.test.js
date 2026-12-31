@@ -2477,6 +2477,56 @@ test('recorded: an indexed strip WebGPU would cut, or one flat-shaded, is still 
     }
 });
 
+test('a texture and buffers only a state block keeps are drawn with again, and go with the block',
+    async()=>{
+        const h = harness();
+        const { device, gpu } = h;
+        const make = (/** @type {(out: any) => number} */ how)=>{
+            const out = {};
+            assert.equal(how(out), D3D_OK);
+            return /** @type {any} */ (Object.values(out)[0]);
+        };
+        const vertices = make(out=>device.CreateVertexBuffer(80, 0, FVF_QUAD,
+            D3DPOOL.MANAGED, out));
+        const texture = make(out=>device.CreateTexture(16, 16, 1, 0, D3DFMT.A8R8G8B8,
+            D3DPOOL.MANAGED, out));
+        const draw = async()=>{
+            assert.equal(device.BeginScene(), D3D_OK);
+            assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+            assert.equal(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1), D3D_OK);
+            assert.equal(device.EndScene(), D3D_OK);
+            await h.present();
+        };
+        const gone = ()=>gpu.of('createTexture').map((/** @type {any} */ call)=>call.texture)
+            .filter((/** @type {any} */ one)=>one?.descriptor.size.width === 16
+                && one.destroyed).length;
+        assert.equal(device.SetStreamSource(0, vertices, 20), D3D_OK);
+        assert.equal(device.SetTexture(0, texture), D3D_OK);
+        await draw();
+        const block = make(out=>device.CreateStateBlock(1, out));
+        assert.equal(device.SetTexture(0, null), D3D_OK);
+        assert.equal(device.SetStreamSource(0, null, 0), D3D_OK);
+        assert.equal(texture.release(), 0);
+        assert.equal(vertices.release(), 0);
+        for (let frame = 0; frame < 4; frame++)
+        {
+            await h.present();
+        }
+        assert.equal(gone(), 0, 'the block keeps it');
+        assert.equal(device.ApplyStateBlock(block), D3D_OK);
+        const before = gpu.of('draw').length;
+        await draw();
+        assert.equal(gpu.of('draw').length, before + 1);
+        assert.deepEqual(gpu.errors, []);
+        assert.equal(device.DeleteStateBlock(block), D3D_OK);
+        await h.present();
+        assert.equal(gone(), 0, 'bound on its stage');
+        assert.equal(device.SetTexture(0, null), D3D_OK);
+        await h.present();
+        await h.present();
+        assert.equal(gone(), 1);
+    });
+
 test('recorded: a fan drawn from user memory is expanded, and unbinds stream zero', async()=>{
     const h = harness();
     const { device, gpu } = h;
