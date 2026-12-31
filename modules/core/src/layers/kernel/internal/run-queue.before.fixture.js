@@ -8,7 +8,8 @@
  * The run queue as it was: every thread ever made in one list, walked at each question. What
  * `run-queue.js` answers is held to this, by whole schedulers run on both. Of the order it
  * keeps, one thing differs from then: a thread that ended is taken out of the list, where it
- * stood in the way of those coming back to the front (`toFront`).
+ * stood in the way of those coming back to the front (`toFront`). And one is new: whose call
+ * the host answered first (`answeredBefore`).
  */
 
 import { KeptList } from '../../../system/kept-list.js';
@@ -26,6 +27,10 @@ const listOf = threads=>{
 export function createWalkedQueue(rowOf, had){
     /** @type {any[]} */
     const threads = [];
+    /** Those the host has not answered, and the others by when it last did. @type {Set<any>} */
+    const asking = new Set();
+    /** @type {any[]} */
+    const answered = [];
     const live = ()=>threads.filter(thread=>thread.state !== ThreadState.TERMINATED);
     /** @param {any} thread */
     const isAway = thread=>thread.awaitingHost === true || thread.suspendCount > 0;
@@ -53,7 +58,19 @@ export function createWalkedQueue(rowOf, had){
                 && thread.suspendCount > 0 && thread.state === ThreadState.READY));
         },
         join(thread){ threads.push(thread); },
-        changed(){},
+        changed(thread, field, value){
+            if (field !== 'awaitingHost' || (value === true) === asking.has(thread))
+            {
+                return;
+            }
+            if (value === true)
+            {
+                asking.add(thread);
+                return;
+            }
+            asking.delete(thread);
+            answered.splice(0, answered.length, ...answered.filter(one=>one !== thread), thread);
+        },
         resumed(thread, yes){ thread.resumedSinceRan = yes; },
         ready: ()=>threads.filter(isReady).length,
         standing: ()=>threads.filter(thread=>thread.state === ThreadState.READY).length,
@@ -62,6 +79,7 @@ export function createWalkedQueue(rowOf, had){
         takesPart,
         state: thread=>thread.state,
         isHeld: thread=>thread.state !== ThreadState.TERMINATED && thread.awaitingHost === true,
+        answeredBefore: (one, other)=>answered.indexOf(one) < answered.indexOf(other),
         mask: thread=>(thread.state === ThreadState.TERMINATED ? undefined : thread.affinityMask),
         level: thread=>absolutePriority(thread.priority),
         named: id=>live().find(thread=>thread.id === id) ?? null,

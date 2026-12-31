@@ -261,6 +261,16 @@ export function createSharing(){
 /** Most files a process holds open at once. */
 const OPEN_FILE_LIMIT = 4096;
 
+/** What an open may do or lets others do, all eight there are: each is shared by the handles that
+ * have it, and changed by none. */
+const FLAGS = Array.from({ length: 8 }, (_, mask)=>Object.freeze({
+    read: !!(mask & 1), write: !!(mask & 2), delete: !!(mask & 4),
+}));
+
+/** @param {boolean} read @param {boolean} write @param {boolean} remove */
+export const flagsOf = (read, write, remove)=>FLAGS[(read ? 1 : 0) | (write ? 2 : 0)
+    | (remove ? 4 : 0)];
+
 /**
  * Builds the table of open files.
  *
@@ -396,8 +406,8 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
             // A section rides on an open already admitted: its own terms are
             // recorded, not settled.
             const section = request.section ? SECTION_TERMS[request.section] : null;
-            const own = { read: !!access.read, write: !!access.write, delete: !!access.delete };
-            const shared = { read: !!share.read, write: !!share.write, delete: !!share.delete };
+            const own = flagsOf(!!access.read, !!access.write, !!access.delete);
+            const shared = flagsOf(!!share.read, !!share.write, !!share.delete);
             const token = sharing.admit({ key, path: existing?.path ?? components.join('\\'),
                 access: section?.access ?? own, share: section?.share ?? shared,
                 inherited: section !== null || request.inherited === true });

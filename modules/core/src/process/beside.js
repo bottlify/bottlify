@@ -135,6 +135,8 @@ export function processesBeside(deps){
                 /** @param {string | string[]} [wanted] */
                 figures: (wanted = '')=>figuresOf(wanted, facade),
                 accounts: ()=>own().accounts(),
+                /** @param {number} [limit] */
+                work: limit=>own().work(limit),
                 // `diagnostics` answers for this process alone, and an
                 // installer's work is often in a child its launcher started:
                 // the run's processes, and any one's tables by its id.
@@ -478,6 +480,7 @@ export function processesBeside(deps){
                 diagnostics: async(/** @type {boolean} */ whole)=>
                     withLink(await report('diagnostics', [whole])),
                 ask: ()=>report('accounts', []),
+                work: ()=>report('work', []),
                 counters: ()=>(held.tables ? countersAt(held.tables, options.run.memory) : null),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     report('read', [address, length]),

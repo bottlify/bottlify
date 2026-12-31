@@ -61,9 +61,14 @@ export const D3DX_FROM_FILE = 0xfffffffd;
 const D3DPOOL_DEFAULT = 0;
 const D3DPOOL_MANAGED = 1;
 const D3DPOOL_SYSTEMMEM = 2;
+const D3DUSAGE_RENDERTARGET = 0x1;
 const D3DUSAGE_DYNAMIC = 0x200;
+const D3DTEXF_NONE = 0;
 const RT_BITMAP = 2;
 const RT_RCDATA = 10;
+
+/** What of a surface is read or written; `drawn`: it is a render target of the default pool.
+ * @typedef {{ format: number, width: number, height: number, drawn?: boolean }} SurfaceArea */
 
 /**
  * @typedef {Object} TextureHost
@@ -951,12 +956,16 @@ export function createTextureLoader(host){
      * @param {string} api
      * @param {number} dest @param {number} destRect @param {number} colorKey
      * @param {(method: GuestMethod, scratch: number)
-     *     => Promise<number | { format: number, width: number, height: number }>} sourceArea
-     * @param {(area: { format: number, width: number, height: number }, method: GuestMethod,
+     *     => Promise<number | SurfaceArea>} sourceArea
+     * @param {(area: SurfaceArea, method: GuestMethod,
      *     scratch: number, copy: boolean) => Promise<number | Uint8Array>} readSource
+     * @param {(method: GuestMethod) => Promise<number>} [copyOnDevice]  asked of a copy as it is
+     *     between two render targets
      * @returns {Promise<number>}
      */
-    const intoSurface = async(work, api, dest, destRect, colorKey, sourceArea, readSource)=>{
+    const intoSurface = async(work, api, dest, destRect, colorKey, sourceArea, readSource,
+        copyOnDevice)=>
+    {
         const thread = host.currentThread?.();
         // As for `upload`: the call into the guest goes below this one once it is in flight.
         await null;
@@ -990,6 +999,11 @@ export function createTextureLoader(host){
                     + ` format ${from.format} ${from.width}x${from.height} into format`
                     + ` ${to.format} ${to.width}x${to.height} is not a copy this loader makes`);
                 return D3DERR_INVALIDCALL;
+            }
+            if (copyOnDevice && copied && from.drawn && to.drawn
+                && await copyOnDevice(method) === D3D_OK)
+            {
+                return D3D_OK;
             }
             const packed = await readSource(from, method, scratch, copied);
             if (typeof packed === 'number')
@@ -1044,6 +1058,38 @@ export function createTextureLoader(host){
         finally
         {
             heap.free(scratch);
+        }
+    };
+
+    /**
+     * What `use` answers with a surface's device, held for it.
+     *
+     * @param {GuestMethod} method @param {number} surface
+     * @param {(device: number) => Promise<number>} use
+     * @returns {Promise<number>}
+     */
+    const onDeviceOf = async(method, surface, use)=>{
+        const heap = /** @type {NonNullable<TextureHost['heap']>} */ (host.heap);
+        const room = heap.allocate(POINTER_BYTES);
+        if (room === 0)
+        {
+            return E_OUTOFMEMORY;
+        }
+        guest.setPtr(room, 0);
+        const answer = await method(surface, SURFACE.GetDevice, [room]);
+        const device = answer === D3D_OK ? guest.ptr(room) : 0;
+        heap.free(room);
+        if (device === 0)
+        {
+            return answer === D3D_OK ? D3DERR_INVALIDCALL : answer;
+        }
+        try
+        {
+            return await use(device);
+        }
+        finally
+        {
+            await method(device, UNKNOWN_RELEASE, []);
         }
     };
 
@@ -1185,7 +1231,7 @@ export function createTextureLoader(host){
 
     /**
      * A surface's format and the size of a rectangle of it, the whole surface
-     * for a null one.
+     * for a null one, and whether it is a render target of the default pool.
      *
      * @param {GuestMethod} method @param {number} scratch
      * @param {number} surface @param {number} rect
@@ -1197,17 +1243,20 @@ export function createTextureLoader(host){
             return answer;
         }
         const format = guest.u32(scratch);
+        const drawn = (guest.u32(scratch + 8) & D3DUSAGE_RENDERTARGET) !== 0
+            && guest.u32(scratch + 12) === D3DPOOL_DEFAULT;
         const [left, top, right, bottom] = rect === 0
             ? [0, 0, guest.u32(scratch + 24), guest.u32(scratch + 28)]
             : [0, 4, 8, 12].map(at=>guest.u32(rect + at));
-        return { format, width: right - left, height: bottom - top };
+        return { format, width: right - left, height: bottom - top, drawn };
     };
 
     /**
-     * The source's rectangle is read through its lock, brought to the
-     * destination's format and the size of its rectangle, and written through
-     * the destination's lock. A surface that cannot be locked - a render target in the default
-     * pool - is copied to one that can (`readThroughCopy`), as D3DX does.
+     * The source's rectangle is read through its lock, brought to the destination's format and
+     * size, and written through the destination's lock. A render target of the default pool is
+     * copied to a surface that locks (`readThroughCopy`), as D3DX does, with no lock tried first,
+     * which waits for all that is drawn; one such to another, unchanged, is the device's to copy:
+     * Dead Space's back buffer every frame, 2 MB read back and sent again.
      *
      * @param {number[]} args
      * @returns {number | Promise<number>}
@@ -1223,8 +1272,9 @@ export function createTextureLoader(host){
             (method, scratch)=>surfaceArea(method, scratch, source, sourceRect),
             async(from, method, scratch, copy)=>{
                 const locked = scratch + SURFACE_DESC_BYTES;
-                const answer = await method(source, SURFACE.LockRect,
+                const lock = ()=>method(source, SURFACE.LockRect,
                     [locked, sourceRect, D3DLOCK_READONLY]);
+                let answer = from.drawn ? D3DERR_INVALIDCALL : await lock();
                 const rows = ()=>{
                     const { pitch, bits } = lockedRect(locked);
                     return readLevel(guest, work, bits, pitch, from, copy);
@@ -1236,9 +1286,18 @@ export function createTextureLoader(host){
                     const through = await readThroughCopy(method, source, sourceRect, scratch, ()=>{
                         bytes = rows();
                     });
-                    through === D3D_OK || host.divergence?.(api, `the source would not lock`
-                        + ` (0x${answer.toString(16)}) nor be copied (0x${through.toString(16)})`);
-                    return bytes;
+                    if (through === D3D_OK)
+                    {
+                        return bytes;
+                    }
+                    answer = from.drawn ? await lock() : answer;
+                    if (answer !== D3D_OK)
+                    {
+                        host.divergence?.(api, `the source would not lock`
+                            + ` (0x${answer.toString(16)}) nor be copied`
+                            + ` (0x${through.toString(16)})`);
+                        return answer;
+                    }
                 }
                 try
                 {
@@ -1248,7 +1307,8 @@ export function createTextureLoader(host){
                 {
                     await method(source, SURFACE.UnlockRect, []);
                 }
-            }));
+            }, method=>onDeviceOf(method, source, device=>method(device, DEVICE.StretchRect,
+                [source, sourceRect, dest, destRect, D3DTEXF_NONE]))));
     };
 
     /**

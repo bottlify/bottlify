@@ -2423,7 +2423,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /**
-     * One surface on both sides, which the GPU cannot draw from into itself.
+     * One surface on both sides, which the GPU cannot draw from into itself: no stretch is made.
      * Two levels or faces of one texture are two subresources, which a pass
      * reads one of and draws into the other: XNA resolves a target with a
      * chain by stretching each level into the next.
@@ -2441,7 +2441,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     const copiedElsewhere = (source, destination)=>
         (services.renderedElsewhere === true || services.drawsNothing === true)
-        && drawnOnGpu(source) && drawnOnGpu(destination) && !oneTexture(source, destination);
+        && drawnOnGpu(source) && drawnOnGpu(destination);
 
     /**
      * A surface that lives on the GPU: what was drawn into it is not in the

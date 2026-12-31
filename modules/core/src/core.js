@@ -11,6 +11,39 @@ import { LAYER_NAMES, bringLayers } from './layers/index.js';
 import { normalizeConfig } from './system/config.js';
 
 /**
+ * Whether a report wanted a page that is not in memory: it reads what is there alone (the cpu
+ * layer's `look`).
+ *
+ * @param {unknown} e
+ */
+const wantsMemory = e=>/** @type {any} */ (e)?.name === 'NotInMemory';
+/**
+ * The figures `names` of a layer. A layer gives one that reads the program's memory as a getter:
+ * where its page is out it is left out and named in `issues`, and the layer's others are told.
+ *
+ * @param {Record<string, any>} from @param {string[]} names @param {string[]} issues
+ */
+function readable(from, names, issues){
+    /** @type {Record<string, any>} */
+    const read = {};
+    for (const name of names)
+    {
+        try
+        {
+            read[name] = from[name];
+        }
+        catch (e){
+            if (!wantsMemory(e))
+            {
+                throw e;
+            }
+            issues.push(`${name}: not read: ${/** @type {Error} */ (e).message}`);
+        }
+    }
+    return read;
+}
+
+/**
  * Assembles the engine's module graph from a configuration.
  *
  * This is internal machinery, not the package's product API: it decides which
@@ -115,13 +148,17 @@ export async function assembleModules(config = {}, modules = undefined){
                         const walked = whole && rest !== undefined ? rest() : {};
                         // One the walk answers is not read twice: reading may ask another thread.
                         const counted = Object.keys(metrics).filter(name=>!(name in walked));
-                        return { ...table, metrics: { ...Object.fromEntries(counted.map(name=>
-                            [name, metrics[name]])), ...walked } };
+                        /** @type {string[]} */
+                        const issues = [];
+                        const walks = readable(walked, Object.keys(walked), issues);
+                        const told = { ...table, metrics: { ...readable(metrics, counted, issues),
+                            ...walks } };
+                        return issues.length === 0 ? told
+                            : { ...told, issues: [...told.issues ?? [], ...issues] };
                     }
                     catch (e){
-                        // A report reads what is in memory (the cpu layer's `look`): one layer
-                        // that wanted more says so for itself, and the others are told whole.
-                        if (/** @type {any} */ (e)?.name !== 'NotInMemory')
+                        // One that reads the program's memory outside a figure of its own.
+                        if (!wantsMemory(e))
                         {
                             throw e;
                         }

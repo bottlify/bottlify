@@ -52,7 +52,7 @@ test('the layer is made over its host\'s log, and one made without a host is an 
     assert.ok(await createFilesystemModule().create({ pageFile }, await logHost()));
 });
 
-test('all open flags survive normalization and each handle owns its terms', async()=>{
+test('all open flags survive normalization, in terms no handle can change', async()=>{
     const fs = await volume();
     for (let mask = 0; mask < 64; mask++)
     {
@@ -68,8 +68,8 @@ test('all open flags survive normalization and each handle owns its terms', asyn
         fs.close(first);
         const second = fs.open('C:\\Readme.TXT', options);
         assert.ok(second);
-        assert.notStrictEqual(first.access, second.access);
-        assert.notStrictEqual(first.share, second.share);
+        assert.ok([second.access, second.share].every(terms=>Object.isFrozen(terms)),
+            'shared by the handles that have the same');
         assert.deepEqual(second.access, access);
         assert.deepEqual(second.share, share);
         fs.close(second);

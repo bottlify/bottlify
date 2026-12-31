@@ -25,8 +25,7 @@ export function emittingByRust(){
     const formed = {
         /** @returns {never} */
         form(){
-            throw new Error(`the Rust does not form it: ${rust?.emitter.why
-                || 'its code is not in the run\'s memory at 32 bits'}`);
+            throw new Error(`the Rust does not form it: ${rust?.emitter.why || 'no reason told'}`);
         },
         begins(){},
         end(){},

@@ -599,12 +599,11 @@ export function halveCounts(words, halvings){
 }
 
 /**
- * The count a start becomes a translation candidate at (`hotThreshold`), held to the
- * highest power of two a count's byte holds: past it no count would ever reach it.
+ * The jumps after which a start is a translation candidate (`hotThreshold`).
  *
  * @param {{ hotThreshold?: number } | undefined} cork
  */
-const hotThresholdOf = cork=>Math.min(cork?.hotThreshold ?? 64, 128);
+const hotThresholdOf = cork=>cork?.hotThreshold ?? 64;
 
 /**
  * An executor's part of what its process's translators may hold of their
@@ -3956,16 +3955,15 @@ export function createCorkHost(config){
         runtime.stored(address, length, guest);
     };
 
-    // Hotness in cork mode, counted by the interpreter itself: a start run
-    // `hotThreshold` times becomes a candidate, and the layer's feed forms it.
-    // A translated start is never interpreted again, so the count stops there.
-    // 64, with the counts halved every `hotDecay` instructions (a rate): a
-    // threshold of 2 made a title's loader, millions of instructions each met
-    // once or twice, translated - Doom 3's demo to 40 G instructions made 180 MB
-    // of wasm and held 150, against 110 and 85 (2 runs an arm), in the same time.
-    // The runtime drains its queue hottest first: the count keeps growing while a
-    // candidate waits and is handed over at every power of two.
-    const hotThreshold = hotThresholdOf(corkConfig);
+    // Hotness, counted by the interpreter itself: a start jumped to `hotThreshold` times is a
+    // candidate, formed by the layer's feed, and told again at every power of two while it
+    // waits, as the queue is drained hottest first. 64, the counts halved every `hotDecay`
+    // instructions: at 2 all a loader met once or twice was translated. A count is a byte, and
+    // its last power of two 128: past it one jump stands for several, as in the interpreter
+    // (`configure` of run_machine.rs).
+    const hotEvery = 2 ** Math.ceil(Math.log2(Math.ceil(hotThresholdOf(corkConfig) / 128)));
+    const hotThreshold = Math.floor(hotThresholdOf(corkConfig) / hotEvery);
+    let hotJumps = 0;
     // One table for this loop and the wasm tier, whose size it is: with two, code each
     // ran was hot in neither. A map grew an entry for every instruction a loader ran
     // once; a slot two addresses share only brings a count to the threshold early.
@@ -4033,6 +4031,11 @@ export function createCorkHost(config){
      * @param {number} address
      */
     const countHot = address=>{
+        hotJumps = (hotJumps + 1) % hotEvery;
+        if (hotJumps !== 0)
+        {
+            return;
+        }
         const slot = (address >>> 2) & HOT_MASK;
         // Saturating: past 255 a start is as hot as it gets.
         if (hotCounts[slot] < 255)

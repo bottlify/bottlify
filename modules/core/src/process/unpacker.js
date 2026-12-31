@@ -5,6 +5,7 @@
  */
 
 import { openWorker } from '../system/open-worker.js';
+import { ROOM_BYTES } from '../system/inflate.js';
 import { DESK_BYTES, LINES, LineAt, NOT_MADE, SLOTS, openDesk } from './unpacker-desk.js';
 
 /** @param {Uint8Array} bytes */
@@ -225,7 +226,8 @@ export function createUnpacker({ memory, place, give, open = openWorker, idleMs 
         };
         try
         {
-            const at = place(DESK_BYTES);
+            // And the room the worker unpacks by, which lies after it.
+            const at = place(DESK_BYTES + ROOM_BYTES);
             one = { at, desk: openDesk(memory, at), raw: null, heard: Promise.resolve() };
             worker = one;
             one.heard = hear(one);

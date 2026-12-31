@@ -8,7 +8,9 @@ import { FilesUnread } from '../../system/files-unread.js';
 import { createRecent } from '../../system/recent.js';
 import { ErrorCode, fsError } from './internal/errors.js';
 import { fetchToSave } from './internal/fetch-to-save.js';
-import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
+import {
+    Disposition, SeekFrom, createFileTable, createSharing, flagsOf,
+} from './internal/handles.js';
 import { BLOCK_MISS } from './internal/bundle/source.js';
 import { PIECE_SIZE, bytesOf, piecesOf } from './internal/memory-store.js';
 import { createPageFileStore } from './internal/page-file.js';
@@ -20,16 +22,6 @@ import {
     formatPath,
     splitPattern,
 } from './internal/paths.js';
-
-// The table takes its own per-handle copy. Reuse only the short-lived input
-// flags, so a caller can still change its own handle without affecting others.
-const OPEN_FLAGS = Array.from({ length: 8 }, (_, mask)=>Object.freeze({
-    read: !!(mask & 1), write: !!(mask & 2), delete: !!(mask & 4),
-}));
-
-/** @param {boolean} read @param {boolean} write @param {boolean} remove */
-const openFlags = (read, write, remove)=>OPEN_FLAGS[(read ? 1 : 0) | (write ? 2 : 0)
-    | (remove ? 4 : 0)];
 
 /** How much of a file to move at a time when renaming across the overlay. */
 const MOVE_CHUNK = 1 << 20;
@@ -1509,9 +1501,9 @@ export function createFilesystemModule(){
                         tree,
                         key,
                         components,
-                        access: openFlags(options.read !== false, options.write === true,
+                        access: flagsOf(options.read !== false, options.write === true,
                             options.delete === true),
-                        share: openFlags(options.shareRead !== false, options.shareWrite === true,
+                        share: flagsOf(options.shareRead !== false, options.shareWrite === true,
                             options.shareDelete === true),
                         disposition: options.disposition ?? Disposition.OPEN_EXISTING,
                         inherited: options.inherited === true,

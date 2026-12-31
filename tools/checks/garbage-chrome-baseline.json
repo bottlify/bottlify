@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "d90dc5ee3",
+  "commit": "483f57869",
   "node": "v24.24.0",
   "browser": "Chrome/159.0.8154.112"
  },
@@ -753,30 +753,22 @@
    "engine": {
     "sites": {
      "(anonymous) modules/core/src/layers/bridge/internal/dispatch.js": 0.055,
-     "(anonymous) modules/core/src/layers/win32/kernel32/files.js": 87,
      "(no JS caller)": 0.0502,
      "byBackslashes modules/core/src/layers/win32/kernel32/path-text.js": 95.6,
      "close modules/core/src/layers/filesystem/internal/handles.js": 65.2,
-     "findByte modules/core/src/layers/memory/internal/accessors.js": 43.8,
      "foldName modules/core/src/system/text.js": 157,
-     "formatPath modules/core/src/layers/filesystem/internal/paths.js": 215,
      "libraryAt modules/core/src/layers/win32/kernel32/files.js": 75.1,
      "look modules/core/src/process/run-waits.js": 0.149,
      "lookAsync cellar/src/bell.js": 0.289,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.046,
      "open modules/core/src/layers/filesystem/internal/handles.js": 192,
      "open modules/core/src/layers/filesystem/module.js": 95.6,
-     "open modules/core/src/layers/win32/kernel32/vfs.js": 49,
-     "openPath modules/core/src/layers/win32/kernel32/files.js": 48.2,
      "openPathOnce modules/core/src/layers/win32/kernel32/files.js": 234,
      "parentOf modules/core/src/layers/win32/kernel32/files.js": 25.9,
      "remember modules/core/src/layers/filesystem/internal/tree.js": 9.04,
-     "resolve modules/core/src/layers/filesystem/module.js": 104,
      "run modules/core/src/process/controller.js": 0.286,
      "sleptAsync cellar/src/bell.js": 0.192,
      "stat modules/core/src/layers/filesystem/internal/page-file.js": 44,
-     "stat modules/core/src/layers/filesystem/internal/tree.js": 154,
-     "stat modules/core/src/layers/win32/kernel32/vfs.js": 84.4,
      "systemProgramAt modules/core/src/layers/win32/programs/table.js": 120,
      "wokenHere cellar/src/bell.js": 0.553
     },

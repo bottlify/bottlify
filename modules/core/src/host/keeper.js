@@ -200,6 +200,22 @@ export function serveKeeper(port, options = {}){
         return presenting;
     };
 
+    /** What each has by zone, for the sum of a look: kept, as a page looks every few seconds. */
+    /** @type {ReturnType<ReturnType<typeof createLogReader>['zones']>[]} */
+    const zonesHeld = [];
+    /** @param {ReturnType<typeof createLogReader>} each */
+    const holdZones = each=>void zonesHeld.push(each.zones());
+    const zones = ()=>{
+        if (!reader)
+        {
+            return null;
+        }
+        zonesHeld.length = 0;
+        holdZones(reader);
+        processes.forEach(holdZones);
+        return sumZones(zonesHeld);
+    };
+
     /**
      * A read the page asked for, answered from the keeper's history for the
      * journal and from the current block for the derived views. `recent` and
@@ -255,14 +271,12 @@ export function serveKeeper(port, options = {}){
             case 'rejected':
                 return reader?.counters('log').rejected ?? 0;
             case 'zones':
-                // cold: as somebody looks, once in some seconds.
-                return reader ? sumZones([reader, ...processes.values()]
-                    .map(each=>each.zones())) : null;
+                return zones();
             case 'table':
             {
                 const table = program()?.table(/** @type {string} */ (args[0]),
                     /** @type {string} */ (args[1]));
-                // cold: as somebody looks, once in some seconds.
+                // cold: an instrument's look, once a report.
                 return table
                     ? { columns: [...table.columns], rows: table.all(),
                         written: table.written(), used: table.used() }

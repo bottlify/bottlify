@@ -1403,7 +1403,7 @@ test('everything outside the subset is refused where it is written', ()=>{
     {
         refused(one(`{ compareExchange, ${store} }, a, c, x`, 'compareExchange(c + 4, 0, 1);\n'
             + `    if (a)\n    {\n        ${store}(c  + 4, 0);\n    }\n    return 0;`),
-        /c ?\+ ?4 is taken with compareExchange: a plain store/);
+        /c ?\+ ?4 is taken with an exchange: a plain store/);
     }
     // The same word under a name, by its terms in another order, and by a constant's value.
     const taking = '{ compareExchange, setU32 }, a, c, x';
@@ -1413,7 +1413,7 @@ test('everything outside the subset is refused where it is written', ()=>{
         'setU32(Math.imul(a, 12) + (c + 4) + 4, 0);', 'setU32(kept + 4 - 4, 0);'])
     {
         refused(one(taking, `${place}    ${store}\n    return 0;`),
-            /is taken with compareExchange: a plain store/);
+            /is taken with an exchange: a plain store/);
     }
     // The fields beside it are written plainly, and the exchange may take the name too.
     compileModule(one(taking, `${place}    setU32(kept + 4, 1);\n    return 0;`),
@@ -1467,6 +1467,94 @@ export function release({ compareExchange }, at, expected, value){
         'the table it reads, and where');
     assert.equal(refusedAt64.exchange, undefined);
     assert.ok(long.exchange, 'built at 64 bits, run beside the i386 by `same`');
+});
+
+test('exchangePair: lock cmpxchg8b of two dwords, stored together only where both were as'
+    + ' expected, every register a variable has kept across it; the same at 64 bits', async()=>{
+    const { same, long, refusedAt64 } = await load(`
+/**
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} at @param {u32} low @param {u32} high @param {u32} next
+ * @returns {u32}
+ */
+export function pair({ u32, setU32, exchangePair }, at, low, high, next){
+    let a = u32(at + 8);
+    let b = (a ^ next) >>> 0;
+    let c = (b + low) >>> 0;
+    let d = (c ^ high) >>> 0;
+    const stored = exchangePair(at, low, high, (low + b) >>> 0, (next + (d >>> 3)) >>> 0);
+    a = (a + stored) >>> 0;
+    b = (b ^ a) >>> 0;
+    c = (c + b) >>> 0;
+    d = (d ^ c) >>> 0;
+    setU32(at + 12, d);
+    return (a + b + c + d) >>> 0;
+}
+/**
+ * Made for its effect alone.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} at @param {u32} low @param {u32} high
+ * @returns {u32}
+ */
+export function clear({ exchangePair }, at, low, high){
+    const kept = (low ^ high) >>> 0;
+    exchangePair(at, low, high, 0, 0);
+    return kept;
+}
+`);
+    const next = random(77);
+    let stored = 0;
+    for (let i = 0; i < 400; i++)
+    {
+        const words = [next(), next(), next(), 0];
+        const bytes = [...new Uint8Array(new Uint32Array(words).buffer)];
+        const low = i % 4 === 1 || i % 4 === 3 ? next() : words[0];
+        const high = i % 4 >= 2 ? next() : words[1];
+        const js = same('pair', { stack: [DATA, low, high, next()], memory: [[DATA, bytes]] });
+        const changed = js.data.slice(0, 8).some((byte, k)=>byte !== bytes[k]);
+        assert.equal(changed, i % 4 === 0, 'both or neither');
+        stored += Number(changed);
+        same('clear', { stack: [DATA, low, high], memory: [[DATA, bytes]] });
+    }
+    assert.equal(stored, 100);
+    assert.deepEqual([refusedAt64.pair, refusedAt64.clear], [undefined, undefined]);
+    assert.ok(long.pair, 'built at 64 bits, run beside the i386 by `same`');
+});
+
+test('a plain store to either dword a pair is taken by is refused', ()=>{
+    for (const store of ['setU32(c, 0)', 'setU32(c + 4, 0)'])
+    {
+        refused(one('{ exchangePair, setU32 }, a, c, x', `exchangePair(c, 0, 0, 1, 1);\n    ${
+            store};\n    return 0;`), /is taken with an exchange: a plain store/);
+    }
+});
+
+test('@faults host: a fault anywhere in the function begins the call anew at its jump to the trap;'
+    + ' no parameter may be written, nor another function called', async()=>{
+    const source = (/** @type {string} */ body)=>`
+/**
+ * @guestCode stdcall
+ * @faults host
+ * @param {Guest} guest @param {ptr} to @param {ptr} from @param {u32} count
+ * @returns {u32}
+ */
+export function taken({ copyUp, host }, to, from, count){
+    ${body}
+}
+`;
+    const whole = 'if (count > 64)\n    {\n        return host();\n    }\n'
+        + '    copyUp(to, from, count);\n    return 1;';
+    const { compiled, long } = await load(source(whole));
+    for (const [made, args] of /** @type {[any, number][]} */ ([[compiled.taken, 0],
+        [long.taken, 3]]))
+    {
+        const at = made.host - 1;
+        assert.equal(made.code[at], 0xe9, 'the jump itself');
+        assert.deepEqual(made.faults, [{ from: 0, to: at, at, args, heard: 'unheard' }]);
+    }
+    refused(source('count = 1;\n    return host();'), /count is written, and @faults host/);
+    refused(source('copyUp(to, from, count);\n    return 1;'), /answers host\(\)/);
 });
 
 test('pointerBytes: 4 in the i386 and 8 in the x86-64, a constant of each; an if on it keeps only'

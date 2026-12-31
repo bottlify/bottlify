@@ -397,8 +397,9 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  *     current mode's. REFRESH_HZ when none is given.
  * @param {(listener: () => void) => void} [deps.onModeSet]  Has it told each time the display's
  *     mode is set, whoever sets it.
- * @param {(deadline: number, result: number) => any} [deps.waitUntil]  Stops the calling
- *     thread until that time of `now`'s clock, where its call answers `result`: how a
+ * @param {(deadline: number, result: number | Promise<number>) => any} [deps.waitUntil]
+ *     Stops the calling thread
+ *     until that time of `now`'s clock, where its call answers `result`: how a
  *     Present waits for the blank. Absent, a Present answers at once.
  * @param {() => void} [deps.presented]  Told of every frame a device presents.
  * @param {Set<string>} [deps.traps]  Guest routines kept as traps, by name or group
@@ -433,7 +434,7 @@ export function createDirect3D8Seam(
     const raster = createRaster({
         now, refresh: modeRefresh, height: ()=>screen().height,
     });
-    const presents = createPresentQueue(raster);
+    const presents = createPresentQueue(raster, waitUntil);
     /**
      * How each device presents, as its creation or last reset asked: a program
      * may make a second device - a first start probing its card - and let it go,
@@ -459,7 +460,7 @@ export function createDirect3D8Seam(
      * waiting for their blanks (`createPresentQueue`). Full screen Direct3D 8
      * beat-syncs presentation to the retrace for every interval but IMMEDIATE;
      * windowed, only D3DSWAPEFFECT_COPY_VSYNC does, the others copying at once.
-     * An answer still to come already waited.
+     * A refused one shows nothing.
      *
      * @param {number | Promise<number>} hr
      * @param {any} device  the device presenting
@@ -468,19 +469,19 @@ export function createDirect3D8Seam(
     const pacedPresent = (hr, device)=>{
         pacing = pacingOf.get(device) ?? pacing;
         displayMode.rateMoved();
-        if (typeof hr !== 'number' || hr === D3D_OK)
+        if (typeof hr === 'number' && hr !== D3D_OK)
         {
-            presented?.();
+            return hr;
         }
-        if (!waitUntil || typeof hr !== 'number' || hr !== D3D_OK || pacing === null)
+        presented?.();
+        if (pacing === null)
         {
             return hr;
         }
         const interval = pacing.windowed
             ? (pacing.swapEffect === D3DSWAPEFFECT_COPY_VSYNC ? 1 : D3DPRESENT_INTERVAL_IMMEDIATE)
             : pacing.interval;
-        const wait = presents.present(now(), interval);
-        return wait > 0 ? waitUntil(now() + wait, hr) : hr;
+        return presents.held(hr, now(), interval);
     };
     const privateData = createPrivateData({ memory, publisher, rules: D3D_PRIVATE_DATA,
         heap: privateHeap,

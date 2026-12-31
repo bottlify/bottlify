@@ -190,6 +190,41 @@ export function parsePe(bytes, { wide = false, bits: processBits } = {}){
 export const fileBytes = file=>(file instanceof Uint8Array ? { length: file.length,
     at: (offset, length)=>file.subarray(offset, offset + length) } : file);
 
+/**
+ * A program's file while it is loaded, let go of by `end` wherever it is held. The options it
+ * comes in are copied on the way to a process, and JavaScriptCore keeps what an async function
+ * held over an `await` for as long as anything made in it: clearing one copy frees nothing there.
+ */
+export class LentFile {
+    /** @param {Uint8Array} bytes */
+    constructor(bytes){
+        /** The file itself, null once it was let go of. @type {Uint8Array | null} */
+        this.bytes = bytes;
+        this.length = bytes.length;
+        // Functions of its own, as a `FileBytes` has them: a reader takes them off the file.
+        /** @param {number} offset @param {number} length */
+        this.at = (offset, length)=>{
+            if (this.bytes === null)
+            {
+                throw new Error('the program\'s file was let go of: its image lies in memory');
+            }
+            return this.bytes.subarray(offset, offset + length);
+        };
+        this.end = ()=>{
+            this.bytes = null;
+        };
+    }
+}
+
+/**
+ * Options with their program's own bytes lent (`LentFile`); a file read in place stays as it is.
+ *
+ * @template {{ executable?: any }} T
+ * @param {T} options @returns {T}
+ */
+export const lendingFile = options=>(options.executable instanceof Uint8Array
+    ? { ...options, executable: new LentFile(options.executable) } : options);
+
 /** Budget for prefetch retries and contiguous header readers. */
 export const HEADERS_MOST = 0x10000;
 

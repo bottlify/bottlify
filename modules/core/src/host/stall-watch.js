@@ -14,10 +14,15 @@
 import { bufferReaching, ringBytes } from '@bottlify/cellar';
 import { msBetween, openSleeps, stampNow } from '../system/sleeps.js';
 import { openFrameClock } from './frame-clock.js';
+import { askedOf, sayOver } from './stall-work.js';
 
 export const STALLED_MS = 300;
 /** A program shows this many frames in the second before a stop, or it is no game at play. */
 const AT_PLAY = 5;
+/** Or one told of ended no longer before it, and it is so long: a load stands again and again
+ * with a frame or two between. */
+const PLAYED_MS = 10_000;
+const AGAIN_MS = 1000;
 const LOOK_MS = 25;
 /** With no frame counted for so long from the start, it says that it cannot tell of a stop. */
 export const UNCOUNTED_MS = 20_000;
@@ -159,14 +164,15 @@ export function framesByClock(memory, at){
 
 /**
  * Watches a run's frames from the page, and answers what ends it. `at`: the table; `shown`: how
- * many frames were shown; `now` and `every`: the page's clock and its timer.
+ * many frames reached the canvas; `work`: what the run's processes did till now, asked as a stop
+ * is told of and as it ends; `now` and `every`: the page's clock and its timer.
  *
  * @param {{ memory: WebAssembly.Memory, at: number, shown: () => number,
- *     say: (line: string) => void, now?: () => number,
- *     every?: (look: () => void, ms: number) => () => void }} options
+ *     say: (line: string) => void, work?: import('./stall-work.js').AskWork,
+ *     now?: () => number, every?: (look: () => void, ms: number) => () => void }} options
  * @returns {() => void}
  */
-export function watchStalls({ memory, at, shown, say, now = ()=>performance.now(),
+export function watchStalls({ memory, at, shown, say, work, now = ()=>performance.now(),
     every = (look, ms)=>{
         const timer = setInterval(look, ms);
         return ()=>clearInterval(timer);
@@ -179,8 +185,12 @@ export function watchStalls({ memory, at, shown, say, now = ()=>performance.now(
     /** When the last frames were shown. @type {number[]} */
     const lately = [];
     /** The stop told of: when its line was written, and the places as they were then.
-     * @type {{ stamp: number, places: ReturnType<typeof placesOf> } | null} */
+     * `did`: what the program did till then, or why it was not told.
+     * @type {import('./stall-work.js').Stop | null} */
     let stop = null;
+    /** When a stop was last told of, as it ended. */
+    let toldAt = -Infinity;
+    const did = work ? askedOf(work) : null;
     const began = now();
     /** Whether a frame was ever counted, or that none was has been said. */
     let counted = false;
@@ -206,15 +216,8 @@ export function watchStalls({ memory, at, shown, say, now = ()=>performance.now(
             counted = true;
             if (stop !== null)
             {
-                const { stamp, places } = stop;
-                // Who slept through it, in the order they woke.
-                const slept = table.sleepers().filter(one=>one.longMs >= STALLED_MS / 2)
-                    .sort((a, b)=>msBetween(stamp, a.longWoke) - msBetween(stamp, b.longWoke));
-                say(`frames go on after ${(time - shownAt).toFixed(0)} ms: ${slept.length === 0
-                    ? 'no thread had slept through it' : slept.map(one=>`${one.thread} woke ${
-                        msBetween(stamp, one.longWoke).toFixed(1)} ms after the line above, ${
-                        one.longMs.toFixed(0)} ms asleep on ${places.word(one.longBy)} (${
-                        one.longHow})`).join('; then ')}`);
+                toldAt = time;
+                sayOver(stop, table.sleepers(), time - shownAt, did, say);
                 stop = null;
             }
             count = frames;
@@ -225,12 +228,14 @@ export function watchStalls({ memory, at, shown, say, now = ()=>performance.now(
         {
             lately.shift();
         }
-        if (stop === null && !late && time - shownAt >= STALLED_MS && lately.length >= AT_PLAY)
+        if (stop === null && !late && time - shownAt >= STALLED_MS
+            && (lately.length >= AT_PLAY
+                || shownAt - toldAt <= PLAYED_MS && time - shownAt >= AGAIN_MS))
         {
             const stamp = stampNow();
             const all = table.sleepers();
             const places = placesOf(table);
-            stop = { stamp, places };
+            stop = { stamp, places, did: did?.() ?? null };
             table.since();
             say(`no new frame for ${(time - shownAt).toFixed(0)} ms, the last shown ${count}: ${
                 all.map(one=>standing(one, places, stamp, table.wordNow)).join('; ')}. Rings: ${

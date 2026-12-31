@@ -7,7 +7,7 @@
 /**
  * Rust compiled for the run's memory, of 32-bit addresses and of 64-bit ones: the one compiler
  * and the one set of flags of every module of ours in Rust (`build-emit-rust.mjs`,
- * `build-heap-kernel.mjs`), whose bytes are committed.
+ * `build-rust-bytes.mjs`), whose bytes are committed.
  */
 
 import { execFileSync } from 'node:child_process';

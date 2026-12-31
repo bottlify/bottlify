@@ -243,6 +243,19 @@ function run(frame, { op, operands = [] }){
 }
 
 /**
+ * The register an i386 routine has its own address in: what it calls to that end is a move of
+ * where it returns to and the return, which leaves the stack as it was. NONE for any other.
+ *
+ * @param {(at: number) => Instruction} instructionAt @param {number} at
+ */
+function ownAddressIn(instructionAt, at){
+    const moved = instructionAt(at);
+    const [to, from] = moved.operands ?? [];
+    return moved.op === 'mov' && to?.kind === 'reg' && onStack(from) && from.disp === 0
+        && instructionAt(at + moved.length).op === 'ret' ? to.reg : NONE;
+}
+
+/**
  * What is known before each instruction of the routine at `from` that its entry reaches, and
  * the routines within it that it calls.
  *
@@ -281,6 +294,25 @@ function framesOf(instructionAt, from, to, word){
             const next = met.copy();
             const target = operands?.[0]?.kind === 'rel' ? operands[0].target : null;
             const inside = target !== null && target >= from && target < to;
+            const own = op === 'call' && inside && word === 4 ? ownAddressIn(instructionAt, target)
+                : NONE;
+            // Or a call of what comes after it, which pops where it was: a push of that.
+            const after = op === 'call' && word === 4 && target === at + length;
+            if (own !== NONE || after)
+            {
+                if (after)
+                {
+                    next.sp -= word;
+                    next.store(next.sp, word);
+                }
+                else
+                {
+                    next.held[own] = NONE;
+                }
+                at += length;
+                frame = next;
+                continue;
+            }
             if (op === 'call' && inside)
             {
                 ways.push({ at: target, frame: new Frame(word) });

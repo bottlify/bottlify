@@ -13,6 +13,7 @@ import { served } from '../served-ranges.fixture.js';
 import { createUnpacker } from './unpacker.js';
 import { crc32 } from '../system/hash.js';
 import { DAMAGED, DESK_BYTES, NOT_MADE, openDesk } from './unpacker-desk.js';
+import { ROOM_BYTES } from '../system/inflate.js';
 
 const BLOCK = 1 << 16;
 const PAGES = 64;
@@ -28,7 +29,7 @@ function blocks(count){
     };
     /** The words' place, zeroed as it is taken: how often it is out. */
     const desk = { out: 0 };
-    const here = take(DESK_BYTES);
+    const here = take(DESK_BYTES + ROOM_BYTES);
     return { desk, run: { memory, place: (/** @type {number} */ length)=>{
         desk.out++;
         here.fill(0);

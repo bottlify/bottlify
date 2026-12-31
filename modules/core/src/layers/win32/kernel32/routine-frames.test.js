@@ -203,3 +203,25 @@ test('an i386 routine\'s frame is read off its bytes too, and what its stretches
         assert.deepEqual(registersAtEntry(frame, [1, 2, 3, 4, 0x500, 5, 0, 0x77], 0x500,
             address=>stack.get(address) ?? -1, sp=>sp), [1, 2, 3, 4, 0x508, 5, 0x66, 0x77]);
     });
+
+test('an i386 routine the build made, that has its own address in a register by a call, gives its'
+    + ' caller\'s frame at each instruction a fault may come at', async()=>{
+    const { COMPILED } = await import('./file-guest.x86.js');
+    for (const [name, record] of Object.entries(COMPILED))
+    {
+        const at = 0x1000;
+        const code = compiledAt(/** @type {any} */ (record), at, 0x9000);
+        const u8 = (/** @type {number} */ address)=>code[address - at] ?? 0;
+        const instructionAt = (/** @type {number} */ from)=>reads[32](u8, from);
+        const end = at + /** @type {number} */ (record.host) - 1;
+        let looked = 0;
+        for (let pc = at; pc < end; pc += instructionAt(pc).length)
+        {
+            const frame = callerFrameAt(instructionAt, { from: at, to: at + code.length }, pc,
+                { word: 4 });
+            assert.ok(frame, `${name} at ${(pc - at).toString(16)}`);
+            looked++;
+        }
+        assert.ok(looked > 30, `${name}: ${looked} instructions`);
+    }
+});

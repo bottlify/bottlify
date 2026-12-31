@@ -14,7 +14,7 @@
  */
 
 /** @typedef {import('../msvcrt/guest-code.js').FaultStretch} FaultStretch */
-/** @typedef {{ from: number, to: number, faults?: FaultStretch[] }} Routine  start and end */
+/** @typedef {{ from: number, to: number, faults?: readonly FaultStretch[] }} Routine  start and end */
 
 /**
  * How often in a row a thread's `unheard` fault is put right with every general register as it

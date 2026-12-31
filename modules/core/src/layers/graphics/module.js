@@ -8,7 +8,7 @@ import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { buffersHeldLine, reportedBufferTotals } from './buffer-totals.js';
 import { createShares } from './internal/sharing.js';
-import { trackDevice } from './webgpu/ledger.js';
+import { describeHeld, trackDevice } from './webgpu/ledger.js';
 import { deviceLoss, lossOf } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
@@ -2183,6 +2183,13 @@ export function createGraphicsModule(){
                         // What this thread's own device holds, by label (`webgpu/ledger.js`);
                         // the graphics worker's says its own.
                         gpuMemory: instance.ledger?.diagnostics() ?? null,
+                        // Which renderer draws each API's roots, and how many it has had.
+                        drawnBy: worker ? worker.gpuMemory?.drawnBy
+                            ?? 'not said: the worker has not answered'
+                            : 'this thread, in JavaScript',
+                        // And what the device that draws holds, on a line a report keeps.
+                        gpuHeld: describeHeld(worker ? worker.gpuMemory
+                            : instance.ledger?.diagnostics()),
                         // Direct3D 10's and 11's rings, flat, where a report drops the
                         // structure above.
                         d3d10Rings: ringLine(seam?.direct3d10),

@@ -1723,6 +1723,25 @@ export function createCpuModule(){
                 wordsLent: (address, length)=>state.host?.wordsLent?.(address, length),
                 /** Lets go the modules this thread's translator holds, for a tool: how many. */
                 letGoModules: ()=>state.host?.cork().letGoModules?.() ?? 0,
+                /**
+                 * What was run till now, and how: instructions, those interpreted among them, the
+                 * addresses that wait for a translation, and the ms waited for pages
+                 * (`app.debug.work`). Each executor's, but the waits, which are this one's.
+                 */
+                worked: ()=>{
+                    if (!state.host || state.disposed)
+                    {
+                        throw new Error(state.disposed ? 'the process is over'
+                            : 'the process is only starting');
+                    }
+                    const figures = state.host.corkFigures?.() ?? null;
+                    // cold: as frames stop.
+                    return { instructions: retiredEverywhere(state),
+                        interpreted: (figures?.interpreted ?? 0)
+                            + workBeside(state, Word.INTERPRETED),
+                        waiting: figures?.waiting ?? 0,
+                        roomMs: state.host.roomWaits?.()?.ms ?? 0 };
+                },
                 /** A frame was presented: marked in a stretch being recorded. */
                 presented: ()=>state.host?.presented?.(),
                 /**

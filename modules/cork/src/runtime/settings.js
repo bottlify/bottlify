@@ -420,8 +420,8 @@ export const SETTINGS = {
             + ' entry hash: the reference the JavaScript emitter\'s calls are held to. Refused'
             + ' with `emitRust: \'alone\'`, and by Bottlify, which never runs so.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
-        doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
-            + ' of a byte reaches it.' },
+        doc: 'Jumps to a target before it is a candidate. Past 128, which a count of a byte'
+            + ' still tells, one jump in 2, 4 or more is counted and stands for them all.' },
     moduleBytes: { kind: 'test', value: 16 << 10, shown: '16 KiB',
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'

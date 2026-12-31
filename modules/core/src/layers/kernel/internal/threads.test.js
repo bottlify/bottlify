@@ -1304,8 +1304,9 @@ test('the slices that held the machine longest are named, with where they ran', 
     sched.runOnce();
     const report = sched.diagnostics();
     assert.equal(report.worstSliceMs, 300);
-    assert.equal(report.slowSlices, '300ms 500 main 0x4020->0x4030; 120ms 500 main 0x4010->0x4020',
-        'longest first, with the instructions, the thread and where it began and ended');
+    assert.equal(report.slowSlices,
+        '300ms@121 500 main 0x4020->0x4030; 120ms@1 500 main 0x4010->0x4020',
+        'longest first: when it began, the instructions, the thread, from where and to where');
     assert.equal(report.overruns, 0, 'none of them ran past its instruction bound');
 });
 
@@ -2121,6 +2122,41 @@ test('a thread whose slice ended on a host call goes on once it is answered', ()
     cpu.runSlice = max=>Math.min(max, 1000);
     clock += 10_000;
     assert.equal(sched.runOnce().ran.name, 'audio', 'starved, it is not passed over again');
+});
+
+test('of two host calls answered before the next pick, the one answered first goes on first', ()=>{
+    for (const order of [[0, 1, 2], [2, 1, 0], [1, 2, 0], [0, 2, 1]])
+    {
+        const cpu = fakeCpu();
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), now: ()=>0,
+            quantum: 5000 });
+        const readers = ['one', 'two', 'three'].map((name, at)=>sched.create({ entry: 1,
+            stackTop: 2, tebAddress: 0xa000 + at * 0x1000, name }));
+        for (let round = 0; round < 3; round++)
+        {
+            for (const reader of readers)
+            {
+                cpu.runSlice = ()=>{
+                    reader.awaitingHost = true;
+                    return 65;
+                };
+                // Whoever's turn it is by the queue, each asks in its own slice.
+                readers.forEach(other=>{
+                    other.suspendCount = other === reader ? 0 : 1;
+                });
+                assert.equal(sched.runOnce().ran.name, reader.name);
+            }
+            readers.forEach(reader=>{
+                reader.suspendCount = 0;
+            });
+            cpu.runSlice = max=>Math.min(max, 1000);
+            order.forEach(at=>{
+                readers[at].awaitingHost = false;
+            });
+            assert.deepEqual(order.map(()=>sched.runOnce().ran.name),
+                order.map(at=>readers[at].name), `answered ${order}, round ${round}`);
+        }
+    }
 });
 
 test('a call answered by another process is a wait: its answer does not go on ahead', ()=>{

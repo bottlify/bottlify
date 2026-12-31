@@ -286,6 +286,9 @@ export function serveGraphics(scope, deps){
         const done = ()=>group.pending.delete(promise);
         promise.then(done, done);
     };
+    /** How many roots each renderer was made for, by API and by what draws: a run asked to draw in
+     * Rust does not say in its picture that it does. @type {Map<string, number>} */
+    const drawnBy = new Map();
     /** The roots open, over every way in: what a gate counts down to none. */
     let rootsOpen = 0;
     /**
@@ -1188,6 +1191,8 @@ export function serveGraphics(scope, deps){
             setSwitches();
             played = apis.get(api).PLAY[api](declined);
         }
+        const by = `${api} in ${useRust && !declined ? 'Rust' : 'JavaScript'}`;
+        drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
         captured = capture?.root({ api, options: { ...asked, sharesAs }, source,
@@ -1203,6 +1208,8 @@ export function serveGraphics(scope, deps){
             whileFull: driven?.drain, order: group.order, room: backend.uploadRoom,
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
+                // cold: for a report.
+                drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 longPass: longPassesBy?.() ?? null,

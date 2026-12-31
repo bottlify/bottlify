@@ -99,7 +99,7 @@ import { refreshOf } from '../../win32/user32/display.js';
  *        Present run at and its current mode reports. REFRESH_HZ when none
  *        is given.
  * @param {() => void} [deps.presented]  Told of every frame a Direct3D 8 or 9 device presents.
- * @param {(deadline: number, result: number) => any} [deps.waitUntil]
+ * @param {(deadline: number, result: number | Promise<number>) => any} [deps.waitUntil]
  *        Stops the calling thread until that time of `now`'s clock, where its
  *        call answers `result`: how a Direct3D 8 or 9 Present waits for the
  *        blank. Absent, a Present answers at once.

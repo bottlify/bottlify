@@ -56,15 +56,15 @@ test('a file opened, asked after or looked for makes a few KB, in however large 
         const isOpen = handle=>handle >>> 0 !== 0xffffffff;
         /** @type {Record<string, { bound: number, call: (width: string) => boolean }>} */
         const asked = {
-            CreateFile: { bound: 9000, call: width=>{
+            CreateFile: { bound: 3000, call: width=>{
                 const handle = calls[`CreateFile${width}`].handler([NAME, GENERIC_READ, 3, 0,
                     OPEN_EXISTING, 0, 0]);
                 isOpen(handle) && calls.CloseHandle.handler([handle]);
                 return isOpen(handle);
             } },
-            GetFileAttributes: { bound: 4000, call: width=>
+            GetFileAttributes: { bound: 1400, call: width=>
                 isOpen(calls[`GetFileAttributes${width}`].handler([NAME])) },
-            FindFirstFile: { bound: 9000, call: width=>{
+            FindFirstFile: { bound: 6000, call: width=>{
                 const handle = calls[`FindFirstFile${width}`].handler([NAME, DATA]);
                 isOpen(handle) && calls.FindClose.handler([handle]);
                 return isOpen(handle);

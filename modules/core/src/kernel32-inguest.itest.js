@@ -539,6 +539,28 @@ async function run(executable, quantum){
     }
 }
 
+test('what a program did till now is told by thread, interpreter and function', { timeout: 60000 },
+    async()=>{
+        const app = await createApp({ executable: buildInterlockedExe() });
+        try
+        {
+            const [before] = (await app.debug.work()).processes;
+            assert.equal(await app.run({ timeoutMs: 30000 }), 0);
+            const [after] = (await app.debug.work()).processes;
+            assert.ok(after.at > before.at && after.instructions > before.instructions);
+            assert.ok(after.interpreted > 0 && after.interpreted <= after.instructions);
+            const byThread = after.threads.reduce((/** @type {number} */ sum,
+                /** @type {[number, string, number]} */ [, , ran])=>sum + ran, 0);
+            assert.equal(byThread, after.instructions);
+            assert.ok(after.calls.some((/** @type {[string, number]} */ [name, times])=>
+                /ExitProcess/.test(name) && times === 1));
+        }
+        finally
+        {
+            await app.dispose();
+        }
+    });
+
 test(`the interlocked exports answer as Windows does, in the guest`,
     { timeout: 60000 }, async()=>{
         const { code, hot } = await run(buildInterlockedExe());

@@ -11,6 +11,7 @@
  */
 
 import { COMMAND, GL_BLOCK, SHADOW } from '../seam/block.js';
+import { glDrawArrays } from '../seam/gl-inguest.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 
@@ -35,6 +36,49 @@ export const isDraw = (/** @type {string} */ name)=>DRAWS.includes(name);
  * @typedef {{ words: Int32Array | Uint32Array, at: number }} BlockWords
  */
 
+/** The block a draw is judged by, in place, and how many bytes of vertices it would copy. */
+const JUDGED = { words: /** @type {Int32Array | Uint32Array} */ (new Int32Array(0)), at: 0,
+    bytes: 0 };
+/** Where the judged block and its ring lie, and where its record's word of the bytes is. */
+const BLOCK = 0x1000;
+const RING = 0x100000;
+const RECORD_BYTES = RING + COMMAND.ARGS + 16;
+/** Memory with nothing in it but the block, of a ring with room: the routine writes nowhere. */
+const JUDGE = /** @type {any} */ ({
+    pointerBytes: 4,
+    teb: ()=>0,
+    u8: ()=>0,
+    u32: (/** @type {number} */ address)=>(address < BLOCK ? BLOCK
+        : address === BLOCK + SHADOW.COMMANDS ? RING
+            : address === BLOCK + SHADOW.COMMAND_BYTES ? RING
+                : address === BLOCK + SHADOW.COMMAND_HEAD ? 0
+                    : JUDGED.words[JUDGED.at + (address - BLOCK >> 2)] >>> 0),
+    setU32: (/** @type {number} */ address, /** @type {number} */ value)=>{
+        if (address === RECORD_BYTES)
+        {
+            JUDGED.bytes = value;
+        }
+    },
+    copyUp: ()=>{},
+    compareExchange: (/** @type {number} */ _, /** @type {number} */ expected)=>expected,
+    host: ()=>{
+        JUDGED.bytes = -1;
+    },
+});
+/**
+ * The bytes of the program's vertices glDrawArrays' routine copies, by its own source; -1 where
+ * it leaves the draw.
+ *
+ * @param {readonly number[]} args @param {BlockWords} block
+ */
+const verticesCopied = (args, block)=>{
+    JUDGED.words = block.words;
+    JUDGED.at = block.at;
+    JUDGED.bytes = -1;
+    glDrawArrays(JUDGE, args[0] >>> 0, args[1] >>> 0, args[2] >>> 0);
+    return JUDGED.bytes;
+};
+
 /**
  * @param {import('../d3d8/commands.js').CommandEntry} entry @param {readonly number[]} args
  * @param {BlockWords | null} block  null with no ring
@@ -51,11 +95,15 @@ function reasonOf(entry, args, block){
         return NO_RING;
     }
     const arrays = words[at + (GL_BLOCK.ARRAYS >> 2)];
+    let bytes = 0;
     if ((arrays & words[at + (GL_BLOCK.CLIENT_ARRAYS >> 2)]) !== 0)
     {
-        return CLIENT_ARRAY;
+        bytes = entry.elements ? -1 : verticesCopied(args, block);
+        if (bytes < 0)
+        {
+            return CLIENT_ARRAY;
+        }
     }
-    let bytes = 0;
     if (entry.elements)
     {
         const { count, type, indices, most } = entry.elements;

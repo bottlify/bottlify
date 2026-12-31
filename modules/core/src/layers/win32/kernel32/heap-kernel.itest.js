@@ -15,13 +15,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { sourceDigest } from '../../../../scripts/build-heap-kernel.mjs';
+import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
 import { CACHE, CONTROL } from './guest-heap.js';
 import { SOURCE_SHA256 } from './heap-kernel.bytes.js';
 import { ARENA_AT, BASE, SIZE, heapWorld } from './heap-world.fixture.js';
 
-test('the bytes are of the source: node modules/core/scripts/build-heap-kernel.mjs', ()=>{
-    assert.equal(SOURCE_SHA256, sourceDigest());
+test('the bytes are of the source: node modules/core/scripts/build-rust-bytes.mjs', ()=>{
+    assert.equal(SOURCE_SHA256, sourceDigest(PARTS.heap));
 });
 
 /** @param {number} seed */

@@ -30,6 +30,7 @@ import { createFrameClock } from './frame-clock.js';
 import { giveCanvas } from '../layers/graphics/remote/screen-there.js';
 import { leaveRun, losesReadback, openGraphicsWorker } from './graphics-worker.js';
 import { exitVolume } from './exit-volume.js';
+import { lendingFile } from '../layers/loader/internal/pe.js';
 import { gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../layers/graphics/webgpu/features.js';
 
 /** How many presented frames are remembered for a diagnostic to read back. */
@@ -270,7 +271,6 @@ export function plain(value, within = new Set()){
  * @param {ServeDeps} deps
  */
 export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, now, deliver }){
-    const adapters = gpu ?? /** @type {any} */ (globalThis.navigator)?.gpu;
     const clock = now ?? (()=>performance.now());
     const contextOf = screenOf ?? ((/** @type {any} */ canvas)=>canvas.getContext('webgpu'));
     /** @type {any} */
@@ -459,6 +459,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      */
     /** @param {{ gpuAdapter?: 'software' }} options */
     const openDevice = async options=>{
+        // Not before a device is wanted here: in Safari a thread that only reads it has a thread
+        // and a queue of its own in the graphics process, and most runs draw in another.
+        const adapters = gpu ?? /** @type {any} */ (globalThis.navigator)?.gpu;
         if (!adapters)
         {
             throw Object.assign(new Error('this worker exposes no navigator.gpu, so there '
@@ -537,6 +540,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * @returns {Promise<import('./messages.js').Started>}
          */
         async start(options, canvas){
+            // Before anything waits: what is held then is held for the run in Safari.
+            options = lendingFile(options);
             if (canvas)
             {
                 // Another canvas: a worker that has the one before is of no use to it.

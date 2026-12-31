@@ -100,6 +100,8 @@ const onceSent = (sent, answered)=>sent.then(()=>answered, ()=>answered);
 const NO_STORES = [];
 /** @typedef {ReturnType<typeof createCommandReader>} CommandReader */
 
+/** What a context that does not say its arrays' pointers has in the block: none known. */
+const NO_POINTERS = new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS);
 /** A block's words from `GL_BLOCK` to the last of `GL_POINTERS`, for a context to take over. */
 const TAKEN = new Int32Array((GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4
     + GL_POINTERS.COUNT * GL_POINTERS.WORDS);
@@ -762,7 +764,7 @@ export function createOpengl(services){
     const clock = services.now ?? (()=>performance.now());
     const raster = createRaster({ now: clock, refresh: ()=>refreshOf(/** @type {{ refresh?: number }} */ (screen())),
         height: ()=>screen().height });
-    const presents = createPresentQueue(raster);
+    const presents = createPresentQueue(raster, services.waitUntil);
     /**
      * A swap's answer once its frame has room among those waiting for their
      * blanks (`createPresentQueue`): an interval of n shows it n blanks after
@@ -770,20 +772,15 @@ export function createOpengl(services){
      * drawing faster than the display is held to its rate rather than drawing
      * frames nobody sees - a loading screen drawn as fast as it could be took
      * the process's own executor from the thread loading behind it. Zero shows
-     * it at once. A swap the device already holds has waited.
+     * it at once.
      *
      * @param {import('./wgl.js').DrawableInfo} drawable
+     * @param {number | Promise<number>} answer  the swap's @param {number} at  when it was made
      */
-    const paced = drawable=>{
-        if (!services.waitUntil)
-        {
-            return 1;
-        }
+    const paced = (drawable, answer, at)=>{
         const interval = swapIntervals.get(drawable.key) ?? 1;
-        const at = clock();
-        const wait = presents.present(at, interval <= 0 ? PRESENT_INTERVAL_IMMEDIATE
+        return presents.held(answer, at, interval <= 0 ? PRESENT_INTERVAL_IMMEDIATE
             : SWAP_TO_PRESENT_INTERVAL[Math.min(interval, 4)]);
-        return wait > 0 ? services.waitUntil(at + wait, 1) : 1;
     };
     /** @returns {string | null} the current DC's drawable's key */
     const currentDrawableKey = ()=>{
@@ -1092,18 +1089,6 @@ export function createOpengl(services){
             }
         }
     };
-    /** Whether `count` words of a block are zero already, as far as can be seen in place.
-     * @param {{ reader: CommandReader }} ring @param {number} byte @param {number} count */
-    const isZero = ({ reader }, byte, count)=>{
-        const words = reader.blockInPlace();
-        const from = (words?.at ?? 0) + (byte >>> 2);
-        let zero = words !== null;
-        for (let k = 0; k < count && zero; k++)
-        {
-            zero = words?.words[from + k] === 0;
-        }
-        return zero;
-    };
     /**
      * Writes what a draw's routine checks (`GL_BLOCK`) into the block of the
      * calling thread's context as the context holds it, after each entry into
@@ -1119,11 +1104,9 @@ export function createOpengl(services){
             {
                 writeChanged(ring, GL_BOUND.ACTIVE_UNIT, context.boundWords);
                 // Said by the context's own arrays now: what a routine keeps next is new.
-                if (!isZero(ring, GL_POINTERS.AT, ring.pointers.length))
-                {
-                    guest.fill(ring.block + GL_POINTERS.AT, 0, ring.pointers.byteLength);
-                }
-                ring.pointers.fill(0);
+                const pointers = context.pointerWords ?? NO_POINTERS;
+                writeChanged(ring, GL_POINTERS.AT, pointers);
+                ring.pointers.set(pointers);
             }
             HEARD[0] = context.debugHeard ? 1 : 0;
             writeChanged(ring, GL_DEBUG_CALLBACK, HEARD);
@@ -1513,8 +1496,7 @@ export function createOpengl(services){
     };
 
     /**
-     * GDI and WGL return the same BOOL. Only a swap that has yet to wait
-     * for the device can need a wait for the display.
+     * GDI and WGL return the same BOOL.
      *
      * @param {number} hdc
      * @returns {number | Promise<number>}
@@ -1525,8 +1507,9 @@ export function createOpengl(services){
         {
             return 0;
         }
+        const at = clock();
         const answer = presentCurrentFrame(drawable);
-        return answer instanceof Promise ? answer : paced(drawable);
+        return paced(drawable, answer instanceof Promise ? answer : 1, at);
     };
 
     /**
