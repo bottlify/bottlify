@@ -1710,6 +1710,7 @@ export function createGraphicsModule(){
                 // reflection's constant buffer -- when what handed it out ends.
                 unpublishInterface: config?.unpublishInterface,
                 screen: ()=>services.screen,
+                onModeSet: win32.onModeSet,
                 // What makes GetDC on a surface mean anything: gdi32 hands back a
                 // context whose bitmap addresses the surface's own bytes, so a
                 // program that gets a context and draws with GDI is drawing into

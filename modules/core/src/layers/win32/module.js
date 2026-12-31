@@ -2182,6 +2182,9 @@ export function createWin32Module(){
              *     disposition: number }[]}
              */
             const refusedOpens = [];
+            /** Told as the display's size or depth is set. @type {(() => void)[]} */
+            const modeListeners = [];
+            const tellOne = (/** @type {() => void} */ listener)=>listener();
             // The guest code the engine writes itself, on pages nothing else is
             // handed (`code-arena.js`).
             const placeCode = createCodeArena(bytes=>config?.engineCode?.(bytes)
@@ -6380,6 +6383,7 @@ export function createWin32Module(){
                     // down the same way and for the same reason: the input layer
                     // that scales pointer motion into it sits above this one.
                     clipCursor: config?.clipCursor,
+                    modeSet: ()=>modeListeners.forEach(tellOne),
                     placeCursor: config?.placeCursor,
                     // Where SendInput's events go. The input layer owns the router
                     // and is above this one, so the thunk is handed down like the
@@ -7983,6 +7987,10 @@ export function createWin32Module(){
                  * what DirectDraw's exclusive mode is lost on.
                  */
                 applicationDeactivated: ()=>windowService.deactivated(),
+
+                /** Has `listener` told each time the display's mode is set, whoever sets it.
+                 * @param {() => void} listener */
+                onModeSet: listener=>void modeListeners.push(listener),
 
                 /**
                  * How many times the application has been told it is no longer

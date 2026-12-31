@@ -828,6 +828,8 @@ export function createDirect3D9(options = {}){
         /** @returns {import('../figures.js').FrameFigures | null} */
         figures: ()=>made?.figures() ?? null,
         caps: resolved,
+        // Kept where the guest counts it, as a device's.
+        counter: count,
         get refCount(){
             return count.value;
         },

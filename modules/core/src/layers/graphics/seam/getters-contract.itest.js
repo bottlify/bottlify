@@ -297,6 +297,15 @@ function machine(version, options){
         losing.push(watcher);
         return ()=>{};
     };
+    const display = { width: 800, height: 600, bitsPerPixel: 32, displayWidth: 1280,
+        displayHeight: 1024 };
+    /** @type {(() => void)[]} */
+    const modeListeners = [];
+    /** The display's mode set, as ChangeDisplaySettings and DirectDraw set it. */
+    const setMode = (/** @type {number} */ width, /** @type {number} */ height)=>{
+        Object.assign(display, { width, height });
+        modeListeners.forEach(listener=>listener());
+    };
     const graphics = createGraphicsLibraries({
         scratches: testScratch,
         graphics: {
@@ -316,8 +325,8 @@ function machine(version, options){
         memory: services,
         publishInterface: (/** @type {any} */ object, /** @type {string} */ id)=>
             vtables.publish(object, id),
-        screen: ()=>({ width: 800, height: 600, bitsPerPixel: 32, displayWidth: 1280,
-            displayHeight: 1024 }),
+        screen: ()=>display,
+        onModeSet: (/** @type {() => void} */ listener)=>void modeListeners.push(listener),
         windowClientSize: ()=>({ width: 640, height: 480 }),
         allocate,
         allocateCode,
@@ -519,19 +528,26 @@ function machine(version, options){
             run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, [])} left`;
     };
 
+    /** The first words of what a call wrote. @param {number} count */
+    const words = count=>Array.from({ length: count }, (_, at)=>
+        host.readU32(OUT + at * 4) >>> 0);
+    /** What Release of the object at a pointer leaves. @param {number} pointer */
+    const releaseAt = pointer=>run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, []);
     /** QueryInterface for `id`: its answer, the pointer it wrote, and the reference given back. */
     const query = (/** @type {string} */ object, /** @type {string} */ id)=>{
         const { pointer } = /** @type {{ pointer: number }} */ (held.get(object));
         const table = host.readU32(pointer);
         host.writePhysical(KEPT, guidBytes(id));
         const hr = run(host.readU32(table) >>> 0, pointer, [KEPT, OUT]);
-        const given = host.readU32(OUT) >>> 0;
-        const left = given === 0 ? 0 : run(host.readU32(table + 8) >>> 0, given, []);
-        return { hr, same: given === pointer, left };
+        const answered = host.readU32(OUT) >>> 0;
+        const left = answered === 0 ? 0 : run(host.readU32(table + 8) >>> 0,
+            answered, []);
+        return { hr, same: answered === pointer, left };
     };
 
-    return { query, onHost, call, release, given, bound, put, lose, held, divergences, made, fellBack,
-        version, ring, handedDevice, processing: options.processing };
+    return { words, releaseAt, query, onHost, call, release, given, bound, put, lose, held,
+        divergences, made, fellBack, version, ring, setMode, handedDevice,
+        processing: options.processing };
 }
 
 /** @typedef {ReturnType<typeof machine>} Machine */
@@ -1692,6 +1708,39 @@ test('every method that has no routine either leaves the ring as it is or says w
         }
         assert.deepEqual([...said].filter(name=>!met.has(name)), [], 'no method said for nothing');
     });
+
+test('the display\'s mode and the object that made the device are answered in the guest, the mode'
+    + ' as it is now', ()=>{
+    for (const version of [D3D9, D3D8])
+    {
+        const m = machine(version, { guestCode: true });
+        setup(version).forEach(step=>step.run(m));
+        const crossed = (/** @type {string} */ name)=>
+            m.fellBack.get(`${version.iids.device}::${name}`) ?? 0;
+        const mode = ()=>{
+            const before = crossed('GetDisplayMode');
+            const answer = m.call('device', 'GetDisplayMode', version.nine ? [0, OUT] : [OUT]);
+            return { size: m.words(2), answer, host: crossed('GetDisplayMode') - before };
+        };
+        const first = mode();
+        assert.deepEqual([first.size, first.host], [[800, 600], 1], version.dll);
+        assert.deepEqual(mode(), { ...first, host: 0 });
+        m.setMode(1024, 768);
+        const next = mode();
+        assert.deepEqual([next.size, next.host], [[1024, 768], 1], 'set by another\'s hand');
+        assert.deepEqual(mode(), { ...next, host: 0 });
+
+        const made = ()=>{
+            const before = crossed('GetDirect3D');
+            m.call('device', 'GetDirect3D', [OUT]);
+            const [pointer] = m.words(1);
+            return { pointer, left: m.releaseAt(pointer), host: crossed('GetDirect3D') - before };
+        };
+        const root = made();
+        assert.ok(root.pointer !== 0 && root.host === 1);
+        assert.deepEqual(made(), { ...root, host: 0 }, `${version.dll}: a reference each`);
+    }
+});
 
 test('QueryInterface of a resource the program holds leaves the ring as it is', ()=>{
     for (const version of [D3D9, D3D8])

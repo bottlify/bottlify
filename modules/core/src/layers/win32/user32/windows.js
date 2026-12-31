@@ -1068,6 +1068,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           caller's array: the high bit down and the low bit the toggle for
  *           CapsLock, NumLock and ScrollLock. Absent means no keyboard, and
  *           then the caller's array is zeroed.
+ * @property {() => void} [modeSet]  Told as the display's size or depth is set.
  * @property {(rect: { left: number, top: number, right: number,
  *           bottom: number } | null) => void} [clipCursor]
  *           The cursor space a program declares with ClipCursor, forwarded to

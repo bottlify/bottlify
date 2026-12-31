@@ -634,6 +634,8 @@ export function createCommandReader(deps){
  */
 const isGone = resource=>resource.refCount <= 0 && resource.destroyed !== false;
 
+/** No display mode written (`SHADOW.MODE`). */
+const NO_MODE = Object.freeze([0, 0, 0, 0]);
 /** What plays a ring where the caller names nothing. */
 const UNNAMED = 'another host call';
 
@@ -2305,6 +2307,15 @@ export function createShadow(deps){
             {
                 asking = why;
                 holding(syncAll);
+            }
+        },
+
+        /** What GetDisplayMode answers in the guest; null, the host is asked.
+         * @param {readonly number[] | null} words */
+        mode(words){
+            if (address !== 0)
+            {
+                guest.set32s(address + SHADOW.MODE, words ?? NO_MODE);
             }
         },
 

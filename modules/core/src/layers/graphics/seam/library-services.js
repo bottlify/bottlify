@@ -93,6 +93,8 @@ import { refreshOf } from '../../win32/user32/display.js';
  *        The clock the display's raster runs on, in milliseconds; the host's
  *        when none is given.
  * @param {() => number} [deps.refresh]
+ * @param {(listener: () => void) => void} [deps.onModeSet]  Has it told as the
+ *     display's mode is set.
  *        The display's rate, in hertz: what its raster and a beat-synced
  *        Present run at and its current mode reports. REFRESH_HZ when none
  *        is given.
@@ -151,6 +153,7 @@ export function sharedServices(deps, report){
         ...report,
         now: deps.now ?? (()=>performance.now()),
         refresh: deps.refresh ?? (()=>refreshOf(screen())),
+        onModeSet: deps.onModeSet,
         schedule: deps.schedule ?? ((/** @type {number} */ ms, /** @type {() => void} */ run)=>{
             setTimeout(run, ms);
         }),

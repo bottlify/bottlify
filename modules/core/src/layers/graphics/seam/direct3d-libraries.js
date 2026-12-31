@@ -72,7 +72,7 @@ export function createDirect3DLibraries(services){
         callGuest, moduleExportAddress, processHeapAllocate, currentThread, scratch, scratches,
         render, allocate, free, allocateCode, divergence, cursor, placeCursor, cursorAt, resolution,
         windowClientSize, windowExists, windowShown, windowClient, gamma, deactivated,
-        deactivations, now, waitUntil, presented, refresh, phases, ringBytes, guestTraps,
+        deactivations, now, waitUntil, presented, refresh, onModeSet, phases, ringBytes, guestTraps,
         pointerSize, floatResult, user32, procedure, answering, cover, schedule, guestCode,
         guestCode9, privateHeap, shownIn, created } = services;
     const fields = createFields(memory);
@@ -201,7 +201,7 @@ export function createDirect3DLibraries(services){
         traps: new Set(guestTraps), divergence, cursor, placeCursor, cursorAt, resolution,
         ringBytes,
         windowClientSize, windowExists, windowShown, shownIn, now, waitUntil, presented, refresh,
-        phases,
+        onModeSet, phases,
         focus, callGuest,
         currentThread, card: graphics.card(),
     }));
@@ -211,7 +211,8 @@ export function createDirect3DLibraries(services){
         windowClientSize, windowShown, shownIn, gdi, now,
         devicePublished: pointer=>vtableDecoy(pointer),
         focus, callGuest, currentThread,
-        waitUntil, presented, refresh, phases, allocate: guestCode9 ? allocate : undefined, free,
+        waitUntil, presented, refresh, onModeSet, phases,
+        allocate: guestCode9 ? allocate : undefined, free,
         allocateCode: guestCode9 ? allocateCode : undefined,
         traps: new Set(guestTraps), ringBytes, pointerSize, floatResult,
         card: graphics.card(),

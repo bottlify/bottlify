@@ -25,6 +25,20 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         wide: true,
     },
+    GetDisplayMode: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    GetDisplayMode8: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
+        wide: true,
+    },
     GetSoftwareVertexProcessing: {
         convention: 'stdcall',
         params: ['ptr'],

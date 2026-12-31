@@ -47,7 +47,8 @@ import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, materialOf,
     putLight, putMaterial, transformInto } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
-import { andThen, clearRects, createGuestSelection, createScreenState } from './d3d-common.js';
+import { andThen, clearRects, createDisplayMode, createGuestSelection, createScreenState }
+    from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
     from '../../win32/user32/display.js';
 import { ADAPTER_STRING_LENGTH, D3DADAPTER_IDENTIFIER8, D3DADAPTER_IDENTIFIER8_FIELDS,
@@ -393,6 +394,8 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {() => number} [deps.now]  The clock the display's raster runs on, in milliseconds.
  * @param {() => number} [deps.refresh]  The display's rate, in hertz: its raster's and its
  *     current mode's. REFRESH_HZ when none is given.
+ * @param {(listener: () => void) => void} [deps.onModeSet]  Has it told each time the display's
+ *     mode is set, whoever sets it.
  * @param {(deadline: number, result: number) => any} [deps.waitUntil]  Stops the calling
  *     thread until that time of `now`'s clock, where its call answers `result`: how a
  *     Present waits for the blank. Absent, a Present answers at once.
@@ -406,12 +409,13 @@ export function createDirect3D8Seam(
         privateHeap,
         divergence, cursor, placeCursor, cursorAt, resolution, card = videoCard(), callGuest,
         currentThread, windowClientSize, windowExists, windowShown, shownIn,
-        now = ()=>performance.now(), waitUntil, presented, refresh = ()=>REFRESH_HZ,
+        now = ()=>performance.now(), waitUntil, presented, refresh = ()=>REFRESH_HZ, onModeSet,
         traps = new Set(), phases, ringBytes },
 )
 {
     /** The getters a device answers in the guest, as against the calls its ring carries. */
-    const GUEST_GETTERS = new Set(['GetRenderState', 'GetTransform', 'GetTextureStageState',
+    const GUEST_GETTERS = new Set(['GetDisplayMode', 'GetDirect3D',
+        'GetRenderState', 'GetTransform', 'GetTextureStageState',
         'GetViewport', 'GetSamplerState', 'GetVertexShader', 'GetPixelShader', 'GetRenderTarget',
         'GetDepthStencilSurface', ...Object.keys(BOUND_GETTERS_8)]);
     const { guestsBut, deviceGroup } = createGuestSelection(traps, GUEST_GETTERS);
@@ -424,6 +428,7 @@ export function createDirect3D8Seam(
      */
     const modeRefresh = ()=>(pacing !== null && !pacing.windowed
         && refreshRatesOf(screen()).includes(pacing.rate) ? pacing.rate : refresh());
+    const displayMode = createDisplayMode({ screen, rate: modeRefresh, onModeSet });
     const raster = createRaster({
         now, refresh: modeRefresh, height: ()=>screen().height,
     });
@@ -461,6 +466,7 @@ export function createDirect3D8Seam(
      */
     const pacedPresent = (hr, device)=>{
         pacing = pacingOf.get(device) ?? pacing;
+        displayMode.rateMoved();
         if (typeof hr !== 'number' || hr === D3D_OK)
         {
             presented?.();
@@ -1816,7 +1822,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            writeDisplayMode(out);
+            writeDisplayMode(out, shadowOf(device));
             return D3D_OK;
         },
 
@@ -1845,8 +1851,10 @@ export function createDirect3D8Seam(
                 // The same object the device was made through, so the pointer
                 // is the one the program already holds; the reference the call
                 // owes was taken by the device.
-                guest.setPtr(out,
-                    publisher.publish(held.direct3D, rootInterfaces, IID_IDirect3D8));
+                const pointer = publisher.publish(held.direct3D, rootInterfaces,
+                    IID_IDirect3D8);
+                publisher.hands(held.direct3D, pointer);
+                guest.setPtr(out, pointer);
             }
             return hr;
         },
@@ -2622,6 +2630,10 @@ export function createDirect3D8Seam(
                     getter))])),
             TestCooperativeLevel: ({ trap })=>placeCode(at=>compiledAt(
                 IN_GUEST.TestCooperativeLevel.at(32), at, trap)),
+            GetDisplayMode: ({ trap })=>placeCode(at=>compiledAt(
+                IN_GUEST.GetDisplayMode8.at(32), at, trap)),
+            // The Direct3D object that made it, as a resource hands out its device.
+            GetDirect3D: ({ trap })=>placeCode(at=>getDeviceCode(at, trap)),
             ...Object.fromEntries(Object.entries(D3D8_COMMANDS.COMMANDS).map(([name, shape])=>[
                 name, (/** @type {{ trap: number }} */ { trap })=>placeCode(at=>commandCode(at,
                     trap, { ...shape, slot: D3D8_COMMANDS.commandSlot(name),
@@ -2638,10 +2650,12 @@ export function createDirect3D8Seam(
         const mirror = /** @type {Record<string, any>} */ (HOST_COMMAND_MIRRORS)[name];
         return [name, (/** @type {number[]} */ call)=>appendCommand(words, placed, mirror, call)];
     }));
+    /** The object each device was made through. @type {WeakMap<any, any>} */
+    const madeBy = new WeakMap();
     const deviceInterfaces = [
-        describe(IID_IDirect3DDevice8, IDIRECT3DDEVICE8_SLOTS, synced, deviceGuests,
+        { ...describe(IID_IDirect3DDevice8, IDIRECT3DDEVICE8_SLOTS, synced, deviceGuests,
             (/** @type {any} */ device)=>privateData.sweep(holder=>ownerOf(holder) === device),
-            IN_PLACE),
+            IN_PLACE), maker: (/** @type {any} */ device)=>madeBy.get(device) },
     ];
 
     /**
@@ -2752,16 +2766,11 @@ export function createDirect3D8Seam(
         memory.writeMemory(address, block);
     };
 
-    /** @param {number} address */
-    const writeDisplayMode = address=>{
-        const display = screen();
-        fields.writeStruct(address, D3DDISPLAYMODE, {
-            Width: display.width,
-            Height: display.height,
-            RefreshRate: modeRefresh(),
-            // D3DFMT_X8R8G8B8, which is what a 32-bit display reports.
-            Format: 22,
-        });
+    /** @param {number} address @param {{ mode: (words: readonly number[] | null) => void } | null}
+     *     [shadow]  the device's asked: it answers in the guest from then on */
+    const writeDisplayMode = (address, shadow = null)=>{
+        const [Width, Height, RefreshRate, Format] = displayMode.read(shadow);
+        fields.writeStruct(address, D3DDISPLAYMODE, { Width, Height, RefreshRate, Format });
     };
 
     /**
@@ -3034,6 +3043,7 @@ export function createDirect3D8Seam(
                     extended: false });
                 taken = takeScreen(held.device, wanted, deviceWindow);
                 pacingOf.set(held.device, pacingOfParameters(wanted));
+                madeBy.set(held.device, root);
             }
             if (hr !== D3D_OK || !held.device)
             {
