@@ -136,7 +136,7 @@ test('a queue write needs only its log snapshot, and quiet writes need none', ()
             buffer.bytes.fill(0);
             texture.bytes.fill(0);
             assert.deepEqual([...gpu.of('writeBuffer')[0].bytes], [9, 8, 7, 6]);
-            assert.deepEqual([...gpu.of('writeTexture')[0].bytes.subarray(4, 8)], [9, 8, 7, 6]);
+            assert.deepEqual([...gpu.of('writeTexture')[0].bytes], [9, 8, 7, 6]);
         }
     }
 });
@@ -191,4 +191,15 @@ test('sequence origins and dictionary origins select the same row, column and la
     assert.deepEqual([...read.bytes.slice(0, 4)], [9, 8, 7, 6]);
     assert.deepEqual([...read.bytes.slice(256, 260)], [1, 2, 3, 4]);
     assert.deepEqual([...read.bytes.slice(512, 516)], [0, 0, 0, 0]);
+});
+
+test('a texture\'s write is kept as its rows alone, wherever in the memory given they lie', ()=>{
+    const { device, queue, calls } = createFakeDevice();
+    const texture = device.createTexture({ size: { width: 2, height: 2 }, format: 'rgba8unorm',
+        usage: 2 });
+    const memory = new Uint8Array(1 << 16).map((_, k)=>k);
+    queue.writeTexture({ texture }, memory, { offset: 512, bytesPerRow: 8 }, [2, 2]);
+    const kept = calls.at(-1);
+    assert.deepEqual([...kept.bytes], [...memory.subarray(512, 528)]);
+    assert.deepEqual([kept.from, kept.layout.offset], [512, 0]);
 });

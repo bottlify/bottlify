@@ -1361,19 +1361,24 @@ export function createFakeDevice(options = {}){
             const source = ArrayBuffer.isView(data)
                 ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
                 : new Uint8Array(data);
-            const bytes = quiet ? source : source.slice();
             const broken = copyRefusal(handed(data, layout), destination, size);
             if (broken !== null)
             {
                 refuse(broken);
                 return;
             }
-            moveTexels({ buffer: { bytes }, offset: layout.offset ?? 0,
+            moveTexels({ buffer: { bytes: source }, offset: layout.offset ?? 0,
                 bytesPerRow: layout.bytesPerRow }, destination, size);
             if (quiet)
             {
                 return;
             }
+            // The rows alone, which is what a device copies: the caller may hand the run's memory.
+            const from = layout.offset ?? 0;
+            const { height } = extentOf(size);
+            const rows = (layout.rowsPerImage ?? height) * extentOf3(size).layers;
+            const bytes = source.slice(from, layout.bytesPerRow === undefined ? undefined
+                : from + layout.bytesPerRow * rows);
             noteBuffer(FAKE_WRITE, bytes.buffer);
             // As a device copies what it is handed: a caller fills its records again.
             calls.push({
@@ -1381,7 +1386,9 @@ export function createFakeDevice(options = {}){
                 destination: { ...destination, ...(destination.origin
                     ? { origin: Array.isArray(destination.origin) ? [...destination.origin]
                         : { ...destination.origin } } : {}) },
-                layout: { ...layout },
+                // Counted in what is kept; where the caller had them is `from`.
+                layout: { ...layout, ...layout.offset === undefined ? {} : { offset: 0 } },
+                from,
                 size: Array.isArray(size) ? [...size] : { ...size },
                 bytes,
             });

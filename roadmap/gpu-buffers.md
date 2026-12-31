@@ -119,10 +119,20 @@ One scheme for both, in one Rust file each module includes.
    written late, no more submits than the JavaScript's. Its bytes may be 1.4 times the JavaScript's
    there (1.33 measured, 2.0 before equal uniform blocks were laid once): a run's uniforms are laid
    anew though the run before had the same, until step 5.
-4. The Direct3D 9 module over the run's memory, its mirror unchanged: same pictures, same calls.
+4. **Next.** The Direct3D 9 module over the run's memory, its mirror unchanged: same pictures, same
+   calls. Its buffers (`d3d9-core/buffers.rs`, up to 256 MiB of a wasm memory of its own) lie outside
+   the bottle today. All it keeps for good - stack, uniforms, ring - is one place taken once as the
+   device opens: a room taken as the game goes lands among the game's pages (Cork Master: a flat
+   process left flat addressing over one, and lost 10 to 15 % of its frames).
 5. The ring, with a test of its own order and overlap rules; Direct3D 9 on it, the mirror removed.
 6. OpenGL on it: the two 8 MiB arenas and the submit at an update removed.
-7. The stand: a game on each, memory, uploads and frame time against the step before. Safari on a Mac.
+7. What is held, counted before it is cut: the graphics thread's allocator and what the WebGPU side
+   in JavaScript (`device.mjs`, `adapter.mjs`, `backend.js`) makes a frame, by function; and what lies
+   on the card, by whose it is - the program's live textures and buffers, our copies, the spare and
+   the old. Safari counts the card's memory to the tab: in Don't Starve 247 MB, of which 126 are named
+   (Cork Master, one run on a Mac). JavaScript OpenGL in Doom 3 holds 8.7 MiB of the run's memory for
+   good and 1 MiB in reserve (`demo_mc_underground`, graphics worker).
+8. The stand: a game on each, memory, uploads and frame time against the step before. Safari on a Mac.
 
 ## Measured side by side
 
