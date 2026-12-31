@@ -268,7 +268,7 @@ counts the frames that went so.
 | `loss` | `{ api, detail, seen?, code? }` | Something the program made did not happen at all: a draw or a frame dropped, an object the GPU refused. `code` `'DISK_FULL'`: the run's cache has no room for what the program writes; it holds as much as the smaller of `memorySize` and `machineMemory`. Said the first time and every 256th with `seen`, the count; journalled as an error. The program is not stopped. With the engine in a worker, the page says its own as `api: 'page'` (a subscription or the input's attach that failed), on the console where no handler listens. |
 | `error` | the failure | A failure inside the engine. A handler may return an `Error` for `run()` to reject with in its place; anything else it returns, an async handler's promise too, is no answer (said once, as a `divergence`), and is not waited for. |
 | `windows` | `{ windows, because, raised? }` | The Windows of the run; `because` says what decided it: the program's image, the bottle, or that the run names it. `raised`: the one the bottle was until now. |
-| `present-failed` | the failure | A frame could not be shown. |
+| `present-failed` | the failure | A frame could not be shown: a loss in the report too. |
 | `bundle-fetching` | `{ fetching }` | The program waits on bundle data not yet on this device (`true`), or has all it asked for again (`false`): a page can say a stall is the download. |
 | `bundle`, `bundle-*` | details | The bundle was opened; a fetch is retried, a block is unavailable, prefetch, translations it carries. A layer's carry its `layer` (its id). |
 | `layer-files-unmounted` | `{ files, layer }` | A layer holds files outside its system files, which are not on the volume. |

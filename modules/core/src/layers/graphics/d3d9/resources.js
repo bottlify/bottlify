@@ -1506,6 +1506,33 @@ export function writePixels(surface, pixels, guest){
 }
 
 /**
+ * Where `writePixels` puts a surface's pixels, in one write: all of its bytes.
+ *
+ * @param {Surface} surface @returns {{ address: number, length: number }}
+ */
+export function pixelsWritten(surface){
+    /** @type {{ desc?: SurfaceDesc }} */
+    const out = {};
+    surface.GetDesc(out);
+    const { Format, Width, Height } = /** @type {SurfaceDesc} */ (out.desc);
+    // cold: a whole picture read back, for which the program waits.
+    return { address: surface.base, length: surfaceBytes(Format, Width, Height) };
+}
+
+/**
+ * A surface's pixels as the renderer has them now, into the guest bytes of `into`: settled once
+ * they are there, or once the renderer has said that it has none to give.
+ *
+ * @param {any} renderer @param {any} surface @param {any} into  a surface of the same shape
+ * @param {import('../../../system/port.js').Port} guest @returns {Promise<any>}
+ */
+export function pixelsInto(renderer, surface, into, guest){
+    // cold: a whole picture read back, for which the program waits.
+    return renderer.readSurface(surface, (/** @type {Uint8Array} */ pixels)=>
+        writePixels(into, pixels, guest));
+}
+
+/**
  * @param {Pick<import('../../../system/port.js').Port, 'setBytes'>} guest
  * @param {number} address @param {number} pitch @param {number} row
  * @param {Uint8Array} bytes

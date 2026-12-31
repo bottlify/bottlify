@@ -122,6 +122,69 @@ test('a failing store and a closing worker both return permission without a seco
     assert.deepEqual(counts, { pins: 3, unpins: 3, bytes: 1, completed: 1 });
 });
 
+test('a place given with the call is written with nothing asked, and one that is not the bytes\' or'
+    + ' was taken back is asked for', ()=>{
+    const { place, open, count, holds, ram, counts, move } = destination();
+    const owner = grantWrites(place, open, count);
+    let asked = 0;
+    const write = requestWrites(place, (request, from, length)=>{
+        asked++;
+        owner.grant(request, from, length);
+        return true;
+    }, owner.finish);
+    const bytes = Uint8Array.of(7, 9);
+    assert.equal(owner.offer(address, 2), true);
+    assert.equal(write(address, bytes), true);
+    assert.equal(asked, 0, 'nothing asked');
+    assert.equal(owner.written(), true);
+    assert.deepEqual(ram.subarray(4096, 4098), bytes);
+    owner.finish();
+    assert.deepEqual(counts, { pins: 1, unpins: 1, bytes: 2, completed: 1 });
+
+    // Other bytes than it is for never go there: they take the way that asks nothing.
+    for (const [from, of] of /** @type {[number, Uint8Array][]} */ ([[address + 4096, bytes],
+        [address - 2 ** 32, bytes], [address, Uint8Array.of(1)],
+        [address, Uint8Array.of(1, 2, 3)]]))
+    {
+        assert.equal(owner.offer(address, 2), true);
+        assert.equal(write(from, of), false);
+        assert.equal(owner.written(), false, 'told as unused');
+        assert.deepEqual(ram.subarray(4096, 4099), Uint8Array.of(7, 9, 0));
+        owner.finish();
+    }
+    assert.equal(asked, 0);
+    assert.deepEqual(counts, { pins: 5, unpins: 5, bytes: 2, completed: 1 });
+
+    // The program wrote to the page meanwhile, which moved it: the old one is not written.
+    assert.equal(owner.offer(address, 2), true);
+    holds.writing(address, 1);
+    move();
+    assert.equal(write(address, Uint8Array.of(3, 4)), true);
+    assert.equal(asked, 1);
+    assert.deepEqual(ram.subarray(4096, 4098), bytes);
+    assert.deepEqual(ram.subarray(8192, 8194), Uint8Array.of(3, 4));
+    owner.finish();
+    assert.deepEqual(counts, { pins: 7, unpins: 7, bytes: 4, completed: 2 });
+});
+
+test('a place given and never written is given back at the answer, and none is given twice', ()=>{
+    const { place, open, count, holds, counts } = destination();
+    const owner = grantWrites(place, open, count);
+    assert.equal(owner.offer(address, 2), true);
+    assert.equal(owner.offer(address, 2), false, 'one at a time');
+    owner.finish();
+    assert.deepEqual(counts, { pins: 1, unpins: 1, bytes: 0, completed: 0 });
+    // Written and not answered yet: a store of the program's then waits for nothing.
+    assert.equal(owner.offer(address, 2), true);
+    assert.equal(requestWrites(place, ()=>false, owner.finish)(address, Uint8Array.of(1, 2)), true);
+    holds.writing(address, 1);
+    assert.deepEqual(counts, { pins: 2, unpins: 2, bytes: 2, completed: 1 });
+    owner.finish();
+    assert.equal(owner.offer(address, 2), true, 'and the next may be');
+    owner.finish();
+    assert.deepEqual(counts, { pins: 3, unpins: 3, bytes: 2, completed: 1 });
+});
+
 test('the run declaring a writer gone releases even a pin interrupted during the store',
     async t=>{
         const { run } = await lendingOver();
@@ -130,8 +193,9 @@ test('the run declaring a writer gone releases even a pin interrupted during the
         const { place, open, count, counts } = destination();
         const owner = grantWrites(place, open, count, run.identity);
         const state = new Int32Array(place.memory, place.at, 1);
+        requestWrites(place, ()=>false, ()=>{}, 0, peer.id);
         Atomics.store(state, 0, 1);
-        owner.grant(1, address, 12, peer.id);
+        owner.grant(1, address, 12);
         // Model termination after taking the grant and before publishing completion.
         assert.equal(Atomics.compareExchange(state, 0, -1, -2), -1);
         run.identities.gone(peer.id);

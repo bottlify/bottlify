@@ -26,8 +26,27 @@ import { openShown } from './shown.js';
  * The run's link to the worker with the canvas. `lost`, null while its screen has a device: the
  * pictures not handed over since it has none for good.
  *
- * @typedef {{ link: Link, handlers: Record<string, any>, lost?: number | null }} ScreenLink
+ * `instead`: why the page's own canvas is drawn on (`sureCanvas`).
+ *
+ * @typedef {{ link: Link, handlers: Record<string, any>, lost?: number | null,
+ *     instead?: string | null }} ScreenLink
  */
+
+/**
+ * Tells a report of the frames that did not reach the canvas, each reason once.
+ *
+ * @param {(detail: string) => void} lost
+ */
+export const lostFrame = lost=>{
+    const said = new Set();
+    return (/** @type {string} */ message)=>{
+        if (said.size < 8 && !said.has(message))
+        {
+            said.add(message);
+            lost(`a frame did not reach the screen: ${message}`);
+        }
+    };
+};
 
 /** The bitmaps on their way at once: each is a whole picture in the GPU's process. */
 export const BITMAPS_UNDER_WAY = 2;
@@ -48,7 +67,7 @@ export async function giveCanvas(worker, link, canvas, clock, on){
         return false;
     }
     link.lost = null;
-    link.handlers.screen = { ...on, taken(){}, lost(){}, gone(){
+    link.handlers.screen = { ...on, taken(){}, lost(){}, unshown: on.failed, gone(){
         link.lost ??= 0;
     } };
     if (canvas)
@@ -56,7 +75,7 @@ export async function giveCanvas(worker, link, canvas, clock, on){
         const port = portOf(canvas);
         worker.postMessage({ type: 'canvas', canvas, port }, port ? [canvas, port] : [canvas]);
     }
-    await link.link.call('graphics', 'canvas', [clock]);
+    link.instead = await link.link.call('graphics', 'canvas', [clock]);
     return true;
 }
 
@@ -144,7 +163,12 @@ export async function displayThere(run, worker, there, source, windows, count, h
         }
         lostThere = all;
     };
-    const { gone } = screen;
+    const { failed, gone } = screen;
+    const lose = lostFrame(lost);
+    screen.unshown = (/** @type {string} */ message)=>{
+        failed(message);
+        lose(message);
+    };
     screen.gone = ()=>{
         gone();
         lost('the screen has no GPU device any more: no picture is shown from here on');

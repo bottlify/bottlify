@@ -533,14 +533,17 @@ function visit(value, bind){
  * Where a recording writes its calls, and what it is told of each: the
  * writer's end of `wire.js`, and the carrier that takes what is written.
  *
+ * @typedef {{ address: number, length: number }} Filled
+ *
  * @typedef {Object} Transport
  * @property {ReturnType<typeof import('./wire.js').createWriter>} writer
- * @property {(wait: number, name: string, result?: any, arrived?: (reply: any) => void)
- *     => any} called
+ * @property {(wait: number, name: string, result?: any, arrived?: (reply: any) => void,
+ *     into?: Filled | null) => any} called
  *     the call just written is whole but for how it is waited for, which this
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
  *     promise of one), and for a paced call a promise when the caller is held. `arrived`
- *     has the answer as it is read, before what the played side did after it
+ *     has the answer as it is read, before what the played side did after it; `into` is the
+ *     program's memory the answer's bytes go to, where the call says it
  * @property {() => boolean} [ended]  whether the root has gone and nothing is recorded
  * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => string | null} [stopped]  why it stopped before its end, or null
@@ -620,6 +623,8 @@ const ORIGIN = performance.timeOrigin;
  *     whether a call's answer is the other side's: what only its renderer
  *     knows, which the recorded device has no say in. It is given the
  *     device's own objects, so what it asks of them is not recorded.
+ * @param {(surface: any) => Filled | null} [options.readInto]  where a surface's pixels read back
+ *     are written, all of it
  * @param {ReadonlySet<string>} [options.answers]  the only methods `answered` is asked about
  * @param {import('./counted.js').Counting} [options.counting]  how the API's queries are
  *     counted, Direct3D 9's by default
@@ -669,7 +674,7 @@ const ORIGIN = performance.timeOrigin;
 export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
         applyMoves = null, watchWrites = null, readsAs = null,
-        holdPages = null, counting = D3D_COUNTS } = options;
+        holdPages = null, counting = D3D_COUNTS, readInto } = options;
     if (!transport.lender || !holdPages)
     {
         throw new Error('remote: a recording lends what its calls hand over where it lies:'
@@ -739,9 +744,10 @@ export function createRecording(options){
      * @param {number} wait @param {string} name
      * @param {any} [result]  what a paced call answers when let through
      * @param {(reply: any) => void} [arrived]  `Transport.called`'s
+     * @param {Filled | null} [into]  `Transport.called`'s
      */
-    const called = (wait, name, result = undefined, arrived = undefined)=>{
-        const answer = transport.called(wait, name, result, arrived);
+    const called = (wait, name, result = undefined, arrived = undefined, into = undefined)=>{
+        const answer = transport.called(wait, name, result, arrived, into);
         if (fenceDue)
         {
             fenceDue = false;
@@ -853,9 +859,12 @@ export function createRecording(options){
      * @type {Set<Promise<unknown>>}
      */
     const unanswered = new Set();
-    /** @param {string} name @param {(reply: PlayedAnswer) => void} [arrived]  see `Transport.called` */
-    const ask = (name, arrived)=>{
-        const reply = called(WAIT.ANSWER, name, undefined, arrived);
+    /**
+     * @param {string} name @param {(reply: PlayedAnswer) => void} [arrived]
+     * @param {Filled | null} [into]  see `Transport.called`
+     */
+    const ask = (name, arrived, into)=>{
+        const reply = called(WAIT.ANSWER, name, undefined, arrived, into);
         if (reply instanceof Promise)
         {
             outstanding(reply);
@@ -2945,7 +2954,8 @@ export function createRecording(options){
             if (name === 'GetRenderTargetData' && applied[1])
             {
                 const into = applied[1];
-                fillLater(into, Promise.resolve(ask(name)).then(NOTHING_DONE, NOTHING_DONE));
+                fillLater(into, Promise.resolve(ask(name, undefined, readInto?.(into)))
+                    .then(NOTHING_DONE, NOTHING_DONE));
                 return typeof result === 'object' ? answerOf(result) : result;
             }
             // A copy out of a render target is queued as GetRenderTargetData
@@ -2976,7 +2986,8 @@ export function createRecording(options){
                 return S_FALSE;
             }
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
-                ask(name, target.pixelsLost ? pixelsHeard(target) : undefined));
+                ask(name, target.pixelsLost ? pixelsHeard(target) : undefined,
+                    name === 'LockRect' || name === 'GetDC' ? readInto?.(target) : null));
             return reply instanceof Promise ? tookLater(reply, args.slice())
                 : took(args, reply);
         };

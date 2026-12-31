@@ -25,6 +25,10 @@ const CLIENT_ARRAYS = 48;
 const COMMANDS = 4;
 const COMMAND_BYTES = 8;
 const COMMAND_HEAD = 12;
+/** `GL_DOUBT.CALL`, `GL_BLOCK.PRIMITIVE` and `GL_NO_ERROR_KEPT`. */
+const DOUBT = 16;
+const PRIMITIVE = 64;
+const NO_ERROR_KEPT = 92;
 /** `GL_POINTERS.AT`, the bytes of an array's words, and where in them its buffer is. */
 const POINTERS = 1240;
 const POINTER_BYTES = 32;
@@ -175,4 +179,26 @@ export function glDrawArrays({ u8, u32, setU32, copyUp, compareExchange, teb, ho
     copyUp(record + HEADER, from, bytes);
     // The length last, by a locked instruction: a host that finds it finds the record whole.
     compareExchange(record + 4, 0, length);
+}
+
+/**
+ * GLenum glGetError(): none where the host said none is kept and no call since may be one. Doom 3
+ * asks thirty times a second, and was answered by the host after all that waited in the ring.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest
+ * @returns {u32}
+ */
+export function glGetError({ u32, teb, host, pointerBytes }){
+    const context = u32(teb() + (pointerBytes === 8 ? TEB64_CONTEXT : TEB_CONTEXT));
+    if (context === 0)
+    {
+        return host();
+    }
+    if (u32(context + NO_ERROR_KEPT) !== 1 || u32(context + DOUBT) !== 0
+        || u32(context + PRIMITIVE) !== 0)
+    {
+        return host();
+    }
+    return 0;
 }

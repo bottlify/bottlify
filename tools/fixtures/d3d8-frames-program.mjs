@@ -20,7 +20,8 @@
 
 import { writeFileSync } from 'node:fs';
 import {
-    IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DTEXTURE8_SLOTS, IDIRECT3DVERTEXBUFFER8_SLOTS,
+    IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DSURFACE8_SLOTS, IDIRECT3DTEXTURE8_SLOTS,
+    IDIRECT3DVERTEXBUFFER8_SLOTS,
 } from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { isMain } from '../lib/common.mjs';
 import { madeDraw, madeDrawData } from './d3d-made-draw.mjs';
@@ -46,17 +47,26 @@ const D3DFVF_XYZRHW_DIFFUSE = 0x44;
 /** D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY. */
 const DYNAMIC = 0x208;
 const D3DLOCK_DISCARD = 0x2000;
+const D3DLOCK_READONLY = 0x10;
+const D3DFMT_X8R8G8B8 = 22;
+const D3DFMT_R5G6B5 = 23;
 /** Six vertices of 20 bytes. */
 const VERTEX_BYTES = 120;
 
 /**
  * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
- *     makes?: boolean }} [shape]  `buildExe`'s; `makes`: each draw of a buffer and a texture made
- *     for it (`d3d-made-draw.mjs`)
+ *     makes?: boolean, readsBack?: boolean, size?: [number, number],
+ *     format?: number }} [shape]  `buildExe`'s;
+ *     `makes`: each draw of a buffer and a texture made for it (`d3d-made-draw.mjs`);
+ *     `readsBack`: each frame cleared to a colour of its own, its number from the end, and the back
+ *     buffer locked and read before it is presented. `C:\\locks.bin` has eight bytes a frame, how
+ *     long the lock took by the performance counter and the pixels it found, the first four bytes
+ *     where the last four are the same; the counter's rate is after them. `format` is a D3DFMT
  * @returns {Uint8Array}
  */
 export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high = false,
-    makes = false } = {})
+    makes = false, readsBack = false, size: [width, height] = [64, 32],
+    format = D3DFMT_X8R8G8B8 } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
@@ -70,15 +80,21 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
         imports: {
             'USER32.dll': ['RegisterClassA', 'CreateWindowExA', 'DefWindowProcA'],
             'D3D8.dll': ['Direct3DCreate8'],
-            'KERNEL32.dll': ['ExitProcess'],
+            'KERNEL32.dll': ['ExitProcess', ...readsBack ? ['QueryPerformanceCounter',
+                'QueryPerformanceFrequency', 'CreateFileA', 'WriteFile', 'CloseHandle'] : []],
         },
         codeSize: 0x800,
         data: {
             className: [...Buffer.from('BottlifyFrames8'), 0],
             wndclass: new Array(40).fill(0),
             // 64x32 X8R8G8B8, one back buffer, DISCARD, windowed.
-            present: [...u32(64), ...u32(32), ...u32(22), ...u32(1), ...u32(0), ...u32(1),
-                ...u32(0), ...u32(1), ...u32(0), ...u32(0), ...u32(0), ...u32(0), ...u32(0)],
+            present: [...u32(width), ...u32(height), ...u32(format), ...u32(1), ...u32(0),
+                ...u32(1), ...u32(0), ...u32(1), ...u32(0), ...u32(0),
+                // D3DPRESENTFLAG_LOCKABLE_BACKBUFFER
+                ...u32(readsBack ? 1 : 0), ...u32(0), ...u32(0)],
+            ...readsBack ? { surface: u32(0), rect: new Array(8).fill(0), since: u32(0),
+                log: new Array((frames + 1) * 8).fill(0), next: u32(0), wrote: u32(0),
+                file: u32(0), logName: [...Buffer.from('C:\\locks.bin'), 0] } : {},
             device: u32(0),
             texture: u32(0),
             buffer: u32(0),
@@ -125,13 +141,50 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
                 0xf3, 0xa5, //                                          rep movsd
                 ...buffer('Unlock'),
             ];
+            const surface = (/** @type {string} */ name, /** @type {number[][]} */ args = [])=>[
+                0x8b, 0x35, ...u32(at('surface')),
+                ...call(slotIn(IDIRECT3DSURFACE8_SLOTS, name), args)];
+            const counter = [0xff, 0x35, ...u32(readsBack ? at('next') : 0), //  push [next]
+                0xff, 0x15, ...u32(readsBack ? iat('QueryPerformanceCounter') : 0)];
+            const pitch = format === D3DFMT_R5G6B5 ? Math.ceil(width / 2) * 4 : width * 4;
+            const lastPixels = pitch * height - 4;
+            /** The counter before and after a lock, the first less than the second there. */
+            const lock = readsBack ? [
+                ...device('GetBackBuffer', [push(0), push(0), push(at('surface'))]),
+                ...counter,
+                0xa1, ...u32(at('next')), 0x8b, 0x00, 0xa3, ...u32(at('since')), // since = [[next]]
+                ...surface('LockRect', [push(at('rect')), push(0), push(D3DLOCK_READONLY)]),
+                ...counter,
+                0x8b, 0x0d, ...u32(at('next')), //                             mov ecx, [next]
+                0xa1, ...u32(at('since')), //                                  mov eax, [since]
+                0x29, 0x01, //                                                 sub [ecx], eax
+                0x8b, 0x15, ...u32(at('rect') + 4), //                         mov edx, [pBits]
+                0x8b, 0x02, //                                                 mov eax, [edx]
+                0x8b, 0x92, ...u32(lastPixels), //                             mov edx, [edx + last]
+                0x31, 0xc2, //                                                 xor edx, eax
+                0x09, 0xd0, //                                                 or eax, edx
+                0x89, 0x41, 0x04, //                                           mov [ecx + 4], eax
+                0x83, 0x05, ...u32(at('next')), 8, //                          next += 8
+                ...surface('UnlockRect'), ...surface('Release')] : [];
+            const kernel = (/** @type {string} */ name, /** @type {number[][]} */ args)=>[
+                ...args.slice().reverse().flat(), 0xff, 0x15, ...u32(iat(name))];
+            /** The times written, the counter's rate after them. */
+            const told = readsBack ? [
+                ...kernel('QueryPerformanceFrequency', [push(at('log') + frames * 8)]),
+                ...kernel('CreateFileA', [push(at('logName')), push(0x40000000), push(0), push(0),
+                    push(2), push(0), push(0)]), 0xa3, ...u32(at('file')),
+                ...kernel('WriteFile', [[0xff, 0x35, ...u32(at('file'))], push(at('log')),
+                    push((frames + 1) * 8), push(at('wrote')), push(0)]),
+                ...kernel('CloseHandle', [[0xff, 0x35, ...u32(at('file'))]])] : [];
             const frame = [
-                ...device('Clear', [push(0), push(0), push(1), push(0xff102030),
+                ...device('Clear', [push(0), push(0), push(1),
+                    readsBack ? [0xff, 0x35, ...u32(at('frames'))] : push(0xff102030),
                     [0x68, ...f32(1)], push(0)]),
                 ...fill,
                 ...device('BeginScene'),
                 ...drawLoop,
                 ...device('EndScene'),
+                ...lock,
                 ...device('Present', [push(0), push(0), push(0), push(0)]),
                 0xff, 0x0d, ...u32(at('frames')), //                    dec [frames]
             ];
@@ -139,7 +192,8 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
                 0xa1, ...u32(iat('DefWindowProcA')), 0xa3, ...u32(at('wndclass') + 4),
                 0xc7, 0x05, ...u32(at('wndclass') + 36), ...u32(at('className')),
                 ...push(at('wndclass')), 0xff, 0x15, ...u32(iat('RegisterClassA')),
-                ...push(0), ...push(0), ...push(0), ...push(0), ...push(32), ...push(64),
+                ...push(0), ...push(0), ...push(0), ...push(0), ...push(height),
+                ...push(width),
                 ...push(0), ...push(0), ...push(0x10cf0000), ...push(at('className')),
                 ...push(at('className')), ...push(0), 0xff, 0x15, ...u32(iat('CreateWindowExA')),
                 0xa3, ...u32(at('present') + 24), //                    hDeviceWindow
@@ -153,8 +207,10 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
                 ...device('CreateVertexBuffer', [push(VERTEX_BYTES), push(DYNAMIC),
                     push(D3DFVF_XYZRHW_DIFFUSE), push(0), push(at('buffer'))]),
                 ...device('SetVertexShader', [push(D3DFVF_XYZRHW_DIFFUSE)]),
+                ...readsBack ? [0xc7, 0x05, ...u32(at('next')), ...u32(at('log'))] : [],
                 ...frame,
                 0x0f, 0x85, ...u32(-(frame.length + 6)),
+                ...told,
                 ...push(0), 0xff, 0x15, ...u32(iat('ExitProcess')),
             ];
         },

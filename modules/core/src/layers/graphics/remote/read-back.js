@@ -5,10 +5,11 @@
  */
 
 /**
- * One short write at a time, requested once the GPU has supplied the bytes.
- * The program never waits for the renderer. It can withdraw permission at
- * any point up to COPYING, after which only a synchronous store remains.
- * If the program is busy, the worker sends the bytes through the ring.
+ * One short write at a time, into a place the program's side gave with the call that has the
+ * bytes read (`offer`), or else requested once the GPU has supplied them, which wakes a program
+ * that sleeps for the answer once more. The program never waits for the renderer: it can take
+ * the place back at any point up to COPYING, after which only a synchronous store remains. If
+ * it is busy, the worker sends the bytes through the ring.
  */
 
 import { bufferReaching, openWords, wordsBytes } from '@bottlify/cellar';
@@ -16,7 +17,13 @@ import { bufferReaching, openWords, wordsBytes } from '@bottlify/cellar';
 const STATE = 0;
 const LOW = 1;
 const HIGH = 2;
-const COUNT = 3;
+/** Whose bytes an offered place is for: the program's address, and how many. */
+const FOR_LOW = 3;
+const FOR_HIGH = 4;
+const FOR_BYTES = 5;
+/** The worker that writes, for one that ended inside a store (`gone`). */
+const WRITER = 6;
+const COUNT = 7;
 export const WRITE_BYTES = wordsBytes({ count: COUNT });
 
 // A positive state is a request number. A reply still in the ring after
@@ -96,8 +103,40 @@ export function grantWrites(place, openWrite, count, identity, outside = wait=>w
         return false;
     };
     return {
+        /**
+         * Gives the place before it is asked for, till `finish`. A place taken from it
+         * meanwhile, or one not given, leaves the worker to ask.
+         *
+         * @param {number} address @param {number} length
+         */
+        offer(address, length){
+            if (words.load(STATE) !== IDLE)
+            {
+                return false;
+            }
+            const loan = openWrite(address, length, stop);
+            if (!loan)
+            {
+                return false;
+            }
+            words.store(LOW, loan.at);
+            words.store(HIGH, Math.floor(loan.at / WORD));
+            words.store(FOR_LOW, address);
+            words.store(FOR_HIGH, Math.floor(address / WORD));
+            words.store(FOR_BYTES, length);
+            active = loan;
+            size = length;
+            worker = words.load(WRITER);
+            if (words.cmpxchg(STATE, IDLE, GRANTED) === IDLE)
+            {
+                return true;
+            }
+            loan.close();
+            active = null;
+            return false;
+        },
         /** @param {number} request @param {number} address @param {number} length */
-        grant(request, address, length, id = 0){
+        grant(request, address, length){
             if (request <= 0 || words.load(STATE) !== request)
             {
                 return;
@@ -109,7 +148,7 @@ export function grantWrites(place, openWrite, count, identity, outside = wait=>w
                 {
                     active = loan;
                     size = length;
-                    worker = id;
+                    worker = words.load(WRITER);
                     words.store(LOW, loan.at);
                     words.store(HIGH, Math.floor(loan.at / WORD));
                     if (words.cmpxchg(STATE, request, GRANTED) !== request)
@@ -125,6 +164,8 @@ export function grantWrites(place, openWrite, count, identity, outside = wait=>w
                 words.wake(STATE);
             }
         },
+        /** Whether what was given has been written whole, asked before `finish`. */
+        written: ()=>words.load(STATE) === DONE,
         finish(){
             if (!active)
             {
@@ -139,19 +180,46 @@ export function grantWrites(place, openWrite, count, identity, outside = wait=>w
 }
 
 /**
- * The played side. An empty reply ring can deliver the request immediately.
- * A deferred request cannot be serviced until this thread returns, so skip
- * the wait in that case. No post, service, guest access or wait in COPYING.
+ * The played side. A deferred request cannot be serviced until this thread returns, so it is
+ * not waited for. No post, service, guest access or wait in COPYING.
  *
  * @param {Place} place
  * @param {(request: number, address: number, length: number) => boolean} ask
  * @param {() => void} finished
  * @param {number} [timeoutMs]
+ * @param {number} [writer]  this worker's identity (`grantWrites`)
  */
-export function requestWrites({ memory, at }, ask, finished, timeoutMs = 50){
+export function requestWrites({ memory, at }, ask, finished, timeoutMs = 50, writer = 0){
     const words = openWords({ memory, at, count: COUNT });
+    words.store(WRITER, writer);
     let serial = 0;
+    /** @param {Uint8Array} bytes */
+    const copy = bytes=>{
+        let status = FAILED;
+        try
+        {
+            const to = (words.load(LOW) >>> 0) + words.load(HIGH) * WORD;
+            // A place the other thread names, in a memory it may have grown for it.
+            const ram = memory instanceof WebAssembly.Memory
+                ? bufferReaching(memory, to + bytes.length) : memory;
+            new Uint8Array(ram, to, bytes.length).set(bytes);
+            status = DONE;
+        }
+        finally
+        {
+            words.store(STATE, status);
+            words.wake(STATE);
+        }
+    };
     return (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
+        if (words.load(STATE) === GRANTED && words.load(FOR_BYTES) === bytes.length
+            && (words.load(FOR_LOW) >>> 0) + words.load(FOR_HIGH) * WORD === address
+            && words.cmpxchg(STATE, GRANTED, COPYING) === GRANTED)
+        {
+            // The answer that follows ends it.
+            copy(bytes);
+            return true;
+        }
         // Never reuse a number, including after a timeout.
         const request = serial + 1;
         if (request > 0x7fffffff || words.cmpxchg(STATE, IDLE, request) !== IDLE)
@@ -174,20 +242,12 @@ export function requestWrites({ memory, at }, ask, finished, timeoutMs = 50){
         {
             return false;
         }
-        let status = FAILED;
         try
         {
-            const to = (words.load(LOW) >>> 0) + words.load(HIGH) * WORD;
-            // A place the other thread names, in a memory it may have grown for it.
-            const ram = memory instanceof WebAssembly.Memory
-                ? bufferReaching(memory, to + bytes.length) : memory;
-            new Uint8Array(ram, to, bytes.length).set(bytes);
-            status = DONE;
+            copy(bytes);
         }
         finally
         {
-            words.store(STATE, status);
-            words.wake(STATE);
             finished();
         }
         return true;

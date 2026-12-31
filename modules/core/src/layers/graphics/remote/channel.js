@@ -196,6 +196,9 @@ function ownViews(value){
  * @typedef {Object} SenderEvents
  * @property {import('./read-back.js').OpenWrite} [openWrite]
  * @property {(bytes: number) => void} [shared]  bytes committed directly in a write loan
+ * @property {() => void} [placeAsked]  a place for them was asked for, none given before fitting
+ * @property {() => void} [placeUnused]  a place given with a call was not written by its answer:
+ *     other bytes than it was for, or the program wrote there first
  * @property {(address: number, bytes: Uint8Array) => void} [wrote]
  *     write read-back pixels before returning: the view belongs to the reply ring
  * @property {(address: number, length: number) => void} [adopted]
@@ -297,6 +300,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         }
     };
     let serial = 0;
+    /** The call whose answer's bytes were given their place before (`grants.offer`). */
+    let offeredFor = -1;
     /** The fences sent, and the last the played side reached. */
     let fences = 0;
     let fenced = 0;
@@ -576,6 +581,15 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             {
                 const call = waiting.get(message.serial);
                 waiting.delete(message.serial);
+                if (message.serial === offeredFor)
+                {
+                    offeredFor = -1;
+                    if (!grants?.written())
+                    {
+                        on.placeUnused?.();
+                    }
+                    grants?.finish();
+                }
                 call?.settle({ answer: message.answer, outs: message.outs ?? [],
                     counts: message.counts }, {
                     queued: message.queued, held: message.held,
@@ -622,9 +636,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 }
                 break;
             case 'place':
+                on.placeAsked?.();
                 if (!failure)
                 {
-                    grants?.grant(message.request, message.address, message.length, message.worker);
+                    grants?.grant(message.request, message.address, message.length);
                 }
                 break;
             case 'written':
@@ -934,9 +949,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * @param {any} [result]  what a paced call answers once it is let on
          * @param {(reply: any) => void} [arrived]  given a waited call's answer as it is read,
          *     before anything the played side said after it
+         * @param {import('./replay.js').Filled | null} [into]  where that answer's bytes go
          * @returns {any}
          */
-        called(wait, name, result, arrived){
+        called(wait, name, result, arrived, into){
             if (failure)
             {
                 throw new Error(`remote: the played device stopped: ${failure}`);
@@ -958,6 +974,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 const number = ++serial;
                 writer.u32(number);
                 recordEnded();
+                if (into && grants?.offer(into.address, into.length))
+                {
+                    offeredFor = number;
+                }
                 flush();
                 return answerTo(number, name, arrived);
             }
@@ -1624,9 +1644,9 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
             ? 'the graphics worker\'s part of a report' : '');
     };
     const direct = rings.write ? requestWrites(rings.write, (request, address, length)=>{
-        post({ type: 'place', request, address, length, worker: run?.identity?.id ?? 0 });
+        post({ type: 'place', request, address, length });
         return !say.deferred();
-    }, ()=>post({ type: 'written' })) : null;
+    }, ()=>post({ type: 'written' }), undefined, run?.identity?.id) : null;
     /** @type {WorkerPhases} */
     const phases = { 'batch-read': { count: 0, ms: 0, selfMs: 0 },
         'batch-sweep': { count: 0, ms: 0 } };

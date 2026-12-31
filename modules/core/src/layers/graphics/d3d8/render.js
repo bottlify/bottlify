@@ -85,6 +85,7 @@ import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { storedToHalves } from '../d3d9/half.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { Mark } from '../internal/mark.js';
+import { drewPast } from '../webgpu/internal/gpu-work.js';
 import { DirtyLevels } from './dirty-levels.js';
 import { HANDED } from '../internal/handed.js';
 import { FrameCommands, blankBindings } from './frame-commands.js';
@@ -10302,6 +10303,35 @@ export function createRenderer(options){
         }
     }
 
+    let pastSaid = false;
+    /** @param {string} detail */
+    const sayPast = detail=>{
+        if (!pastSaid)
+        {
+            pastSaid = true;
+            divergence?.('Direct3D', detail);
+        }
+    };
+    /**
+     * Whether a draw's indices go past `most`. They are read where the program's own range of
+     * them (`MinIndex`, `NumVertices`) does: one that gives a range too short is not found.
+     *
+     * @param {RenderModel} model @param {number} from @param {number} count
+     * @param {number} size  an index's bytes @param {number} most
+     */
+    const indexPast = (model, from, count, size, most)=>{
+        const order = orderOf(model.indices, from,
+            Math.min(count * size, model.indices.length - from), size);
+        for (let k = 0; k < order.length; k++)
+        {
+            if (indexAt(order, k) > most)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
     /**
      * The vertices a draw reaches, in one span every draw writes over.
      *
@@ -12876,9 +12906,11 @@ export function createRenderer(options){
          * stay as they were.
          *
          * @param {any} surface a d3d8 surface
+         * @param {(pixels: Uint8Array) => void} [consume]
+         *     A synchronous reader that needs no copy of them: `data` is empty then.
          * @returns {Promise<{ width: number, height: number, data: Uint8Array } | null>}
          */
-        readSurface(surface){
+        readSurface(surface, consume){
             const gpu = surfaceFor(surface);
             if (gpu?.format && /^(depth|stencil)/.test(gpu.format))
             {
@@ -12886,7 +12918,7 @@ export function createRenderer(options){
                     + ' (a lock) is not made: the program reads the bytes it last wrote');
                 return Promise.resolve(null);
             }
-            return readOut(gpu);
+            return readOut(consume ? { pixelsOf: gpu, consume } : gpu);
         },
 
         /**
@@ -13278,6 +13310,12 @@ export function createRenderer(options){
             {
                 // No range given: every vertex from the stream's start may be read.
                 streamBuffer.markRead(start, streamBuffer.size);
+            }
+            if (span && start + (span.first + span.count - 1) * stream.stride >= streamBuffer.size
+                && indexPast(model, byteOffset, count, format.bytes, Math.ceil((streamBuffer.size
+                    - start) / stream.stride) - 1 - model.baseVertexIndex))
+            {
+                drewPast('Direct3D', sayPast);
             }
             if (verify)
             {
@@ -13879,7 +13917,7 @@ export function createRenderer(options){
     function snapshotsOf(frame, asked){
         if (!Array.isArray(asked))
         {
-            return frame.snapshot(asked);
+            return frame.snapshot(asked.pixelsOf ?? asked, asked.consume);
         }
         const readers = asked.map(one=>frame.snapshot(one));
         return ()=>Promise.all(readers.map(reader=>reader()));

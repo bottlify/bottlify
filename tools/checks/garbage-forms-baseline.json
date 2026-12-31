@@ -2331,7 +2331,7 @@
   "wordsInPlace: object answered": 1
  },
  "modules/core/src/layers/graphics/d3d9/device.js": {
-  "(anonymous): arrow handed over": 2,
+  "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
   "(anonymous): object answered": 1,
   "(anonymous): spread": 1,
@@ -2377,7 +2377,6 @@
   "normalisePresentParameters: object answered": 1,
   "onLastRef: key taken off": 1,
   "paletteStorage: object answered": 1,
-  "pixelsInto: arrow handed over": 1,
   "readBack: arrow handed over": 2,
   "readFrontInto: arrow handed over": 1,
   "recordConstants: arrow handed over": 1,
@@ -2749,7 +2748,7 @@
   "processingState: arrow handed over": 2,
   "processingState: object answered": 1,
   "processingState: spread": 2,
-  "readBack: arrow handed over": 2,
+  "readBack: arrow handed over": 1,
   "release: cleared": 3,
   "release: entries walked": 1,
   "release: set or map walked": 1,
