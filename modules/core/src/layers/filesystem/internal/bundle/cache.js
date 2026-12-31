@@ -33,7 +33,6 @@
  */
 
 import { reserveFlags } from '@bottlify/cellar';
-import { createAgain } from './again.js';
 import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
 import { readWaited } from '../../../../system/waited.js';
 
@@ -111,7 +110,6 @@ export function createBlockCache(options){
     /** @param {number} index */
     const nameOf = index=>(names[index] ??= `${prefix}${index}`);
     const orderName = `${prefix}${ORDER}`;
-    const again = createAgain(blockCount);
     // Beside the blocks rather than among them: what is held under `prefix`
     // is the blocks a read finds.
     /** @param {number} index */
@@ -137,21 +135,6 @@ export function createBlockCache(options){
     const writeOrder = backed ? new Uint32Array(ORDER_LIMIT) : new Uint32Array(0);
     let dirty = false;
     let closed = false;
-    /**
-     * A block a read goes on to from another, noted for `again`: once a block, 256 KiB of it.
-     *
-     * @template T
-     * @param {number} index @param {string} held @param {(body: Uint8Array) => T} read
-     * @returns {T | undefined}
-     */
-    const first = (index, held, read)=>{
-        const cold = blocks.look(held) === 'cold';
-        // cold: once a block.
-        return readWaited(blocks, held, body=>{
-            again.read(index, body.length, cold);
-            return read(body);
-        });
-    };
     /** The order put beside the blocks, written out with the rest. */
     const putOrder = ()=>{
         if (dirty)
@@ -204,7 +187,6 @@ export function createBlockCache(options){
         readThrough(index){
             if (cache.disk)
             {
-                again.ended();
                 blocks.coolNow(nameOf(index));
             }
         },
@@ -231,16 +213,7 @@ export function createBlockCache(options){
          * @param {number} index @param {(body: Uint8Array) => T} read
          * @returns {T | undefined}
          */
-        with(index, read){
-            const held = nameOf(index);
-            if (again.goesOn(index))
-            {
-                return readWaited(blocks, held, read);
-            }
-            return first(index, held, read);
-        },
-        /** What came back from the disk again (`again.js`). */
-        again: ()=>again.figures(),
+        with: (index, read)=>readWaited(blocks, nameOf(index), read),
 
         /**
          * Block `index`'s room in the run's cache, filled where it lies, then
@@ -374,7 +347,6 @@ export function createBlockCache(options){
  * @property {(length: number) => Uint8Array | null} passing
  * @property {() => void} passed
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
- * @property {() => Record<string, number>} again
  * @property {(index: number, length: number, options?: { urgent?: boolean })
  *     => Uint8Array | null} room
  * @property {(index: number) => boolean} commit
