@@ -278,6 +278,7 @@ export function placeLending(run, stash = reservedOf(run)){
  *     much free it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
  *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
  *     refused where the stash has none (`stashRoomless`)
+ * @property {() => boolean} [wantsRoom]  whether that was for want of room in the stash
  * @property {() => string} whyRefused  why `lend` answered -1 last
  * @property {(address: number, length: number, into: import('../internal/number-list.js').NumberList) => void} pieces  the
  *     range as runs of frames that lie together in the memory, an address and a length
@@ -860,6 +861,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             return lend;
         },
         whyRefused: ()=>whyRefused,
+        wantsRoom: ()=>whyRefused === REFUSED.aheadRoomless
+            || whyRefused === REFUSED.stashRoomless,
         pieces(address, length, pieces){
             pieces.clear();
             // One past the space is one piece, which `lend` refuses.

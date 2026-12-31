@@ -197,6 +197,55 @@ test('what is done of a frame shown or a value said may wait for the played side
     }
 });
 
+test('a wait for room in the stash is one, for the first fence that frees enough of it, and for'
+    + ' all there is where none does', async t=>{
+    const piece = STASH_BYTES / 16;
+    const { run, ram, lending } = await lendingOver(STASH_BYTES * 2);
+    const replies = createRingMemory({ capacity: 4096, align: 8 });
+    const rings = { replies, calls: createRingMemory({ capacity: 4096, align: 8,
+        roomBell: replies.bell }) };
+    const back = openRingOut(replies);
+    const calls = openRingIn(rings.calls, ()=>{});
+    /** The fence the played side has reached: one waited for past it is never told. */
+    let reached = 0;
+    const made = createSender({ rings, serve: false, later: ()=>{}, run,
+        lending: { lending, identity: run.identity, ramAt: ram.byteOffset,
+            ramBytes: ram.length },
+        whileFull: ()=>{
+            calls.drain();
+            back.writer.value({ type: 'fenced', serial: reached }, NONE);
+            back.publish(KIND.VALUE, 0);
+        }, on: { divergence: (_api, detail)=>assert.fail(detail) } });
+    t.after(()=>{
+        made.close();
+        calls.close();
+    });
+    /** A call that hands over a piece. */
+    const call = ()=>{
+        made.writer.u8(0x55);
+        made.lent('unlocked', piece);
+        made.called(WAIT.NONE, 'SetTexture');
+    };
+    call();
+    reached = 1;
+    made.roomIn(piece);
+    // A stash of them lent: a fence after each second one, 2 to 9.
+    for (let k = 0; k < 15; k++)
+    {
+        call();
+    }
+    reached = 2;
+    made.roomIn(416);
+    assert.ok(made.sent().roomWaitMs < 5000, 'a small one waits for the first');
+    reached = 6;
+    made.roomIn(4 * piece);
+    reached = 10;
+    made.roomIn(STASH_BYTES);
+    const { roomWaits, fences, roomWaitMs } = made.sent();
+    assert.deepEqual({ roomWaits, fences }, { roomWaits: 4, fences: 0 });
+    assert.ok(roomWaitMs < 5000, `${roomWaitMs} ms: each was told of the fence it waited for`);
+});
+
 test('with no gap every turn that recorded something sends it', ()=>{
     const s = sender(0);
     s.turn();

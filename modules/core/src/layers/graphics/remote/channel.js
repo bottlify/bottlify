@@ -451,7 +451,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      * `unlent`: the bytes they waited for. */
     /** `openFlushes`: batches sent while a call's record was open, which cuts it - none. */
     const sent = { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
-        openFlushes: 0 };
+        // The waits for room in the stash alone, no fence among them.
+        roomWaits: 0, roomWaitMs: 0, openFlushes: 0 };
     /**
      * The fences by why a range was not lent, their time, and the longest of each with the
      * bytes it waited for and what they were.
@@ -858,8 +859,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      */
     const waitFenced = number=>{
         const started = now();
-        const deadline = started + FENCE_MS;
         sent.fences++;
+        waitFor(number);
+        fencedOver(now() - started);
+    };
+    /** @param {number} number  a fence's */
+    const waitFor = number=>{
+        const deadline = now() + FENCE_MS;
         for (;;)
         {
             whileFull?.();
@@ -867,19 +873,79 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             back.drain();
             if (fenced >= number || failure || ended)
             {
-                fencedOver(now() - started);
                 return;
             }
             const left = deadline - now();
             if (left <= 0 || heardBy(seen, left) === 'closed')
             {
-                fencedOver(now() - started);
                 on.divergence?.('graphics', 'a call waited for the graphics worker to read'
                     + ' what it could not lend, and it did not: the program goes on over'
                     + ' bytes it may not have read', 'loss');
                 return;
             }
         }
+    };
+
+    /**
+     * Fences left among the records as bytes are lent, one an eighth of the stash, the oldest
+     * first: the number of each not told yet and what was lent by then. Nobody waits for one as
+     * it is left; whom the stash had no room waits for the first that frees enough.
+     *
+     * @type {{ number: number, lent: number }[]}
+     */
+    const marks = [];
+    let lentInAll = 0;
+    let marked = 0;
+    /** What was lent by the last of them the played side told of. */
+    let readBy = 0;
+    /** The marks told of are done with. */
+    const passMarks = ()=>{
+        while (marks.length > 0 && marks[0].number <= fenced)
+        {
+            readBy = /** @type {{ lent: number }} */ (marks.shift()).lent;
+        }
+    };
+    /** Between records: a fence where enough was lent since the last. */
+    const markLent = ()=>{
+        if (lending && lentInAll - marked >= lending.lending.stash / 8)
+        {
+            passMarks();
+            marked = lentInAll;
+            writer.u8(OP.FENCE);
+            writer.u32(++fences);
+            marks.push({ number: fences, lent: lentInAll });
+        }
+    };
+    /**
+     * Waits once, by the played side's bell, till it has read as much as gives a lend of `bytes`
+     * its room; all there is so far where no mark does. The stash gives rooms by powers of two, so
+     * twice the bytes are waited for.
+     *
+     * @param {number} bytes
+     */
+    const roomIn = bytes=>{
+        if (!lender || open > 0 || back.taking())
+        {
+            return;
+        }
+        passMarks();
+        let number = 0;
+        for (let k = 0; k < marks.length && number === 0; k++)
+        {
+            number = marks[k].lent - readBy >= 2 * bytes ? marks[k].number : 0;
+        }
+        sent.roomWaits++;
+        const started = now();
+        if (number === 0)
+        {
+            number = askFence();
+        }
+        else
+        {
+            flush();
+        }
+        waitFor(number);
+        sent.roomWaitMs += now() - started;
     };
 
     /** At a record's end: no more waits for the played side than the stash would have held. */
@@ -963,6 +1029,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
             recordEnded();
             brake();
+            markLent();
             if (wait === WAIT.PACED)
             {
                 presents++;
@@ -1058,6 +1125,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         },
 
         takeBack,
+        roomIn,
 
         /** Takes what the played side has said by now, for a poll that finds nothing yet. */
         heard(){
@@ -1281,6 +1349,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          */
         lent(of, bytes){
             lentBy[of] = (lentBy[of] ?? 0) + bytes;
+            lentInAll += bytes;
         },
 
         /** The bytes lent, by what they were lent for. */

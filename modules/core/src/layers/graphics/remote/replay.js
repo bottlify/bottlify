@@ -552,6 +552,8 @@ function visit(value, bind){
  * @property {() => void} fence  returns once the played side has played every record so
  *     far: a call that could not lend what it hands over waits on it before the program
  *     goes on, as GL's calls take their data at the call
+ * @property {(bytes: number) => void} [roomIn]  waits, once, until the played side has read as
+ *     much as may give a lend of so many its room. Never inside a record
  * @property {(address: number, length: number, kind: string, why: string)
  *     => void} [unlent]  a range of the call being
  *     recorded that could not be lent, which the played side reads before the next fence ends
@@ -750,6 +752,32 @@ export function createRecording(options){
         return answer;
     };
     /**
+     * `lendBefore`, outside any record, which waits for room in the stash where there is none:
+     * the played side frees it as it reads, long before it has played all that waits. Refused
+     * after that wait, the range is one to be read in place.
+     *
+     * @param {number} address @param {number} length @param {NumberList} into @param {string} kind
+     */
+    const lendInRoom = (address, length, into, kind)=>{
+        const due = fenceDue;
+        if (lendBefore(address, length, into, kind))
+        {
+            return true;
+        }
+        if (!transport.roomIn || !locker.wantsRoom())
+        {
+            return false;
+        }
+        // What was lent goes, for the played side to read: this refusal alone is taken back, the
+        // last said (`lendRange`).
+        into.length -= 3;
+        fenceDue = due;
+        writeLent(into);
+        into.clear();
+        transport.roomIn(length);
+        return lendBefore(address, length, into, kind);
+    };
+    /**
      * A range the program's memory holds that the played side reads after no
      * call of its own - a host's write, a read outside any call - lent ahead of
      * the call that reads it.
@@ -759,7 +787,7 @@ export function createRecording(options){
     const lentAhead = (address, length, kind)=>{
         const lent = aheadLent;
         lent.clear();
-        if (!lendBefore(address, length, lent, kind))
+        if (!lendInRoom(address, length, lent, kind))
         {
             // No record is open here: what was lent goes, the played side catches up,
             // which frees the stash and slots it read, and the range is lent again.
@@ -1625,7 +1653,7 @@ export function createRecording(options){
                 guest.foldRuns(address, extent, keep, null);
                 entry.reload = false;
             }
-            lendBefore(address, extent, shippedLent, 'unlocked');
+            lendInRoom(address, extent, shippedLent, 'unlocked');
         }
     };
 
