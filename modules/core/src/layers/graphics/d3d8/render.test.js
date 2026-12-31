@@ -2980,8 +2980,7 @@ test('on a device with ASTC and no BC, DXT1 to DXT5 are of ASTC blocks, made of 
             blocksToAstc(kind, blocks, 0, words, 0, 4);
             const copy = h.gpu.of('copyBufferToTexture').find((/** @type {any} */ call)=>
                 call.destination.texture === made.texture);
-            const staged = h.gpu.of('unmap').find((/** @type {any} */ call)=>
-                call.buffer === copy.source.buffer).bytes;
+            const staged = copy.source.buffer.bytes;
             // Two rows of two blocks, a copy's pitch apart.
             for (const row of [0, 1])
             {
@@ -3112,8 +3111,8 @@ test('a compressed level uploaded in the frame\'s order keeps its texels past th
         const staged = gpu.of('copyBufferToTexture')
             .filter(c=>c.destination.texture === surface.texture);
         assert.equal(staged.length, 1, 'the second upload went in the frame\'s order');
-        const written = gpu.of('unmap').find(w=>w.buffer === staged[0].source.buffer);
-        assert.deepEqual([...written.bytes.subarray(0, 4)], [0, 255, 0, 255],
+        const { buffer, offset } = staged[0].source;
+        assert.deepEqual([...buffer.bytes.subarray(offset, offset + 4)], [0, 255, 0, 255],
             'green, as it was written, not the white decoded after it');
     });
 
@@ -4595,9 +4594,8 @@ test('recorded: a texture rewritten between two draws is uploaded before the sec
     assert.equal(gpu.count('writeTexture'), 1, 'the old bytes went straight to the queue');
     const [copy] = gpu.of('copyBufferToTexture');
     assert.ok(copy, 'the new bytes went up as well as the old');
-    const staged = gpu.of('unmap').find((/** @type {any} */ call)=>
-        call.buffer === copy.source.buffer);
-    assert.deepEqual([...staged.bytes.subarray(0, 4)], [9, 8, 7, 255]);
+    const { buffer, offset } = copy.source;
+    assert.deepEqual([...buffer.bytes.subarray(offset, offset + 4)], [9, 8, 7, 255]);
 });
 
 test('recorded: a frame of a match prepares once per state change, not once per draw', async()=>{

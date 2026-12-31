@@ -26,6 +26,8 @@
  * one after another through `LISTS` bytes and round again.
  * With `makes` each draw is of a buffer and a texture of its own, made, filled and bound for it,
  * and those made `KEPT` draws before are deleted: a level's objects come and go as it is walked.
+ * With `patches` each draw is of one texture, a corner of it given anew for it: a font's glyphs, or
+ * a game's lights.
  * The uploaded draw samples a texture on alternate frames and rewrites its
  * client indices while the preceding draws still need their copies.
  * A GL error ends the stream with its code before that frame is counted.
@@ -80,16 +82,20 @@ const LISTS = 0x400000;
 /** The buffers and textures of `makes` there are at once: a power of two. */
 const KEPT = 64;
 const MADE_EDGE = 16;
+/** The sides of the texture of `patches`, and of what each draw gives of it. */
+const PATCHED_EDGE = 32;
+const PATCH_EDGE = 16;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
- *     stream?: boolean, lists?: boolean, makes?: boolean, priorities?: number, reserve?: number,
- *     high?: boolean }} [shape]  `priorities`: textures given one before each draw, a call each
+ *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean, priorities?: number,
+ *     reserve?: number, high?: boolean }} [shape]  `priorities`: textures given one before each
+ *     draw, a call each
  * @returns {Uint8Array}
  */
 export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
-    buffered = false, stream = false, lists = false, makes = false, priorities = 0, reserve = 0,
-    high = false } = {})
+    buffered = false, stream = false, lists = false, makes = false, patches = false,
+    priorities = 0, reserve = 0, high = false } = {})
 {
     const f = floatBits;
     return buildExe({
@@ -102,6 +108,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 'wglGetProcAddress', 'glDrawElements', 'glBlendFunc', 'glDepthMask',
                 'glScissor', ...(priorities > 0 ? ['glPrioritizeTextures'] : []),
                 ...(makes ? ['glDeleteTextures', 'glTexImage2D', 'glTexParameteri'] : []),
+                ...(patches ? ['glTexImage2D', 'glTexSubImage2D', 'glTexParameteri'] : []),
                 ...(stream ? ['glDisable', 'glDrawBuffer', 'glPolygonMode',
                     'glShadeModel', 'glTexImage2D', 'glGetError',
                     'glFrontFace', 'glTexEnvfv', 'glTexParameteri'] : [])],
@@ -121,6 +128,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
             ...(makes ? { buffers: new Array(KEPT * 4).fill(0),
                 textures: new Array(KEPT * 4).fill(0),
                 texels: new Array(MADE_EDGE * MADE_EDGE * 4).fill(0x80) } : {}),
+            ...(patches ? { texels: new Array(PATCHED_EDGE * PATCHED_EDGE * 4).fill(0x80) } : {}),
             ...(lists ? { seed: u32(1), list: u32(0), lists: new Array(LISTS).fill(0) } : {}),
             ...Object.fromEntries(EXTENSIONS.flatMap(name=>[
                 [name, [...Buffer.from(name), 0]], [`${name} slot`, u32(0)]])),
@@ -191,6 +199,11 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 ...call(iat, 'glColor4f', [f(1), f(0.5), f(0.25), f(1)]),
                 0xff, 0x35, ...u32(at('texture')), //                   push [texture]
                 ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
+                ...(patches ? [
+                    0xff, 0x05, ...u32(at('texels')), //                inc dword [texels]
+                    ...call(iat, 'glTexSubImage2D', [GL.TEXTURE_2D, 0, 0, 0, PATCH_EDGE, PATCH_EDGE,
+                        GL.RGBA, GL.UNSIGNED_BYTE, at('texels')]),
+                ] : []),
                 ...call(iat, 'glBegin', [GL.TRIANGLES]),
                 ...triangle,
                 ...call(iat, 'glEnd'),
@@ -267,6 +280,14 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                     ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
                     ...call(iat, 'glTexImage2D', [GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
                         GL.UNSIGNED_BYTE, at('colour')]),
+                ] : []),
+                ...(patches ? [
+                    0xff, 0x35, ...u32(at('texture')), //               push [texture]
+                    ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
+                    ...call(iat, 'glTexParameteri', [GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER,
+                        GL.NEAREST]),
+                    ...call(iat, 'glTexImage2D', [GL.TEXTURE_2D, 0, GL.RGBA, PATCHED_EDGE,
+                        PATCHED_EDGE, 0, GL.RGBA, GL.UNSIGNED_BYTE, at('texels')]),
                 ] : []),
                 ...call(iat, 'glEnable', [GL.TEXTURE_2D]),
                 ...call(iat, 'glEnableClientState', [GL.VERTEX_ARRAY]),

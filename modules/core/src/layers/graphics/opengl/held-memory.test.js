@@ -542,8 +542,9 @@ test('a texture\'s levels given to a device and uploaded hold nothing in the run
         assert.equal(gl.glGetError(), GL.NO_ERROR);
         const stats = /** @type {any} */ (renderer.diagnostics());
         assert.ok(stats.letGo > 0 && stats.blocksLetGo > 0, 'the device holds them alone');
+        // The frame's own room for small uploads stays for the next frame's.
         assert.deepEqual([...live.values()].filter(({ name })=>name !== 'gl/upload'
-            && name !== 'gl/immediate'), [],
+            && name !== 'gl/immediate' && name !== 'gl/frame-texels'), [],
         'no level\'s bytes held past their upload');
     }
     finally

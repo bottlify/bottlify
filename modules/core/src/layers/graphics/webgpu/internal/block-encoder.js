@@ -243,14 +243,14 @@ export function createBlockEncoder(device){
         /**
          * What a pass is told of its texels, written before them.
          *
-         * @param {import('./textures.js').Place} staging  mapped: the head's place in it, the
+         * @param {import('./textures.js').Place} staging  the head's place in it, the
          *     texels `ENCODE_HEAD` after
          * @param {{ width: number, height: number, encode: string }} image
          * @param {number} columns @param {number} rows  of blocks
          * @param {number} pitch @param {number} outPitch  bytes a row of texels, and of blocks
          */
-        head({ words, offset }, image, columns, rows, pitch, outPitch){
-            const head = offset / 4;
+        head({ bytes, words, offset }, image, columns, rows, pitch, outPitch){
+            const head = (bytes.byteOffset + offset) / 4;
             words[head + HEAD.TEXELS] = (offset + ENCODE_HEAD) / 4;
             words[head + HEAD.PITCH] = pitch / 4;
             words[head + HEAD.WIDTH] = image.width;

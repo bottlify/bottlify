@@ -171,9 +171,7 @@ test('ordered sized writes reserve just their rows in Cellar and survive a later
         {
             const { source, destination } = uploads[index];
             assert.equal(destination.origin.x, index === 0 ? 1 : 0);
-            const staged = r.gpu.of('unmap').find((/** @type {any} */ call)=>
-                call.buffer === source.buffer);
-            assert.ok(staged);
+            const staged = source.buffer;
             for (let y = 0; y < height; y++)
             {
                 const from = (source.offset ?? 0) + y * source.bytesPerRow;

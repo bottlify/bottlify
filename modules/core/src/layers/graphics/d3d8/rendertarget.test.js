@@ -311,14 +311,13 @@ function rasterise(h){
     /** @param {any} command an upload's @returns {Uint8Array} its texels, rows tight */
     const uploadedBy = command=>{
         const copy = /** @type {any[]} */ (staged.get(command.surface.texture)).shift();
-        const written = h.gpu.of('unmap').filter((/** @type {any} */ call)=>
-            call.buffer === copy.source.buffer).at(-1);
+        const { bytesPerRow, buffer, offset } = copy.source;
         const row = command.width * 4;
         const tight = new Uint8Array(row * command.height);
         for (let at = 0; at < command.height; at++)
         {
-            tight.set(written.bytes.subarray(at * copy.source.bytesPerRow,
-                at * copy.source.bytesPerRow + row), at * row);
+            const from = offset + at * bytesPerRow;
+            tight.set(buffer.bytes.subarray(from, from + row), at * row);
         }
         return tight;
     };

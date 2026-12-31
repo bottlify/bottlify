@@ -10,14 +10,16 @@ import { setImmediate as turn } from 'node:timers/promises';
 import { createBackend } from '../backend.js';
 import { createFakeDevice } from './checked-device.fixture.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
-import { UPLOADS_AT_MOST, createUploads } from './uploads.js';
+import { SMALL_BYTES, UPLOADS_AT_MOST, createUploads } from './uploads.js';
 
-/** @param {number} [uploadsAtMost] @param {any} [fake] @param {any} [device] */
-const rig = (uploadsAtMost, fake = { workDone: true }, device = {})=>{
+/** @param {number} [uploadsAtMost] @param {any} [fake] @param {any} [device]
+ * @param {boolean} [shared]  false where small uploads have no room to share, and are mapped */
+const rig = (uploadsAtMost, fake = { workDone: true }, device = {}, shared = true)=>{
     const gpu = createFakeDevice(fake);
     Object.assign(gpu.device, device);
-    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
-        presentTo: ()=>{}, uploadsAtMost });
+    const backend = createBackend({ device: gpu.device, queue: gpu.queue,
+        scratches: name=>(shared || name !== 'webgpu/uploads' ? testScratch(name)
+            : /** @type {any} */ (undefined)), presentTo: ()=>{}, uploadsAtMost });
     return { gpu, backend };
 };
 const textureOf = (/** @type {any} */ backend, format = 'bc1-rgba-unorm', size = 16)=>
@@ -36,14 +38,13 @@ test('uploads between frames are submitted by the piece, and none waits for a fr
         && call.descriptor.label?.startsWith('staging:')).map((/** @type {any} */ call)=>
         call.createBuffer);
     await turn();
-    assert.deepEqual(stagings.map((/** @type {any} */ one)=>one.destroyed === true),
-        [true, true, false], 'one for a piece, and those submitted are let go of');
+    assert.equal(stagings.length, 3, 'one for a piece, and none answered for yet');
     backend.beginFrame().end();
     assert.equal(gpu.count('submit'), 4);
-    await turn();
-    assert.ok(stagings.every((/** @type {any} */ one)=>one.destroyed), 'the rest ahead of the frame');
     assert.equal(backend.uploadFigures().submits, 3);
     backend.dispose();
+    await turn();
+    assert.ok(stagings.every((/** @type {any} */ one)=>one.destroyed));
 });
 
 test('past the bound the next batch waits until the GPU has done enough, once', async()=>{
@@ -136,9 +137,9 @@ test('nothing waits for a device that is lost, disposed of, or cannot say what i
 test('random uploads, frames and destroyed textures: the same texels under the smallest bound,'
     + ' the engine\'s and none', async()=>{
     const FORMATS = ['bc1-rgba-unorm', 'bc3-rgba-unorm', 'rgba8unorm'];
-    /** @param {number} seed @param {number} [atMost] */
-    const run = async(seed, atMost)=>{
-        const { gpu, backend } = rig(atMost);
+    /** @param {number} seed @param {number} [atMost] @param {boolean} [shared] */
+    const run = async(seed, atMost, shared = true)=>{
+        const { gpu, backend } = rig(atMost, undefined, undefined, shared);
         const random = (/** @type {number} */ below)=>{
             seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
             return Math.floor(seed / 2 ** 32 * below);
@@ -204,6 +205,8 @@ test('random uploads, frames and destroyed textures: the same texels under the s
             await run(seed, UPLOADS_AT_MOST)];
         assert.deepEqual(small.texels, none.texels, `seed ${seed}`);
         assert.deepEqual(own.texels, none.texels, `seed ${seed}`);
+        assert.deepEqual((await run(seed, UPLOADS_AT_MOST, false)).texels, none.texels,
+            `seed ${seed}: each mapped`);
         assert.ok(small.waits > 0 && small.submits > none.submits, `seed ${seed} was bounded`);
         assert.equal(none.waits, 0);
     }
@@ -255,4 +258,42 @@ test('no copy, and no pass, is encoded while the buffer it reads is mapped', ()=
     assert.deepEqual(gpu.errors, []);
     assert.equal(uploads.waitingCopies(), 0);
     uploads.dispose();
+});
+
+test('small uploads share buffers taken again, and larger ones keep to their own', async()=>{
+    const gpu = createFakeDevice();
+    const uploads = createUploads({ device: gpu.device, queue: gpu.queue, usage: 0xc,
+        room: testScratch('uploads') });
+    const texture = gpu.device.createTexture({ size: [64, 64], format: 'rgba8unorm', usage: 2 });
+    const made = (/** @type {string} */ label)=>gpu.of('createBuffer').filter(call=>
+        call.descriptor.label === label).length;
+    let shared = 0;
+    for (let round = 0; round < 30; round++)
+    {
+        /** @type {{ buffer: any, offset: number, byte: number }[]} */
+        const put = [];
+        for (let k = 0; k < 40; k++)
+        {
+            const large = k % 10 === 9;
+            const place = uploads.staging(large ? SMALL_BYTES + 1 : 1 + k * 200);
+            const byte = round * 40 + k & 255;
+            place.bytes.fill(byte, place.offset, place.offset + 1 + (large ? 0 : k * 200));
+            put.push({ buffer: place.buffer, offset: place.offset, byte });
+            uploads.copy({ buffer: place.buffer, offset: place.offset, bytesPerRow: 256,
+                rowsPerImage: 1 }, { texture, mipLevel: 0, origin: { x: 0, y: k, z: 0 } },
+            { width: 1, height: 1, depthOrArrayLayers: 1 }, false);
+        }
+        uploads.flush();
+        assert.deepEqual(put.map(({ buffer, offset })=>buffer.bytes[offset]),
+            put.map(({ byte })=>byte), `round ${round}`);
+        // Two submits on their way at once, every other round.
+        round & 1 && await turn();
+        shared = round === 3 ? made('staging:shared') : shared;
+    }
+    assert.deepEqual(gpu.errors, []);
+    assert.ok(shared > 2 && made('staging:shared') === shared, 'none made since the first rounds');
+    assert.ok(made('staging:uploads') >= 30);
+    uploads.dispose();
+    await turn();
+    assert.ok(gpu.of('createBuffer').every(call=>call.createBuffer.destroyed));
 });

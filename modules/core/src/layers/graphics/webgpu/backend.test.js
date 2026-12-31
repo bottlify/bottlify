@@ -581,14 +581,46 @@ test('a texture upload outside a frame is submitted before that frame draws anyt
         'a copy cannot be recorded inside a render pass');
 });
 
-test('a staging buffer for a mid-frame upload is destroyed once the device took that frame, not'
-    + ' before', async()=>{
+test('small uploads in a frame share one staging buffer, and later frames take it again', async()=>{
     const { gpu, backend } = harness();
     const texture = gpu.device.createTexture(ATLAS);
+    const stagings = ()=>gpu.of('createBuffer').filter(call=>
+        call.descriptor.label?.startsWith('staging:')).length;
+    let settled = 0;
+    for (let turn = 0; turn < 40; turn++)
+    {
+        const frame = backend.beginFrame();
+        const written = gpu.count('writeBuffer');
+        for (let k = 0; k < 8; k++)
+        {
+            backend.uploadTexture({ texture, format: 'bc1-rgba-unorm', width: 16, height: 16,
+                data: new Uint8Array(128).fill(turn * 8 + k) });
+        }
+        assert.equal(gpu.count('writeBuffer'), written, 'written once, as the frame ends');
+        frame.end();
+        // Every other frame ends before the device answered for the one before it.
+        turn & 1 && await new Promise(setImmediate);
+        settled = turn === 3 ? stagings() : settled;
+    }
+    assert.deepEqual(gpu.errors, []);
+    assert.ok(settled <= 2, `${settled} buffers`);
+    assert.equal(stagings(), settled, 'none made since');
+    assert.equal(gpu.count('destroy'), 0);
+    const level = texture.blocks.get('0:0');
+    assert.equal((level.bytes ?? level)[0], 39 * 8 + 7 & 255, 'the last upload\'s texels');
+    backend.dispose();
+    assert.equal(gpu.count('destroy'), settled);
+});
+
+test('a staging buffer of a large mid-frame upload is destroyed once the device took that frame,'
+    + ' not before', async()=>{
+    const { gpu, backend } = harness();
+    const texture = gpu.device.createTexture({ ...ATLAS, size: [256, 256] });
 
     const frame = backend.beginFrame();
     backend.uploadTexture({
-        texture, format: 'bc1-rgba-unorm', width: 16, height: 16, data: new Uint8Array(128),
+        texture, format: 'bc1-rgba-unorm', width: 256, height: 256,
+        data: new Uint8Array(32 << 10),
     });
     assert.equal(gpu.count('destroy'), 0, 'the frame has not submitted yet');
     frame.end();
@@ -615,8 +647,8 @@ test('a staging buffer for an upload between frames goes with its submit, ahead 
         assert.equal(gpu.count('submit'), 1);
         frame.end();
         assert.equal(gpu.count('submit'), 2);
-        await new Promise(setImmediate);
-        assert.equal(gpu.count('destroy'), 1);
+        const order = gpu.calls.map(call=>call.op);
+        assert.ok(order.indexOf('writeBuffer') < order.indexOf('submit'), 'its bytes before it');
         assert.deepEqual(gpu.errors, []);
     });
 

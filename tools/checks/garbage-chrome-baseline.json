@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "66bd55d85",
+  "commit": "d90dc5ee3",
   "node": "v24.24.0",
   "browser": "Chrome/159.0.8154.112"
  },
@@ -555,6 +555,52 @@
      "put modules/core/src/layers/graphics/opengl/gpu.js": 3.14
     },
     "numbers": 133
+   },
+   "translator": {
+    "sites": {},
+    "numbers": 0
+   }
+  },
+  "gl-patches": {
+   "engine": {
+    "sites": {
+     "(anonymous) modules/core/src/layers/graphics/webgpu/internal/presenter.js": 15.9,
+     "(no JS caller)": 11.9,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 67.1,
+     "called modules/core/src/layers/graphics/remote/channel.js": 66.7,
+     "contiguousPhysical modules/core/src/layers/cpu/internal/cork-host.js": 2800,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 31,
+     "fault modules/cork/src/interp-wasm.js": 17.9,
+     "look modules/core/src/process/run-waits.js": 10.2,
+     "lookAsync cellar/src/bell.js": 94.3,
+     "recordOf modules/core/src/layers/memory/internal/page-holds.js": 20.6,
+     "run modules/core/src/process/controller.js": 35.9,
+     "settleLater modules/core/src/layers/bridge/module.js": 31.9,
+     "sleptAsync cellar/src/bell.js": 61.3,
+     "soon modules/core/src/layers/graphics/remote/channel.js": 237,
+     "wokenHere cellar/src/bell.js": 29.4
+    },
+    "sometimes": {
+     "sweepNext cellar/src/keeper.js": 3.35
+    },
+    "numbers": 651,
+    "waits": 0.51,
+    "numbersWaits": 0.51
+   },
+   "graphics": {
+    "sites": {
+     "(no JS caller)": 70.8,
+     "answered modules/core/src/layers/graphics/webgpu/internal/uploads.js": 123,
+     "hold modules/core/src/layers/cache/scratch.js": 3690,
+     "lookAsync cellar/src/bell.js": 409,
+     "markDirty modules/core/src/layers/graphics/opengl/objects.js": 1370,
+     "settle modules/core/src/layers/graphics/webgpu/internal/uploads.js": 171,
+     "sleptAsync cellar/src/bell.js": 279,
+     "texSubImage modules/core/src/layers/graphics/opengl/context-textures.js": 1300,
+     "window modules/core/src/layers/graphics/remote/in-place.js": 2770,
+     "writeSubImage modules/core/src/layers/graphics/opengl/context-textures.js": 773
+    },
+    "numbers": 159
    },
    "translator": {
     "sites": {},
