@@ -315,11 +315,40 @@ export async function createRemoteApp(wiring){
     let keeperGone = false;
     /** Ends the watch for stops (`sleeps`). @type {(() => void) | null} */
     let watching = null;
-    const keeper = openKeeper(givenKeeper, e=>{
-        keeperGone = true;
-        keeperLink?.close();
-        pageLoss('the log keeper failed')(e?.message ?? e);
-    });
+    /**
+     * The keeper, once something of the log was read: none while nobody does. In Safari a thread
+     * that sleeps keeps every function's first machine code, and this one slept all of a game.
+     *
+     * @type {ReturnType<typeof openKeeper> | null}
+     */
+    let keeper = null;
+    /** What it is handed as it opens: its end of the link, the block, the processes' tables. */
+    /** @type {any} */
+    let keeperEnd = null;
+    /** @type {unknown[] | null} */
+    let block = null;
+    /** @type {Map<number, unknown>} */
+    const tables = new Map();
+    /** The keeper opened, over what the run is by now. */
+    const openLog = ()=>{
+        keeper ??= openKeeper(givenKeeper, e=>{
+            keeperGone = true;
+            keeperLink?.close();
+            pageLoss('the log keeper failed')(e?.message ?? e);
+        });
+        if (keeperEnd === null || block === null || !keeperLink)
+        {
+            return;
+        }
+        keeper.join(keeperEnd);
+        keeperEnd = null;
+        const failed = pageLoss('the log keeper took no block');
+        keeperLink.call('keeper', 'attach', block).catch(failed);
+        for (const handed of tables)
+        {
+            keeperLink.call('keeper', 'process', handed).catch(failed);
+        }
+    };
 
     /**
      * @param {string} name
@@ -332,6 +361,7 @@ export async function createRemoteApp(wiring){
             reject(gone ? refused(`log.${name}`) : new Error(`${name}: the keeper is gone`));
             return;
         }
+        openLog();
         keeperLink.call('keeper', 'request', [name, args]).then(resolve, e=>reject(keeperGone
             ? new Error(`${name}: the log keeper was disposed`) : e));
     });
@@ -400,29 +430,44 @@ export async function createRemoteApp(wiring){
             const toKeeper = keeperSide.open(openLink(message.keeper.a, keeperSide.handlers));
             toKeeper.serve().catch(pageLoss('the log keeper\'s link stopped'));
             keeperLink = toKeeper;
-            let joined = false;
+            keeperEnd = message.keeper.b;
+            block = null;
+            // cold: once a run.
+            tables.clear();
             /** @param {unknown} places @param {number} base */
             const journal = async(places, base)=>{
                 if (keeperGone)
                 {
                     throw new Error('the log keeper is gone');
                 }
-                if (!joined)
-                {
-                    keeper.join(message.keeper.b);
-                    joined = true;
-                }
-                else
-                {
-                    traffic['log-memory']++;
-                }
-                const ready = toKeeper.call('keeper', 'attach', [places, base, message.sleeps]);
                 latestLog = journalPlaces(places, message.end.memory);
-                await ready;
+                if (block !== null)
+                {
+                    // Another block over one nobody read: what that holds is read out first.
+                    traffic['log-memory']++;
+                    openLog();
+                }
+                block = [places, base, message.sleeps];
+                if (keeperEnd === null)
+                {
+                    await toKeeper.call('keeper', 'attach', block);
+                }
+                else if (keeper !== null)
+                {
+                    openLog();
+                }
+            };
+            /** @param {number} id @param {unknown} places  null as it goes */
+            const process = async(id, places)=>{
+                places ? tables.set(id, places) : tables.delete(id);
+                if (keeperEnd === null)
+                {
+                    await toKeeper.call('keeper', 'process', [id, places]);
+                }
             };
             pageLink?.close();
             const link = openPageEnd(message.end, told, pageLoss('the engine link'), journal,
-                async(id, places)=>void await toKeeper.call('keeper', 'process', [id, places]));
+                process);
             pageLink = link;
             for (const use of beforeLink.splice(0))
             {
@@ -486,7 +531,10 @@ export async function createRemoteApp(wiring){
             watching?.();
             watching = null;
             keeperLink?.close();
-            keeper.close();
+            keeper?.close();
+            keeperEnd = block = null;
+            // cold: once a run.
+            tables.clear();
             pageLink = null;
             // It holds the memory of the run, which a page may keep the app of.
             leaving = null;
