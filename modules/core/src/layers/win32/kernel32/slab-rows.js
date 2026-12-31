@@ -66,7 +66,7 @@ function ownRoom(){
     const spare = new Map();
     /** @type {Map<number, number>} */
     const counts = new Map();
-    return {
+    return { // cold: once a heap, a test's
         memory: null,
         place(bytes){
             const count = Math.ceil(bytes / 4);

@@ -32,6 +32,7 @@ import { createLazyLibraries } from './lazy-libraries.js';
 import { D3DX10_VERSIONS, D3DX11_VERSIONS, D3DX9_VERSIONS, LIBRARY_CODE } from './library-code.js';
 import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
+import { createGuestRefusals } from './kernel32/guest-refusals.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
 import { createCriticalSections } from './kernel32/critical.js';
 import { CRITICAL_SECTION } from './kernel32/lock-code.js';
@@ -576,6 +577,10 @@ export function createWin32Module(){
             const bridge = host.requireApi('bridge');
             /** Whose call is being answered: what every table takes its caller from. */
             const callerThread = ()=>bridge.callerThread();
+            const refusals = createGuestRefusals({ readU32: at=>memory.readU32(at),
+                readPointer: at=>memory.readPointer(at, pointerSize),
+                threadId: ()=>/** @type {any} */ (callerThread())?.id ?? 0,
+                typeOf: handle=>kernel.handles.typeOf(handle) });
             const filesystem = host.requireApi('filesystem');
             const journal = host.requireApi('log');
             // WOW64's file system redirection (`wow64-files.js`): a 32-bit
@@ -4117,6 +4122,7 @@ export function createWin32Module(){
                         modules: ()=>modules.list?.() ?? [],
                         divergence: config?.divergence,
                         handleWords: config?.handleWords,
+                        refusals,
                         threadBlock: threadMade,
                         /** @param {number} handle */
                         handleType: handle=>kernel.handles.typeOf(handle),
@@ -7920,6 +7926,8 @@ export function createWin32Module(){
                  * the host, and how many crossings the contended ones cost.
                  */
                 criticalSections: ()=>critical.diagnostics(),
+                /** Waits, sets and releases the guest handed over, by call and why. */
+                guestRefusals: ()=>refusals.diagnostics(),
                 /** The run's constant tables this process made, read from the cache and kept. */
                 runTables: ()=>tables.figures(),
                 /** Calls across processes this one sends, runs and has waiting. */
@@ -8216,6 +8224,7 @@ export function createWin32Module(){
                     multimediaTimers: current ? current.multimediaTimers() : null,
                     wasapiStreams: current ? current.wasapiStreams() : null,
                     criticalSections: current ? current.criticalSections() : null,
+                    guestRefusals: current ? current.guestRefusals() : null,
                     runTables: current ? current.runTables() : null,
                     com: current ? current.comChannel() : null,
                     messages: current ? current.messages() : {},
