@@ -1736,6 +1736,20 @@
    ]
   },
   {
+   "path": "tools/gates/d3dx-copy-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does D3DXLoadSurfaceFromSurface between render targets leave the same texels copied by the device as by the program's memory, whatever the formats, rectangles, levels and overlap?",
+   "command": "npm run cdp:copies",
+   "tests": [
+    "tools/gates/d3dx-copy-gate.test.js"
+   ],
+   "parts": [
+    "tools/gates/d3dx-copy-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/kept-textures-gate.mjs",
    "category": "gates",
    "kind": "gate",
