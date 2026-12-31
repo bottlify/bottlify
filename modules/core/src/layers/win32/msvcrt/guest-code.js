@@ -652,7 +652,7 @@ export function guestEntry(source, compiled, host, fallback){
                 throw new Error('guest code: host() is answered only in a handler with a '
                     + 'fallback');
             } }));
-    const createHandOver = uses.includes('host');
+    const handsOver = uses.includes('host');
     const onStack = params.filter(type=>type === 'x87').length;
     /** @param {number[]} args */
     const handler = args=>{
@@ -714,7 +714,7 @@ export function guestEntry(source, compiled, host, fallback){
         let handed = false;
         /** @type {Guest | null} */
         const own = nan && guest ? { ...guest, ...nanBits(args, params) } : guest;
-        const helpers = createHandOver && own && fallback
+        const helpers = handsOver && own && fallback
             ? { ...own, host: ()=>{
                 handed = true;
                 return fallback.handler(args);
@@ -776,7 +776,7 @@ export function guestEntry(source, compiled, host, fallback){
     /** The call that `host()` hands over, and whether it did. */
     let given = /** @type {number[]} */ ([]);
     let handed = false;
-    const helpers = createHandOver && guest && fallback ? { ...guest, host: ()=>{
+    const helpers = handsOver && guest && fallback ? { ...guest, host: ()=>{
         const answer = fallback.handler(given);
         handed = true;
         return answer;
