@@ -5112,8 +5112,7 @@ async function heldByBlocks(way, pool, releases, caps = {}){
         const blocks = [], pictures = [];
         for (let picture = 0; picture < PICTURES; picture++)
         {
-            /** @type {any} */
-            const made = {}, kept = {};
+            const /** @type {any} */ made = {}, /** @type {any} */ kept = {};
             await run.call('CreateTexture', ()=>device.CreateTexture(EDGE, EDGE, 1,
                 pool === D3DPOOL.DEFAULT ? D3DUSAGE.DYNAMIC : 0, D3DFMT.A8R8G8B8, pool,
                 made), [made]);
