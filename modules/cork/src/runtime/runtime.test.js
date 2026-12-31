@@ -2629,7 +2629,7 @@ test('a return block the tracker cannot reach is compiled whole for a top it tes
 
 test('a second x87 top at an entry is a miss of its own, not done for every top',
     async()=>{
-        const m = machine();
+        const m = machine({ missThreshold: 64 });
         // fld1; hlt -- x87, so the region is compiled for the top it was
         // formed at and the entry is keyed by that top.
         m.write(CODE, [0xd9, 0xe8, 0xf4]);
@@ -2657,7 +2657,7 @@ test('a second x87 top at an entry is a miss of its own, not done for every top'
 
 test('a second x87 top is translated once met as often as any code',
     async()=>{
-        const m = machine();
+        const m = machine({ missThreshold: 64 });
         // fld1; fstp st0; ret, met first with a value on the stack.
         const f = CODE + 0x100;
         m.write(f, [0xd9, 0xe8, 0xdd, 0xd8, 0xc3]);
@@ -3678,7 +3678,7 @@ test('a candidate a region of the same batch already holds is not formed again',
 
 test('a block inside a region\'s loop has an entry once translated code keeps leaving for it',
     async()=>{
-        const m = machine();
+        const m = machine({ missThreshold: 64 });
         // mov ecx, 1000; L: call F; dec ecx; jnz L; hlt; F: inc edx; ret -- F is a block
         // of the loop, which the region is formed with no entry into.
         m.write(CODE, [
