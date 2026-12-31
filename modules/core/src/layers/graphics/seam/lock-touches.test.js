@@ -45,9 +45,12 @@ function machine(){
         GetDesc: (/** @type {any} */ out)=>{
             out.desc = { Format: 22, Width: 1024, Height: 64 };
         } };
+    /** @type {import('./lock-touches.js').GuestBytes} */
+    const guest = { foldBytes: (at, length, take, seed)=>
+        take(seed, 0, bytes.subarray(at, at + length)) };
     const touches = createLockTouches({ now: ()=>clock, memory: {
         watchPages: (at, length, reader)=>holds.hold(at, length, reader, true),
-        readMemory: (at, length)=>bytes.subarray(at, at + length) } });
+        guest } });
     return { surface, touches, shut, faults: ()=>faults,
         read: (/** @type {number} */ at)=>bytes[access(at)],
         write: (/** @type {number} */ at, /** @type {number} */ value)=>{
@@ -84,7 +87,8 @@ test('a lock not watched is said with why', ()=>{
     const { surface, touches, shut } = machine();
     touches.locked({ ...surface, kind: SURFACE_TYPE.PLAIN }, null, 0);
     assert.equal(shut.size, 0);
-    const blind = createLockTouches({ memory: { readMemory: ()=>new Uint8Array(0) } });
+    const blind = createLockTouches({ memory: { guest: {
+        foldBytes: (_at, _length, _take, seed)=>seed } } });
     blind.after(0, surface, null, 0);
     blind.after(1, surface, null, 0);
     assert.deepEqual([...touches.lines(), ...blind.lines()], [
