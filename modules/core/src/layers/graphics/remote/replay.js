@@ -215,8 +215,6 @@ const D3DPOOL_MANAGED = 1;
 
 /** D3DLOCK_READONLY, the same number in both versions of the API. */
 const LOCK_READ_ONLY = 0x10;
-/** The first three letters of a format of blocks, 'DXT'. */
-const DXT = 0x545844;
 /** D3DLOCK_NO_DIRTY_UPDATE. */
 const LOCK_UNMARKED = 0x8000;
 /** Has every managed texture taken up again from the program's memory. */
@@ -261,7 +259,7 @@ const unmarkedLock = args=>(args[args.length - 1] & LOCK_UNMARKED) !== 0;
  * @param {string} name @param {any[]} args @param {any} out  the structure the lock answered into
  * @returns {number | null}
  */
-function lockedLength(name, args, out){
+function lockedLength(name, args, out, lines = 1){
     // A buffer's lock -- Direct3D 8's and 9's, or Direct3D 7's of a range --
     // names its size second.
     if ((name === 'Lock' || name === 'LockRange') && typeof args[1] === 'number')
@@ -272,8 +270,9 @@ function lockedLength(name, args, out){
         && typeof out.Pitch === 'number' && out.Pitch > 0)
     {
         const rect = lockedRect(args);
-        // Of blocks, more than its rows: the block's end bounds it.
-        return rect ? Math.max(0, rect.bottom - rect.top) * out.Pitch : null;
+        // One of blocks has its pitch from a row of them to the next.
+        return rect ? Math.max(0, Math.ceil(rect.bottom / lines) - Math.floor(rect.top / lines))
+            * out.Pitch : null;
     }
     return null;
 }
@@ -290,20 +289,6 @@ function lockedRect(args){
         }
     }
     return undefined;
-}
-
-/**
- * Where the row a lock of a rectangle begins in lies: the played side takes up whole rows, and one
- * half handed over is neither here nor there.
- *
- * @param {any} target  the texture, or its level @param {string} name @param {any[]} args
- * @param {number} bits @param {number} pitch
- */
-function rowOf(target, name, args, bits, pitch){
-    const base = typeof target.base === 'number' ? target.base
-        : name === 'LockCubeRect' ? target.levelBase?.(args[0], args[1])
-            : target.levelBase?.(0, args[0]);
-    return base === undefined ? bits : bits - (bits - base) % pitch;
 }
 
 /**
@@ -1306,9 +1291,10 @@ export function createRecording(options){
     /**
      * The blocks a lock with no dirty update wrote into, and what each is of. The played device
      * draws nothing of that until the program says so, or a write beside it does, by when a call
-     * may have read what was lent of it: such a block goes whole each time any of it does.
+     * may have read what was lent of it: from the first to the last of it goes each time any of
+     * its block does.
      *
-     * @type {Map<number, Named>}
+     * @type {Map<number, { on: Named, from: number, to: number }>}
      */
     const loose = new Map();
     /** All of a block to go with the next call that reads its texture. @param {Named} on @param {number} base */
@@ -1320,6 +1306,65 @@ export function createRecording(options){
             reads.push(base);
             reads.push(extentOf(base, null));
         }
+    };
+
+    /** @param {{ on: Named, from: number, to: number }} written */
+    const pendLoose = ({ on, from, to })=>pend(on, { address: from, length: to - from });
+    /**
+     * @param {number} base  the block's @param {Named} on @param {Locked} range
+     */
+    const loosen = (base, on, { address, length })=>{
+        const to = address + extentOf(address, length);
+        const held = loose.get(base);
+        // cold: a lock with no dirty update.
+        loose.set(base, { on, from: Math.min(address, held?.from ?? address),
+            to: Math.max(to, held?.to ?? to) });
+    };
+    /** What of a level the played device takes up at once: where `takenUp` leaves it. */
+    const rows = { start: 0, end: 0 };
+    /** The level an address was last found in: its bytes, and those from row to row. */
+    const levelAt = { start: 0, end: 0, pitch: 1 };
+    /** @param {any} target  a texture, or a surface @param {number} address */
+    const findLevel = (target, address)=>{
+        const own = typeof target.base === 'number';
+        levelAt.start = own ? target.base : blocks.starts[blockAt(address)];
+        levelAt.end = own ? target.base + target.pitch : blocks.ends[blockAt(address)];
+        levelAt.pitch = Math.max(1, own ? target.pitch : 1);
+        for (let place = own ? -1 : (target.cube ? 6 : 1) * target.levels - 1; place >= 0; place--)
+        {
+            const level = place % target.levels;
+            const base = target.levelBase((place - level) / target.levels, level);
+            if (base <= address)
+            {
+                levelAt.start = base;
+                levelAt.pitch = Math.max(1, target.levelPitch(level));
+                return;
+            }
+            levelAt.end = base;
+        }
+    };
+    /**
+     * What the played device takes up of the bytes from `start` to `end` of a texture or a
+     * surface: all of the rows they are in, of blocks where the format has them, and all of a
+     * volume. A row half handed over is neither here nor there.
+     *
+     * @param {any} into @param {number} start @param {number} end
+     */
+    const takenUp = (into, start, end)=>{
+        const target = raws.get(into) ?? into;
+        const found = blockAt(start);
+        const last = found < 0 ? end : blocks.ends[found];
+        if (found < 0 || typeof target.LockBox === 'function')
+        {
+            rows.start = found < 0 ? start : blocks.starts[found];
+            rows.end = last;
+            return;
+        }
+        findLevel(target, start);
+        rows.start = start - (start - levelAt.start) % levelAt.pitch;
+        end > levelAt.end && findLevel(target, end - 1);
+        const { start: from, pitch } = levelAt;
+        rows.end = Math.min(last, from + Math.ceil((end - from) / pitch) * pitch);
     };
 
     /** What an object's unlocked bytes wait on. @param {object} object */
@@ -2610,8 +2655,10 @@ export function createRecording(options){
                     {
                         const range = ranges.items[k];
                         const base = blocks.starts[blockAt(range.address)];
-                        range.loose && base !== undefined && loose.set(base, on);
-                        pend(on, loose.has(base) ? { address: base, length: null } : range);
+                        range.loose && base !== undefined && loosen(base, on, range);
+                        pend(on, range);
+                        const written = loose.get(base);
+                        written && pendLoose(written);
                     }
                     if (ranges.length > 0)
                     {
@@ -2671,9 +2718,13 @@ export function createRecording(options){
                     {
                         lendHeld(drawn, lent, 'dynamic');
                     }
-                    copies && widenWrites(applied[copies.into]);
                     if (writes.length)
                     {
+                        // UpdateSurface's one rectangle is taken up by itself (`takeUp`), of
+                        // texels as it is and of blocks by their rows.
+                        const into = copies ? applied[copies.into]
+                            : name === 'UpdateSurface' && applied[2].lines > 1 ? applied[2] : null;
+                        into && asTakenUp(into, writes);
                         lendHeld(writes, lent, 'writes');
                     }
                 }
@@ -2732,7 +2783,7 @@ export function createRecording(options){
             if (result === 0 && EVICTS.has(name))
             {
                 // cold: once a level or less.
-                loose.forEach(pendBlock);
+                loose.forEach(pendLoose);
             }
             const numbered = next;
             bindAll(result, making ? args : NOTHING, bind);
@@ -2832,14 +2883,16 @@ export function createRecording(options){
                     const bits = arg.pBits;
                     if (locking && typeof bits === 'number')
                     {
-                        const length = lockedLength(name, args, arg);
+                        const length = lockedLength(name, args, arg, target.lines);
                         const locks = lockedAt.get(target) ?? new SmallMap();
                         // A volume's level goes up whole, whatever box of it was written.
-                        const from = name === 'LockBox' ? blocks.starts[blockAt(bits)] ?? bits
-                            : length !== null && arg.Pitch > 0
-                                ? rowOf(target, name, args, bits, arg.Pitch) : bits;
-                        locks.set(partOf(args), { address: from, length,
-                            loose: unmarkedLock(args) });
+                        const whole = name === 'LockBox';
+                        const part = whole || length !== null && arg.Pitch > 0;
+                        part && takenUp(target, bits, bits + (length ?? 0));
+                        locks.set(partOf(args), part
+                            ? { address: rows.start, length: rows.end - rows.start,
+                                loose: unmarkedLock(args) }
+                            : { address: bits, length, loose: unmarkedLock(args) });
                         lockedAt.set(target, locks);
                         claimLock(name, args, bits, length);
                     }
@@ -3076,7 +3129,7 @@ export function createRecording(options){
         }
         moves.forEach(claimMove);
         return filled.then(()=>{
-            tellMoves(moves);
+            tellMoves(into, moves);
             return 0;
         });
     };
@@ -3090,55 +3143,46 @@ export function createRecording(options){
     /** @param {any} move */
     const claimMove = move=>claim(move.to, movedLength(move));
     /**
-     * Whether the played device takes up whole any level a copy goes into: of a format of blocks, a
-     * volume's, or a few texels.
+     * The ranges of `list` as what the played device takes up of them, each where
+     * the last ended or apart from it.
      *
-     * @param {any} into
+     * @param {any} into  the texture or surface they are of @param {NumberList} list
      */
-    const takenWhole = into=>{
-        /** @type {{ desc?: any }} */
-        const held = {};
-        const target = raws.get(into) ?? into;
-        typeof target.base === 'number' && target.GetDesc?.(held);
-        const { desc } = held;
-        return ((desc?.Format ?? target.format) & 0xffffff) === DXT || target.levels > 1
-            || target.volume === true || desc !== undefined && (desc.Depth !== undefined
-                || desc.Width * desc.Height <= 16);
-    };
-    /** What a copy's call wrote, as whole blocks where they are taken so. @param {any} into */
-    const widenWrites = into=>{
-        if (writes.length === 0 || !takenWhole(into))
-        {
-            return;
-        }
+    const asTakenUp = (into, list)=>{
         let kept = 0;
-        for (let at = 0; at < writes.length; at += 2)
+        for (let at = 0; at < list.length; at += 2)
         {
-            const base = blocks.starts[blockAt(writes.at(at))];
-            if (base !== undefined && (kept === 0 || writes.at(kept - 2) !== base))
+            const start = list.at(at);
+            takenUp(into, start, start + list.at(at + 1));
+            const last = kept > 0 ? list.at(kept - 2) : 0;
+            if (kept > 0 && rows.start >= last && rows.start <= last + list.at(kept - 1))
             {
-                writes.set(kept, base);
-                writes.set(kept + 1, extentOf(base, null));
-                kept += 2;
+                list.set(kept - 1, Math.max(list.at(kept - 1), rows.end - last));
+                continue;
             }
+            list.set(kept, rows.start);
+            list.set(kept + 1, rows.end - rows.start);
+            kept += 2;
         }
-        writes.remove(kept, writes.length - kept);
+        list.remove(kept, list.length - kept);
     };
+    const told = new NumberList();
     /**
-     * What a copy the caller made wrote, as whole blocks: Direct3D 8's device, which leaves them
-     * to its caller, takes up all of a level a copy went into.
+     * What copies the caller made wrote, lent as the played device takes it up.
      *
-     * @param {readonly any[]} moves
+     * @param {any} into @param {readonly any[]} moves
      */
-    const tellMoves = moves=>{
-        for (let k = 0, told = -1; k < moves.length; k++)
+    const tellMoves = (into, moves)=>{
+        told.clear();
+        for (let k = 0; k < moves.length; k++)
         {
-            const base = blocks.starts[blockAt(moves[k].to)];
-            if (base !== undefined && base !== told)
-            {
-                lentAhead(base, extentOf(base, null), 'writes');
-                told = base;
-            }
+            told.push(moves[k].to);
+            told.push(movedLength(moves[k]));
+        }
+        asTakenUp(into, told);
+        for (let at = 0; at < told.length; at += 2)
+        {
+            lentAhead(told.at(at), told.at(at + 1), 'writes');
         }
     };
 
@@ -3183,7 +3227,7 @@ export function createRecording(options){
         applyMoves?.(moves);
         if (!inSystemMemory(into))
         {
-            tellMoves(moves);
+            tellMoves(into, moves);
         }
     };
 

@@ -4721,8 +4721,9 @@ const texturing = (seed, steps)=>async(/** @type {any} */ run)=>{
             bytes: format === D3DFMT.DXT1 ? 2 : format === D3DFMT.R5G6B5 ? 2 : 4 });
         return made[made.length - 1];
     };
-    const system = await make('system', D3DFMT.A8R8G8B8, D3DPOOL.SYSTEMMEM);
-    const drawn = await make('default', D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT);
+    const carried = [D3DFMT.A8R8G8B8, D3DFMT.DXT1, D3DFMT.R5G6B5][seed % 3];
+    const system = await make('system', carried, D3DPOOL.SYSTEMMEM);
+    const drawn = await make('default', carried, D3DPOOL.DEFAULT);
     /** @param {typeof made[number]} one @param {boolean} whole @param {number} flags */
     const write = async(one, whole, flags)=>{
         const { texture, kind, bytes, deep } = one;
@@ -4809,8 +4810,24 @@ const texturing = (seed, steps)=>async(/** @type {any} */ run)=>{
         else if (what === 7)
         {
             await write(system, pick(3) === 0, 0);
-            await run.call('UpdateTexture', ()=>device.UpdateTexture(system.texture,
-                drawn.texture));
+            if (pick(2) === 0)
+            {
+                await run.call('UpdateTexture', ()=>device.UpdateTexture(system.texture,
+                    drawn.texture));
+                continue;
+            }
+            /** @type {any[]} */
+            const ends = [{}, {}];
+            const level = pick(levels);
+            await run.call('GetSurfaceLevel', ()=>system.texture.GetSurfaceLevel(level, ends[0]),
+                [ends[0]]);
+            await run.call('GetSurfaceLevel', ()=>drawn.texture.GetSurfaceLevel(level, ends[1]),
+                [ends[1]]);
+            const part = level > 0 ? { left: 4, top: 8, right: 24, bottom: 20 } : rect();
+            await run.call('UpdateSurface', ()=>device.UpdateSurface(ends[0].surface, part,
+                ends[1].surface, { x: 4 * pick(8), y: 4 * pick(8) }));
+            await run.call('Release level', ()=>ends[0].surface.release());
+            await run.call('Release level', ()=>ends[1].surface.release());
         }
         else
         {
@@ -4933,6 +4950,103 @@ test('a refused lend whose page is out on the disk is said to be lost', async()=
     {
         const { lost } = await writtenOn(way, { putOut: true });
         assert.ok(lost.length > 0, `${way}: nothing said`);
+    }
+});
+
+/**
+ * A copy into a part of a texture of several levels, each way a program makes one: the bytes the
+ * drawing side was lent for it, and what every texture then holds.
+ *
+ * @param {string} way @param {number} format @param {'surface' | 'texture'} by
+ */
+async function copiedPart(way, format, by){
+    const run = runner(await rig(9, way, { putOut: true }));
+    const stop = serveWhileWaiting(run.on.meanwhile);
+    /** @type {number} */
+    let bytes;
+    try
+    {
+        const { device, vertices, indices } = await device9(run);
+        await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+        await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+        await run.call('SetIndices', ()=>device.SetIndices(indices));
+        /** @type {any[]} */
+        const made = [];
+        for (const pool of [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT])
+        {
+            /** @type {{ texture?: any }} */
+            const out = {};
+            await run.call('CreateTexture', ()=>device.CreateTexture(256, 256, 3, 0, format, pool,
+                out), [out]);
+            made.push(out.texture);
+        }
+        const [from, into] = made;
+        const blocks = format === D3DFMT.DXT1;
+        const fill = async(/** @type {any} */ rect, /** @type {number} */ seed)=>{
+            /** @type {{ pBits?: any, Pitch?: any }} */
+            const locked = {};
+            await run.call('LockRect', ()=>from.LockRect(0, locked, rect, 0), [locked]);
+            const rows = rect ? rect.bottom - rect.top : 256;
+            fillRows(run, locked.pBits, locked.Pitch, blocks ? rows / 4 : rows,
+                (rect ? rect.right - rect.left : 256) * (blocks ? 0.5 : 4), seed);
+            await run.call('UnlockRect', ()=>from.UnlockRect(0));
+        };
+        await fill(null, 3);
+        await run.call('BeginScene', ()=>device.BeginScene());
+        await run.call('UpdateTexture', ()=>device.UpdateTexture(from, into));
+        await drawQuad9(run, device, 'whole', into, 0);
+        await run.on.settle();
+        const before = run.on.lent()?.writes ?? 0;
+        for (let k = 0; k < 4; k++)
+        {
+            // Beside each other in the same rows, and further down.
+            const top = 64 * (k >> 1);
+            const rect = { left: 16 + 32 * k, top, right: 32 + 32 * k, bottom: top + 16 };
+            await fill(rect, 40 + k);
+            if (by === 'texture')
+            {
+                await run.call('UpdateTexture', ()=>device.UpdateTexture(from, into));
+                continue;
+            }
+            /** @type {any[]} */
+            const levels = [{}, {}];
+            await run.call('GetSurfaceLevel', ()=>from.GetSurfaceLevel(0, levels[0]), [levels[0]]);
+            await run.call('GetSurfaceLevel', ()=>into.GetSurfaceLevel(0, levels[1]), [levels[1]]);
+            await run.call('UpdateSurface', ()=>device.UpdateSurface(levels[0].surface, rect,
+                levels[1].surface, { x: rect.left, y: rect.top }));
+        }
+        await drawQuad9(run, device, 'parts', into, 0);
+        await run.call('EndScene', ()=>device.EndScene());
+        await run.call('Present', ()=>device.Present());
+        await run.look('end');
+        bytes = (run.on.lent()?.writes ?? 0) - before;
+    }
+    finally
+    {
+        stop();
+    }
+    await turns(12);
+    const held = run.on.textures.map(texture=>heldBy(texture).join(' '));
+    run.on.close();
+    assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+    return { held, bytes };
+}
+
+test('a copy into a part of a texture lends the rows it wrote, whatever the texture\'s levels and'
+    + ' format', async()=>{
+    for (const [format, row] of [[D3DFMT.A8R8G8B8, 1024], [D3DFMT.DXT1, 512 / 4]])
+    {
+        for (const by of /** @type {const} */ (['surface', 'texture']))
+        {
+            const direct = await copiedPart('direct', format, by);
+            for (const way of ['held', 'ring'])
+            {
+                const { held, bytes } = await copiedPart(way, format, by);
+                assert.deepEqual(held, direct.held, `${by} ${format} ${way}`);
+                // Four parts of sixteen lines, and what of the smaller levels goes with them.
+                assert.ok(bytes <= 4 * 16 * row * 2, `${by} ${format} ${way}: ${bytes} bytes`);
+            }
+        }
     }
 });
 

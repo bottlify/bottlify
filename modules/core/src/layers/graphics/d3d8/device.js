@@ -3447,13 +3447,14 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 // it, which is what the next UpdateTexture from it carries.
                 for (const copy of copies)
                 {
-                    destination.noteWritten?.({
+                    const part = {
                         left: copy.at.x, top: copy.at.y,
                         right: copy.at.x + copy.rect.right - copy.rect.left,
                         bottom: copy.at.y + copy.rect.bottom - copy.rect.top,
-                    });
+                    };
+                    destination.noteWritten?.(part);
+                    renderer?.markDirty(destination, part);
                 }
-                renderer?.markDirty(destination);
                 return D3D_OK;
             };
             // A render target's pixels are the GPU's, and its memory holds
@@ -3579,7 +3580,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                     if (one && other)
                     {
                         update.carry(one, other, region, skip + level);
-                        renderer?.markDirty(other);
+                        renderer?.markDirty(other, update.parts[update.count - 1]);
                         drew(other);
                     }
                 }

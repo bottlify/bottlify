@@ -5173,9 +5173,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             for (let k = 0; k < update.count; k++)
             {
                 pictures.drew(update.written[k]);
-                renderer?.markDirty(update.written[k], update.parts[k]);
+                k > 0 && renderer?.markDirty(update.written[k], update.parts[k]);
             }
-            // All its levels at once: by each, a new texture's lower ones went up twice.
+            // The first with all the others: by each, a new texture's lower ones went up twice.
             if (update.count > 0)
             {
                 renderer?.takeUp?.(update.written[0], update.parts[0]);

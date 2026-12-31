@@ -7346,15 +7346,38 @@ export function createRenderer(options){
                     // there, which is what a real device does with such a level.
                     const base = texture.levelBase(face, level);
                     const pitch = texture.levelPitch(level);
-                    const part = isCompressed(record.format) ? null
-                        : dirtyLevels.part(subresource);
+                    const part = dirtyLevels.part(subresource);
+                    if (part && isCompressed(record.format) && part.bottom > part.top
+                        && part.bottom <= height && !dumpDraws)
+                    {
+                        // Its rows of blocks, whole: what lies above and below them the GPU has.
+                        const top = Math.floor(part.top / 4);
+                        const rows = Math.ceil(part.bottom / 4) - top;
+                        const stride = surfaceBytes(record.format, width, 4);
+                        const blocks = partOf(gpuFormat, level, width,
+                            Math.min(rows * 4, height - top * 4), face, 0, top * 4);
+                        const start = base + top * stride;
+                        if (!record.anew && handed && handed(start, rows * stride) < HANDED.ALL)
+                        {
+                            uploadHanded(record, blocks, ordered, start, stride, stride);
+                        }
+                        else
+                        {
+                            uploadTexels(record.gpu, blocks, ordered, start, record.format,
+                                undefined, keepsBlocks);
+                        }
+                        tookIn?.(start, rows * stride);
+                        level === 0 && markMips(record);
+                        (record.written ??= new Set()).add(level);
+                        continue;
+                    }
                     const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
                     // A rectangle's rows alone, read and widened, where all of the
-                    // level is not wanted here: a dump takes the whole of it, and
-                    // so does a level too small for its rows to be worth picking.
-                    if (part && part.right > part.left && part.bottom > part.top && texel > 0
+                    // level is not wanted here: a dump takes the whole of it.
+                    if (part && !isCompressed(record.format) && part.right > part.left
+                        && part.bottom > part.top && texel > 0
                         && part.right <= width && part.bottom <= height
-                        && !dumpDraws && width * height > 16)
+                        && !dumpDraws)
                     {
                         const across = part.right - part.left;
                         const rows = part.bottom - part.top;
@@ -12257,20 +12280,27 @@ export function createRenderer(options){
          * @param {{ left: number, top: number, right: number, bottom: number }} [part]  of it
          */
         takeUp(resource, part){
-            this.markDirty(resource, part);
-            if (textures.has(resource))
+            if (!textures.has(resource))
+            {
+                this.markDirty(resource, part);
+            }
+            else
             {
                 sendFilled();
                 const tracked = textures.get(resource);
                 const { usedIn } = tracked;
                 try
                 {
+                    // What waited goes first: between that and this may be what nobody handed over.
+                    tracked.dirtyLevels.size > 0 && uploadIfDirty(resource.container ?? resource);
+                    this.markDirty(resource, part);
                     uploadIfDirty(resource.container ?? resource);
                     // No draw has read it for that: the next update need not wait its turn.
                     tracked.usedIn = usedIn;
                 }
                 catch (e){
-                    // Still dirty, and tried again by the draw that samples it.
+                    // Dirty, whichever of the two, and tried again by the draw that samples it.
+                    this.markDirty(resource, part);
                     failure(e);
                 }
             }
