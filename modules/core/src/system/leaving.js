@@ -10,6 +10,8 @@
  * memory and not by the engine's thread, which sleeps or works while the browser is already
  * ending the page's threads. The page waits a moment for the thread that has the device: Safari
  * ends the process of an isolated page as soon as it is closed, whatever its threads are at.
+ *
+ * cold: once a page.
  */
 
 import { bufferReaching, createDoorbell, doorbellBytes, openDoorbell } from '@bottlify/cellar';
