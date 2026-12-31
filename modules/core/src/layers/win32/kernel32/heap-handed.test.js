@@ -22,7 +22,7 @@ test('why the guest handed a heap call over, by its words as they are, and how l
     const count = hcb + CONTROL.CLASSES + (cls << CONTROL.CLASS_SHIFT);
     note(0, 24);
     note(0, 24, 0x100);
-    note(0, 3000);
+    note(0, 5000);
     const cell = heap.allocate(24, hcb);
     const block = heap.allocate(70000, hcb);
     note(0, 24);
@@ -39,7 +39,7 @@ test('why the guest handed a heap call over, by its words as they are, and how l
     /** @param {string[]} kinds */
     const once = (...kinds)=>kinds.map(kind=>`${kind} 1 in 2 ms, 2.0 at most`).join('; ');
     assert.deepEqual(handed.diagnostics(), {
-        alloc: once('to 4 KB', 'cache empty or full', 'flags', 'no such block', 'raced'),
+        alloc: once('to 16 KB', 'cache empty or full', 'flags', 'no such block', 'raced'),
         free: once('to 1 MB', 'lock taken', 'cache empty or full', 'no such block', 'raced'),
         'frames given back': 'to 1 MB 2 in 6 ms, 5.0 at most',
     });
