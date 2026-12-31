@@ -2371,8 +2371,10 @@ export function createProbeSync(device, compiledModule, width, height,
          */
         readTarget(id, backend, w, h, lockedTarget){
             settleOwed();
-            drain();
             const began = performance.now();
+            // What was drawn goes in the submit of the copy out: the program waits for both.
+            const frame = backend.beginFrame({ cut: null });
+            drain(frame.ahead);
             const t = images.surface(unsigned(id), false);
             if (lockedTarget)
             {
@@ -2380,10 +2382,10 @@ export function createProbeSync(device, compiledModule, width, height,
             }
             const gpu = t.gpu;
             const mipLevel = t.level ?? 0;
-            const frame = backend.beginFrame({ cut: null });
             const read = frame.snapshot({ texture: gpu, mipLevel, layer: t.face ?? 0,
                 format: gpu.format, width: w, height: h });
             frame.end();
+            settled();
             const on = gpu === texture ? BACK : TARGETS;
             return read().then((/** @type {any} */ image)=>{
                 spend(on, began);

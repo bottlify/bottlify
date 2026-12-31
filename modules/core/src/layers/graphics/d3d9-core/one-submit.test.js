@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 
 import { commandSlot } from '../d3d9/commands.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
+import { createBackend } from '../webgpu/backend.js';
+import { testScratch } from '../../cache/testing.fixture.js';
 import { createHere } from './live/twin.fixture.mjs';
 
 const POSITION_COLOUR = 0x42;
@@ -160,5 +162,26 @@ test('a buffer with storages to spare has the GPU\'s memory for those in use, an
     }
     assert.deepEqual(read, Array.from({ length: 140 }, (_, k)=>k + 1));
     assert.equal(live, 2, 'one a draw of the frame, for three storages');
+    assert.deepEqual(gpu.errors, []);
+});
+
+test('a target read back goes in one submit with what was drawn into it', async()=>{
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{}, now: ()=>0 });
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { recordedPackets: true, batchSubmits: true });
+    for (const colour of [0xff102030, 0xff405060])
+    {
+        const words = Uint32Array.from(record('Clear', 0, 0, 1, colour, 0, 0));
+        probe.input.set(new Uint8Array(words.buffer));
+        assert.equal(probe.replay(words.byteLength, []), 1);
+        const from = gpu.calls.length;
+        const { data } = await probe.readTarget(0, backend, 64, 64);
+        assert.deepEqual([...data.subarray(0, 4)],
+            [colour & 255, colour >>> 8 & 255, colour >>> 16 & 255, 255]);
+        assert.equal(gpu.calls.slice(from)
+            .filter((/** @type {any} */ call)=>call.op === 'submit').length, 1);
+    }
     assert.deepEqual(gpu.errors, []);
 });
