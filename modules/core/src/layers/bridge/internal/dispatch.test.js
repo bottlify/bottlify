@@ -2545,6 +2545,10 @@ test('a report\'s string whose page cannot be brought back is no string, the rep
         } });
     const [call] = dispatcher.detailed(1);
     assert.deepEqual([call.name, call.strings], ['X!Named', [null]]);
+    // Out on the disk and not brought back for a report (the cpu layer's `look`): said so.
+    error = Object.assign(new Error('0x5000 is not in memory'), { name: 'NotInMemory' });
+    dispatcher.dispatch(1);
+    assert.deepEqual(dispatcher.detailed(1)[0].strings, ['not read: its page is not in memory']);
     error = new Error('of the host');
     assert.throws(()=>dispatcher.peekString(0x5000), /of the host/);
 });
