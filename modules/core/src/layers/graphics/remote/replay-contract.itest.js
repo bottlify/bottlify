@@ -5140,6 +5140,94 @@ test('a texture with no storage holds what one with it does, of every shape it i
         }
     });
 
+test('copies out of a texture with no storage bring what they do out of one with it, or are refused'
+    + ' alike', async()=>{
+    /** @param {string} way @param {boolean} takesSources */
+    const copied = async(way, takesSources)=>{
+        const run = runner(await rig(9, way, { putOut: true, takesSources }));
+        const stop = serveWhileWaiting(run.on.meanwhile);
+        /** @type {number[]} */
+        const answers = [];
+        /** @type {string[]} */
+        const pictures = [];
+        /** What the GPU was asked to copy and draw. @type {string[]} */
+        const made = [];
+        try
+        {
+            const { device } = await device9(run);
+            /** @param {number} usage @param {number} format @param {number} pool */
+            const make = async(usage, format, pool)=>{
+                /** @type {any} */
+                const out = {};
+                await run.call('CreateTexture', ()=>device.CreateTexture(32, 32, 1, usage, format,
+                    pool, out), [out]);
+                await run.call('GetSurfaceLevel', ()=>out.texture.GetSurfaceLevel(0, out), [out]);
+                return out;
+            };
+            const system = await make(0, D3DFMT.X8R8G8B8, D3DPOOL.SYSTEMMEM);
+            const given = await make(0, D3DFMT.X8R8G8B8, D3DPOOL.DEFAULT);
+            const other = await make(0, D3DFMT.X8R8G8B8, D3DPOOL.DEFAULT);
+            const read = await make(0, D3DFMT.X8R8G8B8, D3DPOOL.SYSTEMMEM);
+            const target = await make(D3DUSAGE.RENDERTARGET, D3DFMT.X8R8G8B8, D3DPOOL.DEFAULT);
+            const alpha = await make(D3DUSAGE.RENDERTARGET, D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT);
+            await fillLevel(run, system.texture, 'system', 0, 7, { size: 32 });
+            await run.call('UpdateTexture', ()=>device.UpdateTexture(system.texture,
+                given.texture));
+            const small = { left: 4, top: 4, right: 20, bottom: 12 };
+            /** @type {[string, () => number][]} */
+            const copies = [
+                ['StretchRect', ()=>device.StretchRect(given.surface, null, target.surface, null,
+                    0)],
+                ['StretchRect part', ()=>device.StretchRect(given.surface, small, target.surface,
+                    small, 0)],
+                ['StretchRect scaled', ()=>device.StretchRect(given.surface, small,
+                    target.surface, null, 2)],
+                ['StretchRect converted', ()=>device.StretchRect(given.surface, null,
+                    alpha.surface, null, 0)],
+                ['StretchRect to a texture', ()=>device.StretchRect(given.surface, null,
+                    other.surface, null, 0)],
+                ['UpdateSurface out of it', ()=>device.UpdateSurface(given.surface, null,
+                    other.surface, null)],
+                ['UpdateTexture out of it', ()=>device.UpdateTexture(given.texture,
+                    other.texture)],
+                ['GetRenderTargetData out of it', ()=>device.GetRenderTargetData(given.surface,
+                    read.surface)],
+            ];
+            for (const [name, copy] of copies)
+            {
+                answers.push(await run.call(name, copy));
+                for (const { surface } of [target, alpha])
+                {
+                    await run.call('GetRenderTargetData', ()=>device.GetRenderTargetData(surface,
+                        read.surface));
+                }
+            }
+            await run.call('Present', ()=>device.Present());
+            await run.on.settle();
+            made.push(...run.on.gpu.calls.map((/** @type {any} */ call)=>call.op)
+                .filter((/** @type {string} */ name)=>/^(copyTexture|draw)/.test(name)));
+            await run.look('end');
+            assert.equal(given.texture.kept, !takesSources, `${way}: no copy made it a storage`);
+        }
+        finally
+        {
+            stop();
+        }
+        await turns(12);
+        pictures.push(...run.on.textures.map(texture=>heldBy(texture).join(' ')));
+        run.on.close();
+        assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+        return { answers, pictures, made };
+    };
+    const expected = await copied('direct', false);
+    assert.ok(expected.made.length >= 4, 'the GPU made the copies');
+    assert.ok(expected.answers.includes(D3D_OK) && expected.answers.some(hr=>hr !== D3D_OK));
+    for (const way of ['direct', 'held', 'ring'])
+    {
+        assert.deepEqual(await copied(way, true), expected, way);
+    }
+});
+
 test('of two updates of one part of a new texture before a draw, the last is what it holds',
     async()=>{
         for (const way of ['direct', 'held', 'ring'])
