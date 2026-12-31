@@ -16,6 +16,11 @@
   &bound=1       each texture also in a bind group kept, and drawn with once
   &leave=1       the page goes to a blank one by itself after three seconds, instead of a close
   &textures=N &buffers=N &side=N   how many, and a texture's side in texels (500, 500, 64)
+  &pipelines=N   shader modules as well, each with a pipeline of its own and drawn with once (0):
+                 neither has a destroy()
+  &lines=N       the statements of each fragment shader (120, as a game's of Direct3D 9)
+  &same=1        of one text all of them, in place of a text each
+  &fresh=1       texts no page before had, in place of the same ones at each opening
 
   The title says when it may be closed. Opened again, it says what the page before it got to do in
   `pagehide`: an act asked there may never be sent. One file.
@@ -38,7 +43,8 @@
 <div id="arms"></div>
 <script type="module">
 /** All that holds the device, in one function: its text is the worker's too. */
-async function open({ textures, buffers, side, bound }, refused){
+async function open({ textures, buffers, side, bound, pipelines, lines, same, seed },
+    refused){
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter)
     {
@@ -88,6 +94,62 @@ async function open({ textures, buffers, side, bound }, refused){
                 { binding: 0, resource: texture.createView() }] });
             held.groups.push(group);
             pass.setBindGroup(0, group);
+            pass.draw(3);
+        }
+        pass.end();
+        queue.submit([encoder.finish()]);
+    }
+    /** A fragment shader as one of Direct3D 9 is translated: registers, constants, no two alike. */
+    const textOf = k=>{
+        const statement = n=>{
+            const [to, a, b] = [n % 12, (n * 5 + k) % 12, (n * 7 + 3) % 12];
+            const c = (n * 3 + k) % 32;
+            return n % 3 === 0
+                ? `    r[${to}] = r[${a}] * constants.c[${c}] + r[${b}] * ${(k + n) % 97 + seed}.25;`
+                : n % 3 === 1 ? `    r[${to}] = vec4f(dot(r[${a}].xyz, constants.c[${c}].xyz),`
+                    + ` max(r[${b}].yzw, vec3f(${n % 13}.5)));`
+                    : `    r[${to}] = clamp(mix(r[${a}], r[${b}], constants.c[${c}].wwww),`
+                        + ' vec4f(-8.0), vec4f(8.0));';
+        };
+        return `struct Constants { c: array<vec4f, 32> };
+@group(0) @binding(0) var<uniform> constants: Constants;
+@vertex fn vs(@builtin(vertex_index) k: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(k & 1) * 4 - 1, f32(k >> 1) * 4 - 1, 0, 1); }
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    var r: array<vec4f, 12>;
+    r[0] = at;
+${Array.from({ length: lines }, (_, n)=>statement(n)).join('\n')}
+    return r[0] + r[5] + r[11];
+}`;
+    };
+    held.modules = [];
+    held.pipelines = [];
+    if (pipelines > 0)
+    {
+        const layout = device.createBindGroupLayout({ entries: [
+            { binding: 0, visibility: 2, buffer: {} }] });
+        const constants = device.createBuffer({ size: 512, usage: 0x40 | 0x08 });
+        const drawn = device.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: 0x10 });
+        held.buffers.push(constants);
+        held.textures.push(drawn);
+        const group = device.createBindGroup({ layout, entries: [
+            { binding: 0, resource: { buffer: constants } }] });
+        for (let k = 0; k < pipelines; k++)
+        {
+            const module = device.createShaderModule({ code: textOf(same ? 0 : k) });
+            held.modules.push(module);
+            held.pipelines.push(await device.createRenderPipelineAsync({
+                layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+                vertex: { module, entryPoint: 'vs' },
+                fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] } }));
+        }
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({ colorAttachments: [{
+            view: drawn.createView(), loadOp: 'clear', storeOp: 'store' }] });
+        pass.setBindGroup(0, group);
+        for (const pipeline of held.pipelines)
+        {
+            pass.setPipeline(pipeline);
             pass.draw(3);
         }
         pass.end();
@@ -152,7 +214,10 @@ const refused = message=>{
 /** @returns what does an act by its name; in a worker it is only sent, and answers when done */
 async function made(){
     const sizes = { textures: number('textures', 500), buffers: number('buffers', 500),
-        side: number('side', 64) || 64, bound: asked.get('bound') === '1' };
+        side: number('side', 64) || 64, bound: asked.get('bound') === '1',
+        pipelines: number('pipelines', 0), lines: number('lines', 120),
+        same: asked.get('same') === '1',
+        seed: asked.get('fresh') === '1' ? Date.now() % 1e7 : 0 };
     if (!inWorker)
     {
         const acts = await open(sizes, refused);
@@ -227,7 +292,8 @@ else
         say(`the page before this one: ${noted() ?? 'none noted'}`);
         note(`${location.search}: made, and no pagehide came`);
         const run = await made();
-        say(`made: ${number('textures', 500)} textures, ${number('buffers', 500)} buffers`);
+        say(`made: ${number('textures', 500)} textures, ${number('buffers', 500)} buffers,`
+            + ` ${number('pipelines', 0)} pipelines`);
         if (when === 'before')
         {
             await wait(1000);

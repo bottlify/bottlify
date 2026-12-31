@@ -669,7 +669,9 @@ Chrome 159 on SwiftShader: at most 330 MB in any step, and back where it began a
 One file, opened as it is or served; with no address it lists its arms. It makes 500 textures and 500
 buffers and stands with all of them held. `?act=` says what is done to them (`nothing`, `destroy`
 each, `device`, or `terminate` with `&worker=1`), `&when=hide` in `pagehide` or `&when=before` a
-second ahead of the close; `&leave=1` goes to a blank page instead. Count the objects or the memory of
+second ahead of the close; `&leave=1` goes to a blank page instead. `&pipelines=300` makes shaders
+and pipelines as well, which no call destroys, of a text each or `&same=1`, with `&fresh=1` of texts no
+page before had: with `&textures=0&buffers=0` it is what a browser keeps of a game's shaders. Count the objects or the memory of
 the graphics process from outside: before, once the title says "ready to close", and 60 s after the
 close. If `before` leaves nothing where `hide` does, the act never got through; if both leave it, the
 browser keeps it whatever a page does. The next page opened says what the last one asked in time.
