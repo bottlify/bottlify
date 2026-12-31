@@ -29,6 +29,7 @@ const SHAPE = {
         instance: '*',
     }],
     memorySize: 'number',
+    residentMemory: 'number',
     machineMemory: 'number',
     tabMemory: 'number',
     memoryBudget: 'object',

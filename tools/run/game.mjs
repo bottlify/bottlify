@@ -39,6 +39,7 @@
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations] [--watch-left]
  *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
+ *                                  [--resident-memory MB]
  *                                  [--gpu-trace FROM,TO]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
@@ -379,6 +380,8 @@ function parse(argv){
         openedBy: argv.includes('--opened-by') ? argv[argv.indexOf('--opened-by') + 1] : undefined,
         // Seconds with no frame after which each thread's place is told; 0, never.
         stands: number('--stands', 0),
+        // How much of --memory lies in memory at once, in megabytes (`residentMemory`); 0, all.
+        residentMemory: number('--resident-memory', 0),
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
@@ -2857,6 +2860,8 @@ export async function game(options){
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
             watchLeft: options.watchLeft || undefined,
             cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
+            residentMemory: options.residentMemory > 0
+                ? options.residentMemory * 1024 * 1024 : undefined,
             machineMemory: options.machineMemory > 0
                 ? options.machineMemory * 1024 * 1024 : undefined,
             watch: options.watchImports.length > 0
