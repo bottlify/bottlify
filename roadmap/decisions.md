@@ -3161,7 +3161,13 @@ read: NT's heap decommits a freed block's whole pages once more than 64 KiB is f
 block on them reads zero, and Doom 3 read a pointer from such a block and faulted when it read
 the old bytes instead. A frame that cannot be zeroed is mapped again; a reservation or a view
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
-`VirtualQuery` answer by blocks and do not change. *2026-12-18.*
+`VirtualQuery` answer by blocks and do not change. One that no block has wanted for 10 s
+is given back where the run loop hands its thread over, four at a time, so that a program between its
+scenes keeps none:
+a longer wait is where a frame is seldom used again (Doom 3's demo, five runs of 60 s: none to 96 of
+some 11 100 used again had lain longer). In Safari a page once touched stays the tab's, so the tab is
+no smaller: what is given back serves another in place of a page not touched yet. *2026-12-18, the
+10 s 2026-12-31.*
 
 **A302. A Direct3D 8 or 9 buffer's bytes are guest memory's alone unless it is dynamic, and a lock
 waits where a draw not played yet has still to read them.** Direct3D keeps a managed resource's
@@ -3298,6 +3304,11 @@ however long it slept in between, and a used 5 ms sent it behind its equals at a
 work and 10 of wait by turns was late in 333 waits of 1666 beside one computing thread, by 5 ms, by
 35 beside seven. Now none that asks for no more than its part is (virtual clock,
 `kernel/internal/turns.itest.js`).
+
+A gap known and not mended yet: a thread back from a call of the host keeps the place it had, so of
+two whose answers both came before the scheduler looked, the one that stood first goes first,
+whoever was answered first. Under load it reddens `answered-elsewhere.itest.js`, "what two threads
+wait for", now and then; alone the test is green. It is to go with the scheduler's rows. *2026-12-31.*
 
 Windows raises a thread's priority when its wait ends and lowers it a level at each time slice it
 completes ([Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)).

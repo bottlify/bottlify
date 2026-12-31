@@ -187,6 +187,7 @@ const OWN = GUEST_HEAP;
  * @property {(count?: number) => { owner: any, bytes: number, blocks: number }[]} [owners]
  *     what the live blocks hold by owner, the most first
  * @property {() => void} [giveBackKept]  the frames kept backed for a heap's next blocks
+ * @property {() => void} [giveBackOld]  a few of them that waited long
  * @property {() => Record<string, string | number> | null} [reserve]  what those were worth
  * @property {() => import('./guest-held.js').Cells} [cells]  what lies in the slabs
  */
@@ -749,6 +750,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
                     refills: counts.refills, drains: counts.drains }),
                 owners: count=>allocator.owners?.(count) ?? [],
                 giveBackKept: ()=>allocator.giveBackKept?.(),
+                giveBackOld: ()=>allocator.giveBackOld?.(),
                 reserve: ()=>allocator.reserve?.() ?? null,
                 cells: ()=>cellsHeld(),
             };

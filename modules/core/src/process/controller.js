@@ -375,6 +375,7 @@ export function processController(deps){
                     }
                     if (turnYield)
                     {
+                        win32.rests?.();
                         journal.begin('yield', journal.PhaseKind.HOST);
                         const bell = cpu.executorBell?.() ?? null;
                         if (bell !== answeringBell)
@@ -538,6 +539,7 @@ export function processController(deps){
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
                         until.wakes = wakes.list();
+                        win32.rests?.();
                         rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake,
                             wait.timer));
                         clock.hostAnswered();
@@ -737,6 +739,7 @@ export function processController(deps){
                             // only a look, later, sees that somebody does.
                             until.timer = until.deadlineMs === null;
                             until.wakes = wakes.list();
+                            win32.rests?.();
                             rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs,
                                 ROUND.WOKEN));
                             clock.hostAnswered();

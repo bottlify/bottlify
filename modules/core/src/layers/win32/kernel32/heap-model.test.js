@@ -43,7 +43,7 @@ function arenaOf(seed){
     /** @type {number[]} */
     const leaving = [];
     const counts = { placed: 0, freed: 0, refused: 0, cameBack: 0, unbacked: 0, again: 0, told: 0,
-        putOff: 0 };
+        putOff: 0, old: 0 };
     /** Frames another thread reads, and whether a free is under way, which waits for none. */
     const reading = new Set();
     let freeing = false;
@@ -54,7 +54,9 @@ function arenaOf(seed){
             each(frame);
         }
     };
+    const clock = { ms: 0 };
     const heap = createHeapAllocator({ base, size: SIZE, alignment, split, dirtyTo,
+        now: ()=>clock.ms,
         keep: [0, 2, 8][seed % 5 % 3],
         isRead(from, to){
             let read = false;
@@ -155,22 +157,24 @@ function arenaOf(seed){
         counts.putOff += [...reading].filter(frame=>backed.has(frame)).length;
         reading.clear();
     };
-    return { heap, readOut, backed, pick, live, leaving, counts, gaps, give, placed, intact,
+    return { heap, clock, readOut, backed, pick, live, leaving, counts, gaps, give, placed, intact,
         base, split, wide, alignment };
 }
 
 test('random programs find the blocks of a list: apart, aligned, whole, and none refused that fits',
     ()=>{
         const all = { placed: 0, freed: 0, refused: 0, cameBack: 0, unbacked: 0, again: 0,
-            told: 0, putOff: 0 };
+            told: 0, putOff: 0, old: 0 };
         for (let seed = 1; seed <= 24; seed++)
         {
-            const { heap, readOut, backed, pick, live, leaving, counts, gaps, give, placed,
+            const { heap, clock, readOut, backed, pick, live, leaving, counts, gaps, give, placed,
                 intact, base, split, wide, alignment } = arenaOf(seed);
             // Rounds that fill the arena and rounds that empty it.
             for (let turn = 0; turn < 600; turn++)
             {
                 const what = pick(20);
+                clock.ms += pick(1500);
+                pick(3) === 0 && heap.giveBackOld();
                 const filling = turn % 200 < 130;
                 if (what < (filling ? 12 : 5))
                 {
@@ -253,6 +257,7 @@ test('random programs find the blocks of a list: apart, aligned, whole, and none
             });
             [...live].forEach(({ at })=>give(at));
             readOut();
+            counts.old = Number(heap.reserve().givenOld);
             heap.giveBackKept();
             assert.equal(backed.size, 0, 'what was put off is given back once it is read');
             assert.deepEqual(heap.freeSpans().sort((a, b)=>a.base - b.base), gaps(),
