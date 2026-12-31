@@ -20,7 +20,7 @@
  * worker at all; `engine.worker.js` is the two lines that bind it to a real one.
  */
 
-import { goesBy } from '../layers/graphics/webgpu/internal/shown-bitmaps.js';
+import { goesBy, sureCanvas } from '../layers/graphics/webgpu/internal/shown-bitmaps.js';
 import { enginePacing } from './engine-pacing.js';
 import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
 import { linkable, openEngineEnd, placePageLink } from './page-link.js';
@@ -541,8 +541,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * @param {any} [pictures]  the port by which its pictures go to the page
          * @returns {Promise<import('./messages.js').Started>}
          */
-        async start(options, canvas, pictures = null){
-            // Before anything waits: what is held then is held for the run in Safari.
+        async start(options, canvas, pictures){
+            // Before anything waits: what is held then is held for the run in Safari. No parameter
+            // has a default: V8 would keep the values they came with beside them for as long.
             options = lendingFile(options);
             if (canvas)
             {
@@ -602,7 +603,16 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             {
                 facts = (await openOwn()).adapter;
             }
-            const screen = viewport && !waits ? contextOf(viewport) : null;
+            /** Why this thread draws on the page's own canvas (`sureCanvas`). @type {string | null} */
+            let instead = null;
+            /** The canvas's context, where this thread shows. */
+            const openScreen = async()=>{
+                // cold: once a start
+                ({ canvas: viewport, instead } = await sureCanvas(viewport, device));
+                return contextOf(viewport);
+            };
+            // cold: once a start
+            const screen = viewport && !waits ? await openScreen() : null;
             if (viewport && !screen && !waits)
             {
                 throw Object.assign(new Error('the canvas would not give a WebGPU context'),
@@ -618,8 +628,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             const withOwn = async(/** @type {any} */ answer)=>{
                 const { device: own, adapter } = await openOwn();
                 facts = answer.worker ? facts : adapter;
-                return { ...answer, adapter: facts, screen: contextOf(viewport), device: own,
-                    queue: own.queue };
+                const shown = await openScreen(); // cold: once a start
+                return { ...answer, adapter: facts, screen: shown, canvas: viewport, instead,
+                    device: own, queue: own.queue };
             };
             /** @param {import('@bottlify/cellar').MemoryHandle} run */
             const openWorker = async run=>{
@@ -666,7 +677,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                         },
                         failed: message=>emit('present-failed', { index: -1, message }),
                     });
-                return canvasGiven ? { ...answer, shows: true } : withOwn(answer);
+                return canvasGiven ? { ...answer, shows: true,
+                    instead: /** @type {any} */ (answer.link).instead }
+                    : withOwn(answer);
             };
             if (relay)
             {
@@ -743,6 +756,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                     // the port to that page is.
                     canvas: viewport,
                     screen,
+                    instead,
                     now: clock,
                     /** @param {any} payload */
                     onFrame: payload=>{

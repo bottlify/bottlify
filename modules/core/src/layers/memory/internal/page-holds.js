@@ -113,8 +113,13 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         before(address, length);
         release(address, length);
     };
-    /** Who holds pages: each asked of every page a write or a store reaches. @type {Set<PageReader>} */
-    const readers = new Set();
+    /**
+     * Who holds pages, each once: asked of every page a write or a store reaches. Walked by number,
+     * as a walk of a set makes its iterator, and from the last, as one may go while it is walked.
+     *
+     * @type {PageReader[]}
+     */
+    const readers = [];
     /** The ranges closed and not looked at since, from `head` to `tail`: one list kept, as a
      * list cut is made again to grow. @type {(Hold | null)[]} */
     const closed = [];
@@ -232,11 +237,12 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
      * @param {number} address @param {number} length
      */
     const readBy = (address, length)=>{
-        for (const reader of readers)
+        for (let k = readers.length - 1; k >= 0; k--)
         {
+            const reader = readers[k];
             if (reader.closed())
             {
-                readers.delete(reader);
+                readers.splice(k, 1);
                 continue;
             }
             const lend = reader.reads(address, length);
@@ -258,8 +264,9 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
      * @param {number} at  where it was made
      */
     const claim = (address, length, what, at)=>{
-        for (const reader of readers)
+        for (let k = readers.length - 1; k >= 0; k--)
         {
+            const reader = readers[k];
             const lend = reader.closed() ? -1 : reader.reads(address, length);
             if (lend < 0)
             {
@@ -424,7 +431,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             before(address, length);
             // The last one's lend was made, or could not be, before another is asked for.
             making = null;
-            readers.add(reader);
+            readers.includes(reader) || readers.push(reader);
             reader.look = lookEnded;
             lookAt(LOOKED_AT);
             if (untested(address, length))
@@ -489,8 +496,9 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
          * Whether some are still read.
          */
         readsOut(){
-            for (const reader of readers)
+            for (let k = readers.length - 1; k >= 0; k--)
             {
+                const reader = readers[k];
                 reader.closed() || reader.send?.();
             }
             // All of them, not the few a store looks at: any page serves the wait.

@@ -64,7 +64,7 @@ import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { validateDeviceTarget } from '../ddraw/caps.js';
 import { validateStages } from '../d3d8/validity.js';
 import { D3DUSAGE } from '../d3d9/constants.js';
-import { writePixels } from '../d3d9/resources.js';
+import { pixelsInto } from '../d3d9/resources.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { createFilled } from '../internal/recorded.js';
 import { unpackDepths, writeDepths } from './depth.js';
@@ -1318,13 +1318,7 @@ export function createDirect3D7(ddraw, services = {}){
             {
                 return null;
             }
-            return renderer.readSurface(adapter).then(
-                (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
-                    if (pixels)
-                    {
-                        writePixels(adapter, pixels.data, guest);
-                    }
-                });
+            return pixelsInto(renderer, adapter, adapter, guest);
         };
         /** @param {any} surface */
         const written = surface=>{

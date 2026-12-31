@@ -9,7 +9,7 @@
  * to from the engine's.
  */
 
-import { goesBy, portOf } from '../webgpu/internal/shown-bitmaps.js';
+import { goesBy, portOf, sureCanvas } from '../webgpu/internal/shown-bitmaps.js';
 import { bufferReaching } from '@bottlify/cellar';
 import { windowsReader } from '../../../system/placed-windows.js';
 import { createRunScreen } from '../webgpu/internal/run-screen.js';
@@ -351,9 +351,14 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
              * canvas: the page's cannot be taken back.
              */
             takesCanvas: ()=>Boolean(tryCanvas(1, 1)?.getContext('webgpu')),
-            /** @param {Range | null} clock */
+            /**
+             * @param {Range | null} clock
+             * @returns {Promise<string | null>} why the page's own is drawn on (`sureCanvas`)
+             */
             async canvas(clock){
-                const [given, { run, ...here }] = await Promise.all([canvas, opened()]);
+                const [came, { run, ...here }] = await Promise.all([canvas, opened()]);
+                // cold: once a start
+                const { canvas: given, instead } = await sureCanvas(came, here.device);
                 kept = given;
                 const frameClock = clock && clockAt ? clockAt(bufferReaching(run.memory,
                     clock.at + clock.length), clock.at, clock.length) : null;
@@ -370,10 +375,11 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
                         foreground: ()=>windows?.foreground() ?? null,
                         onFrame: ({ width, height, presented })=>
                             tell('shown', [width, height, presented]),
-                        onPresentFailed: ({ message })=>tell('failed', [message]) });
+                        onPresentFailed: ({ message })=>tell('unshown', [message]) });
                     screen.ramp(ramp);
                 };
                 make(here.device);
+                return instead;
             },
             /** Each picture presented is told from now on, and any may be read (`screenRead`). */
             async screenWatch(){

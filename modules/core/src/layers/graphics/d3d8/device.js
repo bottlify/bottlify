@@ -77,7 +77,7 @@ import {
 import {
     HeldBindings, chainBytes, createReferenceCount, createSurface,
     createTexture, createVideoMemory, createVolumeTexture, LevelsUpdate, rebound, VolumeUpdate,
-    writeFrontBuffer, writePixels,
+    pixelsInto, writeFrontBuffer,
 } from '../d3d9/resources.js';
 import { volumeCreateResult, volumeLevelCount } from '../d3d9/validity.js';
 import {
@@ -998,14 +998,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 const at = performance.now();
                 const back = backBuffers.includes(surface);
                 readBacks[back ? 'backBuffer' : 'other']++;
-                return renderer.readSurface(surface).then(
-                    (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
-                        if (pixels)
-                        {
-                            writePixels(surface, pixels.data, guest);
-                        }
-                        readBacks[back ? 'backBufferMs' : 'otherMs'] += performance.now() - at;
-                    });
+                return pixelsInto(renderer, surface, surface, guest).then(()=>{
+                    readBacks[back ? 'backBufferMs' : 'otherMs'] += performance.now() - at;
+                });
             }),
             written: surface=>renderer.markDirty(surface),
         };

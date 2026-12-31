@@ -847,6 +847,9 @@ export function createGraphicsModule(){
                 /** The ring's end, before its memory goes back.
                  * @param {number} address @param {number} length */
                 unpinRun: (address, length)=>memory.unpinRun(address, length),
+                /** Pages held to count who touches them (`lock-touches.js`), as `holdPages`. */
+                watchPages: (/** @type {number} */ address, /** @type {number} */ length,
+                    /** @type {any} */ reader)=>memory.holdPages(address, length, reader, true),
                 pumpMemory: kernel.pumpMemory,
                 outsideFrames: (/** @type {() => any} */ wait)=>memory.outsideFrames(wait),
                 /**

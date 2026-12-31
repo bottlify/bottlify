@@ -1241,6 +1241,46 @@ test('a snapshot keeps its staging buffer for the next one of the same size, and
     assert.equal(stagings().length, 3);
 });
 
+test('a snapshot\'s reader is given the bytes a copy would hold, and the buffer after it is kept,'
+    + ' its reader failing or not', async()=>{
+    for (const [width, format, bytesPerTexel] of /** @type {const} */ ([[20, 'rgba16float', 8],
+        [64, 'bgra8unorm', 4], [33, 'bgra8unorm', 4], [7, 'r32float', 4], [5, 'rgba32float', 16]]))
+    {
+        const { gpu, backend } = harness();
+        const surface = backend.createSurface({ width, height: 5, format, label: 'read' });
+        /** The next read's rows as the card left them, a different byte everywhere. */
+        const filled = ()=>{
+            const { buffer } = gpu.of('mapAsync').at(-1);
+            buffer.bytes.forEach((/** @type {number} */ _, /** @type {number} */ at)=>{
+                buffer.bytes[at] = at * 31 + (at >> 8);
+            });
+        };
+        /** @param {(pixels: Uint8Array) => void} [consume] */
+        const read = consume=>{
+            const frame = backend.beginFrame();
+            const reader = frame.snapshot({ ...surface, bytesPerTexel }, consume);
+            frame.end();
+            const coming = reader();
+            filled();
+            return coming;
+        };
+        const copied = await read();
+        /** @type {Uint8Array | null} */
+        let given = null;
+        const answer = await read(pixels=>{ given = pixels.slice(); });
+        const what = `${width} of ${format}`;
+        assert.equal(copied.data.length, width * 5 * bytesPerTexel, what);
+        assert.deepEqual(given, copied.data, what);
+        assert.equal(answer.data.length, 0, 'no copy of them beside');
+        await assert.rejects(read(()=>{
+            throw new Error('no room');
+        }), /no room/);
+        assert.deepEqual((await read()).data, copied.data, what);
+        assert.equal(gpu.calls.filter((/** @type {any} */ call)=>call.op === 'createBuffer'
+            && call.descriptor.label === 'snapshot').length, 1, 'one buffer served all four');
+    }
+});
+
 test('a snapshot still in flight at dispose() destroys its buffer instead of parking it',
     async()=>{
         // spareStaging is a place the *next* snapshot's buffer is served from;

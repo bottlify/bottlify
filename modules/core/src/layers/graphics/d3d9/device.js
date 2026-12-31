@@ -83,7 +83,7 @@ import { createDefaultRenderStates } from './renderstates.js';
 import {
     BindingMap, HeldBindings, chainBytes, createReferenceCount, createSurface,
     createTexture, createVideoMemory, createVolumeTexture, packColour, packerOf, rectMoveOf,
-    LevelsUpdate, rebound, VolumeUpdate, writeFrontBuffer, writePixels,
+    LevelsUpdate, pixelsInto, rebound, VolumeUpdate, writeFrontBuffer,
 } from './resources.js';
 import {
     SURFACE_TYPE, reportedBackBufferCount, validatePresentParameters, volumeCreateResult,
@@ -283,21 +283,11 @@ const blocksFit = (block, start, end, size, into, intoSize)=>start % block === 0
     && into % block === 0 && ((end - start) % block === 0
         || (end === size && into + end - start === intoSize));
 
+const succeeded = ()=>D3D_OK;
+
 /** @param {Rect} rect @param {any} desc */
 const isWhole = (rect, desc)=>rect.left === 0 && rect.top === 0 && rect.right === desc.Width
     && rect.bottom === desc.Height;
-
-/**
- * @param {Promise<{ data: Uint8Array } | null>} read @param {any} destination
- * @param {import('../../../system/port.js').Port} guest
- */
-const pixelsInto = (read, destination, guest)=>read.then(pixels=>{
-    if (pixels)
-    {
-        writePixels(destination, pixels.data, guest);
-    }
-    return D3D_OK;
-});
 
 /**
  * A query's count, where the program has room for it.
@@ -1418,13 +1408,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         return {
             asked,
             lost,
-            readBack: surface=>pictures.bring(surface, ()=>renderer.readSurface(surface).then(
-                (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
-                    if (pixels)
-                    {
-                        writePixels(surface, pixels.data, guest);
-                    }
-                })),
+            readBack: surface=>pictures.bring(surface,
+                ()=>pixelsInto(renderer, surface, surface, guest)),
             written: surface=>renderer.markDirty?.(surface),
         };
     };
@@ -5268,7 +5253,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const { guest } = services;
             if (renderer?.readSurface && guest)
             {
-                return pixelsInto(renderer.readSurface(target), destination, guest);
+                return pixelsInto(renderer, target, destination, guest).then(succeeded);
             }
             report('readback', 'GetRenderTargetData copies a target\'s guest bytes, which the'
                 + ' rendered pixels are never read back into');

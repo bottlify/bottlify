@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { countWork, sentEarly } from './gpu-work.js';
+import { countWork, drewPast, sentEarly } from './gpu-work.js';
 
 test('a device\'s passes, submits and writes are counted, and reach it as they were made', ()=>{
     /** @type {any[][]} */
@@ -33,9 +33,10 @@ test('a device\'s passes, submits and writes are counted, and reach it as they w
     device.queue.writeBuffer('b', 4, new ArrayBuffer(1 << 19));
     device.queue.writeTexture('t', 'data', 'layout', 'size');
     sentEarly('a reason');
+    drewPast('an API', ()=>{});
     assert.deepEqual(made.map(([what])=>what),
         ['pass', 'pass', 'submit', 'write', 'write', 'texture']);
     assert.deepEqual(made[3].slice(4), [0, 1 << 17]);
     assert.match(told(), /^2 passes, 1 submits, 2 writeBuffer of 1\.0 MB, 1 writeTexture;/);
-    assert.match(told(), /sent before a frame's end: a reason 1$/);
+    assert.match(told(), /sent before a frame's end: a reason 1; draws with an index past their vertices: an API 1$/);
 });
