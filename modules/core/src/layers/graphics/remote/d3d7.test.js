@@ -273,6 +273,9 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
     /** @type {string[]} */
     const frames = [];
     let depthRead = new Uint8Array(0);
+    /** The whole target as a lock had it: as drawn, then as written and drawn over in part.
+     * @type {Uint8Array[]} */
+    const colours = [];
     for (let frame = 0; frame < 3; frame++)
     {
         const strip = corners([[0, 0, 0, 0], [8, 0, 1, 0], [0, 8, 0, 1], [8, 8, 1, 1]], true);
@@ -390,9 +393,22 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         {
             // The target is read back before the program reads it, and what
             // it writes goes up before the next draw.
+            const whole = ()=>ram.slice(target.buffer, target.buffer + target.pitch * target.height);
             await target.pixelsCurrent();
             assert.equal(target.lock(null, 0).hr, D3D_OK);
+            colours.push(whole());
+            ram.fill(0x5a, target.buffer + target.pitch, target.buffer + 2 * target.pitch);
             ram.set([1, 2, 3, 4], target.buffer);
+            assert.equal(target.unlock(null), D3D_OK);
+            // A part cleared over it has the program's memory old again: what comes back is what
+            // the GPU was given of the write.
+            ok(device.BeginScene());
+            ok(device.Clear(1, [{ x1: 1, y1: 0, x2: 3, y2: 1 }], D3DCLEAR.TARGET, 0xff204060,
+                0, 0));
+            ok(device.EndScene());
+            await target.pixelsCurrent();
+            assert.equal(target.lock(null, 0).hr, D3D_OK);
+            colours.push(whole());
             assert.equal(target.unlock(null), D3D_OK);
             // So are the depths it tested against, and what it writes there
             // goes up before the next draw tests them.
@@ -423,7 +439,7 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
     assert.equal(device.release(), 0);
     assert.deepEqual(refused, [], 'the device took every call');
     return { frames, ram: ram.slice(target.buffer, target.buffer + 8), claims, depthRead,
-        textures };
+        colours, textures };
 }
 
 /**
@@ -509,6 +525,10 @@ test('Rust plays D3D7 ring draws with both generations of device and the same me
         assert.equal(rust.frames.length, js.frames.length);
         assert.deepEqual(rust.ram, js.ram);
         assert.deepEqual(rust.depthRead, js.depthRead);
+        assert.deepEqual(rust.colours, js.colours);
+        assert.deepEqual([...rust.colours[1].slice(0, 3)], [1, 2, 3], 'the write was kept');
+        assert.ok(rust.colours[0].some(byte=>byte !== 0), 'what was drawn was read');
+        assert.notDeepEqual(rust.colours[1].slice(4, 12), new Uint8Array(8));
         assert.ok(rust.frames.some(frame=>frame.includes('depth-readback')));
     }
 });
