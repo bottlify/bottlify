@@ -220,7 +220,9 @@ export async function openSession(deps){
         }
         return saved;
     };
-    return { seeded, stopSaving };
+    /** What the run's store wrote, for a report; null of a store that does not count. */
+    const figures = ()=>storage.figures?.() ?? null;
+    return { seeded, stopSaving, figures };
 }
 
 /** Sessions laid under a volume in this thread: each one's pieces under a name of its own. */

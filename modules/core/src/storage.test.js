@@ -15,6 +15,7 @@ import {
     coalescedSaver, inflateRaw, localStorageSession,
     normaliseSession, opfsSession, packSession, resolveStorage, unpackSession,
 } from './storage.js';
+import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 import { FilesUnread } from './system/files-unread.js';
 import { logHost } from './layers/log/testing.fixture.js';
 
@@ -475,6 +476,76 @@ test("a session read while another holder saves into it passes over a save's swa
         assert.deepEqual((await other.load()).files.map(file=>file.path), ['C:\\a.cfg']);
         assert.deepEqual((await other.list()).map(file=>file.path), ['C:\\a.cfg']);
     });
+
+test('a save cut short anywhere leaves each file as it was or as it is to be, and the next is'
+    + ' whole', async()=>{
+    const session = (/** @type {number} */ value)=>({ registry: { value },
+        files: ['a', 'b'].map(name=>({ path: `C:\\${name}.sav`,
+            bytes: new Uint8Array(4000).fill(value) })) });
+    let last = Infinity;
+    let steps = 0;
+    let cut = 0;
+    for (let at = 0; ; at++)
+    {
+        last = Infinity;
+        const disk = fakeOpfs({ step(){
+            if (++steps > last)
+            {
+                throw new Error('the thread is gone');
+            }
+        } });
+        const open = async()=>disk.root;
+        await opfsSession('game', open).save(session(1));
+        const run = opfsSession('game', open);
+        await run.load();
+        steps = 0;
+        last = at;
+        const done = await run.save(session(2), ['a', 'b'].map(name=>
+            ({ kind: 'written', path: `C:\\${name}.sav` })).concat(/** @type {any} */ (
+            { kind: 'registry' }))).then(()=>true, ()=>false);
+        last = Infinity;
+        const back = await opfsSession('game', open).load();
+        assert.equal(back.files.length, 2);
+        for (const { path, bytes: kept } of [...back.files,
+            { path: 'registry', bytes: new Uint8Array([back.registry.value]) }])
+        {
+            assert.ok(kept[0] === 1 || kept[0] === 2, path);
+            assert.ok(kept.every(byte=>byte === kept[0]), `${path} is half of each at ${at}`);
+        }
+        await opfsSession('game', open).save(session(3));
+        assert.ok((await opfsSession('game', open).load()).files.every(file=>file.bytes[9] === 3));
+        if (done)
+        {
+            break;
+        }
+        cut++;
+    }
+    assert.ok(cut > 12, `${cut} places it was cut at`);
+});
+
+test('a registry and links as they were saved last are not written again, and what a store wrote'
+    + ' is counted', async()=>{
+    /** @type {string[]} */
+    const steps = [];
+    const disk = fakeOpfs({ step: what=>steps.push(what) });
+    const store = opfsSession('game', async()=>disk.root);
+    const big = { path: 'C:\\world.pkg', bytes: new Uint8Array(5000) };
+    const small = { path: 'C:\\a.cfg', bytes: new Uint8Array(10) };
+    const session = { registry: { a: 1 }, files: [big, small] };
+    await store.save(session);
+    const before = steps.length;
+    await store.save(session, [{ kind: 'registry' }]);
+    assert.equal(steps.length, before, 'the same registry is on the disk');
+    await store.save({ ...session, registry: { a: 2 } }, [{ kind: 'registry' }]);
+    assert.ok(steps.slice(before).includes('move'));
+    await store.save(session, [{ kind: 'written', path: big.path }]);
+    await store.save(session, [{ kind: 'written', path: big.path }]);
+    const { bytes: written, most, ...counts } = store.figures();
+    assert.deepEqual(counts, { saves: 5, files: 6, same: 1 });
+    assert.ok(written > 15_010 && written < 15_300, `${written}`);
+    assert.deepEqual([most[0].path, most[0].times], [big.path, 3]);
+    assert.equal(most[0].bytes, 15_000);
+});
 
 test('a save after the first writes only what changed, and drops what was removed', async()=>{
     const disk = fakeDirectory();

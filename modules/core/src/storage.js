@@ -29,7 +29,7 @@ export { clearTranslations } from './layers/cpu/internal/translation-store.js';
 export { inflateRaw } from './system/recode.js';
 import { FilesUnread } from './system/files-unread.js';
 import { recode } from './system/recode.js';
-import { replaceWhole } from './system/opfs-file.js';
+import { dropDrafts, isDraft, replaceWhole } from './system/opfs-file.js';
 import { utf8 } from './system/text.js';
 import { fromBase64, toBase64 } from './system/base64.js';
 // Everything this browser keeps of a bottle -- caches and saves -- listed and
@@ -271,11 +271,14 @@ const ENTRY_MAGIC = 0x45544201;
  *
  * @param {string} path
  */
-const entryName = async path=>{
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',
-        utf8.encode(path)));
-    return [...digest.subarray(0, 16)].map(byte=>byte.toString(16).padStart(2, '0')).join('');
-};
+const entryName = path=>digestOf(utf8.encode(path));
+
+/** Half of a SHA-256, in letters. @param {Uint8Array<ArrayBuffer>} bytes */
+const digestOf = async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+    .subarray(0, 16)].map(byte=>byte.toString(16).padStart(2, '0')).join('');
+
+/** The files a store's figures name: those it wrote the most bytes of. */
+const MOST_TOLD = 8;
 
 /** What `entryName` makes: nothing else in a session's folder is one of its files. */
 const ENTRY_NAME = /^[0-9a-f]{32}$/;
@@ -285,8 +288,8 @@ const ENTRY_NAME = /^[0-9a-f]{32}$/;
  *
  * Another holder of the same session -- a process the run started, the
  * launcher's editor -- may be saving into the folder meanwhile, and a
- * writable stream keeps its bytes in a swap file beside the entry until it
- * closes: listed, and gone by the time it is read. Only entries' names are
+ * save keeps its bytes in a draft beside the entry until it is whole: listed,
+ * and gone by the time it is read. Only entries' names are
  * read, and one that went between the listing and the read is passed over.
  *
  * @param {any} folder
@@ -405,6 +408,23 @@ export function opfsSession(key, directory){
     /** The links entry as the folder holds it since this run's first save; null for none. */
     /** @type {string | null} */
     let linksSaved = null;
+    /** A digest of the registry this run saved last: it is announced as changed by a value set to
+     * what it was, and is megabytes where an installer filled it. @type {string | null} */
+    let registrySaved = null;
+    /** Whether what threads gone in the middle of a save left here was looked for. */
+    let tidied = false;
+    /** What this store wrote, for a report: a program that changes a byte of a large file has all
+     * of it written. `same`: what was not, as the disk had it. */
+    const wrote = { saves: 0, files: 0, bytes: 0, same: 0,
+        /** @type {Map<string, { times: number, bytes: number }>} */
+        by: new Map() };
+    /** @param {string} path @param {number} size */
+    const count = (path, size)=>{
+        const one = wrote.by.get(path) ?? { times: 0, bytes: 0 };
+        wrote.by.set(path, { times: one.times + 1, bytes: one.bytes + size });
+        wrote.files++;
+        wrote.bytes += size;
+    };
     // One idle buffer per session. A pending write keeps its own until it ends.
     /** @type {{ spare?: Uint8Array }} */
     const buffers = {};
@@ -422,14 +442,20 @@ export function opfsSession(key, directory){
         const parts = file instanceof Uint8Array ? [file]
             : file.writeParts?.(buffers) ?? file.parts?.() ?? [file.bytes];
         const name = await entryName(path);
+        let size = 0;
         // Atomic: a save cut short (the disk full, the tab gone) leaves the
         // entry the last save wrote, never half of a saved game.
         try
         {
             await replaceWhole(folder, name, (async function* (){
                 yield entryHeader(path);
-                yield* parts;
+                for await (const part of parts)
+                {
+                    size += part.length;
+                    yield part;
+                }
             })(), { atomic: true });
+            count(path, size);
         }
         catch (e){
             // Where there was none, the one made for it is empty: no entry.
@@ -516,6 +542,13 @@ export function opfsSession(key, directory){
          * @returns {Promise<boolean | null>}
          */
         persisted: ()=>persisting ?? Promise.resolve(null),
+        /**
+         * What this store wrote since it was opened: how many saves, files and bytes, what was
+         * left as the disk had it, and the files with the most bytes written.
+         */
+        figures: ()=>({ saves: wrote.saves, files: wrote.files, bytes: wrote.bytes,
+            same: wrote.same, most: [...wrote.by].map(([path, one])=>({ path, ...one }))
+                .sort((a, b)=>b.bytes - a.bytes).slice(0, MOST_TOLD) }),
         /**
          * The files kept, by path and size, their bytes left unread: what an
          * editor lists while no machine holds the session.
@@ -664,7 +697,15 @@ export function opfsSession(key, directory){
                 const { registry } = given;
                 if (registry)
                 {
-                    await put(into, REGISTRY_ENTRY, registryBytes({ registry }));
+                    const bytes = registryBytes({ registry });
+                    const digest = await digestOf(bytes);
+                    if (digest === registrySaved)
+                    {
+                        wrote.same++;
+                        return true;
+                    }
+                    await put(into, REGISTRY_ENTRY, bytes);
+                    registrySaved = digest;
                 }
                 return Boolean(registry);
             };
@@ -685,6 +726,12 @@ export function opfsSession(key, directory){
             return inTurn(async()=>{
                 const dir = await open();
                 const folder = await dir.getDirectoryHandle(folderName, { create: true });
+                wrote.saves++;
+                if (!tidied)
+                {
+                    tidied = true;
+                    await dropDrafts(folder);
+                }
                 const full = !(whole || loadedWhole) || !changes
                     || changes.some(change=>change.kind !== 'registry'
                         && typeof change.path !== 'string');
@@ -713,7 +760,8 @@ export function opfsSession(key, directory){
                     const stale = [];
                     for await (const [name] of folder.entries())
                     {
-                        if (!keep.has(name))
+                        // Another holder's, being written: not this save's to take away.
+                        if (!keep.has(name) && !isDraft(name))
                         {
                             stale.push(name);
                         }
@@ -816,6 +864,7 @@ export function opfsSession(key, directory){
                 }
                 await drop(dir, legacy);
                 whole = false;
+                registrySaved = null;
             });
         },
     };
@@ -960,7 +1009,7 @@ export function coalescedSaver({ snapshot, persist, settleMs = 250, schedule, cl
  * @param {any} spec
  * @param {string} key  Names the session when the caller did not.
  * @returns {{ load: () => Promise<any>, save: ((session: Session, changes: any[]) => any) | null,
- *     readsWithinSave?: boolean }}
+ *     readsWithinSave?: boolean, figures?: () => any }}
  *     A store that can answers `load` lazily (`LazySessionFile`): the volume is
  *     laid a file at a time. `readsWithinSave`: the store has read every file
  *     it was handed by the time its save settles, which a provider of the
@@ -980,7 +1029,7 @@ export function resolveStorage(spec, key){
     {
         const session = opfsSession(key);
         return { load: ()=>session.load({ lazy: true }), save: session.save,
-            readsWithinSave: true };
+            figures: session.figures, readsWithinSave: true };
     }
     // A bare function is the common case: fetch the session from somewhere and
     // hand it over. Nothing goes back out, which is a legitimate thing to want.

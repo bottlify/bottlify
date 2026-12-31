@@ -116,13 +116,17 @@ flowchart TD
 - **A bottle's Windows** is kept with the session's registry, and a user's folders are on the
   volume under both Windows' names, the files where they were first written
   ([`process/profile-links.js`](../../modules/core/src/process/profile-links.js), A347).
-- **The session** is read and written asynchronously (`getFile`, `createWritable`).
+- **The session** is read asynchronously (`getFile`), and an entry of it is written as a draft beside
+  the old one and moved over it. What a run wrote is in its report (the `app` table's
+  `saved`): saves, files, bytes, and the files with the most of them, as a program that changes a
+  byte of a large file has all of it written.
 - **One writer:** every store above writes through one module, which says once how: a
   synchronous handle is taken in one place; a write the disk takes in part is a failure, as a
   refused one is (a translation record so written breaks the store for the run, a block stays
-  in memory and is fetched again once pushed out); an entry of the session is replaced
-  through a stream, so a save cut short leaves the last one whole, and a stream refused for
-  room is aborted, and the next save is written once there is room; a translation store's
+  in memory and is fetched again once pushed out); an entry of the session is
+  written beside the old one and moved into place, so a save cut short leaves the last one whole
+  (`roadmap/decisions.md` A372), and one refused for room is taken away, and the next save is
+  written once there is room; a translation store's
   `current` cut short names no generation, and nothing is removed for it.
 - **What the program writes is not held in memory whole:** an installer that unpacks a gigabyte
   holds the 8 MiB of pieces it is writing in memory of its own and the rest in the run's cache,
