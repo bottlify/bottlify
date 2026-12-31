@@ -50,12 +50,14 @@ const PAST_COPIED = 'pages not held, past 1 MiB';
  *     each lend's address, length and slot put on the caller's list, and the bytes lent
  *     answered; a piece missing where it cannot be lent or held, which the caller's call
  *     is fenced for
+ * @property {() => boolean} wantsRoom  whether it was for want of room in the stash
  * @property {() => string} why  why the last piece missing was, in a report's words
  */
 export function createLocker({ lender, pages }){
     /** The runs of the range `lendWhole` lends, kept from call to call. */
     const runs = new NumberList();
     let why = '';
+    let wantsRoom = false;
     /**
      * The lend's slot, or -1 where it cannot be lent or held.
      *
@@ -105,6 +107,7 @@ export function createLocker({ lender, pages }){
             }
             let bytes = 0;
             why = '';
+            wantsRoom = false;
             lender.pieces(address, length, runs);
             for (let at = 0; at < runs.length; at += 2)
             {
@@ -122,10 +125,12 @@ export function createLocker({ lender, pages }){
                 else if (why === '')
                 {
                     why = lender.whyRefused();
+                    wantsRoom = lender.wantsRoom?.() ?? false;
                 }
             }
             return bytes;
         },
         why: ()=>why,
+        wantsRoom: ()=>wantsRoom,
     };
 }
