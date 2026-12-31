@@ -89,7 +89,8 @@ const PATCH_EDGE = 16;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
- *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean, moves?: boolean, priorities?: number,
+ *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean, moves?: boolean,
+ *     priorities?: number,
  *     reserve?: number, high?: boolean }} [shape]  `priorities`: textures given one before each
  *     draw, a call each
  * @returns {Uint8Array}

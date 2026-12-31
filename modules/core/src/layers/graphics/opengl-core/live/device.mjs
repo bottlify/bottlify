@@ -37,7 +37,16 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 const active = new WeakMap();
+/**
+ * Whether indices new since a draw are written past what it reads, in the pass that is open. Off, a
+ * frame is cut there in Safari, a pass and a submit for each draw with indices of its own: Safari
+ * loses draws whose indices are written once they are encoded (roadmap/decisions.md A331), and
+ * that it draws right where others are is not measured (webkit-probe/index-order.html, row f).
+ */
+const APPENDS_INDICES = false;
+
 /** @param {any} services @param {any} s @param {any} f @param {any} wasm @param {any} holder */
+
 export function createDevice(services, s, f, wasm, holder){
     const { guest, run, gpuDevice: gpu } = services;
     const queue = gpu.queue;
@@ -173,7 +182,7 @@ export function createDevice(services, s, f, wasm, holder){
     // Only opt in on Blink. WebKit (including Chrome on iOS) needs index
     // writes before encoding. Unknown adapters retain the conservative order.
     const batchIndices = /(?:Chrome|Chromium)\//.test(globalThis.navigator?.userAgent ?? '');
-    wasm.encoder_init(plan, batchIndices);
+    wasm.encoder_init(plan, batchIndices, APPENDS_INDICES);
     wasm.attach_buffers(s.byteOffset, plan);
     if (services.inThread)
     {
@@ -698,11 +707,6 @@ export function createDevice(services, s, f, wasm, holder){
         let data;
         if (w[i+8] === 3)
         {
-            // Earlier draws may still sample the original contents.
-            if (frame)
-            {
-                early('texture bytes');
-            }
             const at = scratch(bytes);
             wasm.fill_texels(at, x*y, w[i+6]);
             data = new Uint8Array(run.memory.buffer, at, bytes);
@@ -735,10 +739,32 @@ export function createDevice(services, s, f, wasm, holder){
             data = w[i+13] ? new Uint8Array(run.memory.buffer, w[i+6], bytes)
                 : guest.view(given(w[i+6]), bytes);
         }
-        queue.writeTexture(subresource(t, w[i+1], w[i+11], w[i+12], w[i+2]),
-            data,
-            { bytesPerRow: w[i+5] }, [x, y, 1]);
+        const to = subresource(t, w[i+1], w[i+11], w[i+12], w[i+2]);
+        if (frame && (patching || w[i+8] === 3))
+        {
+            // Draws before it in the frame may sample the old texels, and the queue would write
+            // ahead of them all: it is copied among them.
+            end();
+            [patch.origin.x, patch.origin.y, patch.origin.z] = to.origin;
+            patch.texture = to.texture;
+            patch.format = to.texture.format;
+            patch.mipLevel = to.mipLevel;
+            patch.width = x;
+            patch.height = y;
+            patch.data = data;
+            patch.bytesPerRow = w[i+5];
+            backend.uploadTexture(patch);
+            patch.texture = patch.data = null;
+            return;
+        }
+        queue.writeTexture(to, data, { bytesPerRow: w[i+5] }, [x, y, 1]);
     }
+    /** Whether the texels being written are a part of an image that was there before. */
+    let patching = false;
+    /** What the backend is given of such a part, filled again by each. */
+    const patch = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
+        height: 0, origin: { x: 0, y: 0, z: 0 }, data: /** @type {any} */ (null),
+        bytesPerRow: 0, staging: true };
     let compiler = 0;
     function translate(){
         compiler ||= run.place(196608+649*4, { name: 'gl' });
@@ -1876,13 +1902,12 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 17: return retained(w, i, length, mode);
                 case 62: leaveIndices(w, i, length, mode); break;
                 case 8: case 9: case 19: case 49: {
-                    // Submit draws that may sample the old pixels before a queue write.
-                    if ((op === 19 || op === 49) && frame)
-                    {
-                        early('texture updated under draws');
-                    }
                     const kind = op === 49 ? 3 : op === 19 ? 2 : op - 8;
-                    if (!wasm.image(s.byteOffset, s[23], w.byteOffset+4*i, kind, bc, maxTexture))
+                    patching = kind >= 2;
+                    const taken = wasm.image(s.byteOffset, s[23], w.byteOffset+4*i, kind, bc,
+                        maxTexture);
+                    patching = false;
+                    if (!taken)
                     {
                         throw new Error('invalid texture level or unsupported pixel type');
                     }

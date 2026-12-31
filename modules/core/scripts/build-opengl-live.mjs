@@ -11,6 +11,7 @@ import { closeSync, openSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ownLibrary } from '../../../tools/lib/rust-wasm.mjs';
 import { withSharedMemoryImport } from '../../cork/src/wasm/shared-import.js';
 import { SIZED_FORMATS, componentTypeOf,
     sizedFormatOf } from '../src/layers/graphics/opengl/formats.js';
@@ -170,7 +171,7 @@ try
             '--target=wasm32-unknown-unknown', '-Copt-level=3', '-Cpanic=abort', '-Clto=fat',
             '-Ctarget-feature=+bulk-memory,+mutable-globals', '-Crelocation-model=pic',
             '-Clink-arg=--experimental-pic', '-Clink-arg=-shared', '-Clink-arg=--import-memory',
-            '-Clink-arg=--allow-undefined', '-Cstrip=symbols', '-Dwarnings',
+            '-Clink-arg=--allow-undefined', '-Cstrip=symbols', '-Dwarnings', ownLibrary().named,
             '-o', 'live.wasm', 'renderer.rs'],
         { cwd: dir, stdio: 'inherit' });
         writeFileSync(path, stamped(withSharedMemoryImport(readFileSync(join(dir, 'live.wasm'))),

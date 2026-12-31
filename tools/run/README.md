@@ -629,7 +629,8 @@ in a worker. The two rows named CHECK say whether it can answer. WebGPU allows e
 so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d and in e, a larger
 mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
 before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
-stop once Safari is right in e.
+stop once Safari is right in e. In f each draw's indices are written right before it in one pass, as
+the OpenGL in Rust gives them: Safari not measured yet.
 
 ## `../webkit-probe/stencil-reference.html`: does a long pass keep its stencil reference
 

@@ -70,7 +70,11 @@ export function countWork(device){
         };
     }
     /** On a line, from the start: two reports' difference is what was done between them. */
-    return ()=>`${sums[PASSES]} passes, ${sums[SUBMITS]} submits, ${sums[WRITES]} writeBuffer of ${
-        (sums[WRITTEN] / 2 ** 20).toFixed(1)} MB, ${sums[TEXTURES]} writeTexture; sent before a`
-        + ` frame's end: ${[...early].map(([why, times])=>`${why} ${times}`).join(', ') || 'none'}`;
+    const describeWork = ()=>{
+        const reasons = [...early].map(([why, times])=>`${why} ${times}`).join(', ') || 'none';
+        return `${sums[PASSES]} passes, ${sums[SUBMITS]} submits, ${sums[WRITES]} writeBuffer of ${
+            (sums[WRITTEN] / 2 ** 20).toFixed(1)} MB, ${sums[TEXTURES]} writeTexture; sent before a`
+            + ` frame's end: ${reasons}`;
+    };
+    return describeWork;
 }
