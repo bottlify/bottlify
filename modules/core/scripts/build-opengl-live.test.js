@@ -11990,6 +11990,56 @@ test('JS, direct and worker GL track debug groups with output off', async t=>{
     assert.equal(depth(), 1);
 });
 
+test('debug marks that ride the ring leave the Rust context what they leave the JS one', async t=>{
+    const contexts = [];
+    await libraries(t, undefined, [], { onContext(gl){ contexts.push(gl); } });
+    const [js, ...live] = contexts;
+    /** Letters and a terminator, a letter past it. */
+    const said = text=>{
+        const bytes = new Uint8Array(Math.ceil((text.length + 2) / 4) * 4);
+        bytes.set([...text].map(letter=>letter.charCodeAt(0)));
+        bytes[text.length + 1] = 90;
+        return new Uint32Array(bytes.buffer);
+    };
+    const app = D.SOURCE_APPLICATION;
+    const play = (gl, records)=>{
+        gl.glEnable(D.DEBUG_OUTPUT);
+        gl.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+        const at = [];
+        for (const one of records)
+        {
+            const bytes = new Uint8Array(new Uint32Array(record(...one)).buffer);
+            assert.equal(gl === js ? GL_COMMANDS.runCommands(gl, bytes, [], ()=>{})
+                : gl.commands({ records: bytes, base: 0, cuts: [0, bytes.length], cutsAt: 0,
+                    marks: [], marksAt: 0, count: 1 }), 1, one[0]);
+            at.push([one[0], gl.glGetError(), gl.glGetIntegerv(D.DEBUG_GROUP_STACK_DEPTH)[0]]);
+        }
+        return { at, label: gl.glGetObjectLabel(D.BUFFER, 1),
+            log: gl.glGetDebugMessageLog(64, null).map(({ source, type, id, severity, text })=>
+                [source, type, id, severity, text]) };
+    };
+    const records = [
+        ['glPopDebugGroup'],
+        ['glPushDebugGroup', app, 7, -1, 1024, ...said('opaque\xe9')],
+        ['glPushDebugGroup', D.SOURCE_THIRD_PARTY, 8, 3, 1024, ...said('shadows')],
+        ['glPushDebugGroup', app, 9, 0, 1024],
+        ['glPushDebugGroup', D.SOURCE_API, 9, -1, 1024, ...said('x')],
+        ['glDebugMessageInsert', app, D.TYPE_MARKER, 5, D.SEVERITY_HIGH, -1, 1024,
+            ...said('here'.repeat(60))],
+        ['glDebugMessageInsert', app, 0, 5, D.SEVERITY_HIGH, 2, 1024, ...said('here')],
+        ['glObjectLabel', D.BUFFER, 1, -1, 1024, ...said('quad')],
+        ['glObjectLabel', D.BUFFER, 77, 4, 1024, ...said('quad')],
+        ['glObjectLabel', 5, 1, -1, 1024, ...said('quad')],
+        ['glPopDebugGroup'], ['glPopDebugGroup'], ['glPopDebugGroup'], ['glPopDebugGroup'],
+    ];
+    const expected = play(js, records);
+    assert.ok(expected.log.length > 6 && expected.label === 'quad');
+    for (const gl of live)
+    {
+        assert.deepEqual(play(gl, records), expected);
+    }
+});
+
 test('debug rules, nested groups and bounded log agree across JS, direct and worker GL', async t=>{
     const contexts = await libraries(t);
     const out = 0x3000;

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMANDS, commandSlot } from '../src/layers/graphics/d3d9/commands.js';
+import { stamped, stampOf } from '../src/layers/graphics/internal/command-table.js';
 import { D3DRS } from '../src/layers/graphics/d3d9/constants.js';
 import { DEFAULT_RENDER_STATES } from '../src/layers/graphics/d3d9/renderstates.js';
 import { D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults }
@@ -144,7 +145,8 @@ try
         writeFileSync(file, data);
     }
     const output = join(root, 'd3d9.wasm');
-    const bytes = readFileSync(join(dir, 'd3d9.wasm'));
+    const bytes = Buffer.from(stamped(readFileSync(join(dir, 'd3d9.wasm')),
+        stampOf({ COMMANDS, commandSlot })));
     if (process.argv.includes('--check'))
     {
         if (!bytes.equals(readFileSync(output)))
