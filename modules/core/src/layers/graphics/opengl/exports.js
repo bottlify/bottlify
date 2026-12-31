@@ -578,6 +578,7 @@ const LIST_TYPES = new Map([
  *     memory held in the run's cache for an object's life, on a root drawn on this thread
  * @property {import('./matrix.js').MatrixRun} [run]  the run's memory, where the contexts'
  *     matrices are placed (`OpenglRootServices.run`)
+ * @property {boolean} [keepsVertices]  `OpenglRootServices.keepsVertices`
  * @property {import('./gpu.js').GpuServices['texelCache']} [texelCache]  the names in the
  *     run's cache a root drawn on this thread keeps its texels under
  *           The device has `texture-compression-bc`: an S3TC texture whose
@@ -691,6 +692,7 @@ export function createOpengl(services){
         dumpEvery: services.dumpEvery,
         maxDraws: services.maxDraws,
         keepDraws: services.keepDraws,
+        keepsVertices: services.keepsVertices,
         skipTexture: services.skipTexture,
         probeTexture: services.probeTexture,
         // An image is kept by its index among those digested.

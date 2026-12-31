@@ -11,6 +11,7 @@ import { DEFAULT_VERSION, shadingLanguageVersion, versionString } from '../../op
 import { VIDEO_ADAPTER_NAME } from '../../../win32/devices.js';
 import { GL_COMMANDS } from '../../opengl/commands.js';
 import { playedOpengl } from '../../remote/opengl.js';
+import { FAR, farther, reach } from './far.mjs';
 
 // Both the direct context and the Rust recorder own CPU buffer stores.
 // Query results reach the recorder through countTold before a waiting
@@ -273,7 +274,7 @@ export function createRustRoot(given, module, createDevice, local){
                 // An unattached last member can release a mapped buffer.
                 if (!device && op === 47)
                 {
-                    given.free?.(length >>> 0);
+                    given.free?.(farther(mode, length));
                     return 0;
                 }
                 if (!device && op === 39)
@@ -341,6 +342,8 @@ export function createRustRoot(given, module, createDevice, local){
         // Wall time inside the synchronous command processor, including WebGPU imports.
         // No per-draw timers or fences. GPU completion may happen after play() returns.
         let playMs = 0;
+        /** The whole address of a map just made, 0 for none. @param {number} offset */
+        const mappedAt = offset=>offset && farther(words[FAR], offset);
         /** @param {number} length @param {number} mode */
         const execute = (length, mode, address = at, pagedAt = -1)=>{
             if (failure)
@@ -410,6 +413,7 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 let k = 2;
                 view[0] = op;
+                words[FAR] = 0;
                 for (let i = 0; i < count; i++)
                 {
                     /** @type {any} */
@@ -485,7 +489,8 @@ export function createRustRoot(given, module, createDevice, local){
                     }
                     else
                     {
-                        view[k++] = value;
+                        // Of what a call here takes, only its pointer can be past 4 GiB.
+                        view[k++] = value >= 2 ** 32 ? reach(words, value) : value;
                     }
                 }
                 view[1] = k * 4;
@@ -519,7 +524,7 @@ export function createRustRoot(given, module, createDevice, local){
                     /** @type {any} */ pixels)=>
                     wasm.named_sub_image(state, dimensions, id, level, box.x, box.y, box.z,
                         box.width,
-                        box.height, box.depth, format, type, pixels, compressed);
+                        box.height, box.depth, format, type, reach(words, pixels), compressed);
         /**
          * @param {number} kind @param {any} object @param {any} level @param {number} limit
          * @param {any} [box]
@@ -841,7 +846,7 @@ export function createRustRoot(given, module, createDevice, local){
             glPixelMapfv(map, extent, source, type = 'f'){
                 if (typeof source === 'number')
                 {
-                    wasm.pixel_map(state, map, extent, source, pixelMapType(type));
+                    wasm.pixel_map(state, map, extent, reach(words, source), pixelMapType(type));
                     return;
                 }
                 if (extent > source.length)
@@ -868,7 +873,7 @@ export function createRustRoot(given, module, createDevice, local){
             },
             /** @param {any} map @param {any} address */
             glGetPixelMapfv(map, address, type = 'f', limit = null){
-                wasm.get_pixel_map(state, map, address, pixelMapType(type),
+                wasm.get_pixel_map(state, map, reach(words, address), pixelMapType(type),
                     limit === null ? 0xffffffff : Math.max(0, limit));
             },
             /** @param {any} source */
@@ -884,12 +889,12 @@ export function createRustRoot(given, module, createDevice, local){
                     wasm.stipple_words(state, view.byteOffset);
                     return;
                 }
-                wasm.stipple(state, source, false, 0);
+                wasm.stipple(state, reach(words, source), false, 0);
             },
             /** @param {any} address */
             glGetPolygonStipple(address, limit = null){
                 const bytes = limit === null ? 0xffffffff : Math.max(0, limit);
-                wasm.stipple(state, address, true, bytes);
+                wasm.stipple(state, reach(words, address), true, bytes);
             },
             /** @param {any} mode @param {any} count @param {any} type @param {any} address */
             glDrawElements(mode, count, type, address){
@@ -898,7 +903,7 @@ export function createRustRoot(given, module, createDevice, local){
                 view[2] = mode;
                 view[3] = count;
                 view[4] = type;
-                view[5] = address;
+                view[5] = reach(words, address);
                 try
                 {
                     execute(6, local ? 4 : 3);
@@ -999,6 +1004,8 @@ export function createRustRoot(given, module, createDevice, local){
                 try
                 {
                     let made = 0;
+                    // A routine writes no pointer past 4 GiB into the ring.
+                    words[FAR] = 0;
                     const { records, base: offset, cuts, cutsAt, marks, marksAt,
                         count } = pieces;
                     for (let k = 0; k < count; k++)
@@ -1364,15 +1371,16 @@ export function createRustRoot(given, module, createDevice, local){
              * @param {any} bytes @param {any} format @param {any} type @param {any} data
              */
             clearBufferData(name, target, internal, offset, bytes, format, type, data){
-                wasm.clear_buffer(state, target, internal, offset ?? 0, bytes, format, type, data,
-                    offset === null);
+                wasm.clear_buffer(state, target, internal, offset ?? 0, bytes, format, type,
+                    reach(words, data), offset === null);
             },
             /**
              * @param {any} target @param {any} internal @param {any} format @param {any} type
              * @param {any} data
              */
             glClearBufferData(target, internal, format, type, data){
-                wasm.clear_buffer(state, target, internal, 0, 0, format, type, data, true);
+                wasm.clear_buffer(state, target, internal, 0, 0, format, type,
+                    reach(words, data), true);
             },
             /**
              * @param {any} target @param {any} internal @param {any} offset @param {any} bytes
@@ -1380,7 +1388,7 @@ export function createRustRoot(given, module, createDevice, local){
              */
             glClearBufferSubData(target, internal, offset, bytes, format, type, data){
                 wasm.clear_buffer(state, target, internal, offset, bytes, format, type,
-                    data, false);
+                    reach(words, data), false);
             },
             /** @param {any} target @param {any} internal @param {any} key */
             glGetInternalformativ(target, internal, key){
@@ -1404,12 +1412,12 @@ export function createRustRoot(given, module, createDevice, local){
                 wasm.dispatch_compute(state, true, offset, 0, 0),
             glBufferStorage: (/** @type {any} */ target, /** @type {any} */ bytes,
                 /** @type {any} */ data, /** @type {any} */ flags)=>
-                wasm.buffer_storage(state, target, bytes, data, flags),
+                wasm.buffer_storage(state, target, bytes, reach(words, data), flags),
             glMapBufferARB: (/** @type {any} */ target, /** @type {any} */ access)=>
-                wasm.map_buffer(state, target, 0, 0, access, true) >>> 0,
+                mappedAt(wasm.map_buffer(state, target, 0, 0, access, true)),
             glMapBufferRange: (/** @type {any} */ target, /** @type {any} */ offset,
                 /** @type {any} */ length, /** @type {any} */ access)=>
-                wasm.map_buffer(state, target, offset, length, access, false) >>> 0,
+                mappedAt(wasm.map_buffer(state, target, offset, length, access, false)),
             glFlushMappedBufferRange: (/** @type {any} */ target, /** @type {any} */ offset,
                 /** @type {any} */ length)=>
                 wasm.flush_mapped(state, target, offset, length),
@@ -1477,7 +1485,8 @@ export function createRustRoot(given, module, createDevice, local){
             glGetBufferParameterivARB: (/** @type {any} */ target, /** @type {any} */ key)=>
                 wasm.buffer_info(state, target, key, false) ? info : null,
             glGetBufferPointervARB: (/** @type {any} */ target, /** @type {any} */ key)=>
-                wasm.buffer_info(state, target, key, true) ? info : null,
+                wasm.buffer_info(state, target, key, true)
+                    ? [farther(words[FAR], info[0])] : null,
             /** @param {any} target @param {any} offset @param {number} length */
             glGetBufferSubDataARB(target, offset, length){
                 const address = wasm.read_buffer(state, target, offset, length) >>> 0;
@@ -1596,27 +1605,28 @@ export function createRustRoot(given, module, createDevice, local){
                 /** @type {any} */ format, /** @type {any} */ w, /** @type {any} */ h,
                 /** @type {any} */ d, /** @type {any} */ border, /** @type {any} */ extent,
                 /** @type {any} */ data)=>
-                wasm.compressed_volume(state, target, level, format, w, h, d, extent, data,
-                    false, border, 0, 0, nativeBC),
+                wasm.compressed_volume(state, target, level, format, w, h, d, extent,
+                    reach(words, data), false, border, 0, 0, nativeBC),
             glCompressedTexSubImage3DARB: (/** @type {any} */ target, /** @type {any} */ level,
                 /** @type {any} */ x, /** @type {any} */ y, /** @type {any} */ z,
                 /** @type {any} */ w, /** @type {any} */ h, /** @type {any} */ d,
                 /** @type {any} */ format, /** @type {any} */ extent,
                 /** @type {any} */ data)=>
-                wasm.compressed_volume(state, target, level, format, w, h, d, extent, data,
-                    true, x, y, z, nativeBC),
+                wasm.compressed_volume(state, target, level, format, w, h, d, extent,
+                    reach(words, data), true, x, y, z, nativeBC),
             glTexImage3D: (/** @type {any} */ target, /** @type {any} */ level,
                 /** @type {any} */ internal, /** @type {any} */ w, /** @type {any} */ h,
                 /** @type {any} */ d, /** @type {any} */ border, /** @type {any} */ format,
                 /** @type {any} */ type, /** @type {any} */ pixels)=>
                 wasm.image_3d(state, target, level, internal, border, w, h, d, format, type,
-                    pixels),
+                    reach(words, pixels)),
             glTexSubImage3D: (/** @type {any} */ target, /** @type {any} */ level,
                 /** @type {any} */ x, /** @type {any} */ y, /** @type {any} */ z,
                 /** @type {any} */ w, /** @type {any} */ h, /** @type {any} */ d,
                 /** @type {any} */ format, /** @type {any} */ type,
                 /** @type {any} */ pixels)=>
-                wasm.sub_image_3d(state, target, level, x, y, z, w, h, d, format, type, pixels),
+                wasm.sub_image_3d(state, target, level, x, y, z, w, h, d, format, type,
+                    reach(words, pixels)),
             glTexBuffer: (/** @type {any} */ target, /** @type {any} */ internal,
                 /** @type {any} */ buffer)=>
                 wasm.tex_buffer(state, target, internal, buffer, false, false, 0, 0),
@@ -2229,7 +2239,7 @@ export function createRustRoot(given, module, createDevice, local){
          * @param {number} first @param {number} n @param {number} origin @param {number} start
          */
         function instances(indexed, mode, count, type, first, n, origin, start, lo=0, hi=0){
-            checkedDraw(wasm.instance_draw(state, indexed, mode, count, type, first,
+            checkedDraw(wasm.instance_draw(state, indexed, mode, count, type, reach(words, first),
                 n, origin, start, lo, hi));
         }
         /**
@@ -2237,8 +2247,8 @@ export function createRustRoot(given, module, createDevice, local){
          * @param {number} n @param {number} stride @param {any} [count]
          */
         function indirect(indexed, mode, type, from, n, stride, count){
-            checkedDraw(wasm.indirect_draw(state, indexed, mode, type, from, n, stride,
-                count !== undefined, count));
+            checkedDraw(wasm.indirect_draw(state, indexed, mode, type, reach(words, from), n,
+                stride, count !== undefined, count));
         }
         Object.assign(context, {
             glRenderMode: (/** @type {any} */ mode)=>wasm.render_mode(state, mode),
@@ -2421,14 +2431,14 @@ export function createRustRoot(given, module, createDevice, local){
              * @param {any} ptr
              */
             glVertexAttribIPointer(i, extent, ty, stride, ptr){
-                wasm.attrib_pointer(state, i, extent, ty, 0, stride, ptr, 2);
+                wasm.attrib_pointer(state, i, extent, ty, 0, stride, reach(words, ptr), 2);
             },
             /**
              * @param {any} i @param {any} extent @param {any} ty @param {any} stride
              * @param {any} ptr
              */
             glVertexAttribLPointer(i, extent, ty, stride, ptr){
-                wasm.attrib_pointer(state, i, extent, ty, 0, stride, ptr, 1);
+                wasm.attrib_pointer(state, i, extent, ty, 0, stride, reach(words, ptr), 1);
             },
             /**
              * @param {any} i @param {any} extent @param {any} ty @param {any} norm
@@ -2476,9 +2486,10 @@ export function createRustRoot(given, module, createDevice, local){
             glGetBooleani_v: (/** @type {any} */ key, /** @type {any} */ i)=>
                 replies[wasm.read_attrib(state, i, key, 5)],
             glEdgeFlagPointer: (/** @type {any} */ stride, /** @type {any} */ ptr)=>
-                wasm.extra_pointer(state, false, 0, stride, ptr),
+                wasm.extra_pointer(state, false, 0, stride, reach(words, ptr)),
             glIndexPointer: (/** @type {any} */ ty, /** @type {any} */ stride,
-                /** @type {any} */ ptr)=>wasm.extra_pointer(state, true, ty, stride, ptr),
+                /** @type {any} */ ptr)=>wasm.extra_pointer(state, true, ty, stride,
+                reach(words, ptr)),
             glLockArraysEXT: (/** @type {any} */ first, /** @type {any} */ count)=>
                 wasm.lock_arrays(state, first, count, false),
             glUnlockArraysEXT: ()=>wasm.lock_arrays(state, 0, 0, true),

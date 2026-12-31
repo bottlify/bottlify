@@ -158,7 +158,7 @@ pub(super) fn fields(ty: u32) -> Option<(usize, &'static [(u32, u32)])> {
     })
 }
 
-unsafe fn pixel(dst: &Layout, format: u32, ty: u32, address: u32) -> Result<[u8; 16], u32> {
+unsafe fn pixel(dst: &Layout, format: u32, ty: u32, origin: u32, address: u32) -> Result<[u8; 16], u32> {
     let integer = matches!(format,0x8228|0x8d94..=0x8d96|0x8d98..=0x8d9b);
     let slots: &[usize] = match format {
         0x1903 | 0x8d94 | 0x1909 => &[0],
@@ -200,7 +200,7 @@ unsafe fn pixel(dst: &Layout, format: u32, ty: u32, address: u32) -> Result<[u8;
     if address == 0 {
         return Ok(raw);
     }
-    emit(43, &address, bytes as u32, raw.as_mut_ptr() as u32);
+    read_guest(origin, address, bytes as u32, raw.as_mut_ptr() as u32);
     if dst.kind == Float
         && dst.width == width
         && dst.count != 3
@@ -287,7 +287,7 @@ pub unsafe extern "C" fn clear_buffer(
         fail(s, 0x502);
         return;
     }
-    let value = match pixel(&dst, format, ty, address) {
+    let value = match pixel(&dst, format, ty, s[FAR], address) {
         Ok(bytes) => bytes,
         Err(code) => {
             fail(s, code);

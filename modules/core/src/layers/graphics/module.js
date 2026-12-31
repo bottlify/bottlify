@@ -1150,6 +1150,8 @@ export function createGraphicsModule(){
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
                     keepDraws: config?.keepDraws,
+                    keepsVertices: !drawnInRust(config?.rust, 'opengl',
+                        config?.pointerSize === 8 ? 8 : 4),
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote

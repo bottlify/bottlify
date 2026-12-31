@@ -31,6 +31,7 @@ type Values = [[f64; 4]; 16];
 struct Image {
     arrays: [u32; 256],
     extra: [u32; 8],
+    far: [u32; 2],
     element: u32,
     vertex: u32,
     generic: u32,
@@ -40,6 +41,7 @@ impl Image {
     fn save(&mut self, s: &State) {
         self.arrays.copy_from_slice(&s[ARRAYS..ARRAYS + 256]);
         self.extra.copy_from_slice(&s[EDGE..EDGE + 8]);
+        self.far.copy_from_slice(&s[EDGE_FAR..=INDEX_FAR]);
         self.element = s[ELEMENT];
         self.vertex = s[VERTEX_MASK];
         self.generic = s[GENERIC_MASK];
@@ -48,6 +50,7 @@ impl Image {
     fn restore(&self, s: &mut State) {
         s[ARRAYS..ARRAYS + 256].copy_from_slice(&self.arrays);
         s[EDGE..EDGE + 8].copy_from_slice(&self.extra);
+        s[EDGE_FAR..=INDEX_FAR].copy_from_slice(&self.far);
         s[ELEMENT] = self.element;
         s[VERTEX_MASK] = self.vertex;
         s[GENERIC_MASK] = self.generic;
@@ -84,6 +87,7 @@ type Stack = [Frame; 16];
 pub fn init(s: &mut State) {
     s[ARRAYS..ARRAYS + 256].fill(0);
     s[EDGE..EDGE + 8].fill(0);
+    s[EDGE_FAR..=INDEX_FAR].fill(0);
     s[INDEX + 3] = 0x1406;
     for k in [ELEMENT, VERTEX_MASK, GENERIC_MASK, SEPARATE] {
         s[k] = 0;
@@ -330,7 +334,8 @@ pub extern "C" fn lock_arrays(s: &mut State, first: i32, count: i32, unlock: boo
 }
 
 // In each second-half row, words 0..4 describe binding i. Words 4..7
-// describe attribute i's binding index, relative offset and format flags.
+// describe attribute i's binding index, relative offset and format flags,
+// and word 7 the origin of binding i's client pointer (`FAR`).
 const LONG: u32 = 1;
 const INT: u32 = 2;
 fn sync(s: &mut State, i: usize) {
@@ -518,6 +523,7 @@ pub unsafe extern "C" fn bind_vertex(s: &mut State, i: usize, id: u32, offset: i
     let p = POINTS + 8 * i;
     s[p] = id;
     s[p + 1] = offset as u32;
+    s[p + 7] = 0;
     s[p + 2] = stride;
     apply_point(s, i);
 }
@@ -596,6 +602,7 @@ pub extern "C" fn extra_pointer(s: &mut State, index: bool, ty: u32, stride: i32
     s[a] = s[ARRAY];
     s[a + 1] = offset;
     s[a + 2] = stride as u32;
+    s[if index { INDEX_FAR } else { EDGE_FAR }] = s[FAR];
 }
 pub fn query(s: &State, key: u32) -> Option<i32> {
     Some(match key {
@@ -762,7 +769,10 @@ pub unsafe extern "C" fn read_attrib(s: &mut State, i: usize, key: u32, mode: u3
     let a = ARRAYS + 8 * i;
     let p = a + 128;
     let value = match (mode, key) {
-        (3, 0x8645) => s[a + 1],
+        (3, 0x8645) => {
+            answer(s, 0, whole(s[client::record(i).1], s[a + 1]));
+            return 1;
+        }
         (0..=2, 0x8626) => {
             for k in 0..4 {
                 let v = current(s, i * 4 + k);

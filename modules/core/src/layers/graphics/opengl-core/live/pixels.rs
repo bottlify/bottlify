@@ -180,7 +180,7 @@ pub unsafe extern "C" fn pixel_map(
         if address == 0 {
             return;
         }
-        emit(43, &address, bytes, scratch.as_mut_ptr() as u32);
+        read_guest(s[FAR], address, bytes, scratch.as_mut_ptr() as u32);
         scratch.as_ptr() as u32
     };
     if src == 0 {
@@ -247,7 +247,7 @@ pub unsafe extern "C" fn get_pixel_map(
     if id != 0 {
         write_query(s, id, address, &scratch[..bytes]);
     } else if address != 0 {
-        emit(48, &address, bytes as u32, scratch.as_ptr() as u32);
+        write_guest(s[FAR], address, bytes as u32, scratch.as_ptr() as u32);
     }
 }
 
@@ -263,6 +263,7 @@ pub(crate) struct Rows {
 struct Read {
     id: usize,
     offset: u32,
+    origin: u32,
     guest: bool,
     offscreen: bool,
     format: u32,
@@ -915,6 +916,7 @@ unsafe fn prepare(
     (*(s[PLAN] as *mut Encoder)).pixels.pending = Read {
         id,
         offset,
+        origin: s[FAR],
         guest,
         offscreen: src != 0,
         format,
@@ -1098,7 +1100,7 @@ pub unsafe extern "C" fn finish_pixels(s: &mut State, src: *const u8, available:
         }
     }
     if r.guest {
-        emit(48, &r.offset, r.rows.bytes, dst as u32);
+        write_guest(r.origin, r.offset, r.rows.bytes, dst as u32);
     }
     if r.id != 0 {
         let first = r.offset + r.rows.first;
@@ -1184,7 +1186,7 @@ pub unsafe extern "C" fn stipple(s: &mut State, address: u32, pack: bool, size: 
     let tight = id == 0 && width == 4 && rows.stride == 4;
     let first = base + rows.first;
     if tight && !pack {
-        emit(43, &first, 128, scratch);
+        read_guest(s[FAR], first, 128, scratch);
     }
     for y in 0..32 {
         let start = rows.first + y as u32 * rows.stride;
@@ -1195,7 +1197,7 @@ pub unsafe extern "C" fn stipple(s: &mut State, address: u32, pack: bool, size: 
             tmp.as_mut_ptr().add(4 * y)
         } else {
             if !pack || skip != 0 {
-                emit(43, &at, width, scratch);
+                read_guest(s[FAR], at, width, scratch);
             }
             tmp.as_mut_ptr()
         };
@@ -1225,11 +1227,11 @@ pub unsafe extern "C" fn stipple(s: &mut State, address: u32, pack: bool, size: 
             let e = &*(s[PLAN] as *const Encoder);
             mapped::mirror_write(&e.stores[id], address + start, address + start + width);
         } else if !tight {
-            emit(48, &at, width, scratch);
+            write_guest(s[FAR], at, width, scratch);
         }
     }
     if pack && tight {
-        emit(48, &first, 128, scratch);
+        write_guest(s[FAR], first, 128, scratch);
     }
     if pack && id != 0 {
         dirty(
