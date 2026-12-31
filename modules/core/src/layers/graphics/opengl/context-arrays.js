@@ -2136,11 +2136,16 @@ export function installArrayCalls(context, kernel){
                 continue;
             }
             const at = bit * GL_POINTERS.WORDS;
-            const args = at + GL_POINTERS.ARGUMENTS;
+            // Word by word: a list for them would be made at each change.
             if (!alias)
             {
-                pointed.set([GL_POINTERS.KIND.GENERIC, bit, array.size, array.type,
-                    array.normalised ?? 0, array.stride, array.pointer], at);
+                pointed[at] = GL_POINTERS.KIND.GENERIC;
+                pointed[at + 1] = bit;
+                pointed[at + 2] = array.size;
+                pointed[at + 3] = array.type;
+                pointed[at + 4] = array.normalised ?? 0;
+                pointed[at + 5] = array.stride;
+                pointed[at + 6] = array.pointer;
                 continue;
             }
             const kind = bit >= GL_ARRAY_BIT.TEXTURE ? GL_POINTERS.KIND.TEXTURE : KIND_OF.get(bit);
@@ -2148,9 +2153,15 @@ export function installArrayCalls(context, kernel){
             if (spec && spec.types.includes(array.type) && (array.normalised ?? 0)
                 === (spec.normalised ? 1 : 0) && (!spec.sizes || spec.sizes.includes(array.size)))
             {
+                let word = at + GL_POINTERS.ARGUMENTS;
                 pointed[at] = kind;
-                pointed.set(spec.sizes ? [array.size, array.type, array.stride, array.pointer]
-                    : [array.type, array.stride, array.pointer], args);
+                if (spec.sizes)
+                {
+                    pointed[word++] = array.size;
+                }
+                pointed[word++] = array.type;
+                pointed[word++] = array.stride;
+                pointed[word] = array.pointer;
             }
         }
         return pointed;

@@ -100,6 +100,8 @@ const onceSent = (sent, answered)=>sent.then(()=>answered, ()=>answered);
 const NO_STORES = [];
 /** @typedef {ReturnType<typeof createCommandReader>} CommandReader */
 
+/** What a context that does not say its arrays' pointers has in the block: none known. */
+const NO_POINTERS = new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS);
 /** A block's words from `GL_BLOCK` to the last of `GL_POINTERS`, for a context to take over. */
 const TAKEN = new Int32Array((GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4
     + GL_POINTERS.COUNT * GL_POINTERS.WORDS);
@@ -1102,7 +1104,7 @@ export function createOpengl(services){
             {
                 writeChanged(ring, GL_BOUND.ACTIVE_UNIT, context.boundWords);
                 // Said by the context's own arrays now: what a routine keeps next is new.
-                const pointers = context.pointerWords;
+                const pointers = context.pointerWords ?? NO_POINTERS;
                 writeChanged(ring, GL_POINTERS.AT, pointers);
                 ring.pointers.set(pointers);
             }
