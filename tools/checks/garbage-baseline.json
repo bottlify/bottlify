@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "d90dc5ee3",
+  "commit": "483f57869",
   "node": "v24.24.0"
  },
  "scenarios": {
@@ -906,7 +906,6 @@
      "nextTurn cellar/src/bell.js": 3.11,
      "open modules/core/src/layers/filesystem/internal/handles.js": 346,
      "open modules/core/src/layers/filesystem/module.js": 192,
-     "openPath modules/core/src/layers/win32/kernel32/files.js": 93.3,
      "openPathOnce modules/core/src/layers/win32/kernel32/files.js": 467,
      "parentOf modules/core/src/layers/win32/kernel32/files.js": 34.3,
      "release modules/core/src/layers/filesystem/internal/shared-sharing.js": 0.219,
@@ -919,14 +918,10 @@
     },
     "sometimes": {
      "admit modules/core/src/layers/filesystem/internal/shared-sharing.js": 0.245,
-     "appendAnsi modules/core/src/system/text.js": 0.111,
-     "clean cellar/src/frames.js": 0.0822,
      "figures cellar/src/pages.js": 0.113,
      "keep modules/core/src/process/given-pages.js": 0.115,
      "leave modules/core/src/layers/cpu/internal/cork-host.js": 0.282,
      "live cellar/src/frames.js": 0.105,
-     "open modules/core/src/layers/win32/kernel32/files.js": 0.0826,
-     "openRefused modules/core/src/layers/win32/module.js": 0.279,
      "read modules/core/src/system/slot-rows.js": 0.107,
      "valueOf modules/core/src/layers/bridge/internal/arguments.js": 0.184
     },

@@ -737,9 +737,10 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(bytes: number, faults?: import('./code-arena.js').Faults) => number} [allocateCode]
  * @property {ReturnType<typeof import('./file-reads.js').createFileReads>} [fileReads]  told of
  *     each ReadFile and each write of a file, for a report
- * @property {(record: { path: string, error: number, access: number, share: number,
+ * @property {(path: string, error: number, asked: { access: number, share: number,
  *     disposition: number, flags: number }) => void} [openRefused]  told of every open
- *     CreateFile or NtCreateFile refused, with the error and what was asked
+ *     CreateFile or NtCreateFile refused, with the error and what was asked, which is another's
+ *     request by the next one
  * @property {(handle: number, text: string) => void} writeConsole
  *           Where a write to a standard handle goes instead of the filesystem.
  * @property {(handle: number) => void} [resetEvent]
@@ -1163,6 +1164,19 @@ export function withSystemLibraries(real, libraries, where = {}){
  * (handle, ending?) to its NTSTATUS, NtClose's and CloseHandle's.
  */
 export const CLOSE_HANDLE = Symbol('closeHandle');
+
+/** The terms an open agreed, as the volume is asked them, all 64 there are: a handle keeps
+ * its own by one of these, which nobody changes. */
+const TERMS = Array.from({ length: 64 }, (_, mask)=>Object.freeze({
+    read: (mask & 1) !== 0, write: (mask & 2) !== 0, delete: (mask & 4) !== 0,
+    shareRead: (mask & 8) !== 0, shareWrite: (mask & 16) !== 0, shareDelete: (mask & 32) !== 0,
+}));
+
+/** @param {boolean} read @param {boolean} write @param {boolean} remove
+ * @param {number} share  FILE_SHARE_* */
+const termsOf = (read, write, remove, share)=>TERMS[(read ? 1 : 0) | (write ? 2 : 0)
+    | (remove ? 4 : 0) | ((share & FILE_SHARE_READ) !== 0 ? 8 : 0)
+    | ((share & FILE_SHARE_WRITE) !== 0 ? 16 : 0) | ((share & FILE_SHARE_DELETE) !== 0 ? 32 : 0)];
 
 /**
  * Builds the function table: name -> { sig, handler }.
@@ -3283,7 +3297,7 @@ export function createFileFunctions(host){
         const result = openPathOnce(path, request, implied);
         if ('error' in result)
         {
-            host.openRefused?.({ path, error: result.error, ...request });
+            host.openRefused?.(path, result.error, request);
         }
         return result;
     };
@@ -3419,13 +3433,8 @@ export function createFileFunctions(host){
         const executes = (rights & (GENERIC_EXECUTE | FILE_EXECUTE)) !== 0;
         // The terms the open agreed, which a handle handed to another process
         // opens the file on there (`inherited`), checked against no one.
-        const terms = {
-            read: read || executes, write,
-            shareRead: ((share >>> 0) & FILE_SHARE_READ) !== 0,
-            shareWrite: ((share >>> 0) & FILE_SHARE_WRITE) !== 0,
-            delete: deleteOnClose || (rights & (DELETE | GENERIC_ALL)) !== 0,
-            shareDelete: ((share >>> 0) & FILE_SHARE_DELETE) !== 0,
-        };
+        const terms = termsOf(read || executes, write,
+            deleteOnClose || (rights & (DELETE | GENERIC_ALL)) !== 0, share);
         let node;
         try
         {

@@ -91,7 +91,9 @@ flowchart TD
   a response's or a file's byte stream read into one buffer of the request's own and copied
   from there (a stream of another kind chunk by chunk), a file on a host's disk read into each
   room. A server's ranges are asked for and read on the bundle's own thread, once it is there. No array of the range is made. A compressed block's packed bytes are held in the cache until
-  a thread of the bundle's own has checked them and unpacked them into the block's room, and a
+  a thread of the bundle's own has checked them and unpacked them into the block's room, deflate by
+  the engine's own unpacker ([`inflate.js`](../../modules/core/src/system/inflate.js), Rust over that
+  memory: a platform's answers with an array for each piece, 2.6 MB made for each MB), and a
   stored block is checked there where it lies ([threads](threads.md)); one
   unpacked on the engine's thread is an array of its own where it is deflated, as the platform's
   inflate takes no view of shared memory. A block fetched ahead that has no room is not asked for at either end of its request, and a block a read

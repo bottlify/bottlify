@@ -16,17 +16,23 @@ import '../system/last-words.js';
 import { bufferReaching } from '@bottlify/cellar';
 import { rangeFetcher } from '../bundle-fetch.js';
 import { crc32 } from '../system/hash.js';
+import { inflaterOf } from '../system/inflate.js';
 import { inflateRaw } from '../system/recode.js';
 import { decompressZstd } from '../zstd.js';
 import { Codec } from '../layers/filesystem/internal/bundle/codec.js';
-import { DAMAGED, NOT_MADE, SLOTS, openDesk } from './unpacker-desk.js';
+import { DAMAGED, DESK_BYTES, NOT_MADE, SLOTS, openDesk } from './unpacker-desk.js';
 
 /** @param {any} memory @param {number} at @param {number} length */
 const bytesIn = (memory, at, length)=>new Uint8Array(memory instanceof WebAssembly.Memory
     ? bufferReaching(memory, at + length) : memory, at, length);
 
-/** @param {any} memory @param {import('./unpacker-desk.js').Job} job */
-async function unpack(memory, { codec, from, packed, to, length, crc }){
+/** What inflates in the run's memory, once a block asks for it.
+ * @type {ReturnType<typeof inflaterOf> | null} */
+let inflate = null;
+
+/** @param {any} memory @param {number} room  what is unpacked by, of `ROOM_BYTES`
+ * @param {import('./unpacker-desk.js').Job} job */
+async function unpack(memory, room, { codec, from, packed, to, length, crc }){
     const bytes = bytesIn(memory, from, packed);
     if (crc !== null && crc32(bytes) !== crc)
     {
@@ -36,9 +42,15 @@ async function unpack(memory, { codec, from, packed, to, length, crc }){
     {
         return packed;
     }
-    const room = bytesIn(memory, to, length);
-    const made = codec === Codec.ZSTD ? decompressZstd(bytes, length, room)
-        : await inflateRaw(bytes, room);
+    if (codec !== Codec.ZSTD && memory instanceof WebAssembly.Memory)
+    {
+        // Not made is what a stream that is none comes to: the engine's to say why.
+        inflate ??= inflaterOf(memory);
+        return inflate(from, packed, to, length, room);
+    }
+    const into = bytesIn(memory, to, length);
+    const made = codec === Codec.ZSTD ? decompressZstd(bytes, length, into)
+        : await inflateRaw(bytes, into);
     return made.length;
 }
 
@@ -117,7 +129,7 @@ async function work({ memory, at }){
             {
                 idle = false;
                 // One that cannot be unpacked here is the engine's to try, and to say why.
-                desk.done(slot, await unpack(memory, job).catch(()=>NOT_MADE));
+                desk.done(slot, await unpack(memory, at + DESK_BYTES, job).catch(()=>NOT_MADE));
             }
         }
         if (idle)
