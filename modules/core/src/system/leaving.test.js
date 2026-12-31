@@ -57,3 +57,69 @@ test('it is heard while the thread between the two sleeps', async()=>{
         await Promise.all([engine.terminate(), graphics.terminate()]);
     }
 });
+
+/**
+ * A thread that listens and is waited for: it lets go of what it has `ms` after it hears, or
+ * where `ms` is null never.
+ *
+ * @param {ReturnType<typeof runOf>} run @param {number} at @param {number | null} ms
+ */
+async function holder(run, at, ms){
+    const url = new URL('./leaving.js', import.meta.url).href;
+    const worker = new Worker(`const { workerData: { memory, at, ms }, parentPort } =
+            require('node:worker_threads');
+        import(${JSON.stringify(url)}).then(({ whenLeaving })=>{
+            const stop = whenLeaving(memory, at, ()=>new Promise((done, failed)=>{
+                ms === null || setTimeout(ms < 0 ? ()=>failed(Error('gone')) : done, Math.abs(ms));
+            }), true);
+            parentPort.on('message', ()=>{ stop(); parentPort.postMessage('stopped'); });
+            parentPort.postMessage('listens');
+        });`, { eval: true, workerData: { memory: run.memory, at, ms } });
+    const told = ()=>new Promise(resolve=>worker.once('message', resolve));
+    assert.equal(await told(), 'listens');
+    return { worker, async stop(){
+        const stopped = told();
+        worker.postMessage(null);
+        await stopped;
+    } };
+}
+
+test('the page waits for a thread that holds what outlives it, and no longer than its limit',
+    async()=>{
+        for (const { ms, stops, most, least, over } of [
+            { ms: 30, most: 5000, least: 25, over: true },
+            // One that fails to let go keeps the page no longer than one that did.
+            { ms: -30, most: 5000, least: 25, over: true },
+            { ms: null, most: 60, least: 60, over: false },
+            { ms: null, stops: true, most: 5000, least: 0, over: true }])
+        {
+            const run = runOf();
+            const at = placeLeaving(run);
+            whenLeaving(run.memory, at, ()=>{});
+            const { worker, stop } = await holder(run, at, ms);
+            try
+            {
+                if (stops)
+                {
+                    await stop();
+                }
+                const began = performance.now();
+                assert.equal(sayLeaving(run.memory, at, most), over, `${ms}`);
+                const took = performance.now() - began;
+                assert.ok(took >= least - 1 && took < 2000, `${ms}: ${took} ms`);
+            }
+            finally
+            {
+                await worker.terminate();
+            }
+        }
+    });
+
+test('a page whose run holds nothing goes at once', ()=>{
+    const run = runOf();
+    const at = placeLeaving(run);
+    whenLeaving(run.memory, at, ()=>{});
+    const began = performance.now();
+    assert.equal(sayLeaving(run.memory, at, 5000), true);
+    assert.ok(performance.now() - began < 1000);
+});
