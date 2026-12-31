@@ -1275,11 +1275,12 @@ test('a DXT5 texture with the device compressed and every level kept travels as 
         assert.equal(r.gpu.of('writeTexture').length, 0, 'no decoded, unstaged upload happened');
         // Padded to the copy's row-pitch alignment; the block itself is the
         // first sixteen bytes, unpadded and undecoded.
-        const staged = r.gpu.of('unmap').find(w=>w.bytes[0] === 7 && w.bytes[15] === 7);
-        assert.ok(staged, 'the sixteen compressed bytes travelled, undecoded, through staging');
         const copy = r.gpu.of('copyBufferToTexture')
             .find(c=>c.destination.texture === surface.texture);
-        assert.ok(copy, 'and were copied into the BC surface');
+        assert.ok(copy, 'copied into the BC surface');
+        const { buffer, offset } = copy.source;
+        assert.deepEqual([...buffer.bytes.subarray(offset, offset + 16)], new Array(16).fill(7),
+            'the sixteen compressed bytes travelled, undecoded, through staging');
         assert.deepEqual(copy.size, { width: 4, height: 4, depthOrArrayLayers: 1 });
     });
 
@@ -1434,12 +1435,12 @@ test('on a device with ASTC and no BC a texture of any S3TC format is of ASTC bl
         const words = new Uint32Array(4);
         blocksToAstc(kind, block, 0, words, 0, 1);
         const expected = new Uint8Array(words.buffer);
-        const staged = r.gpu.of('unmap').find(w=>w.bytes.length >= 16
-            && w.bytes.subarray(0, 16).every((/** @type {number} */ byte,
-                /** @type {number} */ at)=>byte === expected[at]));
-        assert.ok(staged, `${kind}: the transcoded block travelled through staging`);
-        assert.ok(r.gpu.of('copyBufferToTexture').find(c=>
-            c.destination.texture === surface.texture), 'and was copied into the ASTC surface');
+        const copy = r.gpu.of('copyBufferToTexture').find(c=>
+            c.destination.texture === surface.texture);
+        assert.ok(copy, 'copied into the ASTC surface');
+        const { buffer, offset } = copy.source;
+        assert.deepEqual(buffer.bytes.slice(offset, offset + 16), expected,
+            `${kind}: the transcoded block travelled through staging`);
         assert.deepEqual(r.renderer.diagnostics().transcoded,
             { levels: 1, blockBytes: BLOCK_BYTES[kind], astcBytes: 16 });
         assert.equal(r.renderer.diagnostics().decoded.levels, 0);
@@ -2084,8 +2085,7 @@ test('a write placed among a frame\'s commands goes straight into cache storage'
         await r.swap();
         // The two share a staging buffer: each copy reads its own bytes, by its offset.
         const staged = r.gpu.of('copyBufferToTexture').slice(-2).map((/** @type {any} */ copy)=>
-            r.gpu.of('unmap').find((/** @type {any} */ one)=>one.buffer === copy.source.buffer)
-                ?.bytes[copy.source.offset ?? 0]);
+            copy.source.buffer.bytes[copy.source.offset ?? 0]);
         assert.deepEqual(staged, [5, 6], 'both writes went up, staged, in their order');
     });
 

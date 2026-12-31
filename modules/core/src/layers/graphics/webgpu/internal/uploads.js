@@ -39,6 +39,10 @@ const BLOCKS_BYTES = 64 << 10;
  */
 export const SMALL_BYTES = 8 << 10;
 const SHARED_BYTES = 64 << 10;
+/** @type {Uint8Array} */
+const NO_BYTES = new Uint8Array(0);
+/** @type {Uint32Array} */
+const NO_WORDS = new Uint32Array(0);
 /** How many of those wait for later submits: a load's are not all kept. */
 const SHARED_KEPT = 16;
 const LABEL = Object.freeze({ label: 'uploads' });
@@ -95,8 +99,12 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
     let next = FIRST_BYTES;
     /** Where an upload's bytes go, filled again by the next. */
     const place = { buffer: /** @type {any} */ (null), offset: 0,
-        bytes: /** @type {Uint8Array} */ (new Uint8Array(0)),
-        words: /** @type {Uint32Array} */ (new Uint32Array(0)) };
+        bytes: NO_BYTES, words: NO_WORDS };
+    /** Filled again by the next upload: an old view would hold the memory it was made of. */
+    const letGoOfPlace = ()=>{
+        place.bytes = NO_BYTES;
+        place.words = NO_WORDS;
+    };
     /** Bytes handed over since the last submit, and those submitted and not done. */
     let loose = 0;
     let flying = 0;
@@ -332,17 +340,21 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
                 size: SHARED_BYTES, usage }));
             filled = sent = 0;
         }
+        const lies = /** @type {import('../../../cache/scratch.js').Scratch} */ (room);
+        lies.renewed = letGoOfPlace;
         place.buffer = open.shared[open.shared.length - 1];
-        place.bytes = /** @type {any} */ (room).bytes(SHARED_BYTES);
+        place.bytes = lies.bytes(SHARED_BYTES);
         place.words = wordsOf(place.bytes.buffer);
         place.offset = filled;
+        // What an earlier one left between its rows is no part of this one.
+        place.bytes.fill(0, filled, filled + taken);
         filled += taken;
         return place;
     };
 
     return {
         /**
-         * Room for `bytes` of an upload, holding whatever it held: the caller writes them, and
+         * Room for `bytes` of an upload, zero: the caller writes them, and
          * makes the copy before it asks again.
          *
          * @param {number} bytes
