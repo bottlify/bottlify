@@ -426,6 +426,8 @@ export function engineContractProblem(engineModule, url){
  *     the `ret`. Default true; `false` is for cork's own tests, and a run refuses it.
  * @property {boolean} [doorstep]  A long-mode region entered by a wasm function that reads its
  *     registers: `false`, from JavaScript, each a bigint.
+ * @property {boolean} [wasmRuntime]  A region entered, and what it retired counted, by the
+ *     interpreter's wasm module. Default false.
  * @property {boolean} [emptyCalls]  A call to a function that does nothing -- a `ret` or
  *     `ret imm16`, after at most three direct jumps -- returns without entering a region.
  *     Default true.
@@ -505,6 +507,12 @@ export function engineContractProblem(engineModule, url){
  */
 
 /**
+ * @typedef {{ enter: (label: number, budget: number, index: number) => number, at: number }}
+ *     RegionTurns  what enters the region at a place in the functions' table, answering its way
+ *     out, and where its words lie (`Turn` in cork's interp-wasm.js)
+ */
+
+/**
  * @typedef {Object} WasmInterpreter
  * @property {(now?: boolean) => WasmInterpreterModule | null} [compiled]  A module ready to
  *     send; `now` compiles one not compiled yet.
@@ -527,6 +535,9 @@ export function engineContractProblem(engineModule, url){
  *     the module is instantiated if it was not
  * @property {() => number} entered     instructions those calls have retired, all told
  * @property {() => number} [instructionsRead]  read anew, having no record of them
+ * @property {(range?: number) => RegionTurns | null} [turnsOf]  turns of translated regions
+ *     (`wasmRuntime`), null where the module has none; `range`: where the process's range lies, if
+ *     regions carry it
  * @property {Uint8Array} hotCounts     the counts, a slot per `(address >>> 2) & (HOT_SLOTS - 1)`
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
@@ -1016,7 +1027,9 @@ export function engineContractProblem(engineModule, url){
  * @property {() => number} takeCodeWrites  The writes into code the process's other executors
  *     met since this one last looked: its translations of those pages go.
  * @property {() => boolean} [codeWaits]  Whether there are such writes to look at.
- * @property {(entry: (budget: number) => number, entered: () => number) => boolean}
+ * @property {() => WebAssembly.Table | null} [functionTable]  the one every region is in
+ * @property {(entry: (budget: number) => number, entered: () => number,
+ *     turnsOf?: WasmInterpreter['turnsOf']) => boolean}
  *     [interpretWith]  Cork alone: the interpreter tier in wasm's `entry`, which translated
  *     code then runs at an untranslated exit whose target has no region, going on at the
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own

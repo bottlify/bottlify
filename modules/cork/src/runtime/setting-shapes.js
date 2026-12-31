@@ -118,6 +118,7 @@ const SHAPE = {
     callWindow: 'number',
     callReturn: 'boolean',
     doorstep: 'boolean',
+    wasmRuntime: 'boolean',
     emptyCalls: 'boolean',
     exactNaN: 'boolean',
     wideFirst: 'boolean',

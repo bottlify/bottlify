@@ -297,6 +297,11 @@ export const SETTINGS = {
     emptyCalls: { kind: 'debug', value: true,
         doc: '`false` enters a function that does nothing rather than returning from it in'
             + ' the transfer.' },
+    // One switch for what of the runtime is wasm already (roadmap/cork-rust.md): off until a game
+    // says it is as good.
+    wasmRuntime: { kind: 'debug', value: false,
+        doc: '`true` enters a region, and counts what it retired, in the interpreter\'s wasm'
+            + ' module rather than in JavaScript.' },
     // From JavaScript a quadword is a bigint, and in Chrome a number past 30 bits an object too:
     // four at every entry (`addDoorstep` in emit/helpers.js).
     doorstep: { kind: 'debug', value: true,

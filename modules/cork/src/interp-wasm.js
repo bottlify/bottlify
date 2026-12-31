@@ -72,7 +72,13 @@ export const HOT_SLOTS = 1 << 20;
 const RING_STARTS = 256;
 /** Where the instruction reader's bytes lie in the area: past the counts, the ring, the ring's
  * next index, what the tier's runs from translated code have retired and the instructions read. */
-export const INSTRUCTION_READER_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
+export const INSTRUCTION_READER_AT = HOT_SLOTS + RING_STARTS * 4 + 16 + 48;
+/** Where a turn's words lie from their start (`run_turn.rs`): what translated code retired in all
+ * and what the counter counted, 64 bits each; what the last turn retired, and whether anything ran
+ * between the one before and it; how many turns there were. */
+export const Turn = Object.freeze({ TRANSLATED: 0, ALL: 8, LAST: 16, RETIRED: 24, MOVED: 28,
+    TURNS: 32 });
+const TURN_AT = INSTRUCTION_READER_AT - 48;
 /** Where in the area an instance keeps what is its own. */
 const OWN_AT = INSTRUCTION_READER_AT + INSTRUCTION_READER_BYTES;
 /** Bytes the tier keeps past the tables. */
@@ -190,7 +196,7 @@ function wasmModule(key, shared, build){
  *     parkBase: number, atomic?: boolean, lowHash?: number,
  *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void,
  *     ports?: Pick<NonNullable<import('./ir.js').EvalState['ports']>, 'read' | 'write'>,
- *     playing?: () => number | undefined }} options
+ *     playing?: () => number | undefined, table?: () => WebAssembly.Table | null }} options
  *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out;
  *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
@@ -206,7 +212,7 @@ function wasmModule(key, shared, build){
  */
 export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     trapPort, parkBase, atomic = false, lowHash = 0, bring = ()=>false,
-    rdtsc = ()=>{}, ports, playing = ()=>undefined })
+    rdtsc = ()=>{}, ports, playing = ()=>undefined, table = ()=>null })
 {
     const long = layout.bits === 64;
     const wide = layout.space !== undefined;
@@ -237,6 +243,12 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     let shadowed = ()=>0;
     /** @type {(() => number) | null} */
     let step = null;
+    /** @type {import('../../core/src/layers/cpu/engine.js').RegionTurns['enter'] | undefined} */
+    let turn;
+    /** @type {((words: number, origin: number) => void) | undefined} */
+    let configureTurn;
+    /** @type {((at: number) => void) | undefined} */
+    let configureRange;
     /** @type {((budget: number) => number) | null} */
     let enter = null;
     const shared = typeof SharedArrayBuffer === 'function'
@@ -278,9 +290,9 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
                 __stack_pointer: pointer(stack, true),
                 __table_base: pointer(0),
                 // A wasm64 build's table is a table64, as its memory is.
-                __indirect_function_table: new WebAssembly.Table(/** @type {any} */ ({
-                    initial: m64 ? 0n : 0, element: 'anyfunc',
-                    ...m64 ? { address: 'i64' } : {} })),
+                __indirect_function_table: (m64 ? null : table()) ?? new WebAssembly.Table(
+                    /** @type {any} */ ({ initial: m64 ? 0n : 0, element: 'anyfunc',
+                        ...m64 ? { address: 'i64' } : {} })),
             },
         }).exports);
         exports.__wasm_apply_data_relocs?.();
@@ -315,6 +327,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
         exports.configureShared(place(layout.tsc), place(Math.max(layout.lockWord ?? 0, 0)));
         ({ retired, exitValue, exitSize, enter, step, faultKind, faultLow, faultHigh,
             shadowed } = exports);
+        ({ turn, configureTurn, configureRange } = exports);
         run = /** @type {(budget: number) => number} */ (exports.run);
         return run;
     };
@@ -351,6 +364,19 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             return /** @type {(budget: number) => number} */ (enter);
         },
         entered: ()=>view.getUint32(index + 4, true),
+        turnsOf(range){
+            if (run === null)
+            {
+                instantiate();
+            }
+            if (turn === undefined || table() === null || layout.origin === undefined)
+            {
+                return null;
+            }
+            configureTurn?.(area + TURN_AT, layout.origin);
+            range === undefined || configureRange?.(range);
+            return { enter: turn, at: area + TURN_AT };
+        },
         instructionsRead: ()=>view.getUint32(index + 8, true),
         hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
         starts,

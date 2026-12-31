@@ -78,6 +78,7 @@ the reference arm of a differential gate.
 | `tableWait` | 8192 MiB | Instructions of translated code after which a running region that went to the frame table is tried flat again, if a frame came home to the run since; four times as many after each time it went back (0: it stays). |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
 | `emptyCalls` | `true` | `false` enters a function that does nothing rather than returning from it in the transfer. |
+| `wasmRuntime` | `false` | `true` enters a region, and counts what it retired, in the interpreter's wasm module rather than in JavaScript. |
 | `doorstep` | `true` | `false` hands a region its registers from JavaScript rather than by a wasm function that reads them. |
 | `callTargets` | `true` | `false` samples no indirect call and forms no predicted callee in. |
 | `wideFirst` | `true` | `false` tests the precision control at every x87 rounding operation. |

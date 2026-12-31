@@ -904,6 +904,8 @@ export function createDiagnostics(state){
             runMisses: counts.runMisses,
             tabled: counts.tabled,
             flatAgain: counts.flatAgain,
+            /** Turns the interpreter's module made (`wasmRuntime`). */
+            turnsInWasm: rt.turnsMade(),
             sliceEnds: counts.sliceEnds,
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
