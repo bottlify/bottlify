@@ -1210,6 +1210,7 @@ export function serveGraphics(scope, deps){
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 // cold: for a report.
                 drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
+                rustSpent: (inRust.has(api) ? inRust.get(api).spentLine?.() : null) ?? null,
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 longPass: longPassesBy?.() ?? null,

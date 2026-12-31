@@ -40,6 +40,8 @@ const NO_MORE = ['beginRenderPass', 'submit', 'writeBuffer', 'bytes written', 'c
 const SETS = ['setVertexBuffer', 'setIndexBuffer', 'setPipeline'];
 
 const run = promisify(execFile);
+const LOAD = fileURLToPath(new URL('../../../../../../tools/bench/d3d9-level-load.mjs',
+    import.meta.url));
 /** @param {readonly string[]} stream @returns {Promise<Map<string, number>>} */
 const askedBy = async(...stream)=>{
     const { stdout } = await run(process.execPath, [BENCH, '--asks', '--draws', String(DRAWS),
@@ -76,3 +78,20 @@ for (const [stream, groups] of STREAMS)
                 of(script, 'setBindGroup')}`);
     });
 }
+
+/**
+ * A level's textures with no room to lend them: the engine waits while they are taken. Looked for
+ * among all of them by every range, 500 took fifteen times as long as JavaScript's, 2000 eighty.
+ */
+test('a level\'s textures are taken in no more than twice JavaScript\'s time, however many',
+    async()=>{
+    /** @param {readonly string[]} how */
+        const worker = async(...how)=>{
+            const { stdout } = await run(process.execPath, [LOAD, '--textures', '500', ...how]);
+            const said = /MB unlocked, worker (\d+) ms of/.exec(stdout);
+            assert.ok(said, stdout);
+            return Number(said[1]);
+        };
+        const [script, rust] = [await worker(), await worker('--rust')];
+        assert.ok(rust <= 2 * script, `Rust ${rust} ms, JavaScript ${script}`);
+    });

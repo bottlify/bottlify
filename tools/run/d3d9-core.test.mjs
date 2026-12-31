@@ -1382,7 +1382,7 @@ test('matching StretchRect formats copy without uploading a uniform', ()=>{
     assert.deepEqual(log, []);
     assert.equal(send(core, [record('StretchRect', 9, 1, 10, 1, 0, 0, 0, 4, 4, 4, 4, 8, 8)]), 1);
     assert.deepEqual(log.map(c=>c[0]), ['stretch', 'submit']);
-    assert.deepEqual(log[0].slice(-2), [7, 0]);
+    assert.deepEqual(/** @type {any[]} */ (log)[0].slice(-2), [7, 0]);
     log.length = 0;
     const scale = record('StretchRect', 9, 1, 4, 1, 2, 0, 0, edge, edge, 0, 0, edge/2, edge/2);
     assert.equal(send(core, [scale]), 1);

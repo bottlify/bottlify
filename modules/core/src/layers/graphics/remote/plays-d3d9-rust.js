@@ -14,7 +14,7 @@ import { playedDirect3D7 } from './d3d7.js';
 import { sevenServices } from '../d3d9-core/live/seven.mjs';
 import { eightRoot } from '../d3d9-core/legacy.mjs';
 import { playedDirect3D } from './direct3d.js';
-import { createProbeSync } from '../d3d9-core/adapter.mjs';
+import { createProbeSync, spentLine } from '../d3d9-core/adapter.mjs';
 import { playRust } from '../d3d9-core/live/root.mjs';
 import { COMMANDS, commandSlot } from '../d3d9/commands.js';
 import { D3D7_COMMANDS } from '../d3d7/commands.js';
@@ -39,6 +39,8 @@ if (utf8.decode(new Uint8Array(stamps[1])) !== stampOf(D3D7_COMMANDS)
 
 /** @param {any} gpu @param {number} width @param {number} height @param {any} settings */
 const create = (gpu, width, height, settings)=>createProbeSync(gpu, core, width, height, settings);
+
+export { spentLine };
 
 /** The played device of a root, by its API. @type {Record<string, (services: any) => any>} */
 export const PLAY = {

@@ -18,6 +18,7 @@
  *
  * @typedef {{ PLAY: Record<string, (services: any) => any> }
  *     & Partial<typeof import('./plays-d3d.js')>
+ *     & Partial<Pick<typeof import('./plays-d3d9-rust.js'), 'spentLine'>>
  *     & Partial<typeof import('./plays-opengl.js')>} PlayedPart
  */
 

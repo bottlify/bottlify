@@ -7,6 +7,7 @@
 import { commandSlot } from '../../d3d9/commands.js';
 import { D3DLOCK } from '../../d3d8/constants.js';
 import { D3DPOOL, FORMAT_INFO, surfaceBytes } from '../../d3d9/constants.js';
+import { ByPlace } from '../../remote/by-place.js';
 import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../../d3d9/resources.js';
 
 /** @param {Uint32Array} words @param {number} at @param {any} rect */
@@ -66,32 +67,55 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     const images = new Map();
     const live = new Set();
     const takers = loans?.takers;
+    /** The levels' ranges, by where they lie: a level's fence names one for every level of
+     * hundreds of textures. @type {ByPlace<{ address: number, length: number, ref: any }>} */
+    const placed = new ByPlace();
+    /** The textures not looked up yet, and those with no storage. @type {Set<any>} */
+    const unplaced = new Set();
+    /** @param {any} ref */
+    function put(ref){
+        // cold: once a texture, and only where a lend was refused.
+        const { owner, format, w, h, depth, spans } = ref.image;
+        ref.ranges = [];
+        for (let place = 0; place < owner.levels * (owner.cube ? 6 : 1); place++)
+        {
+            const level = place % owner.levels;
+            const span = owner.volume ? volumeSpan(owner, spans, level) : null;
+            const address = span ? span.at
+                : owner.levelBase(Math.floor(place / owner.levels), level);
+            const length = span ? span.slicePitch * levelExtent(depth, level)
+                : surfaceBytes(format, levelExtent(w, level), levelExtent(h, level));
+            if (address && length)
+            {
+                const range = { address, length, ref };
+                ref.ranges.push(range);
+                placed.add(range);
+            }
+        }
+        unplaced.delete(ref);
+    }
+    /** The texture taken last for a range: found again by the next of its frames. @type {any} */
+    let taken = null;
+    const takeRange = (/** @type {{ ref: any }} */ { ref })=>{
+        if (ref !== taken && !ref.owner.destroyed)
+        {
+            taken = ref;
+            probe.takeTexture(identify(ref.owner));
+        }
+    };
     /** @param {number} address @param {number} length */
     function takeUpAt(address, length){
         // cold: only while the writer waits for a refused lend.
-        nextImage: for (const ref of live)
+        for (const ref of unplaced)
         {
-            if (!ref.image || ref.owner.destroyed || ref.owner.kept === false)
+            if (!ref.owner.destroyed && ref.owner.kept !== false)
             {
-                continue;
-            }
-            const { owner, format, w, h, depth, spans } = ref.image;
-            for (let face = 0; face < (owner.cube ? 6 : 1); face++)
-            {
-                for (let level = 0; level < owner.levels; level++)
-                {
-                    const span = owner.volume ? volumeSpan(owner, spans, level) : null;
-                    const base = span ? span.at : owner.levelBase(face, level);
-                    const size = span ? span.slicePitch * levelExtent(depth, level)
-                        : surfaceBytes(format, levelExtent(w, level), levelExtent(h, level));
-                    if (base && base < address + length && base + size > address)
-                    {
-                        probe.takeTexture(identify(owner));
-                        continue nextImage;
-                    }
-                }
+                put(ref);
             }
         }
+        taken = null;
+        placed.each(address, address + length, takeRange);
+        taken = null;
     }
     takers?.add(takeUpAt);
     const byId = eight ? new Map() : null;
@@ -162,6 +186,11 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 }
                 images.delete(ref.id);
                 live.delete(ref);
+                unplaced.delete(ref);
+                for (const range of ref.ranges ?? [])
+                {
+                    placed.remove(range);
+                }
                 byId?.delete(ref.id);
                 held.delete(ref.owner);
             }
@@ -390,6 +419,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         {
             ref.image = image;
             live.add(ref);
+            unplaced.add(ref);
         }
         /** @param {number} level @param {any} [rect] */
         const dirty = (level, face = 0, rect, fromTop = false)=>{

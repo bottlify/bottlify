@@ -30,6 +30,23 @@ const factor = [undefined, 'zero', 'one', 'src', 'one-minus-src', 'src-alpha',
     'one-minus-src-alpha', 'dst-alpha', 'one-minus-dst-alpha', 'dst', 'one-minus-dst',
     'src-alpha-saturated', null, null, 'constant', 'one-minus-constant'];
 
+/** What the thread's devices spent on work that can hold it: how often, and the milliseconds in
+ * all and at the worst. A run of records takes in what it made on its way. */
+const spent = (/** @type {string} */ name)=>({ name, calls: 0, ms: 0, worst: 0 });
+const RECORDS = spent('runs of records'), TAKEN = spent('textures taken for a fence');
+const TRANSLATED = spent('shaders translated'), PIPELINES = spent('pipelines asked for');
+/** @param {typeof RECORDS} on @param {number} from  when it began */
+function spend(on, from){
+    const ms = performance.now() - from;
+    on.calls++;
+    on.ms += ms;
+    on.worst = Math.max(on.worst, ms);
+}
+/** Its line of a report. */
+export const spentLine = ()=>[RECORDS, TAKEN, TRANSLATED, PIPELINES].map(({ name, calls, ms,
+    worst })=>`${name} ${calls} in ${Math.round(ms)} ms, the longest ${worst.toFixed(1)}`)
+    .join('; ');
+
 /** What each of the two gathered writes holds at most. */
 const LANE = 1 << 18;
 
@@ -55,6 +72,13 @@ export function createProbeSync(device, compiledModule, width, height,
         throw new RangeError('Bad D3D9 probe extent');
     }
     core.auto_depth(Number(options.autoDepth ?? true));
+    /** @param {number} words @param {number} how */
+    function compileShader(words, how){
+        const began = performance.now();
+        const length = core.compile_shader(words, how);
+        spend(TRANSLATED, began);
+        return length;
+    }
     const start = core.input(), capacity = core.capacity();
     let input = new Uint8Array(core.memory.buffer, start, capacity);
     const com = options.comBindings ? core.com_changes() / 4 : 0;
@@ -707,6 +731,7 @@ export function createProbeSync(device, compiledModule, width, height,
         // Leave its native depth behavior unchanged.
         const nativeBias = bias && !applyBias
             ? Math.round(bias * (targets.z.gpu.format === 'depth16unorm' ? 65536 : 16777216)) : 0;
+        const began = performance.now();
         const built = device.createRenderPipeline({
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
             vertex: { module: nativeShader(vs ?? extended, flat, clip), entryPoint, buffers,
@@ -733,6 +758,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 stencilBack: stencilFace(stencil), stencilReadMask,
                 stencilWriteMask } : undefined,
         });
+        spend(PIPELINES, began);
         cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
             targets: targets.signature,
             stencil, bias, clamp, separate, ccw, masks,
@@ -1982,7 +2008,7 @@ export function createProbeSync(device, compiledModule, width, height,
             setStyles(entry, sampled.refs, 0);
         }
         new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
-        const length = checked(core.compile_shader(tokens.length,
+        const length = checked(compileShader(tokens.length,
             (style ? 0x10000 : 0) | (fog ? 0x20000 : 0)));
         const code = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
         const shared = acquire(code, entry.shared.outputs);
@@ -2035,7 +2061,7 @@ export function createProbeSync(device, compiledModule, width, height,
             throw new TypeError('Expected D3D9 shader DWORDs for the given stage');
         }
         new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
-        const length = core.compile_shader(tokens.length, unsigned(fvf));
+        const length = compileShader(tokens.length, unsigned(fvf));
         const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 43);
         // The live COM device already validated version, token structure and
         // register limits on Create. Keep unsupported bytecode bindable for
@@ -2208,6 +2234,12 @@ export function createProbeSync(device, compiledModule, width, height,
             images.reset(texture, depth);
         },
         ...images.api,
+        /** @param {number} id */
+        takeTexture(id){
+            const began = performance.now();
+            images.api.takeTexture(id);
+            spend(TAKEN, began);
+        },
         /** @param {number} id */
         releaseSurface(id){
             // A texture keeps the underlying image alive even after its
@@ -2504,8 +2536,10 @@ export function createProbeSync(device, compiledModule, width, height,
             {
                 return completed(core.replay_objects(length, objectIds.length));
             }
+            const began = performance.now();
             const result = completed(api === 9 ? core.replay_played(length, objectIds.length)
                 : core.replay_legacy(api, length, objectIds.length));
+            spend(RECORDS, began);
             const undrawn = core.undrawn();
             if (undrawn > 0)
             {
