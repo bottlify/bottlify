@@ -590,7 +590,11 @@ export async function openRunCache(opened = {}){
             served: served.size, asked: { lingered: { ...asked.lingered },
                 byKind: Object.fromEntries(Object.entries(asked.byKind)
                     .map(([kind, one])=>[kind, { ...one }])) }, diskLost, storeLost,
-            persistent, saves: { ...saves } };
+            persistent, saves: { ...saves },
+            // Whose bodies lie where the program's frames belong, by its address, and what keeps
+            // them there.
+            onHomes: keeper.onHomes().map(one=>({ ...one,
+                at: one.at - (pages?.homesAt ?? 0) * 65536 })) };
     };
     /** Whether what the run keeps (`disk: 'kept'`) is the next run's: the store is the disk. */
     const persistent = storeLost === null && store !== null;

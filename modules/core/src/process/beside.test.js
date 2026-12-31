@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { portableOptions, processesBeside, withWorkerImage } from './beside.js';
 import { readImageNow, CapturedProgram } from './image-resources.js';
 import { trackedRun } from '../system/byte-range.fixture.js';
-import { NoRoom } from '@bottlify/cellar';
+import { NoRoom, ThreadRunsOn } from '@bottlify/cellar';
 import { classServers } from './servers.js';
 import { liesIn } from '../system/buffer-now.js';
 
@@ -172,4 +172,89 @@ test('a program ended by its fault is thrown for it once what it started is over
     end();
     await over;
     assert.equal(thrown, fault);
+});
+
+/** What answers to any name with nothing, as a part of the run no step of a test looks at. */
+function silent(own = {}){
+    return new Proxy(own, { get: (target, name)=>(name in target
+        ? /** @type {any} */ (target)[name] : name === 'then' ? undefined : ()=>undefined) });
+}
+
+test('the graphics worker lets go of a child\'s roots once its thread has ended, never of one that'
+    + ' runs on', async t=>{
+    for (const stays of [false, true])
+    {
+        const run = await trackedRun();
+        /** @type {string[]} */
+        const steps = [];
+        /** @type {(value?: unknown) => void} */
+        let threadOver = ()=>{};
+        /** @type {(event: any) => void} */
+        let say = ()=>{};
+        const page = /** @type {any} */ (globalThis);
+        const had = page.Worker;
+        page.Worker = class {
+            /** @param {string} name @param {(event: any) => void} handler */
+            addEventListener(name, handler){
+                say = name === 'message' ? handler : say;
+            }
+
+            postMessage(){}
+
+            terminate(){}
+        };
+        t.after(()=>{
+            page.Worker = had;
+        });
+        const link = silent({ serve: async()=>{}, closed: ()=>true,
+            bell: { memory: { buffer: new SharedArrayBuffer(8), index: 0 } } });
+        const graphics = { call: async(/** @type {string} */ _target,
+            /** @type {string} */ method)=>void steps.push(method) };
+        const deps = {
+            inWorker: ()=>true, across: { value: 0 }, besides: new Set(), serving: new Set(),
+            standingAcross: new Set(), standingBeside: new Set(), accounts: silent(),
+            classTable: silent(), claimHolder: ()=>undefined, dropHolder(){},
+            events: silent(), logSequence: ()=>0, runOptionsNow: ()=>null, sharedSound: ()=>null,
+            current: ()=>null, noteLogSequence(){}, processGone(){}, retire(){},
+            system: silent({ processDirectory: null, windows: null, volume: {}, cursors: silent(),
+                namedObjects: silent() }),
+            runCache: { pageFile: null, join: ()=>({}), across: ()=>({ handlers: {}, end(){} }) },
+            options: { device: { worker: true, link: { link: graphics } },
+                run: Object.assign(run, {
+                    attach: async()=>({ link }),
+                    async end(){
+                        steps.push('end asked');
+                        await new Promise(resolve=>{
+                            threadOver = resolve;
+                        });
+                        if (stays)
+                        {
+                            throw new ThreadRunsOn(10);
+                        }
+                        steps.push('thread over');
+                    },
+                }) },
+        };
+        const { startBeside } = processesBeside(deps);
+        const parent = { readImage: async()=>Uint8Array.of(1),
+            childExited: ()=>steps.push('told') };
+        startBeside(parent, { id: 8, imagePath: 'child.exe', parentId: 4 });
+        const until = async(/** @type {string} */ step)=>{
+            for (let turn = 0; turn < 200 && !steps.includes(step); turn++)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 1));
+            }
+        };
+        await until('client');
+        await new Promise(resolve=>setTimeout(resolve, 5));
+        say({ data: { type: 'failed', message: 'stopped' } });
+        await until('end asked');
+        await new Promise(resolve=>setTimeout(resolve, 5));
+        assert.deepEqual(steps, ['client', 'end asked'], 'its thread may still write its rings');
+        threadOver();
+        await until('told');
+        assert.deepEqual(steps, stays ? ['client', 'end asked', 'told']
+            : ['client', 'end asked', 'thread over', 'forget', 'told']);
+        assert.equal(run.count(), stays ? 1 : 0, 'its link\'s place');
+    }
 });

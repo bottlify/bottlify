@@ -25,6 +25,8 @@ import { isMain, number, option } from '../lib/common.mjs';
 
 const PAGE = 4096;
 const BLOCK = 16384;
+/** The bytes of a block's handle. */
+const HANDLE = 96;
 const MB = 1048576;
 const ATOMS = BLOCK / 16;
 /** Where in a structure its class is named. */
@@ -43,7 +45,9 @@ const quad = (/** @type {Uint32Array} */ words, /** @type {number} */ at)=>
 const mapped = (/** @type {number} */ value)=>value > 0x550000000000 && value < 0x7fffffffffff;
 
 /**
- * The machine a block is of, or null where the 16 KB are no block.
+ * The machine a block is of, or null where the 16 KB are no block. Its count of marks begins at
+ * less than none, down to a thousand of the smallest cells; the full collection that last marked
+ * it is none for a block made since, and those are most of a heap that is let grow.
  *
  * @param {Uint32Array} words
  * @returns {number | null}
@@ -52,7 +56,7 @@ export function machineOf(words){
     const [handle, machine] = [quad(words, 0), quad(words, 1)];
     const cycle = words[8];
     return mapped(handle) && mapped(machine) && machine % 16 === 0
-        && high(words, 3) >>> 25 === 0x7f && cycle > 0 && cycle < MOST_FULLS ? machine : null;
+        && high(words, 3) >>> 26 === 0x3f && cycle < MOST_FULLS ? machine : null;
 }
 
 /** The atoms a block's bitmap from word `from` has set. */
@@ -202,7 +206,7 @@ function readProcess(pid){
         {
             library = from;
         }
-        if (row[4] !== '' || !row[3].startsWith('rw'))
+        if (row[4] !== '' && row[4] !== '[heap]' || !row[3].startsWith('rw'))
         {
             continue;
         }
@@ -227,6 +231,24 @@ function readProcess(pid){
 }
 
 /**
+ * Whether a block's handle names it back. A block given to the allocator keeps its bytes till
+ * another takes them, its handle does not.
+ *
+ * @param {Map<number, Uint32Array>} pages @param {number} handle @param {number} block
+ */
+function isHeld(pages, handle, block){
+    for (let at = handle; at < handle + HANDLE; at += 8)
+    {
+        const words = pages.get(Math.floor(at / PAGE) * PAGE);
+        if (words !== undefined && quad(words, at % PAGE / 8) === block)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * The blocks among a process's pages, by machine.
  *
  * @param {Map<number, Uint32Array>} pages
@@ -237,7 +259,7 @@ export function blocksIn(pages){
     for (const [address, first] of pages)
     {
         const machine = address % BLOCK === 0 ? machineOf(first) : null;
-        if (machine === null)
+        if (machine === null || !isHeld(pages, quad(first, 0), address))
         {
             continue;
         }
