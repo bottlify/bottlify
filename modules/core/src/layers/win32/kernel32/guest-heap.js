@@ -187,6 +187,8 @@ const OWN = GUEST_HEAP;
  * @property {(count?: number) => { owner: any, bytes: number, blocks: number }[]} [owners]
  *     what the live blocks hold by owner, the most first
  * @property {() => void} [giveBackKept]  the frames kept backed for a heap's next blocks
+ * @property {() => Record<string, string | number> | null} [reserve]  what those were worth
+ * @property {() => import('./guest-held.js').Cells} [cells]  what lies in the slabs
  */
 
 /**
@@ -549,6 +551,37 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
         return bytes;
     };
 
+    /**
+     * What lies in the slabs, by bytes: cells the program has, those in the caches, those its
+     * slabs hold free; and how many slabs give out less than a quarter. cold: a report's
+     */
+    const cellsHeld = ()=>{
+        const held = { slabs: 0, bytes: 0, live: 0, cached: 0, free: 0, sparse: 0 };
+        // cold: a report's
+        for (const [hcb, heap] of heaps)
+        {
+            for (let cls = 0; heap.kinds !== 0 && cls < CELL_SIZES.length; cls++)
+            {
+                const cached = memory.readU32(classArea(hcb, cls) + CONTROL.COUNT)
+                    * CELL_SIZES[cls];
+                held.cached += cached;
+                held.live -= cached;
+                for (let slab = rows.first(rows.kindOf(heap.kinds, cls)); slab !== 0;
+                    slab = rows.get(slab + ROW.OWN_AFTER))
+                {
+                    const cells = rows.get(slab + ROW.CELLS);
+                    const out = rows.get(slab + ROW.NEXT) - rows.get(slab + ROW.FREED);
+                    held.slabs++;
+                    held.bytes += SLAB;
+                    held.live += out * CELL_SIZES[cls];
+                    held.free += (cells - out) * CELL_SIZES[cls];
+                    held.sparse += out * 4 < cells ? 1 : 0;
+                }
+            }
+        }
+        return held;
+    };
+
     /** What `whyHanded` found the size of. */
     let handedBytes = 0;
     const guestHeap = {
@@ -716,6 +749,8 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
                     refills: counts.refills, drains: counts.drains }),
                 owners: count=>allocator.owners?.(count) ?? [],
                 giveBackKept: ()=>allocator.giveBackKept?.(),
+                reserve: ()=>allocator.reserve?.() ?? null,
+                cells: ()=>cellsHeld(),
             };
         },
 
@@ -728,6 +763,8 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
         placement(){
             return ensure() ? { dirBase, dirSpan, directory, classMap } : null;
         },
+
+        cells: ()=>cellsHeld(),
 
         diagnostics(){
             let cached = 0;

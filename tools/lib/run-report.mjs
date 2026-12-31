@@ -872,9 +872,18 @@ export function describeGuestHeld(held){
         return 'the program\'s memory by owner: not measured';
     }
     const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
-    const kinds = [...Object.entries(held.kinds), ['held for no block', held.slack]];
+    const reserve = held.reserve ?? 0;
+    const kinds = [...Object.entries(held.kinds), ['held for no block', held.slack - reserve],
+        ...reserve > 0 ? [['freed, kept for the next blocks', reserve]] : []];
+    const { cells } = held;
+    const small = cells ? `; the guest heap's ${cells.slabs} slabs: ${mb(cells.live)} live, ${
+        mb(cells.cached)} in its caches, ${mb(cells.free)} free, ${
+        mb(cells.bytes - cells.live - cells.cached - cells.free)} no cell's, ${
+        cells.sparse} slabs less than a quarter live` : '';
+    const within = held.asked === undefined ? ''
+        : `; the heaps' blocks were asked for as ${mb(held.asked)}${small}`;
     return `the program's memory by owner: ${mb(held.bytes)}; ${kinds.sort((a, b)=>b[1] - a[1])
-        .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}; the largest ${held.areas
+        .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}${within}; the largest ${held.areas
         .map((/** @type {any} */ one)=>`${one.what} at 0x${one.at.toString(16)} ${mb(one.held)
         } of ${mb(one.bytes)}`).join(', ')}`;
 }

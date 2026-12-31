@@ -2248,7 +2248,11 @@ export function createWin32Module(){
                 diagnostics: ()=>allocator.diagnostics(),
                 /** Whose the pages of the program's memory are (`guest-held.js`). */
                 heldBy: ()=>guestHeld({ regions: memory.list(), inMemory: memory.inMemory,
-                    blockAbove: address=>allocator.blockAbove(address) }),
+                    blockAbove: address=>allocator.blockAbove(address),
+                    reserve: (allocator.reserve?.()?.now ?? 0) * 0x10000,
+                    cells: allocator.cells?.() ?? null }),
+                /** What the frames kept for the next blocks were worth (`heap-reserve.js`). */
+                reserve: ()=>allocator.reserve?.() ?? null,
                 // Where the arena has never been handed out: the memory above
                 // it is still zero, for a process that takes this one's memory.
                 handedTo: ()=>allocator.handedTo(),
@@ -8262,6 +8266,7 @@ export function createWin32Module(){
                     heap: current ? current.heap().diagnostics() : null,
                     heapHanded: current ? current.heapHanded() : null,
                     fileReads: current ? current.fileReads() : null,
+                    heapReserve: current ? current.heap().reserve() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
                     exitCode: current ? current.exitCode() : null,

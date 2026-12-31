@@ -19,6 +19,7 @@
  * about.
  */
 
+import { createHeapReserve } from './heap-reserve.js';
 import { NumberQueue } from '../../../system/number-queue.js';
 import { countOf, pointerArg, sizeOf, wholeAddress } from '../common/pointers.js';
 import { createGlobalMemory, MOVEABLE_USER_FLAGS } from './moveable.js';
@@ -1007,6 +1008,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
      * reservation finds its frames as before. By number, the address over FRAME: 31 bits.
      */
     const kept = new NumberQueue(run);
+    const reserve = createHeapReserve();
+    /** Whole milliseconds, a kept frame's moment. */
+    const moment = ()=>Math.floor(performance.now());
     // Frames given back, neighbours together: one `unback` a run, not one a frame.
     let runFrom = 0;
     let runTo = 0;
@@ -1036,8 +1040,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         for (let looks = Math.min(most, kept.size - bound); looks > 0; looks--)
         {
             const frame = kept.shift() * FRAME;
-            if (!isRead(frame, frame + FRAME) || !kept.add(frame / FRAME))
+            if (!isRead(frame, frame + FRAME) || !kept.add(frame / FRAME, moment()))
             {
+                reserve.gave();
                 giveFrame(frame);
             }
         }
@@ -1057,7 +1062,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         owing = true;
         for (let frame = from; frame < to; frame += FRAME)
         {
-            if (isRead(frame, frame + FRAME) && kept.add(frame / FRAME))
+            if (isRead(frame, frame + FRAME) && kept.add(frame / FRAME, moment()))
             {
                 putOff++;
             }
@@ -1078,7 +1083,15 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     const takeKept = (start, end, reuse, own)=>{
         for (let frame = start - start % FRAME; frame < end; frame += FRAME)
         {
-            if (!kept.delete(frame / FRAME) || (reuse && clean?.(frame, FRAME)))
+            const later = kept.addedAfter(frame / FRAME);
+            if (later < 0)
+            {
+                continue;
+            }
+            reuse ? reserve.used(later, moment() - kept.momentOf(frame / FRAME))
+                : reserve.gaveWay();
+            kept.delete(frame / FRAME);
+            if (reuse && clean?.(frame, FRAME))
             {
                 continue;
             }
@@ -1148,13 +1161,15 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             const to = high > spanEnd ? high - FRAME : high;
             if (to > from && ofHeap(owner) && keep > 0)
             {
+                const now = moment();
                 for (let frame = from; frame < to; frame += FRAME)
                 {
-                    if (!kept.add(frame / FRAME))
+                    if (!kept.add(frame / FRAME, now))
                     {
                         giveFrame(frame);
                     }
                 }
+                reserve.kept((to - from) / FRAME, kept.size);
                 keepTo(keptMost(), (to - from) / FRAME + LOOKED_AT);
             }
             else if (to > from)
@@ -1332,6 +1347,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
 
         /** Gives back every frame kept for a heap's next blocks: HeapCompact, HeapDestroy. */
         giveBackKept: ()=>keepTo(0),
+
+        /** What the kept frames were worth (`heap-reserve.js`). */
+        reserve: ()=>reserve.diagnostics(kept.size),
 
         /**
          * The live block an address falls inside, rather than the one it

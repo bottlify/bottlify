@@ -83,3 +83,17 @@ test('a number the run has no room for is not kept, nor waited for', ()=>{
     assert.equal(queue.shift(), 0);
     assert.deepEqual(asked.map(({ wait })=>wait), [false]);
 });
+
+test('how many came after a number, those gone since too, and the moment it came with', ()=>{
+    const queue = new NumberQueue(undefined);
+    queue.add(7, 100);
+    queue.add(8, 110);
+    queue.add(9);
+    queue.add(7, 500);
+    assert.deepEqual([7, 8, 9, 10].map(one=>queue.addedAfter(one)), [2, 1, 0, -1]);
+    queue.delete(8);
+    assert.deepEqual([queue.addedAfter(7), queue.momentOf(7), queue.momentOf(9)], [2, 100, 0]);
+    queue.delete(7);
+    queue.add(7, 900);
+    assert.deepEqual([queue.addedAfter(7), queue.addedAfter(9), queue.momentOf(7)], [0, 1, 900]);
+});

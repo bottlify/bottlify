@@ -21,7 +21,7 @@ test('the pages of the program\'s memory by whose they are: a reservation holds 
     const small = heap.allocate(256, { owner: null });
     const backed = new Set([1, 2, 3, reserved / F, reserved / F + 1,
         ...[0, 1, 2, 3].map(k=>large / F + k), Math.floor(small / F), 79]);
-    const held = guestHeld({
+    const held = guestHeld({ reserve: F, cells: null,
         regions: [{ name: 'game.exe', base: F, size: 3 * F, kind: 'image' },
             { name: 'heap', base, size: 64 * F, kind: 'arena' },
             { name: 'alias', base: F, size: 3 * F, kind: 'reserved' }],
@@ -32,6 +32,7 @@ test('the pages of the program\'s memory by whose they are: a reservation holds 
         { image: 3 * F, views: 2 * F, heaps: 4 * F, 'the engine': 256 });
     assert.equal(held.bytes, backed.size * F);
     assert.equal(held.slack, 2 * F - 256);
+    assert.deepEqual([held.asked, held.reserve, held.cells], [4 * F, F, null]);
     assert.deepEqual(held.areas.map(({ what, at, held: bytes })=>[what, at, bytes]).slice(0, 3),
         [['heaps', large, 4 * F], ['game.exe', F, 3 * F], ['views', reserved, 2 * F]]);
     assert.equal(held.areas.find(({ what })=>what === 'views')?.bytes, 16 * F, 'as reserved');
