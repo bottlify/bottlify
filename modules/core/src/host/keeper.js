@@ -262,7 +262,7 @@ export function serveKeeper(port, options = {}){
                 const table = program()?.table(/** @type {string} */ (args[0]),
                     /** @type {string} */ (args[1]));
                 return table
-                    ? { columns: table.columns, rows: table.all(),
+                    ? { columns: [...table.columns], rows: table.all(),
                         written: table.written(), used: table.used() }
                     : null;
             }
@@ -442,9 +442,9 @@ export function serveKeeper(port, options = {}){
         join,
         attach,
         process,
-        /** A read made on this thread, its answer the asker's own.
+        /** A read made on this thread, of tables alone: each answer is made for its asker.
          * @param {string} name @param {unknown[]} args */
-        read: (name, args)=>structuredClone(linkable(answerStanding(name, args))),
+        read: (name, args)=>linkable(answerStanding(name, args)),
         close(){
             state.closed = true;
             attached?.();

@@ -111,8 +111,8 @@ flowchart LR
   the first, travels as offsets over both links. Readers use the run's current buffer and
   retain the dictionary's WebAssembly.Memory across growth. A process in a worker of its own hands
   over where its tables lie the same way as its machine is built, and takes them back before it
-  goes, so a view that follows a run asks nothing of the program's thread. Startup waits until the keeper
-  accepts the first journal. Subsequent reads follow replacements on the same link.
+  goes, so a view that follows a run asks nothing of the program's thread. The page keeps where the journal
+  lies and hands it to the keeper as that opens; replacements follow on the same link.
 - **Engine ⇄ graphics.** Each Direct3D 7, 8, 9, 10 (with 11, which shares its device) and OpenGL
   root has two rings in shared memory of its own, one each way (`remote/ring.js`). Calls are
   written into the ring as they are made, a batch a record, and read there by the graphics thread;

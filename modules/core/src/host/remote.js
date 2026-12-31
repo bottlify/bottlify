@@ -325,32 +325,35 @@ export async function createRemoteApp(wiring){
      * @type {ReturnType<typeof openKeeper> | null}
      */
     let keeper = null;
-    /** What it is handed as it opens: its end of the link, the block, the processes' tables. */
-    /** @type {any} */
-    let keeperEnd = null;
+    /** What it is handed as it opens: both ends of its link, the block, the processes' tables. */
+    /** @type {{ a: any, b: any } | null} */
+    let keeperEnds = null;
     /** @type {unknown[] | null} */
     let block = null;
     /** @type {Map<number, unknown>} */
     const tables = new Map();
-    /** The keeper opened, over what the run is by now. */
+    /** The keeper opened, and its link, over what the run is by now. */
     const openLog = ()=>{
+        if (keeperLink !== null || keeperEnds === null || keeperGone)
+        {
+            return;
+        }
         keeper ??= openKeeper(givenKeeper, e=>{
             keeperGone = true;
             keeperLink?.close();
             pageLoss('the log keeper failed')(e?.message ?? e);
         });
-        if (keeperEnd === null || block === null || !keeperLink)
-        {
-            return;
-        }
-        keeper.join(keeperEnd);
-        keeperEnd = null;
+        keeper.join(keeperEnds.b);
+        const side = linkSide({ handlers: {}, lost: pageLoss('the log keeper\'s link') });
+        const link = side.open(openLink(keeperEnds.a, side.handlers));
+        link.serve().catch(pageLoss('the log keeper\'s link stopped'));
+        keeperLink = link;
         const failed = pageLoss('the log keeper took no block');
-        keeperLink.call('keeper', 'attach', block).catch(failed);
+        block && link.call('keeper', 'attach', block).catch(failed);
         // cold: once a run.
         for (const handed of tables)
         {
-            keeperLink.call('keeper', 'process', handed).catch(failed);
+            link.call('keeper', 'process', handed).catch(failed);
         }
     };
 
@@ -360,9 +363,9 @@ export async function createRemoteApp(wiring){
      * @returns {Promise<any>}
      */
     const ask = (name, args = [])=>new Promise((resolve, reject)=>{
-        if (gone || keeperGone || !keeperLink)
+        if (gone)
         {
-            reject(gone ? refused(`log.${name}`) : new Error(`${name}: the keeper is gone`));
+            reject(refused(`log.${name}`));
             return;
         }
         if (!JOURNAL_READS.has(name))
@@ -371,6 +374,11 @@ export async function createRemoteApp(wiring){
             return;
         }
         openLog();
+        if (keeperGone || keeperLink === null)
+        {
+            reject(new Error(`${name}: the keeper is gone`));
+            return;
+        }
         keeperLink.call('keeper', 'request', [name, args]).then(resolve, e=>reject(keeperGone
             ? new Error(`${name}: the log keeper was disposed`) : e));
     });
@@ -435,20 +443,13 @@ export async function createRemoteApp(wiring){
                 } }) : null;
             // The first journal can already be waiting when the page begins serving.
             keeperLink?.close();
-            const keeperSide = linkSide({ handlers: {}, lost: pageLoss('the log keeper\'s link') });
-            const toKeeper = keeperSide.open(openLink(message.keeper.a, keeperSide.handlers));
-            toKeeper.serve().catch(pageLoss('the log keeper\'s link stopped'));
-            keeperLink = toKeeper;
-            keeperEnd = message.keeper.b;
+            keeperLink = null;
+            keeperEnds = message.keeper;
             block = null;
             // cold: once a run.
             tables.clear();
             /** @param {unknown} places @param {number} base */
             const journal = async(places, base)=>{
-                if (keeperGone)
-                {
-                    throw new Error('the log keeper is gone');
-                }
                 latestLog = journalPlaces(places, message.end.memory);
                 near.attach(places, base, message.end.memory);
                 if (block !== null)
@@ -458,24 +459,14 @@ export async function createRemoteApp(wiring){
                     openLog();
                 }
                 block = [places, base, message.sleeps];
-                if (keeperEnd === null)
-                {
-                    await toKeeper.call('keeper', 'attach', block);
-                }
-                else if (keeper !== null)
-                {
-                    openLog();
-                }
+                keeperGone || await keeperLink?.call('keeper', 'attach', block);
             };
             /** @param {number} id @param {unknown} places  null as it goes */
             const process = async(id, places)=>{
                 // cold: as a process comes or goes.
                 places ? tables.set(id, places) : tables.delete(id);
                 near.process(id, places, message.end.memory);
-                if (keeperEnd === null)
-                {
-                    await toKeeper.call('keeper', 'process', [id, places]);
-                }
+                keeperGone || await keeperLink?.call('keeper', 'process', [id, places]);
             };
             pageLink?.close();
             const link = openPageEnd(message.end, told, pageLoss('the engine link'), journal,
@@ -545,7 +536,7 @@ export async function createRemoteApp(wiring){
             keeperLink?.close();
             keeper?.close();
             near.close();
-            keeperEnd = block = null;
+            keeperEnds = block = null;
             // cold: once a run.
             tables.clear();
             pageLink = null;
