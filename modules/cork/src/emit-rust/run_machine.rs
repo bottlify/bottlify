@@ -96,6 +96,9 @@ pub struct Machine {
     pub hot_counts: *mut u8,
     pub hot_mask: u32,
     pub hot_threshold: u32,
+    /// One jump in so many is counted, a power of two less one, and the jumps so far.
+    pub hot_between: u32,
+    pub jumps: u32,
     /// The ring of recent starts, its next index past it and the instructions `enter` retired.
     pub starts: *mut u32,
     pub trap_port: u32,
@@ -161,7 +164,7 @@ static mut MACHINE: Machine = Machine {
     code_ranges: core::ptr::null(), regs: core::ptr::null_mut(), eip: core::ptr::null_mut(),
     eflags: core::ptr::null_mut(), fs_base: core::ptr::null(), gs_base: core::ptr::null(),
     hash: core::ptr::null(), hash_shift: 0, low_hash: core::ptr::null(),
-    hot_counts: core::ptr::null_mut(), hot_mask: 0, hot_threshold: 0,
+    hot_counts: core::ptr::null_mut(), hot_mask: 0, hot_threshold: 0, hot_between: 0, jumps: 0,
     starts: core::ptr::null_mut(), trap_port: 0, park: 0, counter: core::ptr::null_mut(),
     work: core::ptr::null_mut(), tsc: core::ptr::null(), lock_word: core::ptr::null_mut(),
     atomic: false, space: 1 << 32, code_base: 0, float: Float {
@@ -683,7 +686,10 @@ pub unsafe extern "C" fn configure(ram: Place, page_flags: Place, code_ranges: P
     m.fs_base = fs_base as _;
     m.hot_counts = area as _;
     m.hot_mask = hot_slots - 1;
-    m.hot_threshold = threshold;
+    // A count is a byte, and its last power of two 128: past it one jump stands for several.
+    let every = threshold.div_ceil(128).next_power_of_two();
+    m.hot_threshold = threshold / every;
+    m.hot_between = every - 1;
     m.starts = (area + hot_slots as usize) as _;
     m.trap_port = port;
     m.park = park;

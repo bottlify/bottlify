@@ -215,8 +215,8 @@ export function engineContractProblem(engineModule, url){
  *     emitter loaded, on the workers and on the threads that run the program. Default false; a
  *     page's run is given 'alone' (`process/cork-emitter.js`).
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
- *     address is a region candidate (the cork host's count), 128 at most: past it no count
- *     of a byte reaches it. Default 64.
+ *     address is a region candidate (the cork host's count). Past 128, which a count of a byte
+ *     still tells, one jump in 2, 4 or more is counted and stands for them all. Default 64.
  * @property {number} [moduleBytes]  What the process keeps for a wasm module beside its bytes:
  *     regions are cut out of a stored batch until the cuts, each with this, have cost its wasm;
  *     then the batch is taken whole. Default 16384.
