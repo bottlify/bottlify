@@ -45,6 +45,17 @@ export const STASH_BYTES = RESERVED_MOST;
  */
 const LEAVING_BYTES = 16 << 20;
 
+/**
+ * The part of the stash kept for claims made inside an open record. What was lent and not sent by
+ * then cannot be read before the record ends, and a stash full of other copies has no room for it:
+ * the write went over bytes nobody had read. So no record opens with more unsent than this holds
+ * (`mustSend`), and a claim in one that finds no room has this for the unsent.
+ */
+const KEPT_PART = 1/8;
+/** The most a copy takes of a room given back whole: a block twice its length, of a grain at least
+ * (Cellar's `buddy.js`). @param {number} length */
+const roomAtMost = length=>2 * length + 512;
+
 /** The frames of 4 GiB, which a space has unless it reaches past them. */
 export const LOW_FRAMES = 0x10000;
 const FRAME_BYTES = 0x10000;
@@ -273,6 +284,10 @@ export function placeLending(run, stash = reservedOf(run)){
  *     with a lend: one load, nothing claimed
  * @property {(slot: number) => boolean} readsInPlace  whether a lend still reads its range
  *     where it lies (not stashed, not done): one load
+ * @property {() => boolean} keepRoom  takes the room kept for claims inside a record, as a root
+ *     opens: its number is a lend's, and those after it are not to depend on when it is taken
+ * @property {() => boolean} mustSend  asked as a record opens: whether what is not sent has to
+ *     go first, as a claim inside the record might find no room for its copy (`KEPT_PART`)
  * @property {() => boolean} unsent
  *     whether anything was lent since the last `sent`: the sooner the played
  *     side has it, the likelier it is read before a claim
@@ -359,6 +374,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             frames + frameCount * entryBytes), frames, entryBytes, frameCount);
     /** The lends made since the last `sent`, kept from batch to batch. */
     const unsent = new NumberList();
+    /** The most room copies of those take, and the room kept for them, null while it is given up. */
+    let unsentRoom = 0;
+    const keptBytes = Math.floor(lending.stash * KEPT_PART);
+    /** @type {Uint8Array | null} */
+    let kept = null;
     /**
      * Set as this side ends. The played side then gives the lending back to the run, and its
      * words are somebody else's: nothing here reads them any more.
@@ -366,10 +386,16 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     let closed = false;
     /** The figures as they stood at the end. @type {Record<string, any> | null} */
     let atEnd = null;
-    const figures = ()=>({ ...lender.figures(), ...refusals, ...forRoom,
+    const figures = ()=>({ ...lendsMade(), ...refusals, ...forRoom,
         // Blocks let go of that wait for their reads: the program's heap counts them full.
-        blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
+        keptUsed, blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
         longWaits: watch?.figures() ?? 'not measured' });
+    /** Cellar's own, less the room kept, which it counts for a lend. */
+    const lendsMade = ()=>{
+        const made = lender.figures();
+        return { ...made, lent: made.lent - keptTaken,
+            outstanding: made.outstanding - (kept === null ? 0 : 1) };
+    };
     /** What each slot's lend was lent as, for the waits' count by kind. @type {string[]} */
     const kinds = new Array(LEND_SLOTS).fill('other');
     /** Each slot's last lend, and its bytes. */
@@ -390,7 +416,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
         }
         // Room taken at a lend made ahead, for a copy not made yet, and what copies round up to.
-        const taken = lending.stash - lender.figures().stashFree
+        const taken = lending.stash - lender.figures().stashFree - (kept?.length ?? 0)
             - Object.values(by).reduce((sum, bytes)=>sum + bytes, 0);
         return taken > 0 ? { ...by, 'held for a copy not made': taken } : by;
     };
@@ -490,6 +516,39 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         }
         return false;
     };
+    /**
+     * Every lend not sent copied, into the room kept for them: all of them, the oldest first, as
+     * no other copy is to have it before.
+     */
+    const copyUnsent = ()=>{
+        if (kept !== null)
+        {
+            lender.dropRoom(kept);
+            kept = null;
+            keptUsed++;
+        }
+        for (let k = 0; k < unsent.length; k++)
+        {
+            const lend = unsent.at(k);
+            if (lender.readsInPlace(lend))
+            {
+                const slot = lend % LEND_SLOTS;
+                eachRun(starts[slot], lengths[slot], stashRun);
+            }
+        }
+    };
+    /** Takes that room, where it is not held. Whether it is. */
+    const keepRoom = ()=>{
+        if (kept === null)
+        {
+            kept = lender.takeRoom(keptBytes);
+            keptTaken += kept === null ? 0 : 1;
+        }
+        return kept !== null;
+    };
+    /** How often it was given up for them, and taken. */
+    let keptUsed = 0;
+    let keptTaken = 0;
     /** The range `claimWaiting` claims, which makes no closure of a claim. */
     let waitedAt = 0;
     let waitedFor = 0;
@@ -511,6 +570,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                     owes = true;
                     return true;
                 }
+                copyUnsent();
+            }
+            if (unsent.length > 0 && recordOpen() && unsentOver(place, length))
+            {
+                // Lent by this very record, past what is kept.
                 lost(`a claim of ${length} bytes inside an open record: a lend not sent`
                     + ' found no room in the stash for its copy, and is written under');
                 safe = false;
@@ -698,6 +762,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             lengths[lend % LEND_SLOTS] = length;
             starts[lend % LEND_SLOTS] = address;
             unsent.push(lend);
+            unsentRoom += stashed ? 0 : roomAtMost(length);
             if (lendTally.on)
             {
                 lendTally.lent(lender, lend, address, length, kind);
@@ -738,9 +803,18 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         },
         settled: slot=>closed || lender.settled(slot),
         readsInPlace: slot=>!closed && lender.readsInPlace(slot),
+        keepRoom,
+        mustSend(){
+            if (closed || unsentRoom === 0)
+            {
+                return false;
+            }
+            return !keepRoom() || unsentRoom > keptBytes;
+        },
         unsent: ()=>unsent.length > 0,
         sent(){
             unsent.clear();
+            unsentRoom = 0;
             reader.look?.();
             heard = true;
         },
@@ -794,6 +868,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             if (!closed)
             {
                 closed = true;
+                kept === null || lender.dropRoom(kept);
+                kept = null;
                 outside(closeWaiting);
                 giveRead();
                 // The rings close after this one: until then the place is the lending's.

@@ -945,6 +945,139 @@ test('a heap that asks inside a record waits for the blocks whose lends are sent
         sent.called(WAIT.NONE, 'Reset');
     });
 
+/**
+ * A sender that lends from a RAM of its own, its batches sent when it says, and the played side
+ * that has read nothing yet: `play` reads every lend a batch sent, in the order made.
+ *
+ * @param {import('node:test').TestContext} t @param {number} ramBytes
+ */
+async function lendingSender(t, ramBytes){
+    const rings = ownRings();
+    const { run, ram, lending, borrowing, placed } = await lendingOver(ramBytes);
+    /** @type {string[]} */
+    const lost = [];
+    /** What each lend's bytes were as it was made. @type {{ lend: number, bytes: Buffer }[]} */
+    const made = [];
+    let sentTo = 0;
+    const wrong = { reads: 0, bytes: 0 };
+    const calls = openRingIn(rings.calls, ()=>{
+        sentTo = made.length;
+    });
+    const play = ()=>{
+        calls.drain();
+        for (const { lend, bytes } of made.splice(0, sentTo))
+        {
+            const read = new Uint8Array(bytes.length);
+            assert.equal(borrower.lends.copyInto(lend, read), true, 'there to be read');
+            wrong.reads++;
+            wrong.bytes += bytes.equals(read) ? 0 : 1;
+        }
+        sentTo = 0;
+    };
+    const sending = createSender({ rings, serve: false, later: ()=>{}, now: ()=>0,
+        on: { divergence: (/** @type {any} */ _api, /** @type {string} */ detail)=>
+            lost.push(detail) },
+        // A wait of this thread is the other's time: it plays what it was sent.
+        outside: wait=>{
+            play();
+            return wait();
+        },
+        lending: { lending, identity: run.identity, ramAt: ram.byteOffset,
+            ramBytes: ram.length } });
+    const lender = /** @type {import('./lending.js').Lender} */ (sending.lender);
+    const borrower = createBorrower(lending, placed, borrowing);
+    t.after(()=>{
+        sending.close();
+        borrower.close();
+        run.close();
+    });
+    /** A record that lends `length` bytes. @param {number} address @param {number} length @param {() => void} [inside] */
+    const record = (address, length, inside)=>{
+        sending.writing();
+        inside?.();
+        if (length > 0)
+        {
+            const lend = lender.lend(address, length, 'texels');
+            assert.ok(lend >= 0, lender.whyRefused());
+            made.push({ lend, bytes: Buffer.from(ram.subarray(address, address + length)) });
+        }
+        sending.writer.u8(1);
+        sending.called(WAIT.NONE, 'Call');
+    };
+    return { ram, sending, lender, record, play, lost, wrong };
+}
+
+test('a call that writes over what an earlier one lent and the batch has not sent leaves the old'
+    + ' bytes to be read, the stash full of copies', async t=>{
+    const { ram, lender, sending, record, play, lost, wrong }
+        = await lendingSender(t, 40 << 20);
+    ram.forEach((_, at)=>{
+        ram[at] = at * 7 >> 8;
+    });
+    record(1 << 20, 153600);
+    assert.equal(lender.unsent(), false, 'the first batch goes at once');
+    // Copies fill the stash, as much of it as a claim gets, and none of them is read.
+    for (let at = 2 << 20; at < 20 << 20; at += 1 << 18)
+    {
+        const lend = lender.lend(at, 1 << 18, 'texels', false, true);
+        if (lend < 0)
+        {
+            break;
+        }
+    }
+    record(24 << 20, 153600);
+    record(25 << 20, 153600);
+    // UpdateTexture and the like: the device writes the guest's memory inside its own call.
+    record(0, 0, ()=>{
+        assert.equal(lender.claim(24 << 20, 153600), true, 'safe to write over');
+        ram.fill(0xee, 24 << 20, (24 << 20) + 153600);
+    });
+    sending.flush();
+    play();
+    assert.deepEqual(lost, []);
+    assert.deepEqual(wrong, { reads: 3, bytes: 0 });
+});
+
+test('whatever is lent, claimed inside a record and written over, every lend is read as it was,'
+    + ' by seeds', async t=>{
+    for (let seed = 1; seed <= 6; seed++)
+    {
+        const { ram, lender, sending, record, play, lost, wrong }
+            = await lendingSender(t, 32 << 20);
+        let state = seed * 2654435761 >>> 0;
+        /** @param {number} below */
+        const pick = below=>{
+            state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 >>> 0;
+            return ((state ^ state >>> 13) >>> 0) % below;
+        };
+        for (let k = 0; k < 1500; k++)
+        {
+            const length = 1 + pick(pick(4) === 0 ? 1 << 20 : 200_000);
+            const address = pick(ram.length - length);
+            const over = 1 + pick(300_000);
+            const from = pick(ram.length - over);
+            record(address, pick(5) === 0 ? 0 : length, pick(3) === 0 ? ()=>{
+                assert.equal(lender.claim(from, over), true, `seed ${seed}, call ${k}`);
+                ram.fill(k, from, from + over);
+            } : undefined);
+            if (pick(40) === 0)
+            {
+                sending.flush();
+            }
+            if (pick(150) === 0)
+            {
+                play();
+            }
+        }
+        sending.flush();
+        play();
+        assert.deepEqual(lost, [], `seed ${seed}`);
+        assert.ok(wrong.reads > 800, `${wrong.reads} read`);
+        assert.equal(wrong.bytes, 0, `seed ${seed}: lends read with bytes written since`);
+        assert.ok(lender.diagnostics().roomless > 0, 'the stash was full');
+    }
+});
+
 test('a process that ends waits until its last batch is played, and no longer than its limit',
     async()=>{
         for (const plays of [true, false])

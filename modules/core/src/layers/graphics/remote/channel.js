@@ -255,6 +255,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         },
         clock: shared,
         recordOpen: ()=>open > 0 });
+    lender?.keepRoom();
     /**
      * The calls the program's thread waited on the played side for, by name:
      * how many, and the milliseconds from the call to its answer -- what turns
@@ -1136,6 +1137,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 grownTo = 0;
                 flush();
                 out.grew(grownAt, length);
+            }
+            if (open === 0 && lender?.mustSend())
+            {
+                flush();
             }
             if (open === 0 && lender && lender.leaving() > 0)
             {
