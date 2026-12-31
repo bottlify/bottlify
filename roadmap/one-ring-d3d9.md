@@ -124,7 +124,11 @@ None may lengthen the engine's list of files (`tools/checks/thread-loads-baselin
    engine's device. They need no lend; the target's mark is the ring's place at its last draw, kept
    by the routine in the surface's block. Not written is both: no lock since (a mark in the buffer's
    block) and no page of it written, as a program may write through a pointer it kept. How many of
-   the 65 % this takes in is to be counted: a game that appends before every draw gains nothing.
+   the 65 % this takes in was counted on 8e349f9 (the same game in a fight, 20 s, one run, by the
+   JavaScript | Rust player): neither locked nor written since the last draw from them are 69.1 |
+   64.4 % of the draws - with no buffer that can be written 33.8 | 33.9, indices 22.9 | 19.7, both
+   8.5 | 7.4, vertices 3.9 | 3.4. **Two thirds, not one.** Of the draws with both written a third
+   is untouched: a lock counts for the whole buffer, so by its range there may be more.
 4. **The range as a record, storages by the worker's place.** The most of the draws, so the main
    step. What waits for the worker is bounded as the stash is, 16 MB or a share of the bottle if that
    is less: an Unlock or a DISCARD past it waits until there is room for its own bytes, not until all
