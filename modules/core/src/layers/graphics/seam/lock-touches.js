@@ -55,8 +55,9 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
         }
         return kind;
     };
-    /** @param {any} surface  a target @param {Rows} rows @param {Kind} kind */
-    const watch = (surface, rows, kind)=>{
+    /** @param {NonNullable<typeof memory.watchPages>} watchPages @param {any} surface  a target
+     * @param {Rows} rows @param {Kind} kind */
+    const watch = (watchPages, surface, rows, kind)=>{
         /** @type {{ desc?: any }} */
         const held = {};
         surface.GetDesc(held);
@@ -81,7 +82,7 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
             }
             return some;
         };
-        const hold = memory.watchPages(from, length, {
+        const hold = watchPages(from, length, {
             reads: (/** @type {number} */ address, /** @type {number} */ bytes)=>(!over
                 && reach(address, bytes, false) ? 1 : -1),
             kindOf: ()=>'a locked target, watched',
@@ -156,7 +157,7 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
                 miss('of a target, no pages to watch here');
                 return;
             }
-            watch(surface, rows, kindOf(surface, flags));
+            watch(memory.watchPages, surface, rows, kindOf(surface, flags));
         },
         /** @param {any} surface  one whose lock ends */
         unlocked(surface){

@@ -113,8 +113,12 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         before(address, length);
         release(address, length);
     };
-    /** Who holds pages, each once: asked of every page a write or a store reaches, so walked by
-     * number, as a walk of a set makes its iterator, and from the last: one may close under it. @type {PageReader[]} */
+    /**
+     * Who holds pages, each once: asked of every page a write or a store reaches. Walked by number,
+     * as a walk of a set makes its iterator, and from the last, as one may go while it is walked.
+     *
+     * @type {PageReader[]}
+     */
     const readers = [];
     /** The ranges closed and not looked at since, from `head` to `tail`: one list kept, as a
      * list cut is made again to grow. @type {(Hold | null)[]} */
