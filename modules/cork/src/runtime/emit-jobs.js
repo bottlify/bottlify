@@ -379,10 +379,12 @@ class Emission {
         {
             return null;
         }
-        // Written since: the JavaScript may have the bytes as they were then (`over`).
+        // Written since, or its page gone to the page file: where the JavaScript formed it too it
+        // has the bytes as they were then (`over.formed`).
         const same = job.high === undefined ? region.hash === job.hash
             : region.high === job.high && region.low === job.low;
-        return same ? emitFormed(context, this.told) : over === undefined ? 'changed' : null;
+        return same ? emitFormed(context, this.told)
+            : over?.formed === undefined ? 'changed' : null;
     }
 }
 
