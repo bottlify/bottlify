@@ -10,6 +10,8 @@
  * it took, and of a run its objects found, its calls made and the rest, which is the recording
  * of it for the graphics worker. Off, it costs a look at `on`. One for the thread, whatever
  * devices there are, so that its parts are of the same runs.
+ *
+ * cold: works only while the switch is on, for a report.
  */
 
 import { countCalls } from '../d3d8/commands.js';

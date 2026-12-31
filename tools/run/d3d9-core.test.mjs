@@ -1410,17 +1410,23 @@ test('indexed ranges include each SIMD lane and scalar tail, excluding neighbour
             assert.equal(core.unlock(id), 0);
             log.length = 0;
         }
-        for (let i = 1; i <= 18; i++)
+        /** How many indices the draw has. */
+        const drawn = ()=>{
+            assert.equal(send(core, [indexed]), 1);
+            return /** @type {any[]} */ (log).find(c=>c[0] === 'draw')[6];
+        };
+        // Before the first vertex, and past the last: its triangle is left out, wherever it is.
+        for (const outside of [1, 5])
         {
-            // Every other index names a vertex before the first, or past the last: one that
-            // does not has the draw made.
-            for (const [others, inside] of [[1, 2], [5, 4]])
+            for (let i = 1; i <= 18; i++)
             {
-                update(i, inside, others);
-                assert.equal(send(core, [indexed]), 1);
-                update(i, others, others);
-                assert.equal(send(core, [indexed]), -1);
-                assert.deepEqual(log, []);
+                update(i, outside);
+                assert.equal(drawn(), 15, `index ${i} of ${outside}`);
+            }
+            for (const beside of [0, 19])
+            {
+                update(beside, outside);
+                assert.equal(drawn(), 18, `index ${beside}, which is not read`);
             }
         }
         update(2, 2);
