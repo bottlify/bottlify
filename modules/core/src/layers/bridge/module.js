@@ -1392,6 +1392,9 @@ export function createBridgeModule(){
                  * @param {string[]} names @returns {string[]} the functions kept out
                  */
                 skipInRing: names=>live() ? state.dispatcher.skipInRing(names) : [],
+                /** How often each function was called (`app.debug.work`). */
+                // cold: as frames stop.
+                called: ()=>live() ? state.dispatcher.called() : [],
                 /** @param {number} address */
                 symbolize: address=>live() ? state.dispatcher.symbolize(address) : null,
 

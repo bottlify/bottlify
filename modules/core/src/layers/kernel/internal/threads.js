@@ -4562,6 +4562,13 @@ export function createScheduler(options){
             return report;
         },
 
+        /** Each thread's id, name and instructions so far, for one that asks what ran.
+         * @returns {[number, string, number][]} */
+        // cold: as frames stop.
+        worked: ()=>threads.map(thread=>
+            // cold: the same.
+            [thread.id, thread.name ?? '?', threadFields.numbers(thread)[RETIRED]]),
+
         /**
          * Copies what changes too often to store as it changes -- a thread's
          * state, its instructions, what it waits on -- into the shared

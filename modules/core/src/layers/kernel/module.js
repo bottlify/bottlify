@@ -908,6 +908,9 @@ export function createKernelModule(){
                     state.hostAnswering = answering;
                 },
                 threadCount: ()=>live() ? state.scheduler.count() : 0,
+                /** Each thread's id, name and instructions so far (`app.debug.work`). */
+                // cold: as frames stop.
+                worked: ()=>live() ? state.scheduler.worked() : [],
                 /** @param {'walk'} [mode]  synchronous read without a snapshot */
                 threads: mode=>live()
                     ? mode === 'walk' ? state.scheduler.walk() : state.scheduler.all() : [],

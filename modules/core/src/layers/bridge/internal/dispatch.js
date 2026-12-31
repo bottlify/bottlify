@@ -2384,6 +2384,16 @@ class Dispatcher {
         };
     }
 
+    /** How often each function was called, for one that asks what ran.
+     * @returns {[string, number][]} */
+    called(){
+        // cold: as frames stop.
+        const entries = /** @type {Entry[]} */ (this.functions.filter(entry=>entry
+            && entry.calls > 0));
+        // cold: the same.
+        return entries.map(entry=>[entry.name, entry.calls]);
+    }
+
     /** And what every function is walked for, for a report. */
     diagnostics(){
         this.measureRates();

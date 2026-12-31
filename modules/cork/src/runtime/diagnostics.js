@@ -725,6 +725,8 @@ export function createDiagnostics(state){
     const figures = ()=>{
         return {
             regions: rt.regions.size,
+            // Addresses that wait for a translation.
+            waiting: rt.candidates.queued,
             crtFormed: { ...rt.crtFormed },
             // Counted only by a run that asked (`countTransfers`); absent otherwise,
             // where a 0 would read as none made.
