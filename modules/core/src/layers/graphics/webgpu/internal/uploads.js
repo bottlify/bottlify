@@ -15,6 +15,7 @@
  */
 
 import { lossOf } from '../loss.js';
+import { wordsOf } from '../../internal/buffer-words.js';
 import { UploadBatch, liesOver, saidOf } from './upload-batch.js';
 
 /** The bytes under way past which the next batch waits. */
@@ -31,6 +32,15 @@ const MOST_BYTES = 1 << 20;
 const ROW_ALIGNMENT = 256;
 /** The blocks of an upload's largest piece of texels, 256 KB (`opengl/gpu.js`), at four to one. */
 const BLOCKS_BYTES = 64 << 10;
+/**
+ * An upload of this many bytes at the most lies with others in a buffer of `SHARED_BYTES`, written
+ * by the queue before the submit and taken again after it. A mapped one is a buffer an upload in a
+ * frame, dearer than the copy the queue makes up to some 16 KB; past that the copy is.
+ */
+export const SMALL_BYTES = 8 << 10;
+const SHARED_BYTES = 64 << 10;
+/** How many of those wait for later submits: a load's are not all kept. */
+const SHARED_KEPT = 16;
 const LABEL = Object.freeze({ label: 'uploads' });
 /** The bit of `GPUTextureUsage`. */
 const STORAGE_BINDING = 0x08;
@@ -42,6 +52,7 @@ const STORAGE_BINDING = 0x08;
  * @property {any} queue  one without `onSubmittedWorkDone` goes by the piece, and nothing waits
  * @property {number} [atMost]
  * @property {number} [usage]  the staging buffers'
+ * @property {import('../../../cache/scratch.js').Scratch} [room]  small uploads'; none, all mapped
  * @property {number} [blocksUsage]
  */
 
@@ -53,7 +64,7 @@ const STORAGE_BINDING = 0x08;
  *     `pass` was told of
  */
 export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, usage = 0,
-    blocksUsage = 0, onLetGo = ()=>{}, encodeBlocks = ()=>{}, onOver = ()=>{} })
+    room, blocksUsage = 0, onLetGo = ()=>{}, encodeBlocks = ()=>{}, onOver = ()=>{} })
 {
     const piece = Math.max(1, Math.floor(atMost / PIECES));
     const scoped = typeof device.pushErrorScope === 'function';
@@ -62,7 +73,15 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
     /** Those submitted and not answered yet, in their order. @type {UploadBatch[]} */
     const asked = [];
     /** The one being filled: between frames, or by the frame being encoded. */
-    let open = new UploadBatch((batch, refused)=>answered(batch, refused));
+    /** @type {any[]} */
+    const sharable = [];
+    const newBatch = ()=>new UploadBatch((batch, refused)=>answered(batch, refused), buffer=>{
+        disposed || sharable.length === SHARED_KEPT ? buffer.destroy() : sharable.push(buffer);
+    });
+    let open = newBatch();
+    /** The bytes taken of the last shared buffer, and how many of them were written to it. */
+    let filled = 0;
+    let sent = 0;
     let serial = 0;
     let disposed = false;
     /** The textures written by other means than a copy here while an answer is awaited, by the
@@ -125,8 +144,19 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
     };
 
     const seal = ()=>open.seal();
-    /** Before the submit of what was uploaded: whether it is refused is asked, where there is any. */
+    /** The small uploads go to their buffer: before the submit of what copies from it. */
+    const sendSmall = ()=>{
+        if (filled > sent)
+        {
+            queue.writeBuffer(open.shared[open.shared.length - 1], sent,
+                /** @type {any} */ (room).bytes(SHARED_BYTES), sent, filled - sent);
+            sent = filled;
+        }
+    };
+    /** Before the submit of what was uploaded: the small ones are written, and whether it is
+     * refused is asked, where there is any. */
     const ask = ()=>{
+        sendSmall();
         if (scoped && !open.empty)
         {
             device.pushErrorScope('validation');
@@ -145,7 +175,7 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
         const batch = open;
         batch.serial = ++serial;
         onLetGo();
-        used = 0;
+        used = filled = sent = 0;
         next = FIRST_BYTES;
         if (!scoped)
         {
@@ -153,7 +183,7 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
             return;
         }
         asked.push(batch);
-        open = spare.pop() ?? new UploadBatch(answered);
+        open = spare.pop() ?? newBatch();
         device.popErrorScope().then(batch.took, batch.unanswered);
     };
     /** @param {UploadBatch} batch @param {any} refused  the error, null where it was taken */
@@ -270,9 +300,49 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
         submitted();
     };
 
+    /** @param {number} bytes @param {boolean} alone */
+    const mappedPlace = (bytes, alone)=>{
+        let last = open.stagings.at(-1);
+        if (alone || !last?.mapped || used + bytes > last.bytes.length)
+        {
+            const size = Math.ceil((alone ? bytes : Math.max(bytes, next)) / 4) * 4;
+            next = alone ? next : Math.min(next * 2, MOST_BYTES);
+            const buffer = device.createBuffer({ label: 'staging:uploads', size, usage,
+                mappedAtCreation: true });
+            const range = buffer.getMappedRange();
+            last = { buffer, bytes: new Uint8Array(range), words: new Uint32Array(range),
+                mapped: true };
+            open.stagings.push(last);
+            used = 0;
+        }
+        place.buffer = last.buffer;
+        place.bytes = last.bytes;
+        place.words = last.words;
+        place.offset = used;
+        used += Math.ceil(bytes / ROW_ALIGNMENT) * ROW_ALIGNMENT;
+        return place;
+    };
+    /** @param {number} bytes  `SMALL_BYTES` at the most */
+    const smallPlace = bytes=>{
+        const taken = Math.ceil(bytes / ROW_ALIGNMENT) * ROW_ALIGNMENT;
+        if (open.shared.length === 0 || filled + taken > SHARED_BYTES)
+        {
+            sendSmall();
+            open.shared.push(sharable.pop() ?? device.createBuffer({ label: 'staging:shared',
+                size: SHARED_BYTES, usage }));
+            filled = sent = 0;
+        }
+        place.buffer = open.shared[open.shared.length - 1];
+        place.bytes = /** @type {any} */ (room).bytes(SHARED_BYTES);
+        place.words = wordsOf(place.bytes.buffer);
+        place.offset = filled;
+        filled += taken;
+        return place;
+    };
+
     return {
         /**
-         * Room for `bytes` of an upload in a mapped buffer, zero: the caller writes them, and
+         * Room for `bytes` of an upload, holding whatever it held: the caller writes them, and
          * makes the copy before it asks again.
          *
          * @param {number} bytes
@@ -280,25 +350,8 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
          *     at once and so the buffer unmapped (`seal`)
          */
         staging(bytes, alone = false){
-            let last = open.stagings.at(-1);
-            if (alone || !last?.mapped || used + bytes > last.bytes.length)
-            {
-                const size = Math.ceil((alone ? bytes : Math.max(bytes, next)) / 4) * 4;
-                next = alone ? next : Math.min(next * 2, MOST_BYTES);
-                const buffer = device.createBuffer({ label: 'staging:uploads', size, usage,
-                    mappedAtCreation: true });
-                const range = buffer.getMappedRange();
-                last = { buffer, bytes: new Uint8Array(range), words: new Uint32Array(range),
-                    mapped: true };
-                open.stagings.push(last);
-                used = 0;
-            }
-            place.buffer = last.buffer;
-            place.bytes = last.bytes;
-            place.words = last.words;
-            place.offset = used;
-            used += Math.ceil(bytes / ROW_ALIGNMENT) * ROW_ALIGNMENT;
-            return place;
+            return room !== undefined && bytes <= SMALL_BYTES ? smallPlace(bytes)
+                : mappedPlace(bytes, alone);
         },
         /**
          * A copy made between frames, encoded at their submit, or one encoded in a frame.
@@ -436,6 +489,8 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
             {
                 batch.letGo();
             }
+            sharable.splice(0).forEach(buffer=>buffer.destroy());
+            room?.release();
             written.clear();
             counts = false;
             flying = 0;

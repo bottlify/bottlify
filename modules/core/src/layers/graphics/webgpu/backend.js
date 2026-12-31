@@ -573,6 +573,7 @@ export function createBackend(options){
     /** The texture uploads made between frames, and how many bytes of them are under way. */
     const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost,
         ends: answers.counted('the end of the uploads'),
+        room: options.scratches?.('webgpu/uploads'),
         // Read by the pass that makes blocks of texels too, with their head.
         usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST | BufferUsage.STORAGE
             | BufferUsage.UNIFORM,
