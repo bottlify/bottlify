@@ -20,6 +20,7 @@
 
 import { I386 } from './assemble.js';
 import { commandCode } from './command.js';
+import { glCommandCode } from './gl-command.js';
 import {
     getLevelDescCode, getRenderStateCode, getSamplerStateCode, getShaderCode, getSurfaceDescCode,
     getDeviceCode,
@@ -103,24 +104,24 @@ function allFor(width){
     const routines = built.map(([name, build])=>({ name, code: build(width), command: false }));
     /**
      * @param {string} family @param {Record<string, any>} table
-     * @param {(name: string) => number} slotOf @param {Record<string, any>} [more]
+     * @param {(name: string) => number} slotOf
      */
-    const commands = (family, table, slotOf, more = {})=>{
+    const commands = (family, table, slotOf)=>{
         for (const [name, shape] of Object.entries(table))
         {
             routines.push({ name: `${family} ${name}`, command: true,
                 code: /** @type {any} */ (commandCode)(AT, TRAP,
-                    { ...shape, slot: slotOf(name), ...more }, width) });
+                    { ...shape, slot: slotOf(name) }, width) });
         }
     };
     commands('Direct3D 9', D3D9_COMMANDS, d3d9Slot);
     commands('Direct3D 8', D3D8_COMMANDS.COMMANDS, D3D8_COMMANDS.commandSlot);
     commands('Direct3D 7', D3D7_COMMANDS.COMMANDS, D3D7_COMMANDS.commandSlot);
-    // OpenGL's are functions reading a 32-bit thread's TEB (`threadPrologue`), refused for
-    // x86-64; last, so a 64-bit list lines up with the 32-bit one entry by entry.
-    if (width.bits === 32)
+    // OpenGL's are functions, their arguments laid by their own types (`gl-command.js`).
+    for (const name of Object.keys(GL_COMMANDS.COMMANDS))
     {
-        commands('OpenGL', GL_COMMANDS.COMMANDS, GL_COMMANDS.commandSlot, { thread: true });
+        routines.push({ name: `OpenGL ${name}`, command: true,
+            code: glCommandCode(AT, TRAP, name, width.bits) });
     }
     return routines;
 }

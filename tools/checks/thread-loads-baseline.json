@@ -1459,6 +1459,7 @@
   "core/src/layers/graphics/seam/routines/assemble.js",
   "core/src/layers/graphics/seam/routines/command.js",
   "core/src/layers/graphics/seam/routines/getters.js",
+  "core/src/layers/graphics/seam/routines/gl-command.js",
   "core/src/layers/graphics/seam/routines/proof.js",
   "core/src/layers/graphics/seam/routines/repeat.js",
   "core/src/layers/graphics/seam/routines/volatile.js",

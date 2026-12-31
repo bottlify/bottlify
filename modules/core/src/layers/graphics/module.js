@@ -1142,13 +1142,10 @@ export function createGraphicsModule(){
                     callGuest: guestCall=>bridge.callGuest({ ...guestCall,
                         thread: bridge.callerThread() }),
                     // Where the routines of a context's command ring find its
-                    // block: the calling thread's TEB. A 64-bit process has no
-                    // such routines (they are i386 code), and every call traps.
-                    ...config?.pointerSize === 8 ? {} : {
-                        currentTeb: ()=>bridge.callerThread()?.tebAddress ?? 0,
-                        /** @param {number} teb */
-                        threadStands: teb=>kernel.standsOutside(teb),
-                    },
+                    // block: the calling thread's TEB.
+                    currentTeb: ()=>bridge.callerThread()?.tebAddress ?? 0,
+                    /** @param {number} teb */
+                    threadStands: teb=>kernel.standsOutside(teb),
                     // On the configuration rather than the device handle: it
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
