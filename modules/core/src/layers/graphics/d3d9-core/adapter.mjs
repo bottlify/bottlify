@@ -32,19 +32,22 @@ const factor = [undefined, 'zero', 'one', 'src', 'one-minus-src', 'src-alpha',
 
 /** What the thread's devices spent on work that can hold it: how often, and the milliseconds in
  * all and at the worst. A run of records takes in what it made on its way. */
-const spent = (/** @type {string} */ name)=>({ name, calls: 0, ms: 0, worst: 0 });
+const spent = (/** @type {string} */ name)=>({ name, calls: 0, ms: new Float64Array(2) });
 const RECORDS = spent('runs of records'), TAKEN = spent('textures taken for a fence');
 const TRANSLATED = spent('shaders translated'), PIPELINES = spent('pipelines asked for');
 /** @param {typeof RECORDS} on @param {number} from  when it began */
 function spend(on, from){
-    const ms = performance.now() - from;
+    const took = performance.now() - from;
     on.calls++;
-    on.ms += ms;
-    on.worst = Math.max(on.worst, ms);
+    on.ms[0] += took;
+    if (took > on.ms[1])
+    {
+        on.ms[1] = took;
+    }
 }
 /** Its line of a report. */
-export const spentLine = ()=>[RECORDS, TAKEN, TRANSLATED, PIPELINES].map(({ name, calls, ms,
-    worst })=>`${name} ${calls} in ${Math.round(ms)} ms, the longest ${worst.toFixed(1)}`)
+export const spentLine = ()=>[RECORDS, TAKEN, TRANSLATED, PIPELINES].map(({ name, calls,
+    ms: [ms, worst] })=>`${name} ${calls} in ${Math.round(ms)} ms, the longest ${worst.toFixed(1)}`)
     .join('; ');
 
 /** What each of the two gathered writes holds at most. */
@@ -202,7 +205,7 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {number} ptr @param {number} bytes @param {number} dest
      */
     function pack(ptr, bytes, dest){
-        if (bytes <= 4096 && !((ptr | bytes | dest) & 3)
+        if (bytes <= 65536 && !((ptr | bytes | dest) & 3)
             && ptr + bytes <= state.byteLength)
         {
             const end = (ptr + bytes) >>> 2;
@@ -445,13 +448,29 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         const room =
             own ? new Uint8Array(own.getMappedRange()) : /** @type {Uint8Array} */ (packed);
+        const pitch = shape.bytesPerRow, slice = pitch * (shape.rowsPerImage ?? rows);
+        const begin = shape.offset ?? 0;
+        // A layer whole and its rows then moved apart, from the last: a view of each was most of
+        // what a frame's texels left for the collector.
+        const spreads = pitch <= row && layers === 1;
         for (let z = 0; z < layers; z++)
         {
-            for (let y = 0; y < rows; y++)
+            if (spreads)
             {
-                const from = (shape.offset ?? 0)
-                    + (z * (shape.rowsPerImage ?? rows) + y) * shape.bytesPerRow;
-                room.set(source.subarray(from, from + rowBytes), at + (z * rows + y) * row);
+                room.set(source.subarray(begin, begin + (rows - 1) * pitch + rowBytes), at);
+            }
+            for (let y = rows - 1; y >= 0; y--)
+            {
+                const place = at + (z * rows + y) * row;
+                const from = z * slice + y * pitch;
+                if (spreads)
+                {
+                    room.copyWithin(place, at + from, at + from + rowBytes);
+                }
+                else
+                {
+                    room.set(source.subarray(begin + from, begin + from + rowBytes), place);
+                }
             }
         }
         if (own)
@@ -507,6 +526,8 @@ export function createProbeSync(device, compiledModule, width, height,
         stats.liveBuffers--;
     }
     let passDraws = 0;
+    /** Read at the call that is given it. */
+    const blendColor = { r: 0, g: 0, b: 0, a: 0 };
     /** @type {any} */
     let pass;
     const paired = new WeakMap();
@@ -871,8 +892,9 @@ export function createProbeSync(device, compiledModule, width, height,
             return;
         }
         let w = 0, h = 0;
-        for (const t of colors)
+        for (let k = 0; k < colors.length; k++)
         {
+            const t = colors[k];
             if (!t)
             {
                 continue;
@@ -1534,8 +1556,11 @@ export function createProbeSync(device, compiledModule, width, height,
             || (alphaBlend & 65536 && ((alphaBlend & 15) >= 14 || (alphaBlend >> 4 & 15) >= 14))))
         {
             const color = state[at + 107];
-            pass.setBlendConstant({ r: (color >> 16 & 255) / 255, g: (color >> 8 & 255) / 255,
-                b: (color & 255) / 255, a: (color >>> 24) / 255 });
+            blendColor.r = (color >> 16 & 255) / 255;
+            blendColor.g = (color >> 8 & 255) / 255;
+            blendColor.b = (color & 255) / 255;
+            blendColor.a = (color >>> 24) / 255;
+            pass.setBlendConstant(blendColor);
         }
         if (state[at + 56])
         {
@@ -1569,8 +1594,10 @@ export function createProbeSync(device, compiledModule, width, height,
         if (specialized)
         {
             let slot = 1;
-            for (const stream of specialized.streams)
+            const { streams } = specialized;
+            for (let k = 0; k < streams.length; k++)
             {
+                const stream = streams[k];
                 const addr = at + 58 + 3 * (stream - 1);
                 if (state[addr] === 0)
                 {

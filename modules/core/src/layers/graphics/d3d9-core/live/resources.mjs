@@ -65,7 +65,27 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
 {
     const held = new WeakMap();
     const images = new Map();
-    const live = new Set();
+    /** What a present looks over for what was let go of: a list, as a set's walk makes an object a
+     * step. Each knows its place in it (`at`). @type {any[]} */
+    const live = [];
+    /** @param {any} ref */
+    function enlist(ref){
+        if (ref.at === undefined)
+        {
+            ref.at = live.length;
+            live.push(ref);
+        }
+    }
+    /** @param {any} ref */
+    function strike(ref){
+        const last = live.pop();
+        if (last !== ref)
+        {
+            live[ref.at] = last;
+            last.at = ref.at;
+        }
+        ref.at = undefined;
+    }
     const takers = loans?.takers;
     /** The levels' ranges, by where they lie: a level's fence names one for every level of
      * hundreds of textures. @type {ByPlace<{ address: number, length: number, ref: any }>} */
@@ -150,7 +170,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
             ref.make?.(ref.id);
             ref.active = true;
-            live.add(ref);
+            enlist(ref);
             byId?.set(ref.id, owner);
             if (ref.clears)
             {
@@ -164,8 +184,9 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         return ref.id;
     }
     function sweep(){
-        for (const ref of live)
+        for (let at = live.length - 1; at >= 0; at--)
         {
+            const ref = live[at];
             if (ref.owner.destroyed)
             {
                 // Shader and declaration bindings do not own a COM reference.
@@ -185,7 +206,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                     memory.release(ref.owner, ref.id);
                 }
                 images.delete(ref.id);
-                live.delete(ref);
+                strike(ref);
                 unplaced.delete(ref);
                 for (const range of ref.ranges ?? [])
                 {
@@ -418,7 +439,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         if (takers && owner.pool !== D3DPOOL.SYSTEMMEM && !(owner.usage & 3))
         {
             ref.image = image;
-            live.add(ref);
+            enlist(ref);
             unplaced.add(ref);
         }
         /** @param {number} level @param {any} [rect] */
