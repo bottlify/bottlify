@@ -52,14 +52,16 @@ export function heldRows(regions, spansOf, keyOf, told = undefined){
     const guest = spans=>spans.reduce((sum, [start, end])=>sum + end - start, 0);
     /** By module, the guest bytes of its live regions. @type {Map<object, number>} */
     const live = new Map();
+    /** Each such module's number. @type {Map<object, number>} */
+    const numbers = new Map();
     for (const { record: { held }, spans } of rows)
     {
         if (held)
         {
             live.set(held, (live.get(held) ?? 0) + guest(spans));
+            numbers.has(held) || numbers.set(held, numbers.size);
         }
     }
-    const numbers = new Map([...live.keys()].map((held, i)=>[held, i]));
     return rows.map(({ record, spans })=>{
         const { held } = record;
         const module = held && keyOf(held.instance);
