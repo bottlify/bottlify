@@ -109,3 +109,56 @@ test('texels a kept draw\'s texture is written with follow it, past the arena\'s
     assert.equal(of('submit').length, 1);
     assert.deepEqual(gpu.errors, []);
 });
+
+test('a buffer with storages to spare has the GPU\'s memory for those in use, and each draw reads'
+    + ' its own', ()=>{
+    const gpu = createFakeDevice();
+    const LENGTH = 960, STORAGES = [0x1000, 0x2000, 0x3000];
+    let live = 0;
+    const make = gpu.device.createBuffer;
+    gpu.device.createBuffer = (/** @type {any} */ descriptor)=>{
+        const made = make(descriptor);
+        const { destroy } = made;
+        live += descriptor.size === LENGTH ? 1 : 0;
+        made.destroy = ()=>{
+            live -= descriptor.size === LENGTH ? 1 : 0;
+            destroy.call(made);
+        };
+        return made;
+    };
+    /** The first byte each draw's buffer has as its submit goes. @type {number[]} */
+    const read = [];
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { recordedPackets: true, batchSubmits: true });
+    const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
+        const words = Uint32Array.from(calls.flat());
+        probe.input.set(new Uint8Array(words.buffer));
+        assert.equal(probe.replay(words.byteLength, objects), calls.length);
+    };
+    probe.createVertexBuffer(BUFFER, LENGTH, 0x200, POSITION_COLOUR, 0);
+    probe.addStorage(BUFFER, STORAGES[0], true);
+    probe.addStorage(BUFFER, STORAGES[1]);
+    probe.addStorage(BUFFER, STORAGES[2]);
+    play([BUFFER], record('SetFVF', POSITION_COLOUR), record('SetStreamSource', 0, 0, 0, 16));
+    // Past the frames one nobody asks for is kept.
+    for (let frame = 0; frame < 70; frame++)
+    {
+        const from = gpu.calls.length;
+        for (let k = 0; k < 2; k++)
+        {
+            const storage = STORAGES[(frame * 2 + k + 1) % 3];
+            probe.lock(BUFFER, 0, LENGTH, 0x2000, storage).fill(frame * 2 + k + 1);
+            probe.unlock(BUFFER, storage);
+            play([BUFFER], record('Buffer.Rename', 0, storage),
+                record('DrawPrimitive', TRIANGLES, 0, 1));
+        }
+        probe.flush();
+        assert.ok(live <= 3);
+        const bound = gpu.calls.slice(from)
+            .filter((/** @type {any} */ call)=>call.op === 'setVertexBuffer');
+        read.push(...bound.map((/** @type {any} */ call)=>(call.buffer ?? call.args[1]).bytes[0]));
+    }
+    assert.deepEqual(read, Array.from({ length: 140 }, (_, k)=>k + 1));
+    assert.equal(live, 2, 'one a draw of the frame, for three storages');
+    assert.deepEqual(gpu.errors, []);
+});

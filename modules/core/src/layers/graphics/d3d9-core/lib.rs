@@ -2572,10 +2572,13 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
     batch.emit_part();
     batch.buffers.drawn(true);
     let next = batch.state;
-    let renamed = &batch.renames[..batch.renamed];
+    let renamed = &mut batch.renames[..batch.renamed];
     let buffers = batch.buffers;
-    for &(owner, slot) in renamed {
-        buffers.activate(owner, slot);
+    for (owner, slot) in renamed.iter_mut() {
+        *slot = buffers.activate(*owner, *slot);
+    }
+    for &(owner, slot) in &*renamed {
+        buffers.left(owner, slot);
     }
     buffers.unbound(DEVICE.vb, &next);
     buffers.unbound(DEVICE.ib, &next);

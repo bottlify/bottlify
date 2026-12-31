@@ -326,6 +326,10 @@ the ones it follows. One that is not has the host go on in another buffer (`rena
 a submit may copy, write between two passes; its answer says which. Of a changed span only what the
 batch's draws read is written, and bytes brought again unchanged are not (`merge_bytes`).
 
+A buffer has the GPU's memory once something is written into it or drawn from it. A storage a program
+discarded gives its own back (`idle_buffer`) for the next of that size, and one nobody asks for in
+sixty submits goes; drawn from again, it is written from the mirror.
+
 A draw by indices is made where some of them are past a stream's end, as Direct3D's own are; one of
 none but such is left out and said. Triangles filled as lines or points are drawn as lists of
 their edges or corners.

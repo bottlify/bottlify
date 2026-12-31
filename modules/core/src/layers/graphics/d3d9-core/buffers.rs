@@ -18,6 +18,8 @@ extern "C" {
     // storage where one does: FRESH, another that none reads, or FENCED, written between passes.
     fn write_buffer(slot: usize, offset: usize, ptr: usize, bytes: usize, free: u32) -> u32;
     fn drop_buffer(slot: usize);
+    // No draw to come reads the storage until its bytes are written again.
+    fn idle_buffer(slot: usize);
     fn read_buffer(
         id: u32,
         address: u32,
@@ -457,8 +459,21 @@ impl Resources {
         }
         Ok(())
     }
-    pub fn activate(&mut self, owner: usize, slot: usize) {
-        self.entries[owner].active = slot;
+    // Answers the storage left.
+    pub fn activate(&mut self, owner: usize, slot: usize) -> usize {
+        core::mem::replace(&mut self.entries[owner].active, slot)
+    }
+    // A storage a batch left for good has no GPU memory of its own while another is in use: a
+    // program that discards has several, and the mirror has the bytes should this one be drawn
+    // from again.
+    pub fn left(&mut self, owner: usize, slot: usize) {
+        if self.entries[owner].active != slot {
+            let b = &mut self.entries[slot];
+            b.lo = 0;
+            b.hi = b.length;
+            b.read = [0; 2];
+            unsafe { idle_buffer(slot) }
+        }
     }
     fn lock(
         &mut self,

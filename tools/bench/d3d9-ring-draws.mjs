@@ -256,6 +256,30 @@ async function run(profiler = null, capture = null, kept = null){
     /** @type {Map<number, number[]>} */
     const freed = new Map();
     const gpu = createFakeDevice({ quiet: !digest && !kept && !asks });
+    /** Bytes of the buffers not destroyed, and of the textures by their texels. */
+    const held = { buffers: 0, buffersMost: 0, textures: 0 };
+    if (asks)
+    {
+        const { createBuffer, createTexture } = gpu.device;
+        /** @param {any} made @param {'buffers' | 'textures'} kind @param {number} size */
+        const count = (made, kind, size)=>{
+            held[kind] += size;
+            held.buffersMost = Math.max(held.buffersMost, held.buffers);
+            const { destroy } = made;
+            made.destroy = ()=>{
+                held[kind] -= made.destroyed ? 0 : size;
+                destroy.call(made);
+            };
+            return made;
+        };
+        gpu.device.createBuffer = (/** @type {any} */ given)=>
+            count(createBuffer(given), 'buffers', given.size);
+        gpu.device.createTexture = (/** @type {any} */ given)=>{
+            const [width, height] = Array.isArray(given.size) ? given.size
+                : [given.size.width, given.size.height];
+            return count(createTexture(given), 'textures', width * height * 4);
+        };
+    }
     const backend = createBackend({ scratches: (/** @type {string} */ name)=>
         cache.api.scratch(name), device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
     now: ()=>0 });
@@ -898,7 +922,7 @@ async function run(profiler = null, capture = null, kept = null){
     {
         end();
     }
-    return { engineMs, workerFrameMs, replayMs, lent, digests, asked, profile,
+    return { engineMs, workerFrameMs, replayMs, lent, digests, asked, held, profile,
         errors: digest || asks ? gpu.errors : [], drawn: Math.floor(gpu.stats.draws / frames) };
 }
 
@@ -978,13 +1002,16 @@ function askedOf(calls){
 }
 if (asks)
 {
-    const { asked, errors } = await run();
+    const { asked, held, errors } = await run();
     console.log(`${rust ? 'Rust' : 'JavaScript'}, ${stream}, ${draws} draws, ${batch} a ring run,`
         + ` ${cases} cases, ${makes} made, seed ${seed}: gpu errors ${errors.length}`);
     for (const name of [...new Set(asked.flatMap(counts=>[...counts.keys()]))].sort())
     {
         console.log(`  ${name}: ${median(asked.map(counts=>counts.get(name) ?? 0))}`);
     }
+    console.log(`  held at the end: buffers ${(held.buffers / 1e6).toFixed(1)} MB (${
+        (held.buffersMost / 1e6).toFixed(1)} at the most), textures ${
+        (held.textures / 1e6).toFixed(1)} MB`);
     process.exit(errors.length > 0 ? 1 : 0);
 }
 if (digest)

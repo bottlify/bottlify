@@ -38,7 +38,7 @@ function probe(){
     /** @type {any[]} */
     const log = [];
     const gpu = Object.fromEntries(['upload', 'clear', 'draw', 'submit',
-        'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer',
+        'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer', 'idle_buffer',
         'read_buffer'].map(name=>
         [name, (/** @type {any[]} */ ...args)=>log.push([name, ...args])]));
     const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
@@ -2043,7 +2043,7 @@ test('masked SETP, predicated writes, IF p0 and BREAKP use per-component boolean
 
 test('both older rings reach GPU draw without a host command interpreter', ()=>{
     assert.deepEqual(WebAssembly.Module.imports(wasm).map(m=>m.name).sort(), [
-        'clear', 'clear_rect', 'draw', 'drop_buffer', 'make_buffer', 'read_buffer',
+        'clear', 'clear_rect', 'draw', 'drop_buffer', 'idle_buffer', 'make_buffer', 'read_buffer',
         'stretch', 'submit', 'upload', 'write_buffer',
     ]);
     const vertices = new Array(15).fill(0);

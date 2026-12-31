@@ -69,7 +69,7 @@ export function createProbeSync(device, compiledModule, width, height,
     const instance = new WebAssembly.Instance(compiledModule, { gpu: {
         upload, clear, draw, submit, stretch, clear_rect: clearRect,
         make_buffer: makeBuffer, write_buffer: writeBuffer,
-        read_buffer: readBuffer, drop_buffer: dropBuffer } });
+        read_buffer: readBuffer, drop_buffer: dropBuffer, idle_buffer: idleBuffer } });
     const core = /** @type {any} */ (instance.exports);
     if (core.reset(width, height) !== 0)
     {
@@ -270,10 +270,39 @@ export function createProbeSync(device, compiledModule, width, height,
         }, stageTexels);
     /** @param {number} slot @param {any} bytes @param {any} index */
     function makeBuffer(slot, bytes, index){
-        resources[slot] = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST
-            | GPUBufferUsage.COPY_SRC | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX) });
+        sizes[slot] = bytes;
+        usages[slot] = GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+            | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX);
+        idled[slot] = 0;
         stats.liveBuffers++;
         refreshViews();
+    }
+    /** Each storage's, for the buffer it has once something is written or drawn from. */
+    const sizes = new Uint32Array(4097), usages = new Uint32Array(4097);
+    /** Whether a storage had one before: written whole again, it takes what another left. */
+    const idled = new Uint8Array(4097);
+    /** @param {number} slot */
+    function bufferOf(slot){
+        return resources[slot] ??= (idled[slot] ? renames.taken(sizes[slot], usages[slot]) : null)
+            ?? device.createBuffer({ label: usages[slot] & GPUBufferUsage.INDEX ? 'd3d9 indices'
+                : 'd3d9 vertices', size: sizes[slot], usage: usages[slot] });
+    }
+    /** @param {number} slot */
+    function idleBuffer(slot){
+        const buffer = resources[slot];
+        if (!buffer)
+        {
+            return;
+        }
+        const lane = laneOf(slot);
+        if (lane)
+        {
+            writeLane(lane);
+        }
+        consumed[slot] === serial ? renames.retire(buffer) : renames.release(buffer);
+        consumed[slot] = renamed[slot] = staged[slot] = 0;
+        resources[slot] = null;
+        idled[slot] = 1;
     }
     function refreshViews(){
         if (input.buffer !== core.memory.buffer)
@@ -324,7 +353,7 @@ export function createProbeSync(device, compiledModule, width, height,
     function writeLane(lane){
         if (lane.bytes)
         {
-            device.queue.writeBuffer(resources[lane.slot], lane.offset, packed.buffer, lane.at,
+            device.queue.writeBuffer(bufferOf(lane.slot), lane.offset, packed.buffer, lane.at,
                 lane.bytes);
             stats.bufferWrites++;
             stats.bufferBytes += lane.bytes;
@@ -390,7 +419,7 @@ export function createProbeSync(device, compiledModule, width, height,
             {
                 // Past what a submit may copy: vertices are updated between two
                 // passes, indices, which no kept draw may see written, by a submit.
-                if (packed && !(resources[slot].usage & GPUBufferUsage.INDEX)
+                if (packed && !(usages[slot] & GPUBufferUsage.INDEX)
                     && roomFor(bytes))
                 {
                     finishPass();
@@ -401,7 +430,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 drain();
             }
         }
-        device.queue.writeBuffer(resources[slot], offset, core.memory.buffer, ptr, bytes);
+        device.queue.writeBuffer(bufferOf(slot), offset, core.memory.buffer, ptr, bytes);
         stats.bufferWrites++;
         stats.bufferBytes += bytes;
         return became;
@@ -423,7 +452,7 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     function stage(commands, slot, offset, ptr, bytes){
         pack(ptr, bytes, used);
-        commands.copyBufferToBuffer(arena, used, resources[slot], offset, bytes);
+        commands.copyBufferToBuffer(arena, used, bufferOf(slot), offset, bytes);
         used += bytes;
         stats.stagedWrites++;
         stats.stagedBytes += bytes;
@@ -497,7 +526,7 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     function rename(slot, offset, bytes){
         const next = staged[slot] === serial ? null
-            : renames.rename(resources[slot], offset, bytes);
+            : renames.rename(bufferOf(slot), offset, bytes);
         if (!next)
         {
             return false;
@@ -521,7 +550,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         else
         {
-            resources[slot].destroy();
+            resources[slot]?.destroy();
         }
         resources[slot] = null;
         stats.liveBuffers--;
@@ -1608,7 +1637,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         else
         {
-            drawState.setVertexBuffer(0, resources[vb], stride ? startVertex : 0);
+            drawState.setVertexBuffer(0, bufferOf(vb), stride ? startVertex : 0);
         }
         if (specialized)
         {
@@ -1629,11 +1658,11 @@ export function createProbeSync(device, compiledModule, width, height,
                     continue;
                 }
                 consumed[state[addr]] = serial;
-                drawState.setVertexBuffer(slot++, resources[state[addr]], state[addr + 1]);
+                drawState.setVertexBuffer(slot++, bufferOf(state[addr]), state[addr + 1]);
             }
             if (stride && specialized.lastOffset >= stride)
             {
-                drawState.setVertexBuffer(slot, resources[vb], startVertex + stride);
+                drawState.setVertexBuffer(slot, bufferOf(vb), startVertex + stride);
             }
         }
         if ((key >>> 26 & 3))
@@ -1643,7 +1672,7 @@ export function createProbeSync(device, compiledModule, width, height,
         else if (type)
         {
             // One place for every list in the arena: a draw says where its own begins.
-            drawState.setIndexBuffer(resources[ib], format[type], 0);
+            drawState.setIndexBuffer(bufferOf(ib), format[type], 0);
             pass.drawIndexed(count, state[at + 57], first + index / (2 * type), base);
         }
         else
