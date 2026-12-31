@@ -1,0 +1,58 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What a report says of the graphics worker of a run: which renderer draws each API, and what its
+ * device holds. A run asked to draw in Rust that did not was taken for one that did.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout } from 'node:timers/promises';
+import { createApp } from './app.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { graphicsThread } from './host/graphics-thread.fixture.js';
+import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
+
+for (const rust of [false, true])
+{
+    test(`a report says OpenGL is drawn ${rust ? 'in Rust' : 'in JavaScript'}, and what the GPU`
+        + ' holds for it', { timeout: 120000 }, async()=>{
+        const gpu = createFakeDevice();
+        const gpuDevice = /** @type {any} */ (gpu.device);
+        gpuDevice.features = new Set();
+        const { thread, openWorker } = graphicsThread({ frames: 'none' });
+        try
+        {
+            const app = await createApp({ executable: glFramesProgram({ frames: 30, draws: 4 }),
+                graphics: { rust }, device: { device: gpu.device, queue: gpu.queue,
+                    screen: gpu.screen, canvas: gpu.canvas, openWorker,
+                    adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
+            try
+            {
+                assert.equal(await app.run({ timeoutMs: 100000 }), 0);
+                const told = ()=>app.debug.tables().find((/** @type {any} */ one)=>
+                    one.name === 'graphics').metrics;
+                // A look asks the worker and shows what it answered last.
+                for (let look = 0; look < 500 && /not said/.test(told().drawnBy); look++)
+                {
+                    await setTimeout(20);
+                }
+                assert.equal(told().drawnBy, `opengl in ${rust ? 'Rust' : 'JavaScript'}: 1`);
+                assert.match(told().gpuHeld,
+                    /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        }
+        finally
+        {
+            await thread.terminate();
+        }
+    });
+}
