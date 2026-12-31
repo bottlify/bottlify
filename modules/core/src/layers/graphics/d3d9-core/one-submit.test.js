@@ -177,7 +177,7 @@ test('a target read back goes in one submit with what was drawn into it', async(
         probe.input.set(new Uint8Array(words.buffer));
         assert.equal(probe.replay(words.byteLength, []), 1);
         const from = gpu.calls.length;
-        const { data } = await probe.readTarget(0, backend, 64, 64);
+        const { data } = await probe.readTarget(0, backend, 64, 64, null);
         assert.deepEqual([...data.subarray(0, 4)],
             [colour & 255, colour >>> 8 & 255, colour >>> 16 & 255, 255]);
         assert.equal(gpu.calls.slice(from)
