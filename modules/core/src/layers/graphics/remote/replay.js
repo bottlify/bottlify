@@ -552,9 +552,9 @@ function visit(value, bind){
  * @property {() => void} fence  returns once the played side has played every record so
  *     far: a call that could not lend what it hands over waits on it before the program
  *     goes on, as GL's calls take their data at the call
- * @property {(bytes: number) => boolean} [roomIn]  waits until so much more can be lent ahead
- *     and answers true, or false once the played side has played every record so far and it
- *     cannot. Never inside a record
+ * @property {(bytes: number) => boolean} [roomIn]  waits until so much more can be lent ahead,
+ *     and well past it, and answers true, or false once the played side has played every record
+ *     so far and it cannot. Never inside a record
  * @property {(address: number, length: number, kind: string, why: string)
  *     => void} [unlent]  a range of the call being
  *     recorded that could not be lent, which the played side reads before the next fence ends
@@ -769,25 +769,14 @@ export function createRecording(options){
         {
             return false;
         }
-        // One long enough to wait for more than its own length was cut by the lists' rooms.
-        for (let need = length; ; need += length)
-        {
-            // What was lent goes, for the played side to read: this refusal alone is taken back,
-            // the last said (`lendRange`).
-            into.length -= 3;
-            fenceDue = due;
-            writeLent(into);
-            into.clear();
-            const has = transport.roomIn(need);
-            if (lendBefore(address, length, into, kind))
-            {
-                return true;
-            }
-            if (!has || !locker.wantsRoom())
-            {
-                return false;
-            }
-        }
+        // What was lent goes, for the played side to read: this refusal alone is taken back, the
+        // last said (`lendRange`).
+        into.length -= 3;
+        fenceDue = due;
+        writeLent(into);
+        into.clear();
+        transport.roomIn(length);
+        return lendBefore(address, length, into, kind);
     };
     /**
      * A range the program's memory holds that the played side reads after no

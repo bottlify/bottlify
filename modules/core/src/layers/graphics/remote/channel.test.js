@@ -197,8 +197,8 @@ test('what is done of a frame shown or a value said may wait for the played side
     }
 });
 
-test('a wait for room in the stash ends as there is some, not as all recorded is played; or once'
-    + ' it is played where there is none', async t=>{
+test('a wait for room in the stash ends with half of it free, not as all recorded is played; or'
+    + ' once it is played where there is none', async t=>{
     const piece = STASH_BYTES / 8;
     const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES * 2);
     const borrower = createBorrower(lending, placed, borrowing);
@@ -235,8 +235,15 @@ test('a wait for room in the stash ends as there is some, not as all recorded is
     const reads = lends.map(one=>()=>assert.ok(borrower.lends.borrow(one, ()=>{})));
     does = [()=>{}, ...reads];
     assert.equal(made.roomIn(piece), true);
-    assert.equal(does.length, lends.length - 1, 'as the first was read, the others not');
-    assert.ok(lend(lends.length) >= 0);
+    const left = does.length;
+    assert.ok(left > 0 && left < lends.length, `${left} of ${lends.length} not read yet`);
+    // So many go before the next has to wait, where each did in its turn.
+    let more = 0;
+    while (lend(lends.length + more) >= 0)
+    {
+        more++;
+    }
+    assert.ok(more >= 3, `${more} more went without a wait`);
     // The rest is lent for a call to come: played to its end, nothing more is read.
     const fenced = ()=>{
         back.writer.value({ type: 'fenced', serial: 2 }, NONE);

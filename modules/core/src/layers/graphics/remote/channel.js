@@ -884,9 +884,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     };
 
     /**
-     * Waits until the stash has `bytes` free, and answers whether it has: false once the played
-     * side has played all there is so far and it has not, as what holds it then is lent for a
-     * call to come.
+     * Waits until half of the stash is free, or `bytes` where that is more, and answers whether
+     * `bytes` are: false once the played side has played all there is so far and they are not, as
+     * what holds them then is lent for a call to come. Half: woken for what was asked alone, the
+     * stash stays full and each texture of a level waits in its turn.
      *
      * @param {number} bytes
      */
@@ -898,18 +899,19 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         const started = now();
         const number = askFence();
         sent.roomWaits++;
+        const enough = Math.max(bytes, lending ? lending.lending.stash / 2 : 0);
         for (;;)
         {
             whileFull?.();
             const seen = back.seen();
             back.drain();
-            const has = lender.roomFree() >= bytes;
+            const free = lender.roomFree();
             // A lend read rings no bell: looked at again each millisecond.
-            if (has || fenced >= number || failure || ended || now() - started >= FENCE_MS
-                || heardBy(seen, 1) === 'closed')
+            if (free >= enough || fenced >= number || failure || ended
+                || now() - started >= FENCE_MS || heardBy(seen, 1) === 'closed')
             {
                 sent.roomWaitMs += now() - started;
-                return has;
+                return free >= bytes;
             }
         }
     };
