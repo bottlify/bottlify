@@ -5,7 +5,8 @@
  */
 
 import { commandSlot } from '../../d3d9/commands.js';
-import { D3DLOCK } from '../../d3d8/constants.js';
+import { D3DLOCK, D3DPRESENTFLAG } from '../../d3d8/constants.js';
+import { HANDED } from '../../internal/handed.js';
 import { D3DPOOL, FORMAT_INFO, surfaceBytes } from '../../d3d9/constants.js';
 import { ByPlace } from '../../remote/by-place.js';
 import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../../d3d9/resources.js';
@@ -263,7 +264,23 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 const x = rect?.left ?? 0, y = rect?.top ?? 0;
                 const w = (rect?.right ?? Width) - x, h = (rect?.bottom ?? Height) - y;
                 const address = this.base + y * this.pitch + x * FORMAT_INFO[Format].bytesPerPixel;
-                probe.updateSurface(identify(this), Format, x, y, w, h, guest, address, this.pitch);
+                const id = identify(this), { pitch } = this;
+                const length = (h - 1) * pitch + w * FORMAT_INFO[Format].bytesPerPixel;
+                // With the next work given the core, which the bytes are lent to: at the unlock
+                // they are not here yet.
+                const take = ()=>{
+                    this.destroyed || probe.updateSurface(id, Format, x, y, w, h, guest, address,
+                        pitch);
+                };
+                if (loans?.handed)
+                {
+                    const lent = ()=>loans.handed(address, length) !== HANDED.NONE;
+                    probe.owed.push({ lent, take });
+                }
+                else
+                {
+                    take();
+                }
             }
             return result;
         };
@@ -284,7 +301,9 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             throw new Error('D3D9 device has no implicit backbuffer');
         }
         const rt = resource(color.surface, 'Default').id;
-        if (settings?.lockableBackBuffer)
+        // Direct3D 8 says it by a flag, as its presentation parameters have it.
+        if (settings?.lockableBackBuffer
+            || (eight && ((settings?.flags ?? 0) & D3DPRESENTFLAG.LOCKABLE_BACKBUFFER) !== 0))
         {
             targetLocks(color.surface);
         }

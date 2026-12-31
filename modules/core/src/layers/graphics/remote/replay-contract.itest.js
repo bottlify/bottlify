@@ -5475,6 +5475,108 @@ test('copies between the faces and levels of one texture, and of a surface into 
     }
 });
 
+/**
+ * What a program reads of what the GPU drew, in every way there is: the back buffer and a target
+ * of its own locked after a clear and before the present, again with nothing drawn between, after
+ * it wrote there itself, and copied out to its memory. Each read's bytes, in order.
+ *
+ * @param {8 | 9} version @param {string} way @param {boolean} [inRust]
+ */
+async function readOfDrawn(version, way, inRust = false){
+    const run = runner(await rig(version, way, { rustTwin: inRust }));
+    const stop = serveWhileWaiting(run.on.meanwhile);
+    /** @type {string[]} */
+    const seen = [];
+    try
+    {
+        // As each version's seam says it.
+        const lockable = version === 9 ? { lockableBackBuffer: true }
+            : { flags: D3DPRESENTFLAG.LOCKABLE_BACKBUFFER };
+        const { device } = version === 9 ? await device9(run, lockable)
+            : await device8(run, lockable);
+        /** @param {(out: any) => number} make */
+        const surfaceOf = async make=>{
+            /** @type {any} */
+            const out = {};
+            await run.call('Create', ()=>make(out), [out]);
+            return out.surface;
+        };
+        const format = PARAMETERS.backBufferFormat;
+        const back = await surfaceOf(out=>(version === 9 ? device.GetBackBuffer(0, 0, 0, out)
+            : device.GetBackBuffer(0, 0, out)));
+        const own = await surfaceOf(out=>device.CreateRenderTarget(32, 32, format, true, out));
+        const memory = await surfaceOf(out=>(version === 9
+            ? device.CreateOffscreenPlainSurface(32, 32, format, D3DPOOL.SYSTEMMEM, out)
+            : device.CreateImageSurface(32, 32, format, out)));
+        /** @param {string} name @param {any} surface @param {number} flags @param {any} [rect] */
+        const lock = async(name, surface, flags, rect = null)=>{
+            /** @type {{ pBits?: any, Pitch?: any }} */
+            const at = {};
+            seen.push(`${name} ${await run.call(name, ()=>surface.LockRect(at, rect, flags),
+                [at])} ${rect ? '' : createHash('sha1').update(run.on.memory.guest
+                .snapshot(at.pBits, 32 * at.Pitch)).digest('hex').slice(0, 12)}`);
+            return at;
+        };
+        /** @param {string} name @param {any} target */
+        const copied = async(name, target)=>{
+            await run.call(name, ()=>(version === 9 ? device.GetRenderTargetData(target, memory)
+                : device.CopyRects(target, null, 0, memory, null)));
+            await lock(name, memory, READONLY);
+            await run.call('UnlockRect', ()=>memory.UnlockRect());
+        };
+        for (const [at, target] of [back, own].entries())
+        {
+            const which = at === 0 ? 'back' : 'own';
+            await run.call('SetRenderTarget', ()=>(version === 9 ? device.SetRenderTarget(0, target)
+                : device.SetRenderTarget(target, null)));
+            for (let frame = 0; frame < 2; frame++)
+            {
+                await run.call('BeginScene', ()=>device.BeginScene());
+                await run.call('Clear', ()=>device.Clear(0, null, D3DCLEAR.TARGET,
+                    0xff102030 + frame * 0x111111 + at, 1, 0));
+                await run.call('EndScene', ()=>device.EndScene());
+                await lock(`${which} drawn`, target, READONLY);
+                await run.call('UnlockRect', ()=>target.UnlockRect());
+                await lock(`${which} again`, target, READONLY);
+                await run.call('UnlockRect', ()=>target.UnlockRect());
+                const { pBits, Pitch } = await lock(`${which} to write`, target, 0,
+                    { left: 4, top: 4, right: 12, bottom: 12 });
+                fillRows(run, pBits, Pitch, 8, 32, 140 + frame);
+                await run.call('UnlockRect', ()=>target.UnlockRect());
+                await copied(`${which} copied`, target);
+                await lock(`${which} written`, target, READONLY);
+                await run.call('UnlockRect', ()=>target.UnlockRect());
+                await run.call('Present', ()=>device.Present());
+            }
+        }
+        await run.look('end');
+    }
+    finally
+    {
+        stop();
+    }
+    await turns(12);
+    run.on.close();
+    assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+    return seen;
+}
+
+test('what the GPU drew is what a program reads of it, locked or copied, whoever draws', async()=>{
+    for (const version of /** @type {const} */ ([8, 9]))
+    {
+        const expected = await readOfDrawn(version, 'direct');
+        assert.ok(new Set(expected).size > 8, expected.join('\n'));
+        for (const way of ['held', 'ring'])
+        {
+            for (const inRust of [false, true])
+            {
+                assert.deepEqual(await readOfDrawn(version, way, inRust), expected,
+                    `Direct3D ${version}, ${way}${inRust ? ', Rust' : ''}`);
+            }
+        }
+    }
+});
+
 test('of two updates of one part of a new texture before a draw, the last is what it holds',
     async()=>{
         for (const way of ['direct', 'held', 'ring'])

@@ -35,6 +35,7 @@ const factor = [undefined, 'zero', 'one', 'src', 'one-minus-src', 'src-alpha',
 const spent = (/** @type {string} */ name)=>({ name, calls: 0, ms: new Float64Array(2) });
 const RECORDS = spent('runs of records'), TAKEN = spent('textures taken for a fence');
 const TRANSLATED = spent('shaders translated'), PIPELINES = spent('pipelines asked for');
+const BACK = spent('back buffers read back'), TARGETS = spent('other targets read back');
 /** @param {typeof RECORDS} on @param {number} from  when it began */
 function spend(on, from){
     const took = performance.now() - from;
@@ -46,9 +47,9 @@ function spend(on, from){
     }
 }
 /** Its line of a report. */
-export const spentLine = ()=>[RECORDS, TAKEN, TRANSLATED, PIPELINES].map(({ name, calls,
-    ms: [ms, worst] })=>`${name} ${calls} in ${Math.round(ms)} ms, the longest ${worst.toFixed(1)}`)
-    .join('; ');
+export const spentLine = ()=>[RECORDS, TAKEN, TRANSLATED, PIPELINES, BACK, TARGETS]
+    .map(({ name, calls, ms: [ms, worst] })=>
+        `${name} ${calls} in ${Math.round(ms)} ms, the longest ${worst.toFixed(1)}`).join('; ');
 
 /** What each of the two gathered writes holds at most. */
 const LANE = 1 << 18;
@@ -524,6 +525,24 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         resources[slot] = null;
         stats.liveBuffers--;
+    }
+    /** What the program wrote into targets under locks and is not on the GPU yet: each is
+     * taken up once its bytes are lent. @type {{ lent: () => boolean, take: () => void }[]} */
+    const owed = [];
+    /** Before the core is given work, or asked for what it drew. */
+    function settleOwed(){
+        for (let k = 0; k < owed.length;)
+        {
+            if (owed[k].lent())
+            {
+                // cold: after a lock that wrote into a target.
+                owed.splice(k, 1)[0].take();
+            }
+            else
+            {
+                k++;
+            }
+        }
     }
     let passDraws = 0;
     /** Read at the call that is given it. */
@@ -2298,6 +2317,7 @@ export function createProbeSync(device, compiledModule, width, height,
         takeFrom: images.api.takeFrom,
         /** @param {number} id @param {number[]} rect @param {number} value */
         colorFill(id, rect, value){
+            settleOwed();
             written(images.peek(id), !rect);
             return images.api.colorFill(id, rect, value);
         },
@@ -2321,7 +2341,9 @@ export function createProbeSync(device, compiledModule, width, height,
          * @param {any} lockedTarget
          */
         readTarget(id, backend, w, h, lockedTarget){
+            settleOwed();
             drain();
+            const began = performance.now();
             const t = images.surface(unsigned(id), false);
             if (lockedTarget)
             {
@@ -2333,8 +2355,13 @@ export function createProbeSync(device, compiledModule, width, height,
             const read = frame.snapshot({ texture: gpu, mipLevel, layer: t.face ?? 0,
                 format: gpu.format, width: w, height: h });
             frame.end();
-            return read();
+            const on = gpu === texture ? BACK : TARGETS;
+            return read().then((/** @type {any} */ image)=>{
+                spend(on, began);
+                return image;
+            });
         },
+        owed,
         // Snapshot bytes are compact. Rust selects the native fast path or
         // converts complete rows in the bounded texture scratch.
         writeTarget(/** @type {Uint8Array} */ pixels, /** @type {any} */ guest,
@@ -2408,6 +2435,7 @@ export function createProbeSync(device, compiledModule, width, height,
         },
         settled,
         flush(backBuffer = 0, carry = undefined){
+            settleOwed();
             drain(carry);
             return backBuffer ? images.surface(unsigned(backBuffer), false).gpu : texture;
         },
@@ -2502,6 +2530,7 @@ export function createProbeSync(device, compiledModule, width, height,
          * @param {number} length @param {any} size @param {any} copy
          */
         replayUp(length, size, copy){
+            settleOwed();
             if (directUp || typeof copy !== 'function'
                 || !Number.isSafeInteger(length) || length < 8 || length > input.byteLength
                 || !Number.isSafeInteger(size) || size <= 0
@@ -2530,6 +2559,7 @@ export function createProbeSync(device, compiledModule, width, height,
         },
         /** @param {number} length @param {any} ids */
         replayDirect(length, ids){
+            settleOwed();
             for (let i=0; i<ids.length; i++)
             {
                 list[i] = unsigned(ids[i]);
@@ -2539,6 +2569,7 @@ export function createProbeSync(device, compiledModule, width, height,
         },
         /** @param {number} length @param {any} [objectIds] @param {any} [identify] */
         replay(length, objectIds, identify, api = 9){
+            settleOwed();
             if (!Number.isInteger(length) || length < 0 || length > input.byteLength)
             {
                 throw new RangeError('Bad D3D9 input length');

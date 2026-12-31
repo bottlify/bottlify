@@ -423,8 +423,8 @@ Reading it:
   under them, `firstNeeds` names the first call of each of the others, and `writtenBytes` is what
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
 - What held a Direct3D core in Rust: `rustSpent` on the graphics line, how often it ran records,
-  took textures for a fence, translated shaders and asked for pipelines, with the time of each and
-  the longest. A pipeline's time is the ask alone: the browser builds it on its own process.
+  took textures for a fence, translated shaders, asked for pipelines and read back buffers and
+  other targets back, with the time of each and the longest. A pipeline's time is the ask alone: the browser builds it on its own process.
 - Which renderer draws: `drawnBy` on the graphics line, `opengl in Rust: 1`, by the roots each was
   made for; `graphics.rust` asked for and not there means it did not reach the engine or did not load.
 - What the GPU holds for the run: `gpuHeld` on the graphics line, in a shipped bundle too - the
