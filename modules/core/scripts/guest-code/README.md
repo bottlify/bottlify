@@ -71,8 +71,10 @@ export function D3DXVec2Normalize({ f32, setF32 }, out, v){ ... }
   `u16` `i16` `u32` `i32` `f32` `f64`, the stores `setU8` `setU16` `setU32` `setF32` `setF64`,
   `copyUp`/`copyDown`/`fill`, `call(fn, ...)` for a cdecl function pointer, and
   `compareExchange(address, expected, value)`, `lock cmpxchg` answering what the dword held:
-  the kernel's words that several executors change at once. A plain store to an address the
-  function gives `compareExchange` is refused, under a `const`'s name or with its terms in
+  the kernel's words that several executors change at once. `exchangePair(address, low, high,
+  nextLow, nextHigh)` is the same of two dwords at an address of whole eights, `lock cmpxchg8b`,
+  and answers whether it stored: a place and the generation it is of, taken together. A plain
+  store to an address the function gives either is refused, under a `const`'s name or with its terms in
   another order too: another executor may see it out of order.
 - **A table placed at run time**: an exported typed array is placed after the code, and the
   compiled record says where (`tables`); a binding that writes the address of something it

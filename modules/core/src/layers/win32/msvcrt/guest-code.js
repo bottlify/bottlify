@@ -183,6 +183,10 @@ function nanBits(args, params){
  *     The dword at the address replaced by the value where it held `expected`,
  *     answering what it held, as `lock cmpxchg` does: the 32-bit kernel's
  *     words that several executors change at once.
+ * @property {(address: number, low: number, high: number, nextLow: number,
+ *     nextHigh: number) => number} exchangePair
+ *     The two dwords at an address of whole eights replaced at once where they held the first
+ *     two: 1, else 0, as `lock cmpxchg8b` does.
  * @property {(fn: number, ...args: number[]) => number} call
  * @property {(fn: number, ...args: number[]) => number} callStd
  *     The same of a stdcall function, which pops its arguments itself.
@@ -422,6 +426,15 @@ export function guestMemory(host){
                 guest.set32(at(address), value >>> 0);
             }
             return held;
+        },
+        exchangePair: (address, low, high, nextLow, nextHigh)=>{
+            if (guest.u32(at(address)) !== low >>> 0 || guest.u32(at(address + 4)) !== high >>> 0)
+            {
+                return 0;
+            }
+            guest.set32(at(address), nextLow >>> 0);
+            guest.set32(at(address + 4), nextHigh >>> 0);
+            return 1;
         },
         call: (fn, ...args)=>{
             if (!host.call)
