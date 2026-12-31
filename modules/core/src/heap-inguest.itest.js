@@ -202,7 +202,11 @@ const BLOCKS = 8;
  * and freeing them, preempted wherever the quantum ends. A block two threads
  * were both handed shows as a byte of the other's; any failure sets `bad`.
  */
-function buildRaceExe(){
+function buildRaceExe(blocks = BLOCKS, turns = TURNS){
+    /** Where a thread's sizes begin after its pointers, and its turns left; a thread's part. */
+    const sizes = u32(blocks * 4);
+    const left = u32(blocks * 8);
+    const part = blocks * 8 + 0x40;
     return buildExe({
         imports: {
             'KERNEL32.dll': ['GetProcessHeap', 'HeapAlloc', 'HeapFree', 'HeapSize',
@@ -210,7 +214,7 @@ function buildRaceExe(){
             'msvcrt.dll': ['malloc', 'free', '_msize'],
         },
         data: { heap: [0, 0, 0, 0], bad: [0, 0, 0, 0], handles: new Array(16).fill(0),
-            slots: new Array(WORKERS * 0x100).fill(0) },
+            slots: new Array(WORKERS * part).fill(0) },
         codeSize: 0x400,
         code: context=>{
             const { call, push, pushFrom, pushValue, keep, compare, check, exit, fail } =
@@ -235,19 +239,19 @@ function buildRaceExe(){
             // then the turns left; EBX the thread's byte.
             const body = assemble([
                 [0x8b, 0x5c, 0x24, 0x04],                               // mov ebx, [esp + 4]
-                [0x69, 0xfb, ...u32(0x100)],                            // imul edi, ebx, 0x100
+                [0x69, 0xfb, ...u32(part)],                             // imul edi, ebx, part
                 [0x81, 0xc7, ...u32(at('slots'))],                      // add edi, slots
                 [0x43],                                                 // inc ebx
-                [0xc7, 0x47, 0x40, ...u32(TURNS)],                      // mov [edi + 64], turns
+                [0xc7, 0x87, ...left, ...u32(turns)],                   // mov [edi + left], turns
                 'turn',
                 [0x31, 0xf6],                                           // xor esi, esi
                 'allocate',
                 // size = (turns * 7 + esi * 13 + ebx * 5) % 200 + 1
-                [0x6b, 0x47, 0x40, 0x07],                               // imul eax, [edi+64], 7
+                [0x6b, 0x87, ...left, 0x07],                            // imul eax, [edi+left], 7
                 [0x6b, 0xce, 0x0d, 0x01, 0xc8],                         // imul ecx, esi, 13; add
                 [0x6b, 0xcb, 0x05, 0x01, 0xc8],                         // imul ecx, ebx, 5; add
                 [0x31, 0xd2, 0xb9, ...u32(200), 0xf7, 0xf1, 0x42],      // edx = eax % 200 + 1
-                [0x89, 0x54, 0xb7, 0x20],                               // mov [edi+esi*4+32], edx
+                [0x89, 0x94, 0xb7, ...sizes], // mov [edi+esi*4+sizes], edx
                 [0xf7, 0xc6, ...u32(1)], { jump: JE, to: 'fromHeap' },  // test esi, 1
                 [0x52], call('malloc'), [0x83, 0xc4, 0x04],             // malloc(size)
                 { jump: JMP, to: 'got' },
@@ -256,27 +260,27 @@ function buildRaceExe(){
                 'got',
                 [0x85, 0xc0], { jump: JE, to: 'bad' },
                 [0x89, 0x04, 0xb7],                                     // mov [edi + esi*4], eax
-                [0x57, 0x8b, 0x4c, 0xb7, 0x20, 0x89, 0xc7],             // push edi; ecx; edi=eax
+                [0x57, 0x8b, 0x8c, 0xb7, ...sizes, 0x89, 0xc7],         // push edi; ecx; edi=eax
                 [0x88, 0xd8, 0xf3, 0xaa, 0x5f],                         // al=bl; rep stosb; pop
-                [0x46, 0x83, 0xfe, BLOCKS], { jump: JB, to: 'allocate' },
+                [0x46, 0x81, 0xfe, ...u32(blocks)], { jump: JB, to: 'allocate' },
                 [0x31, 0xf6],                                           // xor esi, esi
                 'check',
-                [0x57, 0x8b, 0x4c, 0xb7, 0x20, 0x8b, 0x3c, 0xb7],       // push edi; ecx; edi=p
+                [0x57, 0x8b, 0x8c, 0xb7, ...sizes, 0x8b, 0x3c, 0xb7],   // push edi; ecx; edi=p
                 [0x88, 0xd8, 0xf3, 0xae, 0x5f],                         // al=bl; repe scasb; pop
                 { jump: JNE, to: 'bad' },
                 [0xf7, 0xc6, ...u32(1)], { jump: JE, to: 'heapBlock' },
                 [0xff, 0x34, 0xb7], call('_msize'), [0x83, 0xc4, 0x04], // _msize(p)
-                [0x3b, 0x44, 0xb7, 0x20], { jump: JNE, to: 'bad' },
+                [0x3b, 0x84, 0xb7, ...sizes], { jump: JNE, to: 'bad' },
                 [0xff, 0x34, 0xb7], call('free'), [0x83, 0xc4, 0x04],
                 { jump: JMP, to: 'next' },
                 'heapBlock',
                 [0xff, 0x34, 0xb7], pushValue(0), pushFrom('heap'), call('HeapSize'),
-                [0x3b, 0x44, 0xb7, 0x20], { jump: JNE, to: 'bad' },
+                [0x3b, 0x84, 0xb7, ...sizes], { jump: JNE, to: 'bad' },
                 [0xff, 0x34, 0xb7], pushValue(0), pushFrom('heap'), call('HeapFree'),
                 [0x83, 0xf8, 0x01], { jump: JNE, to: 'bad' },
                 'next',
-                [0x46, 0x83, 0xfe, BLOCKS], { jump: JB, to: 'check' },
-                [0xff, 0x4f, 0x40], { jump: JNE, to: 'turn' },          // dec dword [edi + 64]
+                [0x46, 0x81, 0xfe, ...u32(blocks)], { jump: JB, to: 'check' },
+                [0xff, 0x8f, ...left], { jump: JNE, to: 'turn' },       // dec dword [edi + left]
                 [0x6a, 0x00], call('ExitThread'),
                 'bad',
                 [0xc7, 0x05, ...u32(at('bad')), ...u32(1)],
@@ -292,19 +296,26 @@ function buildRaceExe(){
  * Runs a program to its exit, and reads before the machine goes what crossed
  * into the host.
  *
- * @param {Uint8Array} executable @param {number} [quantum]
+ * @param {Uint8Array} executable @param {number} [quantum] @param {number} [cores]
  */
-async function run(executable, quantum){
+async function run(executable, quantum, cores = 1){
     const app = await createApp({
         executable,
         quantum,
+        cpu: { cores },
     });
     try
     {
         const code = await app.run({ timeoutMs: 60_000 });
-        const bridge = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge');
+        /** @param {string} name */
+        const metrics = name=>app.debug.tables().find((/** @type {any} */ layer)=>
+            layer.name === name)?.metrics;
+        const bridge = { metrics: metrics('bridge') };
         return {
             code,
+            /** @type {{ byKernel: boolean, refills: number, drains: number }} */
+            heap: metrics('win32')?.heap,
+            mostAtOnce: metrics('kernel')?.scheduler?.mostAtOnce ?? metrics('kernel')?.mostAtOnce,
             /** @type {Record<string, number>} */
             crossed: Object.fromEntries(bridge?.metrics?.hot ?? []),
         };
@@ -332,6 +343,19 @@ test(`three preempted threads allocate, fill, check and free`,
             Object.fromEntries(Object.entries(crossed).filter(([name])=>name.startsWith('<')
                 && /heap|malloc|free|size/.test(name))))}`);
     });
+
+for (const cores of [1, 2, 4])
+{
+    test(`threads empty and fill the heap's caches as the Rust does, on ${cores} executors`,
+        { timeout: 120_000 }, async()=>{
+            // A thousand blocks a thread: more than the caches hold, given back at once.
+            const { code, heap, mostAtOnce } = await run(buildRaceExe(1000, 40), 97, cores);
+            assert.equal(code, 0, 'a block two threads shared, a size wrong, or a free refused');
+            assert.ok(heap.byKernel && heap.refills > 100 && heap.drains > 100,
+                JSON.stringify(heap));
+            assert.ok(cores === 1 || mostAtOnce >= 2, `${mostAtOnce} at once`);
+        });
+}
 
 /**
  * Seeded programs over eight slots of GlobalAlloc's blocks, built twice: with
