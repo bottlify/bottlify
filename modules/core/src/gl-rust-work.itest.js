@@ -20,8 +20,8 @@ import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
 
 const FRAMES = 100;
-/** What a run may ask for once, as its rooms grow to the scene's size. */
-const ONCE = 10;
+/** What a run may ask for once: its rooms grow to the scene's size, fifteen textures are made. */
+const ONCE = 20;
 
 /**
  * What a run of the program asked of its device.
@@ -76,6 +76,7 @@ for (const [name, shape] of Object.entries({
     'client arrays and immediate mode': {},
     'client arrays written before each draw': { moves: true },
     'a texture patched before each draw': { patches: true },
+    'a texture of its own patched before each draw': { patches: 'each', draws: 15 },
     'buffers, a list of indices each': { buffered: true, lists: true },
     'buffers and textures made and deleted': { makes: true },
     'stores of every size, four writes a frame aside': { stream: true },

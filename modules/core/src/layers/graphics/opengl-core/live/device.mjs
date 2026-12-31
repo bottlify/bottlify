@@ -37,6 +37,9 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 const active = new WeakMap();
+/** The frame of commands being made, any context's: an image that is in it has its number
+ * (`inFrame`). */
+let making = 1;
 /** @param {any} services @param {any} s @param {any} f @param {any} wasm @param {any} holder */
 
 export function createDevice(services, s, f, wasm, holder){
@@ -344,16 +347,36 @@ export function createDevice(services, s, f, wasm, holder){
     let targetBits = 7;
     let drawWidth = s[0];
     let drawHeight = s[1];
-    /** @param {number} key */
-    function imageView(key){
-        if (key & 0x40000)
+    /** @param {number} key @param {any[]} [into]  a list its image is put on */
+    function imageView(key, into){
+        const flat = key & 0x40000;
+        const image = imageOf(key & (flat ? 0x7ffff : 0x3ffff));
+        const level = flat ? 0 : key>>20 & 15;
+        into?.push(rootOf(image, level));
+        return layerView(image, level, flat ? key>>>20 : key>>>24);
+    }
+    /** The image whose storage a level is. @param {any} image @param {number} level */
+    const rootOf = (image, level)=>image.alias?.[level]?.source ?? image;
+    /** An image's texels are read or written by the commands being made. @param {any} image */
+    function note(image){
+        commands();
+        image.inFrame = making;
+    }
+    /** The images drawn into, in every frame whose passes do. @type {any[]} */
+    const attached = [];
+    function noteAttached(){
+        for (let k = 0; k < attached.length; k++)
         {
-            return layerView(imageOf(key & 0x7ffff), 0, key>>>20);
+            attached[k].inFrame = making;
         }
-        const image = imageOf(key & 0x3ffff);
-        const level = key>>20 & 15;
-        const face = key>>>24;
-        return layerView(image, level, face);
+    }
+    /** A bind group's images are read by this frame. @param {any} bound */
+    function noteSampled(bound){
+        bound.inFrame = making;
+        for (let k = 0; k < bound.images.length; k++)
+        {
+            bound.images[k].inFrame = making;
+        }
     }
     /** @param {any} image @param {number} level @param {number} face */
     function layerView(image, level, face){
@@ -396,13 +419,14 @@ export function createDevice(services, s, f, wasm, holder){
         targetBits = bits & 7;
         drawWidth = w[i+2];
         drawHeight = w[i+3];
-        color.view = offscreen && w[i] ? imageView(w[i]) : surface.view;
-        z.view = offscreen && w[i+1] ? imageView(w[i+1]) : depthView;
+        attached.length = 0;
+        color.view = offscreen && w[i] ? imageView(w[i], attached) : surface.view;
+        z.view = offscreen && w[i+1] ? imageView(w[i+1], attached) : depthView;
         const count = bits>>3;
         for (let k = 1; k < count; k++)
         {
             const entry = colourPass[k] ??= { ...color };
-            entry.view = imageView(w[i+3+k]);
+            entry.view = imageView(w[i+3+k], attached);
             entry.loadOp = 'load';
         }
         colourPass.length = count;
@@ -437,6 +461,7 @@ export function createDevice(services, s, f, wasm, holder){
         z.stencilClearValue = s[21]&255;
         render.occlusionQuerySet = measuring?.set;
         pass = commands().beginRenderPass(render);
+        noteAttached();
         if (measuring)
         {
             pass.beginOcclusionQuery(measuring.count++);
@@ -476,6 +501,7 @@ export function createDevice(services, s, f, wasm, holder){
             active.set(gpu, null);
             frame.end();
             frame = encoder = null;
+            making++;
             for (const item of resolves)
             {
                 const done = readSamples(item);
@@ -627,8 +653,9 @@ export function createDevice(services, s, f, wasm, holder){
             retired.push(t.gpu);
         }
         t.gpu = gpu.createTexture({ format, size: [w, h, cube ? 6 : 1], mipLevelCount: levels,
-            usage: format === colourFormat ? 23 : 7 });
+            usage: format === colourFormat ? 23 : 7, label: 'gl-texture' });
         t.attachments = [];
+        t.inFrame = 0;
         t.views = null;
         t.levels = levels;
         t.view = t.gpu.createView({ dimension: cube ? 'cube' : '2d' });
@@ -732,9 +759,10 @@ export function createDevice(services, s, f, wasm, holder){
                 : guest.view(given(w[i+6]), bytes);
         }
         const to = subresource(t, w[i+1], w[i+11], w[i+12], w[i+2]);
-        if (frame && (patching || w[i+8] === 3))
+        const root = rootOf(t, w[i+1]);
+        if (frame && root.inFrame === making)
         {
-            // Draws before it in the frame may sample the old texels, and the queue would write
+            // Draws before it in the frame sample the old texels, and the queue would write
             // ahead of them all: it is copied among them.
             end();
             [patch.origin.x, patch.origin.y, patch.origin.z] = to.origin;
@@ -751,8 +779,6 @@ export function createDevice(services, s, f, wasm, holder){
         }
         queue.writeTexture(to, data, { bytesPerRow: w[i+5] }, [x, y, 1]);
     }
-    /** Whether the texels being written are a part of an image that was there before. */
-    let patching = false;
     /** What the backend is given of such a part, filled again by each. */
     const patch = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
         height: 0, origin: { x: 0, y: 0, z: 0 }, data: /** @type {any} */ (null),
@@ -914,6 +940,12 @@ export function createDevice(services, s, f, wasm, holder){
         return slot;
     }
 
+    /** A bind group a draw is about to use. @param {number} id */
+    function groupFor(id){
+        const bound = groups.get(id);
+        bound.inFrame === making || noteSampled(bound);
+        return bound.group;
+    }
     const constant = { r: 0, g: 0, b: 0, a: 0 };
     function setConstant(){
         const alpha = last.constant === 2;
@@ -927,6 +959,7 @@ export function createDevice(services, s, f, wasm, holder){
     function bind(p, id){
         // The first page holds a list of 512 minimum-size aligned records.
         params ??= gpu.createBuffer({ size: s[5056] || (512*256), usage: 72 });
+        const images = [];
         const entries = p.blocks.map((/** @type {any} */ { binding, size })=>({ binding,
             resource: { buffer: params, size } }));
         for (const { unit, target: into } of p.textures)
@@ -944,6 +977,8 @@ export function createDevice(services, s, f, wasm, holder){
             {
                 throw new Error('missing GPU storage for complete texture ' + name);
             }
+            images.push(t);
+            t.alias?.forEach((/** @type {any} */ { source })=>images.push(source));
             const at = sampledState + unit*4;
             const base = s[at+1];
             let view = t.view;
@@ -956,7 +991,8 @@ export function createDevice(services, s, f, wasm, holder){
             entries.push({ binding: 1+unit*2, resource: view },
                 { binding: 2+unit*2, resource: sampler(at) });
         }
-        groups.set(id, gpu.createBindGroup({ layout: p.group, entries }));
+        groups.set(id, { group: gpu.createBindGroup({ layout: p.group, entries }), images,
+            inFrame: 0 });
     }
 
     /** The address of an offset from the call's own pointer. @param {number} offset */
@@ -1099,6 +1135,7 @@ struct Out {
             level = alias.mip;
             face += alias.layer;
         }
+        note(t);
         if (readSource)
         {
             end();
@@ -1162,6 +1199,8 @@ struct Out {
             minFilter: 'linear', magFilter: 'linear' })];
         transferParams = gpu.createBuffer({ size: 65536, usage: 72 });
     }
+    /** The images of a transfer. @type {any[]} */
+    const ends = [];
     /** @param {any} w @param {number} i @param {any} linear */
     function transfer(w, i, linear){
         end();
@@ -1169,8 +1208,10 @@ struct Out {
         {
             early('transfer parameters full');
         }
-        const src = w[i] ? imageView(w[i]) : reader.surface.view;
-        const dst = w[i+1] ? imageView(w[i+1]) : surface.view;
+        ends.length = 0;
+        const src = w[i] ? imageView(w[i], ends) : reader.surface.view;
+        const dst = w[i+1] ? imageView(w[i+1], ends) : surface.view;
+        ends.forEach(note);
         let entries = transferGroups.get(src);
         if (!entries)
         {
@@ -1194,12 +1235,15 @@ struct Out {
     }
     /** @param {number} key @param {any} x @param {any} y */
     function readImage(key, x, y, window = reader.surface){
-        if (key & 0x40000)
+        if (!key)
         {
-            return subresource(imageOf(key & 0x7ffff), 0, x, y, key>>>20);
+            return { texture: window.texture, origin: [x, y] };
         }
-        return key ? subresource(imageOf(key & 0x3ffff), key>>20 & 15, x, y, key>>>24)
-            : { texture: window.texture, origin: [x, y] };
+        const flat = key & 0x40000;
+        const image = imageOf(key & (flat ? 0x7ffff : 0x3ffff));
+        const level = flat ? 0 : key>>20 & 15;
+        note(rootOf(image, level));
+        return subresource(image, level, x, y, flat ? key>>>20 : key>>>24);
     }
     /** @param {any} w @param {number} i @param {any} from @param {any} to */
     function copyImage(w, i, from, to){
@@ -1751,7 +1795,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 25: pass.setVertexBuffer(length, storesFor(w[i]).get(w[i]), w[i+1]); break;
                 case 26:
                     offsets[0] = w[i+2];
-                    pass.setBindGroup(0, groups.get(length), offsets, 0, 1);
+                    pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
                     if (mode)
                     {
                         const args = mode >>> 2;
@@ -1765,7 +1809,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 case 33:
                     offsets[0] = w[i+2];
-                    pass.setBindGroup(0, groups.get(length), offsets, 0, 1);
+                    pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
                     if (last.copyPixels)
                     {
                         pass.setBindGroup(1, pixelCopy.group);
@@ -1895,10 +1939,8 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 62: leaveIndices(w, i, length, mode); break;
                 case 8: case 9: case 19: case 49: {
                     const kind = op === 49 ? 3 : op === 19 ? 2 : op - 8;
-                    patching = kind >= 2;
                     const taken = wasm.image(s.byteOffset, s[23], w.byteOffset+4*i, kind, bc,
                         maxTexture);
-                    patching = false;
                     if (!taken)
                     {
                         throw new Error('invalid texture level or unsupported pixel type');
@@ -1923,6 +1965,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     t.solid = mode === 1;
                     t.view = null;
                     t.attachments = [];
+                    t.inFrame = 0;
                     t.gpu = gpu.createTexture({
                         format: mode >= 2 ? arrayFormats[mode-2] : colourFormat,
                         usage: mode >= 2 ? 7 : 23,

@@ -27,7 +27,7 @@
  * With `makes` each draw is of a buffer and a texture of its own, made, filled and bound for it,
  * and those made `KEPT` draws before are deleted: a level's objects come and go as it is walked.
  * With `patches` each draw is of one texture, a corner of it given anew for it: a font's glyphs, or
- * a game's lights.
+ * a game's lights; with `each`, a texture of its own to each draw.
  * With `moves` the client array is written before each draw of it, as a game's sprites are.
  * The uploaded draw samples a texture on alternate frames and rewrites its
  * client indices while the preceding draws still need their copies.
@@ -89,7 +89,8 @@ const PATCH_EDGE = 16;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
- *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean, moves?: boolean,
+ *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean | 'each',
+ *     moves?: boolean,
  *     priorities?: number,
  *     reserve?: number, high?: boolean }} [shape]  `priorities`: textures given one before each
  *     draw, a call each
@@ -199,7 +200,8 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
             const draw = makes ? madeDraw() : buffered ? bufferedDraw : [
                 ...call(iat, 'glLoadMatrixf', [at('matrix')]),
                 ...call(iat, 'glColor4f', [f(1), f(0.5), f(0.25), f(1)]),
-                0xff, 0x35, ...u32(at('texture')), //                   push [texture]
+                ...patches === 'each' ? [0x53] //                       push ebx
+                    : [0xff, 0x35, ...u32(at('texture'))], //           push [texture]
                 ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
                 ...(patches ? [
                     0xff, 0x05, ...u32(at('texels')), //                inc dword [texels]
@@ -272,6 +274,18 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 0xff, 0x35, ...u32(at('hdc')), 0xff, 0x15, ...u32(iat('SwapBuffers')),
                 0xff, 0x0d, ...u32(at('frames')), //                    dec [frames]
             ];
+            /** The texture whose corners `patches` gives, made. */
+            const patched = [
+                ...patches === 'each' ? [0x53] //                       push ebx
+                    : [0xff, 0x35, ...u32(at('texture'))], //           push [texture]
+                ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
+                ...patches ? [
+                    ...call(iat, 'glTexParameteri', [GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER,
+                        GL.NEAREST]),
+                    ...call(iat, 'glTexImage2D', [GL.TEXTURE_2D, 0, GL.RGBA, PATCHED_EDGE,
+                        PATCHED_EDGE, 0, GL.RGBA, GL.UNSIGNED_BYTE, at('texels')]),
+                ] : [],
+            ];
             return [
                 ...setupCode(iat, at),
                 // wglSwapIntervalEXT(0): a missing function is a call to 0, a fault.
@@ -284,14 +298,10 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                     ...call(iat, 'glTexImage2D', [GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
                         GL.UNSIGNED_BYTE, at('colour')]),
                 ] : []),
-                ...(patches ? [
-                    0xff, 0x35, ...u32(at('texture')), //               push [texture]
-                    ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
-                    ...call(iat, 'glTexParameteri', [GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER,
-                        GL.NEAREST]),
-                    ...call(iat, 'glTexImage2D', [GL.TEXTURE_2D, 0, GL.RGBA, PATCHED_EDGE,
-                        PATCHED_EDGE, 0, GL.RGBA, GL.UNSIGNED_BYTE, at('texels')]),
-                ] : []),
+                ...(patches === 'each' ? [
+                    0xbb, ...u32(draws), ...patched, 0x4b, //           mov ebx, draws; dec ebx
+                    0x0f, 0x85, ...u32(-(patched.length + 7)), //       jnz
+                ] : patches ? patched : []),
                 ...call(iat, 'glEnable', [GL.TEXTURE_2D]),
                 ...call(iat, 'glEnableClientState', [GL.VERTEX_ARRAY]),
                 ...call(iat, 'glVertexPointer', [3, GL.FLOAT, 0, at('vertices')]),
