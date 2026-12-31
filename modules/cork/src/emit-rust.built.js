@@ -8,7 +8,7 @@
 // changing the sources, never edit this file.
 
 /** The SHA-256 of the sources these modules were built from. */
-export const SOURCE_SHA256 = '1c1720ed09d4e1eb280a9046d31189e75f2aa4953d972dbc2cd1c28bbf7e5fdd';
+export const SOURCE_SHA256 = 'a1033989e6af4d9c5d61f8a9d7f5aed6c5697b38c6baf90a25105a205b204b62';
 
 /** The compiler that built them. */
 export const COMPILER = 'rustc 1.100.1 (20ddd0171 2026-11-25)';
@@ -17,8 +17,8 @@ export const COMPILER = 'rustc 1.100.1 (20ddd0171 2026-11-25)';
  * SHA-256 of the file, the bytes its statics take, the places its functions take in
  * a table. */
 export const BUILDS = Object.freeze([
-    { wide: false, sha256: '84aabf81ba644fcc67ff730064bf4a0d980c4686370df70cf2f8e0c2cc9b81c7',
-        statics: 105512, table: 59 },
-    { wide: true, sha256: 'fe2992b8772e21a09fc5618c7fb253310c7cf7fd74b340a0630c8127829abf40',
-        statics: 118548, table: 58 },
+    { wide: false, sha256: '239c56aa30a8f29ba48b087d1b9d67876619875ef65460815b91212e235dabbb',
+        statics: 105456, table: 59 },
+    { wide: true, sha256: 'cd55d70442ff0eb16a5cc242dd92bbae37697ff8c1ca7793ec82770c5cccadc0',
+        statics: 118692, table: 58 },
 ]);

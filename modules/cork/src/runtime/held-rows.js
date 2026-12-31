@@ -14,13 +14,13 @@
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
 /**
- * `top`: the x87 top it was formed for, -1 where any does. `form`: what else it was compiled for.
- * `wasm`: its share of its module's bytes by its guest code's. `module`: the stored module it runs
- * in, whole, or `cutFrom`, the one it was cut out of. `name`: its function's in either. `age`: the
- * windows since it was last entered (`entered.js`). `spans`: each block's start and end in turn.
+ * `top`: the x87 top it was formed for, -1 for any. `form`: what else it was compiled for. `wasm`:
+ * its share of its module's bytes by its guest code's. `module`: the stored module it runs in, or
+ * `cutFrom`, the one it was cut out of; `in`: its module's number among those held, -1 for none.
+ * `name`: its function's. `age`: the windows since it was last entered. `spans`: starts and ends.
  * @typedef {{ entry: number, hash: string, top: number, form: string, wasm: number,
- *     module: string | null, cutFrom: string | null, name: string | null, age: string | null,
- *     spans: number[], targets: [number, number[]][], stops: number[],
+ *     module: string | null, cutFrom: string | null, in: number, name: string | null,
+ *     age: string | null, spans: number[], targets: [number, number[]][], stops: number[],
  *     bases: [number, number][] }} HeldRow
  */
 
@@ -51,11 +51,14 @@ export function heldRows(regions, spansOf, keyOf, told = undefined){
     const guest = spans=>spans.reduce((sum, [start, end])=>sum + end - start, 0);
     /** By module, the guest bytes of its live regions. @type {Map<object, number>} */
     const live = new Map();
+    /** Each such module's number. @type {Map<object, number>} */
+    const numbers = new Map();
     for (const { record: { held }, spans } of rows)
     {
         if (held)
         {
             live.set(held, (live.get(held) ?? 0) + guest(spans));
+            numbers.has(held) || numbers.set(held, numbers.size);
         }
     }
     return rows.map(({ record, spans })=>{
@@ -72,6 +75,7 @@ export function heldRows(regions, spansOf, keyOf, told = undefined){
             wasm: held ? Math.round(bytes * guest(spans) / Math.max(1, live.get(held) ?? 1)) : 0,
             module: module ?? null,
             cutFrom: module === undefined ? record.moduleKey ?? null : null,
+            in: held ? numbers.get(held) ?? -1 : -1,
             name: nameIn(held?.instance, told?.fnOf(record)),
             age: told?.ageOf(record) ?? null,
             spans: spans.flat(),

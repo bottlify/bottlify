@@ -29,7 +29,7 @@
  * 3: `takeWrites` is asked of pages, the first and the last, not of bytes.
  * 4: the interpreter takes no `statics`; `STATE_SPARE_AT` and `STATE_HELD` are the state page's.
  */
-export const ENGINE_CONTRACT = 4;
+export const ENGINE_CONTRACT = 5;
 
 /**
  * Why an engine module cannot run here, or null when it can.
@@ -538,6 +538,9 @@ export function engineContractProblem(engineModule, url){
  *     the module is instantiated if it was not
  * @property {() => number} entered     instructions those calls have retired, all told
  * @property {() => number} [instructionsRead]  read anew, having no record of them
+ * @property {(read: (address: number) => number, address: number) => any} instructionAt  what the
+ *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
+ *     instruction-reader.js); the module is instantiated if it was not
  * @property {(range?: number) => RegionTurns | null} [turnsOf]  turns of translated regions
  *     (`wasmRuntime`), null where the module has none; `range`: where the process's range lies, if
  *     regions carry it
@@ -1048,6 +1051,11 @@ export function engineContractProblem(engineModule, url){
  * @property {(at: number, end: number, interpreted: number, ran: number, eip: number) => void}
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
+ * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
+ *     that begins is then timed for `notePace`.
+ * @property {(ms: number, ran: number, interpreted: number, crossings: number) => void} [notePace]
+ *     How long such a slice took, its instructions, those no translation ran, and how often it
+ *     crossed into the host.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
  * @property {CheckStackStores} [checkStackStores]  Retire unchecked translations
  *     and test future stack stores, even when the lower block switched first.

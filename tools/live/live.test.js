@@ -16,6 +16,7 @@ import { existsSync } from 'node:fs';
 import { COMMANDS, help } from './live.mjs';
 import { callersView, summary, summaryLine, timeView } from './commands/profile.mjs';
 import { processLines, windowLines } from './commands/phases.mjs';
+import { READ, linesOf } from './commands/modules.mjs';
 import { threadLabels } from './commands/memory-gc.mjs';
 import { workerLabels } from '../lib/connect.mjs';
 
@@ -158,4 +159,22 @@ test('memory gc names a thread by the mark its worker made in the trace', ()=>{
     const labels = threadLabels([{ name: 'bottlify-worker:graphics', tid: 11 },
         { name: 'V8.GCTraceGCNVP', tid: 11 }, { name: 'bottlify-worker:executor-e1', tid: 12 }]);
     assert.deepEqual([...labels], [[11, 'graphics'], [12, 'executor-e1']]);
+});
+
+test('modules tells each executor of each process, and says who has not answered', async()=>{
+    const cork = { moduleFlow: [{ fromMs: 0, made: 2, madeBytes: 2 << 20, functions: 5, gone: 1,
+        goneBytes: 1 << 20, held: 1, heldBytes: 1 << 20 }], regionPace: { slices: 1,
+        instructions: 1e6, ms: 2, lost: 0, regions: [{ entry: 0x401000, instructions: 1e6, ms: 2,
+            nsAnInstruction: 2, madeMs: 4000 }] } };
+    const tables = [{ name: 'cpu', metrics: { cork, executors: [
+        { index: 1, answeredMsAgo: 1500, cork }, { index: 2, answer: 'not answered yet' }] } }];
+    const lines = linesOf(JSON.parse(await new Function('window', `return ${READ}`)({
+        __bottlify__: { app: { debug: { processes: async()=>[{ id: 7, image: 'a.exe' }],
+            diagnosticsOf: async(/** @type {number} */ id)=>(id === 7 ? tables : null) } } } })));
+    const told = ['    modules by the half minute, MB (how many): 0 s made 2.0 (2), let go 1.0 (1),'
+        + ' held 1.0 (1)', '    regions by their pace: 1 slices that crossed into nothing,'
+        + ' 1 M instructions, 2.00 ns each',
+    '      0x00401000 100.0 % 2.00 ns (1.0 of the mean), module made at 4 s'];
+    assert.deepEqual(lines, ['process 7 a.exe', '  e0:', ...told, '  e1, as it was 1.5 s ago:',
+        ...told, '  e2: not measured: not answered yet']);
 });

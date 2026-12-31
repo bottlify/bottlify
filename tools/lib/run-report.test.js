@@ -14,7 +14,8 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
-    describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
+    describeModuleFlow, describeModuleLives, describeRegionPace,
+    describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces, describeBottle, describeEntryHash,
     describePaging,
     describeWatchedLeft, describeSpoiled, describeEmitters, describeNoTranslator, describeStart,
@@ -473,6 +474,20 @@ test('the module lives line says what is alive past what is held, and an engine 
     assert.equal(describeModuleLives({ moduleLives: 'not measured: no FinalizationRegistry' }),
         'module lives: not measured: no FinalizationRegistry');
     assert.equal(describeModuleLives({}), 'module lives: not measured');
+    assert.equal(describeModuleFlow({ moduleFlow: [{ fromMs: 0, made: 3, madeBytes: 3 << 20,
+        functions: 9, gone: 0, goneBytes: 0, held: 3, heldBytes: 3 << 20 }, { fromMs: 30_000,
+        made: 1, madeBytes: 1 << 19, functions: 1, gone: 2, goneBytes: 2 << 20, held: 2,
+        heldBytes: 3 << 19 }] }), 'modules by the half minute, MB (how many): 0 s made 3.0 (3), let'
+        + ' go 0.0 (0), held 3.0 (3); 30 s made 0.5 (1), let go 2.0 (2), held 1.5 (2)');
+    assert.equal(describeModuleFlow({}), 'modules by the half minute: not measured');
+    assert.deepEqual(describeRegionPace({ regionPace: { slices: 3, instructions: 4e6, ms: 8,
+        lost: 0, regions: [
+            { entry: 0x401000, instructions: 1e6, ms: 5, nsAnInstruction: 5, madeMs: 31_000 },
+            { entry: 0x402000, instructions: 3e6, ms: 3, nsAnInstruction: 1, madeMs: null }] } }),
+    ['regions by their pace: 3 slices that crossed into nothing, 4 M instructions, 2.00 ns each',
+        '  0x00401000 25.0 % 5.00 ns (2.5 of the mean), module made at 31 s',
+        '  0x00402000 75.0 % 1.00 ns (0.5 of the mean), module made at no time told: let go']);
+    assert.match(describeRegionPace({})[0], /not measured/);
 });
 
 test('the store modules line says what the run keeps and what relinks replaced, or why none', ()=>{

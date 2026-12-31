@@ -152,7 +152,7 @@ export function createRuntimeBy(emitter, env){
     /** A word of theirs. @param {number} word  of `Turn` */
     const turnWord = word=>view().getUint32((turns?.at ?? 0) + word, true);
     /** @param {number} word */
-    const turnSum = word=>(turns === null ? 0 : turnWord(word) + turnWord(word + 4) * 2 ** 32);
+    const turnSum = word=>(turns === null ? 0 : view().getFloat64(turns.at + word, true));
     join(rt, { get corkRetired(){ return translated.retired + turnSum(Turn.TRANSLATED); },
         /** How many turns were made in wasm. */
         turnsMade: ()=>(turns === null ? 0 : turnWord(Turn.TURNS)),
@@ -242,6 +242,9 @@ export function createRuntimeBy(emitter, env){
     /** The count of instructions as it left: another by the next run, and what it left for is
      * past. */
     let heldCount = 0;
+    /** The region the last run's budget ended in, null where it left otherwise.
+     * @type {import('./state.js').RegionRecord | null} */
+    let endedIn = null;
     /** @type {Record<number, keyof typeof untranslatedBy>} */
     const VECTOR_NAMES = { 0: 'bare', [HELD]: 'held', [PRECISION]: 'precision', [SHAPE]: 'shape',
         [RANGE]: 'range', [MADE]: 'made', [RARE]: 'rare', [STACK_FRAME_MISS]: 'stackFrame',
@@ -506,12 +509,14 @@ export function createRuntimeBy(emitter, env){
                 && retired > 0 && entries.entryOf(view().getUint32(layout.eip, true),
                 view().getUint8(layout.x87Top)) >= 0 ? 'budget' : left;
             exits[kind]++;
+            endedIn = null;
             if (kind === 'budget')
             {
                 const ended = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
                     view().getUint8(layout.x87Top)));
                 if (ended !== undefined)
                 {
+                    endedIn = ended;
                     counts.sliceEnds[rt.mapped || (ended.frameFallback ?? 0) & FrameFallback.TABLE
                         ? 'table' : 'flat']++;
                 }
@@ -874,6 +879,12 @@ export function createRuntimeBy(emitter, env){
             view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
         noteSlice: stretches?.slice,
+        slicePaced: ()=>rt.regionPace?.wanted() === true,
+        notePace(ms, ran, interpreted, crossings){
+            rt.regionPace?.slice(endedIn, ms, ran, interpreted, crossings);
+            // Not the next slice's too, where that one ends in another block's runtime.
+            endedIn = null;
+        },
         seenWith,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,

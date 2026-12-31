@@ -101,10 +101,8 @@ and 1.51 (three runs each by turns, two executors, 512 MB, no GPU, Chrome 159 wi
 | `interp-wasm-m64.bytes.js` | 2,320 | the C, 32 bits in a memory64 | game | each run | nowhere | the C as bytes; the Rust builds are read as files, as the emitter is | I6 |
 | `interp-wasm64.bytes.js` | 2,310 | the C, long mode | game | each run | nowhere | the C as bytes; the Rust builds are read as files, as the emitter is | I6 |
 | `interp-wasm.bytes.js` | 2,204 | the C, 32 bits | game | each run | nowhere | the C as bytes; the Rust builds are read as files, as the emitter is | I6 |
-| `interp-rust.bytes.js` | 576 | the unwinder's reader | game | a fault | nowhere | the unwinder's reader becomes an export of the interpreter's module | I6 |
-| `interp-rust-m64.bytes.js` | 574 | the same for a memory64 | game | a fault | nowhere | the unwinder's reader becomes an export of the interpreter's module | I6 |
 | `interp-wasm.js` | 381 | The interpreter tier in wasm, over cork's own memory | game | each run | glue | makes and enters the module; its build choice and settings stay | I6 |
-| `instruction-reader.js` | 134 | What an instruction is, read by the translator's own decoder (`emit-rust/decode.rs`) in the module | game | a fault | glue | a call into the interpreter's module | I6 |
+| `instruction-reader.js` | 72 | what the interpreter's module says of an instruction, as an object | game | a fault | glue | a call into the interpreter's module | - |
 | `emit/region.js` | 8,543 | A region becomes one wasm function | - | no | tests | the JavaScript emitter and forming: the reference of the byte gates | E1 |
 | `emit/integer.js` | 5,447 | The general-purpose instructions, each as a few wasm operations on the region's locals | - | no | tests | the JavaScript emitter and forming: the reference of the byte gates | E1 |
 | `emit/x87.js` | 5,046 | x87 in a region | - | no | tests | the JavaScript emitter and forming: the reference of the byte gates | E1 |

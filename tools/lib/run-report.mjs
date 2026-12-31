@@ -418,6 +418,48 @@ export function describeModuleLives(cork){
 }
 
 /**
+ * What came to be held of wasm modules and what was let go, half minute by half minute (cork's
+ * `moduleFlow`): an engine compiles each anew, so what a run made says more of its machine code
+ * than what it holds at the end.
+ * @param {any} cork
+ */
+export function describeModuleFlow(cork){
+    const flow = cork?.moduleFlow;
+    if (!Array.isArray(flow))
+    {
+        return 'modules by the half minute: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>(bytes / 2 ** 20).toFixed(1);
+    const rows = flow.map(row=>`${row.fromMs / 1000} s made ${mb(row.madeBytes)} (${row.made}),`
+        + ` let go ${mb(row.goneBytes)} (${row.gone}), held ${mb(row.heldBytes)} (${row.held})`);
+    return `modules by the half minute, MB (how many): ${rows.join('; ')}`;
+}
+
+/**
+ * The regions a program was in most, how fast each went and when its module was made (cork's
+ * `regionPace`): one several times slower than all of them is code the engine has not compiled.
+ * @param {any} cork @returns {string[]}
+ */
+export function describeRegionPace(cork){
+    const pace = cork?.regionPace;
+    if (!pace || !(pace.instructions > 0))
+    {
+        return ['regions by their pace: not measured (a look before this one has them timed, and'
+            + ' slices with no call in them)'];
+    }
+    const { slices, instructions, ms, regions, lost } = pace;
+    const mean = ms * 1e6 / instructions;
+    return [`regions by their pace: ${slices} slices that crossed into nothing, ${
+        (instructions / 1e6).toFixed(0)} M instructions, ${mean.toFixed(2)} ns each${
+        lost > 0 ? `; ${lost} slices of regions past those kept` : ''}`,
+    ...regions.map((/** @type {any} */ one)=>`  0x${one.entry.toString(16).padStart(8, '0')} ${
+        (100 * one.instructions / instructions).toFixed(1)} % ${
+        one.nsAnInstruction.toFixed(2)} ns (${(one.nsAnInstruction / mean).toFixed(1)} of the`
+        + ` mean), module made at ${one.madeMs === null ? 'no time told: let go'
+            : `${(one.madeMs / 1000).toFixed(0)} s`}`)];
+}
+
+/**
  * The held modules by what made them (cork's `heldKinds`): many batch modules of a region
  * or two each are code no relink gathered.
  * @param {any} kinds

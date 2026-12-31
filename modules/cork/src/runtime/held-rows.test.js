@@ -35,14 +35,15 @@ test('a live region\'s row says what it holds, its share of its module and what 
             ageOf: record=>(record === one ? 'older' : '0') }), [
             // Two of the module's four functions have no region: half its bytes, by 48 to 16.
             { entry: 0x1000, hash: 'a', top: 3, form: 'narrow floats', wasm: 1500, module: 'm',
-                cutFrom: null, name: 'r2', age: 'older',
+                cutFrom: null, in: 0, name: 'r2', age: 'older',
                 spans: [0x1000, 0x1010, 0x1020, 0x1040],
                 targets: [[0x1008, [0x3000]]],
                 stops: [0x2000], bases: [[0x1010, 7]] },
             { entry: 0x1100, hash: 'b', top: -1, form: '', wasm: 500, module: 'm', cutFrom: null,
-                name: null, age: '0', spans: [0x1100, 0x1110], targets: [], stops: [], bases: [] },
+                in: 0, name: null, age: '0', spans: [0x1100, 0x1110], targets: [],
+                stops: [], bases: [] },
             { entry: 0x1200, hash: 'c', top: -1, form: '', wasm: 90, module: null,
-                cutFrom: 'm', name: null, age: '0', spans: [0x1200, 0x1210],
+                cutFrom: 'm', in: 1, name: null, age: '0', spans: [0x1200, 0x1210],
                 targets: [], stops: [], bases: [] },
         ]);
         // The digests are of the same rows, and the modules whole, dead functions with them.
