@@ -72,6 +72,8 @@ const BYTES = Symbol('bytes');
 const KIND = Symbol('kind');
 const USAGE = Symbol('usage');
 const DESTROY = Symbol('destroy');
+/** Its place among those alive (`createAlive`). */
+const PLACE = Symbol('place');
 const CREATE_VIEW = Symbol('createView');
 
 /**
@@ -339,6 +341,61 @@ export function describeHeld(held){
         + `buffers: ${held.heaviestBufferKinds.slice(0, 10).join(', ')}`;
 }
 
+/** @param {any} one */
+const weightOf = one=>one[BYTES] ?? one[HELD]?.bytes ?? 0;
+/** @param {any} a @param {any} b */
+const heavierFirst = (a, b)=>weightOf(b) - weightOf(a);
+/** The least of an object `destroyAll` destroys: the smaller come and go every frame, a weak
+ * reference each would be more garbage than the ledger's own, and all are little. Chosen. */
+const LISTED = 16 << 10;
+
+/**
+ * The large buffers and textures made and not destroyed, for `destroyAll`. Each is held weakly:
+ * one let go of without destroy() is the collector's as before, and its place is found empty as
+ * the list is about to grow.
+ */
+function createAlive(){
+    /** @type {(WeakRef<any> | null)[]} */
+    const refs = [];
+    /** Places free to take. @type {number[]} */
+    const free = [];
+    /** How long the list was left by the last look for empty places. */
+    let looked = 1024;
+    const sweep = ()=>{
+        for (let place = 0; place < refs.length; place++)
+        {
+            const ref = refs[place];
+            if (ref !== null && ref.deref() === undefined)
+            {
+                refs[place] = null;
+                free.push(place);
+            }
+        }
+        looked = Math.max(1024, (refs.length - free.length) * 2);
+    };
+    return {
+        /** @param {any} resource */
+        add(resource){
+            free.length === 0 && refs.length >= looked && sweep();
+            const place = free.pop() ?? refs.length;
+            refs[place] = new WeakRef(resource);
+            resource[PLACE] = place;
+        },
+        /** @param {any} resource */
+        remove(resource){
+            const place = resource[PLACE];
+            if (place !== undefined && place >= 0)
+            {
+                refs[place] = null;
+                free.push(place);
+                resource[PLACE] = -1;
+            }
+        },
+        // cold: as a device goes.
+        list: ()=>refs.map(ref=>ref?.deref()).filter(one=>one !== undefined),
+    };
+}
+
 /**
  * Wraps the device's own createBuffer and createTexture on the instance: every
  * object made on it goes through them, whoever makes it.
@@ -453,7 +510,12 @@ function openLedger(device, named){
         resource.destroy = destroyedUnnamed;
         return resource;
     };
-    const counted = named ? follow : followBare;
+    const alive = createAlive();
+    /** @type {typeof follow} */
+    const counted = (resource, labels, descriptor, label, bytes)=>{
+        bytes >= LISTED && alive.add(resource);
+        return (named ? follow : followBare)(resource, labels, descriptor, label, bytes);
+    };
     /** @typedef {Weight & { of: 0 | 1, holder: Weight & { peakBytes: number } }} Kind */
     /** The kinds of each holder, buffers and textures apart. @type {Map<Holder, Map<string, Kind>>[]} */
     const kindsOf = [new Map(), new Map()];
@@ -509,6 +571,7 @@ function openLedger(device, named){
     function destroyedUnnamed(){
         const bytes = this[BYTES];
         this[BYTES] = 0;
+        alive.remove(this);
         if (bytes !== 0)
         {
             weighed(this[KIND], -1, bytes);
@@ -518,6 +581,7 @@ function openLedger(device, named){
     /** An object's destroy(). @this {any} */
     function destroyed(){
         const held = this[HELD];
+        alive.remove(this);
         if (!held.gone)
         {
             letGo(held);
@@ -604,6 +668,21 @@ function openLedger(device, named){
         device,
         /** The bytes of the buffers alive now, then of the textures: read, never summed. */
         held: heldBytes,
+        /**
+         * Destroys the buffers and textures alive (of `LISTED` bytes on), the largest first, as the
+         * device is about to go: WebKit's graphics process keeps what was on a device past the
+         * device's own destroy(), and past the page. Answers how many there were.
+         *
+         * @returns {number}
+         */
+        destroyAll(){
+            const all = alive.list().sort(heavierFirst);
+            for (const one of all)
+            {
+                one.destroy();
+            }
+            return all.length;
+        },
         /**
          * The last shaders and pipelines the device was asked to make, then its
          * last large allocations, oldest first in each.

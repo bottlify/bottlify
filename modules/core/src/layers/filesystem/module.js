@@ -16,6 +16,7 @@ import { PIECE_SIZE, bytesOf, piecesOf } from './internal/memory-store.js';
 import { createPageFileStore } from './internal/page-file.js';
 import { watchReads } from './internal/read-watch.js';
 import { createOverlay } from './internal/tree.js';
+import { changeKindOf, createChangeWords } from './internal/change-words.js';
 import {
     createDirectoryState,
     foldName,
@@ -365,6 +366,8 @@ export function createFilesystemModule(){
              *         (key: string, path: string, kind: string) => void>,
              *     sharing?: import('./internal/handles.js').Sharing,
              *     revisions?: Int32Array,
+             *     changes?: Pick<import('./internal/change-words.js').ChangeWords, 'lend' | 'leave'>
+             *         & Partial<import('./internal/change-words.js').ChangeWords>,
              *     pageFile?: import('./internal/page-file.js').PageFile | null } | null}
              */
             const shared = config?.volume ?? null;
@@ -390,6 +393,11 @@ export function createFilesystemModule(){
             {
                 shared.sharing = createSharing();
             }
+            if (shared && !shared.changes)
+            {
+                shared.changes = createChangeWords();
+            }
+            const changeWords = shared?.changes ?? createChangeWords();
             const inherited = (shared?.drives.size ?? 0) > 0;
             /**
              * Everything this instance owns, and whether it is still open.
@@ -539,6 +547,9 @@ export function createFilesystemModule(){
                     writable,
                     readOnly,
                     revision,
+                    changes: 'changed' in changeWords
+                        ? /** @type {import('./internal/change-words.js').ChangeWords} */ (changeWords)
+                        : null,
                     now: config?.now,
                     onChanged: shared
                         ? (path, kind)=>{
@@ -1475,6 +1486,19 @@ export function createFilesystemModule(){
                         saved = false;
                     }
                 },
+
+                /**
+                 * Has every change of a file of the volume, by any process on it, raise a word
+                 * of the process's until it leaves (`change-words.js`).
+                 *
+                 * @param {number} process @param {Int32Array} words  `CHANGE_WORDS` of them
+                 */
+                lendChanges: (process, words)=>changeWords.lend(process, words),
+                /** @param {number} process */
+                leaveChanges: process=>changeWords.leave(process),
+                /** Which of those words an open file's changes raise. @param {any} handle */
+                changeKind: handle=>changeKindOf(handle.tree.stat(handle.components)?.identity
+                    ?? handle.path),
 
                 /**
                  * Opens a file.

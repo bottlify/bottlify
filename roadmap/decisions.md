@@ -3757,6 +3757,20 @@ What differs from the host's answers, and is left so: into a page made read-only
 be looked at again when such a page refuses a store; and the bytes of the buffer past the count,
 where another thread moved the pointer meanwhile, may be the window's.
 
-Not yet: a run of more than one process has none of it, a game its launcher starts included, as
-another process may write the file with no word to this one's guest; nor has a file a view of the
-program's writes. *2026-12-31.*
+A window holds for as long as its file's change word stands (`filesystem/internal/change-words.js`):
+each process lends 257 words of its own memory, 1 KB, and a change of a file by any process, under
+any of its names, raises the word of its kind in all of them, once made and before its maker is
+answered. A read that finds the word as it was is a read made before the change. The kinds are 256,
+by a hash of where the file is kept: two files of one kind cost each other a visit to the host. The
+Sims 2 has a second process and changes files some 200 000 times to her 470 573 reads, so a word a
+drive would have stood still for none, and until these words she had one window in all. An open two
+processes share the pointer of has no window, nor a file a view of the program's writes, nor any
+where the memory is not the run's and another process is there. *2026-12-31.*
+
+**A371. The workers of a canvas end as the page says that it is over, or a second after it is off the
+page.** A canvas gives its control to a worker once, so the worker outlives its program for the next
+one in the same canvas (`host/create.js`). While it does, a browser's graphics process keeps its GPU
+objects: `device.destroy()` lets go of the device and not of them, Safari's at the least, and an idle
+worker collects nothing. A page that closes a game says `dispose({ canvas: 'over' })`; one that only
+drops the canvas had ten seconds of it before, and has one now, as a canvas that is moved comes back
+within a turn. *2026-12-31.*

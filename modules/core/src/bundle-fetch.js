@@ -280,9 +280,10 @@ export function blobFetcher(file){
 }
 
 /**
- * A local bundle is a Blob or an OPFS FileSystemFileHandle cloned to the
- * engine worker. The latter lets the browser fill fixed Cellar views itself.
- * @typedef {Blob | { getFile: () => Promise<Blob>,
+ * A local bundle is a Blob, an OPFS FileSystemFileHandle, or the names that lead to
+ * one from the origin's root, for a browser that clones no handle to the engine's worker
+ * (`host/crossing-files.js`). The last two let the browser fill fixed Cellar views itself.
+ * @typedef {Blob | { opfs: string[] } | { getFile: () => Promise<Blob>,
  *     createSyncAccessHandle?: (options: {mode: 'read-only'}) => Promise<any> }} LocalBundle
  */
 
@@ -350,6 +351,16 @@ function readAccess(access, file){
     return fetch;
 }
 
+/** A file of the origin's, by the names that lead to it. @param {string[]} names */
+async function originFile(names){
+    let folder = await /** @type {any} */ (globalThis.navigator).storage.getDirectory();
+    for (const name of names.slice(0, -1))
+    {
+        folder = await folder.getDirectoryHandle(name);
+    }
+    return folder.getFileHandle(names[names.length - 1]);
+}
+
 /**
  * One owner's bundle and layers. Hold the read handles until the app has
  * finished even on a failed start. A page thread or an older browser can
@@ -361,6 +372,10 @@ export function bundleReaders(){
     return {
         /** @param {LocalBundle} file @returns {Promise<BundleFetch>} */
         async open(file){
+            if ('opfs' in file)
+            {
+                return this.open(await originFile(file.opfs));
+            }
             if (!('getFile' in file))
             {
                 return blobFetcher(file);

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 import { blobFetcher, bundleReaders, placesLength, pour, rangeFetcher } from './bundle-fetch.js';
 
 /** A stream of these chunks. @param {number[][]} chunks */
@@ -201,6 +202,27 @@ test('a local handle fills the supplied fixed SAB views without a Blob or a stag
         readers.close();
         assert.equal(closed, 1);
     });
+
+test('a file of the origin\'s told by its path is opened there, and read in place', async t=>{
+    const { root } = fakeOpfs();
+    const writing = await (await (await root.getDirectoryHandle('bundles', { create: true }))
+        .getFileHandle('game.btl', { create: true })).createWritable();
+    await writing.write(Uint8Array.of(5, 6, 7, 8));
+    await writing.close();
+    const had = /** @type {PropertyDescriptor} */ (
+        Object.getOwnPropertyDescriptor(globalThis, 'navigator'));
+    Object.defineProperty(globalThis, 'navigator', { configurable: true,
+        value: { storage: { getDirectory: async()=>root } } });
+    t.after(()=>Object.defineProperty(globalThis, 'navigator', had));
+    const readers = bundleReaders();
+    const fetch = await readers.open({ opfs: ['bundles', 'game.btl'] });
+    const into = new Uint8Array(new SharedArrayBuffer(2));
+    await fetch(1, [into]);
+    assert.deepEqual([...into], [6, 7]);
+    assert.ok(fetch.now?.(2, into), 'in place, with no stream');
+    readers.close();
+    await assert.rejects(readers.open({ opfs: ['bundles', 'gone.btl'] }), /does not exist/);
+});
 
 test('an older worker can read an OPFS handle through its Blob', async()=>{
     const readers = bundleReaders();

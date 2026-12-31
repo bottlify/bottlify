@@ -1484,7 +1484,12 @@ test('a live engine port releases each run after disposal or a failed start', as
     assert.equal(runs.length, 3);
 });
 
-test('a reused canvas has one idle watch, including after a refused restart', async t=>{
+/**
+ * The package's `createApp` over the tests' worker, with a canvas.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function overCanvas(t){
     const { remote, worker } = await connect();
     await remote.dispose();
     const env = /** @type {any} */ (globalThis);
@@ -1514,23 +1519,71 @@ test('a reused canvas has one idle watch, including after a refused restart', as
         }
     };
     const canvas = { width: 10, height: 10, ownerDocument: {}, isConnected: true };
-    const start = ()=>createApp({ canvas, executable: Uint8Array.of(0x4d, 0x5a),
-        device: { graphicsWorker: false } });
+    return { worker, observers: ()=>observers, start: ()=>createApp({ canvas,
+        executable: Uint8Array.of(0x4d, 0x5a), device: { graphicsWorker: false } }) };
+}
+
+test('a bundle by a handle this browser clones none of starts, and is read by its file', async()=>{
+    const executable = new Uint8Array([0x4d, 0x5a]);
+    const { app, remote } = await connect({ executable, bundle: { id: 'local', store: null, file: {
+        getFile: async()=>new Blob([Uint8Array.of(1, 2, 3, 4)]) } } });
+    const into = new Uint8Array(2);
+    await app.options.bundle.fetch(1, [into]);
+    assert.deepEqual([...into], [2, 3]);
+    assert.equal(app.options.executable.length, 2);
+    await remote.dispose();
+});
+
+test('what else a message cannot carry is refused as it was, asked once', async()=>{
+    await assert.rejects(connect(/** @type {any} */ ({ prepare: ()=>{},
+        bundle: { id: 'local', file: new Blob(['x']) } })), { name: 'DataCloneError' });
+});
+
+test('a reused canvas has one idle watch, including after a refused restart', async t=>{
+    const { worker, start, observers } = await overCanvas(t);
     const first = await start();
     await first.dispose();
-    assert.equal(observers, 1);
+    assert.equal(observers(), 1);
     const refuse = t.mock.method(worker, 'postMessage', ()=>{
         throw Error('refused restart');
     });
     await assert.rejects(start(), /refused restart/);
     refuse.mock.restore();
-    assert.equal(observers, 2, 'watch restored after the failed restart');
+    assert.equal(observers(), 2, 'watch restored after the failed restart');
     const next = await start();
     await first.dispose();
-    assert.equal(observers, 2, 'a stale dispose cannot watch a live canvas');
+    assert.equal(observers(), 2, 'a stale dispose cannot watch a live canvas');
     await assert.rejects(start(), /already running/);
     await Promise.all([next.dispose(), next.dispose()]);
-    assert.equal(observers, 3, 'one disposal and one watch for this run');
+    assert.equal(observers(), 3, 'one disposal and one watch for this run');
+});
+
+test('a canvas said to be over takes its worker with it at once, as its program ends or after',
+    async t=>{
+        for (const late of [false, true])
+        {
+            const { worker, start } = await overCanvas(t);
+            const app = await start();
+            const before = worker.terminated;
+            late && await app.dispose();
+            assert.equal(worker.terminated, before, 'kept for a program to come');
+            await app.dispose({ canvas: 'over' });
+            assert.equal(worker.terminated, before + 1);
+            await app.dispose({ canvas: 'over' });
+            assert.equal(worker.terminated, before + 1, 'once');
+        }
+    });
+
+test('a controller of a program before cannot end the worker another plays in', async t=>{
+    const { worker, start } = await overCanvas(t);
+    const first = await start();
+    await first.dispose();
+    const next = await start();
+    const before = worker.terminated;
+    await first.dispose({ canvas: 'over' });
+    assert.equal(worker.terminated, before);
+    await next.dispose({ canvas: 'over' });
+    assert.equal(worker.terminated, before + 1);
 });
 
 test('disposing rejects whatever was still waiting and leaves the worker to the caller', async()=>{

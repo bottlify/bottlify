@@ -38,6 +38,7 @@
  */
 
 import { ErrorCode, fsError } from './errors.js';
+import { createKinds } from './change-words.js';
 import { foldName, hasWildcard, matchFolded } from './paths.js';
 import { bytesOf, readFromInto } from './memory-store.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
@@ -249,6 +250,10 @@ const FIRST_FILE_ID = 64;
 const CHANGES = /** @type {const} */ (['setModified', 'replace', 'write', 'truncate', 'createFile',
     'createDirectory', 'moveFile', 'removeFile', 'removeDirectory', 'link', 'setReparse',
     'setAttributes', 'restoreLinks']);
+/** Those that change what a file holds, and those after which a name may be another file's. */
+const CONTENTS = new Set(['replace', 'write', 'truncate']);
+const NAMES = new Set(['moveFile', 'removeFile', 'removeDirectory', 'link', 'setReparse',
+    'restoreLinks']);
 
 /**
  * @param {Object} options
@@ -263,9 +268,12 @@ const CHANGES = /** @type {const} */ (['setModified', 'replace', 'write', 'trunc
  *        A word raised after every change to the drive, whatever made it: a
  *        process in another thread keeps what it read of the drive for as long
  *        as the word stands where it stood when it read (`volume-link.js`).
+ * @param {import('./change-words.js').ChangeWords | null} [options.changes]
+ *        Told which file changed, for what the guest's own code keeps of one.
  */
 export function createOverlay({
     source = null, writable, onChanged = null, now = Date.now, readOnly = false, revision = null,
+    changes = null,
 })
 {
     /**
@@ -589,6 +597,12 @@ export function createOverlay({
             return writable.stat(storePath(node))?.size ?? 0;
         }
         return node.inSource ? node.sourceSize : 0;
+    };
+    /** Whether a file is there and of that size. @param {string[]} components
+     * @param {number} size */
+    const isLong = (components, size)=>{
+        const node = find(components);
+        return node !== null && !node.directory && sizeOf(node) === size;
     };
 
     /**
@@ -1919,6 +1933,35 @@ export function createOverlay({
                 disagreements: overlay.verify().length };
         },
     };
+    if (changes)
+    {
+        const kindOf = createKinds();
+        for (const name of CHANGES.filter(one=>CONTENTS.has(one) || NAMES.has(one)))
+        {
+            const change = /** @type {(...args: any[]) => any} */ (overlay[name]);
+            const isContents = CONTENTS.has(name);
+            overlay[name] = /** @type {any} */ ((/** @type {any[]} */ ...args)=>{
+                // A length set to what it is changes nothing a reader keeps.
+                const sameLength = name === 'truncate' && isLong(args[0], args[1]);
+                try
+                {
+                    return change.apply(overlay, args);
+                }
+                finally
+                {
+                    if (!isContents)
+                    {
+                        changes.renamed();
+                    }
+                    else if (!sameLength)
+                    {
+                        const node = find(args[0]);
+                        node ? changes.changed(kindOf(storePath(node))) : changes.renamed();
+                    }
+                }
+            });
+        }
+    }
     if (revision)
     {
         // Raised whether the change finished or failed half way: a reader that
