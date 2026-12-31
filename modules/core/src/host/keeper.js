@@ -255,12 +255,14 @@ export function serveKeeper(port, options = {}){
             case 'rejected':
                 return reader?.counters('log').rejected ?? 0;
             case 'zones':
+                // cold: as somebody looks, once in some seconds.
                 return reader ? sumZones([reader, ...processes.values()]
                     .map(each=>each.zones())) : null;
             case 'table':
             {
                 const table = program()?.table(/** @type {string} */ (args[0]),
                     /** @type {string} */ (args[1]));
+                // cold: as somebody looks, once in some seconds.
                 return table
                     ? { columns: [...table.columns], rows: table.all(),
                         written: table.written(), used: table.used() }
