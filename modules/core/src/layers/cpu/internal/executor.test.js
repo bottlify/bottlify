@@ -553,6 +553,42 @@ test('an executor\'s diagnostics are asked and answered on its link, between sli
     }
 });
 
+test('an executor tells the region it was in most since it was last asked, and how fast', async()=>{
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    handle(process);
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+        config: { ...CONFIG, executors: 2 } });
+    try
+    {
+        assert.equal(await remote.paceOver(), null, 'nothing was timed before the first asking');
+        // L: add eax, ecx; dec ecx; jnz L; hlt
+        const at = 0x11000;
+        process.writePhysical(at, Uint8Array.of(0x01, 0xc8, 0x49, 0x75, 0xfb, 0xf4));
+        process.writeReg32('ecx', 4_000_000);
+        process.writeReg32('eip', at);
+        remote.block().set(process.block());
+        for (let slice = null; slice?.halted !== true;)
+        {
+            remote.start(200_000);
+            slice = null;
+            while (slice === null)
+            {
+                await settle();
+                slice = remote.step();
+            }
+        }
+        const pace = /** @type {any} */ (await remote.paceOver());
+        assert.equal(pace.entry, at);
+        assert.ok(pace.own > 6e6 && pace.own <= pace.instructions, `${pace.own} instructions`);
+        assert.ok(pace.ownMs > 0 && pace.ownMs <= pace.ms, `${pace.ownMs} ms of ${pace.ms}`);
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
+
 test('an executor\'s diagnostics as wide as a game\'s are answered whole, idle and inside a'
     + ' slice, and the run goes on', async()=>{
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });

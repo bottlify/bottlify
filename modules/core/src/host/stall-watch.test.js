@@ -70,7 +70,10 @@ test('the line that ends a stop says what the program did in it', async()=>{
             waiting: asked * 10, roomMs: asked * 2,
             threads: [[1, 'main', asked * 4e6], [2, 'loader', asked * 1e6], [3, 'idle', 7]],
             calls: [['KERNEL32.dll!ReadFile', asked * 300], ['A', asked * 20], ['B', asked],
-                ['C', asked * 100], ['D', 5]] };
+                ['C', asked * 100], ['D', 5]],
+            paces: [{ translatedMs: 3, interpretedMs: 0, hostMs: 0, instructions: 2e6, ms: 3,
+                entry: 0x401000, own: 2e6, ownMs: 3 }, { translatedMs: 700, interpretedMs: 90,
+                hostMs: 150, instructions: 5e6, ms: 20, entry: 0x402000, own: 1e6, ownMs: 15 }] };
     });
     await goOn(2000, 50);
     assert.equal(asked, 0, 'nothing is asked of a program at play');
@@ -80,7 +83,10 @@ test('the line that ends a stop says what the program did in it', async()=>{
     assert.equal(said.at(-1), 'frames go on after 1050 ms: no thread had slept through it. In'
         + ' 1000 ms of it: 5.0 M instructions, 1.0 M interpreted; main 4.0 M, loader 1.0 M;'
         + ' 20 addresses wait for a translation, 10 at its start; 421 host calls:'
-        + ' KERNEL32.dll!ReadFile 300, C 100, A 20; 2 ms waited for pages');
+        + ' KERNEL32.dll!ReadFile 300, C 100, A 20; 2 ms waited for pages; of its busiest'
+        + ' executor 700 ms in translated code, 90 in slices interpreted for a tenth or more,'
+        + ' 150 in host calls, the rest between slices; 75 % of 20 ms of slices with no call in'
+        + ' the region at 0x00402000, 15.00 ns an instruction, the rest 1.25 ns');
     close();
 });
 

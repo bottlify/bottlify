@@ -30,6 +30,35 @@ export const askedOf = work=>()=>work().catch(e=>({ why: String(e?.message ?? e)
 /** The most threads and host calls a line names. */
 const [THREADS_TOLD, CALLS_TOLD] = [3, 3];
 
+/** @param {import('../layers/cpu/engine.js').PaceOver} pace */
+const spentBy = pace=>pace.translatedMs + pace.interpretedMs + pace.hostMs;
+
+/**
+ * What the time of the busiest executor went to, and the region it was in most with the pace of its
+ * code beside that of the rest: several times slower is code the engine has not compiled.
+ * @param {import('../layers/cpu/engine.js').PaceOver[]} paces
+ */
+function describePace(paces){
+    const [most] = [...paces].sort((a, b)=>spentBy(b) - spentBy(a));
+    if (most === undefined)
+    {
+        return '; where its time went is not measured: no slice of it was timed';
+    }
+    const { translatedMs, interpretedMs, hostMs, instructions, ms, entry, own, ownMs } = most;
+    const parts = `; of its busiest executor ${Math.round(translatedMs)} ms in translated code, ${
+        Math.round(interpretedMs)} in slices interpreted for a tenth or more, ${
+        Math.round(hostMs)} in host calls, the rest between slices`;
+    if (!(own > 0))
+    {
+        return parts;
+    }
+    const each = (/** @type {number} */ time, /** @type {number} */ count)=>(count > 0
+        ? `${(time * 1e6 / count).toFixed(2)} ns` : 'none');
+    return `${parts}; ${Math.round(100 * ownMs / ms)} % of ${Math.round(ms)} ms of slices with no`
+        + ` call in the region at 0x${entry.toString(16).padStart(8, '0')}, ${each(ownMs, own)} an`
+        + ` instruction, the rest ${each(ms - ownMs, instructions - own)}`;
+}
+
 /**
  * What a program did between two answers of `app.debug.work()`.
  *
@@ -58,7 +87,8 @@ function describeWork(before, after){
         top(threads, THREADS_TOLD) || 'no thread ran'}; ${after.waiting} addresses wait for a`
         + ` translation, ${before.waiting} at its start; ${count(all)} host calls${
             all > 0 ? `: ${top(calls, CALLS_TOLD)}` : ''}; ${
-            Math.round(after.roomMs - before.roomMs)} ms waited for pages`;
+            Math.round(after.roomMs - before.roomMs)} ms waited for pages${
+            describePace(after.paces ?? [])}`;
 }
 
 /**
