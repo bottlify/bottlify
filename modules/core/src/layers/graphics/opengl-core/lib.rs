@@ -60,7 +60,9 @@ pub unsafe extern "C" fn lower(state: *mut [u32; 256], ring: *const u32, words: 
         let size = *p.add(1);
         let n = match op {
             GL_ENABLE | GL_DISABLE | GL_CLEAR | GL_DEPTHFUNC => 3,
-            GL_STENCILFUNC | GL_STENCILOP | GL_DRAWARRAYS => 5,
+            GL_STENCILFUNC | GL_STENCILOP => 5,
+            // Two words more: the run of the program's memory the record carries, none here.
+            GL_DRAWARRAYS => 7,
             GL_SCISSOR | GL_VERTEXPOINTER => 6,
             GL_ACTIVETEXTUREARB => 3,
             GL_BINDBUFFERARB | GL_BINDTEXTURE => 4,
