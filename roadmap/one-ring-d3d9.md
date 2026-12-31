@@ -85,29 +85,52 @@ Three records are asked of the seam's side, their words to be settled there:
 
 | record | words | written by |
 | --- | --- | --- |
-| an object published | its pointer, its kind, the number the worker made it by | the host, as the object is made |
-| an object let go of | its pointer | the host, before the pointer can be another's |
-| a range unlocked | the buffer's pointer, the storage's address, the first byte, the count, the lock's flags | the Unlock routine |
+| an object published | its pointer, its kind, the number the worker made it by; for a texture's surface the parent, the level and the face too, as it can outlive the program's use of its texture | the host, as the object is made |
+| an object let go of | its pointer | the host, once it is neither held nor bound, not at the program's Release; before the pointer can be another's |
+| a range unlocked | the buffer's pointer, the address of the storage that lock was given (a DISCARD moves it in the guest), the first byte, the count, the lock's flags | the Unlock routine |
+
+What is unlocked of a texture or a surface stays with the host.
+
+**Who reads the engine's device after the ring**, besides the getters, the state blocks and
+`ringState`. Each needs another source before the playing of what it reads can go:
+
+| reader | what for |
+| --- | --- |
+| `shipPending` in `remote/replay.js`, by `boundTextures` | which unlocked textures are lent before a run. Left with old bindings it breaks silently: the worker reads bytes nobody guarded |
+| `drawsFrom`, by `drawnStreams` | which bytes of dynamic buffers a draw reads |
+| `pictures.drew`, at draws, copies and fills | that a lock of a target has to read it back |
+| `noteUndrawable`, `streamBias` | what a draw left out is said of |
+| the references what is bound holds | Release, and a Reset refused while something of the default pool is held |
+
+Direct3D 8's own readers have not been gone through.
 
 ## Steps
 
 Each stands alone, is measured by the pair in Call of Duty 4 and Warcraft 3, and can be the last.
 None may lengthen the engine's list of files (`tools/checks/thread-loads-baseline.json`).
 
-0. **What the playing costs.** Call of Duty 4 in JavaScript on a stand-in GPU: some 337 ms of each
-   second of the engine's thread (`ringPlay`, one reading, not this side's). With the Rust core:
-   not measured. And **the questions in the middle of a frame**, counted by name in the same run:
-   each will wait for the worker, so a game that asks many keeps today's way for what they read.
-1. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
+0. **What the playing costs** (measured 2026-12-31 on 13b5700, Call of Duty 4 in a fight, 20 s, an
+   NVIDIA L4, one run each, JavaScript and Rust): 277 and 299 ms of each second of an engine's thread
+   that has none to spare. Calls 128 and 139 of it, writing for the worker 54 and 59, finding objects
+   24 and 25; `DrawIndexedPrimitive` alone 115 and 125, at 2 us. Draws over buffers nobody writes are
+   35 %, with indices written 35 %, with both written 25 %, with vertices written 5 %. **The questions
+   in the middle of a frame are still to be counted**, by name.
+1. **The guest's block is the one home of the bindings.** `ringState` writes them no more, and a gate
+   holds the block to the engine's device at every draw, `boundTextures` first. Nothing is faster
+   for it; without it nothing after is safe.
+2. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
    goes, and the work of making it.
-2. **Draws over static buffers are not made on the engine's device.** They need no lend; the
-   target's mark is the ring's place at its last draw, kept by the routine in the surface's block.
-3. **The range as a record, storages by the worker's place.** What waits for the worker is bounded
-   as the stash is, 16 MB or a share of the bottle if that is less: an Unlock or a DISCARD past it
-   waits until there is room for its own bytes, not until all is read. A write outside a lock, and
-   one under NOOVERWRITE over what a waiting draw reads, are found by the pages written, as now, and
-   that buffer goes back to being lent.
-4. **The worker reads the guest's ring itself.** A call that crosses says after which place of the
+3. **Draws over buffers nobody has written since the last draw from them** are not made on the
+   engine's device. They need no lend; the target's mark is the ring's place at its last draw, kept
+   by the routine in the surface's block. Not written is both: no lock since (a mark in the buffer's
+   block) and no page of it written, as a program may write through a pointer it kept. How many of
+   the 65 % this takes in is to be counted: a game that appends before every draw gains nothing.
+4. **The range as a record, storages by the worker's place.** The most of the draws, so the main
+   step. What waits for the worker is bounded as the stash is, 16 MB or a share of the bottle if that
+   is less: an Unlock or a DISCARD past it waits until there is room for its own bytes, not until all
+   is read. A write outside a lock, and one under NOOVERWRITE over what a waiting draw reads, are
+   found by the pages written, as now, and that buffer goes back to being lent.
+5. **The worker reads the guest's ring itself.** A call that crosses says after which place of the
    ring it comes. The second writing goes.
 
 ## Gates
@@ -117,14 +140,23 @@ None may lengthen the engine's list of files (`tools/checks/thread-loads-baselin
   the GPU was asked compared.
 - A draw refused by each check above, on both versions: the same answer at the same call, and the
   next draw proved from the state it left.
-- Step 3, a write outside every lock and one under NOOVERWRITE over bytes a waiting draw reads, and
+- Step 4, a write outside every lock and one under NOOVERWRITE over bytes a waiting draw reads, and
   the bound reached: the Unlock goes on as soon as its bytes fit.
-- Step 3, a program of its own: DISCARD, NOOVERWRITE and plain locks in every order with draws, a
+- Step 4, a program of its own: DISCARD, NOOVERWRITE and plain locks in every order with draws, a
   worker held back at any record, a storage taken again too early made to show.
 - An object let go of and its pointer given to another while records name both.
 - The Rust and the JavaScript over one recorded ring, word for word.
 - A game each of a run of draws over static buffers and over dynamic ones: the frame rate, the engine's
   thread and the memory, none worse.
+
+## Beside it
+
+- **One picture of the screen too many.** The core keeps a second image of the back buffer
+  (`front-adapter.mjs`), for a frame lent to the screen while the next is drawn: 9 MB at 1920x1200.
+  Whether the screen can be given the picture without it is not looked into.
+- **A lock of a back buffer that answers before its bytes are there**, and waits at the first touch
+  of its pages: whether programs touch them at all is being counted. The core's part would be that
+  answer alone.
 
 ## What may stop it
 
