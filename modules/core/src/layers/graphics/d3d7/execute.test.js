@@ -16,6 +16,7 @@ import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms } from '../../cache/testing.fixture.js';
+import { openProcessor, processorFor } from './process.js';
 import { createExecuteBuffer, executeBuffer } from './execute.js';
 import { createLegacyDirect3D, createTextureHandles } from './legacy.js';
 import { createDirect3D7 } from './device.js';
@@ -118,7 +119,7 @@ function fixture(){
         return new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength)
             .getUint32(16, true);
     };
-    return { device, viewport, legacy, run, identity };
+    return { device, viewport, legacy, run, identity, guest, bytes, draws, buffer };
 }
 
 test('D3DEXECUTEDATA\'s vertex count does not bound what the processing makes and the draw'
@@ -162,64 +163,121 @@ test('a D3DVERTEX processed with no material is white, and one lit takes its lig
         'Lit quad with singular world matrix');
 });
 
-test('Execute copies split vertices and packs draw indices only in the run', async()=>{
-    const run = await trackedRun();
-    const ram = new Uint8Array(0x3000);
-    const guest = Object.assign(portOver(ram), { run });
-    const copy = guest.snapshot;
-    guest.snapshot = (address, length, into)=>{
-        assert.ok(into);
-        assert.equal(into.buffer, bufferReaching(run.memory, into.byteOffset + length));
-        return copy(address, length, into);
-    };
-    const base = 0xffc;
-    const buffer = createExecuteBuffer({ caps: 0, size: 512, data: base });
-    ram.fill(7, base, base + 32);
-    ram.fill(9, base + 32, base + 64);
-    // COPY into vertices zero and three, then a triangle and a line.
-    const stream = [
-        0x11009, 2, 0, 1, 0, 0x11009, 2, 0x30001, 1, 0,
-        0x10803, 0x30000, 0x10000, 0x10402, 0x30000, 11,
-    ];
-    guest.set32s(base + 128, stream);
-    buffer.setExecuteData({ ...buffer.getExecuteData(), instructionOffset: 128,
-        instructionLength: stream.length * 4 });
-    let count = 0;
-    let interrupt = false;
-    const device = {
-        holds: ()=>true,
-        through: (/** @type {any} */ viewport, /** @type {() => number} */ play)=>play(),
-        drawIndexedPrimitive(/** @type {any[]} */ ...args){
-            const vertices = args[2];
-            const indices = args[4];
-            assert.equal(run.count(), 2);
-            assert.equal(vertices.buffer, bufferReaching(run.memory, vertices.byteOffset + 128));
-            assert.equal(indices.buffer, bufferReaching(run.memory, indices.byteOffset + 6));
-            assert.deepEqual([vertices[0], vertices[32], vertices[64], vertices[96]], [7, 0, 0, 9]);
-            assert.deepEqual([...indices], count++ === 0 ? [0, 0, 3, 0, 0, 0] : [0, 0, 3, 0]);
-            if (interrupt)
-            {
-                throw new Error('interrupted draw');
-            }
-            return D3D_OK;
-        },
-    };
-    const play = ()=>executeBuffer({ guest, buffer, device, viewport: { data: {} } });
-    assert.equal(play(), D3D_OK);
-    assert.equal(count, 2);
-    assert.equal(run.count(), 0);
-    interrupt = true;
-    count = 0;
-    assert.throws(play, /interrupted draw/);
-    assert.equal(run.count(), 0);
-    const place = run.place;
-    run.place = size=>{
-        if (size === 6)
+test('seeded Execute branches, state and transformed vertices agree through both players',
+    async()=>{
+        const js = fixture(), rust = fixture();
+        await openProcessor(rust.guest, assert.fail);
+        assert.ok(processorFor(rust.guest));
+        let seed = 307;
+        const next = ()=>seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        for (let i = 0; i < 128; i++)
         {
-            throw new NoRoom('frame', size, 'after');
+            const normal = [next() % 3, next() % 3, next() % 3];
+            const extra = new Uint8Array(new Uint32Array([
+                0x1180e, 1, next() & 1, 0, 0, 0, 0,
+                0x1100c, 1, next() & 1, next() & 1, 32,
+                0x10808, 22, next() % 3 + 1,
+            ]).buffer);
+            assert.equal(rust.run(normal, [...extra]), js.run(normal, [...extra]));
+            assert.deepEqual(rust.buffer.getExecuteData(), js.buffer.getExecuteData());
+            assert.deepEqual(rust.bytes, js.bytes);
+            assert.deepEqual(rust.draws, js.draws);
+            assert.equal(rust.device.processingState().renderState(22),
+                js.device.processingState().renderState(22));
         }
-        return place(size);
-    };
-    assert.equal(play(), 0x8007000e, 'DDERR_OUTOFMEMORY');
-    run.close();
+    });
+
+for (const rust of [false, true])
+{
+    test('Execute copies split vertices and keeps completed calls on OOM, Rust=' + rust, async()=>{
+        const run = await trackedRun();
+        const ram = new Uint8Array(0x3000);
+        const guest = Object.assign(portOver(ram), { run });
+        if (rust)
+        {
+            await openProcessor(guest, assert.fail);
+            assert.ok(processorFor(guest));
+        }
+        const copy = guest.snapshot;
+        guest.snapshot = (address, length, into)=>{
+            assert.ok(into);
+            assert.equal(into.buffer, bufferReaching(run.memory, into.byteOffset + length));
+            return copy(address, length, into);
+        };
+        const base = 0xffc;
+        const buffer = createExecuteBuffer({ caps: 0, size: 512, data: base });
+        ram.fill(7, base, base + 32);
+        ram.fill(9, base + 32, base + 64);
+        // COPY into vertices zero and three, then a triangle and a line.
+        const stream = [
+            0x10808, 22, 3, 0x11009, 2, 0, 1, 0, 0x11009, 2, 0x30001, 1, 0,
+            0x10803, 0x30000, 0x10000, 0x10402, 0x30000, 11,
+        ];
+        guest.set32s(base + 128, stream);
+        buffer.setExecuteData({ ...buffer.getExecuteData(), instructionOffset: 128,
+            instructionLength: stream.length * 4 });
+        let count = 0;
+        let interrupt = false;
+        let cull;
+        const device = {
+            holds: ()=>true,
+            setRenderState: (/** @type {number} */ id, /** @type {number} */ value)=>cull = value,
+            through: (/** @type {any} */ viewport, /** @type {() => number} */ play)=>play(),
+            drawIndexedPrimitive(/** @type {any[]} */ ...args){
+                const vertices = args[2];
+                const indices = args[4];
+                assert.equal(run.count(), 2);
+                assert.equal(vertices.buffer,
+                    bufferReaching(run.memory, vertices.byteOffset + 128));
+                assert.equal(indices.buffer, bufferReaching(run.memory, indices.byteOffset + 6));
+                assert.deepEqual([vertices[0], vertices[32], vertices[64], vertices[96]],
+                    [7, 0, 0, 9]);
+                assert.deepEqual([...indices], count++ === 0 ? [0, 0, 3, 0, 0, 0] : [0, 0, 3, 0]);
+                if (interrupt)
+                {
+                    throw new Error('interrupted draw');
+                }
+                return D3D_OK;
+            },
+        };
+        const play = ()=>executeBuffer({ guest, buffer, device, viewport: { data: {} } });
+        assert.equal(play(), D3D_OK);
+        assert.equal(count, 2);
+        assert.equal(run.count(), 0);
+        interrupt = true;
+        count = 0;
+        assert.throws(play, /interrupted draw/);
+        assert.equal(run.count(), 0);
+        const place = run.place;
+        run.place = size=>{
+            if (size === 6)
+            {
+                throw new NoRoom('frame', size, 'after');
+            }
+            return place(size);
+        };
+        cull = 0;
+        assert.equal(play(), 0x8007000e, 'DDERR_OUTOFMEMORY');
+        assert.equal(cull, 3);
+        run.close();
+    });
+}
+
+test('a failed CPU module leaves Execute on JS and reports the failure once', async t=>{
+    const f = fixture();
+    assert.equal(processorFor(f.guest), undefined);
+    const compile = t.mock.method(WebAssembly, 'compile', async()=>{
+        throw new Error('module unavailable');
+    });
+    /** @type {string[]} */
+    const reasons = [];
+    /** @param {string} api @param {string} reason */
+    const tell = (api, reason)=>reasons.push(api + ' ' + reason);
+    await openProcessor(f.guest, tell);
+    await openProcessor(f.guest, tell);
+    assert.equal(compile.mock.callCount(), 1);
+    assert.equal(processorFor(f.guest), null);
+    assert.equal(f.run([1, 1, 1], [], 1), 0xffffffff);
+    assert.equal(reasons.length, 1);
+    assert.match(reasons[0], /Direct3D 7.*JavaScript.*module unavailable/);
 });

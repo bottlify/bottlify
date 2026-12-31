@@ -25,6 +25,45 @@ import { D3DFOG, D3DLIGHTTYPE, D3DMCS, D3DRS, D3DTS } from '../d3d8/constants.js
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { bitsFloat } from '../../../system/floats.js';
 
+/** @typedef {ReturnType<typeof import('../d3d9-core/processor.mjs').makeProcessor>} Processor */
+// The recording port is shared with D3D8. Only a D3D7 open opts this guest in.
+/** @type {WeakMap<object, any> | undefined} */
+let processors;
+
+/** @param {any} guest @param {any} [tell] */
+export async function openProcessor(guest, tell){
+    processors ??= new WeakMap();
+    if (processors.has(guest))
+    {
+        return;
+    }
+    const entry = { kernel: /** @type {Processor | null} */ (null), tell };
+    processors.set(guest, entry);
+    try
+    {
+        // cold: only at a Direct3D open with the Rust option.
+        const { processor } = await import('../d3d9-core/processor.mjs');
+        // cold: one compilation per guest, shared by all of its devices.
+        entry.kernel = await processor(guest);
+    }
+    catch (e){
+        tell?.('Direct3D 7', 'CPU processing in JavaScript: '
+            + (e instanceof Error ? e.message : String(e)));
+        entry.tell = null;
+    }
+}
+
+/** @param {any} guest */
+export function processorFor(guest){
+    const entry = processors?.get(guest);
+    if (entry && !entry.kernel && entry.tell)
+    {
+        entry.tell('Direct3D 7', 'CPU processing in JavaScript while Rust loads');
+        entry.tell = null;
+    }
+    return entry?.kernel;
+}
+
 /** D3DVOP: what ProcessVertices is asked to do. */
 export const D3DVOP = Object.freeze({
     LIGHT: 0x400,
@@ -334,6 +373,15 @@ export function processVertices(request){
     const destDiffuse = has(to, 'diffuse');
     const destSpecular = has(to, 'specular');
     const destNormal = has(to, 'normal');
+
+    const kernel = processorFor(memory.from);
+    if (kernel)
+    {
+        return kernel.process({ request, count, destIndex, worldViews, normalMatrices, weights,
+            projection, vp, depthRange, lighting, lights, normalize, localViewer, specularOn,
+            colorVertex, sceneAmbient, vertexFog, fogOf, destDiffuse, destSpecular, destNormal,
+            copying, from, to, has, floatsOf });
+    }
 
     // The source read once a call, an attribute a piece, rather than a few
     // bytes a vertex at a time.

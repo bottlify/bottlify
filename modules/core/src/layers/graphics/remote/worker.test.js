@@ -144,7 +144,7 @@ function rootOn(send, data){
  * @param {typeof lent} [over]  the run it serves
  */
 async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = lent,
-    frames = 'count')
+    frames = 'count', rustParts = undefined)
 {
     Object.assign(gpu.device, { queue: gpu.queue });
     /** @type {any[]} */
@@ -153,7 +153,7 @@ async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = l
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
     const linking = linked(over);
-    const served = serveGraphics(scope, { hold, run: linking.run,
+    const served = serveGraphics(scope, { hold, run: linking.run, rustParts,
         handlers: linking.handlers,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
@@ -284,6 +284,28 @@ test('a device with timestamps opens before the backend has a cache', async()=>{
     }
     await Promise.resolve();
     assert.equal(released, history);
+});
+
+test('a declined Rust device plays the first frame in JavaScript and reports it', async t=>{
+    const parts = { d3d9: async()=>({ PLAY: { d3d9: ()=>null } }) };
+    const { linking, served, posted } = await openedWorker(undefined, undefined, lent,
+        'count', /** @type {any} */ (parts));
+    t.after(()=>linking.close());
+    await linking.shows.call('graphics', 'rust', [true]);
+    const sender = linkedSender(linking.bridge.link);
+    t.after(()=>sender.close());
+    const { frame, device } = deviceOn(sender);
+    await frame();
+    await device.idle();
+    await settle();
+    assert.equal(served.roots(), 1);
+    assert.deepEqual(posted, []);
+    const messages = linking.told.filter(m=>m.type === 'late');
+    assert.deepEqual(messages.map(m=>m.message),
+        ['d3d9 is drawn in JavaScript: Rust declined the device']);
+    sender.close();
+    await settle();
+    assert.equal(served.roots(), 0);
 });
 
 test('a linked root draws and releases its rings and lending in the run', async t=>{

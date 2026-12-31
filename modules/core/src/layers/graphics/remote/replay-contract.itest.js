@@ -56,6 +56,8 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from '../d3d9/shader.js';
 import { COMMANDS, commandSlot } from '../d3d9/commands.js';
+import { createHere, rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
+import { eightRoot } from '../d3d9-core/legacy.mjs';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
@@ -368,7 +370,13 @@ async function rig(version, way, caps = {}){
         };
         /** Told when the GPU has counted, as the worker tells its receiver. */
         let counted = ()=>{};
-        const played = playedDirect3D(factory, { ...deviceRooms(), ...caps,
+        const useRust = /** @type {any} */ (caps).rustTwin;
+        const playWith = useRust && version === 8
+            ? (/** @type {any} */ options)=>playedDirect3D(o=>eightRoot(o, createHere), options)
+            : useRust ? rustTwin
+                : (/** @type {any} */ options)=>playedDirect3D(factory, options);
+        const played = playWith({ ...deviceRooms(), ...caps,
+            ...useRust ? { gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }) } : {},
             backend: backendOf(gpu),
             divergence: (/** @type {string} */ api, /** @type {string} */ detail,
                 /** @type {string | undefined} */ severity)=>
@@ -2163,6 +2171,63 @@ test('Direct3D 9: a device context over a surface of every kind, drawn through a
  */
 const record = (slot, args, copy = [])=>[slot, (2 + args.length + copy.length) * 4, ...args,
     ...copy];
+
+test('seeded D3D8 rings retain vertices and refused texture writes through Rust', async()=>{
+    for (let seed = 1; seed <= 8; seed++)
+    {
+        /** @param {ReturnType<typeof runner>} run */
+        const scenario = async run=>{
+            const stop = serveWhileWaiting(run.on.meanwhile);
+            const pick = seeded(seed);
+            const { device, vertices, indices } = await device8(run);
+            const tex = await makeTexture(run, device, 'tex', { levels: 1, seed });
+            const slot = D3D8_COMMANDS.commandSlot;
+            for (let frame = 0; frame < 4; frame++)
+            {
+                const records = new Uint32Array([
+                    ...record(slot('BeginScene'), []),
+                    ...record(slot('SetTexture'), [0, 0x1000]),
+                    ...record(slot('SetStreamSource'), [0, 0x2000, STRIDE]),
+                    ...record(slot('SetIndices'), [0x3000, 0]),
+                    ...record(slot('SetVertexShader'), [FVF_LIT]),
+                    ...record(slot('SetRenderState'), [D3DRS.LIGHTING, pick(2)]),
+                    ...record(slot('DrawIndexedPrimitive'), [4 + pick(3), 0, 4, 0, 2]),
+                    ...record(slot('EndScene'), []),
+                ]);
+                await fillLevel(run, tex, 'tex', 0, pick(200));
+                await run.call('commands', ()=>device.commands(new Uint8Array(records.buffer),
+                    [tex, vertices, indices]));
+                await run.call('Present', ()=>device.Present(null, null, 0, null));
+                await run.call('idle', ()=>device.idle());
+                await run.look('frame ' + frame);
+            }
+            for (const object of [tex, vertices, indices, device])
+            {
+                await run.call('Release', ()=>object.release());
+            }
+            stop();
+        };
+        let played = 0;
+        const refuses = 1 + seed % 4;
+        const audit = (n = 0)=>{ played += n; };
+        const js = runner(await rig(8, 'direct'));
+        const rust = runner(await rig(8, 'ring', { rustTwin: true, audit, refuses }));
+        try
+        {
+            await scenario(js);
+            await scenario(rust);
+            assert.deepEqual(rust.seen, js.seen, 'seed ' + seed);
+            assert.deepEqual([...rust.on.losses, ...rust.on.memory.missed], []);
+            assert.deepEqual(rust.on.gpu.errors, []);
+            assert.equal(played, 32);
+        }
+        finally
+        {
+            js.on.close();
+            rust.on.close();
+        }
+    }
+});
 
 test('Direct3D 9 and 8: runs of the command ring that bind objects and draw play what the'
     + ' device drew itself', async()=>{
@@ -4687,6 +4752,17 @@ test('seeded Direct3D 9 and 8 programs whose textures and buffers come and go ov
 const heldBy = texture=>[...texture.levels ?? texture.blocks ?? []]
     .map(([place, held])=>[place, held.bytes ?? held])
     .filter(([, bytes])=>bytes.some((/** @type {number} */ byte)=>byte !== 0))
+    .map(([place, bytes])=>{
+        if (texture.format === 'rgba8unorm')
+        {
+            bytes = bytes.slice();
+            for (let i = 0; i < bytes.length; i += 4)
+            {
+                [bytes[i], bytes[i + 2]] = [bytes[i + 2], bytes[i]];
+            }
+        }
+        return [place, bytes];
+    })
     .map(([place, bytes])=>`${place} ${createHash('sha1').update(bytes).digest('hex')
         .slice(0, 12)}`).sort();
 
@@ -4989,6 +5065,15 @@ test('the program writes on after a refused lend, and what was drawn before is w
     for (const way of ['held', 'ring'])
     {
         assert.deepEqual(await writtenOn(way), { held: direct.held, lost: [] }, way);
+    }
+});
+
+test('Rust consumes refused D3D9 texture writes before the next unreported store', async()=>{
+    const expected = await writtenOn('direct');
+    for (const way of ['held', 'ring'])
+    {
+        const actual = await writtenOn(way, { rustTwin: true });
+        assert.deepEqual(actual, expected, way);
     }
 });
 
@@ -5368,5 +5453,13 @@ test('the rings carry addresses, not bytes: every record of every scenario above
         assert.ok(paths && paths.records > 0, `${way}: the ways through the rings ran before this`);
         assert.equal(paths.parts + paths.waited, 0,
             `${way}: none went as parts or waited for room`);
+    }
+});
+
+test('Rust seeded texture coverage', async()=>{
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        await sameTextures(seed, { rustTwin: true, refuses: 1 + seed % 4 });
+        await sameTextures(seed, { rustTwin: true, putOut: true });
     }
 });

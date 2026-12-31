@@ -16,7 +16,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { D3DPV_DONOTCOPYDATA, D3DVOP, processVertices } from './process.js';
+import {
+    D3DPV_DONOTCOPYDATA, D3DVOP, openProcessor, processorFor, processVertices,
+} from './process.js';
 import { D3D_OK, DDERR_INVALIDPARAMS } from './constants.js';
 import { D3DLIGHTTYPE, D3DMCS, D3DRS, D3DTS } from '../d3d8/constants.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -544,9 +546,13 @@ function floatBits(value){
     return new Uint32Array(Float32Array.of(value).buffer)[0];
 }
 
-test('ProcessVertices writes what the vertex-at-a-time implementation wrote, byte for byte', ()=>{
+test('JS and Rust ProcessVertices match the scalar oracle byte for byte', async()=>{
     const random = seeded(7);
     const size = 1 << 16;
+    const rust = new Uint8Array(size);
+    const port = portOver(rust);
+    await openProcessor(port, assert.fail);
+    assert.ok(processorFor(port));
     for (let round = 0; round < 1500; round++)
     {
         const ram = new Uint8Array(size);
@@ -610,7 +616,63 @@ test('ProcessVertices writes what the vertex-at-a-time implementation wrote, byt
         const what = JSON.stringify({ round, fromFvf: fromFvf.toString(16),
             toFvf: toFvf.toString(16), count, destIndex, numVertices, vertexOp, flags, strided,
             differs });
+        rust.set(ram);
+        const hr = processVertices({ memory: { from: port, into: port }, vertexOp, dest,
+            destIndex, count, source, state, flags });
+        assert.equal(hr, answer, what);
+        assert.equal(rust.findIndex((byte, i)=>byte !== after[i]), -1, what);
         assert.equal(answer, expected, what);
         assert.equal(differs, -1, what);
     }
+});
+
+test('overlapping streams use the guest port and keep unread vertices across growth', async()=>{
+    const expected = new Uint8Array(131072);
+    const actual = new Uint8Array(expected.length);
+    const from = 4096;
+    const count = 4096;
+    const data = new Float32Array(expected.buffer, from, count * 3);
+    for (let i = 0; i < data.length; i++)
+    {
+        data[i] = Math.sin(i);
+    }
+    const original = expected.slice();
+    const state = { ...deviceState(seeded(5)), renderState: ()=>0 };
+    const source = {
+        fvf: 2,
+        addressOf: (/** @type {string} */ name, /** @type {number} */ k)=>
+            name === 'position' ? from + k * 12 : null,
+    };
+    const dest = { base: from + 4, fvf: 4, numVertices: count };
+    /** @param {ProcessMemory['from']} port */
+    const run = port=>processVertices({ memory: { from: port, into: port },
+        vertexOp: D3DVOP.TRANSFORM, dest, destIndex: 0, count, source, state, flags: 0 });
+    assert.equal(run(portOver(expected)), D3D_OK);
+    let faults = 0, reads = 0;
+    const raw = portOver(actual);
+    const guest = { ...raw,
+        snapshot: ()=>assert.fail('staged guest data'),
+        u32: (/** @type {number} */ at)=>{
+            if (at === from + 4096)
+            {
+                faults++;
+                actual.set(original.subarray(at, at + 4096), at);
+            }
+            reads++;
+            return raw.u32(at);
+        },
+    };
+    await openProcessor(guest, assert.fail);
+    for (let round = 1; round <= 2; round++)
+    {
+        actual.set(original);
+        actual.fill(0, from + 4096, from + 8192);
+        assert.equal(run(guest), D3D_OK);
+        assert.equal(faults, round);
+        assert.equal(reads, round * count * 3);
+        assert.deepEqual(actual, expected);
+    }
+    dest.base = 0xfffffff8;
+    assert.equal(run(guest), DDERR_INVALIDPARAMS);
+    assert.deepEqual(actual, expected);
 });

@@ -10,6 +10,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { D3D7_COMMANDS } from '../src/layers/graphics/d3d7/commands.js';
+import { D3D8_COMMANDS } from '../src/layers/graphics/d3d8/commands.js';
 import { COMMANDS, commandSlot } from '../src/layers/graphics/d3d9/commands.js';
 import { stampOf } from '../src/layers/graphics/internal/command-table.js';
 import { stamped } from './stamped.mjs';
@@ -20,9 +22,19 @@ import { D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults }
 import { createDefaultStageStates } from '../src/layers/graphics/d3d8/stagestates.js';
 
 const root = fileURLToPath(new URL('../src/layers/graphics/d3d9-core/', import.meta.url));
+const compiler = execFileSync('rustc', ['-vV']).toString();
+if (!compiler.startsWith('rustc 1.100.1 '))
+{
+    throw new Error('D3D replay requires rustc 1.100.1');
+}
+const sys = execFileSync('rustc', ['--print', 'sysroot']).toString().trim();
+const library = join(sys, 'lib', 'rustlib', 'src', 'rust', 'library');
+const hash = /commit-hash: (\w+)/.exec(compiler)?.[1];
 const dir = mkdtempSync(join(tmpdir(), 'd3d9-compile-'));
 try
 {
+    const paths = [`--remap-path-prefix=${dir}=.`,
+        `--remap-path-prefix=${library}=/rustc/${hash}/library`];
     const codes = [];
     for (const name of ['BeginScene', 'EndScene', 'SetRenderState', 'SetFVF', 'Clear',
         'SetViewport', 'SetScissorRect', 'SetTransform', 'MultiplyTransform',
@@ -104,7 +116,32 @@ try
     }
     codes.push('const AUDIT_SHAPE: [(u8,u8); 256] = [' + shapes.join(',') + '];');
     writeFileSync(join(dir, 'codes.rs'), codes.join('\n'));
-    for (const name of ['lib.rs', 'process.rs', 'process-math.rs', 'buffers.rs', 'declarations.rs',
+    const legacy = [];
+    for (const [api, set] of /** @type {const} */ ([[7, D3D7_COMMANDS], [8, D3D8_COMMANDS]]))
+    {
+        const slots = Array(256).fill('MISSING');
+        for (const [name, entry] of Object.entries(set.COMMANDS))
+        {
+            const slot = set.commandSlot(name);
+            if (slot >= slots.length || slots[slot] !== 'MISSING' || entry.copiedObjects)
+            {
+                throw new Error('Unknown legacy command layout ' + name);
+            }
+            const aliases = {
+                SetVertexShaderConstant: 'SetVertexShaderConstantF',
+                SetPixelShaderConstant: 'SetPixelShaderConstantF',
+                CopyRects: 'StretchRect',
+            };
+            const key = (aliases[/** @type {keyof typeof aliases} */ (name)] ?? name)
+                .toUpperCase().replace('.', '_');
+            slots[slot] = key;
+        }
+        legacy.push(`const V${api}: [u32; 256] = [${slots.join(',')}];`,
+            `const STAMP${api}: u32 = 0x${stampOf(set).split(':')[1]};`);
+    }
+    writeFileSync(join(dir, 'legacy-codes.rs'), legacy.join('\n'));
+    for (const name of ['legacy.rs', 'lib.rs', 'process.rs', 'process-math.rs', 'buffers.rs',
+        'declarations.rs',
         'stages.rs', 'audit.rs',
         'textures.rs', 'regions.rs', 'targets.rs', 'bytecode.rs', 'com.rs', 'translate.rs',
         'blit.wgsl', 'bias.wgsl', 'clip.wgsl', 'fixed.wgsl', 'fog.wgsl', 'srgb.wgsl', 'fixed.rs',
@@ -114,10 +151,10 @@ try
     }
     // Link the target's scalar math into the no_std device. The math
     // archive has no device state, allocator use or host callbacks.
-    execFileSync('rustc', ['--edition=2021', '--crate-type=staticlib', '--target',
+    execFileSync('rustc', [...paths, '--edition=2021', '--crate-type=staticlib', '--target',
         'wasm32-unknown-unknown', '-Dwarnings', '-Copt-level=3', '-Cpanic=abort', '-Cstrip=symbols',
         '-Clto=fat', '-o', 'math.a', 'process-math.rs'], { cwd: dir, stdio: 'inherit' });
-    execFileSync('rustc', ['--edition=2021', '--crate-type=cdylib', '--target',
+    execFileSync('rustc', [...paths, '--edition=2021', '--crate-type=cdylib', '--target',
         'wasm32-unknown-unknown', '-Dwarnings', '-Copt-level=3', '-Cpanic=abort', '-Cstrip=symbols',
         '-Clto=fat', '-Clink-arg=math.a', '-o', 'd3d9.wasm', 'lib.rs'],
     { cwd: dir, stdio: 'inherit' });
@@ -128,7 +165,7 @@ try
     writeFileSync(join(dir, 'record-codes.rs'), codes.map(line=>'pub ' + line).join('\n'));
     const recorder = 'process-recorder.rs';
     writeFileSync(join(dir, recorder), readFileSync(join(root, recorder)));
-    execFileSync('rustc', ['--edition=2021', '--crate-type=cdylib', '--target',
+    execFileSync('rustc', [...paths, '--edition=2021', '--crate-type=cdylib', '--target',
         'wasm32-unknown-unknown', '-Dwarnings', '-Copt-level=3', '-Cpanic=abort', '-Cstrip=symbols',
         '-Clto=fat', '-Clink-arg=math.a', '-Clink-arg=-zstack-size=524288',
         '-o', 'record.wasm', recorder], { cwd: dir, stdio: 'inherit' });
@@ -145,11 +182,30 @@ try
     {
         writeFileSync(file, data);
     }
+    writeFileSync(join(dir, 'processor.rs'), readFileSync(join(root, 'processor.rs')));
+    execFileSync('rustc', [...paths, '--edition=2021', '--crate-type=cdylib', '--target',
+        'wasm32-unknown-unknown', '-Dwarnings', '-Copt-level=s', '-Cpanic=abort', '-Cstrip=symbols',
+        '-Clto=fat', '-Clink-arg=-zstack-size=16384', '-o', 'processor.wasm', 'processor.rs'],
+    { cwd: dir, stdio: 'inherit' });
+    const cpu = readFileSync(join(dir, 'processor.wasm'));
+    const cpuFile = join(root, 'processor.wasm');
     const output = join(root, 'd3d9.wasm');
-    const bytes = stamped(readFileSync(join(dir, 'd3d9.wasm')),
+    const native = stamped(readFileSync(join(dir, 'd3d9.wasm')),
         stampOf({ COMMANDS, commandSlot }));
+    const bytes = stamped(stamped(native, stampOf(D3D7_COMMANDS)), stampOf(D3D8_COMMANDS));
+    for (const path of ['/Users/', '/private/', '/home/', sys, dir])
+    {
+        if (cpu.includes(path) || data.includes(path) || bytes.includes(path))
+        {
+            throw new Error('Local path in the compiled device');
+        }
+    }
     if (process.argv.includes('--check'))
     {
+        if (!cpu.equals(readFileSync(cpuFile)))
+        {
+            throw new Error('D3D7 processor is stale');
+        }
         if (!bytes.equals(readFileSync(output)))
         {
             throw new Error('d3d9.wasm is stale or the compiler differs (rustc 1.100.1)');
@@ -157,6 +213,7 @@ try
     }
     else
     {
+        writeFileSync(cpuFile, cpu);
         writeFileSync(output, bytes);
     }
 }

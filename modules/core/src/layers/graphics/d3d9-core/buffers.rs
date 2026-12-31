@@ -34,7 +34,7 @@ const READONLY: u32 = 0x10;
 
 #[derive(Clone, Copy, Default)]
 pub struct Buffer {
-    id: u32,
+    pub id: u32,
     address: u32,
     active: usize,
     sibling: usize,
@@ -42,6 +42,7 @@ pub struct Buffer {
     start: usize,
     pub length: usize,
     pub format: u32,
+    pub fvf: u32,
     locks: u32,
     lo: usize,
     hi: usize,
@@ -285,8 +286,8 @@ impl Resources {
             }
         }
         self.high = self.high.max(end);
-        unsafe {
-            make_buffer(slot, size, (format != 0) as u32);
+        if format != u32::MAX {
+            unsafe { make_buffer(slot, size, (format != 0) as u32) }
         }
         self.entries[slot] = Buffer {
             id,
@@ -376,16 +377,67 @@ impl Resources {
         }
         Ok(())
     }
+    // State blocks and declaration constants share the free list with mirrored
+    // buffers. They have no public buffer ID and need no matching GPU storage.
+    fn private_slot(&self, kind: u32, key: u32) -> Option<usize> {
+        let mut i = self.entries[0].next;
+        while i != 0 {
+            let b = &self.entries[i];
+            if b.format == u32::MAX && b.fvf == key && b.address == kind {
+                return Some(i);
+            }
+            i = b.next;
+        }
+        None
+    }
+    pub fn save(&mut self, kind: u32, key: u32, data: &[u32]) -> Checked<()> {
+        let old = self.private_slot(kind, key);
+        if !data.is_empty() {
+            let i = self.allocate(0, data.len() * 4, u32::MAX, false)?;
+            let b = &mut self.entries[i];
+            b.fvf = key;
+            b.address = kind;
+            unsafe {
+                core::ptr::copy_nonoverlapping(data.as_ptr(), b.start as *mut u32, data.len())
+            }
+        }
+        if let Some(i) = old {
+            self.free(i);
+        }
+        Ok(())
+    }
+    pub fn saved(&self, kind: u32, key: u32) -> Option<(*mut u32, usize)> {
+        let b = &self.entries[self.private_slot(kind, key)?];
+        Some((b.start as *mut u32, b.length / 4))
+    }
+    pub fn settle_blocks(&self, commit: bool) {
+        let mut i = self.entries[0].next;
+        while i != 0 {
+            let b = &self.entries[i];
+            if b.format == u32::MAX && b.address == 2 {
+                let words = unsafe {
+                    core::slice::from_raw_parts_mut(b.start as *mut u32, b.length / 4)
+                };
+                if words[0] != 0 {
+                    if commit {
+                        words.copy_within(1 + words.len() / 2.., 1);
+                    }
+                    words[0] = 0;
+                }
+            }
+            i = b.next;
+        }
+    }
     fn free(&mut self, slot: usize) {
         let mut prev = 0;
         while self.entries[prev].next != slot {
             prev = self.entries[prev].next;
         }
         self.entries[prev].next = self.entries[slot].next;
-        self.entries[slot] = Buffer::default();
-        unsafe {
-            drop_buffer(slot);
+        if self.entries[slot].format != u32::MAX {
+            unsafe { drop_buffer(slot) }
         }
+        self.entries[slot] = Buffer::default();
     }
     pub fn reset(&mut self) {
         while self.entries[0].next != 0 {
@@ -436,6 +488,7 @@ pub static mut BUFFERS: Resources = Resources {
         start: 0,
         length: 0,
         format: 0,
+        fvf: 0,
         locks: 0,
         lo: 0,
         hi: 0,
@@ -458,11 +511,16 @@ pub unsafe extern "C" fn create_vertex_buffer(
     id: u32,
     length: usize,
     usage: u32,
-    _fvf: u32,
+    fvf: u32,
     pool: u32,
 ) -> i32 {
-    // The device declaration, not a resource's creation-time FVF, specifies the draw layout.
-    status((*addr_of_mut!(BUFFERS)).create(id, length, usage, pool, 0))
+    // Direct3D 7 takes the declaration from the buffer on every VB draw.
+    let buffers = &mut *addr_of_mut!(BUFFERS);
+    status(buffers.create(id, length, usage, pool, 0).and_then(|_| {
+        let at = buffers.lookup(id)?;
+        buffers.entries[at].fvf = fvf;
+        Ok(())
+    }))
 }
 #[no_mangle]
 pub unsafe extern "C" fn create_index_buffer(

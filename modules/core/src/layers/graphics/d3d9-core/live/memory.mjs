@@ -103,11 +103,25 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
     }
     /** @param {number} address @param {any} dst @param {number} base @param {number} n */
     function copy(address, dst, base, n){
-        for (let k = 0; k < n; k += 2)
+        // The borrower resolves each byte to its newest lend. Overlapping spans can be
+        // read together, but a gap might already belong to a later call.
+        let lo = ranges[0], hi = ranges[1];
+        for (let k = 2; k < n; k += 2)
         {
-            const lo = ranges[k], hi = ranges[k+1];
-            guest.snapshot(address+lo, hi-lo, dst, base+lo);
+            const from = ranges[k], to = ranges[k + 1];
+            if (from < hi && to > lo)
+            {
+                lo = Math.min(lo, from);
+                hi = Math.max(hi, to);
+            }
+            else
+            {
+                guest.snapshot(address + lo, hi - lo, dst, base + lo);
+                lo = from;
+                hi = to;
+            }
         }
+        guest.snapshot(address + lo, hi - lo, dst, base + lo);
     }
     /**
      * @param {number} id @param {number} address @param {number} offset @param {any} size

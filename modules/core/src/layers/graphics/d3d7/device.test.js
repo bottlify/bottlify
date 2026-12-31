@@ -1940,3 +1940,40 @@ test('a vertex buffer locked with both NOOVERWRITE and DISCARDCONTENTS is writte
     assert.equal(bufferLockFlags(0x1000), D3DLOCK_NOOVERWRITE);
     assert.equal(bufferLockFlags(0x3000), D3DLOCK_NOOVERWRITE);
 });
+
+test('two stages sampling one surface check its pixels once per draw', async()=>{
+    const { device, gpu, root, target } = recorded();
+    const texture = surface(root, { caps: DDSCAPS_TEXTURE, pixelFormat: ARGB32 });
+    const read = texture.uniquenessValue.bind(texture);
+    let checks = 0;
+    texture.uniquenessValue = ()=>{
+        checks++;
+        return read();
+    };
+    for (const stage of [0, 1])
+    {
+        assert.equal(device.SetTexture(stage, texture), D3D_OK);
+        assert.equal(device.SetTextureStageState(stage, D3DTSS.COLOROP, D3DTOP.MODULATE), D3D_OK);
+    }
+    const tri = vertices([[0, 0, 0, 0], [8, 0, 1, 0], [0, 8, 0, 1]], true);
+    for (let frame = 0; frame < 3; frame++)
+    {
+        if (frame === 2)
+        {
+            assert.equal(texture.lock(null).hr, D3D_OK);
+            assert.equal(texture.unlock(null), D3D_OK);
+        }
+        assert.equal(device.BeginScene(), D3D_OK);
+        checks = 0;
+        assert.equal(device.DrawPrimitive(D3DPT.TRIANGLELIST, FVF_TL_TEX, tri, 3), D3D_OK);
+        assert.equal(checks, 1);
+        assert.equal(device.EndScene(), D3D_OK);
+        device.present(target.buffer);
+        await device.idle();
+        assert.equal(gpu.of('writeTexture').length, frame === 2 ? 2 : 1);
+    }
+    assert.equal(texture.release(), 2);
+    assert.equal(device.release(), 0);
+    assert.equal(target.release(), 0);
+    assert.equal(root.release('IDirectDraw7'), 0);
+});

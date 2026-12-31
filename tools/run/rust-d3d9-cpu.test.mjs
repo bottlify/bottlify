@@ -202,9 +202,9 @@ for (const [name, make] of [['CPU', fixture], ['Recorder', recorded]])
         let chunks = 0;
         if (make===fixture)
         {
-            const fn = rust.rustQueries.processVertices;
+            const fn = rust.countedBy.processVertices;
             assert.equal(typeof fn, 'function');
-            rust.rustQueries.processVertices =
+            rust.countedBy.processVertices =
                 (/** @type {any[]} */ ...args)=>{ chunks++;return fn(...args); };
         }
         const n = 37;
@@ -252,9 +252,9 @@ for (const [name, make] of [['CPU', fixture], ['Recorder', recorded]])
         let chunks = 0;
         if (make===fixture)
         {
-            const fn = rust.rustQueries.processVertices;
+            const fn = rust.countedBy.processVertices;
             assert.equal(typeof fn, 'function');
-            rust.rustQueries.processVertices =
+            rust.countedBy.processVertices =
                 (/** @type {any[]} */ ...args)=>{ chunks++;return fn(...args); };
         }
         /** @param {any} d */
@@ -278,7 +278,7 @@ for (const [name, make] of [['CPU', fixture], ['Recorder', recorded]])
 
 test('CPU ProcessVertices rejects overflowing descriptors before touching output', t=>{
     const { rust } = fixture(t);
-    const probe = rust.rustQueries;
+    const probe = rust.countedBy;
     const words = new Uint32Array(probe.input.buffer, probe.input.byteOffset, 128);
     words.fill(0); words.fill(0xabcd1234, 100);
     words.set([320, 12, 1, 3], 0);

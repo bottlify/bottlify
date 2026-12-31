@@ -46,6 +46,7 @@ pub struct Image {
     pub convert: u32,
     pub parent: u32,
     pub lod: u32,
+    pub key: u32,
 }
 impl Image {
     const ZERO: Self = Self {
@@ -64,6 +65,7 @@ impl Image {
         convert: 0,
         parent: 0,
         lod: 0,
+        key: 0,
     };
     fn make(
         id: u32,
@@ -173,6 +175,7 @@ impl Image {
             convert,
             parent: 0,
             lod: 0,
+            key: 0,
         })
     }
 }
@@ -251,6 +254,28 @@ pub unsafe extern "C" fn set_image_lod(id: u32, level: u32) -> i32 {
         return INVALID;
     }
     img.lod = level;
+    0
+}
+
+// An RGB key travels with the sampling parameters. The low three bits
+// already hold mirror flags. Bit 3 distinguishes a black key from no key.
+#[no_mangle]
+pub unsafe extern "C" fn set_image_key(id: u32, enabled: u32, raw: u32) -> i32 {
+    let Ok(i) = locate(id) else { return INVALID };
+    let img = &mut (*addr_of_mut!(IMAGES))[i];
+    if img.id != id || img.kind != 2 { return INVALID }
+    img.key = 0;
+    if enabled != 0 {
+        let packed = match img.format {
+            21 | 22 => raw,
+            23..=26 | 30 => u32::from_le_bytes(packed_texel(img.format, raw as u16)),
+            28 => 0xffffff,
+            50 | 51 => (raw & 255) * 0x010101,
+            52 => (raw & 15) * 0x111111,
+            _ => return 0,
+        };
+        img.key = (packed << 8) | 8;
+    }
     0
 }
 

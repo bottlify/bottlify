@@ -16,6 +16,10 @@ import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/dev
 import { D3DFMT,
     D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { commandSlot, runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
+import { SECTION, stampOf }
+    from '../../modules/core/src/layers/graphics/internal/command-table.js';
+import { D3D7_COMMANDS } from '../../modules/core/src/layers/graphics/d3d7/commands.js';
+import { D3D8_COMMANDS } from '../../modules/core/src/layers/graphics/d3d8/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { resources } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
 import { imageAdapter } from '../../modules/core/src/layers/graphics/d3d9-core/image-adapter.mjs';
@@ -2026,4 +2030,30 @@ test('masked SETP, predicated writes, IF p0 and BREAKP use per-component boolean
     assert.match(code, /if\(p0.w\)\{break;\}/);
     assert.ok(compile(0x01000060, 0xb0ff1000) < 0);
     assert.ok(compile(0x13000001, 0x800f0000, 0xb0e41001, 0xa0e40002) < 0);
+});
+
+test('both older rings reach GPU draw without a host command interpreter', ()=>{
+    assert.deepEqual(WebAssembly.Module.imports(wasm).map(m=>m.name).sort(), [
+        'clear', 'clear_rect', 'draw', 'drop_buffer', 'make_buffer', 'read_buffer',
+        'stretch', 'submit', 'upload', 'write_buffer',
+    ]);
+    const vertices = new Array(15).fill(0);
+    for (const api of [7, 8])
+    {
+        const { core, input, log } = probe();
+        const slot = (api === 7 ? D3D7_COMMANDS : D3D8_COMMANDS).commandSlot;
+        const program = bytes([slot('BeginScene'), 8, slot('SetRenderState'), 16, 137, 0],
+            api === 7 ? [slot('DrawPrimitive'), 88, 4, 0x44, 1, 3, 0]
+                : [slot('SetVertexShader'), 12, 0x44, slot('DrawPrimitiveUP'), 84, 4, 1, 1, 20],
+            vertices, [slot('EndScene'), 8]);
+        input.set(program);
+        assert.equal(core.replay_legacy(api, program.length, 0), api === 7 ? 4 : 5);
+        assert.equal(log.filter(entry=>entry[0] === 'draw').length, 1);
+    }
+});
+
+test('both older command tables can be checked before the first device', ()=>{
+    const sections = WebAssembly.Module.customSections(wasm, SECTION);
+    assert.deepEqual(sections.slice(1).map(part=>new TextDecoder().decode(part)),
+        [stampOf(D3D7_COMMANDS), stampOf(D3D8_COMMANDS)]);
 });

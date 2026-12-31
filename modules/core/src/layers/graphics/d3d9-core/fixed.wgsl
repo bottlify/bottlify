@@ -177,6 +177,7 @@ fn illuminate(pos: vec3f, normal: vec3f, color: vec4f, spec: vec4f) -> Out {
         return result;
     }
     var n = transformNormal(g.world, normal);
+    if ((g.flags & 8u) != 0u) { n = (g.world * vec4f(normal,0.0)).xyz; }
     if ((g.flags & 16u) != 0u) { n = direction(n); }
     let world = (g.world * vec4f(pos,1.0)).xyz;
     var ambient = vec3f(0.0);
@@ -311,7 +312,9 @@ fn fixedDepth(z: f32) -> f32 {
     /*bias depth = biasedDepth(z); */
     return depth;
 }
+var<private> keyedOut: bool = false;
 fn fixedResult(z: f32, color: vec4f) -> PixelResult {
+    if (keyedOut) { discard; }
     var result: PixelResult;
     result.color = color;
     /*bias result.depth = z; */
@@ -703,6 +706,11 @@ fn readStage(image: texture_2d<f32>, samp: sampler, coords: vec2f,
         coordinate(coords.y,(bits >> 2u) & 3u,dim.y,(mirror & 2u) != 0u));
     let filterBits = bits >> select(6u,8u,lod + base > 0.0);
     if ((filterBits & 3u) < 2u) { uv = (floor(uv * dim) + 0.5) / dim; }
+    if ((mirror & 8u) != 0u) {
+        let texel = textureLoad(image, vec2i(clamp(floor(uv * size), vec2f(0.0), size - 1.0)), 0);
+        let key = unpack4x8unorm(mirror >> 8u).bgr;
+        keyedOut = keyedOut || all(abs(texel.rgb - key) < vec3f(0.5 / 255.0));
+    }
     var pixel = textureSampleLevel(image, samp, uv, level);
     let style = (bits >> 17u) & 127u;
     if ((style & 32u) != 0u) { pixel = vec4f(pixel.yx,1.0,1.0); }

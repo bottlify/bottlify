@@ -117,7 +117,8 @@ export function createProbeSync(device, compiledModule, width, height,
     let defaultZ = depthFormatOf(core, options.autoDepthFormat || 75);
     const newDepth = ()=>device.createTexture({ format: defaultZ, size: [width, height],
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
-            | GPUTextureUsage.COPY_DST });
+            | GPUTextureUsage.COPY_DST
+            | (options.readDepth ? GPUTextureUsage.TEXTURE_BINDING : 0) });
     /** @param {any} z */
     const hasStencil = z=>z?.gpu.format === 'depth24plus-stencil8';
     let texture = newColor(), depth = newDepth();
@@ -206,7 +207,8 @@ export function createProbeSync(device, compiledModule, width, height,
         mipsGenerated: 0, mipPasses: 0,
         stretchCopies: 0, stretchDraws: 0, textureGroups: 0, textureGroupHits: 0,
         bufferWrites: 0, bufferBytes: 0, liveBuffers: 0, stagedWrites: 0, stagedBytes: 0 };
-    const front = frontImages(device, stats);
+    const { onScreen } = options;
+    const front = frontImages(device, stats, onScreen);
     // Encoded at the submit, once all that its passes read is uploaded.
     const encoder = new KeptCommands(device);
     const ahead = new KeptCommands(device);
@@ -218,6 +220,10 @@ export function createProbeSync(device, compiledModule, width, height,
         if (current)
         {
             texture = target.gpu;
+        }
+        if (target?.gpu)
+        {
+            onScreen?.wrote(target.gpu);
         }
         return kept;
     }
@@ -244,6 +250,9 @@ export function createProbeSync(device, compiledModule, width, height,
         resources[slot] = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST
             | GPUBufferUsage.COPY_SRC | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX) });
         stats.liveBuffers++;
+        refreshViews();
+    }
+    function refreshViews(){
         if (input.buffer !== core.memory.buffer)
         {
             dirtyWords = new Float64Array(core.memory.buffer);
@@ -1589,6 +1598,9 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         else
         {
+            // Carried commands use the presenting frame's own notification.
+            // A standalone submit must preserve the screen it draws over.
+            onScreen?.submitting(null);
             device.queue.submit([commands]);
             settled();
             stats.submits++;
@@ -2034,6 +2046,21 @@ export function createProbeSync(device, compiledModule, width, height,
             release(pixel, id);
         },
         get input(){ return input; },
+        /** @param {number} kind @param {number} id @param {number[]} words */
+        saveLegacy(kind, id, words){
+            new Uint32Array(input.buffer, input.byteOffset, input.length / 4).set(words);
+            const result = core.save_legacy(kind, id, words.length);
+            refreshViews();
+            checked(result);
+        },
+        /** @param {number} api */
+        legacyStamp: api=>core.legacy_stamp(api) >>> 0,
+        legacyStride: core.legacy_stride,
+        legacyNormals: core.legacy_normals,
+        /** @param {number} id @param {number | null} value */
+        setImageKey(id, value){
+            checked(core.set_image_key(id, +(value !== null), value ?? 0));
+        },
         /** @param {any} apply @param {any} objects */
         syncBindings(apply, objects){
             if (!com)
@@ -2053,6 +2080,10 @@ export function createProbeSync(device, compiledModule, width, height,
         get managedRegionApplied(){ return syncingManaged; },
         mergeDirty: core.merge_dirty && mergeDirty,
         get texture(){ drain(); return texture; },
+        depthTexture(id = 0){
+            drain();
+            return images.surface(unsigned(id), true).gpu;
+        },
         stats,
         validateDevice: core.validate_device,
         processVertices: core.process_vertices,
@@ -2119,6 +2150,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 defaultZ = nextZ;
                 width = w;
                 height = h;
+                onScreen?.overwriting(texture);
                 texture.destroy();
                 depth.destroy();
                 texture = newColor();
@@ -2399,7 +2431,7 @@ export function createProbeSync(device, compiledModule, width, height,
             return directResult(result);
         },
         /** @param {number} length @param {any} [objectIds] @param {any} [identify] */
-        replay(length, objectIds, identify){
+        replay(length, objectIds, identify, api = 9){
             if (!Number.isInteger(length) || length < 0 || length > input.byteLength)
             {
                 throw new RangeError('Bad D3D9 input length');
@@ -2420,11 +2452,12 @@ export function createProbeSync(device, compiledModule, width, height,
                 const id = identify ? (ref == null ? 0 : identify(ref)) : ref;
                 list[i] = unsigned(id);
             }
-            if (!options.recordedPackets)
+            if (!options.recordedPackets && api === 9)
             {
                 return completed(core.replay_objects(length, objectIds.length));
             }
-            const result = completed(core.replay_played(length, objectIds.length));
+            const result = completed(api === 9 ? core.replay_played(length, objectIds.length)
+                : core.replay_legacy(api, length, objectIds.length));
             const undrawn = core.undrawn();
             if (undrawn > 0)
             {
@@ -2456,6 +2489,7 @@ export function createProbeSync(device, compiledModule, width, height,
             images.dispose();
             declarations.clear();
             shapes.clear();
+            onScreen?.overwriting(texture);
             texture.destroy();
             depth.destroy();
             zeroPoint?.destroy();
