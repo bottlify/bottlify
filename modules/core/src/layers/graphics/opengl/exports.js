@@ -762,7 +762,7 @@ export function createOpengl(services){
     const clock = services.now ?? (()=>performance.now());
     const raster = createRaster({ now: clock, refresh: ()=>refreshOf(/** @type {{ refresh?: number }} */ (screen())),
         height: ()=>screen().height });
-    const presents = createPresentQueue(raster);
+    const presents = createPresentQueue(raster, services.waitUntil);
     /**
      * A swap's answer once its frame has room among those waiting for their
      * blanks (`createPresentQueue`): an interval of n shows it n blanks after
@@ -770,20 +770,15 @@ export function createOpengl(services){
      * drawing faster than the display is held to its rate rather than drawing
      * frames nobody sees - a loading screen drawn as fast as it could be took
      * the process's own executor from the thread loading behind it. Zero shows
-     * it at once. A swap the device already holds has waited.
+     * it at once.
      *
      * @param {import('./wgl.js').DrawableInfo} drawable
+     * @param {number | Promise<number>} answer  the swap's @param {number} at  when it was made
      */
-    const paced = drawable=>{
-        if (!services.waitUntil)
-        {
-            return 1;
-        }
+    const paced = (drawable, answer, at)=>{
         const interval = swapIntervals.get(drawable.key) ?? 1;
-        const at = clock();
-        const wait = presents.present(at, interval <= 0 ? PRESENT_INTERVAL_IMMEDIATE
+        return presents.held(answer, at, interval <= 0 ? PRESENT_INTERVAL_IMMEDIATE
             : SWAP_TO_PRESENT_INTERVAL[Math.min(interval, 4)]);
-        return wait > 0 ? services.waitUntil(at + wait, 1) : 1;
     };
     /** @returns {string | null} the current DC's drawable's key */
     const currentDrawableKey = ()=>{
@@ -1499,8 +1494,7 @@ export function createOpengl(services){
     };
 
     /**
-     * GDI and WGL return the same BOOL. Only a swap that has yet to wait
-     * for the device can need a wait for the display.
+     * GDI and WGL return the same BOOL.
      *
      * @param {number} hdc
      * @returns {number | Promise<number>}
@@ -1511,8 +1505,9 @@ export function createOpengl(services){
         {
             return 0;
         }
+        const at = clock();
         const answer = presentCurrentFrame(drawable);
-        return answer instanceof Promise ? answer : paced(drawable);
+        return paced(drawable, answer instanceof Promise ? answer : 1, at);
     };
 
     /**

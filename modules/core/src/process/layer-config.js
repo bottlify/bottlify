@@ -24,6 +24,22 @@ import {
 } from './image-resources.js';
 
 /**
+ * An answer given once it has come and the clock has reached a moment, the later of the two.
+ *
+ * @param {Promise<number>} answer @param {number} deadline @param {() => number} now
+ */
+async function noSooner(answer, deadline, now){
+    // cold: a frame the device and the display both hold.
+    const value = await answer;
+    const left = deadline - now();
+    if (left > 0)
+    {
+        await new Promise(resolve=>setTimeout(resolve, left));
+    }
+    return value;
+}
+
+/**
  * The configuration each layer of a process is made with (`assembleModules`):
  * what the layers are told of the process - its memory, its windows, its
  * bottle, its run - each a setting or a function the layer asks when it needs
@@ -482,8 +498,15 @@ export async function layerConfig(deps){
             // A device call that waits on the display -- a Present beat-synced
             // to the retrace -- stops the calling thread until that moment of
             // the guest's clock and returns what its call answers then.
-            /** @param {number} deadline @param {number} result */
+            // An answer still to come is the host's, whose thread waits for it
+            // already: it comes no sooner than the moment.
+            /** @param {number} deadline @param {number | Promise<number>} result */
             waitUntil: (deadline, result)=>{
+                if (typeof result !== 'number')
+                {
+                    return noSooner(result, deadline,
+                        core().api('kernel').clock.virtualTime);
+                }
                 const kernelNow = core().api('kernel');
                 const thread = kernelNow.currentThread();
                 kernelNow.block(thread, 'the vertical blank', { deadline, result });
