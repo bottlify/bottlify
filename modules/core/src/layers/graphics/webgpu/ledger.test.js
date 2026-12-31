@@ -10,7 +10,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
-import { GPU_HOLDERS, holderOf, textureBytes, trackDevice, uploadKindOf }
+import { GPU_HOLDERS, describeHeld, holderOf, textureBytes, trackDevice, uploadKindOf }
     from './ledger.js';
 
 /** Buffers and textures that keep nothing but how they were made. */
@@ -332,4 +332,55 @@ test('what goes to the queue is counted by its buffer\'s use, in bytes whatever 
     const { writeBuffer } = shipped.queue;
     trackDevice(shipped, false);
     assert.equal(shipped.queue.writeBuffer, writeBuffer, 'a shipped bundle counts none');
+});
+
+test('a shipped bundle\'s sums are the named ones to the byte, by holder, format, shape and kind of'
+    + ' buffer, whatever was destroyed since', ()=>{
+    let seed = 7;
+    const next = (/** @type {number} */ below)=>{
+        seed = Math.imul(seed, 1103515245) + 12345 >>> 0;
+        return (seed >>> 8) % below;
+    };
+    const ledgers = [true, false].map(named=>trackDevice({
+        createBuffer: ()=>({ destroy(){} }), createTexture: ()=>({ destroy(){} }) }, named));
+    /** @type {{ made: any[], bytes: number }[]} */
+    const live = [];
+    for (let step = 0; step < 600; step++)
+    {
+        if (live.length > 0 && next(3) === 0)
+        {
+            const [gone] = live.splice(next(live.length), 1);
+            // Twice, as WebGPU allows.
+            gone.made.forEach(one=>[one, one].forEach(each=>each.destroy()));
+            continue;
+        }
+        const texture = next(2) === 0;
+        const size = [1 << next(6), 1 << next(6)];
+        const descriptor = texture ? { size, mipLevelCount: 1 + next(2),
+            format: ['rgba8unorm', 'bgra8unorm', 'depth24plus-stencil8'][next(3)],
+            asked: ['DXT1', 'A8R8G8B8', undefined][next(3)], usage: next(2) ? 0x14 : 0x4,
+            label: [undefined, `gl-texture:${step}`, 'back-buffer'][next(3)] }
+            : { size: 4 * (1 + next(500)), usage: [0x28, 0x8, 0x48][next(3)],
+                label: [undefined, `uniforms#${step}`, 'gl-kept-client-range'][next(3)] };
+        live.push({ made: ledgers.map(({ device })=>(texture ? device.createTexture(descriptor)
+            : device.createBuffer(descriptor))),
+        bytes: texture ? textureBytes(descriptor) : /** @type {number} */ (descriptor.size) });
+    }
+    const [named, shipped] = ledgers.map(ledger=>ledger.diagnostics());
+    for (const kind of ['buffers', 'textures', 'holders', 'peakBytes', 'made'])
+    {
+        assert.deepEqual(shipped[kind], named[kind], kind);
+    }
+    assert.equal(shipped.buffers.bytes + shipped.textures.bytes,
+        live.reduce((sum, { bytes })=>sum + bytes, 0), 'what is alive, to the byte');
+    for (const list of ['textureFormats', 'heaviestShapes'])
+    {
+        assert.deepEqual([...shipped[list]].sort(), [...named[list]].sort(), list);
+    }
+    assert.ok(shipped.heaviestBufferKinds.some((/** @type {string} */ line)=>
+        line.startsWith('uniforms: ')), shipped.heaviestBufferKinds.join());
+    const line = describeHeld(shipped) ?? '';
+    assert.match(line, /^\d+ textures [\d.]+ MB, \d+ buffers [\d.]+ MB, at most [\d.]+ MB; held by: /);
+    assert.match(line, /formats: .*DXT1 > rgba8unorm: \d+ \d+\.\d MB/);
+    assert.equal(describeHeld(null), null);
 });

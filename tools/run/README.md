@@ -422,6 +422,11 @@ Reading it:
   the win32 line, null where none did. `spared` contexts were drawn on without need of the pixels
   under them, `firstNeeds` names the first call of each of the others, and `writtenBytes` is what
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
+- Which renderer draws: `drawnBy` on the graphics line, `opengl in Rust: 1`, by the roots each was
+  made for; `graphics.rust` asked for and not there means it did not reach the engine or did not load.
+- What the GPU holds for the run: `gpuHeld` on the graphics line, in a shipped bundle too - the
+  textures and buffers alive, by who holds them, by format (what the program asked for `>` what it
+  is kept in), by shape and by kind of buffer. The canvas's own textures are the browser's.
 - Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
   who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
   program's thread's; each with the most it came to. `reserve` at its end is the room

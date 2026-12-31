@@ -67,8 +67,9 @@ const COLLECTED = Object.freeze({ createBindGroup: 'bind group', createSampler: 
  * registry holds: a method may reach its object, and that would then never be collected.
  */
 const HELD = Symbol('held');
-/** The same where nothing is named: the bytes, a texture's below zero, 0 once gone. */
+/** The same where nothing is named: the bytes, 0 once gone, and the sum of its kind. */
 const BYTES = Symbol('bytes');
+const KIND = Symbol('kind');
 const USAGE = Symbol('usage');
 const DESTROY = Symbol('destroy');
 const CREATE_VIEW = Symbol('createView');
@@ -214,8 +215,8 @@ const ledgers = new WeakMap();
  * @param {any} device
  * @param {boolean} [named]  whether what is alive is told by name, holder and shape: for a report,
  *     which a shipped bundle does without, as each object made is then a record, its words and an
- *     entry with the collector. Without it the bytes and the counts are kept, and what was dropped
- *     without a destroy() stays in them.
+ *     entry with the collector. Without it the sums are kept - by holder, a texture's by its shape,
+ *     a buffer's by its label's words - and what was dropped without a destroy() stays in them.
  */
 export function trackDevice(device, named = import.meta.BOTTLIFY_DIAGNOSTICS !== false){
     let ledger = ledgers.get(device);
@@ -306,6 +307,37 @@ const byFormat = from=>{
     }
     return lines(formats, Infinity);
 };
+
+/** A buffer's label with the numbers its maker gave it left out. @param {string} label */
+const kindOfLabel = label=>{
+    const at = label.indexOf('#');
+    return at < 0 ? label : label.slice(0, at);
+};
+
+/** @param {number} bytes */
+const megabytes = bytes=>(bytes / 2 ** 20).toFixed(1);
+
+/**
+ * What a device holds on one line, the heaviest first of each: by holder, by format, by shape and
+ * by kind of buffer. The canvas's own textures are the browser's, and in none of it.
+ *
+ * @param {any} held  `diagnostics()` @returns {string | null}
+ */
+export function describeHeld(held){
+    if (!held)
+    {
+        return null;
+    }
+    const { buffers, textures, holders, peakBytes } = held;
+    const by = Object.entries(holders).filter(([, one])=>one.bytes > 0)
+        .sort((a, b)=>b[1].bytes - a[1].bytes)
+        .map(([name, one])=>`${name} ${one.count} ${megabytes(one.bytes)}`);
+    return `${textures.count} textures ${megabytes(textures.bytes)} MB, ${buffers.count} buffers `
+        + `${megabytes(buffers.bytes)} MB, at most ${megabytes(peakBytes)} MB; `
+        + `held by: ${by.join(', ')}; formats: ${held.textureFormats.slice(0, 10).join(', ')}; `
+        + `shapes: ${held.heaviestShapes.slice(0, 10).join(', ')}; `
+        + `buffers: ${held.heaviestBufferKinds.slice(0, 10).join(', ')}`;
+}
 
 /**
  * Wraps the device's own createBuffer and createTexture on the instance: every
@@ -411,18 +443,65 @@ function openLedger(device, named){
         return resource;
     };
     /** The same where nothing is named. @type {typeof follow} */
-    const followBare = (resource, labels, _descriptor, _label, bytes)=>{
-        weighed(labels === buffers ? 0 : 1, bytes);
-        resource[BYTES] = labels === buffers ? bytes : -bytes;
+    const followBare = (resource, labels, descriptor, label, bytes)=>{
+        const kind = kindOf(labels === buffers, descriptor, label);
+        weighed(kind, 1, bytes);
+        kind.holder.peakBytes = Math.max(kind.holder.peakBytes, kind.holder.bytes);
+        resource[BYTES] = bytes;
+        resource[KIND] = kind;
         resource[DESTROY] = resource.destroy;
         resource.destroy = destroyedUnnamed;
         return resource;
     };
     const counted = named ? follow : followBare;
-    /** @param {0 | 1} kind @param {number} bytes */
-    const weighed = (kind, bytes)=>{
-        heldCount[kind] += Math.sign(bytes);
-        heldBytes[kind] += bytes;
+    /** @typedef {Weight & { of: 0 | 1, holder: Weight & { peakBytes: number } }} Kind */
+    /** The kinds of each holder, buffers and textures apart. @type {Map<Holder, Map<string, Kind>>[]} */
+    const kindsOf = [new Map(), new Map()];
+    /** @param {boolean} buffer @param {any} descriptor @param {string} label @returns {Kind} */
+    const kindOf = (buffer, descriptor, label)=>{
+        const of = buffer ? 0 : 1;
+        const name = buffer ? kindOfLabel(label) : shapeOf(descriptor);
+        const holder = holderOf(descriptor);
+        let kinds = kindsOf[of].get(holder);
+        if (kinds === undefined)
+        {
+            kinds = new Map();
+            kindsOf[of].set(holder, kinds);
+        }
+        let kind = kinds.get(name);
+        if (kind === undefined)
+        {
+            kind = { count: 0, bytes: 0, of, holder: holders[holder] };
+            kinds.set(name, kind);
+        }
+        return kind;
+    };
+    /** Those alive, whoever holds them, for a report. @param {0 | 1} of */
+    const describeKinds = of=>{
+        /** @type {Map<string, Weight>} */
+        const sums = new Map();
+        for (const kinds of kindsOf[of].values())
+        {
+            for (const [name, kind] of kinds)
+            {
+                const sum = sums.get(name) ?? { count: 0, bytes: 0 };
+                sums.set(name, total([sum, kind]));
+            }
+        }
+        return new Map([...sums].filter(([, sum])=>sum.count > 0));
+    };
+    /** Each holder's sum, as it is now. */
+    const describeHolders = ()=>Object.fromEntries(Object.entries(holders).map(([name, held])=>
+        [name, { ...held }]));
+    /** @param {Kind} kind @param {1 | -1} one @param {number} bytes */
+    const weighed = (kind, one, bytes)=>{
+        const change = one * bytes;
+        kind.count += one;
+        kind.bytes += change;
+        kind.holder.count += one;
+        kind.holder.bytes += change;
+        heldCount[kind.of] += one;
+        heldBytes[kind.of] += change;
         liveBytes = heldBytes[0] + heldBytes[1];
         peakBytes = Math.max(peakBytes, liveBytes);
     };
@@ -430,7 +509,10 @@ function openLedger(device, named){
     function destroyedUnnamed(){
         const bytes = this[BYTES];
         this[BYTES] = 0;
-        bytes !== 0 && weighed(bytes < 0 ? 1 : 0, -Math.abs(bytes));
+        if (bytes !== 0)
+        {
+            weighed(this[KIND], -1, bytes);
+        }
         return this[DESTROY]();
     }
     /** An object's destroy(). @this {any} */
@@ -538,8 +620,7 @@ function openLedger(device, named){
         diagnostics: ()=>(named ? {
             live: total(Object.values(holders)),
             peakBytes,
-            holders: Object.fromEntries(Object.entries(holders).map(([name, held])=>
-                [name, { ...held }])),
+            holders: describeHolders(),
             buffers: total(buffers.values()),
             textures: total(textures.values()),
             heaviestBuffers: heaviest(buffers),
@@ -558,6 +639,10 @@ function openLedger(device, named){
             droppedWithoutDestroy: { ...total(dropped.values()), kinds: heaviestKinds(dropped) },
         } : { buffers: { count: heldCount[0], bytes: heldBytes[0] },
             textures: { count: heldCount[1], bytes: heldBytes[1] }, peakBytes,
+            holders: describeHolders(),
+            textureFormats: byFormat(describeKinds(1)),
+            heaviestShapes: lines(describeKinds(1), 24),
+            heaviestBufferKinds: heaviest(describeKinds(0)),
             made: { ...made }, names: 'not measured: a shipped bundle keeps none' }),
     };
 }
