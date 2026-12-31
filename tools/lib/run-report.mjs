@@ -860,6 +860,26 @@ export function describeRunPlaces(places){
                 mb(one.touched)})`).join(', ')}`;
 }
 
+/**
+ * Whose the pages of the program's own memory are, by kind and the largest one by one (the win32
+ * layer's `guestHeld`): what of them is the engine's is what it can give back.
+ *
+ * @param {any[] | null | undefined} layers  the report's tables, win32's among them
+ */
+export function describeGuestHeld(layers){
+    const held = layers?.find(({ name })=>name === 'win32')?.metrics?.guestHeld;
+    if (!held)
+    {
+        return 'the program\'s memory by owner: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    const kinds = [...Object.entries(held.kinds), ['held for no block', held.slack]];
+    return `the program's memory by owner: ${mb(held.bytes)}; ${kinds.sort((a, b)=>b[1] - a[1])
+        .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}; the largest ${held.areas
+        .map((/** @type {any} */ one)=>`${one.what} at 0x${one.at.toString(16)} ${mb(one.held)
+        } of ${mb(one.bytes)}`).join(', ')}`;
+}
+
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
 const holdCall = call=>(call ? ` (${call.call} ${call.file} ${call.ms.toFixed(1)}, ${
     call.bytes} bytes)` : '');

@@ -93,7 +93,8 @@ import {
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
     describeLinks, describeMade, describeModuleLives, describePageFile, describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
-    describeRunPlaces, describeBottle, describeEntryHash, describePaging, describeWatchedLeft,
+    describeGuestHeld, describeRunPlaces, describeBottle, describeEntryHash, describePaging,
+    describeWatchedLeft,
     describeShare, describeStoreModules, describeCodeDrops, describeCodeMarks, describeEmitters,
     describeNoTranslator, describeStart, describeSpoiled, describeStoresOnCode, describeStretches,
     describeOnHomes, describeFootprint,
@@ -1774,6 +1775,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeOnHomes(result.runCache)}`);
     say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
+    say(`  ${describeGuestHeld(result.layers)}`);
     say(`  ${describePaging(result.layers, result.elapsedMs / 1000)}`);
     result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);

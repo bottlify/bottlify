@@ -6330,6 +6330,26 @@ export function createCorkHost(config){
         /** Whether a frame of the space has a page. @param {number} frame */
         backed: frame=>!mapped || isBacked(frame),
         /**
+         * The bytes of [from, to) in frames that lie in memory now: given and not out on the
+         * disk. cold: for a report
+         *
+         * @param {number} from @param {number} to
+         */
+        inMemory: (from, to)=>{
+            if (!mapped)
+            {
+                return Math.max(0, Math.min(to, held) - from);
+            }
+            const end = Math.min(to, spaceTop);
+            let bytes = 0;
+            for (let frame = frameOf(from); frame * 0x10000 < end; frame++)
+            {
+                bytes += isBacked(frame) && !isAway(frame)
+                    ? Math.min(end, (frame + 1) * 0x10000) - Math.max(from, frame * 0x10000) : 0;
+            }
+            return bytes;
+        },
+        /**
          * Gives every frame of the RAM back to the run's account once the process is
          * gone (`giveBackAll`), and its own range (`giveSlotBack`): how many frames of
          * the RAM; 0 where the memory is no space.

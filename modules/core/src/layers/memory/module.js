@@ -654,6 +654,9 @@ export function createMemoryModule(){
                 nextRegionAfter: address=>(live()
                     ? state.regions.nextRegionAfter(address) : undefined),
                 list: ()=>live() ? state.regions.list() : [],
+                /** The bytes of [from, to) that lie in memory now (the cpu layer's).
+                 * @param {number} from @param {number} to @returns {number} */
+                inMemory: (from, to)=>(live() ? machine.inMemory(from, to) : 0),
                 /**
                  * @param {number} address
                  * @param {number} length
