@@ -88,7 +88,8 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
             ...prefix === null ? {}
                 : { bundle: { url: '/program/bundle.btl', id: 'program', prefix } },
             ...memory ? { memorySize: memory * 2 ** 20 } : {},
-            device: { graphicsWorker: 'pixels' } });
+            // The stand-in card draws on no canvas, so there is no picture of one to send.
+            device: { graphicsWorker: 'pixels', shownBy: 'canvas' } });
         app.on('loss', (/** @type {any} */ loss)=>say({ loss: `${loss.api}: ${loss.detail}` }));
         app.run({ timeoutMs: 3_600_000 }).then((/** @type {number} */ code)=>
             say({ ended: `exit ${code}` }), (/** @type {any} */ error)=>
