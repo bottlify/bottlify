@@ -669,6 +669,20 @@ export function getDeviceCode(at, trap, width = I386){
 }
 
 /**
+ * D3DRESOURCETYPE GetType(this), as guest code: one interface is one type's.
+ *
+ *     mov eax, type
+ *     ret 4
+ *
+ * @param {number} at @param {number} trap @param {number} type  D3DRTYPE
+ * @returns {Uint8Array}
+ */
+export function getTypeCode(at, trap, type, width = I386){
+    // cold: once an interface.
+    return routine(at, trap, [[0xb8, ...imm32(type)], width.ret(1)], {}, width);
+}
+
+/**
  * HRESULT GetLevelDesc(this, UINT level, D3DSURFACE_DESC *out), as guest
  * code for a texture: a level's description is its surface's, so it is read
  * out of the block of the surface the texture's table holds for that level
