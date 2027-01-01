@@ -124,6 +124,9 @@ import { bitmapMaker } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
 
+/** A body of the cache that went cold is waited for. */
+const WAITED = Object.freeze({ wait: true });
+
 /** What a worker that opened no device lets go of. */
 const NOTHING_OPENED = Object.freeze({ device: /** @type {any} */ (null) });
 const NO_DEVICE = Promise.resolve(NOTHING_OPENED);
@@ -239,8 +242,8 @@ export function serveGraphics(scope, deps){
     const beginReady = ()=>{
         if (ready && pipelinesKept)
         {
-            void ready.begin(pipelinesKept.with(featuresOf, body=>body.slice(), { wait: true })
-                ?? null);
+            // cold: once a run. Read before it answers: the body is on loan till then.
+            pipelinesKept.with(featuresOf, body=>void ready?.begin(body), WAITED);
         }
     };
     /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
@@ -879,6 +882,7 @@ export function serveGraphics(scope, deps){
         ready = readyPipelines(device, { keep: bytes=>{
             pipelinesKept?.put(featuresOf, bytes);
         } });
+        // cold: once a device.
         featuresOf = `of ${[...device.features ?? []].sort().join()}`;
         beginReady();
         divide = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? divideDraws(device) : null;
@@ -1320,6 +1324,7 @@ export function serveGraphics(scope, deps){
             }
             ended = true;
             rootsOpen--;
+            rootsOpen === 0 && ready?.keep();
             // cold: as a root ends, every key taken off below.
             receivers.delete(receiver);
             // cold: with it.
@@ -1453,9 +1458,13 @@ export function serveGraphics(scope, deps){
     /** Every root of a family gone, one whose renderer is still coming once it has come: it can
      * be ended only then. @param {Family} group */
     const ended = async group=>{
+        // cold: as a run or a process of it ends, all three.
         await Promise.all(group.pending);
-        [...group.ends].forEach(end=>end());
-        await Promise.all(group.pending);
+        for (const end of group.ends) // cold: so too
+        {
+            end();
+        }
+        await Promise.all(group.pending); // cold: so too
     };
 
     /** What this side answers on the run's link (`handlers.graphics`). */

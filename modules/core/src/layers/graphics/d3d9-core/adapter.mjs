@@ -296,8 +296,8 @@ export function createProbeSync(device, compiledModule, width, height,
     const shades = {};
     const held = ()=>{
         const [draws, soft, own, far] = new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
-        return `${images.held()}; vertex shaders: ${draws} draws, ${soft} in software, ${
-            Math.round(own / draws)} B of constants each and ${Math.round(far / draws)} past c255,`
+        return `${images.held()}; ${stats.liveShaders} shader modules; vertex shaders: ${
+            draws} draws, ${soft} in software, ${Math.round(own / draws)} B of constants each and ${Math.round(far / draws)} past c255,`
             + ` written up to c${core.highest_written()}; pixel stages: ${
                 Object.entries(shades).join('; ')}`;
     };
@@ -1830,6 +1830,8 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     // What waited for the submit: counts to read, objects its draws read.
     function settled(){
+        // Half a megabyte each in the GPU's process, and of no use once its pipelines are made.
+        performance.now() - modulesAsked > (options.modulesMs ?? 10_000) && letModulesGo();
         queries.submitted();
         images.submitted();
         renames.submitted();
@@ -1907,6 +1909,13 @@ export function createProbeSync(device, compiledModule, width, height,
     const modules = new Map();
     const native = new Map();
     const capacityLimit = 64;
+    /** When a pipeline last asked for one. */
+    let modulesAsked = 0;
+    const letModulesGo = ()=>{
+        stats.moduleEvictions += native.size;
+        native.clear();
+        stats.liveShaders = 0;
+    };
     stats.moduleEvictions = 0;
     stats.sourceCount = 0;
     /**
@@ -1962,26 +1971,19 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             shared = shared.flat ??= { code: flatCode(shared.code) };
         }
+        modulesAsked = performance.now();
         let shader = native.get(shared);
-        if (shader)
+        if (!shader)
         {
-            native.delete(shared);
-        }
-        else
-        {
+            native.size === (options.modules ?? 1024) && letModulesGo();
             shader = device.createShaderModule({ code: shared.code });
             // Either has the GPU test depth after it.
             const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
             shader.late = ['discard', 'frag_depth'].filter(word=>said.includes(word)).join(' ');
             stats.shaderCreates++;
-            if (native.size === (options.modules ?? 1024))
-            {
-                native.delete(native.keys().next().value);
-                stats.moduleEvictions++;
-            }
+            native.set(shared, shader);
+            stats.liveShaders = native.size;
         }
-        native.set(shared, shader);
-        stats.liveShaders = native.size;
         return shader;
     }
     /** @param {string} code */

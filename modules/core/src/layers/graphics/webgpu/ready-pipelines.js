@@ -4,24 +4,29 @@
  * See LICENSE for details
  */
 
+/**
+ * The render pipelines a run asked for, made again while the next one loads
+ * (`roadmap/ready-pipelines.md`): kept as the GPU was told of them, so the renderer whose they are
+ * does not matter and what is handed over is what was asked for.
+ * cold: once a pipeline, a module or a layout is made, and once a run.
+ */
+
 import { fnv1aString } from '../../../system/hash.js';
 import { utf8 } from '../../../system/text.js';
 
 /**
- * The render pipelines a run asked for, made again while the next one loads
- * (`roadmap/ready-pipelines.md`): a hundred asked for in one frame are two seconds of the GPU's
- * process, and their shaders were there a minute before. Kept as the GPU was told of them, so the
- * renderer whose they are does not matter and what is handed over is what was asked for.
+ * Pipelines asked for, those handed over made, those of the last run not made yet, the ms in which
+ * the rest were asked for, recipes kept, those the device refused, and how often they could not be
+ * kept.
  *
  * @typedef {{ asked: number, ready: number, making: number, took: number, kept: number,
- *     refused: number }} ReadyFigures  pipelines asked for, those handed over made, those of the
- *     last run not made yet, the ms in which the rest were asked for, recipes kept, and those the
- *     device refused
+ *     refused: number, unkept: number }} ReadyFigures
  */
 
 /** Recipes and characters of WGSL kept: this run's first, as it came to them. */
 export const MOST = Object.freeze({ pipelines: 1024, text: 4 << 20 });
 const FORMAT = 1;
+const NOTHING_ASKED = Object.freeze({});
 /** How long none is asked for before they are kept: writing them out is no part of a busy frame. */
 const QUIET_MS = 10_000;
 /** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
@@ -34,6 +39,13 @@ const nameOf = text=>`${text.length}-${fnv1aString(text)}-${fnv1aString(`${text.
 const plain = (name, value)=>(name === 'label' || value === null && name === 'constants'
     ? undefined : value);
 
+/** The names of a recipe's texts. cold: as a run begins and as it is kept.
+ * @param {string} key @returns {string[]} */
+const textsOf = key=>{
+    const { vertex, fragment } = JSON.parse(key);
+    return [vertex.module, fragment?.module].filter(Boolean);
+};
+
 /** @returns {Promise<void>} */
 const aFrame = ()=>new Promise(go=>{
     setTimeout(go, 16);
@@ -45,10 +57,13 @@ const aFrame = ()=>new Promise(go=>{
  *     most?: { pipelines: number, text: number }, now?: () => number,
  *     turn?: () => Promise<void> }} [options]  `turn`: settled when the next may be made, a frame
  *     later: loading has the GPU's process to itself between them; `keep`: takes what the next
- *     run is to begin with, a while after the last was asked for and at the run's end (`close`)
+ *     run is to begin with, a while after the last was asked for and as the program's last device
+ *     goes
  */
-export function readyPipelines(device, options = {}){
-    const { keep = null, most = MOST, now = ()=>performance.now(), turn = aFrame } = options;
+export function readyPipelines(device, options = NOTHING_ASKED){
+    const { most = MOST, now = ()=>performance.now(), turn = aFrame } = options;
+    /** Let go of at the end: the canvas keeps the device, and this with it, past the run. */
+    let keep = options.keep ?? null;
     /** What each object of the device's was made of: a module's text, a layout's JSON.
      * @type {WeakMap<object, string>} */
     const madeOf = new WeakMap();
@@ -66,7 +81,7 @@ export function readyPipelines(device, options = {}){
     /** @type {ReturnType<typeof setTimeout> | null} */
     let later = null;
     /** @type {ReadyFigures} */
-    const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0 };
+    const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0, unkept: 0 };
     const make = device.createRenderPipeline.bind(device);
     const makeLater = device.createRenderPipelineAsync.bind(device);
     const module = device.createShaderModule.bind(device);
@@ -184,6 +199,22 @@ export function readyPipelines(device, options = {}){
      * @param {string[]} waiting */
     const makeWaiting = async waiting=>{
         // As the last run came to them: a menu's before a battle's.
+        /** How many are to be made of each text yet: its module goes with the last of them.
+         * @type {Map<string, number>} */
+        const uses = new Map();
+        for (const name of waiting.flatMap(textsOf))
+        {
+            uses.set(name, (uses.get(name) ?? 0) + 1);
+        }
+        const over = (/** @type {string} */ key)=>{
+            for (const name of textsOf(key))
+            {
+                const left = (uses.get(name) ?? 1) - 1;
+                uses.set(name, left);
+                const text = left === 0 && texts.get(name);
+                text && (text.module = null);
+            }
+        };
         for (const [i, key] of waiting.entries())
         {
             figures.making = waiting.length - i;
@@ -196,6 +227,7 @@ export function readyPipelines(device, options = {}){
             // Asked for by now, and made in the asking.
             if (!one || used.has(key))
             {
+                over(key);
                 continue;
             }
             device.pushErrorScope?.('validation');
@@ -223,6 +255,7 @@ export function readyPipelines(device, options = {}){
                 changed = true;
             }
             one.making = null;
+            over(key);
         }
         figures.making = 0;
     };
@@ -239,21 +272,28 @@ export function readyPipelines(device, options = {}){
         /** @type {[string, number][]} */
         const pipelines = [];
         let length = 0;
-        const others = [...recipes].filter(([name, { idle }])=>
-            !used.has(name) && idle < IDLE_RUNS);
         /** @type {[string, number][]} */
-        const all = [...used].map(name=>[name, 0]);
-        others.forEach(([name, one])=>all.push([name, one.idle + 1]));
+        const all = [];
+        for (const key of used)
+        {
+            all.push([key, 0]);
+        }
+        for (const [key, { idle }] of recipes)
+        {
+            used.has(key) || idle >= IDLE_RUNS || all.push([key, idle + 1]);
+        }
         for (const [key, idle] of all)
         {
-            const { vertex, fragment } = JSON.parse(key);
-            const fresh = [vertex.module, fragment?.module].filter(name=>name && !named[name]);
-            length += fresh.reduce((sum, name)=>sum + (texts.get(name)?.text.length ?? 0), 0);
+            const names = textsOf(key);
+            for (const name of names)
+            {
+                length += named[name] ? 0 : texts.get(name)?.text.length ?? 0;
+            }
             if (pipelines.length === most.pipelines || length > most.text)
             {
                 break;
             }
-            for (const name of fresh)
+            for (const name of names)
             {
                 named[name] = texts.get(name)?.text ?? '';
             }
@@ -261,6 +301,17 @@ export function readyPipelines(device, options = {}){
         }
         figures.kept = pipelines.length;
         return utf8.encode(JSON.stringify({ format: FORMAT, pipelines, texts: named }));
+    };
+    const keepNow = ()=>{
+        const bytes = closed ? null : kept();
+        try
+        {
+            bytes && keep?.(bytes);
+        }
+        catch {
+            // The cache went first: the next run makes them as its draws ask.
+            figures.unkept++;
+        }
     };
     /** Once the asking is over for now. */
     const laterOn = ()=>{
@@ -271,8 +322,7 @@ export function readyPipelines(device, options = {}){
                 later = laterOn();
                 return;
             }
-            const bytes = kept();
-            bytes && keep?.(bytes);
+            keepNow();
         }, QUIET_MS);
         /** @type {any} */ (timer).unref?.();
         return timer;
@@ -309,11 +359,16 @@ export function readyPipelines(device, options = {}){
             return makeWaiting(waiting);
         },
         figures: ()=>({ ...figures }),
+        /** What was asked for since is kept now: the program's last device went. */
+        keep: keepNow,
+        /** No more is made or kept. The run's cache may be closed by now. */
         close(){
             closed = true;
             later !== null && clearTimeout(later);
-            const bytes = kept();
-            bytes && keep?.(bytes);
+            keep = null;
+            recipes.clear();
+            used.clear();
+            texts.clear();
         },
     };
 }
