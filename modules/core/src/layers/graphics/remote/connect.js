@@ -333,7 +333,8 @@ function cachePlace(joined, { channel, prefix }){
  * @param {WorkerLink} worker
  * @param {{ join: import('../../cache/module.js').Join,
  *     serve: import('../../cache/module.js').Serve }} cache
- * @param {string} bottle  whose pipelines are kept there for its next run
+ * @param {string | null} bottle  whose pipelines are kept there for its next run, null where
+ *     nothing there is the next run's
  */
 export async function lendBackend(worker, cache, bottle){
     const served = cache.serve('scratch');

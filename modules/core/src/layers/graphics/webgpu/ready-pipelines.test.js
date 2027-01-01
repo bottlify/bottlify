@@ -112,3 +112,17 @@ test('a body of no use and a pipeline the device refuses are nothing to the prog
     second.device.createRenderPipeline(second.asked(1));
     assert.equal(second.ready.figures().ready, 0);
 });
+
+test('with nowhere to keep them for the next run none is written down, and it is said', ()=>{
+    /** @type {Uint8Array[]} */
+    const kept = [];
+    const only = run({ keep: (/** @type {Uint8Array} */ bytes)=>void kept.push(bytes) });
+    only.ready.close('no store');
+    only.device.createRenderPipeline(only.asked(1));
+    only.ready.keep();
+    assert.equal(only.ready.kept(), null);
+    assert.deepEqual(kept, []);
+    const { asked, kept: recipes, store } = only.ready.figures();
+    assert.deepEqual([asked, recipes, store], [1, 0, 'no store']);
+    assert.equal(only.made(), 1, 'it is made as ever');
+});

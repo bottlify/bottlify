@@ -261,9 +261,12 @@ export function serveGraphics(scope, deps){
      * @type {import('../../cache/module.js').CacheSpace | null} */
     let pipelinesKept = null;
     let pipelinesIn = '';
+    /** Nothing in the run's cache is the next run's: there is no disk. */
+    let noStore = false;
     let featuresOf = '';
     /** Once there are both the device and the cache. */
     const beginReady = ()=>{
+        noStore && ready?.close('no store');
         if (ready && pipelinesKept)
         {
             // cold: once a run. Read before it answers: the body is on loan till then.
@@ -1457,7 +1460,7 @@ export function serveGraphics(scope, deps){
         bufferReaching(/** @type {WebAssembly.Memory} */ (runMemory), at + length), at, length);
 
     /** @param {{ at: number, length: number, prefix: string, root: number,
-     *     bottle?: string }} cache */
+     *     bottle?: string | null }} cache */
     const cacheAt = cache=>({
         shared: { memory: /** @type {WebAssembly.Memory} */ (runMemory), root: cache.root },
         channel: rangeAt(cache), prefix: cache.prefix,
@@ -1532,8 +1535,9 @@ export function serveGraphics(scope, deps){
             letGoHeld();
             backendCache?.close();
             backendCache = channelSpace(space, space, { pages: runPages });
+            noStore = cache.bottle === null;
             pipelinesIn = `pipelines/${cache.bottle}`;
-            pipelinesKept = backendCache.named(pipelinesIn, KEPT);
+            pipelinesKept = noStore ? null : backendCache.named(pipelinesIn, KEPT);
             beginReady();
         },
         ...controls(own),

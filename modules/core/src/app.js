@@ -4411,7 +4411,7 @@ async function startApp(options, onFailure){
     if (runCache && options.device?.worker)
     {
         await lendBackend(options.device.link, runCache,
-            options.bundle?.id ?? options.id ?? 'bundle');
+            runCache.persistent ? options.bundle?.id ?? options.id ?? 'bundle' : null);
     }
 
     // A process joined to the run's cache (a child) holds its scratches in it

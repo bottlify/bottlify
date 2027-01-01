@@ -28,7 +28,7 @@ import { placeHooks, watchFrom } from '../../../src/host/serve.js';
 import { enginePacing } from '../../../src/host/engine-pacing.js';
 import { openEngineEnd, openPageEnd, placePageLink } from '../../../src/host/page-link.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
-import { losesReadback, requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
+import { leaveRun, losesReadback, requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
 import { giveCanvas } from '../../../src/layers/graphics/remote/screen-there.js';
 import { executorsOut } from '../../../src/process/figures.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
@@ -1862,9 +1862,12 @@ export function createHarness(canvas, how = {}){
         const onCanvas = [true, 'canvas'].includes(request.graphicsWorker) && !request.fakeGpu
             && !request.snapFrame && typeof OffscreenCanvas === 'function'
             && canvas instanceof OffscreenCanvas;
+        /** The run's graphics worker and the memory it joined. @type {any} */
+        let drawing = null;
         /** @param {any} memory  the run's */
         const openWorker = async memory=>{
             const answer = await /** @type {any} */ (graphicsWorker)(memory);
+            drawing = { memory, worker: answer.worker };
             if (onCanvas && (request.graphicsWorker === 'canvas'
                 || !losesReadback(answer.adapter))
                 && await giveCanvas(answer.worker, answer.link, canvas, null, {
@@ -2745,6 +2748,9 @@ export function createHarness(canvas, how = {}){
 
         stopPresses();
         await app.dispose();
+        // As the player's page does: what the GPU had of the run goes with it.
+        const left = drawing && await leaveRun(drawing.memory, drawing.worker);
+        left?.terminate();
         player?.close();
         // Nothing is running any more, and a report asked for now must say
         // so: left set, `frameReport` reaches into a disposed machine and
