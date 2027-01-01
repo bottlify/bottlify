@@ -34,13 +34,29 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     point: number, volume: number, budget: number) => number,
  *     card9: (head: number, low: number, high: number, vendor: number, device: number,
  *     subsystem: number, revision: number) => number } & Calls9 & Objects9} State9 */
+/** @typedef {{ adapter8: Calls9['adapter9'],
+ *     create8: (...args: [head: number, adapter: number, type: number, focus: number,
+ *     flags: number, width: number, height: number, ...Span, ...Span]) => number,
+ *     state8: (...args: [...Owner, slot: number, a: number, b: number, c: number, d: number,
+ *     e: number, f: number, ...Span, ...Span]) => number,
+ *     program8: (...args: [...Owner, slot: number, words: number, ...Span, tokens: number,
+ *     ...Span, ...Span]) => number,
+ *     elements8: (...args: [...Owned, ...Span]) => number }} State8 */
+/** @typedef {{ chain8: (...args: [...Owned, slot: number, index: number, ...Span]) => number,
+ *     dirty8: (...args: [...Owned, face: number, level: number, action: number,
+ *     ...Span]) => number,
+ *     copy_rects8: (...args: [...Owned, sf: number, sl: number, dst: number, df: number,
+ *     dl: number, count: number, ...Span, ...Span, read: number, write: number]) => number,
+ *     prepare8: (...args: [...Owner, slot: number, type: number, count: number, start: number,
+ *     min: number, vertices: number, stride: number, format: number, current: number,
+ *     ...Span, ...Span, ...Span]) => number }} Draw8 */
 /** @typedef {{ bytes: Entry, open: Entry, create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
  *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry,
  *     make_resource: Entry, payload: Entry, payload_result: Entry, resource_info: Entry,
  *     update_surface: Entry, target_data: Entry, format_conversion: Entry,
  *     update_texture: Entry, color_fill: Entry, write_pixels: Entry,
- *     front_pixels: Entry } & State9} Kernel */
+ *     front_pixels: Entry } & State9 & State8 & Draw8} Kernel */
 
 // An implicit ToInt32 can turn an oversized address or object number into a valid one.
 /** @param {number} value */

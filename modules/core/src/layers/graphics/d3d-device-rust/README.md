@@ -82,7 +82,7 @@ counts that share bits with diagnostic codes through `count_result`.
 
 Numbers belong to one arena. Device and block numbers keep the low bits of `number - 1`
 as a row index, devices first. The generation step is the next power of two covering the
-combined capacity. With one of each the step is two. Layout 0x44334407 reserves bit 31
+combined capacity. With one of each the step is two. Layout 0x44334408 reserves bit 31
 for bindable objects and includes two cursor dimension words per device. A row retires
 before its generation would leave its range.
 
@@ -243,7 +243,7 @@ Image locks are exclusive per face and level. A second unlock succeeds on lockab
 2D levels and through a valid cube texture slot, but fails through the cube face
 surface, a standalone surface or a volume. A render target must be lockable, a depth
 stencil never is. A default-pool texture requires DYNAMIC except for ATI1 and ATI2.
-The D3D8 cube option `strictFaces` is absent from D3D9. Its malformed rectangle
+For the D3D9 slots, the D3D8 cube option `strictFaces` is absent from D3D9. Its malformed rectangle
 checks in every pool and its cleared failure output do not apply here.
 
 Rows start at multiples of four except in tight storage. DXT1 and ATI1 use eight
@@ -550,7 +550,239 @@ phase (0 new, 1 building, 2 ended, 3 waiting, 4 counted) and count. Each accepte
 Issue increments the sequence. Supply `counted9(head, id, number, sequence, low, high)`
 once for that END and repeat GetData. Stale and duplicate completions are refused.
 
+## Direct3D 8
+
+Use the typed raw exports on `engine.native`. No second owner, JS dispatch loop or
+runtime switch was added. Every call starts with `engine.head`, a word offset.
+Each span below occupies three i32 arguments (byte address low, high, resident bytes).
+Use both halves even for memory32. Zero an absent span. Pass unused scalar slots as
+zero and interpret results unsigned. Unsupported entries return E_NOTIMPL. A caller
+must stop and report that result. The old `create(8, ...)` still rejects the version.
+Create the device through the D3D8 root slot below. D3D9 device and COM block entries
+reject a D3D8 owner. Layout 0x44334408 adds four device words for the next block token,
+next shader handle, adapter ordinal and a written-plane mask.
+
+### Root, presentation and device
+
+`adapter8(head, id, slot, adapter, a, b, c, d, span)` shares the configuration supplied
+by `limits9`, `card9`, `modes9` and `profile9`. Pass id zero for root queries independent
+of a device. Root slots 3..12 use the D3D9 table above with these differences.
+
+- Slot 5 writes 1068 bytes including WHQLLevel. There is no DeviceName.
+  The adapter ordinal matters for 5 and 14 only.
+- Slot 6 counts both formats together. Slot 7 takes the global index in a, format
+  22 before 23. Slot 8 needs a device for its current display observation.
+- Slots 9..12 check display/back format and windowed, display/usage/kind/format,
+  sample type alone and target/depth. There is no conversion or quality-level output.
+  The display accepts 22, 23 and windowed 24 with the matching alpha twins for 22
+  and 24. Format zero as the display and a buffer type on a valid display are invalid.
+- Slot 13 returns the 212-byte HAL D3DCAPS8. Slot 14 returns the primary monitor or zero.
+  Both shader versions are bounded by the root and by vs_1_1 and ps_1_4.
+- Slot 15 is `create8(head, adapter, type, focus, flags, width, height, parameters, out)`.
+  Supply the measured fallback extents. Both guest widths have a 52-byte parameter
+  record with a DWORD window, no quality and no extra pointer padding. Effects 1 and
+  2 allow three buffers, 3 and 4 allow one. Intervals are zero, one or immediate.
+  Samples are ignored. Only the count is normalized in place on success. A rejected
+  parameter value clears the output number. The creation inputs survive for slot 9.
+
+`state8(head, id, slot, a, b, c, d, e, f, first, second)` takes six scalars then two
+spans. This table includes the slots with dedicated entries. Scalars are in order.
+A view is three DWORDs (resource number, face, level). A null view is three zeroes.
+
+| Device slots | Arguments and outputs |
+| --- | --- |
+| 1..5 | AddRef, Release, cooperative HRESULT, available bytes, headless discard |
+| 7..9 | Caps, display mode or 16-byte creation parameters in first |
+| 10 | Cursor hot x, y, bitmap view. Keeps the shape and ID without a binding hold |
+| 11, 12 | Move x, y, known, observed x, y with optional POINT output. Show returns prior BOOL |
+| 13 | Additional chain, measured width and height, parameters in first, ID in second |
+| 14 | Reset with measured width, height and mode refusal bit, parameters in first |
+| 15, 16 | Headless Present or back buffer by index, one ID in first |
+| 17 | GetRasterStatus via `raster9(head, id, 0, milliseconds, first)` |
+| 18, 19 | Set or Get gamma, 1536 bytes in first, flags ignored |
+| 20..28 | Resource creation and CopyRects through the dedicated entries below |
+| 29 | UpdateTexture, source and destination IDs, both resident sizes in the span lengths |
+| 30 | GetFrontBuffer refuses with INVALIDCALL on a headless device |
+| 31..33 | Set both views or Get colour or depth view in first |
+| 34, 35 | BeginScene and EndScene |
+| 36 | Clear preparation, count, flags, colour, depth bits, stencil, rectangles then output |
+| 37..39 | Set, Get, Multiply transform by type, 64 bytes |
+| 40..43 | Set, Get viewport or material, 24 or 68 bytes |
+| 44..47 | Set, Get light or enable by index, 104 bytes or scalar BOOL input and DWORD output |
+| 48, 49 | Set, Get clip plane by index 0..31, 16 bytes |
+| 50, 51 | Set render state by key and value, Get by key into first |
+| 52..57 | Begin, End, Apply, Capture, Delete, Create block. End and Create return DWORDs |
+| 58, 59 | Set, Get clip status, eight bytes, immediate during recording |
+| 60, 61 | Get texture by stage into first or Set by stage and number |
+| 62, 63 | Get stage state by stage and type into first or Set with value in c |
+| 64, 65 | ValidateDevice, optional passes DWORD. GetInfo by ID gives E_FAIL below 4 else S_FALSE |
+| 66..69 | Set, Get palette by key (1024 bytes), Set current key, Get key in first |
+| 70..73 | Draw preparation via `prepare8` |
+| 74 | ProcessVertices, start, destination index, count, destination VB number, flags |
+| 75, 87 | Vertex and pixel creation via `program8` |
+| 76..78, 88..90 | Set, Get, Delete shader handle. Get writes one DWORD |
+| 79, 80, 91, 92 | Set, Get vertex or pixel constants, first register, count, 16 bytes each |
+| 81, 82, 93 | Vertex declaration, vertex or pixel function by handle, size then optional data |
+| 83, 84 | Set stream, VB number, stride. Get by stream into number and optional stride |
+| 85, 86 | Set IB number and base vertex. Get into number and optional base |
+
+A null colour retains the bound target. A null depth unbinds depth. Check both views,
+usage and depth extent before changing either. Successful calls reset the viewport to
+the entire colour target. A viewport must fit it. Missing depth and a bad device back
+buffer index clear just the number. The additional chain instead preserves the output
+on a bad index. `chain8(head, id, number, slot, index, out)` takes 1, 2, 3 and 4 for
+AddRef, Release, headless Present and GetBackBuffer. The device and added chain
+must both be windowed.
+A chain has one hold on each child independent of the child's public count.
+Use `backing9` to attach bytes to an implicit or additional buffer.
+
+Feature 16 in `profile9` selects headless operation. Use `loss` for restorable or
+permanent loss. Reset checks the supplied modes for fullscreen, preserves a pending
+recording, handles, blocks, palettes, cursor and ramp, and recreates the views.
+Outstanding public default-pool references make Reset return DEVICELOST and leave
+DEVICENOTRESET. A device already lost stays lost. There is no IDirect3DQuery8.
+GetInfo does not write query bytes. `inspect9(head, id, 0, out)` reads device observations.
+
+### Recording, programs and fixed function
+
+Render states end at 173. The six added keys are 10, 30, 40, 47, 153 and 164.
+Software processing follows creation bit 0x20. Patch segments start at float one.
+172 and 173 are position and normal order. Eight texture stages own their sampler
+state directly (types 1..11 and 13..28). Validation accepts TEMP, rejects CONSTANT,
+skips filters and bypasses the cascade for a bound pixel shader. Valid transforms are
+2, 3, 16..23 and 256..511. Multiply updates live state even inside a recording.
+
+Block tokens start at one per device, with no COM reference. Only Apply outside
+recording accepts zero. Create takes type 1, 2 or 3. Apply and Capture use the saved
+mask. Pixel blocks include the stages and eight pixel registers. Vertex blocks include
+material, lights and 256 vertex registers. ALL adds the written matrices and planes,
+viewport, textures, streams and index/base pair. Predefined blocks omit 165. Recorded
+light parameters and enables can travel independently. Capturing an absent light
+leaves it absent on apply. Null stream bindings retain the previous stride, starting
+at zero in a fresh recording. UP draws clear stride, and indexed UP clears base too.
+
+`program8(head, id, slot, declarationWords, declaration, functionWords, code, out)`
+bounds both walks in DWORDs. Pass zero words and a null span for the absent declaration
+of a pixel shader or the absent function of a fixed vertex declaration. Declarations
+allow up to 4096 words including payloads, functions 65536. The shared odd sequence
+starts at 3. Even vertex values are FVFs. Delete unbinds a live handle. Recorded
+handles can outlive their programs. Setting a live vertex handle loads declaration
+constants even on rebinding. Recording and applying the handle alone do not load them.
+The three byte getters return a size in bytes and leave size and data intact on a
+small caller buffer. `elements8(head, id, handle, out)` expands an FVF or token
+declaration to eight-byte elements followed by DWORDs 255 and 17. The source walk
+accounts for skipped DWORDs, extensions and embedded constants including END bits.
+Program validation checks version, constant bounds and direct vertex input reads.
+
+### Resource differences
+
+Use `make_resource` with the previous argument order and the actual D3D8 slot.
+20..26 correspond to 9 slots 23..29. Slot 27 creates a system-memory image surface.
+Pass zero options except lockable target bit 2 and optional dynamic buffer spares.
+Buffers automatically select format-100 VB descriptors and preserve refused Lock
+outputs. No hidden 2D mip chain is created for bit 0x400. No driver-format rows
+participate in the surface table. Volumes use the common volume rules. On invalid
+creation, format zero preserves the output for 20..22 and 25..26. Other ordinary
+refusals clear one DWORD. Bad addresses, overlap and incomplete bytes never clear it.
+
+Use `object` slots 1..3 on a resource. Use `payload` slots 7..10 for priority, PreLoad
+and type, buffer 11..13 for Lock, Unlock, GetDesc, texture 11..13 for LOD and count,
+14..18 for GetLevelDesc, Get level, Lock, Unlock and AddDirty. Scalars for image
+calls are face, level and flags. Get level retains the shared resource number.
+For a surface or volume use 7..10 for numeric container, desc, Lock and Unlock.
+Set view bit 0 for a level interface. Descriptions are 32 bytes including Size.
+The device owns standalone and back buffer containers. Texture and level share
+one lock. Cube faces and image surfaces validate rectangles in every pool and clear
+pitch and pointer on failure for an existing surface. Invalid face or mip leaves
+a cube reply alone. Volume failure clears only pBits. Only lockable 2D textures
+forgive a second unlock. Buffer locks nest.
+
+The D3D8 seam uses 32-bit pBits for both locked image structures even on memory64.
+Set view bit 1 for that packed output. A successful high address needs the native
+layout instead. The packed request refuses truncation before taking the lock.
+Buffer pointers always use the native width.
+
+`dirty8(head, id, number, face, level, action, out)` keeps five additional words
+per level separate from the top-face dirty region consumed by UpdateTexture.
+Action 0 returns seven DWORDs. These are dirty count, next dirty place at or after
+this one (all ones for none), state and four edges (zero outside a partial region).
+Places are face-major. States 0..3 mean clean, partial, whole, fresh. Bit 2 means
+unsent. Actions 1..4 implement sent, given, clear and addAll. Unlock suppresses
+top-face dirt for READONLY or NO_DIRTY_UPDATE. Only managed textures also suppress
+upload dirt for these flags. AddDirtyRect scales outwards through the mip chain.
+
+`copy_rects8(head, id, src, face, mip, dst, face, mip, count, rects, points, read, write)`
+checks the complete arrays before the first move. Count zero copies matching whole
+levels including padding. Otherwise each rectangle has a point and cannot stretch.
+Both grants must cover the respective full allocations, even for one resource.
+The source view must be unlocked. Distinct resource allocations and the two input
+arrays must be disjoint. One number may name both views, including the same surface
+or different cube faces and mips. Execute rectangles in order. When both pitches
+equal the row byte count, use one memmove across all rows. Otherwise move one row
+at a time in increasing order, so a later row sees earlier writes.
+
+Valid DXT1..5 and ATI1..2 CopyRects requests return E_NOTIMPL before any move or
+dirty update. The reference uses zero bytes per pixel for explicit rectangles and
+pixel height times block pitch for whole levels. The latter can exceed the allocation.
+UpdateTexture uses its separate transfer rules. It takes the overlap after aligning
+by largest extent. For identical compressed formats it rounds the dirty area out
+to blocks at every mip. Different compressed formats or incompatible texel widths
+consume source dirt and transfer no bytes, as in the JS device. Its one-time
+format diagnostic still needs guest-side reporting.
+
+### Preparation and CPU vertices
+
+Clear writes 17 DWORDs and the copied rectangles to second. The header contains
+the five scalar inputs (zero count for a null list), both views and the viewport.
+A supplied list with zero count is a no-op. Depth and stencil requests require
+depth, and stencil requires D24S8.
+
+`prepare8(head, id, slot, type, count, start, min, vertices, stride, format, current,
+vertexData, indexData, out)` validates scene, topology, stages and the two UP byte
+ranges before the 96-byte result or any unbind. Current 0 suppresses PS 1.0..1.3
+with a plain FVF. Current 1 selects the newer driver rule. The 24 result DWORDs are
+
+- 0..5 slot, primitive type, expanded vertex or index count, start, minimum, range
+- 6..10 stream zero, stride, IB, base vertex, index format
+- 11..15 FVF, programmed VS, effective PS, fixed declaration, drawable flag
+- 16..21 vertex and index spans as low, high, byte count
+- 22..23 raw vertex binding and fixed vertex flag
+
+Zero-count UP leaves output and bindings intact. Missing indexed bindings give success
+with drawable zero. Neither preparation submits GPU work or pins a resource.
+
+Slot 74 uses the first length as the common resident prefix for each input buffer
+and the second for the destination. It reads FVF or fixed declaration streams, uses
+world, view, projection and viewport, supports copying normals, colours and texture
+coordinates, DONOTCOPYDATA, ambient and directional diffuse lighting, and the final
+reciprocal w after XYZ. Source and destination buffers must be distinct. Every member
+must fit its stride. Unsupported lighting and blending stop before any writes.
+
 ## Gates
+
+The separate wave 6 gate `eight.itest.js` uses real Cellar memory32 and memory64,
+including nonzero high words and a ramp crossing 4 GiB. It publishes the D3D8 JS device
+through the guest seam, uses seeded format, stage, block, register and lock programs,
+and checks responses, guarded outputs, backing bytes and reference counts. Numeric
+IDs replace interface pointers. Successful image locks compare displacements and
+padding, refused locks compare packed bytes. A separate DirtyLevels oracle checks
+upload state. Shortages and unsafe aliases are repeated against arena and frame copies.
+The CopyRects cases check both downward moves on a 4 by 4 A8R8G8B8 surface, horizontal
+overlap, locked sources, invalid later rectangles, distinct grants and cube copies
+between faces and levels. DXT1 checks refusal and unchanged storage without executing
+the unsafe JS CopyRects transfer. Separate UpdateTexture comparisons cover DXT1 and
+DXT5 with a partial dirty rectangle, a second mip and a format mismatch.
+Run this gate separately after central byte generation, with the same workspace preload
+and serialization as the earlier gates. This wave has not been built or run here.
+
+Two mutations expected to fail this gate are removing `(clears && !within)` in
+`lock_image` (the managed cube accepts a rectangle ending at x=9 on an 8-wide face)
+and removing `get(row + RECORDING) == 0` from the vertex constant reload guard in
+`shader_state8` (the recorded bind overwrites c3 before EndStateBlock).
+
+For CopyRects, replacing the contiguous branch with the row loop repeats source row
+zero in the full-width downward copy. Reversing the row loop preserves the original
+second and third source rows in the three-pixel copy. Both mutations should fail.
 
 `device.itest.js` compares the real D3D9 device on all 520 state cells and interleaved seeded
 programs. A one-slot pool exercises 65,537 block creations, stale IDs, overlap and End retry.
@@ -680,9 +912,40 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
 
 ## НЕ НАПИСАНО
 
-- Direct3D 7 and 8 method translation, defaults and recording rules, including D3D8
-  strict cube faces. DirectDraw surfaces, palettes, blits, execution buffers and CPU
-  vertex processing.
+- Direct3D 7, DirectDraw surfaces, palettes, blits, execution buffers and the
+  full Direct3D 7 CPU vertex processor.
+- D3D8 root 0..2, device 0 and 6 (QueryInterface and GetDirect3D), chain 0,
+  child 0 and 4..6 (IID lookup and Set/Get/FreePrivateData), IID selection and
+  COM publication for GetDevice, GetContainer, returned objects and level views.
+  The root owner must supply its own lifetime. No guest vtable has been switched.
+- D3D8 device 5 managed GPU eviction, 10..12 host cursor notifications, 13..16
+  window hooks, actual Present, mode changes, frame pacing and buffer rotation,
+  chain 3 display and 18..19 hardware gamma. Raster timing requires a clock sample.
+  Creation and Reset require measured client or screen extents. FPU setup, focus
+  loss wiring, emergency allocations and immediate implicit pixel storage are absent.
+- D3D8 device 28 GPU copies and compressed CopyRects, 29 GPU-only transfers,
+  30 GetFrontBuffer renderer readback, 36 Clear submission, 70..73 draw submission,
+  94..96 DrawRectPatch, DrawTriPatch and DeletePatch. No rendering, ownership
+  transfer to the ring, retention until completion, or dynamic read tracking.
+  Stale shader handles restored by a block are readable but draw preparation refuses
+  them. The JS headless device can accept a draw with no executable program.
+- D3D8 slot 74 in-place copies, vertex blending, point and spot lights, directional
+  light normal transforms beyond identity linear parts, lit specular highlights,
+  vertex fog, renderer buffer notifications and a guest shader interpreter.
+  The current directional path normalizes in f64 with six Newton steps. Extreme
+  inputs and rounding boundaries may differ from JS Math.sqrt. No renderer shader
+  compilation or complete malformed instruction diagnosis for 75 and 87.
+- D3D8 resource 9 GPU PreLoad, asynchronous image locks, level upload and release
+  notifications, automatic spare selection and buffer invalidation. An escaping
+  pointer from a malformed non-default 2D lock is refused. Other malformed
+  accepted 2D regions are treated as whole on unlock. The engine requires lock
+  outputs and positive extents, rejects unknown pools, declarations with byte
+  offsets over 65535, and UP spans too large or empty on a nonempty draw.
+  Additional chain storage follows surviving references after final chain release.
+  The reference frees that storage immediately. Graphics-side dirty consumption is unwired.
+- All D3D8 guest-call translations into these exports, including address splitting,
+  object lookup, import binding, device and resource guest routines, shadow
+  replacement and divergence reporting. The gate uses the existing seam as oracle.
 - D3D9 and 9Ex root slots 0..2 and device 0 and 6 require COM identity, publication
   and root lifetime. Slot 13 CreateAdditionalSwapChain is outstanding. Device 17 and
   121 and chain 3 lack renderer presents, flip, pacing and window effects. Chain 4
