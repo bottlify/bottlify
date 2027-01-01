@@ -256,7 +256,6 @@ export function rolesOf(list, name = ''){
         const role = roleOf(param);
         roles.push(role === 'narrow' && /[a-z]\w*W$/.test(name) ? 'wide' : role, ...Array(wordsOf(param) - 1).fill('number'));
     }
-    /** @type {number[]} */
     const outs = wideOuts(list);
     outs.forEach(at=>{
         roles[at] = 'out';
@@ -398,7 +397,8 @@ export async function sweep(layer, only = null){
             const words = Math.max(list === undefined ? 0 : rolesOf(list).roles.length,
                 (argBytesOf(spec) ?? 0) >>> 2);
             const { roles, outs } = list === undefined
-                ? { roles: Array(words).fill('unknown'), outs: [] } : rolesOf(list, name);
+                ? { roles: Array(words).fill('unknown'), outs: /** @type {number[]} */ ([]) }
+                : rolesOf(list, name);
             unsigned += list === undefined ? 1 : 0;
             const named = outs.map(at=>`${key} ${at + 1}`);
             named.forEach(one=>places.add(one));
