@@ -55,6 +55,7 @@
     "cdp:table": "node tools/gates/gpu-table-gate.mjs",
     "cdp:d3d10": "node tools/gates/d3d10-core-gate.mjs",
     "cdp:past": "node tools/gates/past-run-gate.mjs",
+    "cdp:fixed": "node tools/gates/fixed-image-gate.mjs",
     "cdp:modules": "node tools/gates/wasm-modules-gate.mjs",
     "cdp:text": "node tools/run/text-look.mjs --out text-look-out",
     "cdp:bench": "node tools/bench/serve.mjs --check",

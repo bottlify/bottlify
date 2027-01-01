@@ -1675,6 +1675,17 @@
    "tests": []
   },
   {
+   "path": "tools/gates/fixed-image-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does a 64-bit program that may not be moved from its base past 4 GiB draw in the graphics worker, by each API?",
+   "command": "npm run cdp:fixed",
+   "tests": [
+    "tools/gates/fixed-image-gate.test.js"
+   ]
+  },
+  {
    "path": "tools/gates/tess-gate.mjs",
    "category": "gates",
    "kind": "gate",

@@ -144,6 +144,21 @@ test('rejects short records, invalid indices, overflow and excessive runs before
     assert.deepEqual(log, []);
 });
 
+test('storages past 4 GiB are told from one another, two of them 4 GiB apart', ()=>{
+    const { core } = probe();
+    const [first, second] = [0x140001000, 0x140001000 + 2 ** 32];
+    assert.equal(core.create_vertex_buffer(7, 40, 520, 0, 0), 0);
+    assert.equal(core.add_storage(7, first, 1), 0);
+    assert.equal(core.add_storage(7, second, 0), 0);
+    assert.equal(core.add_storage(7, second, 0), -1, 'there already');
+    const [one, two] = [first, second].map(address=>core.lock(7, 0, 0, 16, address));
+    assert.ok(one > 0 && two > 0 && one !== two);
+    assert.equal(core.lock(7, 0, 0, 16, first % 2 ** 32), -1, 'its low half names neither');
+    assert.equal(core.unlock(7, first), 0);
+    assert.equal(core.unlock(7, second), 0);
+    assert.equal(core.unlock(7, second), -1, 'each its own locks');
+});
+
 test('nested locks merge dirty ranges and read-only locks never upload', ()=>{
     const { core, log } = probe();
     assert.equal(core.create_vertex_buffer(7, 37, 520, 0, 0), 0);
