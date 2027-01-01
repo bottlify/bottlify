@@ -119,6 +119,38 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     start: number, min: number, vertices: number, base: number, stride: number,
  *     format: number, current: number, ...Span, ...Span, resident: number,
  *     ...Span]) => number }} RecordCalls */
+/** @typedef {{ old_root7: (...args: [...Owner, version: number, slot: number,
+ *     outer: number, ...Span]) => number,
+ *     old_object7: (...args: [...Owner, version: number, slot: number, a: number,
+ *     b: number, ...Span]) => number,
+ *     via7: (...args: [...Owner, version: number, slot: number, a: number, b: number,
+ *     c: number, ...Span]) => number,
+ *     old_device7: State7['state7'], old_texture7: (...args: [...Owner, version: number,
+ *     slot: number, source: number, ...Span]) => number,
+ *     descriptions7: (...args: [...Owner, version: number, slot: number, index: number,
+ *     ...Span, ...Span]) => number }} OldCalls */
+/** @typedef {{ transform7: (...args: [...Owned, count: number, flags: number, ...Span,
+ *     source: number, dest: number, homogeneous: number, ...Span]) => number,
+ *     complete7: (...args: [...Owner, slot: number, a: number, b: number, c: number,
+ *     x: number, y: number, z: number, ...Span, ...Span, resident: number,
+ *     ...Span]) => number,
+ *     viewport_clear7: (...args: [...Owned, slot: number, count: number, flags: number,
+ *     colour: number, depth: number, stencil: number, ...Span, resident: number,
+ *     ...Span]) => number }} OldDraw */
+/** @typedef {{ complete_as7: (...args: [...Owner, via: number, slot: number,
+ *     a: number, b: number, c: number, x: number, y: number, z: number,
+ *     ...Span, ...Span, resident: number, ...Span]) => number }} OldDrawAs */
+/** @typedef {[head: number, epoch: number, sequence: number, id: number]} Sequence */
+/** @typedef {{ receipt_bytes: (count: number, payload: number) => number,
+ *     receipts: (...args: [head: number, epoch: number, count: number, payload: number,
+ *     ...Span]) => number, receipt: (...args: [...Sequence, ...Span]) => number,
+ *     retained: (...args: [...Sequence, ...Span]) => number,
+ *     confirm_pixels: (...args: [...Sequence, width: number, height: number,
+ *     ...Span, resident: number]) => number,
+ *     confirm: (...args: [...Sequence, result: number, low: number, high: number]) => number,
+ *     submit: (...args: [...Sequence, kind: number, slot: number, a: number, b: number,
+ *     c: number, x: number, y: number, z: number, stride: number, format: number,
+ *     current: number, ...Span, ...Span, resident: number, ...Span]) => number }} Receipts */
 /** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry,
  *     create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
@@ -128,7 +160,7 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     update_texture: Entry, color_fill: Entry, write_pixels: Entry,
  *     front_pixels: Entry } & State9 & State8 & Draw8 & State7
  *     & Buffers7 & Draw7 & Images7 & JoinedCalls & StorageCalls & ResourceCalls
- *     & RecordCalls & Shares9} Kernel */
+ *     & RecordCalls & Shares9 & OldCalls & OldDraw & OldDrawAs & Receipts} Kernel */
 
 // An implicit ToInt32 can turn an oversized address or object number into a valid one.
 /** @param {number} value */
@@ -147,15 +179,16 @@ function scalar(value){
 
 /**
  * One engine thread's devices. The caller passes the interface slot and numeric arguments.
- * Argument addresses are byte offsets in the shared memory, low word first.
- * Pass the resident byte count when the argument may be incomplete.
+ * Byte addresses are low word first. Pass the resident prefix for incomplete arguments.
  *
  * @param {import('../../../system/slot-rows.js').Run} run
  * @param {{ devices: number, blocks: number, pointerSize?: 4 | 8,
+ *     receipts?: { epoch: number, count: number, payload: number },
  *     guestRange?: { backing: number, address: number, bytes: number },
- *     divergence?: (api: string, detail: string, severity: 'loss') => void }} options
+ *     divergence?: (api: string, detail: string, severity: 'loss') => void }} settings
  */
-export function createD3DDevices(run, { devices, blocks, pointerSize, guestRange, divergence }){
+export function createD3DDevices(run, settings){
+    const { devices, blocks, pointerSize, guestRange, divergence, receipts } = settings;
     const high = 2 ** 32;
     const { backing = 0, address = 0, bytes: mapped = 0 } = guestRange ?? {};
     if ((pointerSize !== undefined && pointerSize !== 4 && pointerSize !== 8)
@@ -174,6 +207,12 @@ export function createD3DDevices(run, { devices, blocks, pointerSize, guestRange
     {
         throw new RangeError('Direct3D device or state block capacity out of range');
     }
+    const room = receipts && kernel.receipt_bytes(unsigned(receipts.count),
+        unsigned(receipts.payload));
+    if (receipts && (!room || !unsigned(receipts.epoch)))
+    {
+        throw new RangeError('Invalid Direct3D receipt capacity or generation');
+    }
     const at = run.place(bytes, { name: 'device' });
     let head = at / 4;
     if (head !== (head >>> 0) || (pointerSize === undefined
@@ -184,6 +223,28 @@ export function createD3DDevices(run, { devices, blocks, pointerSize, guestRange
     {
         run.give(at);
         throw new Error('Direct3D device placement refused');
+    }
+
+    let records = 0;
+    if (receipts && room)
+    {
+        try
+        {
+            records = run.place(room, { name: 'dqueue' });
+            if (kernel.receipts(head, receipts.epoch, receipts.count, receipts.payload,
+                records >>> 0, Math.floor(records / high), room) !== 0)
+            {
+                throw new Error('Direct3D receipt placement refused');
+            }
+        }
+        catch (e){
+            if (records)
+            {
+                run.give(records);
+            }
+            run.give(at);
+            throw e;
+        }
     }
 
     /** @param {number} result @param {number} object @param {number} slot */
@@ -339,6 +400,10 @@ export function createD3DDevices(run, { devices, blocks, pointerSize, guestRange
             if (head)
             {
                 head = 0;
+                if (records)
+                {
+                    run.give(records);
+                }
                 run.give(at);
             }
         },

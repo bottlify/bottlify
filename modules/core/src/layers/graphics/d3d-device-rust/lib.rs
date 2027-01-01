@@ -29,7 +29,7 @@ const WRONG_LAYOUT: u32 = u32::MAX;
 const NEED_BYTES: u32 = 0x4000_0000;
 
 // Word offsets in one placement. The header precedes the device rows and then the block rows.
-const LAYOUT: u32 = 0x4433_440a;
+const LAYOUT: u32 = 0x4433_440b;
 const DEVICES: u32 = 1;
 const BLOCKS: u32 = 2;
 const WORDS: u32 = 3;
@@ -211,7 +211,8 @@ const CPU_LIGHTS: u32 = CPU_ROW + LIVE + BY_HANDLE7 + 1;
 const ROOTS: u32 = CPU_LIGHTS + LIGHT_LIMIT;
 const ROOT_LIMIT: u32 = 64;
 const SHARE_NEXT: u32 = ROOTS + ROOT_LIMIT * 4;
-const STORAGE: u32 = SHARE_NEXT + 255;
+const RECEIPTS: u32 = SHARE_NEXT + 255;
+const STORAGE: u32 = RECEIPTS + QUEUE_WORDS;
 const HAS_INTZ: u32 = 1;
 const HAS_NULL: u32 = 2;
 const DEPTH_2D: u32 = 4;
@@ -342,7 +343,7 @@ unsafe fn local_device(head: u32) -> bool {
         && get(objects(head) + RANGES) <= OBJECTS && get(objects(head) + MODES) <= MODE_LIMIT
         && get(objects(head) + FORMATS) < 128 && get(objects(head) + ROOT_PLANES) <= PLANE_LIMIT
         && get(objects(head) + ROOT_VS) <= 0x300 && get(objects(head) + ROOT_PS) <= 0x300
-        && get(objects(head) + ROOT_VOLUME) != 0
+        && get(objects(head) + ROOT_VOLUME) != 0 && queue_valid(head)
         && valid_guest(head, size, guest_width(head), pair(objects(head) + HOST_START),
             pair(objects(head) + GUEST_START), pair(objects(head) + GUEST_LENGTH))
 }
@@ -447,7 +448,7 @@ unsafe fn claim(head: u32, block: bool) -> Option<u32> {
     let start = first(head, block);
     for index in 0..capacity(head, block) {
         let row = start + index * stride(block);
-        if get(row + ACTIVE) == 0 {
+        if get(row + ACTIVE) == 0 && (block || !in_flight(head, get(row), true)) {
             let last = get(row + NUMBER);
             let id = if last == 0 {
                 index + 1 + if block { get(head + DEVICES) } else { 0 }
@@ -538,7 +539,7 @@ unsafe fn object_valid(head: u32, row: u32, number: u32, releasing: bool) -> boo
             && matches!(get(entry + DETAIL + 2), 1 | 2) && get(entry + DETAIL + 3) <= 1,
         CHAIN8 => implicit == 0 && get(entry + POOL) == 0 && get(entry + HELD) == 0
             && if get(row + VERSION) == 8 {
-                len == 0 && (1..=3).contains(&get(entry + DETAIL))
+                len == 14 + get(entry + DETAIL) && (1..=3).contains(&get(entry + DETAIL))
             } else {
                 (1..=30).contains(&get(entry + DETAIL)) && len == 14 + get(entry + DETAIL)
             },
@@ -609,7 +610,7 @@ unsafe fn reserve(
     }
     for i in 0..OBJECTS {
         let entry = table + i * OBJECT_WORDS;
-        if get(entry + ACTIVE) != 0 {
+        if get(entry + ACTIVE) != 0 || in_flight(head, get(entry), false) {
             continue;
         }
         let last = get(entry + NUMBER);
@@ -4106,7 +4107,8 @@ unsafe fn free_objects(head: u32, mut need: u32) -> bool {
     for i in 0..OBJECTS {
         let entry = objects(head) + i * OBJECT_WORDS;
         let last = get(entry);
-        if get(entry + ACTIVE) == 0 && (last == 0 || (last >= OBJECT_BIT
+        if get(entry + ACTIVE) == 0 && !in_flight(head, last, false)
+            && (last == 0 || (last >= OBJECT_BIT
             && object_row(head, last) == entry && last <= u32::MAX - OBJECTS)) {
             need -= 1;
             if need == 0 {
@@ -5360,8 +5362,9 @@ pub unsafe extern "C" fn chain9(
         3 if extra => {
             if get(row + STATUS) != OK { return if get(row + EX) != 0 { REMOVED } else { LOST }; }
             if get(row + FEATURES) & 16 == 0 { return UNSUPPORTED; }
+            if get(row + EX) != 0 && get(row + OCCLUDED) != 0 { return 0x0876_0878; }
             put(entry + DETAIL + 1, get(entry + DETAIL + 1).wrapping_add(1));
-            if get(row + EX) != 0 && get(row + OCCLUDED) != 0 { 0x0876_0878 } else { OK }
+            OK
         }
         3 => present9(head, row),
         5 if extra => {
@@ -6739,8 +6742,17 @@ unsafe fn additional8(
     }
     let count = input(at, 3).max(1);
     if !free_objects(head, count + 1) { return OUT_OF_MEMORY; }
-    let chain = reserve(head, row, CHAIN8, 0, 0, false);
+    let chain = reserve(head, row, CHAIN8, 0, 14 + count, false);
+    if chain == 0 { return OUT_OF_MEMORY; }
     put(chain + DETAIL, count);
+    let params = body(head, chain);
+    clear(params, 14);
+    put(params, w);
+    put(params + 1, h);
+    put(params + 2, input(at, 2));
+    put(params + 3, count);
+    put(params + 4, input(at, 4));
+    for k in 5..13 { put(params + k + 1, input(at, k)); }
     for i in 0..count {
         let surface = reserve(head, row, SURFACE, 0, 0, true);
         put(surface + IMPLICIT, 0);
@@ -6750,7 +6762,7 @@ unsafe fn additional8(
         put(surface + DETAIL + 1, h);
         put(surface + DETAIL + 2, 1);
         put(surface + DETAIL + 3, input(at, 10) & 1);
-        put(chain + DETAIL + 1 + i, get(surface));
+        put(params + 14 + i, get(surface));
     }
     output(at, 3, count);
     output(out, 0, get(chain));
@@ -6771,10 +6783,13 @@ pub unsafe extern "C" fn chain8(
     match slot {
         1 | 2 => object(head, id, number, slot, 0, 0, 0, 0, 0, 0),
         3 if get(row + STATUS) != OK => LOST,
-        3 if get(row + FEATURES) & 16 != 0 => OK,
+        3 if get(row + FEATURES) & 16 != 0 => {
+            put(chain + DETAIL + 1, get(chain + DETAIL + 1).wrapping_add(1));
+            OK
+        }
         4 if index >= get(chain + DETAIL) => INVALID,
         4 => {
-            let buffer = get(chain + DETAIL + 1 + index);
+            let buffer = get(chain_buffers(head, chain) + index);
             let status = scalar_out(head, address(lo, hi), ready, buffer);
             if status == OK { take(row, object_row(head, buffer)); }
             status
@@ -7097,6 +7112,7 @@ const LINK7: u32 = 31;
 // Multiple GetHandle calls for one material share the first handle's data page.
 const SOURCE_MAT7: u32 = 20;
 const REQUESTER7: u32 = 21;
+const MATERIAL_OWNER7: u32 = 22;
 const KEYS7: u32 = VS_F;
 const MAP7: u32 = KEYS7 + 1;
 const BOUND7: u32 = MAP7 + 24 * 16;
@@ -7184,8 +7200,12 @@ unsafe fn list7(head: u32, live: u32, kind: u32) -> u32 {
 
 unsafe fn locate7(head: u32, row: u32, kind: u32, key: u32) -> u32 {
     let mut n = get(list7(head, row + LIVE, kind));
+    let owner = if shared7(kind) { 0 } else { get(row) };
+    let mut left = OBJECTS;
     while n != 0 {
-        let p = body(head, object_row(head, n));
+        let p = page7(head, owner, n, kind);
+        if p == 0 || left == 0 { return 0; }
+        left -= 1;
         if get(p) == key {
             if kind == MAT7 { return page7(head, 0, get(p + SOURCE_MAT7), MAT7); }
             return p;
@@ -7442,7 +7462,9 @@ unsafe fn device7(head: u32, id: u32) -> u32 {
         while n != 0 {
             let p = page7(head, owner, n, kind);
             if p == 0 || remaining == 0 || (kind == LAMP7 && get(p + ENABLED) > 1)
-                || (kind == PORT7 && get(p + 1) > 1) { return 0; }
+                || (kind == PORT7 && (get(p + 1) > 1 || (get(p) >= OBJECT_BIT
+                    && (old_entry(head, n, PORT7) == 0 || get(p) != n
+                        || !old_list(head, object_row(head, n)))))) { return 0; }
             if shared && (get(p) <= last || (next != 0 && get(p) >= next)) { return 0; }
             if kind == MAT7 {
                 let source = get(p + SOURCE_MAT7);
@@ -7465,6 +7487,12 @@ unsafe fn release7(head: u32, row: u32) -> u32 {
     if get(row + REFS) == 1 {
         let builder = row + LIVE + BUILD7;
         if get(builder + SPAN) != 0 { release_ranges7(head, builder, built7(builder)); }
+        let mut next = get(list7(head, row + LIVE, PORT7));
+        while next != 0 {
+            let entry = object_row(head, next);
+            next = get(body(head, entry) + LINK7);
+            if get(entry + FORMAT) == PORT7 { attach_port(head, row, entry, false); }
+        }
         for i in 0..9 { bind_image7(head, row + TARGETS + i, 0); }
         let root = get(row + ROOT_ID);
         if root != 0 { direct_draw::pin_root(linked7(head), root, false); }
@@ -7572,21 +7600,7 @@ unsafe fn caps7(at: u64, ty: u32) {
     let common = 0x2ff1;
     let hardware = if ty == 1 { 0 } else { 0x88000 };
     output(at, 0, common | hardware | (u32::from(ty == 3) << 16));
-    for i in 0..2 {
-        let p = at + 4 + i * 56;
-        output(p, 0, 56);
-        output(p, 1, 0x70);
-        output(p, 2, 0x314190);
-        output(p, 3, 255);
-        output(p, 4, 2047);
-        output(p, 5, 2047);
-        output(p, 6, 255);
-        output(p, 7, 0x84208);
-        output(p, 8, 13);
-        output(p, 9, 0x03030303);
-        output(p, 10, 0xcf);
-        output(p, 11, 31);
-    }
+    primitive_caps7(at + 4, false);
     output(at, 29, 0x500);
     output(at, 30, 0x500);
     output(at, 31, 1);
@@ -7924,6 +7938,24 @@ unsafe fn fits_port7(target: u32, x: u32, y: u32, w: u32, h: u32) -> bool {
         && h <= get(target + 1) - y
 }
 
+unsafe fn get_image7(
+    head: u32, row: u32, target: bool, stage: u32, via: u32, at: u64, ready: u32,
+) -> u32 {
+    let hr = span7(head, at, ready, 4);
+    if hr != OK { return hr; }
+    let weak = get(row + LIVE + WEAK7);
+    let n = if target { get(row + TARGETS) }
+        else if stage == 0 && weak != 0 && image7(head, weak) != 0 { weak }
+        else if stage < 8 { get(row + TARGETS + 1 + stage) } else { 0 };
+    if n != 0 && n < OBJECT_BIT {
+        if !direct_draw::can_pin(linked7(head), n) { return OUT_OF_MEMORY; }
+        let count = direct_draw::dd_ref(linked7(head), n, 1, via);
+        if count >= OBJECT_BIT { return count; }
+    } else if n != 0 { add_ref(object_row(head, n)); }
+    output(at, 0, n);
+    OK
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn state7(
     head: u32, id: u32, slot: u32, a: u32, b: u32, c: u32, lo: u32, hi: u32, ready: u32,
@@ -7961,23 +7993,24 @@ pub unsafe extern "C" fn state7(
             let caps = shape7(head, a, 2);
             if caps & 0x2000 == 0 || shape7(head, a, 3) & PALETTED7 != 0 { return DD7 + 100; }
             if !direct_draw::can_pin(linked7(head), a) { return OUT_OF_MEMORY; }
-            bind_image7(head, row + TARGETS, a);
-            return if caps & 0x20000 != 0 { DD7 + 145 } else { OK };
+            let depth = caps & 0x20000 != 0;
+            if depth && get(row + BEHAVIOUR) == 2 && get(row + TARGETS) != a {
+                // Device2 consumes a caller reference on replacement, without AddRef.
+                if a < OBJECT_BIT {
+                    if !direct_draw::borrow_depth(linked7(head), a) { return BAD7; }
+                } else {
+                    let entry = object_row(head, a);
+                    if get(entry + REFS) <= get(entry + HELD) { return BAD7; }
+                    put(entry + HELD, get(entry + HELD) + 1);
+                }
+                bind_image7(head, row + TARGETS, 0);
+                put(row + TARGETS, a);
+            } else {
+                bind_image7(head, row + TARGETS, a);
+            }
+            return if depth { DD7 + 145 } else { OK };
         }
-        9 | 34 => {
-            let hr = span7(head, at, ready, 4);
-            if hr != OK { return hr; }
-            let weak = get(live + WEAK7);
-            let n = if slot == 9 { get(row + TARGETS) }
-                else if a == 0 && weak != 0 && image7(head, weak) != 0 { weak }
-                else if a < 8 { get(row + TARGETS + 1 + a) } else { 0 };
-            if n != 0 && n < OBJECT_BIT {
-                if !direct_draw::can_pin(linked7(head), n) { return OUT_OF_MEMORY; }
-                direct_draw::dd_ref(linked7(head), n, 1, 7);
-            } else if n != 0 { add_ref(object_row(head, n)); }
-            output(at, 0, n);
-            return OK;
-        }
+        9 | 34 => return get_image7(head, row, slot == 9, a, 7, at, ready),
         18 | 19 | 44 | 45 => return lamp7(head, row, slot, a, b, at, ready),
         20 | 21 => {
             if !render7(a, legacy) { return BAD7; }
@@ -8114,7 +8147,7 @@ pub unsafe extern "C" fn legacy7(
     }
     if op == 35 {
         if key == 0 || locate7(head, row, PORT7, key) == 0 { return BAD7; }
-        put(live + PORT_ID7, key);
+        select_port(head, row, key);
         viewport7(head, row);
         return OK;
     }
@@ -8126,6 +8159,8 @@ pub unsafe extern "C" fn legacy7(
     if matches!(op, 37..=39) {
         if key == 0 || locate7(head, row, PORT7, key) == 0 { return BAD7; }
         let mut lamp = locate7(head, row, LAMP7, value);
+        if lamp != 0 && get(lamp) >= OBJECT_BIT
+            && get(object_row(head, get(lamp)) + FORMAT) == LAMP7 { return BAD7; }
         if op == 39 {
             if lamp == 0 || get(lamp + 29) != key { return DD7 + 752; }
             erase7(head, row, LAMP7, value);
@@ -8145,20 +8180,31 @@ pub unsafe extern "C" fn legacy7(
             lamp = push7(head, row, LAMP7, value);
             if lamp == 0 { return OUT_OF_MEMORY; }
         }
-        let flags = if size == 80 { input(at, 19) } else { 1 };
-        put(lamp + ENABLED, flags & 1);
-        put(lamp + 29, key);
-        let light = lamp + LIGHT;
-        put(light, if ty == 4 { 3 } else if ty == 5 { 2 } else { ty });
-        load_fields(light + 1, at + 8, 4, 0, true, false);
-        clear(light + 5, 8);
-        if flags & 2 == 0 { copy_nonoverlapping(word(light + 1), word(light + 5), 4); }
-        load_fields(light + 13, at + 24, 13, 0, true, false);
-        if ty == 4 {
-            for k in 0..3 { put(light + 16 + k, get(light + 13 + k) ^ OBJECT_BIT); }
-        }
+        write_lamp7(lamp, key, at, size, ty);
         return OK;
     }
+    return legacy_data7(head, row, id, op, key, value, at, ready);
+}
+
+unsafe fn write_lamp7(lamp: u32, key: u32, at: u64, size: u32, ty: u32) {
+    let flags = if size == 80 { input(at, 19) } else { 1 };
+    put(lamp + ENABLED, flags & 1);
+    put(lamp + 29, key);
+    let light = lamp + LIGHT;
+    put(light, if ty == 4 { 3 } else if ty == 5 { 2 } else { ty });
+    load_fields(light + 1, at + 8, 4, 0, true, false);
+    clear(light + 5, 8);
+    if flags & 2 == 0 { copy_nonoverlapping(word(light + 1), word(light + 5), 4); }
+    load_fields(light + 13, at + 24, 13, 0, true, false);
+    if ty == 4 {
+        for k in 0..3 { put(light + 16 + k, get(light + 13 + k) ^ OBJECT_BIT); }
+    }
+}
+
+unsafe fn legacy_data7(
+    head: u32, row: u32, id: u32, op: u32, key: u32, value: u32, at: u64, ready: u32,
+) -> u32 {
+    let live = row + LIVE;
     if !matches!(op, 10..=14 | 20..=24 | 30..=33 | 40..=44) { return UNSUPPORTED; }
     let kind = (LAMP7 + op / 10).min(PORT7);
     if matches!(op, 10 | 20 | 24 | 30) {
@@ -8198,36 +8244,25 @@ pub unsafe extern "C" fn legacy7(
         if op == 13 { return DD7 + 731; }
         return BAD7;
     }
-    if op == 43 {
-        if locate7(head, row, MAT7, value) == 0 { return BAD7; }
-        put(p + 12, value);
-        return OK;
-    }
-    if op == 44 {
-        let hr = span7(head, at, ready, 8);
-        if hr != OK { return hr; }
-        output(at, 0, get(p + 12));
-        output(at, 1, u32::from(get(p + 12) != 0));
-        return OK;
+    if matches!(op, 43 | 44) {
+        return legacy_data7_port(head, p, op - 35, value, at, ready);
     }
     if op == 42 {
         if get(p + 1) == 0 { return DD7 + 773; }
         let hr = span7(head, at, ready, 64);
         if hr != OK { return hr; }
+        transform_matrix7(live, p);
         let tmp = live + TMP7;
-        let clip = live + WV7;
-        clip_volume7(p, clip);
-        product7(tmp, map7(live, 1), map7(live, 2));
-        product7(tmp + 16, tmp, live + PROJ7);
-        product7(tmp, tmp + 16, clip);
         answer(at, tmp, 16);
         return OK;
     }
     if op % 10 == 3 {
         if kind == MAT7 {
+            if get(p + MATERIAL_OWNER7) != 0 { return BAD7; }
             release_material7(head, row, get(p + SOURCE_MAT7));
             return OK;
         }
+        if kind == PORT7 && key >= OBJECT_BIT { return BAD7; }
         if kind == PORT7 && get(live + PORT_ID7) == key {
             put(live + PORT_ID7, 0);
         }
@@ -8274,25 +8309,30 @@ pub unsafe extern "C" fn legacy7(
         }
         if get(live + PORT_ID7) == key { viewport7(head, row); }
     } else if op == 32 || op == 41 {
-        if get(p + 1) == 0 { return DD7 + 773; }
-        output(at, 0, 44);
-        answer(at + 4, p + 2, 10);
-        if op == 41 {
-            for axis in 0..2 {
-                let scale = f64::from(get(p + 4 + axis)) / double7(p + 13, 2 + axis);
-                output(at, 5 + axis, (scale as f32).to_bits());
-            }
-            let right = double7(p + 13, 0) + double7(p + 13, 2);
-            output(at, 7, (right as f32).to_bits());
-            output(at, 8, get(p + 7));
-            output(at, 9, 0);
-            output(at, 10, ONE7);
-        }
+        return read_port7(p, at, op == 41);
     } else if op % 10 == 2 {
         answer(at, p + 1, words);
     } else {
         load_fields(p + 1, at, words, 0, false, false);
         if kind == MATRIX7 { update_matrix7(head, row, p); }
+    }
+    OK
+}
+
+unsafe fn read_port7(p: u32, at: u64, scaled: bool) -> u32 {
+    if get(p + 1) == 0 { return DD7 + 773; }
+    output(at, 0, 44);
+    answer(at + 4, p + 2, 10);
+    if scaled {
+        for axis in 0..2 {
+            let scale = f64::from(get(p + 4 + axis)) / double7(p + 13, 2 + axis);
+            output(at, 5 + axis, (scale as f32).to_bits());
+        }
+        let right = double7(p + 13, 0) + double7(p + 13, 2);
+        output(at, 7, (right as f32).to_bits());
+        output(at, 8, get(p + 7));
+        output(at, 9, 0);
+        output(at, 10, ONE7);
     }
     OK
 }
@@ -8341,7 +8381,7 @@ unsafe fn buffer_page7(head: u32, row: u32, number: u32, kind: u32) -> u32 {
     if owner == 0 {
         let root = get(entry + DETAIL);
         if kind != VB7 || !direct_draw::root_pinned(linked7(head), root)
-            || (row != 0 && get(row + ROOT_ID) != root) { return 0; }
+            || (row != 0 && get(row + ROOT_ID) == 0) { return 0; }
     } else if row == 0 || owner != get(row) || get(row + CHAIN) == 0
         || get(entry + DETAIL) != 0 { return 0; }
     let span = get(p + SPAN);
@@ -9092,6 +9132,14 @@ pub unsafe extern "C" fn execute7(
     head: u32, id: u32, number: u32, viewport: u32, resident: u32, measure: u32,
     lo: u32, hi: u32, ready_lo: u32, ready_hi: u32,
 ) -> u32 {
+    run_execute7(head, id, number, viewport, resident, measure, lo, hi, ready_lo, ready_hi,
+        false, 0)
+}
+
+unsafe fn run_execute7(
+    head: u32, id: u32, number: u32, viewport: u32, resident: u32, measure: u32,
+    lo: u32, hi: u32, ready_lo: u32, ready_hi: u32, full: bool, pixels: u32,
+) -> u32 {
     if !valid(head) { return WRONG_LAYOUT; }
     let row = device7(head, id);
     if row == 0 || get(row + BEHAVIOUR) == 7 || measure > 1 { return BAD7; }
@@ -9120,6 +9168,7 @@ pub unsafe extern "C" fn execute7(
         let mut vertices = get(data + 2).min(65536);
         let mut status = get(data + 7);
         let mut blend = get(live + 151);
+        let mut texture = if full { stage_zero7(head, row) } else { 0 };
         let mut high = 0;
         let mut cursor = 16 + u64::from(held) * 32;
         let mut draws = 0u32;
@@ -9169,6 +9218,14 @@ pub unsafe extern "C" fn execute7(
                 }
                 high = high.max(reach);
                 let bytes = u64::from(reach * 32);
+                if full {
+                    let packet = if commit { out + cursor } else { 0 };
+                    let size = 20 + bytes + u64::from(count * op * 2);
+                    let prefix = execute_prefix7(head, row, viewport, texture,
+                        pixels, packet, size);
+                    if prefix > MAX_SPAN { return prefix; }
+                    cursor += u64::from(prefix);
+                }
                 if commit {
                     let command = out + cursor;
                     draw_header7(head, row, command, if op == 2 { 2 } else { 4 }, 0x1c4,
@@ -9197,6 +9254,14 @@ pub unsafe extern "C" fn execute7(
                         break;
                     }
                     high = high.max(first + points);
+                    if full {
+                        let packet = if commit { out + cursor } else { 0 };
+                        let size = 20 + u64::from(points * 32);
+                        let prefix = execute_prefix7(head, row, viewport, texture, pixels,
+                            packet, size);
+                        if prefix > MAX_SPAN { return prefix; }
+                        cursor += u64::from(prefix);
+                    }
                     if commit {
                         draw_header7(head, row, out + cursor, 1, 0x1c4, points, 0, false);
                         copy_nonoverlapping((out + 16 + u64::from(first * 32)) as *const u8,
@@ -9231,11 +9296,29 @@ pub unsafe extern "C" fn execute7(
                     let src = resolve7(head, input(arg, 1));
                     let result = texture7(head, dst, src, 0, 0, true, false);
                     if result == UNSUPPORTED { return result; }
+                    if full && !commit && result == OK {
+                        let a = frozen_chain7(head, src, pixels, 0, 0);
+                        let b = frozen_chain7(head, dst, pixels, 0, 0);
+                        if a > MAX_SPAN { return a; }
+                        if b > MAX_SPAN { return b; }
+                    }
                     if commit && result == OK {
                         texture7(head, dst, src, 0, 0, true, true);
                     }
                 } else if op == 8 {
                     if key == 151 { blend = input(arg, 1); }
+                    if full && key == 1 {
+                        texture = resolve7(head, input(arg, 1));
+                        // An explicit binding can be the last owner of a whole mip tree.
+                        // Execute normally starts with the weak handle binding.
+                        let old = get(row + TARGETS + 1);
+                        if !commit && old != 0 {
+                            let refs = if old < OBJECT_BIT {
+                                direct_draw::dd_ref(linked7(head), old, 4, 0)
+                            } else { get(object_row(head, old) + REFS) };
+                            if refs <= 1 { return BAD7; }
+                        }
+                    }
                     if commit { legacy_render7(head, row, key, input(arg, 1)); }
                 } else if commit && op == 7 {
                     light_state7(row, key, input(arg, 1));
@@ -9250,6 +9333,7 @@ pub unsafe extern "C" fn execute7(
         } else {
             held = high;
             let total = cursor + u64::from(high) * 32;
+            if full && total > u64::from(MAX_SPAN) { return OUT_OF_MEMORY; }
             let required = if measure != 0 { 8 } else { total };
             if !range7(head, out, required) { return BAD7; }
             if ready < required { return short7(required); }
@@ -9260,7 +9344,7 @@ pub unsafe extern "C" fn execute7(
             output(out, 3, high);
         }
     }
-    hr
+    if full && hr == BAD7 { PARTIAL7 } else { hr }
 }
 
 fn short_prefix7(ready: u32, length: u64) -> bool {
@@ -10106,14 +10190,16 @@ mod direct_draw {
         if n > get(h + COUNT) || get(h + SERIAL) > max / LIMIT - n { return false; }
         let mut free = get(h + COUNT) - get(h + USED);
         for i in 0..get(h + USED) {
-            free += (get(row(h, i)) == 0) as u32;
+            free += (get(row(h, i)) == 0
+                && !super::dd_queued(get(footer(h)), i)) as u32;
         }
         free >= n
     }
 
     unsafe fn make(h: u32, kind: u32, owner: u32, v: u32) -> u32 {
         let mut i = 0;
-        while i < get(h + USED) && get(row(h, i)) != 0 { i += 1; }
+        while i < get(h + USED) && (get(row(h, i)) != 0
+            || super::dd_queued(get(footer(h)), i)) { i += 1; }
         let p = row(h, i);
         clear(p, ROW);
         clear(extra(h, p), 2);
@@ -10202,6 +10288,12 @@ mod direct_draw {
         if h == 0 { 0 } else { find(h, n, SURFACE) }
     }
 
+    pub(super) unsafe fn generation_held(h: u32, n: u32) -> bool {
+        if h == 0 || n < LIMIT || n % LIMIT >= get(h + USED) { return false; }
+        let current = get(row(h, n % LIMIT));
+        current == n || current == 0
+    }
+
     pub(super) unsafe fn root_of(h: u32, n: u32) -> u32 {
         let p = surface(h, n);
         if p == 0 { 0 } else { number(get(p + OWNER)) }
@@ -10260,6 +10352,13 @@ mod direct_draw {
         if n == 0 || n > MAX_ID { return true; }
         let p = surface(h, n);
         p != 0 && get(p + REFS) < 0x7fff_ffff
+    }
+
+    pub(super) unsafe fn borrow_depth(h: u32, n: u32) -> bool {
+        let p = surface(h, n);
+        if p == 0 || get(pin_cell(p)) <= get(p + PINS) { return false; }
+        put(p + PINS, get(p + PINS) + 1);
+        true
     }
 
     pub(super) unsafe fn pins(h: u32, n: u32) -> u32 {
@@ -10360,6 +10459,75 @@ mod direct_draw {
             copy_nonoverlapping(pair(p + BASE) as *const u8,
                 (at + 96 + count as u64 * 4) as *mut u8, len as usize);
         }
+    }
+
+    pub(super) unsafe fn image_epoch(h: u32, n: u32) -> u32 {
+        get(extra(h, surface(h, n)) + 1)
+    }
+
+    pub(super) unsafe fn depth_id(h: u32, n: u32) -> u32 {
+        let p = surface(h, n);
+        if p == 0 { 0 } else { number(get(p + DEPTH)) }
+    }
+
+    pub(super) unsafe fn mip_id(h: u32, n: u32) -> u32 {
+        number(get(surface(h, n) + MIP))
+    }
+
+    pub(super) unsafe fn frozen_image(
+        h: u32, n: u32, resident: u32, packet: u64, cursor: u32,
+    ) -> u32 {
+        let p = surface(h, n);
+        if p == 0 { return BAD; }
+        if get(p + LOST) != 0 { return GONE; }
+        if get(p + LOCKS) != 0 || get(p + DC) != 0 { return BUSY; }
+        let pal = get(p + PAL);
+        let count = if pal == 0 { 0 } else { palette_size(get(pal + CAPS)) };
+        let len = get(p + LENGTH);
+        let offset = cursor + 96 + count * 4;
+        if offset + len > MAX_SPAN { return FULL; }
+        if resident < len { return NEED_BYTES | len; }
+        if packet != 0 {
+            let at = packet + u64::from(cursor);
+            write_image(h, p, at, false);
+            output(at, 2, offset);
+            output(at, 3, 0);
+        }
+        offset + len
+    }
+
+    pub(super) unsafe fn background_copy(
+        h: u32, src: u32, dst: u32, port: u32, rect: u64, count: u32, commit: bool,
+    ) -> u32 {
+        let a = surface(h, src);
+        let b = surface(h, dst);
+        if a == 0 || b == 0 || blocks(a) != 0 || blocks(b) != 0 || unit(a) == 0
+            || unit(a) != unit(b) || get(a + BITS) < 8 || get(b + BITS) < 8
+            || (a != b && overlaps(pair(a + BASE), get(a + LENGTH),
+                pair(b + BASE), get(b + LENGTH))) { return BAD; }
+        if !commit { return OK; }
+        let w = get(a + W).min(get(b + W));
+        let height = get(a + H).min(get(b + H));
+        let set = get(port + 1) != 0;
+        let x = if set { get(port + 2) } else { 0 };
+        let y = if set { get(port + 3) } else { 0 };
+        let r = if set { w.min(x.saturating_add(get(port + 4))) } else { w };
+        let end = if set { height.min(y.saturating_add(get(port + 5))) } else { height };
+        for i in 0..count {
+            let at = rect + u64::from(i * 16);
+            let left = x.max((input(at, 0) as i32).max(0) as u32);
+            let top = y.max((input(at, 1) as i32).max(0) as u32);
+            let right = r.min((input(at, 2) as i32).max(0) as u32);
+            let bottom = end.min((input(at, 3) as i32).max(0) as u32);
+            if left >= right || top >= bottom { continue; }
+            for j in top..bottom {
+                copy(pixel_address(a, left, j, unit(a)) as *const u8,
+                    pixel_address(b, left, j, unit(b)) as *mut u8,
+                    ((right - left) * unit(a)) as usize);
+            }
+            change(b, false);
+        }
+        OK
     }
 
     unsafe fn active_image(h: u32, row: u32, index: u32) -> u32 {
@@ -10575,7 +10743,8 @@ mod direct_draw {
         let mut x = if point == 0 { 0 } else { input(point, 0) };
         let mut y = if point == 0 { 0 } else { input(point, 1) };
         if left >= right || right > get(a + W) || y0 >= bottom || bottom > get(a + H)
-            || (x | y) > MAX_ID || unit(a) != unit(b) { return BAD; }
+            || (x | y) > MAX_ID
+            || get(a + BITS).div_ceil(8) != get(b + BITS).div_ceil(8) { return BAD; }
         let mut started = false;
         while b != 0 {
             if a == 0 { return BAD; }
@@ -10591,9 +10760,14 @@ mod direct_draw {
                 if get(a + LOCKS) | get(b + LOCKS) | get(a + DC) | get(b + DC) != 0 {
                     return BUSY;
                 }
-                let bytes = unit(a);
-                if blocks(a) != 0 || blocks(b) != 0 || bytes == 0 || bytes != unit(b)
-                    || get(a + BITS) % 8 != 0 || get(b + BITS) % 8 != 0 { return BAD; }
+                // Load uses ceil(bitCount / 8), including zero for FourCC. A zero-byte
+                // copy still changes uniqueness. Never run a packed row past its pitch.
+                let bytes = get(a + BITS).div_ceil(8);
+                if bytes != get(b + BITS).div_ceil(8) || (bytes != 0 &&
+                    (blocks(a) != 0 || blocks(b) != 0
+                        || right.min(get(a + W)) * bytes > (get(a + PITCH) as i32).unsigned_abs()
+                        || x.saturating_add(right - left).min(get(b + W)) * bytes
+                            > (get(b + PITCH) as i32).unsigned_abs())) { return BAD; }
                 if a != b && overlaps(pair(a + BASE), get(a + LENGTH),
                     pair(b + BASE), get(b + LENGTH)) { return BAD; }
                 if commit {
@@ -10601,7 +10775,7 @@ mod direct_draw {
                         .min(get(b + W).saturating_sub(x));
                     let rows = bottom.min(get(a + H)).saturating_sub(y0)
                         .min(get(b + H).saturating_sub(y));
-                    if cols != 0 {
+                    if cols != 0 && bytes != 0 {
                         for i in 0..rows {
                             copy(pixel_address(a, left, y0 + i, bytes) as *const u8,
                                 pixel_address(b, x, y + i, bytes) as *mut u8,
@@ -12621,7 +12795,8 @@ pub unsafe extern "C" fn root89(head: u32, n: u32, op: u32, value: u32) -> u32 {
         if n == 0 || p != 0 || !matches!(value, 8 | 9 | 19) { return INVALID; }
         for i in 0..ROOT_LIMIT {
             let at = objects(head) + ROOTS + i * 4;
-            if get(at) == 0 || (get(at + 2) == 0 && get(at + 3) == 0) {
+            if get(at) == 0 || (get(at + 2) == 0 && get(at + 3) == 0
+                && !root_queued(head, get(at))) {
                 put(at, n);
                 put(at + 1, value);
                 put(at + 2, 1);
@@ -12868,6 +13043,13 @@ pub unsafe extern "C" fn upload89(
     head: u32, id: u32, number: u32, op: u32, revision: u32, resident: u32,
     lo: u32, hi: u32, ready: u32,
 ) -> u32 {
+    queue_upload89(head, id, number, op, revision, resident, lo, hi, ready, false)
+}
+
+unsafe fn queue_upload89(
+    head: u32, id: u32, number: u32, op: u32, revision: u32, resident: u32,
+    lo: u32, hi: u32, ready: u32, queued: bool,
+) -> u32 {
     if !valid(head) { return WRONG_LAYOUT; }
     let Some(row) = find(head, id, false, false) else { return INVALID };
     let entry = resource_entry(head, row, number);
@@ -12886,10 +13068,12 @@ pub unsafe extern "C" fn upload89(
     }
     if revision == 0 || revision != get(entry + REVISION) { return INVALID; }
     let texture = (TEXTURE..=CUBE).contains(&kind);
-    if op == 9 && (!texture || get(entry + POOL) == 2) { return OK; }
+    if op == 9 && (!texture || get(entry + POOL) == 2) {
+        return if queued { NO_PACKET } else { OK };
+    }
     if op == 16 {
         if !texture || get(row + VERSION) != 9 { return INVALID; }
-        if !hidden_chain(entry, p) { return OK; }
+        if !hidden_chain(entry, p) { return if queued { NO_PACKET } else { OK }; }
     } else if op != 1 && op != 9 { return INVALID; }
     let bytes = 24 + item_bytes(head, entry);
     let space = packet_space(head, out, ready, bytes);
@@ -12958,6 +13142,16 @@ pub unsafe extern "C" fn record89(
     vl: u32, vh: u32, vr: u32, il: u32, ih: u32, ir: u32, resident: u32,
     lo: u32, hi: u32, ready: u32,
 ) -> u32 {
+    queue_record89(head, id, slot, ty, count, start, min, vertices, base, stride, format,
+        current, vl, vh, vr, il, ih, ir, resident, lo, hi, ready, false)
+}
+
+unsafe fn queue_record89(
+    head: u32, id: u32, slot: u32, ty: u32, count: u32, start: u32, min: u32,
+    vertices: u32, base: u32, stride: u32, format: u32, current: u32,
+    vl: u32, vh: u32, vr: u32, il: u32, ih: u32, ir: u32, resident: u32,
+    lo: u32, hi: u32, ready: u32, queued: bool,
+) -> u32 {
     if !valid(head) { return WRONG_LAYOUT; }
     let Some(row) = find(head, id, false, false) else { return INVALID };
     if !valid_live(head, row) || !valid_surfaces(head, row) || current > 1 { return INVALID; }
@@ -12992,7 +13186,7 @@ pub unsafe extern "C" fn record89(
             if f != 75 && (eight || f != INTZ) { return INVALID; }
         }
         if v != 0 {
-            if count == 0 { return OK; }
+            if count == 0 { return if queued { NO_PACKET } else { OK }; }
             if count > MAX_SPAN / 16 { return INVALID; }
             vb = count * 16;
         }
@@ -13003,12 +13197,12 @@ pub unsafe extern "C" fn record89(
             if !object_valid(head, row, ty, false) || get(chain + KIND) != CHAIN8
                 || !children8(head, row, chain) { return INVALID; }
             back = get(chain_buffers(head, chain));
-            if !eight { params = body(head, chain); }
+            params = body(head, chain);
         } else { back = get(row + BACK); }
         if v != 0 { vb = 16; }
         if i != 0 { ib = 16; }
     } else {
-        if eight && up && count == 0 { return OK; }
+        if eight && up && count == 0 { return if queued { NO_PACKET } else { OK }; }
         let n = u64::from(count);
         let elements = match ty {
             1 => n,
@@ -13145,13 +13339,6 @@ pub unsafe extern "C" fn record89(
     let extra = states + u64::from(state_words * 4);
     if present {
         answer(extra, params, 14);
-        if eight && get(chain + KIND) == CHAIN8 {
-            let buffer = object_row(head, back);
-            answer(extra, buffer + DETAIL, 2);
-            output(extra, 2, get(buffer + FORMAT));
-            output(extra, 3, get(chain + DETAIL));
-            output(extra, 11, get(buffer + DETAIL + 3));
-        }
         answer(extra + 56, row + GAMMA_SET, 385);
     }
     if palette != 0 { answer(extra + u64::from(display * 4), palette, 256); }
@@ -13176,11 +13363,12 @@ pub unsafe extern "C" fn record89(
     }
     if up { release_up(head, live, indexed, eight, false); }
     if present {
-        if !eight {
-            let cell = chain + DETAIL + u32::from(get(chain + KIND) == CHAIN8);
-            put(cell, get(cell).wrapping_add(1));
-        }
-        if get(row + EX) != 0 && get(row + OCCLUDED) != 0 { return 0x0876_0878; }
+        let extra = get(chain + KIND) == CHAIN8;
+        let cell = chain + DETAIL + u32::from(extra);
+        let covered = get(row + EX) != 0 && get(row + OCCLUDED) != 0;
+        // The implicit chain counts the attempt. An additional chain counts D3D_OK.
+        if !extra || !covered { put(cell, get(cell).wrapping_add(1)); }
+        if covered { return 0x0876_0878; }
     }
     OK
 }
@@ -13361,6 +13549,15 @@ pub unsafe extern "C" fn stretch9(
     rl: u32, rh: u32, rr: u32, tl: u32, th: u32, tr: u32, read: u32, write: u32,
     lo: u32, hi: u32, ready: u32,
 ) -> u32 {
+    queue_stretch9(head, id, src, sf, sl, dst, df, dl, filter, rl, rh, rr, tl, th, tr,
+        read, write, lo, hi, ready, false)
+}
+
+unsafe fn queue_stretch9(
+    head: u32, id: u32, src: u32, sf: u32, sl: u32, dst: u32, df: u32, dl: u32, filter: u32,
+    rl: u32, rh: u32, rr: u32, tl: u32, th: u32, tr: u32, read: u32, write: u32,
+    lo: u32, hi: u32, ready: u32, queued: bool,
+) -> u32 {
     if !valid(head) { return WRONG_LAYOUT; }
     let Some(row) = find(head, id, false, false) else { return INVALID };
     if filter > 2 || get(row + VERSION) != 9 { return INVALID; }
@@ -13407,9 +13604,13 @@ pub unsafe extern "C" fn stretch9(
     if right != OK { return right; }
     let twins = matches!((f, g), (21, 22) | (22, 21) | (24, 25) | (25, 24) | (26, 30) | (30, 26));
     let raw = f == g || twins;
-    if depth || scale || get(a + LENGTH) == 0 || get(b + LENGTH) == 0
+    let external = depth || scale || get(a + LENGTH) == 0 || get(b + LENGTH) == 0
         || (target && !same && f != g && (image_usage(head, a) & 1 != 0
-            || get(row + FEATURES) & 16 != 0)) {
+            || get(row + FEATURES) & 16 != 0));
+    if !external && ((!raw && (!matches!(f, 21..=26 | 30) || !matches!(g, 21..=26 | 30)))
+        || (compressed(f) && (!fits_block(x, x + w, sw, dx, dw)
+            || !fits_block(y, y + h, sh, dy, dh)))) { return INVALID; }
+    if queued || external {
         let bytes = 80 + item_bytes(head, a) + item_bytes(head, b);
         let out = address(lo, hi);
         let hr = packet_space(head, out, ready, bytes);
@@ -13438,12 +13639,11 @@ pub unsafe extern "C" fn stretch9(
         output(out, 19, dy + height);
         let cursor = write_item(head, row, a, out, 80);
         write_item(head, row, b, out, cursor);
-        revised(b);
-        return OK;
+        if external {
+            revised(b);
+            return OK;
+        }
     }
-    if (!raw && (!matches!(f, 21..=26 | 30) || !matches!(g, 21..=26 | 30)))
-        || (compressed(f) && (!fits_block(x, x + w, sw, dx, dw)
-            || !fits_block(y, y + h, sh, dy, dh))) { return INVALID; }
     let source = body(head, a);
     let dest = body(head, b);
     let sp = pitch(f, sw, get(source + OPTIONS));
@@ -13628,5 +13828,1956 @@ pub unsafe extern "C" fn open_share9(
     let opened = object_row(head, input(address(lo, hi), 0));
     put(opened + SHARE, key);
     put(opened + SHARE_OPEN, 1);
+    OK
+}
+
+// Old interfaces have lifetimes independent of the device. The viewport keeps its
+// light list even while detached. LINK7 indexes just the attached lights for lighting.
+const FIRST_LAMP: u32 = 22;
+const BACKGROUND: u32 = 23;
+const NEXT_LAMP: u32 = 30;
+
+unsafe fn old_entry(head: u32, n: u32, kind: u32) -> u32 {
+    let entry = object_row(head, n);
+    if get(entry + FORMAT) != kind || get(entry + REFS) == 0
+        || get(entry + HELD) > get(entry + REFS)
+        || page7(head, get(entry + OWNER), n, kind) == 0 { return 0; }
+    entry
+}
+
+unsafe fn old_list(head: u32, entry: u32) -> bool {
+    let port = body(head, entry);
+    let background = get(port + BACKGROUND);
+    if background != 0 {
+        if !valid_image7(head, background) { return false; }
+        let pins = if background < OBJECT_BIT {
+            direct_draw::pins(linked7(head), background)
+        } else { get(object_row(head, background) + HELD) };
+        if pins == 0 { return false; }
+    }
+    if (get(entry + OWNER) == 0) != (get(entry + HELD) == 0) { return false; }
+    let mut next = get(port + FIRST_LAMP);
+    let mut left = OBJECTS;
+    while next != 0 {
+        let lamp = old_entry(head, next, LAMP7);
+        if lamp == 0 || left == 0 || get(lamp + OWNER) != get(entry + OWNER)
+            || get(lamp + HELD) != 1 { return false; }
+        let p = body(head, lamp);
+        if get(p) != next || get(p + 29) != get(entry) { return false; }
+        next = get(p + NEXT_LAMP);
+        left -= 1;
+    }
+    true
+}
+
+unsafe fn old_link(head: u32, row: u32, entry: u32, attach: bool) {
+    let mut cell = list7(head, row + LIVE, get(entry + KIND));
+    while get(cell) != 0 && get(cell) != get(entry) {
+        cell = body(head, object_row(head, get(cell))) + LINK7;
+    }
+    let next = body(head, entry) + LINK7;
+    put(cell, if attach { get(entry) } else { get(next) });
+    put(next, 0);
+    put(entry + OWNER, if attach { get(row) } else { 0 });
+}
+
+unsafe fn old_hold(entry: u32) {
+    add_ref(entry);
+    put(entry + HELD, get(entry + HELD) + 1);
+}
+
+unsafe fn drop_old(head: u32, entry: u32, held: bool) -> u32 {
+    if held { put(entry + HELD, get(entry + HELD) - 1); }
+    let refs = release(entry);
+    if refs != 0 { return refs; }
+    let p = body(head, entry);
+    if get(entry + KIND) == PORT7 {
+        let mut next = get(p + FIRST_LAMP);
+        while next != 0 {
+            let lamp = object_row(head, next);
+            let light = body(head, lamp);
+            next = get(light + NEXT_LAMP);
+            clear(light + 29, 2);
+            put(lamp + HELD, 0);
+            if release(lamp) == 0 { retire(head, lamp); }
+        }
+        bind_image7(head, p + BACKGROUND, 0);
+    } else if get(entry + KIND) == MAT7 && get(p) != 0 {
+        release_material7(head, 0, get(p));
+    }
+    retire(head, entry);
+    0
+}
+
+unsafe fn attach_port(head: u32, row: u32, entry: u32, attach: bool) {
+    old_link(head, row, entry, attach);
+    let mut next = get(body(head, entry) + FIRST_LAMP);
+    while next != 0 {
+        let lamp = object_row(head, next);
+        old_link(head, row, lamp, attach);
+        next = get(body(head, lamp) + NEXT_LAMP);
+    }
+    if attach {
+        old_hold(entry);
+        return;
+    }
+    let current = row + LIVE + PORT_ID7;
+    if get(current) == get(entry) {
+        put(current, 0);
+        // Earlier devices leak the current reference on detach.
+        put(entry + HELD, get(entry + HELD) - 1);
+        if get(row + BEHAVIOUR) >= 3 { release(entry); }
+    }
+    drop_old(head, entry, true);
+}
+
+unsafe fn select_port(head: u32, row: u32, key: u32) {
+    let cell = row + LIVE + PORT_ID7;
+    let old = get(cell);
+    if old == key { return; }
+    if key >= OBJECT_BIT { old_hold(object_row(head, key)); }
+    if old >= OBJECT_BIT { drop_old(head, object_row(head, old), true); }
+    put(cell, key);
+}
+
+unsafe fn old_next(
+    head: u32, mut n: u32, link: u32, from: u32, flags: u32, at: u64, ready: u32,
+) -> u32 {
+    if !matches!(flags, 1 | 2 | 4) { return BAD7; }
+    while n != 0 {
+        let next = get(body(head, object_row(head, n)) + link);
+        if flags == 2 || (flags == 4 && next == 0) { break; }
+        let found = n == from;
+        n = next;
+        if flags == 1 && found { break; }
+    }
+    let entry = old_entry(head, n, if link == LINK7 { PORT7 } else { LAMP7 });
+    if entry == 0 { return BAD7; }
+    let hr = span7(head, at, ready, 4);
+    if hr != OK { return hr; }
+    add_ref(entry);
+    output(at, 0, n);
+    OK
+}
+
+// Detached material objects can outlive every device. Validate the entire list
+// before unlinking the first alias, even when no device can validate it for us.
+unsafe fn material_aliases7(head: u32, entry: u32) -> bool {
+    let source = get(body(head, entry));
+    if source == 0 { return true; }
+    let data = page7(head, 0, source, MAT7);
+    if data == 0 || get(data + MATERIAL_OWNER7) != get(entry)
+        || get(data + SOURCE_MAT7) != source { return false; }
+    let mut next = get(list7(head, 0, MAT7));
+    let mut found = false;
+    let mut left = OBJECTS;
+    while next != 0 {
+        let p = page7(head, 0, next, MAT7);
+        if p == 0 || left == 0 { return false; }
+        found |= next == source;
+        next = get(p + LINK7);
+        left -= 1;
+    }
+    found
+}
+
+unsafe fn old_material(
+    head: u32, entry: u32, version: u32, slot: u32, id: u32, at: u64, ready: u32,
+) -> u32 {
+    if version == 1 && slot == 3 { return DD7 + 5; }
+    if version == 1 && matches!(slot, 7 | 8) { return OK; }
+    let op = slot.wrapping_sub(u32::from(version == 1));
+    let p = body(head, entry);
+    let source = get(p);
+    let shared = if source == 0 { p } else { page7(head, 0, source, MAT7) };
+    if shared == 0 || (source != 0 && get(shared + MATERIAL_OWNER7) != get(entry)) {
+        return BAD7;
+    }
+    if op == 5 {
+        let row = device7(head, id);
+        if row == 0 || get(row + BEHAVIOUR) == 7 { return BAD7; }
+        let hr = legacy_data7(head, row, id, if source == 0 { 20 } else { 24 },
+            get(shared), 0, at, ready);
+        if hr == OK && source == 0 {
+            let data = locate7(head, row, MAT7, input(at, 0));
+            put(data + MATERIAL_OWNER7, get(entry));
+            put(p, get(data + SOURCE_MAT7));
+            copy_nonoverlapping(word(p + 1), word(data + 1), 19);
+        }
+        return hr;
+    }
+    if !matches!(op, 3 | 4) { return UNSUPPORTED; }
+    let hr = span7(head, at, ready, 80);
+    if hr != OK { return hr; }
+    if op == 3 && input(at, 0) != 80 { return BAD7; }
+    if op == 3 { load_fields(shared + 1, at + 4, 19, 0, false, false); }
+    else { output(at, 0, 80); answer(at + 4, shared + 1, 19); }
+    OK
+}
+
+unsafe fn old_light(head: u32, entry: u32, slot: u32, at: u64, ready: u32) -> u32 {
+    if slot == 3 { return DD7 + 5; }
+    if !matches!(slot, 4 | 5) { return UNSUPPORTED; }
+    let hr = span7(head, at, ready, 4);
+    if hr != OK { return hr; }
+    let size = input(at, 0);
+    if !matches!(size, 76 | 80) { return BAD7; }
+    let hr = span7(head, at, ready, size);
+    if hr != OK { return hr; }
+    let p = body(head, entry);
+    if slot == 4 {
+        let ty = input(at, 1);
+        if !(1..=5).contains(&ty) { return BAD7; }
+        put(entry + DETAIL, ty);
+        put(entry + REVISION, if size == 80 { input(at, 19) } else { 1 });
+        load_fields(entry + DETAIL + 1, at + 36, 3, 0, false, false);
+        write_lamp7(p, get(p + 29), at, size, ty);
+    } else {
+        output(at, 1, get(entry + DETAIL));
+        answer(at + 8, p + LIGHT + 1, 4);
+        answer(at + 24, p + LIGHT + 13, 13);
+        answer(at + 36, entry + DETAIL + 1, 3);
+        if size == 80 { output(at, 19, get(entry + REVISION)); }
+    }
+    OK
+}
+
+// D3D1 has Initialize before the common root slots. Capabilities and FindDevice
+// have two independently sized structures and use descriptions7 below.
+#[no_mangle]
+pub unsafe extern "C" fn old_root7(
+    head: u32, root: u32, version: u32, slot: u32, outer: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let h = linked7(head);
+    if !(1..=3).contains(&version) || h == 0 || !direct_draw::can_pin_root(h, root) {
+        return BAD7;
+    }
+    if matches!(slot, 1 | 2) {
+        return direct_draw::dd_ref(h, root, slot, if version == 3 { 4 } else { 1 });
+    }
+    if slot == 3 && version == 1 { return DD7 + 5; }
+    if version == 3 && slot == 10 { return enumerate7(head, 0, 6, outer, lo, hi, ready); }
+    if version == 3 && slot == 11 { return OK; }
+    let op = slot.wrapping_sub(u32::from(version == 1));
+    if !(4..=6).contains(&op) { return UNSUPPORTED; }
+    if outer != 0 { return 0x8004_0110; }
+    let at = address(lo, hi);
+    let hr = span7(head, at, ready, 4);
+    if hr != OK { return hr; }
+    let kind = if op == 4 { LAMP7 } else if op == 5 { MAT7 } else { PORT7 };
+    let entry = reserve(head, 0, kind, 0, PAGE_WORDS, true);
+    if entry == 0 { return OUT_OF_MEMORY; }
+    put(entry + REFS, 1);
+    put(entry + FORMAT, kind);
+    put(entry + REVISION, 0);
+    let p = body(head, entry);
+    clear(p, PAGE_WORDS);
+    if kind != MAT7 { put(p, get(entry)); }
+    output(at, 0, get(entry));
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn old_object7(
+    head: u32, n: u32, version: u32, slot: u32, a: u32, b: u32,
+    lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let kind = get(object_row(head, n) + KIND);
+    if !matches!(kind, PORT7 | LAMP7 | MAT7) || !(1..=3).contains(&version) { return BAD7; }
+    let entry = old_entry(head, n, kind);
+    if entry == 0 { return BAD7; }
+    let id = get(entry + OWNER);
+    let row = device7(head, id);
+    if (id != 0 && row == 0) || (kind == PORT7 && !old_list(head, entry)) { return BAD7; }
+    if slot == 1 { return add_ref(entry); }
+    if slot == 2 {
+        if get(entry + REFS) == get(entry + HELD)
+            || (kind == MAT7 && !material_aliases7(head, entry)) { return BAD7; }
+        return drop_old(head, entry, false);
+    }
+    let at = address(lo, hi);
+    if kind == MAT7 { return old_material(head, entry, version, slot, a, at, ready); }
+    if kind == LAMP7 { return old_light(head, entry, slot, at, ready); }
+    if slot == 3 { return DD7 + 5; }
+    // LightElements is a declared slot without a handler in the guest vtable.
+    if slot == 7 { return UNSUPPORTED; }
+    let p = body(head, entry);
+    if (version < 3 && slot >= 18) || (version == 1 && slot >= 16) { return UNSUPPORTED; }
+    if matches!(slot, 4 | 5 | 16 | 17) {
+        let hr = span7(head, at, ready, 44);
+        if hr != OK { return hr; }
+        if input(at, 0) != 44 { return BAD7; }
+        if slot & 1 == 0 { return read_port7(p, at, slot == 4); }
+        if row == 0 { return DD7 + 774; }
+        return legacy_data7(head, row, id, if slot == 5 { 40 } else { 31 }, n, 0, at, ready);
+    }
+    if slot == 8 || slot == 9 {
+        return legacy_data7_port(head, p, slot, a, at, ready);
+    }
+    if matches!(slot, 10 | 18) {
+        if a != 0 && (!valid_image7(head, a) || !direct_draw::can_pin(linked7(head), a)) {
+            return BAD7;
+        }
+        bind_image7(head, p + BACKGROUND, a);
+        return OK;
+    }
+    if matches!(slot, 11 | 19) {
+        let hr = span7(head, at, ready, 8);
+        if hr != OK { return hr; }
+        let surface = get(p + BACKGROUND);
+        if surface != 0 {
+            if surface < OBJECT_BIT {
+                let refs = direct_draw::dd_ref(linked7(head), surface, 1,
+                    if slot == 11 { 1 } else { 4 });
+                if refs >= OBJECT_BIT { return refs; }
+            } else { add_ref(object_row(head, surface)); }
+        }
+        output(at, 0, surface);
+        output(at, 1, u32::from(surface != 0));
+        return OK;
+    }
+    if slot == 15 { return old_next(head, get(p + FIRST_LAMP), NEXT_LAMP, a, b, at, ready); }
+    if slot != 13 && slot != 14 { return UNSUPPORTED; }
+    let lamp = old_entry(head, a, LAMP7);
+    if lamp == 0 { return if slot == 13 { BAD7 } else { DD7 + 752 }; }
+    let data = body(head, lamp);
+    let add = slot == 13;
+    if add && get(data + 29) != 0 { return DD7 + 751; }
+    if !add && get(data + 29) != n { return DD7 + 752; }
+    let mut cell = p + FIRST_LAMP;
+    while get(cell) != 0 && get(cell) != a {
+        cell = body(head, object_row(head, get(cell))) + NEXT_LAMP;
+    }
+    if !add && get(cell) == 0 { return DD7 + 752; }
+    put(cell, if add { a } else { get(data + NEXT_LAMP) });
+    put(data + NEXT_LAMP, 0);
+    put(data + 29, if add { n } else { 0 });
+    if row != 0 { old_link(head, row, lamp, add); }
+    if add { old_hold(lamp); } else { drop_old(head, lamp, true); }
+    OK
+}
+
+unsafe fn legacy_data7_port(
+    head: u32, p: u32, slot: u32, handle: u32, at: u64, ready: u32,
+) -> u32 {
+    if slot == 8 {
+        if handle == 0 || locate7(head, 0, MAT7, handle) == 0 { return BAD7; }
+        put(p + 12, handle);
+    } else {
+        let hr = span7(head, at, ready, 8);
+        if hr != OK { return hr; }
+        output(at, 0, get(p + 12));
+        output(at, 1, u32::from(get(p + 12) != 0));
+    }
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn old_device7(
+    head: u32, id: u32, slot: u32, a: u32, b: u32, c: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 { return BAD7; }
+    via7(head, id, get(row + BEHAVIOUR), slot, a, b, c, lo, hi, ready)
+}
+
+// The queried interface selects slots and the group of an outgoing reference.
+// Device behaviour still comes from its original creation version.
+#[no_mangle]
+pub unsafe extern "C" fn via7(
+    head: u32, id: u32, version: u32, slot: u32, a: u32, b: u32, c: u32,
+    lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 || version == 0 || version > get(row + BEHAVIOUR)
+        || get(row + BEHAVIOUR) == 7 { return BAD7; }
+    if slot <= 2 { return state7(head, id, slot, a, b, c, lo, hi, ready); }
+    let at = address(lo, hi);
+    let list = if version == 1 { 9 } else { 5 + u32::from(version == 2) };
+    let scene = if version == 1 { 19 } else { list + 4 };
+    if version == 1 && slot == 3 { return DD7 + 5; }
+    if version == 1 && (15..=18).contains(&slot) {
+        return legacy7(head, id, slot - 5, a, b, lo, hi, ready);
+    }
+    if (version == 1 && slot == 5) || (version == 2 && slot == 4) {
+        return surface7(head, a, 4, b, 0, 0, 0, 0, 0, 0, 0);
+    }
+    if slot == list - (if version == 1 { 2 } else { 1 }) {
+        return legacy7(head, id, 3, 0, 0, lo, hi, ready);
+    }
+    if slot == list || slot == list + 1 {
+        let entry = old_entry(head, a, PORT7);
+        let add = slot == list;
+        if entry == 0 || get(entry + OWNER) != (if add { 0 } else { id })
+            || !old_list(head, entry) { return BAD7; }
+        attach_port(head, row, entry, add);
+        return OK;
+    }
+    if slot == list + 2 {
+        return old_next(head, get(list7(head, row + LIVE, PORT7)), LINK7, a, b, at, ready);
+    }
+    if slot == (if version == 1 { 14 } else { scene - 1 }) {
+        if version == 3 { return enumerate7(head, id, 4, a, lo, hi, ready); }
+        if a >= 11 { return 1; }
+        let wide = guest_width(head) == 8;
+        let size = if wide { 120 } else { 108 };
+        let hr = span7(head, at, ready, size);
+        if hr != OK { return hr; }
+        let pf = at + if wide { 80 } else { 72 };
+        write_bytes(at as *mut u8, 0, size as usize);
+        output(at, 0, size);
+        output(at, 1, 0x1001);
+        output(pf, 8, 0x1000);
+        return enumerate7(head, id, 4, a, pf as u32, (pf >> 32) as u32, 32);
+    }
+    if slot == scene || slot == scene + 1 {
+        return state7(head, id, 5 + slot - scene, 0, 0, 0, 0, 0, 0);
+    }
+    if slot == scene + 2 {
+        let root = get(row + ROOT_ID);
+        if root == 0 { return UNSUPPORTED; }
+        let hr = span7(head, at, ready, 4);
+        if hr != OK { return hr; }
+        let refs = old_root7(head, root, version, 1, 0, 0, 0, 0);
+        if refs >= OBJECT_BIT { return refs; }
+        output(at, 0, root);
+        return OK;
+    }
+    if version == 1 || slot < scene + 3 { return UNSUPPORTED; }
+    let op = slot - scene - 3;
+    if op == 0 { return legacy7(head, id, 35, a, 0, 0, 0, 0); }
+    if op == 1 {
+        let current = get(row + LIVE + PORT_ID7);
+        if current == 0 { return DD7 + 775; }
+        let hr = span7(head, at, ready, 4);
+        if hr != OK { return hr; }
+        if current >= OBJECT_BIT { add_ref(object_row(head, current)); }
+        output(at, 0, current);
+        return OK;
+    }
+    if op == 3 || (op == 25 && version == 3) {
+        let via = if op == 3 && version == 3 { 4 } else { 1 };
+        return get_image7(head, row, op == 3, a, via, at, ready);
+    }
+    if matches!(op, 11 | 12) { return legacy7(head, id, 13 - op, a, b, lo, hi, ready); }
+    let inner = match op {
+        2 => 8,
+        9 | 10 => 30 - op,
+        13 | 14 => op - 2,
+        15 => 14,
+        18 | 19 => op + 9,
+        26..=29 if version == 3 => op + 9,
+        _ => return UNSUPPORTED,
+    };
+    let hr = state7(head, id, inner, a, b, c, lo, hi, ready);
+    if op == 2 && hr == OK { viewport7(head, row); }
+    hr
+}
+
+fn desc_size(version: u32) -> u32 {
+    if version == 1 { 172 } else if version == 2 { 204 } else { 252 }
+}
+
+unsafe fn description7(at: u64, size: u32, declared: u32, ty: u32, hardware: bool) {
+    write_bytes(at as *mut u8, 0, size as usize);
+    output(at, 0, declared);
+    output(at, 4, 8);
+    output(at, 7, 16);
+    output(at, 11, 56);
+    output(at, 25, 56);
+    let soft = ty != 2;
+    if hardware && soft { return; }
+    output(at, 5, 1);
+    output(at, 6, 1);
+    output(at, 8, 15);
+    output(at, 9, 1);
+    output(at, 42, 65535);
+    if !hardware && !soft {
+        output(at, 1, 31);
+        output(at, 3, 1);
+        return;
+    }
+    let older = soft && declared < 252;
+    output(at, 1, if older { 0x7df } else { 0x7ff });
+    output(at, 2, if ty == 0 { 1 } else { 2 });
+    output(at, 3, if !soft { 0x8aff1 } else if older { 0x55b } else { 0x551 });
+    output(at, 10, 8);
+    primitive_caps7(at + 44, soft);
+    output(at, 39, 0x500);
+    output(at, 40, 0x500);
+    if size >= 204 {
+        output(at, 43, 1);
+        output(at, 44, 1);
+        output(at, 45, 2048);
+        output(at, 46, 2048);
+    }
+    if size == 252 {
+        output(at, 51, 8192);
+        output(at, 53, 1);
+        output(at, 59, 255);
+        output(at, 60, 8);
+        output(at, 61, 0x2ff);
+        output(at, 62, 0x80008);
+    }
+}
+
+unsafe fn old_guid(at: u64, ty: u32, test: bool) -> bool {
+    let a = if ty == 0 { 0xf2086b20 } else if ty == 1 { 0xa4665c60 }
+        else if ty == 2 { 0x84e63de0 } else { 0x881949a1 };
+    let b = if ty == 0 { 0x11cf259f } else if ty == 1 { 0x11cf2673 }
+        else if ty == 2 { 0x11cf46aa } else { 0x11d0d6f3 };
+    let c = if ty < 2 { 0xaa001aa3 } else if ty == 2 { 0x6f81 } else { 0xa000ab89 };
+    let d = if ty < 2 { 0x5633b900 } else if ty == 2 { 0x6e1520c0 } else { 0x294105c9 };
+    if test {
+        return input(at, 0) == a && input(at, 1) == b && input(at, 2) == c && input(at, 3) == d;
+    }
+    output(at, 0, a);
+    output(at, 1, b);
+    output(at, 2, c);
+    output(at, 3, d);
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn descriptions7(
+    head: u32, id: u32, version: u32, slot: u32, index: u32,
+    al: u32, ah: u32, ar: u32, bl: u32, bh: u32, br: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    if !(1..=3).contains(&version) { return BAD7; }
+    let a = address(al, ah);
+    let b = address(bl, bh);
+    let declared = desc_size(version);
+    let shift = u32::from(version == 1);
+    if slot == 3 + shift && device7(head, id) != 0 {
+        let row = device7(head, id);
+        if version > get(row + BEHAVIOUR) || get(row + BEHAVIOUR) == 7 { return BAD7; }
+        let x = span7(head, a, ar, 4);
+        let y = span7(head, b, br, 4);
+        if x != OK { return x; }
+        if y != OK { return y; }
+        let left = input(a, 0);
+        let right = input(b, 0);
+        if !matches!(left, 172 | 204 | 252) || !matches!(right, 172 | 204 | 252)
+            || overlaps(a, left, b, right) { return BAD7; }
+        let x = span7(head, a, ar, left);
+        let y = span7(head, b, br, right);
+        if x != OK { return x; }
+        if y != OK { return y; }
+        description7(a, left, left, get(row + DEVICE_TYPE), true);
+        description7(b, right, right, get(row + DEVICE_TYPE), false);
+        return OK;
+    }
+    if !direct_draw::can_pin_root(linked7(head), id) { return BAD7; }
+    let find = slot == 7 + shift;
+    if !find && slot != 3 + shift { return UNSUPPORTED; }
+    let mut size = declared;
+    let mut flags = 0;
+    if find {
+        let x = span7(head, a, ar, 92);
+        let y = span7(head, b, br, 4);
+        if x != OK { return x; }
+        if y != OK { return y; }
+        if input(a, 0) != 92 || !matches!(input(b, 0), 364 | 428 | 524) { return BAD7; }
+        size = (input(b, 0) - 20) / 2;
+        if overlaps(a, 92, b, 20 + size * 2) { return BAD7; }
+        flags = input(a, 1);
+    }
+    let hr = span7(head, b, br, 20 + size * 2);
+    if hr != OK { return hr; }
+    let start = u32::from(version == 3);
+    for ty in start..3 + u32::from(version == 2) {
+        if find {
+            if flags & 2 != 0 && !old_guid(a + 16, ty, true) { continue; }
+            if flags & 4 != 0 && (input(a, 2) != 0) != (ty == 2) { continue; }
+        } else if ty - start != index { continue; }
+        output(b, 0, 20 + size * 2);
+        old_guid(b + 4, ty, false);
+        description7(b + 20, size, declared, ty, true);
+        description7(b + 20 + u64::from(size), size, declared, ty, false);
+        return OK;
+    }
+    DD7 + 255
+}
+
+unsafe fn primitive_caps7(at: u64, software: bool) {
+    for i in 0..2 {
+        let p = at + i * 56;
+        output(p, 0, 56);
+        output(p, 1, 0x70);
+        output(p, 2, 0x314190);
+        output(p, 3, 255);
+        output(p, 4, 2047);
+        output(p, 5, 2047);
+        output(p, 6, 255);
+        output(p, 7, 0x84208);
+        output(p, 8, 13 | (u32::from(software) << 1));
+        output(p, 9, 0x03030303);
+        output(p, 10, 0xcf);
+        output(p, 11, 31);
+    }
+}
+
+// Only a validated guest window can translate a pointer in D3DTRANSFORMDATA.
+unsafe fn point_array(head: u32, at: u64, index: u32, size: u32) -> u64 {
+    let width = guest_width(head);
+    let guest = address(input(at, index), if width == 8 { input(at, index + 1) } else { 0 });
+    if !guest_fits(width, guest, u64::from(size)) { return 0; }
+    let root = objects(head);
+    let length = pair(root + GUEST_LENGTH);
+    if length == 0 { return guest; }
+    let Some(offset) = guest.checked_sub(pair(root + GUEST_START)) else { return 0 };
+    if offset >= length || length - offset < u64::from(size) { return 0; }
+    pair(root + HOST_START) + offset
+}
+
+unsafe fn point_axis(m: u32, x: f64, y: f64, z: f64) -> f64 {
+    x * real8(get(m)) + y * real8(get(m + 4)) + z * real8(get(m + 8)) + real8(get(m + 12))
+}
+
+unsafe fn undo_clip(clip: u32, axis: u32, value: f64, w: f64) -> u32 {
+    let v = (value - real8(get(clip + 12 + axis)) * w) / real8(get(clip + 5 * axis));
+    (v as f32).to_bits()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn transform7(
+    head: u32, id: u32, port: u32, count: u32, flags: u32,
+    lo: u32, hi: u32, ready: u32, source: u32, dest: u32, homogeneous: u32,
+    ol: u32, oh: u32, writable: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let at = address(lo, hi);
+    let off = address(ol, oh);
+    let width = guest_width(head) / 4;
+    let size = if width == 1 { 52 } else { 80 };
+    let hr = span7(head, at, ready, size);
+    if hr != OK { return hr; }
+    if flags & 3 == 0 || input(at, 0) != size { return BAD7; }
+    let row = device7(head, id);
+    if row == 0 { return DD7 + 774; }
+    let p = locate7(head, row, PORT7, port);
+    if p == 0 { return DD7 + 774; }
+    if get(p + 1) == 0 { return DD7 + 773; }
+    let clipped = flags & 1 != 0;
+    let mut all = if clipped { u32::MAX } else { 0 };
+    if off != 0 {
+        let hr = span7(head, off, writable, 4);
+        if hr != OK { return hr; }
+        if overlaps(at, size, off, 4) { return BAD7; }
+    }
+    if count == 0 { return scalar7(head, off, writable, all); }
+    let step = input(at, 2 * width);
+    let stride = input(at, 4 * width);
+    if step < 32 || stride < 32 || count - 1 > (MAX_SPAN - 32) / step.max(stride) {
+        return BAD7;
+    }
+    let a = (count - 1) * step + 32;
+    let b = (count - 1) * stride + 32;
+    let c = if clipped { count * 16 } else { 0 };
+    let from = point_array(head, at, width, a);
+    let to = point_array(head, at, 3 * width, b);
+    let h = if clipped { point_array(head, at, 5 * width, c) } else { 0 };
+    let x = span7(head, from, source, a);
+    let y = span7(head, to, dest, b);
+    let z = if clipped { span7(head, h, homogeneous, c) } else { OK };
+    if x == BAD7 || y == BAD7 || z == BAD7 || overlaps(from, a, to, b)
+        || overlaps(from, a, at, size) || overlaps(to, b, at, size)
+        || (clipped && (overlaps(h, c, at, size) || overlaps(h, c, from, a)
+            || overlaps(h, c, to, b) || (off != 0 && overlaps(h, c, off, 4))))
+        || (off != 0 && (overlaps(off, 4, from, a) || overlaps(off, 4, to, b))) {
+        return BAD7;
+    }
+    if x != OK { return x; }
+    if y != OK { return y; }
+    if z != OK { return z; }
+    let live = row + LIVE;
+    let m = live + TMP7;
+    let clip = live + WV7;
+    transform_matrix7(live, p);
+    for k in 0..count {
+        let src = from + u64::from(k * step);
+        let dst = to + u64::from(k * stride);
+        let px = real8(input(src, 0));
+        let py = real8(input(src, 1));
+        let pz = real8(input(src, 2));
+        let x = point_axis(m, px, py, pz);
+        let y = point_axis(m + 1, px, py, pz);
+        let z = point_axis(m + 2, px, py, pz);
+        let w = point_axis(m + 3, px, py, pz);
+        if clipped {
+            let planes = u32::from(x < -w) | (u32::from(x > w) << 1)
+                | (u32::from(y > w) << 2) | (u32::from(y < -w) << 3)
+                | (u32::from(z < 0.0) << 4) | (u32::from(z > w) << 5);
+            let out = h + u64::from(k * 16);
+            output(out, 0, planes);
+            output(out, 1, undo_clip(clip, 0, x, w));
+            output(out, 2, undo_clip(clip, 1, y, w));
+            output(out, 3, undo_clip(clip, 2, z, w));
+            all &= planes;
+            if planes != 0 {
+                output(dst, 0, (x as f32).to_bits());
+                output(dst, 1, (y as f32).to_bits());
+                output(dst, 2, (z as f32).to_bits());
+                output(dst, 3, (w as f32).to_bits());
+                continue;
+            }
+        }
+        let rhw = 1.0 / w;
+        let sx = (x * rhw + 1.0) * f64::from(get(p + 4)) * 0.5 + f64::from(get(p + 2));
+        let sy = (-y * rhw + 1.0) * f64::from(get(p + 5)) * 0.5 + f64::from(get(p + 3));
+        output(dst, 0, (sx as f32).to_bits());
+        output(dst, 1, (sy as f32).to_bits());
+        output(dst, 2, ((z * rhw) as f32).to_bits());
+        output(dst, 3, (rhw as f32).to_bits());
+        copy_nonoverlapping((src + 16) as *const u8, (dst + 16) as *mut u8, 16);
+    }
+    if off != 0 { output(off, 0, all); }
+    OK
+}
+
+unsafe fn transform_matrix7(live: u32, p: u32) {
+    let tmp = live + TMP7;
+    let clip = live + WV7;
+    clip_volume7(p, clip);
+    product7(tmp, map7(live, 1), map7(live, 2));
+    product7(tmp + 16, tmp, live + PROJ7);
+    product7(tmp, tmp + 16, clip);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn old_texture7(
+    head: u32, n: u32, version: u32, slot: u32, source: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    if !matches!(version, 1 | 2) || !valid_image7(head, n) { return BAD7; }
+    if matches!(slot, 1 | 2) {
+        if n < OBJECT_BIT { return direct_draw::dd_ref(linked7(head), n, slot, 1); }
+        return surface7(head, n, slot, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    if version == 1 && slot == 3 { return DD7 + 5; }
+    if version == 1 && slot == 7 { return OK; }
+    match slot.wrapping_sub(u32::from(version == 1)) {
+        3 if device7(head, source) == 0 => BAD7,
+        3 => surface7(head, n, 3, 0, 0, 0, 0, 0, lo, hi, ready),
+        4 => OK,
+        5 => {
+            if !valid_image7(head, source) { return BAD7; }
+            if shape7(head, source, 4) & 1 != 0 && shape7(head, n, 4) & 1 == 0 {
+                return DD7 + 572;
+            }
+            let hr = texture7(head, n, source, 0, 0, true, false);
+            if hr != OK { return hr; }
+            texture7(head, n, source, 0, 0, true, true)
+        }
+        _ => UNSUPPORTED,
+    }
+}
+
+unsafe fn stage_zero7(head: u32, row: u32) -> u32 {
+    if get(row + LIVE + BY_HANDLE7) != 0 { resolve7(head, get(row + LIVE + 1)) }
+    else { get(row + TARGETS + 1) }
+}
+
+unsafe fn frozen_plain7(head: u32, n: u32, packet: u64, cursor: u32, resident: u32) -> u32 {
+    if !valid_image7(head, n) { return BAD7; }
+    let p = image7(head, n);
+    let bytes = level_size7(p);
+    if u64::from(cursor) + 96 + bytes > u64::from(MAX_SPAN) { return OUT_OF_MEMORY; }
+    if resident < bytes as u32 { return NEED_BYTES | bytes as u32; }
+    if packet != 0 {
+        let at = packet + u64::from(cursor);
+        write_bytes(at as *mut u8, 0, 96);
+        let len = get(p + PITCH7) * get(p + 1);
+        let table = get(p + ENTRIES7) * 4;
+        output(at, 0, n);
+        output(at, 1, get(p + CHANGE7));
+        output(at, 2, cursor + 96 + table);
+        output(at, 4, len);
+        answer(at + 20, p, 2);
+        output(at, 7, get(p + PITCH7));
+        output(at, 9, get(p + 3));
+        output(at, 11, get(p + BPP7).saturating_mul(8));
+        output(at, 17, table / 4);
+        output(at, 18, get(p + MIP7));
+        output(at, 20, get(p + KEY7) * 4);
+        output(at, 21, get(p + KEY7 + 1));
+        output(at, 22, get(p + CHANGE7));
+        output(at, 23, get(p + 2));
+        if len != 0 {
+            let from = pair(p + PIXELS7);
+            copy_nonoverlapping((from + u64::from(len)) as *const u8, (at + 96) as *mut u8,
+                table as usize);
+            copy_nonoverlapping(from as *const u8, (at + 96 + u64::from(table)) as *mut u8,
+                len as usize);
+        }
+    }
+    cursor + 96 + bytes as u32
+}
+
+// Zero packet measures this exact state. Each Execute draw visits here independently,
+// between the instructions which can change its matrices, palette and texture handles.
+unsafe fn frozen7(
+    head: u32, row: u32, slot: u32, port: u32, texture: u32, picture: u32,
+    draw: bool, resident: u32, packet: u64,
+) -> u32 {
+    let live = row + LIVE;
+    let h = linked7(head);
+    let legacy = get(row + BEHAVIOUR) != 7;
+    let mut cursor = (20 + POWER7 + 1) * 4;
+    let mut lights = 0;
+    let mut next = get(list7(head, live, LAMP7));
+    while next != 0 {
+        let p = body(head, object_row(head, next));
+        next = get(p + LINK7);
+        if get(p + ENABLED) == 0 { continue; }
+        if legacy && (get(p + 29) != port || lights >= 8 ||
+            (get(p + LIGHT + 1) | get(p + LIGHT + 2) | get(p + LIGHT + 3)) & 0x7fffffff == 0) {
+            continue;
+        }
+        if packet != 0 { answer(packet + u64::from(cursor), p, LIGHT_ROW); }
+        cursor += LIGHT_ROW * 4;
+        lights += 1;
+    }
+    let mut images = 0;
+    for i in 0..11 {
+        let n = if i == 10 { picture }
+            else if i == 9 { direct_draw::depth_id(h, get(row + TARGETS)) }
+            else if !draw && i > 0 { 0 }
+            else if i == 1 { texture } else { get(row + TARGETS + i) };
+        if packet != 0 { output(packet, 8 + i, n); }
+        let before = cursor;
+        cursor = frozen_chain7(head, n, resident, packet, cursor);
+        if cursor > MAX_SPAN { return cursor; }
+        if packet != 0 {
+            let mut item = before;
+            while item < cursor {
+                let image = packet + u64::from(item);
+                item = input(image, 2) + input(image, 4);
+                images += 1;
+            }
+        }
+    }
+    if packet != 0 {
+        output(packet, 0, 0x4437_0002);
+        output(packet, 2, get(row));
+        output(packet, 3, slot);
+        output(packet, 4, cursor);
+        output(packet, 5, POWER7 + 1);
+        output(packet, 6, lights);
+        output(packet, 7, images);
+        output(packet, 19, get(row + BEHAVIOUR));
+        answer(packet + 80, live, POWER7 + 1);
+    }
+    cursor
+}
+
+unsafe fn prepare_old7(head: u32, row: u32, format: u32, flags: u32) {
+    if get(row + BEHAVIOUR) == 7 { return; }
+    let live = row + LIVE;
+    let material = if format & 14 != 4 && format & 16 != 0 && flags & 16 == 0 {
+        locate7(head, row, MAT7, get(live + LS7 + 1))
+    } else { 0 };
+    if material != 0 { material7(live, u64::from(material + 1) * 4, true); }
+    put(live + 137, u32::from(material != 0));
+}
+
+unsafe fn old_rectangle(head: u32, row: u32, port: u32, out: u64) {
+    if get(port + 1) == 0 { return; }
+    let target = image7(head, get(row + TARGETS));
+    for axis in 0..2 {
+        let bound = get(target + axis);
+        let origin = get(port + 2 + axis).min(bound - 1);
+        output(out, axis, origin);
+        output(out, axis + 2, get(port + 4 + axis).min(bound - origin).max(1));
+    }
+    output(out, 4, 0);
+    output(out, 5, ONE7);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn viewport_clear7(
+    head: u32, id: u32, port: u32, slot: u32, count: u32, flags: u32, colour: u32,
+    depth: u32, stencil: u32, lo: u32, hi: u32, ready: u32, resident: u32,
+    ol: u32, oh: u32, writable: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 { return DD7 + 774; }
+    let p = locate7(head, row, PORT7, port);
+    if p == 0 { return DD7 + 774; }
+    if !matches!(slot, 12 | 20) { return UNSUPPORTED; }
+    let rect = address(lo, hi);
+    if count == 0 || rect == 0 { return OK; }
+    if count > (MAX_SPAN - 48) / 16 { return BAD7; }
+    let src = if slot == 12 && flags & 2 != 0 { get(p + BACKGROUND) } else { 0 };
+    let h = linked7(head);
+    let dst = direct_draw::depth_id(h, get(row + TARGETS));
+    let copy = src != 0 && dst != 0;
+    let rest = if copy { flags & !2 } else { flags };
+    if copy {
+        let hr = direct_draw::background_copy(h, src, dst, p, rect, count, false);
+        if hr != OK { return hr; }
+    }
+    let offset = frozen7(head, row, slot, port, 0, if copy { src } else { 0 }, false, resident, 0);
+    if offset > MAX_SPAN { return offset; }
+    let size = 48 + count * 16;
+    if size > MAX_SPAN - offset { return OUT_OF_MEMORY; }
+    let out = address(ol, oh);
+    let a = span7(head, rect, ready, size - 48);
+    let b = span7(head, out, writable, offset + size);
+    if a == BAD7 || b == BAD7 || overlaps(rect, size - 48, out, offset + size) { return BAD7; }
+    if a != OK { return a; }
+    if b != OK { return b; }
+    let mut argb = colour;
+    if slot == 12 {
+        let material = locate7(head, row, MAT7, get(p + 12));
+        argb = 0;
+        if material != 0 {
+            for i in 0..4 {
+                let shift = if i == 3 { 24 } else { 16 - i * 8 };
+                argb |= byte7(real8(get(material + 1 + i))) << shift;
+            }
+        }
+    }
+    let tail = out + u64::from(offset);
+    let hr = clear7(head, id, count, if copy && rest == 0 { 2 } else { rest }, argb,
+        if slot == 12 { ONE7 } else { depth }, if slot == 12 { 0 } else { stencil },
+        lo, hi, ready, tail as u32, (tail >> 32) as u32, size);
+    if hr != OK { return hr; }
+    frozen7(head, row, slot, port, 0, if copy { src } else { 0 }, false, resident, out);
+    output(out, 1, size + offset);
+    output(tail, 2, rest);
+    old_rectangle(head, row, p, tail + 24);
+    old_rectangle(head, row, p, out + 80 + u64::from(VIEWPORT * 4));
+    if copy { direct_draw::background_copy(h, src, dst, p, rect, count, true); }
+    OK
+}
+
+unsafe fn frozen_chain7(
+    head: u32, mut n: u32, resident: u32, packet: u64, mut cursor: u32,
+) -> u32 {
+    let h = linked7(head);
+    if n >= OBJECT_BIT && !chain7(head, n) { return BAD7; }
+    while n != 0 {
+        cursor = if n < OBJECT_BIT {
+            direct_draw::frozen_image(h, n, resident, packet, cursor)
+        } else { frozen_plain7(head, n, packet, cursor, resident) };
+        if cursor > MAX_SPAN { return cursor; }
+        n = if n < OBJECT_BIT { direct_draw::mip_id(h, n) }
+            else { get(image7(head, n) + MIP7) };
+    }
+    cursor
+}
+
+unsafe fn execute_prefix7(
+    head: u32, row: u32, port: u32, texture: u32, pixels: u32, packet: u64, size: u64,
+) -> u32 {
+    if packet != 0 {
+        prepare_old7(head, row, 0x1c4, 0);
+        if get(row + LIVE + BY_HANDLE7) != 0 { refresh7(head, row); }
+    }
+    let prefix = frozen7(head, row, 8, port, texture, 0, true, pixels, packet);
+    if packet != 0 { output(packet, 1, prefix + size as u32); }
+    prefix
+}
+
+// Normalized scalars of prepare7 with the actual method slot of the calling device.
+// Begin/Vertex/Index take their storage grant in out, End consumes it after preflight.
+#[no_mangle]
+pub unsafe extern "C" fn complete7(
+    head: u32, id: u32, slot: u32, a: u32, b: u32, c: u32, x: u32, y: u32, z: u32,
+    vl: u32, vh: u32, vr: u32, il: u32, ih: u32, ir: u32, resident: u32,
+    lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    complete_as7(head, id, 0, slot, a, b, c, x, y, z, vl, vh, vr, il, ih, ir,
+        resident, lo, hi, ready)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn complete_as7(
+    head: u32, id: u32, via: u32, slot: u32, a: u32, b: u32, c: u32, x: u32, y: u32, z: u32,
+    vl: u32, vh: u32, vr: u32, il: u32, ih: u32, ir: u32, resident: u32,
+    lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    let hr = complete_inner7(head, id, via, slot, a, b, c, x, y, z,
+        vl, vh, vr, il, ih, ir, resident, lo, hi, ready, false);
+    if hr == PARTIAL7 { BAD7 } else if hr == NO_PACKET { OK } else { hr }
+}
+
+const PARTIAL7: u32 = 0x2000_0001;
+const NO_PACKET: u32 = 0x2000_0002;
+
+unsafe fn complete_inner7(
+    head: u32, id: u32, via: u32, slot: u32, a: u32, b: u32, c: u32, x: u32, y: u32, z: u32,
+    vl: u32, vh: u32, vr: u32, il: u32, ih: u32, ir: u32, resident: u32,
+    lo: u32, hi: u32, ready: u32, submit: bool,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 { return BAD7; }
+    let created = get(row + BEHAVIOUR);
+    let version = if via == 0 { created } else { via };
+    if version > created || (created == 7 && version != 7) { return BAD7; }
+    if version == 1 {
+        if slot != 8 { return UNSUPPORTED; }
+        let buffer = buffer_page7(head, row, a, EXEC7);
+        if buffer == 0 || pair(buffer) != address(vl, vh) { return BAD7; }
+        return run_execute7(head, id, a, b, vr, 0, lo, hi, ready, 0, true, resident);
+    }
+    let op = if version == 7 { slot } else {
+        let k = slot.wrapping_sub(u32::from(version == 2));
+        if k >= 32 && version != 3 { return UNSUPPORTED; }
+        match k {
+            16..=20 => k - 15,
+            28 | 29 => k - 3,
+            32..=35 => k - 3,
+            _ => return UNSUPPORTED,
+        }
+    };
+    let end = op == 5;
+    let draw = op != 10;
+    let build = row + LIVE + BUILD7;
+    let vb = matches!(op, 31 | 32);
+    let mut vertices = x;
+    let mut start = c;
+    let mut flags = z;
+    let mut fvf = b;
+    if version == 2 && matches!(op, 1 | 2 | 25 | 26) {
+        fvf = if b == 1 { 0x112 } else if b == 2 { 0x1e2 }
+            else if b == 3 { 0x1c4 } else { return DD7 + 737 };
+    }
+    if version != 7 && (1..=4).contains(&op) {
+        if submit { return UNSUPPORTED; }
+        return immediate7(head, id, op, a, fvf, z, x, vl, vh, vr, lo, hi, ready);
+    }
+    let v = address(vl, vh);
+    let idx = address(il, ih);
+    let out = address(lo, hi);
+    let mut data = 0;
+    let mut ib = 0;
+    let stream = matches!(op, 29 | 30);
+    let size = if end && version != 7 {
+        let used = built7(build);
+        if used == 0 { return DD7 + 771; }
+        if pair(build) != v { return BAD7; }
+        fvf = get(build + 5);
+        flags = get(build + 6);
+        let count = if get(build + 3) == 1 { get(build + 7) } else { get(build + 8) };
+        if !primitive7(get(build + 4), count) || get(build + 7) == 0 || count == 0 {
+            let hr = immediate7(head, id, 5, 0, 0, 0, 0, 0, 0, 0, lo, hi, ready);
+            return if hr == OK { NO_PACKET } else { hr };
+        }
+        if u64::from(vr) < used { return short7(used); }
+        used
+    } else if !draw {
+        data = if v == 0 { 0 } else { u64::from(a) * 16 };
+        48 + data
+    } else if matches!(op, 25 | 26 | 29..=32) {
+        if vb {
+            let buffer = buffer_page7(head, row, b, VB7);
+            if buffer == 0 || pair(buffer) != v { return BAD7; }
+            fvf = get(buffer + FVF7);
+            if op == 32 && version == 3 {
+                start = 0;
+                vertices = get(buffer + COUNT7);
+            }
+        }
+        let count = if op & 1 == 0 { y } else { vertices };
+        if !primitive7(a, count) { return BAD7; }
+        if fvf & 14 == 0 { return DD7 + 2048; }
+        if count == 0 || (!vb && vertices == 0) { return NO_PACKET; }
+        let bytes = u64::from(vertices) * u64::from(field7(fvf, 19));
+        if op & 1 == 0 { ib = u64::from(y) * 2; }
+        data = if vb { 0 } else if stream { u64::from(4 + ((fvf >> 8) & 15)) * 16 }
+            else { bytes };
+        20 + bytes + ib
+    } else { return UNSUPPORTED };
+    let texture = stage_zero7(head, row);
+    let port = get(row + LIVE + PORT_ID7);
+    let offset = frozen7(head, row, slot, port, texture, 0, draw, resident, 0);
+    if offset > MAX_SPAN { return offset; }
+    let length = size + u64::from(offset);
+    if length > u64::from(MAX_SPAN) { return OUT_OF_MEMORY; }
+    let hr = span7(head, out, ready, length as u32);
+    if alias7(out, length, v, data) || alias7(out, length, idx, ib) { return BAD7; }
+    if hr != OK { return hr; }
+    if stream {
+        let hr = check_streams7(head, v, vr, fvf, vertices, 0, fvf, 0, false, true, out, length);
+        if hr != OK { return hr; }
+    }
+    let tail = out + u64::from(offset);
+    let low = tail as u32;
+    let high = (tail >> 32) as u32;
+    let hr = if end {
+        immediate7(head, id, 5, 0, 0, 0, 0, 0, 0, 0, low, high, size as u32)
+    } else if draw {
+        prepare7(head, id, op, a, if vb { b } else { fvf }, start, vertices, y, flags,
+            vl, vh, vr, il, ih, ir, low, high, size as u32)
+    } else { clear7(head, id, a, b, c, x, y, vl, vh, vr, low, high, size as u32) };
+    if hr != OK { return hr; }
+    if draw { prepare_old7(head, row, fvf, flags); }
+    frozen7(head, row, slot, port, texture, 0, draw, resident, out);
+    output(out, 1, length as u32);
+    OK
+}
+
+// One engine producer. A slot owns a private value packet and a bitmap of the object
+// rows whose numbers cannot be recycled. Guest counts and storage can die independently.
+const QUEUE_LIMIT: u32 = 64;
+const Q_STRIDE: u32 = 3;
+const Q_COUNT: u32 = 4;
+const Q_EPOCH: u32 = 5;
+const Q_SENT: u32 = 6;
+const Q_DONE: u32 = 7;
+const Q_RESULT: u32 = 8;
+const Q_VALUE: u32 = 9;
+const Q_HIGH: u32 = 10;
+const Q_ROWS: u32 = 11;
+const Q_BITS: u32 = 10;
+const Q_DD: u32 = Q_BITS + OBJECTS / 32;
+const Q_ROW: u32 = Q_DD + OBJECTS / 32;
+// A DD row is cleared on final Release. Preserve its exact generation independently.
+const Q_GENERATIONS: u32 = Q_ROWS + Q_ROW * QUEUE_LIMIT;
+const QUEUE_WORDS: u32 = Q_GENERATIONS + 2 * OBJECTS;
+const RECEIPT_WORDS: u32 = 48;
+const RECEIPT_BYTES: u32 = RECEIPT_WORDS * 4;
+const RECEIPT_MAGIC: u32 = 0x4452_0001;
+
+unsafe fn inbox(head: u32) -> u32 { objects(head) + RECEIPTS }
+
+unsafe fn q_slot(q: u32, sequence: u32) -> u32 {
+    q + Q_ROWS + ((sequence - 1) % get(q + Q_COUNT).max(1)) * Q_ROW
+}
+
+unsafe fn q_address(q: u32, sequence: u32) -> u64 {
+    pair(q) + u64::from(((sequence - 1) % get(q + Q_COUNT).max(1)) * get(q + Q_STRIDE))
+}
+
+unsafe fn queue_valid(head: u32) -> bool {
+    let q = inbox(head);
+    let count = get(q + Q_COUNT);
+    if count == 0 { return get(q + Q_EPOCH) == 0 && get(q + Q_SENT) == 0 && get(q + Q_DONE) == 0; }
+    let stride = get(q + Q_STRIDE);
+    let sent = get(q + Q_SENT);
+    let done = get(q + Q_DONE);
+    let len = get(q + SPAN);
+    let base = pair(q);
+    if count > QUEUE_LIMIT || stride <= RECEIPT_BYTES || stride > MAX_SPAN / count
+        || len != count * stride || done > sent || sent - done > count || get(q + Q_EPOCH) == 0
+        || base == 0 || base.saturating_add(u64::from(len)) > memory_bytes()
+        || overlaps(base, len, u64::from(head) * 4, get(head + WORDS) * 4) { return false; }
+    let index = objects(head) + RANGES;
+    let pos = lower_bound(index, base);
+    if pos >= index + 1 + get(index) * 4 || pair(pos) != base || get(pos + 2) != len
+        || get(pos + 3) != 0 { return false; }
+    for k in done..sent {
+        let slot = q_slot(q, k + 1);
+        if get(slot) != k + 1 || get(slot + 1) == 0 || get(slot + 2) > stride
+            || get(slot + 2) < RECEIPT_BYTES + 8 || !(1..=14).contains(&get(slot + 3)) {
+            return false;
+        }
+    }
+    true
+}
+
+unsafe fn in_flight(head: u32, n: u32, device: bool) -> bool {
+    if n == 0 { return false; }
+    let q = inbox(head);
+    for k in get(q + Q_DONE)..get(q + Q_SENT) {
+        let slot = q_slot(q, k + 1);
+        if device {
+            if get(slot + 1) == n { return true; }
+        } else if get(slot + Q_BITS + (n & (OBJECTS - 1)) / 32) & (1 << (n & 31)) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn retain_number(head: u32, slot: u32, n: u32) {
+    if n == 0 { return; }
+    let index = (n & (OBJECTS - 1)) + u32::from(n < OBJECT_BIT) * OBJECTS;
+    put(inbox(head) + Q_GENERATIONS + index, n);
+    let cell = slot + Q_BITS + index / 32;
+    put(cell, get(cell) | (1 << (n & 31)));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn receipt_bytes(count: u32, payload: u32) -> u32 {
+    if count == 0 || count > QUEUE_LIMIT || payload == 0
+        || payload > MAX_SPAN / count - RECEIPT_BYTES { return 0; }
+    count * (payload + RECEIPT_BYTES)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn receipts(
+    head: u32, epoch: u32, count: u32, payload: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let q = inbox(head);
+    let bytes = receipt_bytes(count, payload);
+    if bytes == 0 || epoch == 0 || get(q + Q_EPOCH) != 0
+        || get(objects(head) + RANGES) == OBJECTS { return INVALID; }
+    let hr = check_bytes(head, address(lo, hi), ready, bytes);
+    if hr != OK { return hr; }
+    put(q, lo);
+    put(q + 1, hi);
+    put(q + SPAN, bytes);
+    put(q + Q_STRIDE, payload + RECEIPT_BYTES);
+    put(q + Q_COUNT, count);
+    put(q + Q_EPOCH, epoch);
+    insert_range(head, q, 0);
+    OK
+}
+
+// Complete an Issue through the same query state as the immediate entry. Reissuing
+// or releasing it while in flight invalidates just its result, never a later query.
+unsafe fn issue_packet(
+    head: u32, id: u32, number: u32, flags: u32, out: u64, ready: u32,
+) -> u32 {
+    let hr = check(head, out, ready, 6);
+    if hr != OK { return hr; }
+    let hr = query9(head, id, number, 6, flags, 0, 0, 0, 0);
+    if hr != OK { return hr; }
+    let entry = object_row(head, number);
+    output(out, 0, number);
+    output(out, 1, 24);
+    output(out, 2, get(entry + FORMAT));
+    output(out, 3, flags);
+    answer(out + 16, entry + DETAIL, 2);
+    OK
+}
+
+unsafe fn pin_packet7(head: u32, slot: u32, at: u64) {
+    let mut image = at + u64::from((20 + input(at, 5)) * 4);
+    for _ in 0..input(at, 6) {
+        let n = input(image, 0);
+        if input(at, 19) != 7 && old_entry(head, n, LAMP7) != 0 {
+            retain_number(head, slot, n);
+        }
+        image += u64::from(LIGHT_ROW * 4);
+    }
+    for _ in 0..input(at, 7) {
+        retain_number(head, slot, input(image, 0));
+        retain_number(head, slot, input(image, 16));
+        retain_number(head, slot, input(image, 18));
+        retain_number(head, slot, input(image, 19));
+        image = at + u64::from(input(image, 2) + input(image, 4));
+    }
+}
+
+unsafe fn pin_packet89(head: u32, slot: u32, at: u64, kind: u32) {
+    let count = if kind == 2 { 1 } else if kind == 3 { 2 } else { input(at, 20) };
+    let mut item = at + if kind == 2 { 24 } else if kind == 3 { 80 }
+        else { u64::from(input(at, 21) + input(at, 22) + input(at, 23)) };
+    for _ in 0..count {
+        retain_number(head, slot, input(item, 1));
+        item += u64::from(input(item, 0));
+    }
+}
+
+// The staging span is ordinary guest scratch, disjoint from all retained slots.
+// The original encoders own both validation and effects. No parsing of caller packets.
+#[no_mangle]
+pub unsafe extern "C" fn submit(
+    head: u32, epoch: u32, sequence: u32, id: u32, kind: u32, slot: u32,
+    a: u32, b: u32, c: u32, x: u32, y: u32, z: u32, stride: u32, format: u32, current: u32,
+    vl: u32, vh: u32, vr: u32, il: u32, ih: u32, ir: u32, resident: u32,
+    lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let q = inbox(head);
+    if epoch == 0 || epoch != get(q + Q_EPOCH) || sequence == 0
+        || sequence - 1 != get(q + Q_SENT) { return INVALID; }
+    if sequence - 1 - get(q + Q_DONE) == get(q + Q_COUNT) { return OUT_OF_MEMORY; }
+    let stage = address(lo, hi);
+    if stage == 0 { return INVALID; }
+    let room = ready.min(get(q + Q_STRIDE) - RECEIPT_BYTES);
+    let old = matches!(kind, 5 | 6 | 11);
+    let row = if kind == 8 {
+        if id == 0 || direct_draw::root_of(linked7(head), a) != id { return BAD7; }
+        head
+    } else if old { device7(head, id) } else { find(head, id, false, false).unwrap_or(0) };
+    if row == 0 { return INVALID; }
+    let version = if kind == 8 { 0 } else if old { get(row + BEHAVIOUR) }
+        else { get(row + VERSION) };
+    let root = if kind == 8 { id } else { get(row + ROOT_ID) };
+    let result = match kind {
+        1 => queue_record89(head, id, slot, a, b, c, x, y, z, stride, format, current,
+            vl, vh, vr, il, ih, ir, resident, lo, hi, room, true),
+        2 if slot != 0 => queue_upload89(head, id, a, slot, b, resident, lo, hi, room, true),
+        3 if slot == 34 => queue_stretch9(head, id, a, b, c, x, y, z, stride, vl, vh, vr,
+            il, ih, ir, resident, resident, lo, hi, room, true),
+        4 if version == 9 && slot == 6 => issue_packet(head, id, a, b, stage, room),
+        5 => complete_inner7(head, id, format, slot, a, b, c, x, y, z, vl, vh, vr, il, ih, ir,
+            resident, lo, hi, room, true),
+        6 => viewport_clear7(head, id, a, slot, b, c, x, y, z, vl, vh, vr, resident, lo, hi, room),
+        7 => request_pixels(head, row, slot, a, b, c, x, stage, room),
+        8 => picture_packet(head, a, b, resident, stage, room),
+        9 => host_packet(head, row, slot, a, b, c, x, y, address(vl, vh), vr, resident,
+            stage, room),
+        10 if slot == 2 => release_packet(head, row, a, stage, room),
+        11 if matches!(slot, 5 | 6 | 43) => load_packet7(head, slot, a, b, c, x,
+            address(vl, vh), vr, address(il, ih), ir, resident, stage, room),
+        12 | 13 => write_packet89(head, row, kind == 13, slot, a, b, c, x, y, z, stride,
+            vl, vh, vr, il, ih, ir, resident, stage, room),
+        14 => binding_packet(head, row, slot, a, b, c, x, y, z, stage, room),
+        _ => return UNSUPPORTED,
+    };
+    if result == NO_PACKET || (result == OK && kind == 6 && (b == 0 || address(vl, vh) == 0)) {
+        return OK;
+    }
+    if !matches!(result, OK | PARTIAL7 | 0x0876_0878) { return result; }
+    let hr = if matches!(kind, 9 | 10) { input(stage, 2) }
+        else if result == PARTIAL7 { BAD7 } else { result };
+    let table = if kind == 5 && format != 0 { format } else { version };
+    let execute = kind == 5 && table == 1;
+    let size = input(stage, u32::from(!execute));
+    let bytes = size + RECEIPT_BYTES;
+    let record = q_slot(q, sequence);
+    let out = q_address(q, sequence);
+    clear(record, Q_ROW);
+    put(record, sequence);
+    put(record + 1, id);
+    put(record + 2, bytes);
+    put(record + 3, kind);
+    put(record + 4, root);
+    if old || kind == 8 { retain_number(head, record, root); }
+    write_bytes(out as *mut u8, 0, RECEIPT_BYTES as usize);
+    output(out, 0, RECEIPT_MAGIC);
+    output(out, 1, bytes);
+    output(out, 2, epoch);
+    output(out, 3, sequence);
+    output(out, 4, id);
+    output(out, 5, version);
+    output(out, 6, root);
+    output(out, 7, kind);
+    output(out, 8, slot);
+    output(out, 9, hr);
+    output(out, 10, RECEIPT_BYTES);
+    output(out, 11, a);
+    output(out, 17, table);
+    if kind <= 3 {
+        pin_packet89(head, record, stage, kind);
+        if kind == 1 {
+            let start = stage + u64::from((PACKET_HEADER + 15) * 4);
+            for k in DECL..CELLS { retain_number(head, record, input(start, k)); }
+        }
+        if kind == 1 && matches!(slot, 3 | 15 | 17 | 121) {
+            let chain = if slot == 3 { a } else { get(row + CHAIN) };
+            let own = chain == get(row + CHAIN);
+            let entry = object_row(head, chain);
+            let count = if own { get(row + PARAMETERS + 3) } else { get(entry + DETAIL) };
+            let list = if own { row + BACK } else { chain_buffers(head, entry) };
+            retain_number(head, record, chain);
+            output(out, 12, chain);
+            output(out, 13, get(entry + DETAIL + u32::from(!own)));
+            output(out, 14, u32::from(own && count > 1));
+            output(out, 15, count);
+            output(out, 16, current);
+            answer(out + 72, list, count);
+            for k in 0..count { retain_number(head, record, get(list + k)); }
+        }
+    } else if kind == 14 {
+        for k in 0..input(stage, 3) {
+            retain_number(head, record, input(stage, 10 + k * 8));
+            retain_number(head, record, input(stage, 11 + k * 8));
+        }
+    } else if kind == 12 || kind == 13 {
+        retain_number(head, record, input(stage, 3));
+        if kind == 12 && matches!(slot, 74 | 85) {
+            retain_number(head, record, y);
+            retain_number(head, record, get(row + LIVE + DECL));
+            for k in 0..STREAMS {
+                retain_number(head, record, get(row + LIVE + SOURCES + k));
+            }
+        } else if kind == 12 && slot != 35 {
+            retain_number(head, record, a);
+        }
+    } else if kind == 11 {
+        retain_number(head, record, a);
+        retain_number(head, record, b);
+        let mut offset = 24;
+        while offset < size {
+            let at = stage + u64::from(offset);
+            retain_number(head, record, input(at, 0));
+            retain_number(head, record, input(at, 16));
+            retain_number(head, record, input(at, 19));
+            offset = input(at, 2) + input(at, 4);
+        }
+    } else if kind == 7 {
+        retain_number(head, record, a);
+        retain_number(head, record, input(stage, 6));
+        retain_number(head, record, input(stage, 10));
+        for k in 0..5 { put(record + 5 + k, input(stage, 2 + k)); }
+    } else if kind == 8 {
+        retain_number(head, record, a);
+        retain_number(head, record, input(stage + 8, 16));
+        retain_number(head, record, input(stage + 8, 18));
+        retain_number(head, record, input(stage + 8, 19));
+    } else if kind == 9 {
+        if slot == 10 { retain_number(head, record, c); }
+    } else if kind == 10 {
+        retain_number(head, record, a);
+        for k in 0..input(stage, 7) { retain_number(head, record, input(stage, 8 + k)); }
+    } else if kind == 4 {
+        put(record + 5, a);
+        put(record + 6, input(stage, 5));
+        put(record + 7, input(stage, 4));
+        retain_number(head, record, a);
+        output(out, 12, input(stage, 5));
+        output(out, 13, input(stage, 4));
+    } else if execute {
+        retain_number(head, record, a);
+        if b >= OBJECT_BIT { retain_number(head, record, b); }
+        let mut at = stage + 16 + u64::from(input(stage, 3) * 32);
+        for _ in 0..input(stage, 2) {
+            pin_packet7(head, record, at);
+            at += u64::from(input(at, 1));
+        }
+    } else {
+        let viewport = if kind == 6 { a } else { get(row + LIVE + PORT_ID7) };
+        if viewport >= OBJECT_BIT { retain_number(head, record, viewport); }
+        if kind == 5 && ((table == 7 && matches!(slot, 31 | 32))
+            || (table == 3 && matches!(slot, 34 | 35))) {
+            retain_number(head, record, b);
+            retain_number(head, record, get(object_row(head, b) + DETAIL));
+        }
+        pin_packet7(head, record, stage);
+    }
+    copy_nonoverlapping(stage as *const u8, (out + u64::from(RECEIPT_BYTES)) as *mut u8,
+        size as usize);
+    put(q + Q_SENT, sequence);
+    hr
+}
+
+unsafe fn matches_receipt(head: u32, q: u32, slot: u32, seq: u32, id: u32) -> bool {
+    if get(slot + 1) != id { return false; }
+    if get(slot + 3) != 8 {
+        let index = (id - 1) & (generation(head) - 1);
+        if index >= get(head + DEVICES)
+            || get(first(head, false) + index * DEVICE_WORDS) != id { return false; }
+    }
+    for k in 0..(2 * OBJECTS / 32) {
+        let mut bits = get(slot + Q_BITS + k);
+        while bits != 0 {
+            let index = k * 32 + bits.trailing_zeros();
+            let n = get(q + Q_GENERATIONS + index);
+            if n == 0 || n % OBJECTS != index % OBJECTS
+                || (n < OBJECT_BIT) != (index >= OBJECTS) { return false; }
+            if index < OBJECTS {
+                if get(object_row(head, n)) != n { return false; }
+            } else if !direct_draw::generation_held(linked7(head), n) { return false; }
+            bits &= bits - 1;
+        }
+    }
+    let at = q_address(q, seq);
+    input(at, 0) == RECEIPT_MAGIC && input(at, 1) == get(slot + 2)
+        && input(at, 2) == get(q + Q_EPOCH) && input(at, 3) == seq && input(at, 4) == id
+        && input(at, 6) == get(slot + 4) && input(at, 7) == get(slot + 3)
+        && input(at, 10) == RECEIPT_BYTES
+}
+
+// Each outstanding slot owns one hold per distinct number. Device and parent IDs
+// are in the fixed envelope. The list survives retirement of the original objects.
+#[no_mangle]
+pub unsafe extern "C" fn retained(
+    head: u32, epoch: u32, sequence: u32, id: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let q = inbox(head);
+    if epoch == 0 || get(q + Q_EPOCH) != epoch || sequence <= get(q + Q_DONE)
+        || sequence > get(q + Q_SENT) { return INVALID; }
+    let slot = q_slot(q, sequence);
+    if !matches_receipt(head, q, slot, sequence, id) { return INVALID; }
+    let out = address(lo, hi);
+    let mut count = 0;
+    for pass in 0..2 {
+        count = 0;
+        for i in 0..(2 * OBJECTS / 32) {
+            let mut bits = get(slot + Q_BITS + i);
+            while bits != 0 {
+                let index = 32 * i + bits.trailing_zeros();
+                let n = get(q + Q_GENERATIONS + index);
+                count += 1;
+                if pass != 0 { output(out, count, n); }
+                bits &= bits - 1;
+            }
+        }
+        if pass == 0 {
+            let hr = packet_space(head, out, ready, u64::from((count + 1) * 4));
+            if hr != OK { return hr; }
+        }
+    }
+    output(out, 0, count);
+    OK
+}
+
+// Requests can inspect any outstanding sequence. Completion always consumes the oldest.
+// Sequence zero reads the producer and completion cursors and the last numeric reply.
+#[no_mangle]
+pub unsafe extern "C" fn receipt(
+    head: u32, epoch: u32, sequence: u32, id: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let q = inbox(head);
+    if epoch == 0 || get(q + Q_EPOCH) != epoch { return INVALID; }
+    let out = address(lo, hi);
+    if sequence == 0 {
+        let hr = check(head, out, ready, 6);
+        if hr != OK { return hr; }
+        answer(out, q + Q_EPOCH, 6);
+        return OK;
+    }
+    if sequence <= get(q + Q_DONE) || sequence > get(q + Q_SENT) { return INVALID; }
+    let record = q_slot(q, sequence);
+    if !matches_receipt(head, q, record, sequence, id) { return INVALID; }
+    let size = get(record + 2);
+    let hr = packet_space(head, out, ready, u64::from(size));
+    if hr != OK { return hr; }
+    copy_nonoverlapping(q_address(q, sequence) as *const u8, out as *mut u8, size as usize);
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn confirm(
+    head: u32, epoch: u32, sequence: u32, id: u32, result: u32, low: u32, high: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let q = inbox(head);
+    if epoch == 0 || get(q + Q_EPOCH) != epoch || sequence == 0
+        || sequence - 1 != get(q + Q_DONE) || sequence > get(q + Q_SENT) { return INVALID; }
+    let record = q_slot(q, sequence);
+    if !matches_receipt(head, q, record, sequence, id) { return INVALID; }
+    let at = q_address(q, sequence);
+    if get(record + 3) == 7 && result == OK { return INVALID; }
+    if get(record + 3) == 4 && get(record + 7) == WAITING && result == OK {
+        let n = get(record + 5);
+        if input(at, 11) != n || input(at, 12) != get(record + 6) { return INVALID; }
+        let entry = object_row(head, n);
+        if get(entry) != n { return INVALID; }
+        if get(entry + ACTIVE) != 0 && get(entry + DETAIL + 1) == input(at, 12)
+            && get(entry + DETAIL) == WAITING {
+            let hr = counted9(head, id, n, input(at, 12), low, high);
+            if hr != OK { return hr; }
+        }
+    }
+    finish_receipt(q, record, sequence, result, low, high);
+    OK
+}
+
+unsafe fn finish_receipt(
+    q: u32, record: u32, sequence: u32, result: u32, low: u32, high: u32,
+) {
+    put(q + Q_RESULT, result);
+    put(q + Q_VALUE, low);
+    put(q + Q_HIGH, high);
+    clear(record, Q_ROW);
+    put(q + Q_DONE, sequence);
+}
+
+unsafe fn dd_queued(head: u32, index: u32) -> bool {
+    if head == 0 { return false; }
+    let q = inbox(head);
+    for k in get(q + Q_DONE)..get(q + Q_SENT) {
+        let slot = q_slot(q, k + 1);
+        if get(slot + Q_DD + index / 32) & (1 << (index & 31)) != 0 { return true; }
+    }
+    false
+}
+
+unsafe fn root_queued(head: u32, root: u32) -> bool {
+    let q = inbox(head);
+    for k in get(q + Q_DONE)..get(q + Q_SENT) {
+        let record = q_slot(q, k + 1);
+        if get(record + 4) == root { return true; }
+    }
+    false
+}
+
+unsafe fn picture_packet(
+    head: u32, n: u32, epoch: u32, resident: u32, out: u64, ready: u32,
+) -> u32 {
+    let h = linked7(head);
+    let bytes = direct_draw::frozen_image(h, n, resident, 0, 8);
+    if bytes > MAX_SPAN { return bytes; }
+    if epoch != direct_draw::image_epoch(h, n) { return BAD7; }
+    let hr = span7(head, out, ready, bytes);
+    if hr != OK { return hr; }
+    output(out, 0, 0x4444_0003);
+    output(out, 1, bytes);
+    direct_draw::frozen_image(h, n, resident, out, 8);
+    OK
+}
+
+unsafe fn request_pixels(
+    head: u32, row: u32, slot: u32, n: u32, face: u32, level: u32, chain: u32,
+    out: u64, ready: u32,
+) -> u32 {
+    let eight = get(row + VERSION) == 8;
+    if !(if eight { slot == 30 } else { matches!(slot, 33 | 4) }) { return UNSUPPORTED; }
+    if !valid_surfaces(head, row) { return INVALID; }
+    let selected = if slot == 4 { chain } else { get(row + CHAIN) };
+    let own = selected == get(row + CHAIN);
+    let owner = object_row(head, selected);
+    if (slot != 4 && chain != 0) || (!own && (!object_valid(head, row, selected, false)
+        || get(owner + KIND) != CHAIN8 || !children8(head, row, owner))) { return INVALID; }
+    let entry = resource_entry(head, row, n);
+    if entry == 0 || get(entry + POOL) != 2 || get(entry + FORMAT) != 21
+        || !matches!(get(entry + KIND), SURFACE | TEXTURE | CUBE)
+        || !present(body(head, entry), get(entry + KIND), face, level)
+        || item_ready(head, entry, MAX_SPAN) != OK { return INVALID; }
+    let hr = check(head, out, ready, 11);
+    if hr != OK { return hr; }
+    output(out, 0, slot);
+    output(out, 1, 44);
+    output(out, 2, n);
+    output(out, 3, face);
+    output(out, 4, level);
+    output(out, 5, get(entry + REVISION));
+    output(out, 6, selected);
+    output(out, 7, get(owner + DETAIL + u32::from(!own)));
+    output(out, 8, view_size(head, entry, level, 0));
+    output(out, 9, view_size(head, entry, level, 1));
+    output(out, 10, if own { 0 } else { get(chain_buffers(head, owner)) });
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn confirm_pixels(
+    head: u32, epoch: u32, sequence: u32, id: u32, width: u32, height: u32,
+    lo: u32, hi: u32, ready: u32, resident: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let q = inbox(head);
+    if epoch == 0 || get(q + Q_EPOCH) != epoch || sequence == 0
+        || sequence - 1 != get(q + Q_DONE) || sequence > get(q + Q_SENT) { return INVALID; }
+    let record = q_slot(q, sequence);
+    if get(record + 3) != 7 || !matches_receipt(head, q, record, sequence, id) { return INVALID; }
+    let Some(row) = find(head, id, false, false) else { return INVALID };
+    let n = get(record + 5);
+    let entry = resource_entry(head, row, n);
+    if entry == 0 || get(entry + REVISION) != get(record + 8)
+        || item_ready(head, entry, MAX_SPAN) != OK { return INVALID; }
+    let hr = front_pixels(head, id, n, get(record + 6), get(record + 7),
+        lo, hi, width, height, ready, resident);
+    if hr != OK { return hr; }
+    finish_receipt(q, record, sequence, OK, width, height);
+    OK
+}
+
+unsafe fn host_packet(
+    head: u32, row: u32, slot: u32, a: u32, b: u32, c: u32, x: u32, y: u32,
+    at: u64, length: u32, resident: u32, out: u64, ready: u32,
+) -> u32 {
+    let eight = get(row + VERSION) == 8;
+    let gamma = slot == if eight { 18 } else { 21 };
+    let mut entry = 0;
+    let mut bytes = 32;
+    if gamma {
+        let hr = check(head, at, length, 384);
+        if hr != OK { return hr; }
+        bytes += 1536;
+        if overlaps(at, 1536, out, bytes) { return INVALID; }
+    } else if slot == 10 {
+        if c == 0 || !view_fits(head, row, 5, c, x, y) { return INVALID; }
+        entry = object_row(head, c);
+        let hr = item_ready(head, entry, resident);
+        if hr != OK { return hr; }
+        let total = 32 + item_bytes(head, entry);
+        if total > u64::from(MAX_SPAN) { return OUT_OF_MEMORY; }
+        bytes = total as u32;
+    } else if !matches!(slot, 11 | 12) && !(slot == 124 && get(row + EX) != 0) {
+        return UNSUPPORTED;
+    }
+    let hr = check_bytes(head, out, ready, bytes);
+    if hr != OK { return hr; }
+    if slot == 11 {
+        if c > 1 || !valid_surfaces(head, row) { return INVALID; }
+        if get(row + CURSOR) == 0 || (c != 0 && a == x && b == y) { return NO_PACKET; }
+    }
+    let arg = if gamma { at } else { out + 12 };
+    let reply = state_slots(head, get(row), row, if gamma { 21 } else { slot }, a, b, c,
+        x, y, arg as u32, (arg >> 32) as u32, if gamma { length } else { 8 }, 0, 0, 0);
+    if reply != OK && !(slot == 12 && reply == 1) { return reply; }
+    output(out, 0, slot);
+    output(out, 1, bytes);
+    output(out, 2, reply);
+    output(out, 3, if slot == 12 { get(row + SHOWN) } else { a });
+    output(out, 4, b);
+    output(out, 5, c);
+    output(out, 6, x);
+    output(out, 7, y);
+    if gamma { answer(out + 32, row + RAMP, 384); }
+    if entry != 0 { write_item(head, row, entry, out, 32); }
+    OK
+}
+
+// A resource's public reference can be released before its last draw plays. The
+// packet's zero-count bit alone does not mean destruction while a binding exists.
+unsafe fn release_packet(head: u32, row: u32, n: u32, out: u64, ready: u32) -> u32 {
+    if n == 0 {
+        if get(row + REFS) == 0 || !valid_surfaces(head, row) || !can_release(head, row, 0) {
+            return INVALID;
+        }
+        let count = get(row + PARAMETERS + 3);
+        let depth = get(row + AUTO_Z);
+        let children = count + 1 + u32::from(depth != 0);
+        let hr = check(head, out, ready, 8 + children);
+        if hr != OK { return hr; }
+        output(out, 0, 0);
+        output(out, 1, (8 + children) * 4);
+        output(out, 3, 0);
+        output(out, 4, 0);
+        output(out, 6, 0);
+        output(out, 7, children);
+        answer(out + 32, row + CHAIN, 1 + count);
+        if depth != 0 { output(out, 9 + count, depth); }
+        output(out, 2, device_release(head, row));
+        output(out, 5, get(row + ACTIVE));
+        return OK;
+    }
+    let entry = object_row(head, n);
+    if !object_valid(head, row, n, false) || get(entry + REFS) == 0
+        || matches!(get(entry + KIND), VS8 | PS8 | PRIVATE) { return INVALID; }
+    let kind = get(entry + KIND);
+    if kind == CHAIN8 && !children8(head, row, entry) { return INVALID; }
+    let count = if kind == CHAIN8 { get(entry + DETAIL) } else { 0 };
+    let hr = check(head, out, ready, 8 + count);
+    if hr != OK { return hr; }
+    let left = get(entry + REFS) - 1;
+    let share = get(entry + SHARE);
+    if left == 0 && !can_release(head, row, 0) { return INVALID; }
+    if count != 0 { answer(out + 32, chain_buffers(head, entry), count); }
+    let result = object(head, get(row), n, 2, 0, 0, 0, 0, 0, 0);
+    if result != left { return result; }
+    output(out, 0, n);
+    output(out, 1, 32 + 4 * count);
+    output(out, 2, result);
+    output(out, 3, kind);
+    output(out, 4, get(entry + HELD));
+    output(out, 5, get(entry + ACTIVE));
+    output(out, 6, share);
+    output(out, 7, count);
+    OK
+}
+
+// IDirect3DDevice7::Load and the two texture tables. A receipt contains the
+// resulting destination chain, including any inherited palette and source key.
+unsafe fn load_packet7(
+    head: u32, slot: u32, dst: u32, src: u32, dst_epoch: u32, src_epoch: u32,
+    point: u64, pr: u32, rect: u64, rr: u32, resident: u32, out: u64, ready: u32,
+) -> u32 {
+    let h = linked7(head);
+    if dst >= OBJECT_BIT || src >= OBJECT_BIT || !valid_image7(head, dst)
+        || !valid_image7(head, src) || direct_draw::image_epoch(h, dst) != dst_epoch
+        || direct_draw::image_epoch(h, src) != src_epoch { return BAD7; }
+    let keep = slot != 43;
+    if keep && (point != 0 || rect != 0) { return BAD7; }
+    if keep && shape7(head, src, 4) & 1 != 0 && shape7(head, dst, 4) & 1 == 0 {
+        return DD7 + 572;
+    }
+    let a = if point == 0 { OK } else { span7(head, point, pr, 8) };
+    let b = if rect == 0 { OK } else { span7(head, rect, rr, 16) };
+    if a == BAD7 || b == BAD7 || (point != 0 && rect != 0 && overlaps(point, 8, rect, 16)) {
+        return BAD7;
+    }
+    if a != OK { return a; }
+    if b != OK { return b; }
+    let hr = texture7(head, dst, src, point, rect, keep, false);
+    if hr != OK { return hr; }
+    let reads = frozen_chain7(head, src, resident, 0, 0);
+    if reads > MAX_SPAN { return reads; }
+    let size = frozen_chain7(head, dst, resident, 0, 24);
+    if size > MAX_SPAN { return size; }
+    if (point != 0 && overlaps(out, size, point, 8))
+        || (rect != 0 && overlaps(out, size, rect, 16)) { return BAD7; }
+    let hr = span7(head, out, ready, size);
+    if hr != OK { return hr; }
+    texture7(head, dst, src, point, rect, keep, true);
+    output(out, 0, 0x4444_0004);
+    output(out, 1, size);
+    output(out, 2, dst);
+    output(out, 3, src);
+    output(out, 4, dst_epoch);
+    output(out, 5, src_epoch);
+    frozen_chain7(head, dst, resident, out, 24);
+    OK
+}
+
+// CPU writes publish the resulting allocation. ProcessVertices can use the packet
+// itself for its temporary overlapping stream. Nothing in that stream escapes.
+unsafe fn write_packet89(
+    head: u32, row: u32, unlock: bool, slot: u32, a: u32, b: u32, c: u32, x: u32,
+    y: u32, z: u32, count: u32, vl: u32, vh: u32, vr: u32, il: u32, ih: u32, ir: u32,
+    resident: u32, out: u64, ready: u32,
+) -> u32 {
+    let eight = get(row + VERSION) == 8;
+    let id = get(row);
+    let fill = !unlock && !eight && slot == 35;
+    let cpu = !unlock && slot == if eight { 74 } else { 85 };
+    let number = if unlock || fill { a } else { x };
+    let entry = resource_entry(head, row, number);
+    if entry == 0 { return INVALID; }
+    let kind = get(entry + KIND);
+    let meta = body(head, entry);
+    let before = get(entry + REVISION);
+    if unlock {
+        if y != before || x > 1 || get(entry + DC_HANDLE) != 0 { return INVALID; }
+        if kind >= VERTEX_BUFFER {
+            if slot != 12 || x | b | c != 0 { return INVALID; }
+            if get(meta + NESTING) != 1 || get(meta + FLAGS) & READ_ONLY != 0 {
+                let hr = payload(head, id, a, slot, 0, 0, 0, 0, 0, 0, 0, 0, 0, resident, 0, 0);
+                return if hr == OK { NO_PACKET } else { hr };
+            }
+        } else {
+            if !present(meta, kind, b, c) || (kind == SURFACE && x != 0) { return INVALID; }
+            let surface = kind == SURFACE || x != 0;
+            let expected = if surface {
+                if eight || kind == VOLUME { 10 } else { 14 }
+            } else if eight { 17 } else { 20 };
+            if slot != expected { return INVALID; }
+            for f in 0..faces(kind) {
+                for l in 0..get(meta + LEVELS) {
+                    if (f != b || l != c) && get(lock_row(meta, f, l)) != 0 { return INVALID; }
+                }
+            }
+        }
+        if resident < get(meta + SPAN) { return NEED_BYTES | get(meta + SPAN); }
+    } else {
+        let hr = item_ready(head, entry, resident);
+        if hr != OK { return hr; }
+    }
+    let bytes = 48 + item_bytes(head, entry);
+    let hr = packet_space(head, out, ready, bytes);
+    if hr != OK { return hr; }
+    let v = address(vl, vh);
+    let i = address(il, ih);
+    let size = bytes as u32;
+    let hr = if unlock {
+        payload(head, id, a, slot, b, c, 0, 0, 0, 0, 0, 0, 0, resident, x, 0)
+    } else if cpu {
+        process_vertices(head, id, a, b, c, x, y, z, resident, resident,
+            out as u32, (out >> 32) as u32, size)
+    } else if fill {
+        if v != 0 && overlaps(v, 16, out, size) { return INVALID; }
+        color_fill(head, id, a, b, c, x, vl, vh, vr, resident)
+    } else if slot == if eight { 29 } else { 31 } {
+        update_texture(head, id, a, x, resident, resident)
+    } else if eight && slot == 28 {
+        if count > MAX_SPAN / 16 || (count != 0 && (overlaps(v, count * 16, out, size)
+            || overlaps(i, count * 8, out, size))) { return INVALID; }
+        copy_blocks8(head, id, a, b, c, x, y, z, count, vl, vh, vr, il, ih, ir, resident, resident)
+    } else if !eight && slot == 30 {
+        if v != 0 {
+            if overlaps(v, 16, out, size) { return INVALID; }
+            let hr = check(head, v, vr, 4);
+            if hr != OK { return hr; }
+        }
+        if i != 0 {
+            if overlaps(i, 8, out, size) { return INVALID; }
+            let hr = check(head, i, ir, 2);
+            if hr != OK { return hr; }
+        }
+        update_surface(head, id, a, b, c, x, y, z, vl, vh, il, ih, 24, resident, resident)
+    } else if !eight && slot == 32 {
+        target_data(head, id, a, b, c, x, y, z, resident, resident)
+    } else { return UNSUPPORTED };
+    if hr != OK { return hr; }
+    if (unlock && get(entry + REVISION) == before) || (cpu && c == 0) { return NO_PACKET; }
+    output(out, 0, 0x4439_0002);
+    output(out, 1, size);
+    output(out, 2, slot);
+    output(out, 3, number);
+    output(out, 4, before);
+    output(out, 5, a);
+    output(out, 6, b);
+    output(out, 7, c);
+    output(out, 8, x);
+    output(out, 9, y);
+    output(out, 10, z);
+    output(out, 11, count);
+    write_item(head, row, entry, out, 48);
+    OK
+}
+
+// Attach the public and binding counts after the setter. The old row can already
+// be retired, so read its generation before the setter and pin it on publication.
+unsafe fn binding_result(head: u32, at: u64, old: u32, new: u32) {
+    output(at, 0, old);
+    output(at, 1, new);
+    for k in 0..2 {
+        let n = if k == 0 { old } else { new };
+        let row = object_row(head, n);
+        output(at, 2 + k * 3, if n == 0 { 0 } else { get(row + REFS) });
+        output(at, 3 + k * 3, if n == 0 { 0 } else { get(row + HELD) });
+        output(at, 4 + k * 3, if n == 0 { 0 } else { get(row + ACTIVE) });
+    }
+}
+
+unsafe fn binding_packet(
+    head: u32, row: u32, slot: u32, a: u32, b: u32, c: u32, x: u32, y: u32, z: u32,
+    out: u64, ready: u32,
+) -> u32 {
+    let eight = get(row + VERSION) == 8;
+    let both = eight && slot == 31;
+    let cell = if eight {
+        match slot {
+            31 => 0,
+            61 if a < 8 => TEXTURES + a,
+            83 if a < STREAMS => SOURCES + a,
+            85 => INDICES,
+            _ => return INVALID,
+        }
+    } else {
+        match slot {
+            37 if a < 4 => 0,
+            39 => 0,
+            65 => {
+                let Some(index) = sampler_row(a) else { return INVALID };
+                TEXTURES + index
+            }
+            87 | 89 => DECL,
+            92 => VS,
+            100 if a < STREAMS => SOURCES + a,
+            104 => INDICES,
+            107 => PS,
+            _ => return INVALID,
+        }
+    };
+    let pending = cell != 0 && get(row + RECORDING) != 0;
+    let pos = if cell != 0 { row + (if pending { PENDING + MASK } else { LIVE }) + cell }
+        else if both { row + TARGETS } else if slot == 39 { row + Z_BUFFER }
+        else { row + TARGETS + 3 * a };
+    let old = if pending && !named(row + PENDING, cell) { 0 } else { get(pos) };
+    let depth = get(row + Z_BUFFER);
+    let bytes = if both { 104 } else { 72 };
+    let hr = check_bytes(head, out, ready, bytes);
+    if hr != OK { return hr; }
+    let id = get(row);
+    let hr = if eight {
+        state8(head, id, slot, a, b, c, x, y, z, 0, 0, 0, 0, 0, 0)
+    } else {
+        state9(head, id, slot, a, b, c, x, y, if slot == 100 { x } else { 0 }, 0, 0, 0, 0, 0)
+    };
+    if hr != OK { return hr; }
+    let next = if pending && !named(row + PENDING, cell) { 0 } else { get(pos) };
+    output(out, 0, slot);
+    output(out, 1, bytes);
+    output(out, 2, u32::from(pending));
+    output(out, 3, 1 + u32::from(both));
+    output(out, 4, a);
+    output(out, 5, b);
+    output(out, 6, c);
+    output(out, 7, x);
+    output(out, 8, y);
+    output(out, 9, z);
+    binding_result(head, out + 40, old, next);
+    if both { binding_result(head, out + 72, depth, get(row + Z_BUFFER)); }
     OK
 }
