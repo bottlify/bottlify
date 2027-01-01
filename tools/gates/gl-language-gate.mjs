@@ -246,6 +246,13 @@ function depthCases(){
             uniform sampler${kind}Shadow own; void main() {
             vec2 at = gl_FragCoord.xy / 16.0;
             gl_FragColor = vec4(texture(own, ${asked}), at, 1.0); }`,
+    }))).concat(['whole', 'whole, with stencils', 'by a part', 'by a list'].map(given=>({
+        name: `a comparison in a 2D array given ${given}`, seed: 5, vertex: PLAIN_VERTEX,
+        depths: { sampler: 0x8dc4, target: 0x8c1a, layers: 3, given },
+        fragment: `#version 400 compatibility
+            uniform sampler2DArrayShadow own; void main() {
+            vec2 at = gl_FragCoord.xy / 16.0;
+            gl_FragColor = vec4(texture(own, vec4(at, floor(at.x * 3.0), at.y)), at, 1.0); }`,
     })));
 }
 
@@ -409,7 +416,9 @@ function computeCases(){
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
  *     made?: boolean, tall?: number },
- *     compute?: string, written?: boolean, expected?: number[], listed?: boolean,
+ *     compute?: string,
+ *     written?: boolean, expected?: number[], listed?: boolean,
+ *     arrays?: { what: string, divided?: number, restarts?: boolean },
  *     image?: import('./gl-language-draw.mjs').ImageCase,
  *     depths?: { sampler: number, target: number, layers: number } }} Case */
 

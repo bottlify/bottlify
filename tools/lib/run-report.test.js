@@ -11,7 +11,8 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
-    describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
+    describeAccounts, describeLinks, describeAwaitedAnswers, describePageWaits,
+    describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeCodeRoom, describeBrief, describeMetCode,
@@ -787,6 +788,21 @@ test('the switches of reads are told by reason with those that came back', ()=>{
         holed: { switched: 2, returned: 1 } } }),
     'reads gone over to tested: faulted 1, came back 0; holed 2, came back 1');
     assert.match(describeReadSwitches({}), /by reason not measured$/);
+});
+
+test('the long waits for pages and what one was last refused over are told, or unmeasured', ()=>{
+    assert.equal(describePageWaits({ formChanges: 2, frameBacking: { pages: { floorStops: 5,
+        longWaits: { times: 3, ms: 3025.4, longest: { ms: 1011, wanted: 2, thread: 2, heldBy: 0 } },
+        refused: { times: 7, wanted: 4, by: 'pages', free: 4, frames: 90, cache: 10,
+            taken: 196 } } } }),
+    'waits for pages past a second: 3, 3025 ms in all, the longest 1011 ms for 2 by thread 2;'
+        + ' pages kept for the cache\'s floor 5 times; refused 7 times, last 4 by pages: free 4,'
+        + ' the frames\' 90, the cache\'s 10, of 200; code let go of as its way of reading changed:'
+        + ' 2 regions');
+    assert.match(describePageWaits({ formChanges: 0, frameBacking: { pages: { floorStops: 0,
+        longWaits: { times: 0, ms: 0, longest: null }, refused: null } } }),
+    /^waits for pages past a second: 0, 0 ms in all; .*; refused never; .*: 0 regions$/);
+    assert.match(describePageWaits({}), /not measured; .*not measured$/);
 });
 
 test('each process of a run is told with its own counts, one that said nothing with why', ()=>{

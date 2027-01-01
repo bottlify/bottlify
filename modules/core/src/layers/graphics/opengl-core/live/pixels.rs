@@ -488,6 +488,11 @@ fn depth_texel(fmt: u32, ty: u32) -> Option<(u32, u32)> {
     }
 }
 
+/// A texel's bytes and its parts', a depth's or a colour's.
+fn given_texel(fmt: u32, ty: u32) -> Result<(u32, u32), u32> {
+    depth_texel(fmt, ty).map_or_else(|| texel_layout(colour_of(fmt).0, ty), Ok)
+}
+
 #[no_mangle]
 pub extern "C" fn clear_pixel_size(fmt: u32, ty: u32) -> u32 {
     texel_layout(fmt, ty).map_or(0, |(size, _)| size)
@@ -537,7 +542,7 @@ pub(crate) unsafe fn unpack(
 pub(crate) unsafe fn volume_upload(
     s: &mut State, w: u32, h: u32, d: u32, flat: bool, fmt: u32, ty: u32, offset: u32,
 ) -> Result<(u32, Rows, u32), u32> {
-    let (pixel, align) = texel_layout(colour_of(fmt).0, ty)?;
+    let (pixel, align) = given_texel(fmt, ty)?;
     if offset != 0 && s[framebuffer::IMAGE_HERE] != 0 {
         // A list's, kept with no room between its rows.
         let stride = w * pixel;
@@ -570,7 +575,7 @@ pub(crate) unsafe fn volume_upload(
 impl Rows {
     /// What a row of so many texels takes, with no room after it.
     pub(crate) fn bytes_of(&self, w: u32, format: u32, ty: u32) -> u32 {
-        texel_layout(colour_of(format).0, ty).map_or(0, |(pixel, _)| pixel * w)
+        given_texel(format, ty).map_or(0, |(pixel, _)| pixel * w)
     }
 }
 

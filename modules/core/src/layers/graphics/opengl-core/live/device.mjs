@@ -17,11 +17,13 @@ const compare = ['never', 'less', 'equal', 'less-equal',
     'greater', 'not-equal', 'greater-equal', 'always'];
 const blendFactors = ['zero', 'one', 'src', 'one-minus-src', 'src-alpha', 'one-minus-src-alpha',
     'dst-alpha', 'one-minus-dst-alpha', 'dst', 'one-minus-dst', 'src-alpha-saturated', 'constant',
-    'one-minus-constant'];
+    'one-minus-constant', 'src1', 'one-minus-src1', 'src1-alpha', 'one-minus-src1-alpha'];
 const blendOps = [null, 'add', 'min', 'max', 'subtract', 'reverse-subtract'];
-/** @param {number} factors @param {number} op */
+/** Bits 8 and 9 of a lone target's: a factor's fifth (`renderer.rs` factors).
+ * @param {number} factors @param {number} op */
 const component = (factors, op)=>({
-    srcFactor: blendFactors[factors & 15], dstFactor: blendFactors[factors>>>4 & 15],
+    srcFactor: blendFactors[factors & 15 | factors >>> 4 & 16],
+    dstFactor: blendFactors[factors >>> 4 & 15 | factors >>> 5 & 16],
     operation: blendOps[op & 7],
 });
 /** @type {any} */
@@ -224,7 +226,8 @@ export function createDevice(services, s, f, wasm, holder){
     wasm.encoder_init(plan, batchIndices);
     /** @param {string} name */
     const can = name=>gpu.features?.has(name) ?? false;
-    wasm.device_can(['rg11b10ufloat-renderable', 'float32-filterable', 'float32-blendable']
+    wasm.device_can(['rg11b10ufloat-renderable', 'float32-filterable', 'float32-blendable',
+        'dual-source-blending']
         .reduce((bits, name, k)=>bits | Number(can(name)) << k, 0));
     wasm.attach_buffers(s.byteOffset, plan);
     if (services.inThread)
@@ -1051,12 +1054,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             /** @type {any} */
             const into = { format: NAMES.format[targetForms >> 6*k & 63],
                 writeMask: colorPlan >> (4*k) & 15 };
-            if (colorPlan & (1 << (16+k)))
-            {
-                const ops = s[P+2] >>> (1+6*k);
-                into.blend = { color: component(s[P+4] >>> (8*k), ops),
-                    alpha: component(s[P+15] >>> (8*k), ops >>> 3) };
-            }
+            const ops = s[P+2] >>> (1+6*k);
+            const lone = colourPass.length === 1 ? 0x3ff : 255;
+            into.blend = colorPlan & 1 << 16+k ? { color: component(s[P+4] >>> 8*k & lone, ops),
+                alpha: component(s[P+15] >>> 8*k & lone, ops >>> 3) } : undefined;
             return into;
         });
         const bindGroupLayouts = [group];
@@ -1496,7 +1497,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     const storeEntries = (w, at, count)=>Array.from({ length: count }, (_, k)=>{
         const [word, id, offset, size] = w.subarray(at+4*k, at+4*k+4);
         return { binding: word & 255, resource: word >> 8 & 127
-            ? writableImage(word, id, offset, size) : { buffer: writable(id, size), offset, size } };
+            ? writableImage(word, id, offset, size)
+            : { buffer: writable(id, size), offset, size } };
     });
     /** Those of the one draw that waits. @type {any} */
     let writtenHere = null;

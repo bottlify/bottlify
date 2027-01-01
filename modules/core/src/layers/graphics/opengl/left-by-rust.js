@@ -35,8 +35,8 @@ export const leftTooLate = what=>void late.set(what, (late.get(what) ?? 0) + 1);
 export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
 
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
-const WHOLE = /** @type {const} */ ([['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
-    ['feedback', 'transform feedback']]);
+const WHOLE = /** @type {const} */ ([['geometry', 'a geometry shader'],
+    ['tessEvaluation', 'a tessellation shader'], ['feedback', 'transform feedback']]);
 
 /**
  * The first thing of a program Rust leaves undrawn, in words, or null for one it draws whole.
@@ -56,13 +56,6 @@ export function leftByRust(linked, spirv = false){
         if (Array.isArray(one) ? one.length > 0 : one)
         {
             return words;
-        }
-    }
-    for (const { index } of linked.outputs)
-    {
-        if (index === 1)
-        {
-            return 'a second source of blending';
         }
     }
     for (const { type } of linked.images ?? [])

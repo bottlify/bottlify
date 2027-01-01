@@ -54,6 +54,7 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
+| `kin.rs` | a typeless texture seen in several formats: a texture each, and which has what was last written |
 | `depths.rs` | a program's bytes into a depth texture, drawn into it, and out of one by a compute stage |
 | `objects.rs` | each object read from its description |
 | `textures.rs` | what a GPU keeps a format in, a texture's part that is written, and the image a view is |
@@ -83,8 +84,8 @@ or wholly the other way:
 - a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
   between two textures whose texels are kept in other ways;
-- a typeless texture seen as another format than it is kept in, but for its twin in sRGB; a
-  volume of blocks;
+- a typeless texture of many samples, or kept as wider texels, seen in a second format; a volume of
+  blocks;
 - a copy between textures of other samples, or between a depth texture and another; of a buffer's
   constants out of what only the GPU has, and one that begins or ends inside a word;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.

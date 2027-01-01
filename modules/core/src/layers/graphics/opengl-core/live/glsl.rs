@@ -28,8 +28,7 @@ mod compute;
 mod kept;
 pub use kept::{bind_kept, kept, ready_kept, MOST};
 pub use reflection::glsl_choose_subroutines;
-pub use uniforms::glsl_write;
-pub use uniforms::{command, fill, lead, lose, Layout, WRITTEN};
+pub use uniforms::{command, fill, glsl_write, lead, lose, Layout, WRITTEN};
 
 const TABLE: usize = 5845;
 pub const CURRENT: usize = 5846;

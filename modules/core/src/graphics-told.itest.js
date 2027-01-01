@@ -169,6 +169,8 @@ test('what the core has not is counted in one run, drawn in JavaScript to its en
                 assert.match(told().d3d10Lacks, new RegExp('^\\d{3,} calls asked of it; 50 times, '
                     + 'frames 0 to 9, from [\\d.]+ s: a draw through a geometry shader$'));
                 assert.match(told().drawnBy, /^d3d10 in JavaScript, .*counted beside it: 1$/);
+                const now = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'graphics');
+                assert.equal(now.metrics.d3d10Lacks, told().d3d10Lacks);
                 assert.deepEqual(said,
                     ['the core has not, frame 0: a draw through a geometry shader']);
             }

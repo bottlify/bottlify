@@ -219,6 +219,8 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         forget: kept=>core.forget(kept),
         /** @param {number} number */
         letGo: number=>core.let_go(number),
+        /** One let go of that is there yet is the program's again. @param {number} number */
+        takeBack: number=>core.take_back(number),
         /** A place in the program's memory where a buffer it maps lies from now on, zeros as yet.
          * @param {number} place @param {number} length */
         watch(place, length){

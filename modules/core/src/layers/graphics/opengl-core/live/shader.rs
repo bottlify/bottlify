@@ -746,6 +746,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         if self.state[PIPE + 7] & raster::PIXELS != 0 {
             return self.pixels();
         }
+        if second_source(self.state) { add!(self, "enable dual_source_blending;\n"); }
         add!(self, "diagnostic(off,derivative_uniformity);\n");
         let program = self.language()?;
         let program = program.as_ref();
@@ -1206,12 +1207,15 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
 
     fn fragment_header(&mut self, back: bool, facing: bool, depth: bool) -> Option<usize> {
         let outputs = self.state[framebuffer::OUTPUTS] as usize;
-        if outputs > 1 || depth {
+        let second = second_source(self.state);
+        let several = outputs > 1 || depth || second;
+        if several {
             add!(self, "struct Colors{");
             for i in 0..outputs.max(1) {
                 let ty = self.colour_type(i);
-                add!(self, "@location(", i, ")c", i, ":", ty, ",");
+                add!(self, "@location(", i, ")", if second { "@blend_src(0) " } else { "" }, "c", i, ":", ty, ",");
             }
+            if second { add!(self, "@location(0)@blend_src(1) c0s:vec4f,"); }
             add!(self, if depth { "@builtin(frag_depth) depth:f32}\n" } else { "}\n" });
         }
         add!(
@@ -1225,8 +1229,8 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 "v:Link"
             },
             ")->",
-            if outputs > 1 || depth { "Colors" } else { "@location(0) " },
-            if outputs > 1 || depth { "" } else { self.colour_type(0) },
+            if several { "Colors" } else { "@location(0) " },
+            if several { "" } else { self.colour_type(0) },
             "{var col=vec4f(0.,0.,0.,1.);\n"
         );
         Some(outputs)
@@ -1290,7 +1294,8 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         &mut self, outputs: usize, program: Option<&Language>, depth: bool,
     ) -> Option<()> {
         add!(self, "return ");
-        let several = outputs > 1 || depth;
+        let second = second_source(self.state);
+        let several = outputs > 1 || depth || second;
         if several {
             add!(self, "Colors(");
         }
@@ -1301,9 +1306,13 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             let slot = (self.state[framebuffer::SLOTS] >> (2 * k)) & 3;
             let numbers = framebuffer::numbers(self.state, k);
             match program.filter(|_| slot != 0 || numbers != texels::FLOATS) {
-                Some(one) => self.fragment_color(one.exe, slot as usize, numbers)?,
+                Some(one) => self.fragment_color(one.exe, slot as usize, 0, numbers)?,
                 None => add!(self, "col"),
             }
+        }
+        if let Some(one) = program.filter(|_| second) {
+            add!(self, ",");
+            self.fragment_color(one.exe, 0, 1, texels::FLOATS)?;
         }
         if depth {
             add!(self, ",clamp(fgl_FragDepth,0.,1.)");

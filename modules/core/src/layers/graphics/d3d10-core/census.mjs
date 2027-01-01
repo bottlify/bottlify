@@ -136,6 +136,13 @@ export function createCensus(module, options, eleven, drawn){
                 beside(one=>void one.renderer.present(back));
                 return renderer.present(back);
             },
+            /** Where the JavaScript has them of the program's bytes the draw names no buffer.
+             * @param {any} of */
+            gpuArguments(of){
+                const buffer = renderer.gpuArguments?.(of);
+                buffer || counts('a draw whose counts a buffer has');
+                return buffer;
+            },
             // The core's frames are nobody's to wait for.
             idle: ()=>renderer.idle(),
             // A line each, which a report keeps (`graphics/module.js` `d3d10Lacks`).

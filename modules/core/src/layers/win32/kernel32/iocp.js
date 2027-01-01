@@ -34,6 +34,9 @@ import { overlappedLayout, overlappedPosition, overlappedResult } from '../commo
 import { dueInMs } from './due-time.js';
 import { nameToWalk, readObjectAttributes } from './object-attributes.js';
 import { TAKEN } from './named-objects.js';
+import { createCodeOverHandles } from './handle-table.js';
+import { COMPILED } from './port-guest.calls.js';
+import { ONE_PACKET, PORT_TAG } from './port-guest.js';
 import { forwarded, lowDword, wholeAddress } from '../common/pointers.js';
 import { dueAfter } from '../../../system/guest-time.js';
 
@@ -65,6 +68,8 @@ const IO_COMPLETION_BASIC_INFORMATION = 0;
 
 /** What an alertable wait an APC ended answers: WAIT_IO_COMPLETION, STATUS_USER_APC. */
 const WAIT_IO_COMPLETION = 0xc0;
+/** A port's row in the guest's memory (`port-guest.js`): what the heap aligns by. */
+const ROW_BYTES = 16;
 /** INVALID_HANDLE_VALUE, which CreateIoCompletionPort takes to mean "no file". */
 const INVALID_HANDLE_VALUE = 0xffffffff;
 
@@ -144,6 +149,9 @@ const whole = (args, index)=>{
  * @property {ReturnType<typeof import('./named-objects.js').createNamedObjects>} [namedObjects]
  *     the run's one namespace, where a port made by name is found again
  * @property {(text: string) => void} [trace]
+ * @property {(bytes: number) => number} [allocate]  guest memory for a port's row
+ * @property {(bytes: number) => number} [allocateCode]
+ * @property {() => number | null} [handleTable]  `createHandleTablePlace`'s
  * @property {() => number} [hostTime]
  *           Host milliseconds, for the hang report alone. The wall clock unless
  *           a caller supplies one; deliberately not the guest's clock, for the
@@ -166,6 +174,27 @@ export function createIoCompletionPorts(host){
      * @type {Set<any>}
      */
     const ports = new Set();
+
+    /** Rows whose ports are gone, for the next: the guest may still read one it found.
+     * @type {number[]} */
+    const spareRows = [];
+    /** How many dequeues took a packet, found none and did not wait, or waited: of those that came
+     * to the host. */
+    const dequeues = { took: 0, empty: 0, waited: 0 };
+    /** The guest is told how many packets a port has. @param {any} port */
+    const counted = port=>{
+        port.row !== 0 && guest.set32(port.row, port.queue.length * ONE_PACKET);
+    };
+    /** A port polled with nothing in it: the guest answers the next by itself (`port-guest.js`).
+     * @param {number} handle @param {any} port */
+    const answeredByGuest = (handle, port)=>{
+        if (port.row === 0 && host.allocate && (host.handleTable?.() ?? null) !== null)
+        {
+            port.row = spareRows.pop() ?? host.allocate(ROW_BYTES);
+            counted(port);
+        }
+        port.row !== 0 && kernel.giveHandleWord(handle >>> 0, port.row | PORT_TAG);
+    };
 
     /**
      * fileHandle -> the port its completions go to, and the key they carry: one table,
@@ -347,6 +376,7 @@ export function createIoCompletionPorts(host){
             }
         }
         port.queue.push(packet);
+        counted(port);
         kernel.setEvent(port);
     };
 
@@ -375,6 +405,11 @@ export function createIoCompletionPorts(host){
      */
     const take = port=>{
         const packet = port.queue.shift();
+        if (packet)
+        {
+            dequeues.took++;
+            counted(port);
+        }
         if (packet && port.queue.length === 0)
         {
             kernel.resetEvent(port);
@@ -519,6 +554,8 @@ export function createIoCompletionPorts(host){
                     // documented behaviour rather than a shortcut. A caller reads
                     // lpOverlapped to tell a timeout from a failed operation.
                     answer(out, null);
+                    dequeues.empty++;
+                    answeredByGuest(handle, port);
                     return fail(WAIT_TIMEOUT);
                 }
 
@@ -647,6 +684,7 @@ export function createIoCompletionPorts(host){
      */
     const parkOn = (port, out, native, wait, expired, timedOut)=>{
         const thread = host.currentThread();
+        dequeues.waited++;
         port.takers.push({ thread, out, native, since: hostTime(), warned: false, timedOut });
         kernel.block(thread, `completion port 0x${port.handle.toString(16)}`,
             wait === INFINITE
@@ -680,7 +718,7 @@ export function createIoCompletionPorts(host){
     const makePort = ()=>{
         const port = Object.assign(kernel.createEvent({ runOwned: true,
             manualReset: true, signalled: false,
-            name: 'completion port' }), { queue: [], takers: [], handle: 0 });
+            name: 'completion port' }), { queue: [], takers: [], handle: 0, row: 0 });
         port.handle = kernel.handles.open('iocp', port);
         ports.add(port);
         return port;
@@ -880,6 +918,9 @@ export function createIoCompletionPorts(host){
         return STATUS.SUCCESS;
     };
     /** @type {any} */ (table.CreateIoCompletionPort).natives = natives;
+    Object.assign(table.GetQueuedCompletionStatus, createCodeOverHandles(COMPILED, ()=>table, {
+        guest, pointerSize: host.pointerSize, allocateCode: host.allocateCode,
+        handleTable: host.handleTable })('GetQueuedCompletionStatus'));
 
     return {
         table,
@@ -1049,6 +1090,7 @@ export function createIoCompletionPorts(host){
             }
             abandon(object);
             ports.delete(object);
+            object.row !== 0 && spareRows.push(object.row);
             for (const [file, association] of associations)
             {
                 if (association.port === object)
@@ -1063,6 +1105,9 @@ export function createIoCompletionPorts(host){
          * machine: a program whose threads are all parked on a port looks
          * exactly like an idle one from outside, and this is the difference.
          */
+        /** Dequeues that came to the host, by how each ended. cold: for a report. */
+        dequeued: ()=>({ ...dequeues }),
+
         snapshot(){
             reportHangs();
             const at = hostTime();
