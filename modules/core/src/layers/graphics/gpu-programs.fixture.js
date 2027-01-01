@@ -252,8 +252,9 @@ async function graphicsWorker(gpu, lent, rust){
 /** Where a device draws: the run's own thread, and the launcher's way. */
 export const PLACES = /** @type {const} */ (['engine thread', 'graphics worker']);
 /** And OpenGL's: in the worker in Rust, as where nothing is said, and in JavaScript, as a program
- * with GLSL is. */
-export const GL_PLACES = /** @type {const} */ ([...PLACES, 'graphics worker in JavaScript']);
+ * with GLSL is; on the run's own thread in JavaScript, as with no Rust to be had, and in Rust. */
+export const GL_PLACES = /** @type {const} */ ([...PLACES, 'graphics worker in JavaScript',
+    'engine thread in Rust']);
 
 /**
  * A run's one GPU device and the processes that draw on it, each the graphics layer of a
@@ -272,7 +273,7 @@ export async function runOn(test, where, options){
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const held = heldOn(gpu);
     const guest = await guestInRun();
-    const worker = where === 'engine thread' ? null : await graphicsWorker(gpu, guest.lent,
+    const worker = where.startsWith('engine thread') ? null : await graphicsWorker(gpu, guest.lent,
         where === 'graphics worker' ? undefined : 'direct3d');
     /** @type {(() => Promise<void>)[]} */
     const ends = [];
@@ -309,6 +310,10 @@ export async function runOn(test, where, options){
             run: guest.lent.run, compressedTextures: true,
             allocate: guest.allocate, free: ()=>{} },
             await hostWith(guest.memory, drawable, calling));
+            if (where === 'engine thread in Rust')
+            {
+                await api.bring('OPENGL32.dll');
+            }
             return { api, guest, drawable, module, leave,
                 /**
                  * Once the worker has read every call made on `library` so far: a question

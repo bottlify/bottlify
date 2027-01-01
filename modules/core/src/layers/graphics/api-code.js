@@ -42,6 +42,7 @@ const IMPORTS = {
     direct3d10: ()=>import('./parts/direct3d10.js'),
     opengl: ()=>import('./parts/opengl.js'),
     // Brought where OpenGL is drawn on this thread's device.
+    openglHere: ()=>import('./remote/here.js'),
     openglDrawn: ()=>import('./parts/opengl-drawn.js'),
     vulkan: ()=>import('./parts/vulkan.js'),
     // Brought with a GPU device of this thread's own: a process whose devices draw in the
