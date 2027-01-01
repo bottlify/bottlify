@@ -307,9 +307,10 @@ sequenceDiagram
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
   changes its count there, the host called only as the count crosses zero and the cursor shows or
   hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
-  written with the run's own as the foreground moves. PeekMessage of a whole queue answers there while the thread's word says the queue is
-  empty: the host says so after a look that found nothing, and takes it back at anything that may
-  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown
+  written with the run's own as the foreground moves. PeekMessage that names no window answers there while the thread's word says the queue
+  is empty: the host says so after a look that found nothing or took the last message, and takes it back at anything that may
+  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown.
+  While a timer is set the word holds till the moment it is due, which the guest tells by `rdtsc`
   ([`user-words.js`](../../modules/core/src/layers/win32/user32/user-words.js)). Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
   build ([`core/scripts/guest-code/`](../../modules/core/scripts/guest-code/)): the compiled bytes sit beside the source as `*.x86.js`. The
   JavaScript stays the host's handler and the reference a test holds the x86 to, and
