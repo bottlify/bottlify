@@ -439,3 +439,59 @@ pub unsafe extern "C" fn next(room: u32, mut at: u32, end: u32) -> u32 {
     }
     end
 }
+
+/// The room `names` works in, by word: how many it found, them, and the pointers an object is
+/// known by, each at the place that is its number.
+const COUNT: u32 = 0;
+const FOUND: u32 = 1;
+const MOST_FOUND: u32 = 1023;
+const POINTERS: u32 = FOUND + MOST_FOUND;
+const POINTER_BITS: u32 = 13;
+
+/// The objects the records from `at` name, by number and 1, 0 for none. Answers the place of the
+/// record it stops at, none of whose objects are told: no whole one, one that names a pointer not
+/// known, or the first there is no room for. `which` has a word a slot, a bit an argument that is
+/// an object.
+///
+/// # Safety
+/// The room is as `ring-names.js` makes it, and every word up to `end` is the ring's.
+#[no_mangle]
+pub unsafe extern "C" fn names(room: u32, which: u32, slots: u32, mut at: u32, end: u32) -> u32 {
+    let mut told = 0;
+    'records: while at < end {
+        let slot = word(at);
+        let length = word(at + 1) >> 2;
+        if slot >= slots || length < ARGS || length > end - at {
+            break;
+        }
+        let mut left = word(which + slot);
+        if told + left.count_ones() > MOST_FOUND || length - ARGS < 32 - left.leading_zeros() {
+            break;
+        }
+        let mut count = told;
+        while left != 0 {
+            let pointer = word(at + ARGS + left.trailing_zeros());
+            left &= left - 1;
+            let mut found = 0;
+            if pointer != 0 {
+                let from = pointer.wrapping_mul(0x9E37_79B1) >> (32 - POINTER_BITS);
+                for probe in 0..PROBES {
+                    let number = from + probe & ((1 << POINTER_BITS) - 1);
+                    if word(room + POINTERS + number) == pointer {
+                        found = number + 1;
+                        break;
+                    }
+                }
+                if found == 0 {
+                    break 'records;
+                }
+            }
+            put(room + FOUND + count, found);
+            count += 1;
+        }
+        told = count;
+        at += length;
+    }
+    put(room + COUNT, told);
+    at
+}

@@ -487,7 +487,8 @@ export function createGraphicsModule(){
              * @type {{ backend: any, factories: any, created: string[], seam: any,
              *     indexReads: import('./d3d8/drawn.js').IndexReads,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
-             *     gammaOwners: Set<any>, remote: any, glHere: any, blockCompression: any,
+             *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any,
+             *     blockCompression: any,
              *     bring: (library: string) => Promise<void> | null,
              *     leaveLoss: (() => void) | null, texelOwners: { close: () => any }[],
              *     ledger: ReturnType<typeof trackDevice> | null }}
@@ -506,6 +507,7 @@ export function createGraphicsModule(){
                 presenterGiven: false,
                 shown: null,
                 disposed: false,
+                ringNames: null,
                 gammaOwners: new Set(),
                 leaveLoss: null,
                 ledger: null,
@@ -1690,6 +1692,9 @@ export function createGraphicsModule(){
                 sharedHandles: win32.sharedHandles(),
                 guestTraps: config?.guestTraps,
                 lockTouches: config?.lockTouches === true ? bridge.progress : null,
+                // Where the objects a command ring names are found (`seam/ring-names.js`).
+                namesRoom: config?.run && ((/** @type {number} */ words)=>(state.ringNames
+                    ??= apiCode.get('direct3d').ringWalks(config.run).root()).room(words)),
                 // A full-screen Direct3D 8 or 9 device's windows: user32's own
                 // calls on them, and a window procedure of the device's.
                 user32: (/** @type {string} */ name)=>win32.user32(name),
@@ -2203,6 +2208,7 @@ export function createGraphicsModule(){
                     workerAnswers: worker ? worker.answers : null,
                     // How much of Direct3D 8's and 9's rings the engine's device was spared.
                     ringWalk: worker ? worker.ringWalk : 'none: no graphics worker',
+                    ringNames: instance.seam.ringNames(),
                     // While asked for (`bufferRules`).
                     bufferRules: bufferRulesPlay(undefined).join('\n') || null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
@@ -2298,6 +2304,7 @@ export function createGraphicsModule(){
             {
                 await instance.remote?.dispose();
                 instance.glHere?.close();
+                instance.ringNames?.close();
                 for (const owned of instance.texelOwners.splice(0))
                 {
                     owned.close();

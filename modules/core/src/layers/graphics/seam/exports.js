@@ -51,7 +51,7 @@ const NO_OPENGL = Object.freeze({
  *                       entry: (name: string) => ((args: number[]) => number) | null },
  *             diagnostics: () => any,
  *             figures: () => import('../figures.js').FrameFigures | null,
- *             drainRings: (least: number) => number,
+ *             ringNames: () => string | null, drainRings: (least: number) => number,
  *             shadow: () => any, screenHeld: () => number,
  *             presentedWindow: () => { window: number, fullscreen: boolean } | null,
  *             shownIn: import('./present-window.js').ShownIn, windowRepainted: () => void }}
@@ -103,6 +103,9 @@ export function createGraphicsLibraries(deps){
          * @returns {import('../figures.js').FrameFigures | null}
          */
         figures: ()=>parts.direct3d.made()?.figures() ?? null,
+
+        /** How the objects Direct3D 7 to 9's rings named were found (`ring-names.js`). */
+        ringNames: ()=>parts.direct3d.made()?.ringNames() ?? null,
 
         /**
          * The Direct3D 8 and 9 devices' and OpenGL contexts' command rings played where they

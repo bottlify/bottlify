@@ -44,13 +44,16 @@ export const HOW = Object.freeze({ PLAYED: 0, STATE: 1, PAIR: 2, TRANSFORM: 3, C
 export const MARK = Object.freeze({ OWED: 1, AT_ONCE: 2, AT_ONCE_BESIDE: 3 });
 
 /** @typedef {(room: number, at: number, end: number) => number} Next */
+/** @typedef {(room: number, which: number, slots: number, at: number, end: number) => number} Names */
+/** @typedef {{ next: Next, names: Names }} Walk */
 /**
- * A device's room: its words, the number of its first in the run's memory, and the walk.
+ * A device's room: its words, the number of its first in the run's memory, and the walk; `names`
+ * finds the objects of a run's records (`ring-names.js`).
  *
- * @typedef {{ words: Int32Array, at: number, next: Next }} WalkRoom
+ * @typedef {{ words: Int32Array, at: number, next: Next, names: Names }} WalkRoom
  */
 
-/** @type {WeakMap<WebAssembly.Memory, Next>} */
+/** @type {WeakMap<WebAssembly.Memory, Walk>} */
 const walks = new WeakMap();
 
 /** Null where the memory is of the other width: a module says which it takes.
@@ -61,7 +64,7 @@ function linked(bytes, memory, zero){
         const { exports } = new WebAssembly.Instance(new WebAssembly.Module(
             /** @type {BufferSource} */ (bytes)), { env: { memory, __memory_base: zero,
             __table_base: zero } });
-        return /** @type {Next} */ (exports.next);
+        return /** @type {Walk} */ (/** @type {unknown} */ (exports));
     }
     catch (e){
         if (e instanceof WebAssembly.LinkError || e instanceof WebAssembly.CompileError)
@@ -74,17 +77,51 @@ function linked(bytes, memory, zero){
 
 /** @param {WebAssembly.Memory} memory  shared, of either width */
 function walkOf(memory){
-    let next = walks.get(memory);
-    if (next === undefined)
+    let walk = walks.get(memory);
+    if (walk === undefined)
     {
         const made = linked(WALK_32, memory, 0) ?? linked(WALK_64, memory, 0n);
         if (made === null)
         {
             throw new Error('graphics: the ring\'s walk takes no memory of the run\'s kind');
         }
-        walks.set(memory, next = made);
+        walks.set(memory, walk = made);
     }
-    return next;
+    return walk;
+}
+
+/**
+ * Whether what lies in a buffer is the memory a room is in, asked once of each buffer: a memory
+ * that grew has another.
+ *
+ * @param {WalkRoom | null} lies @param {number} word  one of the room's that may be moved on
+ * @returns {(buffer: ArrayBufferLike) => boolean}
+ */
+export function reachOf(lies, word){
+    /** @type {WeakMap<ArrayBufferLike, boolean>} */
+    const reached = new WeakMap();
+    if (lies === null)
+    {
+        return ()=>false;
+    }
+    const { words, at } = lies;
+    reached.set(words.buffer, true);
+    return buffer=>{
+        let known = reached.get(buffer);
+        if (known === undefined)
+        {
+            // The one word of it: its length in words may be past 32 bits.
+            const place = (at + word) * 4;
+            // cold: once a buffer.
+            const seen = place + 4 <= buffer.byteLength ? new Int32Array(buffer, place, 1) : null;
+            words[word]++;
+            known = seen?.[0] === words[word];
+            words[word]++;
+            known &&= seen?.[0] === words[word];
+            reached.set(buffer, known);
+        }
+        return known;
+    };
 }
 
 /**
@@ -127,8 +164,9 @@ export function ringWalks(run){
                     const place = { at, words: room };
                     own.push(place);
                     places.add(place);
+                    const { next, names } = walkOf(run.memory);
                     // cold: once a device.
-                    return { words: room, at: at / 4, next: walkOf(run.memory) };
+                    return { words: room, at: at / 4, next, names };
                 },
                 close(){
                     for (const place of own.splice(0))

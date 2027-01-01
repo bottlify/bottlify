@@ -439,6 +439,15 @@ export function commandSet(slots, table){
         return objects;
     };
 
+    /** Which arguments of each slot's record are objects, a bit each. */
+    const namedArguments = ()=>Array.from(bySlot, entry=>{
+        if (entry?.copiedObjects)
+        {
+            throw new Error('commands: a record that names as many objects as it says');
+        }
+        return (entry?.objects ?? NO_OBJECTS).reduce((bits, index)=>bits | 1 << index, 0);
+    });
+
     /**
      * The tokens of the state blocks a run applies (`stale` commands that
      * take one): what the device's block mirrors of them is brought up to date
@@ -746,8 +755,8 @@ export function commandSet(slots, table){
         return walk === null ? made : made + (/** @type {any} */ (owed).taken() - before | 0);
     };
 
-    return { COMMANDS: table, commandSlot, commandObjects, runCommands, leftOut, appliesBlocks,
-        tokensApplied };
+    return { COMMANDS: table, commandSlot, commandObjects, namedArguments, runCommands,
+        leftOut, appliesBlocks, tokensApplied };
 }
 
 /**
