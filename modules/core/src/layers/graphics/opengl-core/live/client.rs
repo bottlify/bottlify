@@ -129,6 +129,7 @@ pub unsafe extern "C" fn packed_attribute(
     n: u32,
     word: u32,
 ) {
+    if listed::keep_words(s, Listed::Packed, &[kind, index as u32, ty, norm as u32, n, word]) { return; }
     if !packed(ty) {
         fail(
             s,
@@ -203,7 +204,7 @@ pub(super) fn record(i: usize) -> (usize, usize) {
 }
 
 // The rows of client array `i`, whose binding has the origin of its pointer.
-unsafe fn snapshot(s: &State, i: usize, from: u32, bytes: u32, to: u32) {
+pub(super) unsafe fn snapshot(s: &State, i: usize, from: u32, bytes: u32, to: u32) {
     let binding = s[ARRAYS + 128 + 8 * i + 4] as usize;
     let origin = s[ARRAYS + 128 + 8 * binding + 7];
     if origin == 0 {

@@ -296,6 +296,24 @@ test('a thread whose waits are not counted is allowed a sleep a step, and no mor
     assert.equal(run(80, { waits: 1 }).length, 1, 'counted, they are held to the list');
 });
 
+test('a thread whose sleeps have a price is held to it, by as many as it has, and to their'
+    + ' most', ()=>{
+    const look = 'lookAsync cellar/src/bell.js';
+    const listed = { graphics: { sites: { [look]: 300, [RUN]: 1000 }, numbers: 0,
+        sleep: { bytes: 280, most: 4, owner: 'the bell' } } };
+    const run = (/** @type {number} */ bytes, /** @type {number[]} */ sleeps)=>judge({
+        graphics: { ...thread({ [look]: bytes, [RUN]: 1000 }), ...sleeps.length > 0
+            ? { sleeps: sleeps[0] } : {} } }, listed);
+    assert.deepEqual(run(840, [3]), [], 'three of them');
+    assert.match(run(840, [1])[0], /a sleep allocates 840 bytes, 280 listed/);
+    assert.match(run(1400, [5])[0], /sleeps 5 times a step, 4 at most/);
+    assert.match(run(300, [])[0], /were not counted/);
+    assert.match(owed(listed).join(), /owed by the bell: graphics, a sleep 280, 4 a step/);
+    const measured = { graphics: { ...thread({ [look]: 840 }), sleeps: 3 } };
+    assert.deepEqual([shrink(measured, listed), anew([measured], listed)]
+        .map(list=>list.graphics.sleep), [listed.graphics.sleep, listed.graphics.sleep]);
+});
+
 test('an unlisted site in most windows with too few samples in one is in doubt, not passed', ()=>{
     assert.deepEqual(judge(sampledIn([5, 3, 8]), NONE), []);
     assert.deepEqual(doubted(sampledIn([5, 3, 8]), NONE).map(({ site })=>site), [RUN]);

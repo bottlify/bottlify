@@ -851,7 +851,7 @@ pub(super) unsafe fn restore_buffers(s: &mut State, v: &[u32], read: bool) {
 }
 #[no_mangle]
 pub unsafe extern "C" fn draw_buffers(s: &mut State, addr: *const u32, n: usize) {
-    lists::not_kept(s, "glDrawBuffers");
+    if listed::keep(s, Listed::DrawBuffers, &[], addr.cast(), 4 * n) { return; }
     if !check(s) {
         return;
     }
@@ -1622,7 +1622,10 @@ pub unsafe extern "C" fn clear_output(
     z: f64,
     w: f64,
 ) {
-    lists::not_kept(s, "glClearBuffer");
+    let [[a, b], [c, d], [e, f], [g, h]] = [x, y, z, w].map(listed::halves);
+    if listed::keep_words(s, Listed::ClearBuffer, &[buffer, index, kind, a, b, c, d, e, f, g, h]) {
+        return;
+    }
     if !check(s) {
         return;
     }

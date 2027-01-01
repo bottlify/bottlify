@@ -98,6 +98,7 @@ const pixels = readFileSync(join(root, 'pixels.rs'));
 const mapped = readFileSync(join(root, 'mapped.rs'));
 const buffer = readFileSync(join(root, 'buffer.rs'));
 const instances = readFileSync(join(root, 'instances.rs'));
+const listed = readFileSync(join(root, 'listed.rs'));
 const vao = readFileSync(join(root, 'vao.rs'));
 const client = readFileSync(join(root, 'client.rs'));
 const immediate = readFileSync(join(root, 'immediate.rs'));
@@ -123,8 +124,8 @@ const glsl = [...['heap.rs', 'glsl.rs', 'glsl_reflection.rs', 'glsl_uniforms.rs'
     .filter(name=>name.endsWith('.rs') && name !== 'gate.rs').sort()
     .map(name=>[join(LANGUAGE, name), readFileSync(join(beside, name))])];
 const digest =
-    createHash('sha256').update(buffer).update(instances).update(vao).update(client).update(
-        matrices)
+    createHash('sha256').update(buffer).update(instances).update(listed).update(vao)
+        .update(client).update(matrices)
         .update(generation).update(lighting).update(paged).update(env).update(fog)
         .update(clearBuffer).update(pixels).update(mapped).update(queries).update(raster)
         .update(polygon).update(framebuffer).update(sampler).update(sync).update(debug).update(
@@ -168,6 +169,7 @@ try
         writeFileSync(join(dir, 'mapped.rs'), mapped);
         writeFileSync(join(dir, 'buffer.rs'), buffer);
         writeFileSync(join(dir, 'instances.rs'), instances);
+        writeFileSync(join(dir, 'listed.rs'), listed);
         writeFileSync(join(dir, 'vao.rs'), vao);
         writeFileSync(join(dir, 'client.rs'), client);
         writeFileSync(join(dir, 'immediate.rs'), immediate);

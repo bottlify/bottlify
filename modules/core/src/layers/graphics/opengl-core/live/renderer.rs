@@ -162,6 +162,8 @@ mod assembly;
 mod glsl;
 mod vao;
 mod instances;
+mod listed;
+use listed::Listed;
 mod texture;
 mod texels;
 mod sampler;
@@ -776,15 +778,18 @@ const LENT: u32 = 3;
 /// host has asked for it again, and this draw of it is lost.
 const LACKED: u32 = u32::MAX;
 
+/// Of a list's indices: they follow its words, and are the list's own.
+const HERE: u32 = 5;
+
 unsafe fn client_indices(s: &mut State, p: &[u32], mode: u32, width: u32) -> Option<u32> {
     let count = p[1];
-    if mode > 4 || p.len() < 4 { return None; }
+    if mode > HERE || p.len() < 4 { return None; }
     reserve(s,count)?;
     let mut first = s[FIRST];
     let base = s[INDICES] as *mut u32;
     let dest = base.add(first as usize);
     let bytes = (count*width) as usize;
-    if mode == 0 || mode == 2 {
+    if matches!(mode, 0 | 2 | HERE) {
         if (p.len()-4)*4 < bytes { return None; }
         if mode == 0 && width == 4 && s[5804]!=0 {
             first = encoder::resident(&mut *(s[5804] as *mut encoder::Encoder),p.as_ptr(),
@@ -795,7 +800,7 @@ unsafe fn client_indices(s: &mut State, p: &[u32], mode: u32, width: u32) -> Opt
     }
     if mode == 4 {
         emit(18,p.as_ptr(),first,bytes as u32);
-    } else if mode != 0 {
+    } else if !matches!(mode, 0 | HERE) {
         first = emit(17,p.as_ptr(),first,mode) as u32;
         if first == LACKED { return Some(first); }
         if first > s[FIRST] { return None; }
@@ -831,7 +836,7 @@ unsafe fn elements(s: &mut State, primitive: u32, p: &[u32], mode: u32) -> bool 
 // draw is made, and only names it at the next one.
 unsafe fn leave_elements(s: &State, p: &[u32], mode: u32) {
     let width = instances::index_size(p[2]);
-    if mode != 0 && s[ELEMENT] == 0 && width != 0 && (p[1] as i32) > 0 {
+    if !matches!(mode, 0 | HERE) && s[ELEMENT] == 0 && width != 0 && (p[1] as i32) > 0 {
         emit(62, p.as_ptr(), p[1] * width, mode);
     }
 }
@@ -1165,6 +1170,7 @@ const COMPRESSED_1D: u32 = 1088;
 // call its old definition until EndList publishes the new one.
 mod lists {
     use super::*;
+    use listed::Instances;
 
     pub const BASE: usize = assembly::FOG_INPUT - 10;
     pub const INDEX: usize = BASE + 1;
@@ -1477,6 +1483,8 @@ mod lists {
     // Only array draw packets in a compiled list use this internal payload.
     // The wire format of glDrawArrays and glDrawElements remains unchanged.
     unsafe fn run(s: &mut State, op: u32, mode: u32, p: &[u32]) -> bool {
+        if op == listed::CALL { return listed::again(s, mode, p); }
+        if op == listed::DRAW { return listed::drawn(s, mode, p); }
         if op == VOLUME {
             s[framebuffer::IMAGE_HERE] = p[11];
             texture::listed_volume(s, p, if p[11] == 0 { 0 } else { p[12..].as_ptr() as u32 });
@@ -1525,7 +1533,15 @@ mod lists {
         Ok(())
     }
 
-    unsafe fn capture(s: &mut State, op: u32, p: &[u32], mode: u32) -> Result<(), u32> {
+    /// A packet's room in the list being made.
+    pub unsafe fn packet(s: &mut State, op: u32, mode: u32, len: usize) -> Option<&mut [u32]> {
+        let at = s[PENDING + 1] as usize;
+        let words = extend(&mut s[PENDING..PENDING + 3], 3 + len)?;
+        words[at..at + 3].copy_from_slice(&[op, mode, len as u32]);
+        Some(&mut words[at + 3..])
+    }
+
+    unsafe fn capture(s: &mut State, op: u32, p: &[u32], mode: u32, how: Option<Instances>) -> Result<(), u32> {
         if op == 1035 { return single(s, *p.first().ok_or(0x501u32)?); }
         let range = matches!(op, glDrawRangeElementsEXT | glDrawRangeElements);
         let indexed = op != glDrawArrays;
@@ -1544,7 +1560,7 @@ mod lists {
         if primitive == PATCHES || !buffer::feedback_accepts(s, primitive) { return Err(0x502); }
         if !framebuffer::ready(s) { return Err(0x506); }
         let mask = s[VERTEX_MASK];
-        if count == 0 || mask & 1 == 0 { return Ok(()); }
+        if count == 0 || how.is_some_and(|how| how.count == 0) { return Ok(()); }
         if count > INDEX_CAPACITY { return Err(0x505); }
         buffer::mapped::refresh_all(s);
         if !buffer::mapped::draw_ready(s, indexed) { return Err(0x502); }
@@ -1578,6 +1594,11 @@ mod lists {
         let marker = if restart && s[instances::RESTART] & 2 != 0 {
             u32::MAX >> (32 - width * 8)
         } else { s[instances::MARKER] };
+        if how.is_some() || listed::own_arrays(s) {
+            let index: Option<&dyn Fn(u32) -> u32> = if indexed { Some(&index) } else { None };
+            return listed::draw(s, primitive, if indexed { 0 } else { p[1] }, count, index,
+                restart.then_some(marker), how.unwrap_or(listed::ONE));
+        }
         let mut start = 0;
         while start < count {
             let mut end = count;
@@ -1616,9 +1637,15 @@ mod lists {
         Ok(())
     }
 
-    unsafe fn save_draw(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
+    pub unsafe fn save_instances(s: &mut State, indexed: bool, list: &[u32; 4], how: Instances) -> bool {
+        let [primitive, count, _, first] = *list;
+        if indexed { save_draw(s, glDrawElements, list, 4, Some(how)) }
+            else { save_draw(s, glDrawArrays, &[primitive, first, count], 0, Some(how)) }
+    }
+
+    unsafe fn save_draw(s: &mut State, op: u32, p: &[u32], mode: u32, how: Option<Instances>) -> bool {
         let start = s[PENDING + 1];
-        if let Err(code) = capture(s, op, p, mode) {
+        if let Err(code) = capture(s, op, p, mode, how) {
             // A failed conversion must never expose a partially written list.
             s[PENDING + 1] = start;
             return fail(s, code);
@@ -1647,7 +1674,7 @@ mod lists {
             | glLockArraysEXT | glUnlockArraysEXT | glPixelStorei
             | 1025 | 1032 | 1036 | 1043) { return false; }
         if matches!(op, glDrawArrays | glDrawElements | glDrawRangeElements
-            | glDrawRangeElementsEXT | 1035) { return save_draw(s, op, p, mode); }
+            | glDrawRangeElementsEXT | 1035) { return save_draw(s, op, p, mode, None); }
         if matches!(op, 1000 | 1001 | 1008 | 1021) {
             let start = s[PENDING+1];
             return save_image(s, op, p).unwrap_or_else(|code| {

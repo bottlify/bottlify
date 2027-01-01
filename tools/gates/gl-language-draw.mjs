@@ -74,6 +74,7 @@ const randomOf = seed=>{
  * @property {any} gl
  * @property {(bytes: Uint8Array) => any} texels  an image as its calls take one
  * @property {(target: number, bytes: Uint8Array) => void} store  fills the bound buffer
+ * @property {boolean} [listed]  whether what a display list is asked for is drawn by one
  * @property {() => void} close
  */
 
@@ -143,7 +144,7 @@ function inRust(gpu, module, said){
     module, createDevice);
     /** @type {any} */
     const gl = root.CreateContext({});
-    return { gl,
+    return { gl, listed: true,
         texels: (/** @type {Uint8Array} */ bytes)=>{
             program.set(bytes, 0x1000);
             return 0x1000;
@@ -576,6 +577,84 @@ function triangles(gl, points, corner){
     gl.glEnd();
 }
 
+/** What a program draws of arrays of its own: a place apiece, a tint, two whole numbers. The places
+ * go round the window, a triangle of every three. */
+const FLOATS = Float32Array.from({ length: 24 * 2 }, (_, k)=>
+    Math.sin((k >> 1) * 2.4 + (k & 1) * 1.57) * 0.6);
+const TINTS = Uint8Array.from({ length: 24 * 4 }, (_, k)=>k * 53 & 255);
+const WHOLES = Int32Array.from({ length: 24 * 2 }, (_, k)=>k * 7 % 5 - 2);
+const STRIP = Uint16Array.of(0, 1, 2, 3, 0xffff, 4, 5, 6, 7, 2);
+
+/**
+ * Draws of arrays and, of a side that is to (`listed`), by a list called when the arrays it was
+ * made from hold something else. @param {Side} side @param {number} program
+ * @param {{ what: string, divided?: number, restarts?: boolean }} of
+ */
+function arraysDrawn({ gl, texels, listed }, program, { what, divided = 0, restarts }){
+    const ELEMENTS = GL.ELEMENT_ARRAY_BUFFER;
+    const made = [FLOATS, TINTS, WHOLES, STRIP].map((values, k)=>{
+        const target = k === 3 ? ELEMENTS : GL.ARRAY_BUFFER;
+        const [buffer] = gl.glGenBuffersARB(1);
+        gl.glBindBufferARB(target, buffer);
+        gl.glBufferDataARB(target, values.byteLength, texels(new Uint8Array(values.buffer)),
+            GL.STATIC_DRAW);
+        return { target, buffer, bytes: values.byteLength };
+    });
+    const places = ['place', 'tinted', 'whole'].map(name=>gl.glGetAttribLocation(program, name));
+    places.forEach((at, k)=>{
+        if (at < 0)
+        {
+            return;
+        }
+        gl.glBindBufferARB(GL.ARRAY_BUFFER, made[k].buffer);
+        k === 2 ? gl.glVertexAttribIPointer(at, 2, GL.INT, 8, 0)
+            : gl.glVertexAttribPointerARB(at, k ? 4 : 2, k ? GL.UNSIGNED_BYTE : GL.FLOAT, k, 0, 0);
+        gl.glEnableVertexAttribArrayARB(at);
+        k === 1 && gl.glVertexAttribDivisor(at, divided);
+    });
+    restarts && gl.glEnable(GL.PRIMITIVE_RESTART_FIXED_INDEX);
+    const short = GL.UNSIGNED_SHORT;
+    /** @type {Record<string, () => void>} */
+    const ways = {
+        range: ()=>gl.glDrawArrays(GL.TRIANGLES, 3, 9),
+        instances: ()=>gl.glDrawArraysInstanced(GL.TRIANGLES, 3, 6, 5),
+        'based instances': ()=>gl.glDrawArraysInstancedBaseInstance(GL.TRIANGLES, 0, 6, 4, 2),
+        indices: ()=>gl.glDrawElements(GL.TRIANGLE_STRIP, restarts ? 10 : 4, short, 0),
+        'moved indices': ()=>gl.glDrawElementsBaseVertex(GL.TRIANGLES, 3, short, 2, 9),
+        'instances of indices': ()=>gl.glDrawElementsInstancedBaseVertexBaseInstance(
+            GL.TRIANGLE_STRIP, 10, short, 0, 3, 4, 1),
+    };
+    listed && gl.glNewList(77, GL.COMPILE);
+    const counted = gl.glGetUniformLocation(program, 'counted');
+    counted < 0 || gl.uniform(counted, 1, [3, 1], 'u', 2);
+    ways[what]();
+    if (listed)
+    {
+        gl.glEndList();
+        counted < 0 || gl.uniform(counted, 1, [0, 0], 'u', 2);
+        for (const { target, buffer, bytes } of made)
+        {
+            gl.glBindBufferARB(target, buffer);
+            gl.glBufferDataARB(target, bytes, texels(new Uint8Array(bytes)), GL.STATIC_DRAW);
+        }
+        places.forEach(at=>at < 0 || gl.glDisableVertexAttribArrayARB(at));
+        gl.glDisable(GL.PRIMITIVE_RESTART_FIXED_INDEX);
+        gl.glCallList(77);
+        gl.glDeleteLists(77, 1);
+    }
+    places.forEach(at=>{
+        if (at >= 0)
+        {
+            gl.glDisableVertexAttribArrayARB(at);
+            gl.glVertexAttribDivisor(at, 0);
+        }
+    });
+    gl.glDisable(GL.PRIMITIVE_RESTART_FIXED_INDEX);
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, 0);
+    gl.glBindBufferARB(ELEMENTS, 0);
+    gl.glDeleteBuffersARB(made.map(({ buffer })=>buffer));
+}
+
 /** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
 async function drawn(side, c){
     const { gl } = side;
@@ -609,7 +688,17 @@ async function drawn(side, c){
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
     const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : null;
     const corner = gl.glGetAttribLocation(program, 'corner');
-    c.written ? gl.glRectf(-1, -1, 1, 1) : triangles(gl, c.points, corner);
+    const listed = c.listed && side.listed;
+    listed && gl.glNewList(78, GL.COMPILE);
+    c.written ? gl.glRectf(-1, -1, 1, 1) : c.arrays ? arraysDrawn(side, program, c.arrays)
+        : triangles(gl, c.points, corner);
+    if (listed)
+    {
+        gl.glEndList();
+        corner > 0 && gl.glVertexAttrib4fARB(corner, 0, 0, 0, 0);
+        gl.glCallList(78);
+        gl.glDeleteLists(78, 1);
+    }
     show?.();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
     unbind?.();
