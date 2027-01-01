@@ -61,6 +61,7 @@ export const CHECKS = [
     'tools/checks/check-control-structs.mjs',
     'tools/checks/check-core-glue.mjs',
     'tools/checks/check-state-words.mjs',
+    'tools/checks/check-block-words.mjs',
     'tools/checks/check-wasm-callers.mjs',
     'tools/checks/check-cork-settings.mjs',
     'tools/checks/check-crossings.mjs',
