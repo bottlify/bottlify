@@ -61,8 +61,11 @@ The order is I1 to I6, then the runtime, then E1, S1 and E2. The runtime goes in
    up to the next), and what they do not know is one round of the host's own, which is their reference
    (`every-mode.itest.js`: the same programs, counted to the instruction). An exit is counted there too, and so are
    the slice's last region, a start the host waits to form and an ask it put off: in Doom 3's first 110 s, one
-   executor, 436 thousand calls made the rounds of 338 thousand slices, where 1,177 thousand did. Left: what begins
-   and ends a slice, and a space of two code blocks.
+   executor, 436 thousand calls made the rounds of 338 thousand slices, where 1,177 thousand did. A loop of Rust's
+   own may run the slices: the host opens and closes it once (`openSlices`), within it `run_slice` looks at the words others write,
+   and is the host's to go on with where one changed or a round is not its own (`goOnSlice`); `switch_to` changes the
+   thread. Nothing calls them yet but their gate (`slice-threads.itest.js`). Left: who calls them, a space of two
+   code blocks, and a run partly in its page file.
 7. Variants, relinking (R4, R6).
 
 JavaScript calls in; the wasm calls out for what it does now alone: a trap, a port, `cpuid`. A wasm64 build has no

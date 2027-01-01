@@ -379,8 +379,11 @@ for (const [bits, rust, reused] of /** @type {[32 | 64, boolean, boolean][]} */ 
 }
 
 const [TURNS, SEEDS, READONLY, NO_MORE] = [140, 5, 0x10, 0x800];
+/** Half a megabyte of pixels, which the heap gives pages of their own: with a smaller target's last
+ * page shared, what is done to the block after it is a touch too, wherever that one lies. */
+const [WIDE, HIGH] = [512, 256];
 /** The places of a surface a program looks at and writes, in pixels: first, last and between. */
-const PLACES = [0, 1, WIDTH + 7, WIDTH * HEIGHT / 2, WIDTH * HEIGHT - 1];
+const PLACES = [0, 1, WIDE + 7, WIDE * HIGH / 2, WIDE * HIGH - 1];
 
 /**
  * Turns of a program over a target and the back buffer: each cleared to a colour of its own, locked
@@ -429,7 +432,7 @@ function turnsProgram(bits, seed){
         w.keep('hwnd');
         w.call('Direct3DCreate9', [32]);
         w.keep('root');
-        [WIDTH, HEIGHT, D3DFMT.X8R8G8B8, 1, 0, 0, 1].forEach((value, index)=>
+        [WIDE, HIGH, D3DFMT.X8R8G8B8, 1, 0, 0, 1].forEach((value, index)=>
             w.store('present', index * 4, value));
         w.load('hwnd');
         w.keep('present', long ? 32 : 28);
@@ -438,7 +441,7 @@ function turnsProgram(bits, seed){
         w.store('present', long ? 52 : 44, 1);
         w.method('root', slotIn(IDIRECT3D9_SLOTS, 'CreateDevice'),
             [0, 1, held('hwnd'), 0x20, at('present'), at('device')]);
-        device('CreateRenderTarget', [WIDTH, HEIGHT, D3DFMT.A8R8G8B8, 0, 0, 1, at('target'), 0]);
+        device('CreateRenderTarget', [WIDE, HIGH, D3DFMT.A8R8G8B8, 0, 0, 1, at('target'), 0]);
         device('GetBackBuffer', [0, 0, 0, at('back')]);
         opened('bytesName', 'bytes');
         for (let turn = 0; turn < TURNS; turn++)

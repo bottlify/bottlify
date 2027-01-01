@@ -1208,6 +1208,35 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/wasm-names.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "Whose is a function a CPU profile of Chrome names by its number alone, as 000f386a[84]: which module of ours, and which function of its Rust?",
+   "command": "node tools/translator/wasm-names.mjs [MODULE[INDEX,...]]...",
+   "tests": [
+    "tools/translator/wasm-names.test.js"
+   ],
+   "parts": [
+    "tools/translator/wasm-functions.mjs"
+   ],
+   "sample": "000f386a: modules/cork/src/interp-run.bytes.js, over a shared memory\n  [84] run::run_step::run_loop\n  [66] run::run_integer::one\n  [139] turn",
+   "source": "a profile of Call of Duty 4's battle on 69335180c5, node 24.24.0, Linux x64",
+   "read": "Run it in the tree the build came from: a large module is known by its length alone, and another tree's has another. With nothing asked it lists the modules. One it does not know is a run's own: a batch of regions, whose functions are named by their addresses, the helpers, or Cellar's.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/translator/island.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What does code that runs once a frame cost: by the rule of hot code, all of it translated, and none?",
+   "command": "node tools/translator/island.mjs [--places 1000,4000,16000] [--pieces N] [--rest M] [--executors 1|2] [--changing] [--bits 32|64] [--warm 200] [--frames 20] [--reps 3] [--arms by,all,none]",
+   "tests": [],
+   "sample": "32-bit, 1 executor(s), 0 M of a loop a frame (0.0 ms), 260 frames before, 20 timed, median of 3 [least, most], node v24.24.0\n  places  translated      ms a frame  of 33 ms  ns/instr  interpreted  anew  regions   wasm MB\n     200  by rule      0.16 [0.15, 0.16]    0 %      12.2         0 %     -      202       0.8\n     200  all of it    0.16 [0.15, 0.17]    0 %      12.0         0 %     -      202       0.8\n     200  none of it   0.14 [0.13, 0.14]    0 %      10.7       100 %   0 %        0       0.0\n    4000  by rule    10.46 [10.38, 10.77]   31 %      40.2        92 % 100 %       98       0.5\n    4000  all of it    3.22 [3.12, 3.22]   10 %      12.4         0 %     -     4002      15.6\n    4000  none of it 10.04 [9.83, 10.23]   30 %      38.6       100 %  94 %        0       0.0",
+   "source": "island.mjs --pieces 8 --places 200,4000 --warm 260 --reps 3, node 24.24.0, 4 cores at 2.3 GHz, nothing else at work, 2027-01-01",
+   "read": "A place is a function of its own called once a frame, each piece of it some eight instructions. The three arms are the rule as it stands, a threshold of two, and no translation. \"interpreted\" is the share of the places' instructions the interpreter ran, \"anew\" how much of that it read again, having no record of it any more: an instruction with a record costs about what one translated does here, as V8 keeps code that runs once a frame in its baseline. Give --warm more than the 128 frames a start needs to be hot, or the timed frames are those that translate. A spread of more than a tenth is the machine: run it again.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/bench/turn-bench.mjs",
    "category": "bench",
    "browser": false,
@@ -2322,6 +2351,17 @@
    "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
   },
   {
+   "path": "tools/lib/cellar-numbers.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The numbers of Cellar's layouts a module in Rust has written down, held to Cellar's own sources",
+   "command": "",
+   "tests": [
+    "tools/lib/cellar-numbers.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/bundle-page.mjs",
    "category": "lib",
    "kind": "library",
@@ -2860,6 +2900,15 @@
    "tests": [
     "tools/checks/check-doorbell-places.test.js"
    ]
+  },
+  {
+   "path": "tools/checks/check-cellar-numbers.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Each number of Cellar's layouts written down in a small module of ours in Rust is Cellar's own still: one that moved with a version had a store look at other words, and go by where it might not",
+   "command": "npm run check:boundaries",
+   "tests": []
   },
   {
    "path": "tools/checks/check-rust-atomics.mjs",

@@ -24,8 +24,8 @@ const SLOTS: u32 = 64;
 /// A slot of the table: the engine's words of it that are read, and the device's.
 const SLOT: u32 = 48;
 const OWN: u32 = 32;
-const GENERATION: u32 = 2;
-const BLOCK: u32 = 4;
+const GENERATION: u32 = 2; // Cellar: src/seqlock.js GENERATION
+const BLOCK: u32 = 4; // Cellar: src/seqlock.js HEAD_WORDS
 const SEEK: u32 = 17;
 const POSITION: u32 = 2;
 const LAPS: u32 = 3;

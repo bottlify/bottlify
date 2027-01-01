@@ -159,14 +159,18 @@ const executorAccount = cork=>{
     return account;
 };
 
+/** Where its time went. */
+// cold: for a report
+const spentNow = ()=>({ ...spent, wallMs: performance.now() - spent.startedAt,
+    waits: waits?.figures() ?? null });
+
 /** What its translator did and where its time went, for the process's account.
  * @param {boolean} [whole]  with what the regions are walked for */
 const report = whole=>(running === null ? null : {
     ...executorAccount(whole ? running.corkDiagnostics() : running.corkFigures()),
     interpreterReused,
     leftInstructions: running.leftInstructions(),
-    spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-        waits: waits?.figures() ?? null },
+    spent: spentNow(),
     storeRecords: { ...storeRelay?.counts } });
 
 /**
@@ -274,6 +278,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         },
         keepKnown: (/** @type {Uint8Array} */ body)=>{
             across('known', [body]);
+        },
+        tellInterpreted: (/** @type {Record<string, any>} */ brief)=>{
+            across('brief', [JSON.stringify(Object.assign(brief, { spent: spentNow() }))]);
         },
         // The images its process mapped are read here, where their files lie in the run's
         // cache; a cold body is brought back by the process, which reaches the keeper.

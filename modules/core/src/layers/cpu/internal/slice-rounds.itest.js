@@ -93,14 +93,49 @@ function programOf(bits, seed){
     return { code, functions };
 }
 
-/** @param {32 | 64} bits @param {number} seed @param {boolean} wasmRuntime */
-async function run(bits, seed, wasmRuntime){
+/** Slices as a loop of Rust's own runs them: `run_slice`, and the host where it says so, a few
+ * to an opening. @param {any} h @param {any} memory */
+function insideOf(h, memory){
+    const out = memory.place(32);
+    const told = new Int32Array(memory.memory.buffer, out, 8);
+    let left = 0;
+    const met = { inside: 0, host: 0, closed: 0 };
+    return { met,
+        /** @param {number} asked */
+        run(asked){
+            if (left === 0 && h.openSlices())
+            {
+                left = 5;
+            }
+            if (left === 0)
+            {
+                met.closed++;
+                return h.runSlice(asked);
+            }
+            const why = h.sliceModule().run_slice(0, 0, asked, out);
+            met[why === 0 ? 'inside' : 'host']++;
+            const ran = why === 0 ? told[0] : h.goOnSlice(asked);
+            --left === 0 && h.closeSlices();
+            return ran;
+        },
+        over(){
+            left > 0 && h.closeSlices();
+            left = 0;
+        } };
+}
+
+/** @param {32 | 64} bits @param {number} seed @param {boolean | 'inside'} by  the host alone, its
+ * rounds in wasm, or the slices whole */
+async function run(bits, seed, by){
+    const wasmRuntime = by !== false;
     const memory = await createMemory({ memory: { hot: 2 ** 25, window: 2 ** 27 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, bits,
         memorySize: 2 ** 25, space: bits === 64 ? 2 ** 33 : 2 ** 32, trapPort: PORT,
         entryVector: 0x7000, initialStack: STACK[1] - 0x100, stack: /** @type {any} */ (STACK),
         closedBelow: FRAME, pageFile: testPageFile(), cork: { sliceMs: Infinity,
-            hashSlots: 1 << 16, hotThreshold: 2, worker: false, clock: 'virtual', wasmRuntime } });
+            // One program in three is interpreted to its end.
+            hashSlots: 1 << 16, hotThreshold: seed % 3 === 0 ? 2 ** 20 : 2, worker: false,
+            clock: 'virtual', wasmRuntime } });
     for (const [from, to] of [[CODE, CODE + FRAME], [DATA, DATA + FRAME], STACK,
         [PAST_RUN, PAST_RUN + FRAME]])
     {
@@ -125,14 +160,19 @@ async function run(bits, seed, wasmRuntime){
     {
         h.writeReg32(/** @type {'eax'} */ (name), value);
     }
+    // Told of, not done: whoever ends the slices is to see it.
+    h.writeMxcsr(0x9fc0);
     /** @type {string[]} */
     const slices = [];
     const next = random(seed + 99);
     // An instruction stepped halts the machine too, its trap taken: it goes on.
     const ended = ()=>h.halted() && h.readReg32('eip') === CODE + code.length;
+    const inside = by === 'inside' ? insideOf(h, memory) : null;
     while (slices.length < 20_000 && !ended() && h.fault() === null)
     {
-        const ran = h.runSlice(1 + Math.floor(next() * 900));
+        // Long ones too, in which so much is interpreted that the clock is looked at.
+        const asked = 1 + Math.floor(next() * (slices.length % 9 === 2 ? 40_000 : 900));
+        const ran = inside === null ? h.runSlice(asked) : inside.run(asked);
         const sum = h.readPhysical(DATA, 0x100).reduce((/** @type {number} */ all,
             /** @type {number} */ byte)=>Math.imul(all, 31) + byte | 0, 0);
         slices.push([ran, traps, stepped, sum, ...REGISTERS.map(name=>
@@ -141,11 +181,13 @@ async function run(bits, seed, wasmRuntime){
     }
     const { translatedShare, rounds, turnsInWasm, exits,
         exitsByTarget } = h.corkDiagnostics();
+    inside?.over();
     const done = ended();
+    const tiny = h.corkDiagnostics().tinyFloats.slices;
     await h.cork().flush();
     memory.close();
-    return { slices, ended: done, fault: h.fault(), translatedShare, rounds, turnsInWasm,
-        exits, left: exitsByTarget.map((/** @type {any} */ of)=>[of.address, of.count, of.held]) };
+    return { slices, ended: done, tiny, met: inside?.met, fault: h.fault(), translatedShare, rounds,
+        turnsInWasm, exits, left: exitsByTarget.map((/** @type {any} */ of)=>[of.address, of.count, of.held]) };
 }
 
 for (const bits of /** @type {const} */ ([32, 64]))
@@ -167,5 +209,29 @@ for (const bits of /** @type {const} */ ([32, 64]))
             shares += wasm.translatedShare;
         }
         assert.ok(regions > 1000 && shares > SEEDS / 4, `${regions} regions, ${shares / SEEDS}`);
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`slices run by a loop of Rust's own leave the same as the host's, ${bits} bits`, async()=>{
+        const met = { inside: 0, host: 0, closed: 0 };
+        for (let seed = 1; seed <= SEEDS; seed++)
+        {
+            const host = await run(bits, seed, true), loop = await run(bits, seed, 'inside');
+            assert.deepEqual([loop.ended, loop.fault], [host.ended, host.fault], `seed ${seed}`);
+            loop.slices.forEach((slice, k)=>assert.equal(slice, host.slices[k],
+                `seed ${seed}, slice ${k}`));
+            assert.equal(loop.slices.length, host.slices.length);
+            assert.equal(host.tiny, host.slices.length);
+            assert.ok(loop.tiny > (loop.met?.closed ?? 0), `${loop.tiny} told of, seed ${seed}`);
+            assert.deepEqual(loop.exits, host.exits, `seed ${seed}`);
+            assert.deepEqual(loop.left, host.left, `seed ${seed}`);
+            for (const name of /** @type {(keyof typeof met)[]} */ (Object.keys(met)))
+            {
+                met[name] += loop.met?.[name] ?? 0;
+            }
+        }
+        assert.ok(met.inside > 200 && met.host > 200, JSON.stringify(met));
     });
 }
