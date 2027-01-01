@@ -835,6 +835,9 @@ const keepOf = at=>({ mask: at & 0xff, top: at > 0xff });
  *     instruction as `exact` is, and left there at every exit; -1 elsewhere
  * @property {Singles} singles  what the current block holds in f32 locals (`floats`)
  * @property {number[]} single  the f32 local beside each x87 local, -1 until one is needed
+ * @property {number[]} parts   four more beside each, of what it owes (`partOf`)
+ * @property {number[]} owes    what each local owes (`Owes`), where `singles` has it owed
+ * @property {number} sumTemp   an f64 local for the first part of a sum owed, -1 until needed
  * @property {number[]} floatTemps  f32 scratch locals of the float path, made as needed
  * @property {{ held: number, numeric: number }[] | null} floatsIn  what each block starts
  *     with in floats (`planFloats`), or null where the float path is not taken
@@ -907,10 +910,27 @@ function knowNothing(known, block, top){
  * @property {number} stale   of them, those whose f64 local does not hold it yet
  * @property {number} numeric of them, those known not to be a NaN, which a float store writes
  *     as it is (a NaN loaded goes out quieted, through the double, as the processor's does)
+ * @property {number} owed    of them, those whose range is not tested, as a sum ahead in the block
+ *     takes them and nothing reads them before it (`takenBySum`): its one test stands for theirs
+ *     (`sumStands`). What each was made of is kept (`partOf`), and its f64 local is written from
+ *     that and not from it.
  */
 
+/** What a float owed is, by local (`X87Emit.owes`): a product of parts 0 and 1, or a sum - or a
+ * difference, or one the other way round - of parts 0 and 2, each of which may be a product too,
+ * of its part and the next. */
+const Owes = Object.freeze({ PRODUCT: 1, SUM: 2, FIRST: 4, SECOND: 8, LESS: 16, TURNED: 32 });
+/**
+ * The bits of the floats from which a sum stands, whatever was lost of what it took: 2^-98 where
+ * that is products, 2^-71 where it is sums of them. A product loses only where its magnitude is
+ * 2^-126 at the most. A sum of 2^-98 or more then has another operand of 2^-99 or more, and what
+ * may be lost is less than half of that one's last place, so the sum rounds to it either way; and
+ * a sum that is not right is less than 2^-98, of which the next one's 2^-71 is as far.
+ */
+const OF_PRODUCTS = 127 - 98 << 23, OF_SUMS = 127 - 71 << 23;
+
 /** @returns {Singles} */
-const noSingles = ()=>({ block: -1, held: 0, stale: 0, numeric: 0 });
+const noSingles = ()=>({ block: -1, held: 0, stale: 0, numeric: 0, owed: 0 });
 
 /**
  * The region's `Singles` made those of `block`, none stale, in place, as `knowNothing`.
@@ -922,6 +942,7 @@ function holdSingles(singles, block, held, numeric){
     singles.held = held;
     singles.stale = 0;
     singles.numeric = numeric;
+    singles.owed = 0;
 }
 
 /**
@@ -955,6 +976,90 @@ function floatTempOf(e, n){
 }
 
 /**
+ * The f32 local of a part of what x87 local k owes (`Owes`).
+ * @param {E} e @param {number} k @param {number} n  0 to 3
+ */
+function partOf(e, k, n){
+    const { parts } = e.x87;
+    const at = 4 * k + n;
+    if (parts[at] < 0)
+    {
+        parts[at] = e.localTypes.length + STATE_PARAMS;
+        e.localTypes.push(ValType.f32);
+    }
+    return parts[at];
+}
+
+/**
+ * Pushes what x87 local k owes as the processor keeps it, in a double: 24 bits at any exponent,
+ * made of its parts as the arithmetic on doubles makes it (`emitForm`).
+ * @param {E} e @param {number} k
+ */
+function pushOwed(e, k){
+    const { b, x87: x } = e;
+    const owes = x.owes[k];
+    if (owes === Owes.PRODUCT)
+    {
+        pushProduct(e, k, 0);
+        return;
+    }
+    if (x.sumTemp < 0)
+    {
+        x.sumTemp = e.localTypes.length + STATE_PARAMS;
+        e.localTypes.push(ValType.f64);
+    }
+    pushPart(e, k, 0, (owes & Owes.FIRST) !== 0);
+    b.localSet(x.sumTemp);
+    pushPart(e, k, 2, (owes & Owes.SECOND) !== 0);
+    b.localSet(x.temp2).localGet(x.sumTemp).localSet(x.temp);
+    roundedOf(e, (owes & Owes.LESS) !== 0 ? F64.sub : F64.add, (owes & Owes.TURNED) !== 0);
+}
+
+/** @param {E} e @param {number} k @param {number} n @param {boolean} product */
+function pushPart(e, k, n, product){
+    if (product)
+    {
+        pushProduct(e, k, n);
+        return;
+    }
+    e.b.localGet(partOf(e, k, n)).op(F64.promoteF32);
+}
+
+/** @param {E} e @param {number} k @param {number} n */
+function pushProduct(e, k, n){
+    const { b, x87: x } = e;
+    b.localGet(partOf(e, k, n)).op(F64.promoteF32).localSet(x.temp);
+    b.localGet(partOf(e, k, n + 1)).op(F64.promoteF32).localSet(x.temp2);
+    roundedOf(e, F64.mul, false);
+}
+
+/**
+ * Pushes an operation on the doubles in the two temporaries rounded to 24 bits, a NaN it made of
+ * two numbers with the processor's sign (`hostNaN`).
+ * @param {E} e @param {number} opcode @param {boolean} turned
+ */
+function roundedOf(e, opcode, turned){
+    const { b, x87: x } = e;
+    b.localGet(turned ? x.temp2 : x.temp).localGet(turned ? x.temp : x.temp2).op(opcode);
+    roundSingle(e);
+    if (e.context.features.defaultNaNNegative)
+    {
+        return;
+    }
+    b.localSet(x.temp3);
+    b.localGet(x.temp3).localGet(x.temp3).op(F64.ne);
+    e.openGuard('nan', EMPTY);
+    b.i32const(1);
+    b.localGet(x.temp).localGet(x.temp).op(F64.eq).op(I32.and);
+    b.localGet(x.temp2).localGet(x.temp2).op(F64.eq).op(I32.and);
+    e.openGuard('made', EMPTY);
+    b.localGet(x.temp3).f64const(-1).op(F64.copysign).localSet(x.temp3);
+    e.close();
+    e.close();
+    b.localGet(x.temp3);
+}
+
+/**
  * Writes the f64 locals the float path left stale from their floats (`Singles`):
  * inside an exit's or an edge's branch (`commit` false), the straight path going
  * on as it was; on the straight path before something reads the f64 locals, after
@@ -968,7 +1073,15 @@ function x87WriteSingles(e, commit){
     {
         if ((x.singles.stale & 1 << k) !== 0)
         {
-            e.b.localGet(singleOf(e, k)).op(F64.promoteF32).localSet(x.base + k);
+            if ((x.singles.owed & 1 << k) !== 0)
+            {
+                pushOwed(e, k);
+            }
+            else
+            {
+                e.b.localGet(singleOf(e, k)).op(F64.promoteF32);
+            }
+            e.b.localSet(x.base + k);
         }
     }
     if (commit)
@@ -1268,6 +1381,14 @@ const floatsOf = at=>({ held: at & 0xff, numeric: at >> 8 });
 const ACROSSED = { held: 0, numeric: 0, end: -1 };
 /** The registers' locals `floatsGone` is given, written over by each. */
 const SLOTS = [0, 0, 0, 0, 0, 0, 0, 0];
+/** @param {number} state  packed */
+function slotsOf(state){
+    for (let k = 0; k < 8; k++)
+    {
+        SLOTS[k] = slotOf(state, k);
+    }
+    return SLOTS;
+}
 
 /**
  * The floats a block leaves (`ACROSSED`), from those it starts with and its stack's state
@@ -1332,11 +1453,7 @@ function floatsAcross(instructions, state, held, numeric, stack){
                 numeric |= into;
             }
         }
-        for (let k = 0; k < 8; k++)
-        {
-            SLOTS[k] = slotOf(state, k);
-        }
-        const gone = floatsGone(instruction, top, SLOTS, taken);
+        const gone = floatsGone(instruction, top, slotsOf(state), taken);
         held &= ~gone;
         numeric &= ~gone;
         stack = advancePacked(stack, use, top);
@@ -1430,6 +1547,8 @@ export function prepareX87(e, entryTop, checked = false,
     knowNothing(x.known, -1, 0);
     holdSingles(x.singles, -1, 0, 0);
     x.single.fill(-1);
+    x.parts.fill(-1);
+    x.sumTemp = -1;
     x.floatTemps.length = 0;
     // The function of a region's copies tests in each block, as it is entered
     // otherwise than the region's own blocks are.
@@ -1456,7 +1575,9 @@ const ownX87 = ()=>({
     precisionIn: null, known: unknown(), shapes: UNUSED.list, needs: UNUSED.list,
     stack: NOTHING, guards: 0, relaxedReads: 0, tracksExact: false, exact: 0, exactNaN: 0,
     shadow: new Array(8).fill(-1), dyn: -1, compared: false, carried: null,
-    singles: noSingles(), single: new Array(8).fill(-1), floatTemps: [], floatsIn: null,
+    singles: noSingles(), single: new Array(8).fill(-1),
+    parts: new Array(32).fill(-1), owes: new Array(8).fill(0), sumTemp: -1, floatTemps: [],
+    floatsIn: null,
     carriedOwn: { takes: [], keeps: [] },
 });
 /** The records `prepareX87` sets anew for each region: its own function's and its copies',
@@ -3135,53 +3256,7 @@ function emitForm(cx){
             guard(cx);
             if (viaFloats && cx.clear)
             {
-                // Two floats: the f32 operation is the processor's 24-bit result
-                // wherever that is a normal float, and an exact sum's below it. A
-                // result past a float's range, a product's or a quotient's below its
-                // smallest normal (a zero one included, unless an operand is zero),
-                // and a NaN leave for the host instead.
-                const into = localOf(cx, target);
-                const mine = floatTemp(cx, 0);
-                const theirs = floatTemp(cx, 1);
-                const result = floatTemp(cx, 2);
-                b.localGet(singleOf(e, into)).localSet(mine);
-                if (src.kind === 'x87')
-                {
-                    b.localGet(singleOf(e, localOf(cx, Number(src.reg))));
-                }
-                else
-                {
-                    prepare(e, src, THROUGH);
-                    b.load('f32', ramAt(accessAddress(e, src)));
-                }
-                b.localSet(theirs);
-                const a = reversed ? theirs : mine;
-                const c = reversed ? mine : theirs;
-                b.localGet(a).localGet(c).op(form.f32).localTee(result);
-                if (form.multiplies || form.divides)
-                {
-                    // Above the smallest normal and at most the largest, by the magnitude's
-                    // bits: one unsigned compare on the way that goes on. The smallest
-                    // normal itself is out, as a value the processor rounds to just below
-                    // it, in its wider exponent, comes out of f32 as it. A zero from a
-                    // zero operand is the processor's too.
-                    b.op(F32.bits).i32const(0x7fffffff).op(I32.and)
-                        .i32const(0x00800001).op(I32.sub).i32const(0x7effffff).op(I32.ltU);
-                    b.op(I32.eqz);
-                    e.openGuard('subnormal', EMPTY);
-                    b.localGet(result).f32const(0).op(F32.eq);
-                    b.localGet(a).f32const(0).op(F32.eq);
-                    b.localGet(c).f32const(0).op(F32.eq).op(I32.or).op(I32.and);
-                    unlessFloat(cx);
-                    e.close();
-                }
-                else
-                {
-                    finite(cx);
-                    unlessFloat(cx);
-                }
-                b.localGet(result).localSet(singleOf(e, into));
-                setFloat(cx, into, true);
+                computeFloats(cx, target);
                 dirty(cx, target);
                 if (op.endsWith('p'))
                 {
@@ -3745,6 +3820,7 @@ function setFloat(cx, k, numeric){
     const { x } = cx;
     x.singles.held |= 1 << k;
     x.singles.stale |= 1 << k;
+    x.singles.owed &= ~(1 << k);
     x.singles.numeric = numeric ? x.singles.numeric | 1 << k : x.singles.numeric & ~(1 << k);
 }
 
@@ -3790,6 +3866,220 @@ function floatTemp(cx, n){
 function finite(cx){
     const { b } = cx;
     b.op(F32.bits).i32const(0x7f800000).op(I32.and).i32const(0x7f800000).op(I32.ne);
+}
+
+/** A sum or a difference of two registers, or of one and a float in memory. */
+const SUMS = new Set(['fadd', 'faddp', 'fsub', 'fsubp', 'fsubr', 'fsubrp']);
+/** The registers a form ahead reads, written over by each (`takenBySum`). */
+const AHEAD = stackUseRecord();
+
+/**
+ * Whether the first of the block's later forms to read x87 local k is a sum after which nothing
+ * of it is left: one it goes to, or one that pops it.
+ *
+ * @param {X87Context} cx @param {number} k
+ */
+function takenBySum(cx, k){
+    const { e } = cx;
+    const { instructions } = e.region.blocks[e.blockIndex];
+    let state = packState(cx.next);
+    for (let n = e.at + 1; n < instructions.length && state >= 0; n++)
+    {
+        const one = instructions[n];
+        if (!isX87(one))
+        {
+            continue;
+        }
+        const [dst, src] = one.operands;
+        const at = (/** @type {number} */ i)=>slotOf(state, (state + i) & 7);
+        if (SUMS.has(one.op) && (src.kind === 'x87' || src.size === 4))
+        {
+            const into = at(dst.kind === 'x87' ? Number(dst.reg) : 0);
+            const other = src.kind === 'x87' ? at(Number(src.reg)) : -1;
+            if (into === k || other === k)
+            {
+                return into === k || one.op.endsWith('p');
+            }
+        }
+        else
+        {
+            const { sourceCount, sources } = stackUse(one, state & 7, AHEAD);
+            for (let i = 0; i < sourceCount; i++)
+            {
+                if (at(sources[i]) === k)
+                {
+                    return false;
+                }
+            }
+            if ((floatsGone(one, state & 7, slotsOf(state), false) & 1 << k) !== 0)
+            {
+                return false;
+            }
+        }
+        state = stepPacked(one, state);
+    }
+    return false;
+}
+
+/**
+ * Two floats: the f32 operation is the processor's 24-bit result wherever that is a normal
+ * float, and an exact sum's below it. A result past a float's range, a product's or a quotient's
+ * below its smallest normal (a zero one included, unless an operand is zero), and a NaN leave for
+ * the host instead - or are owed (`Singles`), where a sum takes them next.
+ *
+ * @param {X87Context} cx @param {number} target  ST(i) the result goes to
+ */
+function computeFloats(cx, target){
+    const { e, b, x, op, src } = cx;
+    const { f32, multiplies, divides, reversed } = ARITHMETIC[op];
+    const into = localOf(cx, target);
+    const other = src.kind === 'x87' ? localOf(cx, Number(src.reg)) : -1;
+    const sum = !multiplies && !divides;
+    const owed = x.singles.owed & (1 << into | (other < 0 ? 0 : 1 << other));
+    const sums = owed !== 0 && ((owed & 1 << into) !== 0 && x.owes[into] !== Owes.PRODUCT
+        || other >= 0 && (owed & 1 << other) !== 0 && x.owes[other] !== Owes.PRODUCT);
+    const keeps = !divides && !sums && takenBySum(cx, into);
+    // Of what is owed a product or a sum keeps its operands, a product among them by its own.
+    const first = keeps && (owed & 1 << into) !== 0;
+    const second = keeps && other >= 0 && (owed & 1 << other) !== 0;
+    const mine = first ? singleOf(e, into) : keeps ? partOf(e, into, 0) : floatTemp(cx, 0);
+    const theirs = second ? singleOf(e, other)
+        : keeps ? partOf(e, into, sum ? 2 : 1) : floatTemp(cx, 1);
+    const result = keeps ? singleOf(e, into) : floatTemp(cx, 2);
+    if (!first)
+    {
+        b.localGet(singleOf(e, into)).localSet(mine);
+    }
+    if (second)
+    {
+        b.localGet(partOf(e, other, 0)).localSet(partOf(e, into, 2));
+        b.localGet(partOf(e, other, 1)).localSet(partOf(e, into, 3));
+    }
+    else
+    {
+        if (other >= 0)
+        {
+            b.localGet(singleOf(e, other));
+        }
+        else
+        {
+            prepare(e, src, THROUGH);
+            b.load('f32', ramAt(accessAddress(e, src)));
+        }
+        b.localSet(theirs);
+    }
+    const a = reversed ? theirs : mine;
+    const c = reversed ? mine : theirs;
+    b.localGet(a).localGet(c).op(f32);
+    if (keeps)
+    {
+        b.localSet(result);
+        setFloat(cx, into, true);
+        x.singles.owed |= 1 << into;
+        x.owes[into] = !sum ? Owes.PRODUCT : Owes.SUM | (first ? Owes.FIRST : 0)
+            | (second ? Owes.SECOND : 0) | (f32 === F32.sub ? Owes.LESS : 0)
+            | (reversed ? Owes.TURNED : 0);
+        return;
+    }
+    b.localTee(result);
+    if (!sum)
+    {
+        unlessNormal(cx, result, a, c);
+    }
+    else if (owed === 0)
+    {
+        finite(cx);
+        unlessFloat(cx);
+    }
+    else
+    {
+        const least = sums ? OF_SUMS : OF_PRODUCTS;
+        b.op(F32.bits).i32const(0x7fffffff).op(I32.and).i32const(least).op(I32.sub)
+            .i32const(0x7f800000 - least).op(I32.ltU).op(I32.eqz);
+        e.openGuard('owed', EMPTY);
+        b.localGet(result);
+        finite(cx);
+        for (let k = 0; k < 8; k++)
+        {
+            if ((owed & 1 << k) !== 0)
+            {
+                owedStands(cx, k);
+            }
+        }
+        unlessFloat(cx);
+        e.close();
+    }
+    b.localGet(result).localSet(singleOf(e, into));
+    setFloat(cx, into, true);
+}
+
+/**
+ * Whether what x87 local k owes is the processor's, and the i32 on the stack.
+ *
+ * @param {X87Context} cx @param {number} k
+ */
+function owedStands(cx, k){
+    const { e, b, x } = cx;
+    const owes = x.owes[k];
+    const sum = (owes & Owes.SUM) !== 0;
+    if (sum)
+    {
+        b.localGet(singleOf(e, k));
+        finite(cx);
+        b.op(I32.and);
+    }
+    for (let n = 0; n < 4; n += 2)
+    {
+        if ((owes & (n === 0 ? Owes.PRODUCT | Owes.FIRST : Owes.SECOND)) === 0)
+        {
+            continue;
+        }
+        const product = floatTemp(cx, 3);
+        b.localGet(partOf(e, k, n)).localGet(partOf(e, k, n + 1)).op(F32.mul).localTee(product);
+        normal(cx);
+        zeroOut(cx, product, partOf(e, k, n), partOf(e, k, n + 1));
+        b.op(I32.or).op(I32.and);
+    }
+}
+
+/**
+ * Leaves unless the product or the quotient on the stack, in `result` too, is the processor's.
+ *
+ * @param {X87Context} cx @param {number} result @param {number} a @param {number} c
+ */
+function unlessNormal(cx, result, a, c){
+    const { e, b } = cx;
+    normal(cx);
+    b.op(I32.eqz);
+    e.openGuard('subnormal', EMPTY);
+    zeroOut(cx, result, a, c);
+    unlessFloat(cx);
+    e.close();
+}
+
+/**
+ * Whether the f32 on the stack is above the smallest normal and at most the largest, by its
+ * magnitude's bits: one unsigned compare. The smallest normal itself is not, as a value the
+ * processor rounds to just below it, in its wider exponent, comes out of f32 as it.
+ *
+ * @param {X87Context} cx
+ */
+function normal(cx){
+    const { b } = cx;
+    b.op(F32.bits).i32const(0x7fffffff).op(I32.and)
+        .i32const(0x00800001).op(I32.sub).i32const(0x7effffff).op(I32.ltU);
+}
+
+/**
+ * Whether `result` is a zero and so is an operand: the processor's too.
+ *
+ * @param {X87Context} cx @param {number} result @param {number} a @param {number} c
+ */
+function zeroOut(cx, result, a, c){
+    const { b } = cx;
+    b.localGet(result).f32const(0).op(F32.eq);
+    b.localGet(a).f32const(0).op(F32.eq);
+    b.localGet(c).f32const(0).op(F32.eq).op(I32.or).op(I32.and);
 }
 
 /**
@@ -3861,6 +4151,7 @@ function finish(cx){
         const gone = floatsGone(instruction, state.top, state.slot, viaFloats && cx.clear);
         singles.held &= ~gone;
         singles.numeric &= ~gone;
+        singles.owed &= ~gone;
     }
     if (!safe)
     {

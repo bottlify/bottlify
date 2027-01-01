@@ -30,6 +30,7 @@ import {
 import {
     SENT, WRITTEN_SPANS, pageMarksOf, sentFrom, writtenSpans,
 } from '../webgpu/internal/changed.js';
+import { bufferRules } from '../seam/buffer-rules.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
@@ -100,6 +101,10 @@ function handsOut(name){
     }
     return hands;
 }
+
+/** Direct3D 10's getters of what is bound: answered by the side that records, and of them the
+ * other is sent the references they take alone, as it may not keep what is bound. */
+const BOUND_GETTERS = /^(?:(?:IA|VS|HS|DS|GS|PS|CS|RS|OM|SO)Get|GetPredication$)/;
 
 /** `handsOut`'s answers so far. @type {Map<string, boolean>} */
 const HANDS_OUT = new Map();
@@ -1231,6 +1236,39 @@ export function createRecording(options){
                     ? proxyOf(one) : one));
             }
         }
+    };
+
+    /**
+     * The objects a getter put into a structure, given as their proxies, and the reference to each
+     * taken on both sides in the place of the getter's own.
+     *
+     * @param {any} out
+     */
+    const referTo = out=>{
+        for (const key in out)
+        {
+            const member = out[key];
+            if (!Array.isArray(member))
+            {
+                out[key] = referred(member);
+                continue;
+            }
+            for (let at = 0; at < member.length; at++)
+            {
+                member[at] = referred(member[at]);
+            }
+        }
+    };
+    /** @param {any} object */
+    const referred = object=>{
+        if (!isDeviceObject(object))
+        {
+            return object;
+        }
+        const proxy = raws.has(object) ? object : proxyOf(object);
+        proxy.addRef();
+        /** @type {any} */ (raws.get(object) ?? object).release();
+        return proxy;
     };
 
     /** @type {CountedList<Locked>} */
@@ -2527,7 +2565,8 @@ export function createRecording(options){
             : name === 'CreateVolumeTexture' ? 7 : -1;
         const creating = name.startsWith('Create') || name.startsWith('OpenShared');
         const copies = COPIES[name];
-        const pure = PURE_GETTERS.has(name);
+        const bound = BOUND_GETTERS.test(name);
+        const pure = bound || PURE_GETTERS.has(name);
         const subData = name === 'glGetBufferSubDataARB';
         const namedBuffer = name === 'namedBuffer';
         const referring = name === 'addRef' || name === 'release';
@@ -2659,6 +2698,10 @@ export function createRecording(options){
                     applied = unwrapInto(applied, args, index);
                 }
                 const result = method.apply(target, applied);
+                if (bound && depth === 0)
+                {
+                    args.forEach(referTo);
+                }
                 return depth > 0 ? result : answerOf(result);
             }
             if (transport.ended?.())
@@ -3212,7 +3255,7 @@ export function createRecording(options){
                 {
                     sendMade();
                 }
-                name === 'Present' && depth === 0 && sendQuiet();
+                name === 'Present' && depth === 0 && (bufferRules.presented(), sendQuiet());
                 return result;
             }
             finally
@@ -3708,6 +3751,7 @@ export function createRecording(options){
             {
                 return true;
             }
+            bufferRules.on && bufferRules.drew(buffer, from, to, guest, watchWrites);
             const sent = sentTo(buffer);
             if (!sent)
             {
@@ -3760,7 +3804,8 @@ export function createRecording(options){
         },
         // The bytes of it from one on that a draw of this run may read with none to send.
         sentFrom(buffer, at){
-            if (runNow === 0 || typeof buffer?.base !== 'number' || checking() !== null)
+            if (runNow === 0 || typeof buffer?.base !== 'number' || checking() !== null
+                || bufferRules.on)
             {
                 return null;
             }

@@ -993,6 +993,7 @@ unsafe fn table_of(
 pub unsafe extern "C" fn glsl_choose_subroutines(
     s: &mut State, kind: u32, at: *const u32, count: usize,
 ) {
+    if listed::keep(s, Listed::Subroutines, &[kind], at.cast(), 4 * count) { return; }
     let Some(stage) = stage_of(s, kind) else { return };
     let Some(exe) = ready(s) else {
         fail(s, OP);

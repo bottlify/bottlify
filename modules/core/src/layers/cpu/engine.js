@@ -552,6 +552,9 @@ export function engineContractProblem(engineModule, url){
  *     the module is instantiated if it was not
  * @property {() => number} entered     instructions those calls have retired, all told
  * @property {() => number} [instructionsRead]  read anew, having no record of them
+ * @property {() => number} readAgain  of these, the ones it had a record of that was pushed out
+ * @property {(at: number) => void} useRecords  between runs: the instructions it reads are kept
+ *     from now on at `at`, `MANY_RECORDS_BYTES` of zeros, or where they are kept always, for 0
  * @property {(read: (address: number) => number, address: number) => any} instructionAt  what the
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not
@@ -895,10 +898,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [volatileNow]     The pages left to the interpreter now.
  * @property {number} [storesKept]      Stores into code that changed no byte a region on the page
  *     was formed from, and dropped none.
- * @property {number} [codePageCopies]  Pages whose bytes are kept to judge a later store into
- *     none of their regions by: pages code was on when a store came.
  * @property {{ regions: number, sources: number, summaries: number, entries: number,
- *     queue: number, codePages: number, total: number }} [stateBytes]
+ *     queue: number, total: number }} [stateBytes]
  *     Estimated live translation state by kind, where the engine measures it.
  * @property {number} [dropped]        Regions dropped at publication because a page moved.
  * @property {number} [queued]         Candidates noted and not yet formed.
@@ -1112,6 +1113,8 @@ export function engineContractProblem(engineModule, url){
  *     `interpretedBy`, what the interpreter runs is counted by why it is not translated, and told
  *     every so often.
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
+ * @property {() => boolean} [awaitsTurn]  Whether something it waits for comes by a turn of this
+ *     thread's event loop. Without it every turn may bring something.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
  * @property {(took: Float64Array, ran: number, interpreted: number, crossings: number,
@@ -1122,6 +1125,8 @@ export function engineContractProblem(engineModule, url){
  * @property {() => PaceOver | null} [paceOver]  What was run since the last asking; from then on
  *     slices are timed anew.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
+ * @property {(page: number) => boolean} pageAsked  Whether code on a page of the space is
+ *     translated or asked for: a host's store there is told (`stored`).
  * @property {CheckStackStores} [checkStackStores]  Retire unchecked translations
  *     and test future stack stores, even when the lower block switched first.
  * @property {(page: number) => boolean} [storesTested]  Whether stores test the flags of

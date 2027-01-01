@@ -2606,6 +2606,8 @@ export function createHarness(canvas, how = {}){
                 rings: graphics.d3d10Rings ?? null } : null,
             sentToWorker: graphics.worker?.sent ?? null,
             ringWalk: graphics.ringWalk ?? null,
+            ringNames: graphics.ringNames ?? null,
+            bufferRules: graphics.bufferRules ?? null,
             fencedForWorker: graphics.worker?.fencedFor ?? null,
             linkToWorker: graphics.worker?.link ?? null,
             // The messages the worker posted back by type, and the calls this
@@ -2745,7 +2747,10 @@ export function createHarness(canvas, how = {}){
         });
 
         stopPresses();
-        await app.dispose();
+        // The report is whole by now: a teardown that fails is said in it, and does not take it.
+        await app.dispose().catch((/** @type {any} */ e)=>{
+            result.teardown = String(e?.message ?? e);
+        });
         // As the player's page does: what the GPU had of the run goes with it.
         const left = drawing && await leaveRun(drawing.memory, drawing.worker);
         left?.terminate();

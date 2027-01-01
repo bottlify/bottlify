@@ -53,7 +53,8 @@ impl Shown {
             return image.gpu;
         }
         let way = if back.samples > 1 { Way::Resolve } else { Way::Copy };
-        let level = |format| Level { level: 0, layer: 0, format };
+        let level = |format| Level { level: 0, layer: 0, format,
+            aspect: Aspect::All };
         blits.draw(way, (back, level(own)), (image, level(if alike { own } else { format })),
             (pipelines, groups, frame), said);
         image.gpu

@@ -774,7 +774,8 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
 
     /** What the volume is asked, read as it opens: one for every open. */
     const asked = { read: false, write: false, shareRead: false, shareWrite: false,
-        delete: false, shareDelete: false, disposition: '', inherited: false };
+        delete: false, shareDelete: false, disposition: '', inherited: false,
+        asksWhetherThere: true };
     /**
      * The file the volume opens, or null and why as `refused`.
      *
@@ -783,7 +784,13 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
     const opened = (path, request)=>{
         try
         {
-            return fs.open(path, request);
+            const file = fs.open(path, request);
+            if (file === undefined)
+            {
+                refused = 'NOT_FOUND';
+                return null;
+            }
+            return file;
         }
         catch (e){
             refused = /** @type {any} */ (e)?.code ?? null;

@@ -1526,6 +1526,36 @@ best of several executors: T=2 K=- H=- E=2  x1.53
 
 From `executor-sweep.mjs --threads 2 --executors 1,2 --host 0 --sync 0 --reps 3`. A row a point: the mean of its three fastest runs [each run], the ratio to one executor, MIPS, and the share run elsewhere. Here two threads ran 1.53 times as fast on two executors. Runs of one point that differ threefold (an earlier run of this sweep on the loaded machine gave 7.23 against 0.78 s) are the machine, not the engine: rerun on a quiet one.
 
+### What does code that runs once a frame cost: by the rule of hot code, all of it translated, and none?
+
+[`translator/island.mjs`](translator/island.mjs): `node tools/translator/island.mjs [--places 1000,4000,16000] [--pieces N] [--alike] [--rest M] [--executors 1|2] [--changing] [--bits 32|64] [--warm 200] [--frames 20] [--reps 3] [--arms by,all,none]`
+
+```
+32-bit, 1 executor(s), 0 M of a loop a frame (0.0 ms), 260 frames before, 20 timed, median of 3 [least, most], node v24.24.0
+  places  translated      ms a frame  of 33 ms  ns/instr  interpreted  anew  regions   wasm MB
+     200  by rule      0.07 [0.07, 0.09]    0 %       5.4         0 %   0 %      202       0.7
+     200  all of it    0.09 [0.09, 0.12]    0 %       6.9         0 %   0 %      202       0.7
+     200  none of it   0.30 [0.30, 0.31]    1 %      23.3       132 %   0 %        0       0.0
+    4000  by rule      3.80 [3.61, 4.22]   11 %      14.6        12 %   0 %     3642      12.0
+    4000  all of it    2.61 [2.28, 2.84]    8 %      10.0         0 %   0 %     4002      12.8
+    4000  none of it 18.46 [18.44, 18.53]   55 %      71.0       132 %  95 %        0       0.0
+```
+
+From `island.mjs --pieces 8 --places 200,4000 --warm 260 --reps 3, node 24.24.0, 4 cores at 2.3 GHz, nothing else at work, 2027-01-01`. A place is a function of its own called once a frame, each piece of it some eight instructions, of other kinds than the next piece's. The three arms are the rule as it stands, a threshold of two, and no translation. "interpreted" is the share of the places' instructions the interpreter ran, reckoned at seven and a half a piece (the pieces here have a third more, so none translated is over a hundred), "anew" how much of that it read again, having no record of it any more. With --alike every piece is the same and the interpreter looks twice as fast as on a program: judge nothing by it. Give --warm more than the 128 frames a start needs to be hot, or the timed frames are those that translate. A spread of more than a tenth is the machine: run it again.
+
+### Whose is a function a CPU profile of Chrome names by its number alone, as 000f386a[84]: which module of ours, and which function of its Rust?
+
+[`translator/wasm-names.mjs`](translator/wasm-names.mjs): `node tools/translator/wasm-names.mjs [MODULE[INDEX,...]]...`
+
+```
+000f386a: modules/cork/src/interp-run.bytes.js, over a shared memory
+  [84] run::run_step::run_loop
+  [66] run::run_integer::one
+  [139] turn
+```
+
+From `a profile of Call of Duty 4's battle on 69335180c5, node 24.24.0, Linux x64`. Run it in the tree the build came from: a large module is known by its length alone, and another tree's has another. With nothing asked it lists the modules. One it does not know is a run's own: a batch of regions, whose functions are named by their addresses, the helpers, or Cellar's.
+
 ### What does a turn of the scheduler cost, and does it grow with the threads a program has made?
 
 [`bench/turn-bench.mjs`](bench/turn-bench.mjs): `node tools/bench/turn-bench.mjs [--root DIR]`
@@ -1758,6 +1788,23 @@ Rust, 2000 DXT1 of 256, 1 a level: 87.4 MB unlocked, worker 721 ms of 1086; 1800
 ```
 
 From `node tools/bench/d3d9-level-load.mjs --textures 2000 --size 256, without and with --rust, on a752726 with the lends' lookup by address as of this change, node 24.24.0 on a 4-core Linux VM shared with a test run, 2026-12-31`. The worker's time is what the program's thread waits out while a level loads. It is to grow with the bytes: before the textures were found by address the second line took 101978 ms, as each of 18000 ranges looked at every level of every texture. The renderer in JavaScript sends BC blocks through a staging buffer, so its texture writes read 0. The fake GPU takes no time of its own, and a driver's is not in it.
+
+### What does a frame of thousands of Direct3D 11 draws cost the graphics worker by a game's whole way, by the JavaScript and by the core in Rust?
+
+[`bench/d3d11-frame.mjs`](bench/d3d11-frame.mjs): `node tools/bench/d3d11-frame.mjs [--draws 2000] [--runs 3] [--seconds 6] [--settle 12] [--bits 32|64] [--sites 0]`
+
+```
+2000 draws a frame, 32 bits, 3 windows of 6 s after 15 s; node 24.24.0
+JavaScript: 17.21, 14.57, 14.89 ms a frame; renderer 70.3%, recording 17.3%, engine, other 7.0%, cache 4.8%, built in 0.3%, garbage 0.2%, fake GPU 0.1%
+Rust: 7.10, 7.04, 7.48 ms a frame; recording 23.6%, core 20.9%, cache 14.4%, renderer 13.5%, engine, other 11.6%, its player 9.1%, built in 6.3%, garbage 0.6%, fake GPU 0.1%
+Rust: 5.95, 5.77, 5.46 ms a frame; core 22.4%, recording 22.1%, cache 15.9%, renderer 13.9%, its player 10.1%, engine, other 9.8%, built in 5.2%, garbage 0.5%, fake GPU 0.1%
+JavaScript: 16.77, 14.20, 15.40 ms a frame; renderer 70.7%, recording 16.2%, engine, other 7.5%, cache 5.0%, built in 0.5%, garbage 0.0%
+JavaScript: 18.28, 14.73, 12.64 ms a frame; renderer 66.8%, recording 16.7%, engine, other 10.9%, cache 5.0%, built in 0.4%, garbage 0.3%, fake GPU 0.1%
+Rust: 6.32, 6.11, 6.47 ms a frame; recording 24.3%, core 21.4%, cache 14.3%, renderer 13.2%, engine, other 11.1%, its player 9.5%, built in 5.3%, garbage 0.7%, fake GPU 0.1%
+median: JavaScript 14.89 ms, Rust 6.32 ms a frame, 7.45 and 3.16 us a draw
+```
+
+From `node tools/bench/d3d11-frame.mjs --runs 3 --seconds 6 --settle 15 on 1d828fe0 with this tool, node 24.24.0 on a 4-core Linux VM with nothing else running, 2027-01-01`. A line a run: the processor time of the worker's thread a frame, in three windows, then where a fourth went by V8's profiler. The program runs under the engine, so the ring, the recording and the run's memory are a game's; the fake GPU keeps nothing and takes next to no time, and a driver's is not in it. It fails where another renderer draws than the one asked for. Every draw here maps and updates a constant buffer and makes no object: what a game's own frame costs is the stand's to say. --sites n names the costliest functions.
 
 ### What do a translator's first thousand regions take, and the same once its own JavaScript is warm, in V8 and in Safari's engine?
 
@@ -2080,7 +2127,6 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 ### `translator/`
 
 - [`translator/translator-bench-setup.mjs`](translator/translator-bench-setup.mjs) - Where do translator-bench's QEMU and programs come from? (`node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]`)
-- [`translator/wasm-names.mjs`](translator/wasm-names.mjs) - Whose is a function a CPU profile of Chrome names by its number alone, as 000f386a[84]: which module of ours, and which function of its Rust? (`node tools/translator/wasm-names.mjs [MODULE[INDEX,...]]...`)
 
 ### `bench/`
 
@@ -2265,6 +2311,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/known-differences.mjs`](lib/known-differences.mjs) - Which scenes the Rust and the JavaScript Direct3D 9 are known to draw apart, on which adapter and by how much, so that `d3d9-compare.mjs` fails on any other
 - [`lib/draw-repeats.mjs`](lib/draw-repeats.mjs) - How much of a frame's drawing says again what the draw before it said, or the frame before: what joining draws or a recorded bundle could save, counted at the browser's own calls on any build (`/draws?seconds=10` of `game.mjs --control PORT`)
 - [`lib/threads-stand.mjs`](lib/threads-stand.mjs) - Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)
+- [`lib/fault-report.mjs`](lib/fault-report.mjs) - Who holds the memory a program goes wrong over, at the moment it does: every pointer to it in all of the program's memory, by the kind of place each is in, the managed array that held a bad one, and where each thread stands; or stop it at an address where a value is out of its bounds (`game.mjs --fault-report JSON`, off unless asked for)
 - [`lib/run-opening.mjs`](lib/run-opening.mjs) - When did a program finish loading and begin to play, by general signs, and how many frames a second came after? In the reports of `game.mjs` and `webkit.mjs`, whose averages leave the load out
 - [`lib/webkit-threads.mjs`](lib/webkit-threads.mjs) - Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)
 - [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines

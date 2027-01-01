@@ -51,7 +51,7 @@ const NO_OPENGL = Object.freeze({
  *                       entry: (name: string) => ((args: number[]) => number) | null },
  *             diagnostics: () => any,
  *             figures: () => import('../figures.js').FrameFigures | null,
- *             drainRings: (least: number) => number,
+ *             ringNames: () => string | null, drainRings: (least: number) => number,
  *             shadow: () => any, screenHeld: () => number,
  *             presentedWindow: () => { window: number, fullscreen: boolean } | null,
  *             shownIn: import('./present-window.js').ShownIn, windowRepainted: () => void }}
@@ -104,6 +104,9 @@ export function createGraphicsLibraries(deps){
          */
         figures: ()=>parts.direct3d.made()?.figures() ?? null,
 
+        /** How the objects Direct3D 7 to 9's rings named were found (`ring-names.js`). */
+        ringNames: ()=>parts.direct3d.made()?.ringNames() ?? null,
+
         /**
          * The Direct3D 8 and 9 devices' and OpenGL contexts' command rings played where they
          * hold `least` bytes or more, between the engine's turns: how many were played.
@@ -145,6 +148,7 @@ export function createGraphicsLibraries(deps){
                 openglDrawsLeft: gl ? gl.drawsLeft : null,
                 // Of these each is Rust's to compile too, where it draws.
                 glslPrograms: gl ? gl.glslPrograms : null,
+                glslLate: gl ? gl.glslLate : null,
                 // Buffer objects' bytes this side asked the worker for, by the call.
                 openglStoresAsked: gl ? gl.storesAsked : null,
                 // Of the host time OpenGL's entry points took, what playing the

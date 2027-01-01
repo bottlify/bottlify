@@ -37,7 +37,8 @@ flowchart TB
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
   for Direct3D 7 to 9 one in Rust in its place, for OpenGL where `graphics.rust` asks for it, and for
-  Direct3D 10 and 11 the same one with its shaders translated in Rust, `d3d10-core`, where asked) and
+  Direct3D 10 and 11 the same one with its shaders translated in Rust, or their core in Rust whole,
+  `d3d10-core`, where asked) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
   made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
@@ -371,6 +372,8 @@ flowchart TB
   texture, a level read back after every step, and the run's cache holding nothing of a
   texture once it is gone. Texels written into a level are its own, held in
   the run's cache and let go of with it (`opengl/objects.js` `ownRgba`).
+  A list of OpenGL in Rust keeps a call that is no record by its own words (`listed.rs`), and a
+  draw with a shader's arrays, or of instances, by the rows it reads, as they were.
 - **A load's uploads go by the piece** (`webgpu/internal/uploads.js`). A browser keeps an upload's bytes until
   the GPU has done the submit they go with, and a program that loads shows no frame to submit. So
   uploads between frames are submitted 8 MB at a time, and the graphics thread plays no further
@@ -425,10 +428,12 @@ flowchart TB
   and the bindings, passes over a draw whose buffers are known to have nothing waiting and whose target
   was drawn into since it was set, and hands the device the first record it must play. What is known of
   a buffer ends with the run, or as it is locked, given another storage or bound by a call the walk does
-  not read. A buffer nobody can write without a lock is known from
-  one draw on. What was sent of one the program writes costs a look at its pages: after eight draws with
-  none of such a buffer passed over it is asked for after one in sixteen, as where a program appends. The report's `ringWalk` says how many were passed over and why the
-  others were not.
+  not read. A buffer nobody can write without a lock is known from one draw on. What was sent of one the
+  program writes costs a look at its pages: after eight draws with none of such a buffer passed over it
+  is asked for after one in sixteen, as where a program appends. The report's `ringWalk` says how many
+  were passed over and why the others were not. The objects a run's records name are found before, by one
+  pass in Rust over a table of pointers in the run's memory (`seam/ring-names.js`, the report's
+  `ringNames`): a pointer leaves it as its object does.
 - **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
   word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
   the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB

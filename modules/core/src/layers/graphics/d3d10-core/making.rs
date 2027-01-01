@@ -8,14 +8,15 @@
 //! is by Direct3D's numbers, and here they become the table's.
 use crate::bindings::{Bindings, Bound, Groups};
 use crate::declare::Kind as Asks;
-use crate::device::{Held, Stream as BoundStream, STREAMS};
+use crate::device::{Held, STREAMS};
+use crate::setting::Stream as BoundStream;
 use crate::dxbc;
 use crate::frame::Frame;
 use crate::ir::Statement;
 use crate::link::Pass;
 use crate::objects::{translated, Blending, Object, Program, Target};
 use crate::pipeline::{self, describe, Asked, Blend, Depth, Made, Raster, Refused};
-use crate::said::{cannot, Said};
+use crate::said::{lacks, Said};
 use crate::shader::{dimension, returned, Options, Shader};
 use crate::table::{self, *};
 use alloc::collections::BTreeMap;
@@ -31,6 +32,8 @@ pub struct Can {
     pub unclips: bool,
     /// A viewport's corner past the edge is a whole pixel's, as at feature level 11.
     pub floors: bool,
+    /// What is bound is kept by that alone, as by Direct3D 11.
+    pub keeps: bool,
     /// The formats it has: compressed blocks, a deeper depth with stencil, and those of sixteen bits
     /// and the signed ones to draw into; whether it draws into small floats and filters large ones.
     pub compressed: bool,
@@ -241,9 +244,9 @@ impl Pipelines {
     }
 
     /// A pipeline of a description, asked for. No draw by it reaches the GPU before it is there.
-    pub fn ask(&mut self, words: &Words, frame: &mut Frame) -> Number {
+    pub fn ask(&mut self, kind: Kind, words: &Words, frame: &mut Frame) -> Number {
         let number = frame.numbers.take();
-        compile_pipeline(number, words);
+        compile_pipeline(kind, number, words);
         self.stands.insert(number, Stand::Asked(false));
         number
     }
@@ -303,7 +306,8 @@ impl Pipelines {
             }
         };
         if !vs.uavs.is_empty() || !ps.uavs.is_empty() {
-            cannot("a shader that writes through views");
+            lacks("a shader that writes through views");
+            return Err("it writes through views".into());
         }
 
         let mut asked = ask(state, can);
@@ -422,7 +426,7 @@ fn compile(state: &State, made: &Made, bindings: &[Bindings; 2], pipelines: &mut
             write_mask, bias: one.bias, slope: f32::from_bits(one.slope),
             clamp: f32::from_bits(one.clamp) }
     });
-    let number = pipelines.ask(&Words::pipeline(&table::Pipeline {
+    let number = pipelines.ask(Kind::Pipeline, &Words::pipeline(&table::Pipeline {
         layouts: &[bindings[0].layout, bindings[1].layout],
         vertex: modules[0],
         fragment: modules[1],

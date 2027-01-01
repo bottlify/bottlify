@@ -68,7 +68,7 @@ export function ReadFile({ u8, u32, setU8, setU32, copyUp, compareExchange, exch
         return host();
     }
     const row = u32(HANDLE_WORDS[0] + index * 4);
-    if (row < 4 || (row & 3) !== 0)
+    if (row < 4 || (row & 7) !== 0)
     {
         return host();
     }
@@ -131,7 +131,7 @@ export function SetFilePointer({ u32, setU32, compareExchange, exchangePair, teb
         return host();
     }
     const row = u32(HANDLE_WORDS[0] + index * 4);
-    if (row < 4 || (row & 3) !== 0)
+    if (row < 4 || (row & 7) !== 0)
     {
         return host();
     }
@@ -194,7 +194,7 @@ export function SetFilePointerEx({ u32, setU32, compareExchange, exchangePair, l
         return host();
     }
     const row = u32(HANDLE_WORDS[0] + index * 4);
-    if (row < 4 || (row & 3) !== 0)
+    if (row < 4 || (row & 7) !== 0)
     {
         return host();
     }
@@ -270,7 +270,7 @@ export function GetFileSize({ u32, setU32, compareExchange, teb, host, pointerBy
         return host();
     }
     const row = u32(HANDLE_WORDS[0] + index * 4);
-    if (row < 4 || (row & 3) !== 0)
+    if (row < 4 || (row & 7) !== 0)
     {
         return host();
     }
@@ -306,7 +306,7 @@ export function GetFileSizeEx({ u32, setU32, compareExchange, host }, handle, in
         return host();
     }
     const row = u32(HANDLE_WORDS[0] + index * 4);
-    if (row < 4 || (row & 3) !== 0)
+    if (row < 4 || (row & 7) !== 0)
     {
         return host();
     }

@@ -7,9 +7,9 @@
 /**
  * Writes into code, and where code may be formed: a store into a page that
  * holds translated code drops the regions made of a byte it changed
- * (`storedInto`, judged against the bytes they were formed from), a page
- * written over too often is left to the other executor for a while
- * (`volatileUntil`) or taken for stubs (`STUB_WRITES`), and the pages'
+ * (`storedInto`, judged against the bytes they were formed from) and no other,
+ * a page written over too often, or beside its code at every turn, is left to
+ * the interpreter for a while (`volatileUntil`) or taken for stubs (`STUB_WRITES`), and the pages'
  * generations tell a region formed before a write from one formed after. The
  * host's ways in - its own writes (`stored`), the stores an executor met
  * (`codeWritten`, `takeCodeWrites`), the write watch (`takeWrites`,
@@ -23,7 +23,27 @@ import { PAGES } from './region-words.js';
 import { sourcesOf as readBySummary } from './standing-region.js';
 import { hashOfSources, ownPageAt, pagesFrom } from './summary-words.js';
 
+/** The pages of the 4 GiB a runtime's code lies in. */
+const BLOCK_PAGES = 2 ** 20;
+
+/**
+ * A program's data beside its code: so many stores of it on a page, one in fewer than so many
+ * instructions, leave the page to the interpreter. Each makes translated code leave, a microsecond
+ * or so, and an interpreted instruction costs some eight nanoseconds more than a translated one.
+ */
+const BESIDE_STORES = 4096, BESIDE_APART = 128;
+/** The most times over a page's hold is doubled: 2 s are then some days. */
+const LEFT_MOST = 16;
+
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
+/**
+ * What writes did to a page: how many dropped its regions since `since`, the window's start, how
+ * many in all (`costs`); how many times over its next hold is doubled (`left`), how long the last
+ * was and when it was over; and how many stores beside its code there were since the program had
+ * retired `from` instructions.
+ * @typedef {{ times: number, since: number, costs: number, left: number, hold: number,
+ *     over: number, beside: number, from: number }} PageWrites
+ */
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -75,11 +95,7 @@ export function createCodeWrites(state){
     };
     /** @type {Map<number, number>} page -> times invalidated, the stamp a batch checks */
     const generation = new Map();
-    /**
-     * By page, the writes that dropped its regions: how many since `since`, the window's
-     * start, how many in all (`costs`), and how many times it was left volatile.
-     * @type {Map<number, { times: number, since: number, left: number, costs: number }>}
-     */
+    /** By page a write dropped regions of. @type {Map<number, PageWrites>} */
     const dropped = new Map();
     /**
      * Writes that cost a page its regions, in all, past which it is a page of stubs: code a
@@ -122,11 +138,27 @@ export function createCodeWrites(state){
                 const record = dropped.get(page);
                 if (record !== undefined)
                 {
-                    record.times = 0;
-                    record.since = at;
+                    record.times = record.beside = 0;
+                    record.since = record.over = at;
                 }
             }
         }
+    };
+    /**
+     * A page left to the interpreter, its regions gone: twice as long as the last time, so that
+     * what a program goes on doing is found out again ever more seldom, or as at first where it
+     * was left alone for longer than it had been held.
+     *
+     * @param {number} page @param {PageWrites} record @param {RegionRecord[]} going
+     */
+    const leaveVolatile = (page, record, going)=>{
+        const at = nowMs();
+        record.left = at - record.over > record.hold ? 0 : Math.min(record.left + 1, LEFT_MOST);
+        record.hold = settings.volatileHoldMs * 2 ** record.left;
+        codePages.set(page, PageFlag.VOLATILE);
+        volatileUntil.set(page, at + record.hold);
+        leftEntries.set(page, new Map(going.map(one=>[one.entry, one.entryTop])));
+        counts.volatilePages++;
     };
 
     /** What says that none of these pages was written since. Their generations' sum is the same
@@ -189,7 +221,8 @@ export function createCodeWrites(state){
         let record = dropped.get(page);
         if (record === undefined)
         {
-            record = { times: 0, since: at, left: 0, costs: 0 };
+            record = { times: 0, since: at, costs: 0, left: 0, hold: 0, over: -Infinity, beside: 0,
+                from: 0 };
             dropped.set(page, record);
         }
         record.costs++;
@@ -201,14 +234,39 @@ export function createCodeWrites(state){
         record.times++;
         if (record.times === settings.volatileAfter && !volatileUntil.has(page))
         {
-            codePages.set(page, PageFlag.VOLATILE);
-            volatileUntil.set(page, at + settings.volatileHoldMs * 2 ** Math.min(record.left, 5));
-            leftEntries.set(page, new Map(going.map(one=>[one.entry, one.entryTop])));
-            record.left++;
-            counts.volatilePages++;
+            leaveVolatile(page, record, going);
             return [];
         }
         return going;
+    };
+
+    /**
+     * A store on a page of code that changed none of its regions' bytes - a variable beside them,
+     * a patch of what is there already: no translation is wrong for it and none goes, unless such
+     * stores are so dense that interpreting the page costs less (`BESIDE_STORES`).
+     *
+     * @param {number} page @param {Set<RegionRecord>} on  its regions
+     */
+    const storedBeside = (page, on)=>{
+        counts.storesKept++;
+        generation.set(page, (generation.get(page) ?? 0) + 1);
+        const record = dropped.get(page);
+        if (record === undefined || ++record.beside < BESIDE_STORES && record.beside !== 1)
+        {
+            return;
+        }
+        const retired = rt.allRetired();
+        const dense = record.beside > 1 && retired - record.from < BESIDE_STORES * BESIDE_APART;
+        record.beside = dense ? 0 : 1;
+        record.from = retired;
+        if (dense && !volatileUntil.has(page))
+        {
+            // cold: once as the page is left
+            const going = [...on];
+            unpublish(going, 'written');
+            counts.invalidations += going.length;
+            leaveVolatile(page, record, going);
+        }
     };
 
     /**
@@ -272,70 +330,6 @@ export function createCodeWrites(state){
     const sourcesMet = (sources, address, end)=>sources.some(({ start, bytes })=>
         start < end && address < start + bytes.length);
 
-    /**
-     * The bytes of each page a store into code has met, as the last store
-     * there left them: what a store into none of the page's regions is judged
-     * by. Only a choice of speed rides on it -- whether the page stays code --
-     * since every region's own bytes are judged by its copy (`sources`).
-     *
-     * @type {Map<number, Uint8Array>}
-     */
-    const pageBytes = new Map();
-
-    /**
-     * Whether the store over `[address, end)` changed a byte of `page` from
-     * what the page's copy holds, the copy taken up to date. A page met for
-     * the first time has no copy to judge by: changed.
-     *
-     * @param {number} page @param {number} address @param {number} end
-     */
-    const pageChanged = (page, address, end)=>{
-        const base = page * 4096;
-        const copy = pageBytes.get(page);
-        if (!copy)
-        {
-            const whole = guestBytes(base, base + 4096);
-            if (whole !== null)
-            {
-                pageBytes.set(page, whole.slice());
-                return true;
-            }
-            const made = new Uint8Array(4096);
-            for (let at = 0; at < 4096; at++)
-            {
-                made[at] = read(base + at);
-            }
-            pageBytes.set(page, made);
-            return true;
-        }
-        let changed = false;
-        const to = Math.min(end, base + 4096);
-        const from = Math.max(address, base);
-        const current = from < to ? guestBytes(from, to) : null;
-        if (current !== null)
-        {
-            for (let k = 0, at = from - base; k < current.length; k++, at++)
-            {
-                if (copy[at] !== current[k])
-                {
-                    copy[at] = current[k];
-                    changed = true;
-                }
-            }
-            return changed;
-        }
-        for (let at = from; at < to; at++)
-        {
-            const now = read(at);
-            if (copy[at - base] !== now)
-            {
-                copy[at - base] = now;
-                changed = true;
-            }
-        }
-        return changed;
-    };
-
     /** @param {any} record */
     const sourcesOf = record=>
         /** @type {{ start: number, bytes: Uint8Array }[]} */ (record.sources);
@@ -354,8 +348,9 @@ export function createCodeWrites(state){
      * mixer setting every voice's patch on each call, most of them as they
      * were -- keeps its translations, and one that changes a byte loses the
      * regions made of that byte and no other on the page. A page with a region
-     * that kept no copy of its bytes goes whole, as every page did before its
-     * first such store; the regions formed on it again keep theirs.
+     * that kept no copy of its bytes goes whole, at its first such store; the
+     * regions formed on it again keep theirs. Another executor's store is known
+     * by its page alone: every region there is compared.
      *
      * The page's generation moves either way, so a region in flight from it
      * is checked again at its publication rather than trusted.
@@ -376,78 +371,40 @@ export function createCodeWrites(state){
         for (let page = address >>> 12; page <= last; page++)
         {
             // No region and no candidate on the page: nothing a store there can
-            // make wrong. Nearly every host write is an answer into a stack or
-            // a buffer, and judging it would keep a copy of every page the host
-            // ever wrote -- a game's files read, page for page -- to compare
-            // the next write against.
+            // make wrong, as nearly every host write is: an answer into a stack
+            // or a buffer.
             if (!watched(page))
             {
                 continue;
             }
             const on = byPage.get(page);
-            if (granules !== null && on !== undefined && on.size > 0)
-            {
-                noteCode(page, on);
-                noteDrop(on);
-            }
-            // With other executors beside this one a page goes whole, as before:
-            // their stores reach this one's regions only when it next looks
-            // (`takeCodeWrites`), and keeping regions across that gap is not
-            // yet judged by the executors' gate.
             // Walked rather than copied: every host write into a watched page
             // comes here, the arguments of every call into the guest among
             // them, and a copy of the page's regions per write was garbage.
-            let whole = codeShared !== null || on === undefined || on.size === 0;
-            if (!whole && on !== undefined)
-            {
-                for (const record of on)
-                {
-                    if (record.sources === undefined)
-                    {
-                        whole = true;
-                        break;
-                    }
-                }
-            }
             /** @type {any[] | undefined} */
             let met;
-            if (!whole && on !== undefined)
+            if (on !== undefined && on.size > 0)
             {
                 met = [];
                 for (const record of on)
                 {
+                    if (record.sources === undefined)
+                    {
+                        met = undefined;
+                        break;
+                    }
                     if (sourcesMet(sourcesOf(record), address, end))
                     {
                         met.push(record);
                     }
                 }
             }
-            // Into none of the page's regions' bytes: no translation is wrong
-            // for it, and what is left to decide is whether the page stays
-            // code. A store that changed what was there is data beside the
-            // code -- a variable between two functions, written on every turn
-            // of a loop -- and kept as code the page would send every such
-            // store to the interpreter, ten times the loop's cost in the
-            // measured case; it goes whole, as before any store was judged by
-            // its bytes, and nothing is asked for again. One that wrote the
-            // bytes already there is a patch set again over code no region
-            // took in, and the page stays.
-            if (met !== undefined && met.length === 0 && pageChanged(page, address, end))
+            const changed = met && (met.length === 0 ? met : changedOf(met, address, end));
+            if (granules !== null && changed === undefined && on !== undefined && on.size > 0)
             {
-                invalidatePage(page);
-                continue;
+                noteCode(page, on);
+                noteDrop(on);
             }
-            if (whole && codeShared === null)
-            {
-                // Only a single executor compares later stores with these bytes.
-                pageChanged(page, address, end);
-            }
-            if (met !== undefined && met.length > 0 && pageBytes.has(page))
-            {
-                // Kept up to date for the next store into none of them.
-                pageChanged(page, address, end);
-            }
-            const changed = met && changedOf(met, address, end);
             if (changed === undefined || changed.length > 0)
             {
                 // Code hot enough to have been translated runs on as it is now,
@@ -463,8 +420,7 @@ export function createCodeWrites(state){
                 }
                 continue;
             }
-            counts.storesKept++;
-            generation.set(page, (generation.get(page) ?? 0) + 1);
+            storedBeside(page, /** @type {Set<RegionRecord>} */ (on));
         }
     };
     /**
@@ -567,6 +523,12 @@ export function createCodeWrites(state){
         stored(address, size, true);
         tellOthers(address, size);
     };
+    const codePage = codeBase / GUEST_PAGE;
+    /** Whether code on a page of the space is translated or asked for: a host's store there is one
+     * to judge (`storedInto`), the page's flag telling of the translated alone.
+     * @param {number} page */
+    const pageAsked = page=>page >= codePage && page - codePage < BLOCK_PAGES
+        && watched(page - codePage);
     const pageLimit = (layout.space ?? 2 ** 32) / GUEST_PAGE;
     const lastPage = pageOf(pageLimit * GUEST_PAGE - 1);
     /**
@@ -627,10 +589,10 @@ export function createCodeWrites(state){
     const markWritten = (address, length)=>{
         pages.markWrittenRange(address, length);
     };
-    /** A page of the block another executor wrote, or closed: nothing made of a closed one runs
-     * again, though its bytes are as they were. @param {number} page */
+    /** A page of the block another executor wrote, or closed, or left to the interpreter: nothing
+     * made of such a one runs again, though its bytes are as they were. @param {number} page */
     const pageWritten = page=>{
-        if ((codePages.get(page) & PageFlag.INACCESSIBLE) !== 0)
+        if ((codePages.get(page) & (PageFlag.INACCESSIBLE | PageFlag.VOLATILE)) !== 0)
         {
             invalidatePage(page);
             return;
@@ -729,7 +691,6 @@ export function createCodeWrites(state){
         sourcesNow,
         invalidatePage,
         sourcesChanged,
-        pageBytes,
         storedInto,
         storeIntoBlock,
         translatable,
@@ -738,6 +699,7 @@ export function createCodeWrites(state){
         formableAt,
         stored,
         codeWritten,
+        pageAsked,
         tellOthers,
         codeGranules: ()=>granules?.report(),
         codeDrops: ()=>(granules === null ? undefined : drops),

@@ -590,8 +590,7 @@ unsafe fn shape(s: &State, a: u32) -> (u32, u32, u32) {
         if texture::block_bytes(fmt) != 0 || matches!(fmt, 0x83f0..=0x83f3) {
             return (0, 0, 0);
         }
-        let many = texture::slot(s, id) >= texture::MS_SLOT && texture::depth_or_stencil(fmt);
-        return (w, h, if many { kind(fmt) } else { !texture::depth_or_stencil(fmt) as u32 });
+        return (w, h, if texture::depth_or_stencil(fmt) { kind(fmt) } else { 1 });
     }
     encoder::attachment(s, id, (a >> 20) & 15, a >> 24)
 }
@@ -852,6 +851,7 @@ pub(super) unsafe fn restore_buffers(s: &mut State, v: &[u32], read: bool) {
 }
 #[no_mangle]
 pub unsafe extern "C" fn draw_buffers(s: &mut State, addr: *const u32, n: usize) {
+    if listed::keep(s, Listed::DrawBuffers, &[], addr.cast(), 4 * n) { return; }
     if !check(s) {
         return;
     }
@@ -1317,6 +1317,16 @@ fn corner(n:u32) -> vec4f {
         +textureLoad(source, vec2u(to.x,min(at.y,last.y)), 0)
         +textureLoad(source, vec2u(min(at.x,last.x),to.y), 0))*.25);
 }
+@group(0) @binding(0) var volume: texture_3d<f32>;
+@fragment fn x(@builtin(position) xy:vec4f) -> @location(0) vec4f {
+    let last = textureDimensions(volume)-1;
+    let at = vec3u(vec2u(xy.xy)*2, u32(transform.z));
+    var sum = vec4f();
+    for (var i = 0u; i < 8u; i++) {
+        sum += textureLoad(volume, min(at+vec3u(i&1u, (i>>1u)&1u, i>>2u), last), 0);
+    }
+    return out(sum/8.);
+}
 struct Out {
     @builtin(position) pos: vec4f,
     @location(0) @interpolate(flat) delta: vec2i,
@@ -1342,6 +1352,8 @@ pub const DEEP: u32 = 2;
 /// Or texel by texel, of what no sampler filters, and the mean of four of those.
 pub const LOADED: u32 = 3;
 pub const AVERAGED: u32 = 4;
+/// And of eight of a volume's, from the slice the transform's third says on.
+pub const AVERAGED_DEEP: u32 = 6;
 pub unsafe fn transfer(
     s: &mut State,
     src: u32,
@@ -1610,6 +1622,10 @@ pub unsafe extern "C" fn clear_output(
     z: f64,
     w: f64,
 ) {
+    let [[a, b], [c, d], [e, f], [g, h]] = [x, y, z, w].map(listed::halves);
+    if listed::keep_words(s, Listed::ClearBuffer, &[buffer, index, kind, a, b, c, d, e, f, g, h]) {
+        return;
+    }
     if !check(s) {
         return;
     }

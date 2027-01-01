@@ -93,9 +93,7 @@ The remote mode retains the original transport and game-thread query model.
   * `glsl_compute.rs` dispatches a compute program with uniforms and storage blocks.
 
   A program's text is written at its first draw, in the stack the adapter gives for that
-  (`bridge.mjs` `deep`). What a program asks that is not drawn is a loss that says why: a texture
-  that is a buffer's or a 1D array one, a compared depth but a 2D one,
-  more than sixteen textures, an image, an atomic counter, a storage block that is written or ends
+  (`bridge.mjs` `deep`). What a program asks that is not drawn is a loss that says why: more than sixteen textures, an image, an atomic counter, a storage block that is written or ends
   where its buffer does, uniforms past 64 KB. Geometry and tessellation shaders are not made.
   `npm run cdp:language` holds the pixels to the JavaScript's.
 * `bridge.mjs` forwards ring records and normalises direct calls, including calls made
@@ -437,9 +435,10 @@ remains the reference used by the live tests.
   Each draw buffer can select its own factors and equations through
   `glBlendFunci`, `glBlendFuncSeparatei`, `glBlendEquationi` and
   `glBlendEquationSeparatei`, including their ARB aliases.
-  The blend constant is dynamic. Dual-source blending and simultaneous use
-  of both constant colour and constant alpha as RGB factors are rejected
-  when a draw needs them.
+  The blend constant is dynamic. A program of GLSL blends its one target by its
+  second output (GL_SRC1_*) on a device with dual-source-blending; elsewhere the
+  draw is a loss. Simultaneous use of both constant colour and constant alpha as
+  RGB factors is rejected when a draw needs it.
 * `raster.rs` separates the core back-face stencil state from the back face
   selected through EXT_stencil_two_side. Only device state is reduced to eight
   bits. If WebGPU cannot share stencil masks or references, each triangle

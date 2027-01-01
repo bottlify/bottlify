@@ -41,6 +41,7 @@ import { createVtables } from '../../bridge/internal/vtable.js';
 import { createGraphicsLibraries } from './exports.js';
 import { APART } from './apart.js';
 import { COMMAND_RING_BYTES, SHADOW } from './block.js';
+import { bufferRules, bufferRulesPlay } from './buffer-rules.js';
 import { IID_IDirect3DDevice8, IID_IDirect3DTexture8 } from './iids.js';
 import {
     IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DSURFACE8_SLOTS,
@@ -106,6 +107,8 @@ const D3DPOOL_MANAGED = 1;
 const D3DPOOL_SYSTEMMEM = 2;
 const D3DUSAGE_RENDERTARGET = 1;
 const D3DUSAGE_DYNAMIC = 0x200;
+const D3DLOCK_NOOVERWRITE = 0x1000;
+const D3DLOCK_DISCARD = 0x2000;
 const D3DCREATE_HARDWARE_VERTEXPROCESSING = 0x40;
 /** Every way a device may process vertices: on the GPU, by itself, and by either as told. */
 const PROCESSING = [D3DCREATE_HARDWARE_VERTEXPROCESSING, 0x20, 0x80];
@@ -498,6 +501,16 @@ function machine(version, options){
         return 'released';
     };
 
+    /** A store of the program's own, which the write watch sees. @param {number} at @param {number} value */
+    const store = (at, value)=>{
+        // mov eax, [esp+4]; mov ecx, [esp+8]; mov [eax], ecx; ret 8
+        storeCode ||= allocateCode(16);
+        host.writePhysical(storeCode, new Uint8Array([0x8b, 0x44, 0x24, 4, 0x8b, 0x4c, 0x24, 8,
+            0x89, 0x08, 0xc2, 8, 0]));
+        run(storeCode, at, [value]);
+    };
+    let storeCode = 0;
+
     /** @param {number[]} words */
     const put = words=>host.writePhysical(DATA, new Uint8Array(new Uint32Array(words).buffer));
 
@@ -545,8 +558,8 @@ function machine(version, options){
         return { hr, same: answered === pointer, left };
     };
 
-    return { words, releaseAt, query, onHost, call, release, given, bound, put, lose, held,
-        divergences, made, fellBack, version, ring, setMode, handedDevice,
+    return { words, releaseAt, query, onHost, call, release, given, bound, store, put, lose, held,
+        divergences, made, fellBack, reached, version, ring, setMode, handedDevice,
         processing: options.processing };
 }
 
@@ -2005,6 +2018,111 @@ const drawing = (version, rng)=>{
         ...draws.flat(),
     ];
 };
+
+test('bufferRules says under which lock a buffer was written after a draw read it', async()=>{
+    for (const version of [D3D9, D3D8])
+    {
+        const m = machine(version, { guestCode: true, recorded: await recordedRuns(1) });
+        setup(version).forEach(one=>one.run(m));
+        const extra = version.nine ? [0] : [];
+        assert.equal(m.call('device', 'CreateVertexBuffer', [0x3000, D3DUSAGE_DYNAMIC, 0x42, 0,
+            KEPT, ...extra], { keep: 'vertices', kind: 'vertices' }), hex(D3D_OK));
+        m.call('device', version.nine ? 'SetFVF' : 'SetVertexShader', [0x42]);
+        m.call('device', 'SetStreamSource', version.nine ? [0, '@vertices', 0, 16]
+            : [0, '@vertices', 16]);
+        m.call('device', 'BeginScene', []);
+        /** @param {number} from @param {number} bytes @param {number} flags */
+        const lock = (from, bytes, flags)=>{
+            assert.equal(m.call('vertices', 'Lock', [from, bytes, OUT, flags]), hex(D3D_OK));
+            return m.words(1)[0];
+        };
+        const unlock = ()=>m.call('vertices', 'Unlock', []);
+        /** Three vertices of 16 bytes. @param {number} first */
+        const draw = first=>m.call('device', 'DrawPrimitive', [4, first, 1]);
+        const played = ()=>m.call('device', 'GetTexture', [0, OUT], { host: true });
+        const base = lock(0, 0, D3DLOCK_DISCARD);
+        unlock();
+        draw(0);
+        played();
+        /** What one turn of a program's came to. @param {() => void} turn */
+        const counted = turn=>{
+            bufferRulesPlay(true);
+            // The device hears of it with the next call it gets.
+            played();
+            draw(0);
+            turn();
+            played();
+            draw(0);
+            played();
+            const [{ times, discards, bytes }] = bufferRules.buffers;
+            const lines = bufferRulesPlay(false);
+            played();
+            return { ...times, discards, bytes: Object.values(bytes).reduce((a, b)=>a + b), lines };
+        };
+        let word = 0x01010101;
+        const write = (/** @type {number} */ at)=>m.store(base + at, word += 0x01010101);
+        const none = { noLock: 0, noOverwrite: 0, plain: 0, discard: 0, discards: 0, bytes: 0 };
+        /** @type {[string, () => void, Partial<typeof none>][]} */
+        const turns = [
+            ['appended beside it, on its page', ()=>{
+                lock(48, 48, D3DLOCK_NOOVERWRITE);
+                write(48);
+                unlock();
+                draw(3);
+            }, {}],
+            ['the promise broken among draws of the ring', ()=>{
+                lock(0, 48, D3DLOCK_NOOVERWRITE);
+                write(16);
+                unlock();
+            }, { noOverwrite: 1, bytes: 4 }],
+            ['written with no lock', ()=>write(20), { noLock: 1, bytes: 4 }],
+            ['written with no lock, and locked then', ()=>{
+                write(24);
+                lock(0, 48, D3DLOCK_NOOVERWRITE);
+                unlock();
+            }, { noLock: 1, bytes: 4 }],
+            ['the whole locked, and nothing drawn from written', ()=>{
+                lock(0, 0, D3DLOCK_NOOVERWRITE);
+                write(0x2000);
+                unlock();
+            }, {}],
+            ['a lock with neither flag', ()=>{
+                lock(0, 48, 0);
+                write(4);
+                unlock();
+            }, { plain: 1, bytes: 4 }],
+            ['the same put there again', ()=>{
+                lock(0, 48, D3DLOCK_NOOVERWRITE);
+                m.store(base + 4, word);
+                unlock();
+            }, {}],
+        ];
+        for (const [what, turn, expected] of turns)
+        {
+            const { lines, ...found } = counted(turn);
+            assert.deepEqual(found, { ...none, ...expected }, `${version.dll}: ${what}`);
+            assert.match(lines[0], /^buffers written after they were drawn from/);
+        }
+        const { lines, ...after } = counted(()=>{
+            lock(0, 48, D3DLOCK_DISCARD);
+            m.store(m.words(1)[0], word += 0x01010101);
+            unlock();
+        });
+        assert.deepEqual(after, { ...none, discards: 1 }, lines.join());
+        // Off, the guest answers its locks again.
+        const locks = ()=>[...m.reached]
+            .filter(([name])=>/::Lock$/.test(name))
+            .reduce((sum, [, count])=>sum + count, 0);
+        const before = locks();
+        assert.equal(before, turns.length, `${version.dll}: every lock of the turns`);
+        lock(0, 48, D3DLOCK_NOOVERWRITE);
+        unlock();
+        assert.equal(locks(), before, `${version.dll}: a lock after it`);
+        const { head } = m.ring();
+        draw(0);
+        assert.ok(m.ring().head > head, `${version.dll}: a draw after it is the ring's`);
+    }
+});
 
 test('a draw in the ring lends the graphics worker what one made by the engine at once does',
     async()=>{

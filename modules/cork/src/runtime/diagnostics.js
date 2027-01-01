@@ -60,18 +60,15 @@ const STATE_BYTES = Object.freeze({
  * (`STATE_BYTES`): its regions' records with those of their facts (`factBytes`) that lie in no
  * page of the run's, the code bytes some of them keep (`sources`, counted whole), their
  * summaries, the entries with those of their rows (`entryBytes`) that lie in no page of the
- * run's, likewise those of the candidates and of what was met (`queueBytes`),
- * and the code pages it keeps copies of (counted
- * whole).
+ * run's, likewise those of the candidates and of what was met (`queueBytes`).
  *
  * @param {{ regions: Iterable<RegionRecord>, entries: number, entryBytes: number,
- *     factBytes: number, queueBytes: number,
- *     pageBytes: Map<number, Uint8Array> }} kept
+ *     factBytes: number, queueBytes: number }} kept
  * @returns {{ regions: number, sources: number, summaries: number, entries: number,
- *     queue: number, codePages: number, total: number }}
+ *     queue: number, total: number }}
  */
 export function stateBytesOf(kept){
-    const { regions, entries, entryBytes, factBytes, queueBytes, pageBytes } = kept;
+    const { regions, entries, entryBytes, factBytes, queueBytes } = kept;
     const B = STATE_BYTES;
     let records = factBytes;
     let sources = 0;
@@ -86,13 +83,8 @@ export function stateBytesOf(kept){
         summaries += record.summary === undefined ? 0
             : B.bytesBeside + record.summary.byteLength;
     }
-    let codePages = 0;
-    for (const bytes of pageBytes.values())
-    {
-        codePages += B.bytesBeside + bytes.length;
-    }
     const counted = { regions: records, sources, summaries, entries: entryBytes + entries * B.entry,
-        queue: queueBytes, codePages };
+        queue: queueBytes };
     return { ...counted, total: Object.values(counted).reduce((sum, one)=>sum + one, 0) };
 }
 
@@ -281,6 +273,9 @@ export function createDiagnostics(state){
         // how the region there finds memory: a sample of its time.
         flatAgain: 0,
         sliceEnds: { flat: 0, table: 0 },
+        // And of those in a region with x87 code, by the precision it is compiled for: single in
+        // floats, single rounded from doubles, double and extended, any of them tested for.
+        x87Ends: { floats: 0, single: 0, wide: 0, tested: 0 },
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
         // The milliseconds of translating, by the part of a batch they are:
@@ -956,6 +951,7 @@ export function createDiagnostics(state){
             /** Turns the interpreter's module made (`wasmRuntime`). */
             turnsInWasm: rt.turnsMade(),
             sliceEnds: counts.sliceEnds,
+            x87Ends: counts.x87Ends,
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,
@@ -999,9 +995,6 @@ export function createDiagnostics(state){
             volatilePages: counts.volatilePages,
             volatileNow: rt.volatileUntil.size,
             storesKept: counts.storesKept,
-            // Pages whose bytes are kept to judge a store into none of their
-            // regions by: pages code was on when the store came.
-            codePageCopies: rt.pageBytes.size,
             exits: { ...exits },
             untranslatedBy: { ...untranslatedBy },
             refused: { ...refused },
@@ -1103,8 +1096,7 @@ export function createDiagnostics(state){
             stateBytes: stateBytesOf({ regions: rt.regions, entries: entries.count(),
                 entryBytes: entries.bytes().own, factBytes: rt.facts.bytes().own,
                 queueBytes: [rt.candidates.words, rt.met.table, rt.exitTargets.table]
-                    .reduce((sum, words)=>sum + words.bytes().own, 0),
-                pageBytes: rt.pageBytes }),
+                    .reduce((sum, words)=>sum + words.bytes().own, 0) }),
             ...spanned ? { overlap: overlapOf(spanned) } : {},
             ...spanned && table ? { entryLooks: entries.looks() } : {},
             ...rt.madeLog ? { madeLog: rt.madeLog.report() } : {},

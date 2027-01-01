@@ -575,15 +575,7 @@ pub unsafe extern "C" fn image(
     let depth = !compressed && texture::depth_format(fmt);
     let given = kind != 4 && (d[if kind == 1 { 7 } else { 8 }] != 0 || s[buffer::pixels::UNPACK] != 0);
     if depth {
-        if !matches!(d[6], 0x1902 | 0x84f9) { return fail(s, 0x502); }
-        let types = if d[6] == 0x84f9 {
-            matches!(d[7], 0x84fa | 0x8dad)
-        } else {
-            matches!(d[7], 0x1400..=0x1406 | 0x140b)
-        };
-        if !types || (d[6] == 0x84f9) != matches!(fmt, 0x84f9 | 0x88f0 | 0x8cad) {
-            return fail(s, if types { 0x502 } else { 0x500 });
-        }
+        if let Err(code) = texture::depth_transfer(fmt, d[6], d[7]) { return fail(s, code); }
         // A list keeps an image as colours.
         let listed = kind <= 3 && lists::playing(s);
         if line || kind == 6 || (given && listed) { return fail(s, 0x502); }
@@ -740,7 +732,9 @@ pub unsafe extern "C" fn image(
     } else if depth {
         let format = [source, bytes, 0, fmt, format, 0, 0, store as u32, rows_in.stride, d[7],
             rows_in.swap as u32, 0];
-        return draw_depth(s, id as u32, level, face, [dx, dy, w, h], w == cols && h == rows, format);
+        let into = [id as u32, level, face, id as u32 | level << 20 | face << 24];
+        draw_depth(s, into, [dx, dy, w, h], w == cols && h == rows, format);
+        return true;
     } else if !compressed && !texels::four_bytes(t.format) {
         (w, h, w * texels::bytes(t.format), AS_KEPT)
     } else if compressed && t.format != 0 {
@@ -894,10 +888,12 @@ unsafe fn copied_from(s: &mut State, depth: bool) -> Option<(u32, u32, u32)> {
 }
 
 // WebGPU takes no bytes into a depth: they are written to an image of numbers, which is drawn into
-// it. The stencils it takes, of a whole level, and ahead of every command not sent.
-unsafe fn draw_depth(
-    s: &mut State, id: u32, level: u32, face: u32, rect: [u32; 4], whole: bool, given: [u32; 12],
-) -> bool {
+// it. The stencils it takes, of a whole level, and ahead of every command not sent. `into`: the
+// image, its level and layer, and the three as a pass names them.
+pub(super) unsafe fn draw_depth(
+    s: &mut State, into: [u32; 4], rect: [u32; 4], whole: bool, given: [u32; 12],
+) {
+    let [id, level, face, drawn] = into;
     let [x, y, w, h] = rect;
     let write = |key, level, face, row, how| {
         let mut words = [key, level, face, w, h, row, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -917,9 +913,8 @@ unsafe fn draw_depth(
     write(GIVEN, 0, 0, w * 4, DEPTH_TEXELS);
     let (a, b) = (1. / w as f32, 1. / h as f32);
     let transform = [a, b, -(x as f32) * a, -(y as f32) * b];
-    framebuffer::transfer(s, GIVEN, id | level << 20 | face << 24, rect, transform, framebuffer::DEEP);
+    framebuffer::transfer(s, GIVEN, drawn, rect, transform, framebuffer::DEEP);
     emit(50, core::ptr::null(), GIVEN, 0);
-    true
 }
 
 // A draw writes no stencil, so that of a copy stays what it was.
@@ -1130,6 +1125,16 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
         }
     }
     true
+}
+
+/// Has the device keep an image so that a shader may store into it, where it does not yet: then
+/// what was bound of it is another's.
+pub(super) unsafe fn store_into(s: &mut State, key: u32, level: u32) {
+    if emit(99, core::ptr::null(), key, level) != 0 {
+        framebuffer::invalidate(s);
+        s[GROUPS..texture::NAMES].fill(0);
+        emit(15, s.as_ptr(), 0, 0);
+    }
 }
 
 // A mutable image is made with room for its whole chain, as what it will have

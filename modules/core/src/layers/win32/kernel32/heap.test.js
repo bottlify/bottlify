@@ -14,7 +14,7 @@ import { accessorsOver } from '../common/guest.fixture.js';
 import { testRun } from '../../cpu/testing.fixture.js';
 import { createGuest } from '../common/guest.js';
 import {
-    GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, RELEASE_PART, TABLES,
+    CODE, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, RELEASE_PART, TABLES,
     createAddressIndex, createHeapAllocator, createHeapFunctions, freeRunEnd, heapRunEnd,
     memoryBasicInformation,
 } from './heap.js';
@@ -1858,8 +1858,9 @@ test('FlushInstructionCache succeeds, because a program that has written code ch
 });
 
 test('the pages of COM\'s method tables are writable data to VirtualQuery and VirtualProtect, the'
-    + ' rest of the arena readable, writable and executable (ddraw1 test_vtbl_protection)', ()=>{
-    const host = fakeHost();
+    + ' heap\'s too, till VirtualProtect gives its pages another (ddraw1 test_vtbl_protection)',
+()=>{
+    const host = fakeHost(RESERVING_ARENA);
     const allocator = createHeapAllocator(host.arena);
     const fns = createHeapFunctions({ ...host, allocator });
     const tables = allocator.allocate(0x2000, { owner: TABLES });
@@ -1872,7 +1873,23 @@ test('the pages of COM\'s method tables are writable data to VirtualQuery and Vi
         return view.getUint32(buffer + MBI.Protect, true);
     };
     assert.equal(protection(tables + 0x10), 0x04, 'PAGE_READWRITE');
-    assert.equal(protection(other), 0x40, 'PAGE_EXECUTE_READWRITE');
+    assert.equal(protection(other), 0x04, 'a heap\'s block');
+    assert.equal(fns.VirtualProtect.handler([other, 0x10, 0x40, buffer]), 1);
+    assert.equal(view.getUint32(buffer, true), 0x04, 'the heap\'s old protection');
+    assert.equal(protection(other), 0x40, 'PAGE_EXECUTE_READWRITE, for code a program makes there');
+    assert.equal(fns.VirtualProtect.handler([other, 0x10, 0x04, buffer]), 1);
+    assert.equal(view.getUint32(buffer, true), 0x40);
+    const code = allocator.allocate(0x2000, { owner: CODE, alignment: 0x1000 });
+    assert.equal(protection(code), 0x40, 'the engine\'s own code');
+    // Reserved by the program, what the heap's pages were given is no more.
+    const block = allocator.allocate(GRANULARITY, { alignment: GRANULARITY });
+    assert.equal(fns.VirtualProtect.handler([block, 0x1000, 0x40, buffer]), 1);
+    allocator.free(block);
+    assert.equal(fns.VirtualAlloc.handler([block, 0x1000, MEM_RESERVE | MEM_COMMIT, 2]), block);
+    assert.equal(protection(block), 2);
+    assert.equal(fns.VirtualFree.handler([block, 0, MEM_RELEASE]), 1);
+    assert.equal(allocator.allocate(GRANULARITY, { alignment: GRANULARITY }), block);
+    assert.equal(protection(block), 4);
     assert.equal(fns.VirtualProtect.handler([tables, 0x10, 0x40, buffer]), 1);
     assert.equal(view.getUint32(buffer, true), 0x04, 'the old protection, as it was told');
 });

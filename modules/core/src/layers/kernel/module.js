@@ -8,7 +8,7 @@ import { NEED_RULE } from './internal/executor-need.js';
 import { roomDenied } from '../../system/byte-range.js';
 import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG, createHandleWords }
     from './internal/handle-words.js';
-import { createSyncWords } from './internal/sync-words.js';
+import { createSyncWords, pinWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
 import {
@@ -16,13 +16,11 @@ import {
     THREAD_COLUMNS, THREAD_ROWS, ThreadState, createScheduler,
 } from './internal/threads.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
-import { schedKernelOf } from './internal/sched-kernel.js';
 import { STILL_ACTIVE, createProcessTable, observedProcesses } from './internal/processes.js';
 import { createClock, createHostClock } from './internal/time.js';
 import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
-import { placeWords, runWords, wordsAt as wordsOf } from '../../system/placed-words.js';
 import { dueAfter } from '../../system/guest-time.js';
 
 /** How often the need of executors is looked at where no turn does (`lookAtNeed`). */
@@ -76,8 +74,6 @@ const slept = { deadline: 0.5, result: 0 };
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */
 const FLUSH_LOOK_MS = 20;
 
-/** Words of what the scheduler's Rust is told of the tables by (`sched-rust/posts.rs`). */
-const TABLES = 10;
 
 /**
  * Runs `look` once another executor rings the process's bell - each does at the end of every
@@ -477,43 +473,48 @@ export function createKernelModule(){
              * scheduler's Rust; where they lie in no one piece nothing is posted, and every call
              * is asked.
              *
-             * @param {number} handles @param {number} count
-             * @param {number} from @param {number} room
-             * @param {number} semaphores  where theirs are
+             * @param {{ at: number, count: number }} handles
+             * @param {{ at: number, count: number }} mutexes
+             * @param {{ at: number, count: number }} events
+             * @param {{ at: number, count: number }} semaphores  past the events', two words each
              */
             // cold: once a process.
-            const placeTables = (handles, count, from, room, semaphores)=>{
+            const placeTables = (handles, mutexes, events, semaphores)=>{
                 const posts = cpu.posts();
                 const { run } = config ?? {};
-                if (run === undefined || from === 0 || !memory.ramInRun())
+                if (run === undefined || events.at === 0 || !memory.ramInRun())
                 {
                     return;
                 }
-                const handlesAt = memory.pinnedRun(handles, count * 4);
-                const wordsAt = memory.pinnedRun(from, room * 4);
-                if (handlesAt < 0 || wordsAt < 0)
+                const pieces = [[handles.at, handles.count * 4],
+                    [events.at, (events.count + semaphores.count * 2) * 4],
+                    [mutexes.at, mutexes.count * 4]];
+                // cold: once a process.
+                const pins = pieces.map(([at, bytes])=>memory.pinnedRun(at, bytes));
+                // cold: once a process.
+                const unpin = ()=>pieces.forEach(([at, bytes], index)=>
+                    pins[index] >= 0 && memory.unpinRun(at, bytes));
+                // cold: once a process.
+                if (pins.some(at=>at < 0))
                 {
-                    handlesAt >= 0 && memory.unpinRun(handles, count * 4);
-                    wordsAt >= 0 && memory.unpinRun(from, room * 4);
+                    unpin();
                     return;
                 }
-                // The places of those waited for, and the list of those the host has.
-                const placed = placeWords(run, TABLES + room * 2, 'owned');
-                const tables = placed.at / 4;
-                const places = tables + TABLES;
                 // A place is counted from the RAM's start, and the Rust from the run's.
                 const wordAt = (/** @type {number} */ at)=>(memory.ramStart() + at) / 4;
-                wordsOf(placed).set([wordAt(handlesAt), wordAt(wordsAt), from, places, room,
-                    (semaphores - from) / 4, places + room]);
-                const reach = runWords(run);
-                words.pin({ from, at: wordAt(wordsAt), places, count: room, tables,
-                    kernel: schedKernelOf(run.memory), read: index=>reach(index)[index] >>> 0 });
+                const placed = pinWords(run, words, wordAt(pins[0]), [
+                    { from: events.at, at: wordAt(pins[1]),
+                        count: events.count + semaphores.count * 2,
+                        kinds: [[SyncKind.EVENT, events.count],
+                            [SyncKind.SEMAPHORE, semaphores.count]] },
+                    { from: mutexes.at, at: wordAt(pins[2]), count: mutexes.count,
+                        kinds: [[SyncKind.MUTEX, mutexes.count]] }]);
                 // cold: once a process.
-                posts?.takenBy((/** @type {number} */ ring)=>state.sync.takePosts(ring, tables));
+                posts?.takenBy((/** @type {number} */ ring)=>
+                    state.sync.takePosts(ring, placed.tables));
                 state.unpin = ()=>{
                     run.give(placed.at);
-                    memory.unpinRun(handles, count * 4);
-                    memory.unpinRun(from, room * 4);
+                    unpin();
                 };
             };
             state.sync = createSyncObjects({ scheduler: state.scheduler,
@@ -552,6 +553,17 @@ export function createKernelModule(){
              * rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
+            /** The call `thread` stops in, its stub at its return.
+             * @param {any} thread @param {number} esp */
+            const noteCall = (thread, esp)=>{
+                // A call made with no thread of the kernel's has nobody to be read.
+                if (thread === null)
+                {
+                    return;
+                }
+                thread.callLeaves = cpu.eip();
+                thread.callStack = esp;
+            };
             /**
              * Whether a call of `thread`'s may begin a wait or take what it asks for: not one of a
              * thread that has ended, whose last call another executor may still be answering. None
@@ -818,6 +830,7 @@ export function createKernelModule(){
                 holdThread(){
                     const esp = cpu.stackPointer();
                     const returnAddress = readReturn(esp);
+                    noteCall(state.scheduler.current(), esp);
                     writeReturn(esp, cpu.parkAddress());
                     state.resumeLog.note('hold', `${state.scheduler.current()?.name}`,
                         returnAddress);
@@ -840,6 +853,7 @@ export function createKernelModule(){
                     checkRegistersOwner(thread);
                     const esp = cpu.stackPointer();
                     thread.parkedReturn = readReturn(esp);
+                    noteCall(thread, esp);
                     state.resumeLog.note('park', thread.name, thread.parkedReturn);
                     thread.resumeStack = restingStack;
                     thread.parkedInStub = true;
@@ -1516,8 +1530,9 @@ export function createKernelModule(){
                 {
                     if (live())
                     {
-                        placeTables(table, count, eventTable, eventCount + semaphoreCount * 2,
-                            semaphoreTable);
+                        placeTables({ at: table, count }, { at: mutexTable, count: mutexCount },
+                            { at: eventTable, count: eventCount },
+                            { at: semaphoreTable, count: semaphoreCount });
                         if (mutexTable !== 0 && mutexCount > 0)
                         {
                             state.words.attach(SyncKind.MUTEX, mutexTable, mutexCount);

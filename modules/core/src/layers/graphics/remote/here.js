@@ -12,7 +12,7 @@
 
 import { openMemory } from '@bottlify/cellar';
 import { createParts } from '../../../system/parts.js';
-import { PLAYED_APIS, RUST_APIS } from './apis.js';
+import { PLAYED_APIS, RUST_APIS, drawnInRust, whyDrawn } from './apis.js';
 import { playedAtOnce } from './direct3d.js';
 import { createBorrower, placeLending, placeOf } from './lending.js';
 import { recordedOpengl } from './opengl.js';
@@ -30,13 +30,13 @@ export const bringPlayer = ()=>players.load('rust');
 
 /**
  * What of the process a root here reads: the run's memory, the program's in it and that one's
- * frame table, as a lending is told it (`connect.js`); the GPU's device; who draws, `inRust`, by
- * what was seen of GLSL.
+ * frame table, as a lending is told it (`connect.js`); the GPU's device; and what was asked to be
+ * drawn in Rust.
  *
  * @typedef {{ run: any, device: any, ram: Uint8Array, pointerSize: 4 | 8,
  *     table: { frames: number, frameCount: number, base: number, entryBytes: number },
  *     holdPages: import('./fence.js').PageHold['hold'],
- *     inRust: (glsl: import('./apis.js').GlslSeen) => boolean }} Process
+ *     rust: import('./apis.js').RustAsked | undefined }} Process
  */
 
 /**
@@ -48,7 +48,7 @@ export const bringPlayer = ()=>players.load('rust');
  * @returns {any}
  */
 export function openglHere(factory, services, { run, device, ram, table, pointerSize, holdPages,
-    inRust })
+    rust })
 {
     const { frames, frameCount, base, entryBytes } = table;
     const lending = placeLending(run, STASH_BYTES);
@@ -63,7 +63,8 @@ export function openglHere(factory, services, { run, device, ram, table, pointer
     /** Made at the first call that waits or draws: until then the program may show GLSL.
      * @type {any} */
     let player = null;
-    const made = ()=>player ??= players.get(inRust(glsl) ? 'rust' : 'script').PLAY.opengl({
+    const inRust = ()=>drawnInRust(rust, 'opengl', glsl);
+    const made = ()=>player ??= players.get(inRust() ? 'rust' : 'script').PLAY.opengl({
         // cold: once a process.
         ...services, pointerSize, run, gpuDevice: device, borrower,
         writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
@@ -89,15 +90,20 @@ export function openglHere(factory, services, { run, device, ram, table, pointer
             }
             glsl.shaders = true;
             // A link waits for nothing: the JavaScript is here before one Rust leaves undrawn.
-            return inRust({ shaders: true, left: 'any' }) ? null : players.load('script');
+            return drawnInRust(rust, 'opengl', { shaders: true, left: 'any' }) ? null
+                : players.load('script');
         },
         leftUndrawn: what=>{
             if (!player)
             {
                 glsl.left ??= what;
             }
+            return !inRust();
         } }, transport, holdPages);
     const { close } = root;
+    /** Who draws here and why, for a report. */
+    root.drawnBy = ()=>(player === null ? 'nothing drew yet'
+        : `opengl in ${inRust() ? 'Rust' : 'JavaScript'}${whyDrawn(rust, glsl)}`);
     root.close = ()=>{
         close?.call(root);
         player?.root.close?.();

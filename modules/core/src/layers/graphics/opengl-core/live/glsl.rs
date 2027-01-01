@@ -24,7 +24,11 @@ mod spirv;
 mod uniforms;
 #[path = "glsl_compute.rs"]
 mod compute;
-pub use uniforms::{command, fill, lead, lose, Layout, MEMBERS};
+#[path = "glsl_kept.rs"]
+mod kept;
+pub use kept::{bind_kept, kept, ready_kept, MOST};
+pub use reflection::glsl_choose_subroutines;
+pub use uniforms::{command, fill, glsl_write, lead, lose, Layout, WRITTEN};
 
 const TABLE: usize = 5845;
 pub const CURRENT: usize = 5846;
@@ -117,7 +121,6 @@ pub struct Executable {
     choices: [Option<Vec<u32>>; 6],
     /// What a draw gives it, known once its text was written.
     pub layout: Option<Layout>,
-    kernel: Option<compute::Kernel>,
 }
 
 impl Executable {
@@ -134,7 +137,6 @@ impl Executable {
             storage: linked.storage_blocks.iter().map(|one| one.binding).collect(),
             choices: Default::default(),
             layout: None,
-            kernel: None,
             linked,
         })
     }
@@ -757,6 +759,26 @@ pub fn running(s: &State) -> bool {
     s[CURRENT] != 0 || bound(s).is_some_and(|one| one.stages.iter().any(Option::is_some))
 }
 
+/// Walks a shader in the stack for that, where a call that is not known to walk one comes to it:
+/// a draw's own stack ends at the module's constants.
+fn deeply<R>(walk: impl FnOnce() -> R) -> R {
+    let mut walk = Some(walk);
+    let mut answer = None;
+    let mut once = || answer = walk.take().map(|walk| walk());
+    let call: Walk = &mut once;
+    unsafe { emit(98, (&raw const call).cast(), 0, 0) };
+    answer.expect("the adapter calls it")
+}
+
+type Walk<'a> = &'a mut dyn FnMut();
+
+/// What the adapter calls for 98, its stack changed.
+#[no_mangle]
+pub unsafe extern "C" fn glsl_walk(call: *mut Walk) -> u32 {
+    (*call)();
+    0
+}
+
 /// The program in use, or the bound pipeline's stages linked.
 unsafe fn ready<'a>(s: &mut State) -> Option<&'a mut Executable> {
     if s[RUNNING] == 0 {
@@ -839,7 +861,7 @@ pub fn choice_key(s: &mut State, mut end: usize) -> usize {
     for k in 0..exe.linked.samplers.len() {
         put(exe.unit(k) as u32, 4);
     }
-    for stage in DRAWN {
+    for (stage, ..) in WRITTEN {
         for one in &exe.linked.subroutines[stage as usize].uniforms {
             put(exe.chosen(stage, one).unwrap_or(0), 8);
         }
@@ -1067,7 +1089,7 @@ impl Pipeline {
             let outputs: Vec<_> = outputs.iter().map(|one| (&*one.0, one.1, one.2)).collect();
             let asked =
                 Asked { attributes: &attributes, outputs: &outputs, ..Asked::default() };
-            match link::link(&shaders, &asked) {
+            match deeply(|| link::link(&shaders, &asked)) {
                 Ok(made) => {
                     self.log = String::new();
                     let [values, points] = given(&made, &owners(&self.stages));

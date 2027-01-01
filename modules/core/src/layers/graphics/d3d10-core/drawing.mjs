@@ -11,6 +11,7 @@
  */
 
 import { utf8 } from '../../../system/text.js';
+import { putBytes } from '../internal/guest-span.js';
 import { KIND, createPlayer } from '../gpu-core/player.mjs';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 
@@ -20,13 +21,13 @@ export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, 
     TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14 });
 
 /** What the core says of a draw: otherwise than asked, lost, or that it cannot and stops. */
-export const SAID = Object.freeze({ DIVERGED: 0, LOST: 1, CANNOT: 2 });
+export const SAID = Object.freeze({ DIVERGED: 0, LOST: 1, CANNOT: 2, LACKS: 3 });
 
 /** What the GPU can do, a bit each, as `begin` takes them. @type {readonly string[]} */
 const FEATURES = ['dual-source-blending', 'clip-distances', 'float32-blendable',
     'texture-compression-bc', 'depth32float-stencil8', 'texture-formats-tier1',
     'rg11b10ufloat-renderable', 'float32-filterable'];
-const UNCLIPS = 8, FLOORS = 9;
+const UNCLIPS = 8, FLOORS = 9, KEEPS = 10, COUNTED = 11;
 /** @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
  *     back: number }} Box */
 /** Whether there is a box, and its words. @param {Box | null} box */
@@ -39,14 +40,20 @@ const WHERE = 9;
  * @param {WebAssembly.Module} module @param {any} device  a GPUDevice
  * @param {{ say: (detail: string, what: number) => void, show?: (texture: any) => void,
  *     guest?: import('../d3d10/render.js').GuestStorage, unclips?: boolean,
- *     floors?: boolean }} host  `guest`: where the buffers a program maps lie; `unclips`: the
- *     device has depth-clip-control;
- *     `floors`: a viewport begins at a whole pixel past the edge, as at feature level 11
+ *     floors?: boolean, keeps?: boolean, counted?: boolean, submitting?: () => void,
+ *     answered?: () => void }} host  `guest`: where what a program maps lies; `floors`: a viewport
+ *     begins at a whole pixel past the edge, as at feature level 11; `keeps`: what is bound is kept
+ *     by that alone; `counted`: what the core has not is said and left out (`census.mjs`);
+ *     `submitting`, `answered`: told before a submit, and after the GPU's answer
  */
 export function createDrawing(module, device, { say, show, guest, unclips = false,
-    floors = false })
+    floors = false, keeps = false, counted = false, submitting, answered: hears })
 {
     const player = createPlayer(device, show);
+    const table = { ...player.table, run(/** @type {number} */ at, /** @type {number} */ count){
+        submitting?.();
+        player.table.run(at, count);
+    } };
     /** The watch over each place a mapped buffer's bytes lie. @type {Map<number, any>} */
     const watched = new Map();
     /** What the program wrote at a place, into `WRITTEN_SPANS`: how many numbers. All of it with no
@@ -73,7 +80,20 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         }
         return guest.memory;
     };
-    core = new WebAssembly.Instance(module, { gpu: player.table, host: {
+    /** What is to be put into the program's memory once the call being made is over: what a device
+     * played elsewhere writes within one goes nowhere.
+     * @type {{ place: number, bytes: Uint8Array }[]} */
+    const stores = [];
+    const stored = ()=>{
+        stores.splice(0).forEach(({ place, bytes })=>memoryOf().setBytes(place, bytes));
+        wake();
+    };
+    const wake = ()=>{
+        const all = waiting;
+        waiting = [];
+        all.forEach(tell=>tell());
+    };
+    core = new WebAssembly.Instance(module, { gpu: table, host: {
         /** @param {number} what @param {number} at @param {number} bytes */
         say(what, at, bytes){
             const detail = utf8.decode(new Uint8Array(core.memory.buffer, at >>> 0, bytes));
@@ -83,11 +103,10 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             }
             say(detail, what);
         },
-        /** @param {number} at @param {number} bytes @param {number} into @param {number} spans
+        /** @param {number} place @param {number} bytes @param {number} into @param {number} spans
          * @param {number} most @param {number} grain */
-        guest_writes(at, bytes, into, spans, most, grain){
+        guest_writes(place, bytes, into, spans, most, grain){
             const memory = memoryOf();
-            const place = at >>> 0;
             const count = spansOf(place, bytes);
             const words = new Uint32Array(core.memory.buffer, spans >>> 0, most * 2);
             const held = new Uint8Array(core.memory.buffer, into >>> 0, bytes);
@@ -105,12 +124,21 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         },
         /** @param {number} place @param {number} into @param {number} bytes */
         guest_read(place, into, bytes){
-            memoryOf().snapshot(place >>> 0, bytes,
-                new Uint8Array(core.memory.buffer, into >>> 0, bytes));
+            const held = new Uint8Array(core.memory.buffer, into >>> 0, bytes);
+            memoryOf().snapshot(place, bytes, held);
+            for (const one of stores)
+            {
+                const from = Math.max(one.place, place);
+                const to = Math.min(one.place + one.bytes.length, place + bytes);
+                from < to && held.set(one.bytes.subarray(from - one.place, to - one.place),
+                    from - place);
+            }
         },
         /** @param {number} place @param {number} from @param {number} bytes */
         guest_store(place, from, bytes){
-            memoryOf().setBytes(place >>> 0, new Uint8Array(core.memory.buffer, from >>> 0, bytes));
+            stores.length === 0 && queueMicrotask(stored);
+            stores.push({ place,
+                bytes: new Uint8Array(core.memory.buffer, from >>> 0, bytes).slice() });
         } } }).exports;
     player.connect({ memory: core.memory, done(kind, number, whether, why){
         // Said here, in the GPU's words; the core leaves out what would be drawn by it.
@@ -120,18 +148,28 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
                 : 'what the GPU was to send back is lost'}: ${why}`, SAID.LOST);
         }
         core.done(kind, number, whether);
-        const all = waiting;
-        waiting = [];
-        all.forEach(tell=>tell());
+        hears?.();
+        wake();
     } });
     core.begin(FEATURES.reduce((bits, name, at)=>bits | Number(device.features.has(name)) << at,
-        Number(unclips) << UNCLIPS | Number(floors) << FLOORS),
+        Number(unclips) << UNCLIPS | Number(floors) << FLOORS | Number(keeps) << KEEPS
+            | Number(counted) << COUNTED),
     device.limits.maxSampledTexturesPerShaderStage ?? 16);
 
-    /** Bytes where the core is to read them. @param {Uint8Array} bytes */
-    const put = bytes=>{
-        const at = core.room(Math.ceil(bytes.length / 4)) >>> 0;
-        new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes);
+    /** Bytes where the core is to read them, and those words of it.
+     * @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} [from]
+     * @param {number} [length] */
+    const put = (bytes, from = 0, length = bytes.length)=>{
+        const at = core.room(Math.ceil(length / 4)) >>> 0;
+        putBytes(new Uint8Array(core.memory.buffer, at, length), 0, bytes, from, length);
+        return new Uint32Array(core.memory.buffer, at, length >>> 2);
+    };
+    /** @param {number} words */
+    const play = words=>{
+        if (!core.play(words))
+        {
+            throw new Error('a command ring held a record its routines could not have written');
+        }
     };
     /** Once the GPU has answered what there is to wait for. @param {() => boolean} waits */
     const until = async waits=>{
@@ -141,7 +179,7 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         }
     };
     /** @param {number} number */
-    const landed = number=>until(()=>core.lands(number));
+    const lands = number=>core.lands(number) || stores.length > 0;
     return {
         /**
          * An object by the program's number, of its description: words, and a text or a program
@@ -174,8 +212,15 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         },
         /** The bytes of the core's memory, which grows and never shrinks. */
         memory: ()=>core.memory.buffer.byteLength,
+        name: ()=>core.name(),
+        /** @param {number} next */
+        exchange: next=>core.exchange(next),
+        /** @param {number} kept */
+        forget: kept=>core.forget(kept),
         /** @param {number} number */
         letGo: number=>core.let_go(number),
+        /** One let go of that is there yet is the program's again. @param {number} number */
+        takeBack: number=>core.take_back(number),
         /** A place in the program's memory where a buffer it maps lies from now on, zeros as yet.
          * @param {number} place @param {number} length */
         watch(place, length){
@@ -183,11 +228,14 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             watch && watched.set(place, { watch, dirty: pageMarksOf(place, length) });
         },
         /** @param {number} place */
+        watches: place=>watched.has(place),
+        /** @param {number} place */
         unwatch: place=>watched.delete(place),
-        /** @param {number} number @param {number} offset @param {Uint8Array} bytes */
-        update(number, offset, bytes){
-            put(bytes);
-            core.update(number, offset, bytes.length);
+        /** @param {number} number @param {number} offset
+         * @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} [length] */
+        update(number, offset, bytes, length = bytes.length){
+            put(bytes, 0, length);
+            core.update(number, offset, length);
         },
         /**
          * Bytes into a subresource of a texture, or a box of it, `row` of them from a row to the
@@ -195,24 +243,25 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          *
          * @param {number} number @param {number} subresource
          * @param {Box | null} box
-         * @param {Uint8Array} bytes @param {number} row @param {number} slice
+         * @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} row
+         * @param {number} slice @param {number} [length]
          */
-        updateTexture(number, subresource, box, bytes, row, slice){
-            const at = core.room(WHERE + Math.ceil(bytes.length / 4)) >>> 2;
+        updateTexture(number, subresource, box, bytes, row, slice, length = bytes.length){
+            const at = core.room(WHERE + Math.ceil(length / 4)) >>> 2;
             const room = new Uint32Array(core.memory.buffer);
             room.set(boxWords(box), at);
             room[at + WHERE - 2] = row;
             room[at + WHERE - 1] = slice;
-            new Uint8Array(room.buffer, (at + WHERE) * 4, bytes.length).set(bytes);
-            core.update_texture(number, subresource, bytes.length);
+            putBytes(new Uint8Array(room.buffer, (at + WHERE) * 4, length), 0, bytes, 0, length);
+            core.update_texture(number, subresource, length);
         },
         /** A subresource of a texture the program maps, as its unmap leaves it at a place.
          * @param {number} number @param {number} subresource @param {number} place */
         unmapTexture: (number, subresource, place)=>
             core.unmap_texture(number, subresource, place),
-        /** The bytes on their way into a resource the program maps are there: what a map waits for.
-         * @param {number} number */
-        landed,
+        /** The bytes on their way into a resource the program maps are there: what a map waits for,
+         * if for anything. @param {number} number */
+        landed: number=>(lands(number) ? until(()=>lands(number)) : null),
         /** A part of a subresource into another. @param {number} to @param {number} into
          * @param {readonly number[]} at @param {number} from @param {number} of
          * @param {Box | null} box */
@@ -242,19 +291,36 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         /** Records of the command ring, the objects in them by number. @param {Uint32Array} records */
         play(records){
             put(new Uint8Array(records.buffer, records.byteOffset, records.byteLength));
-            if (!core.play(records.length))
-            {
-                throw new Error('a command ring held a record its routines could not have written');
-            }
+            play(records.length);
         },
+        /** Records of a program's own ring, which `number` is to give the numbers of their objects.
+         * @param {import('../internal/guest-span.js').ByteSource} records @param {number} from
+         * @param {number} to @param {(words: Uint32Array) => number} number
+         * @returns {number}  what that answers */
+        ring(records, from, to, number){
+            const words = put(records, from, to - from);
+            const count = number(words);
+            play(words.length);
+            return count;
+        },
+        /** A buffer as its unmap leaves it at a place, or of zero where it was last.
+         * @param {number} number @param {number} place @param {number} how */
+        unmap: (number, place, how)=>core.unmap(number, place, how),
         /**
          * The frame is whole: what is called from here on is of the next. Until all that are have
          * gone, which a pipeline still being made delays.
          *
          * @returns {Promise<void> | undefined}
          */
-        finish: ()=>(core.finish() ? until(core.waits) : undefined),
+        finish: ()=>(core.finish() ? until(()=>core.waits()) : undefined),
         /** The same, and `show` is given the texture a back buffer is seen as. @param {number} number */
-        present: number=>(core.present(number) ? until(core.waits) : undefined),
+        /** The number of the frame being made, and of the last that has gone. */
+        frame: ()=>core.frame(),
+        frameGone: ()=>core.frame_gone(),
+        /** Once every frame has gone. */
+        gone: ()=>until(()=>core.waits()),
+        /** What the GPU has of it all is let go of. */
+        close: player.close,
+        present: (/** @type {number} */ number)=>(core.present(number) ? until(()=>core.waits()) : undefined),
     };
 }

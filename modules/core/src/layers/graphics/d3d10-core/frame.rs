@@ -24,7 +24,7 @@ const STORAGE: u32 = 0x80;
 
 /// D3D10_CLEAR_FLAG.
 const CLEAR_DEPTH: u32 = 1;
-const CLEAR_STENCIL: u32 = 2;
+pub const CLEAR_STENCIL: u32 = 2;
 
 /// A page of uniforms, as large as the largest constant buffer, and where in one a buffer may begin.
 const PAGE: usize = 65536;
@@ -276,6 +276,17 @@ impl Frame {
     pub fn read_image(&mut self, from: &Place, buffer: Number, rows: &Rows, size: Size) {
         self.close();
         self.now.commands.image_to_buffer(from, buffer, rows, size);
+    }
+    /// A compute stage run over so many groups, after what was drawn.
+    pub fn compute(&mut self, pipeline: Number, group: Number, groups: u32) {
+        self.close();
+        self.of_pipeline(pipeline, |commands| {
+            commands.compute_pass();
+            commands.pipeline(pipeline);
+            commands.group(0, group, &[]);
+            commands.dispatch([groups, 1, 1]);
+            commands.end();
+        });
     }
     /// The same of texels a GPU does not copy as each other: as bytes, by way of a buffer.
     /// `line`: the bytes of a row, and how many rows; `sizes`: what they are on either side.

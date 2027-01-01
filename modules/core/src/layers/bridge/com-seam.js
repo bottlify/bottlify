@@ -326,6 +326,9 @@ class CountedByTheObject {
  *           pointer the program passed is that interface's.
  * @property {(api: any) => any} adapterFor  The adapter, or null.
  * @property {() => number} count  Pointers the way back still knows.
+ * @property {(told: (pointer: number) => void) => void} onForgotten
+ *           `told`, one there is, hears of each pointer that stands for its object no more,
+ *           before it can be another's.
  * @property {() => Record<string, number>} refused
  *           Interface ids asked for and refused, with counts: a program that
  *           did not get one takes another path silently, and which one it
@@ -503,7 +506,7 @@ class Adapter {
         if (this.#pointers ? this.#pointers.delete(key) : key !== 0 && this.#pointer === key)
         {
             this.#pointer = 0;
-            this.#seam.byPointer.delete(key);
+            this.#seam.forget(key);
         }
     }
 
@@ -511,6 +514,12 @@ class Adapter {
     record(pointer, id){
         const key = wholeAddress(pointer);
         this.#primary ??= id;
+        const was = this.#seam.byPointer.get(key);
+        if (was !== undefined && was.api !== this.api)
+        {
+            // Another object's, which went with no word of it.
+            this.#seam.forget(key);
+        }
         if (this.#primary === id)
         {
             this.#seam.byPointer.set(key, this);
@@ -548,14 +557,14 @@ class Adapter {
     forgetAll(){
         if (this.#pointer)
         {
-            this.#seam.byPointer.delete(this.#pointer);
+            this.#seam.forget(this.#pointer);
             this.#pointer = 0;
         }
         if (this.#pointers)
         {
             for (const pointer of this.#pointers)
             {
-                this.#seam.byPointer.delete(pointer);
+                this.#seam.forget(pointer);
             }
             this.#pointers.clear();
         }
@@ -626,8 +635,15 @@ export function createComPublisher({ publishInterface, unpublishInterface,
         refusals[id] = (refusals[id] ?? 0) + 1;
         return null;
     };
-    const seam = { byPointer, refuse, publishInterface, unpublishInterface, counting, offers,
-        answers, refusal, nullInterface };
+    /** Told of each pointer that stands for its object no more. @type {((pointer: number) => void) | null} */
+    let forgotten = null;
+    /** @param {number} key */
+    const forget = key=>{
+        // cold: as an object goes.
+        byPointer.delete(key) && forgotten?.(key);
+    };
+    const seam = { byPointer, forget, refuse, publishInterface, unpublishInterface, counting,
+        offers, answers, refusal, nullInterface };
 
     return {
         publish(api, interfaces, id, context){
@@ -658,6 +674,9 @@ export function createComPublisher({ publishInterface, unpublishInterface,
         interfaceAt: pointer=>byPointer.get(wholeAddress(pointer))?.id ?? null,
         adapterFor: api=>adapters.get(api) ?? null,
         count: ()=>byPointer.size,
+        onForgotten(told){
+            forgotten = told;
+        },
         refused: ()=>({ ...refusals }),
     };
 }

@@ -30,7 +30,8 @@ async function brought(rust, api, { fails = false, shaders = false, left = null 
     const linking = linkedGraphics(await lendingOver(1 << 20));
     /** @type {string[]} */
     const loaded = [];
-    const names = ['opengl', 'd3d7', 'd3d8', 'd3d9', 'd3d10'];
+    const names = ['opengl', 'd3d7', 'd3d8', 'd3d9', 'd3d10', 'd3d10-whole',
+        'd3d10-census'];
     const parts = Object.fromEntries(names.map(name=>[name, async()=>{
         loaded.push(name);
         if (fails)
@@ -53,7 +54,8 @@ async function brought(rust, api, { fails = false, shaders = false, left = null 
     }
     await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
     await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
-    const said = linking.told.filter(({ type })=>type === 'late').map(({ message })=>message);
+    const said = linking.told.filter(({ type })=>type === 'unloaded')
+        .map(({ message })=>message);
     await served.close?.();
     await linking.close();
     return { loaded, said };
@@ -99,10 +101,11 @@ test('Direct3D 10 and 11 are in Rust only where they are asked for', async()=>{
     {
         assert.deepEqual(await brought(rust, 'd3d10'), { loaded: [], said: [] }, `${rust}`);
     }
-    for (const rust of /** @type {const} */ ([true, 'direct3d10']))
-    {
-        assert.deepEqual(await brought(rust, 'd3d10'), { loaded: ['d3d10'], said: [] });
-    }
+    // Their shaders alone, or all of the drawing.
+    assert.deepEqual(await brought(true, 'd3d10'), { loaded: ['d3d10'], said: [] });
+    assert.deepEqual(await brought('direct3d10', 'd3d10'), { loaded: ['d3d10-whole'], said: [] });
+    assert.deepEqual(await brought('direct3d10-census', 'd3d10'),
+        { loaded: ['d3d10-census'], said: [] });
     assert.deepEqual(await brought('direct3d10', 'd3d9'), { loaded: [], said: [] });
 });
 
@@ -121,8 +124,9 @@ test('where it does not load the JavaScript draws, and it is said once', async()
 });
 
 test('the parts themselves load, each playing its API', async()=>{
-    for (const [api, load] of Object.entries(RUST_APIS))
+    for (const [name, load] of Object.entries(RUST_APIS))
     {
+        const [api] = name.split('-');
         assert.ok(drawnInRust(true, api));
         assert.equal(typeof (await load()).PLAY[api], 'function');
     }

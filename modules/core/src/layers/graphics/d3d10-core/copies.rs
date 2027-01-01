@@ -8,9 +8,9 @@
 //! the draws: by the GPU, out of the program's memory and back into it.
 use crate::blits::{Level, Way};
 use crate::device::{Device, Held};
-use crate::objects::Object;
+use crate::objects::{Object, Range};
 use crate::returns::What;
-use crate::said::cannot;
+use crate::said::{cannot, lacks};
 use crate::staged::{From, Landing, Lines, Staged};
 use crate::table::*;
 use crate::texels::Made;
@@ -27,25 +27,30 @@ const SPANS: usize = 16;
 extern "C" {
     /// The program's writes at `place` since the last look, each byte where it lies among them: how
     /// many spans, whole grains of so many bytes, from and to. The first look is of all of it.
-    fn guest_writes(place: u32, bytes: u32, into: *mut u8, spans: *mut u32, most: u32, grain: u32)
+    fn guest_writes(place: f64, bytes: u32, into: *mut u8, spans: *mut u32, most: u32, grain: u32)
         -> u32;
 }
 
 impl Device {
     /// A buffer the program wrote into in its own memory, at `place`: what it wrote there since it
     /// was last asked.
-    pub fn unmap(&mut self, number: u32, place: u32, how: u32) {
+    /// Of zero, where it was last.
+    pub fn unmap(&mut self, number: u32, place: u64, how: u32) {
         let Some(Held { object: Object::Buffer(buffer), .. }) =
-            self.objects.get(number as usize) else { return };
+            self.objects.get_mut(number as usize) else { return };
+        if place != 0 {
+            buffer.place = place;
+        }
+        let (place, size) = (buffer.place, buffer.size);
         // One that overwrites nothing in use needs no turn among the draws. A DISCARD of a part keeps
         // the rest, as one of the whole has none (decision A52).
         let ahead = how == WRITE_NO_OVERWRITE;
-        self.written(place, buffer.size, 4, |device, from, bytes| {
+        self.written(place, size, 4, |device, from, bytes| {
             device.put(number, from, bytes, ahead);
         });
     }
     /// The same of a subresource of a texture: the rows it wrote in.
-    pub fn unmap_texture(&mut self, number: u32, subresource: u32, place: u32) {
+    pub fn unmap_texture(&mut self, number: u32, subresource: u32, place: u64) {
         let Some(Held { object: Object::Image(image), .. }) =
             self.objects.get(number as usize) else { return };
         let Some(all) = textures::part(image, subresource, None) else { return };
@@ -67,13 +72,13 @@ impl Device {
         });
     }
     /// Each span of what the program wrote at a place, where it begins among the bytes there.
-    fn written(&mut self, place: u32, bytes: u32, grain: u32,
+    fn written(&mut self, place: u64, bytes: u32, grain: u32,
         mut put: impl FnMut(&mut Self, u32, &[u8]))
     {
         let mut taken = core::mem::take(&mut self.taken);
         taken.resize(taken.len().max(bytes.next_multiple_of(4) as usize), 0);
         let mut spans = [[0; 2]; SPANS];
-        let count = unsafe { guest_writes(place, bytes, taken.as_mut_ptr(),
+        let count = unsafe { guest_writes(place as f64, bytes, taken.as_mut_ptr(),
             spans.as_mut_ptr().cast(), SPANS as u32, grain) };
         for &[from, to] in spans.iter().take(count as usize) {
             put(self, from, &taken[from as usize..to as usize]);
@@ -106,10 +111,14 @@ impl Device {
             padded.resize(bytes.len().next_multiple_of(4), 0);
             &padded
         } else {
-            cannot("a write into a buffer that ends inside a word");
+            lacks(&format!("a write into a buffer that ends inside a word; {} bytes at {offset} of {}",
+                bytes.len(), buffer.size));
+            return;
         };
         if offset % 4 != 0 {
-            cannot("a write into a buffer that begins inside a word");
+            lacks(&format!("a write into a buffer that begins inside a word; {} bytes at {offset} \
+                of {}", bytes.len(), buffer.size));
+            return;
         }
         let frame = &mut self.frame;
         if ahead || !frame.holds(buffer.touched) {
@@ -141,9 +150,18 @@ impl Device {
         }
     }
     fn put_texels(&mut self, number: u32, part: &Part, [pitch, slice]: [u32; 2], bytes: &[u8]) {
+        self.reach_part(number, part, true);
         let Object::Image(image) = &mut self.objects[number as usize].object else { return };
+        if image.samples > 1 {
+            self.said.lose("bytes a program gives a multisampled texture are not uploaded: a GPU \
+                writes one only by drawing");
+            return;
+        }
         if image.kept.depth() {
-            cannot("bytes written into a depth texture");
+            self.depths.draw(image, part, pitch, bytes, (&mut self.blits, &mut self.pipelines,
+                &mut self.groups, &mut self.frame), &mut self.said);
+            self.touch(number);
+            return;
         }
         let Kept { bytes: block, held, edge, made, .. } = image.kept;
         let row = part.size[0] / edge * block;
@@ -254,6 +272,10 @@ impl Device {
         let Some(copied) = textures::copied((source, from.1, from.2), (image, to.1, to.2)) else {
             return;
         };
+        self.reach_part(from.0, &copied.from, false);
+        self.reach_part(to.0, &copied.to, true);
+        let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
+            &self.objects[to.0 as usize].object) else { return };
         let place = |image: &textures::Image, part: &textures::Part| Place { texture: image.gpu,
             level: part.level, x: part.corner[0], y: part.corner[1], z: part.corner[2],
             aspect: Aspect::All };
@@ -264,7 +286,9 @@ impl Device {
             self.frame.settle(serial, &mut self.said);
         }
         if kept.made != image.kept.made {
-            cannot("a copy between textures whose texels are kept in other ways");
+            lacks(&format!("a copy between textures whose texels are kept in other ways: from {} to \
+                {}; {} to {}", source.shape, image.shape, source.sides(), image.sides()));
+            return;
         }
         if copied.alike {
             self.frame.copy_image(&source_place, &place, copied.from.size);
@@ -275,6 +299,13 @@ impl Device {
         }
         self.touch(from.0);
         self.touch(to.0);
+    }
+    /// The same of a part of a texture, as `reach`.
+    fn reach_part(&mut self, number: u32, part: &Part, writes: bool) {
+        let Object::Image(image) = &self.objects[number as usize].object else { return };
+        let all = [image.side(part.level, 0), image.side(part.level, 1), image.depth(part.level)];
+        let whole = (0..3).all(|at| part.size[at] >= all[at]);
+        self.reach(number, &Range::one(part.level, part.corner[2]), writes, writes && whole);
     }
     pub fn copy_all(&mut self, to: u32, from: u32) {
         let count = match &self.objects[from as usize].object {
@@ -336,12 +367,16 @@ impl Device {
             return;
         }
         if buffer.constant {
-            cannot("constants copied from what only the GPU has");
+            lacks(&format!("constants copied from what only the GPU has; {bytes} bytes at {left} of {} \
+                to {offset} of {}", source.size, buffer.size));
+            return;
         }
         // A copy is of whole words. Past both ends there is nobody's byte.
         let ends = left + bytes == source.size && offset + bytes == buffer.size;
         if (left | offset) % 4 != 0 || (bytes % 4 != 0 && !ends) {
-            cannot("a copy between buffers that begins or ends inside a word");
+            lacks(&format!("a copy between buffers that begins or ends inside a word; {bytes} bytes \
+                at {left} of {} to {offset} of {}", source.size, buffer.size));
+            return;
         }
         let source = (source.gpu, left);
         self.touch(from);
@@ -364,15 +399,22 @@ impl Device {
             return;
         }
         if !image.drawn {
-            cannot("levels made of a texture that is no target");
+            lacks(&format!("levels made of a texture that is no target, {}; {}", image.shape,
+                image.sides()));
+            return;
         }
+        let (first, count) = view.of.layers;
+        let (top, levels) = view.of.levels;
+        self.reach(view.from, &Range { levels: (top, 1), ..view.of }, false, false);
+        self.reach(view.from, &Range { levels: (top + 1, levels - 1), ..view.of }, true, true);
+        let Object::Image(image) = &self.objects[view.from as usize].object else { return };
         self.frame.settle(image.serial, &mut self.said);
         let way = if image.volume { Way::MipOfVolume } else { Way::Mip };
-        let (first, count) = view.of.layers;
         for layer in first..first + count {
-            for level in view.of.levels.0 + 1..view.of.levels.0 + view.of.levels.1 {
-                self.blits.draw(way, (image, Level { level: level - 1, layer, format }),
-                    (image, Level { level, layer, format }),
+            for level in top + 1..top + levels {
+                self.blits.draw(way, (image, Level { level: level - 1, layer, format,
+                        aspect: Aspect::All }),
+                    (image, Level { level, layer, format, aspect: Aspect::All }),
                     (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
             }
         }
@@ -387,12 +429,16 @@ impl Device {
             self.said.lose(&format!("a resolve as {} is not made", Format::NAMES[format as usize]));
             return;
         }
+        let [level, layer] = [to.1 % image.levels, to.1 / image.levels];
+        self.reach(to.0, &Range::one(level, layer), true, true);
+        let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
+            &self.objects[to.0 as usize].object) else { return };
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
         }
         self.blits.draw(Way::Resolve, (source, Level { level: 0, layer: from.1 / source.levels,
-            format }), (image, Level { level: to.1 % image.levels, layer: to.1 / image.levels,
-            format }), (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
+            format, aspect: Aspect::All }), (image, Level { level, layer, format,
+            aspect: Aspect::All }), (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
         self.touch(from.0);
         self.touch(to.0);
     }
@@ -437,12 +483,21 @@ impl Device {
     }
     /// A part of a texture into the program's memory, once the frame is drawn.
     fn bring(&mut self, from: (u32, &Part), to: (u32, &Part)) {
+        self.reach_part(from.0, from.1, false);
         let Object::Image(image) = &self.objects[from.0 as usize].object else { return };
         let Kept { held, edge, made, .. } = image.kept;
-        if image.kept.depth() {
-            cannot("a depth texture read by the program");
-        }
         let Part { level, corner: [x, y, z], size } = *from.1;
+        if image.kept.depth() {
+            let (words, room) = self.depths.read(image, from.1, (&mut self.blits,
+                &mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
+            let pitch = image.rows(level).0;
+            let bytes = (pitch * size[1]).next_multiple_of(4);
+            let buffer = self.landing(to.0, to.1, bytes, From::Bytes { skip: 0, pitch, made });
+            self.frame.copy_part((words, 0), (buffer, 0), bytes);
+            self.frame.rest(words, room);
+            self.touch(from.0);
+            return;
+        }
         let place = Place { texture: image.gpu, level, x, y, z, aspect: Aspect::All };
         self.frame.settle(image.serial, &mut self.said);
         let pitch = (size[0] / edge * held).next_multiple_of(256);
@@ -467,11 +522,15 @@ impl Device {
         self.rename_indices(to);
         let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
         if buffer.constant {
-            cannot("constants copied from what is on its way back from the GPU");
+            lacks(&format!("constants copied from what is on its way back from the GPU; {} bytes to \
+                {offset} of {}", lines.row, buffer.size));
+            return;
         }
         let ends = offset + lines.row == buffer.size;
         if offset % 4 != 0 || (lines.row % 4 != 0 && !ends) {
-            cannot("a copy between buffers that begins or ends inside a word");
+            lacks(&format!("a copy between buffers that begins or ends inside a word; {} bytes to \
+                {offset} of {}", lines.row, buffer.size));
+            return;
         }
         buffer.touched = self.frame.number;
         self.frame.fill_buffer(lines, buffer.gpu, offset);
@@ -479,9 +538,12 @@ impl Device {
     /// The same of texels into a part of a texture.
     fn fill_texels(&mut self, from: u32, lines: Lines, to: u32, part: &Part) {
         self.read_late(from);
+        self.reach_part(to, part, true);
         let Object::Image(image) = &self.objects[to as usize].object else { return };
         if image.kept.depth() {
-            cannot("bytes written into a depth texture");
+            lacks(&format!("bytes on their way back written into a depth texture of {}; {}",
+                image.shape, image.sides()));
+            return;
         }
         let Kept { held, edge, made, .. } = image.kept;
         let Part { level, corner: [x, y, z], size } = *part;

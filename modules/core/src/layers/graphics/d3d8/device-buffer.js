@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { bufferRules } from '../seam/buffer-rules.js';
 import { D3DERR_INVALIDCALL, D3DLOCK, D3D_OK } from './constants.js';
 import { D3DPOOL, D3DRTYPE } from '../d3d9/constants.js';
 import { createReferenceCount } from '../d3d9/resources.js';
@@ -204,6 +205,7 @@ export class DeviceBuffer {
         {
             return D3DERR_INVALIDCALL;
         }
+        bufferRules.on && bufferRules.locked(this, flags);
         if ((flags & D3DLOCK.READONLY) === 0)
         {
             forgetStrips(this, offset, size);
@@ -217,6 +219,7 @@ export class DeviceBuffer {
     }
 
     Unlock(){
+        bufferRules.on && bufferRules.unlocked(this);
         return this.locks.release() ? D3D_OK : D3DERR_INVALIDCALL;
     }
 

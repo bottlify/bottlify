@@ -2465,6 +2465,10 @@ export function emitStage(program, which, options, given, partner){
             throw new Error(`glsl: '${node.name}' changes neither a storage block's member nor a`
                 + ' shared variable');
         }
+        // A fragment's helper invocations write nothing, so an exchange of theirs never succeeds:
+        // without an end they hold the GPU for good.
+        const retries = (/** @type {string} */ name)=>(fragment
+            ? `for (var ${name}n = 0u; ${name}n < 4096u; ${name}n++) {` : 'loop {');
         /** @param {string} code */
         const toStored = code=>(words && signed ? `bitcast<u32>(${code})` : code);
         /** @param {string} code */
@@ -2474,7 +2478,7 @@ export function emitStage(program, which, options, given, partner){
         if (node.name === 'atomicCompSwap')
         {
             const result = `t${temps++}`;
-            out.pre.push(`var ${result}: ${stored};`, 'loop {',
+            out.pre.push(`var ${result}: ${stored};`, retries(result),
                 `    let ${result}r = atomicCompareExchangeWeak(&${ref}, ${toStored(values[0])},`
                 + ` ${toStored(values[1])});`,
                 `    if (${result}r.exchanged || ${result}r.old_value != ${toStored(values[0])})`
@@ -2484,7 +2488,7 @@ export function emitStage(program, which, options, given, partner){
         if ((node.name === 'atomicMin' || node.name === 'atomicMax') && signed && words)
         {
             const result = `t${temps++}`;
-            out.pre.push(`var ${result}: u32;`, 'loop {',
+            out.pre.push(`var ${result}: u32;`, retries(result),
                 `    let ${result}o = atomicLoad(&${ref});`,
                 `    let ${result}r = atomicCompareExchangeWeak(&${ref}, ${result}o, bitcast<u32>(`
                 + `${node.name === 'atomicMin' ? 'min' : 'max'}(bitcast<i32>(${result}o),`

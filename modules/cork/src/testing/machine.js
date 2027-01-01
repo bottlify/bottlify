@@ -288,19 +288,19 @@ export function createTestMachine(given = {}){
          * @param {number} entry
          * @param {{ maxBlocks?: number, maxBytes?: number,
          *     entryTop?: number, hash?: boolean, leafCalls?: boolean, wide?: boolean,
-         *     narrow?: boolean, speculate?: boolean, callTargets?: Map<number, number[]>,
-         *     copies?: boolean, frameFallback?: number,
+         *     narrow?: boolean, floats?: boolean, speculate?: boolean,
+         *     callTargets?: Map<number, number[]>, copies?: boolean, frameFallback?: number,
          *     helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] }} [options]
          *     hash: register the region's entries in the machine's hash, so a transfer from
          *     another region finds them; wide: compiled for the wide precision controls;
-         *     narrow: compiled for single precision;
+         *     narrow: compiled for single precision, its arithmetic in floats with `floats`;
          *     speculate: an x87 region's entries test the stack's shape its blocks were
          *     compiled for, and leave with `SHAPE` when it is not the machine's -- off, the
          *     region is the `checked` one, which runs from any stack; copies: as `emitRegion`
          *     takes it, on unless false
          */
         translate(entry, options = {}){
-            const { entryTop = 0, hash = false, wide = false, narrow = false,
+            const { entryTop = 0, hash = false, wide = false, narrow = false, floats = false,
                 speculate = false, copies = true, frameFallback, ...regionOptions } = options;
             const noStackRun = layout.stackHi !== undefined
                 && view().getUint32(layout.stackHi, true) === 0;
@@ -323,7 +323,7 @@ export function createTestMachine(given = {}){
                 ...(trapPort === undefined ? {} : { trapPort }), leaveOut: new Set(leaveOut),
             });
             const translation = emitRegion(context, region,
-                { entryTop, checked: !speculate, copies, frameFallback: fallback });
+                { entryTop, checked: !speculate, copies, floats, frameFallback: fallback });
             finishModule(context, [translation.functionIndex]);
             m.exportFunction('region', translation.functionIndex);
             const built = m.toBytes();

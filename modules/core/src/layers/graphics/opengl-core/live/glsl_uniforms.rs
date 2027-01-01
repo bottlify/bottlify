@@ -10,16 +10,20 @@
 //! A draw's uniforms are one structure: each stage's own (`wgsl::Plan`), the uniform blocks,
 //! then the vec4s the renderer's own code reads. What is before those is filled here (`fill`).
 use super::*;
-use shader_language::types::{Base, Dim, Type};
+use super::kept::Kept;
+use shader_language::wgsl_blocks::STORAGE_BINDING;
+use shader_language::types::{Base, Type};
 use shader_language::wgsl::{self, Memory, Options, Plan, StageText};
 
 /// Where a draw's uniforms lie, in words.
 pub struct Layout {
-    stages: [Option<Placed>; 2],
+    stages: [Option<Placed>; 3],
     blocks: Vec<Copied>,
     words: u32,
+    /// What the fragment stage has as it is, if it writes any: then no block of it is copied.
+    pub kept: Vec<Kept>,
     /// What the first draw's text is made of.
-    pub texts: [Option<StageText>; 2],
+    pub texts: [Option<StageText>; 3],
 }
 
 /// A block a draw has a copy of: a uniform one, or a storage one nothing writes.
@@ -46,6 +50,11 @@ impl Layout {
         self.words / 4
     }
 
+    /// Whether a stage's text has its storage blocks in their buffers.
+    pub fn bound(&self, stage: Stage) -> bool {
+        stage == Stage::Compute || (stage == Stage::Fragment && !self.kept.is_empty())
+    }
+
     /// The blocks: what each is named with, its place and the vec4s it takes.
     pub fn blocks(&self) -> impl Iterator<Item = (&'static str, usize, u32)> + '_ {
         self.blocks.iter()
@@ -53,18 +62,20 @@ impl Layout {
     }
 }
 
-/// What a member of the draw's structure is called.
-pub const MEMBERS: [&str; 2] = ["u.v", "u.f"];
+/// The stages whose text a pipeline has, and what of the draw's structure is each one's.
+pub const WRITTEN: [(Stage, &str, &str); 3] = [(Stage::Vertex, "u.v", "VertexBlock"),
+    (Stage::Fragment, "u.f", "FragmentBlock"), (Stage::Compute, "u.c", "ComputeBlock")];
 
 impl Executable {
     /// Writes the program's text once, which says what it reads; what WGSL cannot say loses the
     /// draw, and that is told.
     pub(super) unsafe fn prepare(&mut self, s: &mut State) -> bool {
         if self.layout.is_none() {
-            match self.laid() {
+            match deeply(|| self.laid()) {
                 Ok(layout) => self.layout = Some(layout),
                 Err(why) => {
-                    lose(&format!("a draw with a program of GLSL: {why}"));
+                    lose(&format!("{} with a program of GLSL: {why}",
+                        if self.has(Stage::Compute) { "a dispatch" } else { "a draw" }));
                     return false;
                 }
             }
@@ -83,21 +94,32 @@ impl Executable {
 
     fn laid(&self) -> Result<Layout, String> {
         let mut layout = Layout {
-            stages: [None, None],
+            stages: [None, None, None],
             blocks: Vec::new(),
             words: 0,
-            texts: [None, None],
+            texts: [None, None, None],
+            kept: Vec::new(),
         };
         let mut blocks: Vec<(bool, usize)> = Vec::new();
         let mut samplers: Vec<usize> = Vec::new();
-        for (k, stage) in DRAWN.into_iter().enumerate() {
+        for (k, (stage, ..)) in WRITTEN.into_iter().enumerate() {
             if !self.has(stage) {
                 continue;
             }
-            let mut text = self.text(stage, &|_| None)?;
-            self.drawable(&text)?;
+            // A compute stage has its blocks as they are, a fragment stage where it must.
+            let mut bound = stage == Stage::Compute;
+            let mut text = self.text(stage, &|_| None, bound);
+            if stage == Stage::Fragment && text.as_ref().map_or(true, |text| self.stores(text)) {
+                bound = true;
+                text = self.text(stage, &|_| None, bound);
+            }
+            let mut text = text?;
+            if bound {
+                layout.kept = Kept::all(&self.linked, &text)?;
+            }
             let read = text.blocks.iter().map(|&one| (false, one));
-            for one in read.chain(text.storage.iter().map(|&one| (true, one))) {
+            let copied: &[usize] = if bound { &[] } else { &text.storage };
+            for one in read.chain(copied.iter().map(|&one| (true, one))) {
                 if !blocks.contains(&one) {
                     blocks.push(one);
                 }
@@ -137,36 +159,27 @@ impl Executable {
         Ok(layout)
     }
 
-    /// A stage's text, with the channels of each sampler's texture over what it reads.
+    /// A stage's text, with the channels of each sampler's texture over what it reads; `bound`
+    /// where its storage blocks are in their buffers, not in copies among the uniforms.
     pub fn text(
-        &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>,
+        &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
     ) -> Result<StageText, String> {
         wgsl::write(&self.linked, stage, &Options {
-            uniforms: MEMBERS[(stage != Stage::Vertex) as usize],
+            uniforms: WRITTEN.iter().find(|one| one.0 == stage).map_or("u.v", |one| one.1),
             blocks: "u.b",
-            storage: Memory::Copied("u.s"),
+            storage: if bound { Memory::Bound(STORAGE_BINDING) } else { Memory::Copied("u.s") },
+            group: 1,
             swizzle,
             geometry: None,
             subroutine: &|name| self.implementation(stage, name),
         })
     }
 
-    /// What the renderer has no binding for yet.
-    fn drawable(&self, text: &StageText) -> Result<(), String> {
-        if !text.images.is_empty() || !text.counters.is_empty() {
-            return Err("it has an image or an atomic counter".into());
-        }
-        for &k in &text.samplers {
-            let one = &self.linked.samplers[k];
-            let texture = &one.texture;
-            let flat = matches!(texture.dim, Dim::D2 | Dim::Rect) && !texture.array;
-            if texture.shadow && !flat {
-                let name = &self.linked.uniforms[one.uniform].base;
-                let ty = Type::Sampler(*texture);
-                return Err(format!("'{name}' is a {ty}, whose textures are not drawn"));
-            }
-        }
-        Ok(())
+    /// Whether a text that writes no block has a second group all the same: for counters or images,
+    /// or for a block that ends where its buffer does.
+    fn stores(&self, text: &StageText) -> bool {
+        !text.counters.is_empty() || !text.images.is_empty()
+            || text.storage.iter().any(|&k| self.linked.storage_blocks[k].open_stride() != 0)
     }
 }
 
@@ -571,6 +584,8 @@ pub unsafe extern "C" fn glsl_write(
     s: &mut State, named: bool, id: u32, location: i32, count: i32, kind: u8, cols: u8, rows: u8,
     transposed: bool, at: *const u32, len: usize,
 ) {
+    let shape = [location as u32, count as u32, kind as u32, cols as u32, rows as u32, transposed as u32];
+    if !named && listed::keep(s, Listed::Uniform, &shape, at.cast(), 4 * len) { return; }
     let kind = match kind {
         0 => Kind::Float,
         1 => Kind::Int,

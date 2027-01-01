@@ -66,8 +66,10 @@ Agreed between what sleeps (Cellar's bell) and what decides who runs (the kernel
 2. Who sleeps takes the count first, looks at the data then, and sleeps on that count: a ring
    between the look and the sleep moves it, and the sleep does not begin.
 3. No lock is held over a sleep or a ring. A trap, or a thread's end, lets go of none.
-4. A program's threads lie in rows that one thread writes, the engine's. Another that wakes one
-   leaves its ask in a record of its own and rings; who is woken is decided on the engine's thread.
+4. The scheduler's state is one, in words, and who holds its lock writes it
+   ([executor-loop.md](executor-loop.md)); the lock is held for a choice, never over a slice, a sleep or
+   a ring. Till every executor chooses for itself the engine's thread alone does: another that wakes a
+   thread leaves its ask in a record of its own and rings.
 5. Asleep in wasm only in a worker, and only with nothing due from the browser: no call that waits
    for the host, no fetch, nothing posted to the thread. JavaScript asks that before it goes in.
    On a page's own thread such a sleep is a trap.

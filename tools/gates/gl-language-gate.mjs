@@ -34,11 +34,11 @@ const CORPUS = new URL('../../modules/core/src/layers/graphics/opengl-core/shade
 /** A component of eight bits passes within this. */
 const TOLERANCE = 2;
 /** What hangs on the texture bound, not on the program. */
-const NUMBERS = /a sampler reads a texture of other numbers than its own/;
+const BOUND = /a sampler reads a texture of other numbers than its own|its unit has no texture/;
 /** Why the renderer in Rust may say it does not draw a program. */
-const LEFT = [/is a \w+, whose textures are not drawn/, /has an image or an atomic counter/,
-    /is written, or its length asked for/,
-    NUMBERS, /ends where its buffer/, /reads \d+ textures, more than/];
+const LEFT = [/is a \w+, whose textures are not drawn/, /an image of/,
+    BOUND, /ends where its buffer/,
+    /reads \d+ textures, more than/];
 
 const PLAIN_VERTEX = `#version 120
 void main() {
@@ -202,15 +202,17 @@ function storeCases(){
 
 /** A 1D array's layers and levels. @returns {Case[]} */
 function rowCases(){
-    return /** @type {[string, number, string, boolean?][]} */ ([
+    return /** @type {[string, number, string, boolean?, boolean?][]} */ ([
         ['RGBA8', 0x8058, 'texture(own, vec2(float(at.x) / 11.0, float(at.y & 3)))'],
         ['sRGB, texel by texel', 0x8c43, 'texelFetch(own, ivec2(at) & ivec2(7, 3), 0)'],
         ['its levels', 0x8058, 'textureLod(own, vec2(float(at.x) / 11.0, 1.0),'
             + ' float(at.y & 3))', true],
+        ['levels made of it', 0x8058, 'textureLod(own, vec2(float(at.x) / 11.0,'
+            + ' float(at.x & 3)), float(at.y & 3))', true, true],
         ['its size', 0x8058, 'vec4(vec2(textureSize(own, 0)) / 16.0, 0.0, 1.0)'],
-    ]).map(([name, internal, value, mips = false])=>({
+    ]).map(([name, internal, value, mips = false, made = false])=>({
         name: `a 1D array of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
-        rows: { sampler: 0x8dc0, internal, mips },
+        rows: { sampler: 0x8dc0, internal, mips, made },
         fragment: `#version 130
             uniform sampler1DArray own; void main() {
             ivec2 at = ivec2(gl_FragCoord.xy); gl_FragColor = ${value}; }`,
@@ -225,6 +227,187 @@ function rowCases(){
     })));
 }
 
+/**
+ * A comparison in a map of depths that is no flat one, or in none. One in an array of cubes has no
+ * reference: the JavaScript's text of it is no WGSL, and spoils its frame.
+ *
+ * @returns {Case[]}
+ */
+function depthCases(){
+    const way = 'vec3(at - 0.5, 0.4)';
+    return /** @type {[string, number, number, number, string, string][]} */ ([
+        ['a cube', 0x8dc5, 0x8513, 6, 'Cube', `vec4(${way}, at.x)`],
+        ['a cube, its other faces', 0x8dc5, 0x8513, 6, 'Cube', `vec4(-${way}.zyx, at.y)`],
+        ['a 2D array', 0x8dc4, 0x8c1a, 3, '2DArray', 'vec4(at, floor(at.x * 3.0), at.y)'],
+    ]).flatMap(([name, sampler, target, layers, kind, asked])=>[true, false].map(there=>({
+        name: `a comparison in ${name}${there ? '' : ' that is not there'}`, seed: 5,
+        vertex: PLAIN_VERTEX, ...there && { depths: { sampler, target, layers } },
+        fragment: `#version 400 compatibility
+            uniform sampler${kind}Shadow own; void main() {
+            vec2 at = gl_FragCoord.xy / 16.0;
+            gl_FragColor = vec4(texture(own, ${asked}), at, 1.0); }`,
+    }))).concat(['whole', 'whole, with stencils', 'by a part', 'by a list'].map(given=>({
+        name: `a comparison in a 2D array given ${given}`, seed: 5, vertex: PLAIN_VERTEX,
+        depths: { sampler: 0x8dc4, target: 0x8c1a, layers: 3, given },
+        fragment: `#version 400 compatibility
+            uniform sampler2DArrayShadow own; void main() {
+            vec2 at = gl_FragCoord.xy / 16.0;
+            gl_FragColor = vec4(texture(own, vec4(at, floor(at.x * 3.0), at.y)), at, 1.0); }`,
+    })));
+}
+
+/**
+ * What the 256 fragments of a whole window write to a buffer of as many words, shown by a draw
+ * after theirs: a storage block is its first half, the counters begin with the other. Held to what
+ * OpenGL says they are: the JavaScript stops answering in this page once a program has written one.
+ *
+ * @returns {Case[]}
+ */
+function writtenCases(){
+    const at = 'int(gl_FragCoord.x) + 16 * int(gl_FragCoord.y)';
+    const count = 'layout(binding = 0, offset = 8) uniform atomic_uint count;';
+    const kept = (/** @type {string} */ members)=>
+        `layout(std430, binding = 0) buffer Kept { ${members} };`;
+    return /** @type {[string, string, string, (words: Uint32Array) => void][]} */ ([
+        ['words each at its place', kept('uint word[];'),
+            `if (${at} < 128) word[${at}] = uint(${at}) * 77u;`,
+            words=>words.forEach((_, k)=>{ k < 128 && (words[k] = k * 77); })],
+        ['a member after the others', kept('vec4 first; uint last[4];'),
+            'first.y = 0.5; last[2] = 9u;',
+            words=>{ [words[1], words[6]] = [0x3f000000, 9]; }],
+        ['a sum of all', kept('uint word[];'), 'atomicAdd(word[3], 5u);',
+            words=>{ words[3] += 5 * 256; }],
+        ['the most of all', kept('int word[];'), `atomicMax(word[1], ${at} + 2000000000);`,
+            words=>{ words[1] = Math.max(words[1] | 0, 2000000255); }],
+        ['a length', kept('uvec2 pair[];'), 'pair[1].y = uint(pair.length());',
+            words=>{ words[3] = 64; }],
+        ['a count', count, 'atomicCounterIncrement(count);', words=>{ words[130] += 256; }],
+        ['a count beside words', `${count} ${kept('uint word[];')}`,
+            'word[9] = 4u; atomicCounterDecrement(count);',
+            words=>{ [words[130], words[9]] = [words[130] - 256, 4]; }],
+    ]).map(([name, declared, body, write])=>{
+        const bytes = Uint8Array.from({ length: 1024 }, (_, k)=>k * 7 % 251);
+        write(new Uint32Array(bytes.buffer));
+        return { name: `written: ${name}`, seed: 5, vertex: PLAIN_VERTEX, written: true,
+            expected: [...bytes],
+            fragment: `#version 430 compatibility
+            ${declared}
+            void main() { ${body} gl_FragColor = vec4(0.5); }` };
+    });
+}
+
+/**
+ * What the fragments of a whole window store into an image and load of one, the image shown by a
+ * draw after theirs. Held to what OpenGL says it is: the JavaScript samples such a texture in the
+ * pass that writes it, which WebGPU refuses, and takes a pipeline of another format's for its.
+ *
+ * @returns {Case[]}
+ */
+function imageCases(){
+    const at = 'ivec2 at = ivec2(gl_FragCoord.xy);';
+    const colour = 'vec4(float(at.x) / 16.0, float(at.y) / 16.0, 0.25, 1.0)';
+    const stored = (/** @type {string} */ value)=>`imageStore(own, at, ${value});`;
+    const all = 'imageStore(own, ivec3(at, 2), vec4(0.75, float(at.x) / 16.0, 0.5, 1.0));';
+    /** @typedef {(x: number, y: number) => number[]} Shown  a texel of the window, in bytes */
+    /** @type {Shown} */
+    const byPlace = (x, y)=>[x * 255 / 16, y * 255 / 16, 63.75, 255];
+    /** @type {Shown} */
+    const inAll = x=>[191.25, x * 255 / 16, 127.5, 255];
+    /** What the texture was given. @type {Shown} */
+    const given = (x, y)=>[0, 1, 2, 3].map(k=>((y * 16 + x) * 4 + k) * 7 % 120);
+    const plain = 'rgba8) writeonly uniform image2D', internal = 0x8058;
+    return /** @type {[string, string, string, any, Shown][]} */ ([
+        ['written', plain, stored(colour), { internal }, byPlace],
+        ['written, of glTexStorage2D', plain, stored(colour), { internal, kept: true }, byPlace],
+        ['written in part', plain, `if (at.x > 7) ${stored(colour)}`, { internal },
+            (x, y)=>(x > 7 ? byPlace : given)(x, y)],
+        ['read', 'rgba8) readonly uniform image2D',
+            'gl_FragColor = imageLoad(own, at.yx).bgra;', { internal, hidden: true }, (x, y)=>{
+                const [r, g, b, a] = given(y, x);
+                return [b, g, r, a];
+            }],
+        ['a level written', plain, stored(colour), { internal, level: 1 }, byPlace],
+        ['halves', 'rgba16f) writeonly uniform image2D', stored(colour), { internal: 0x881a },
+            byPlace],
+        ['floats', 'rgba32f) writeonly uniform image2D', stored(colour), { internal: 0x8814 },
+            byPlace],
+        ['signed', 'rgba8_snorm) writeonly uniform image2D', stored(colour),
+            { internal: 0x8f97 }, byPlace],
+        ['one float read and written', 'r32f) uniform image2D',
+            stored('imageLoad(own, at) + vec4(float(at.x) / 32.0)'), { internal: 0x822e },
+            (x, y)=>[given(x, y)[0] + x * 255 / 32, 0, 0, 255]],
+        ['whole numbers', 'rgba8ui) writeonly uniform uimage2D', stored('uvec4(at, 90, 127)'),
+            { internal: 0x8d7c, numbers: 'u' },
+            (x, y)=>[x, y, 90, 127].map(v=>v * 255 / 127)],
+        ['signed numbers', 'rgba8i) writeonly uniform iimage2D', stored('ivec4(at * 7, 9, 99)'),
+            { internal: 0x8d8e, numbers: 'i' },
+            (x, y)=>[x * 7, y * 7, 9, 99].map(v=>v * 255 / 127)],
+        ['a layer', plain, stored(colour), { internal, depth: 4, layer: 3 }, byPlace],
+        ['every layer', 'rgba8) writeonly uniform image2DArray', all,
+            { internal, depth: 4, layer: 2, layered: true }, inAll],
+        ['a volume', 'rgba8) writeonly uniform image3D', all,
+            { internal, depth: 4, solid: true, layer: 2, layered: true }, inAll],
+        ['its size', plain,
+            'gl_FragColor = vec4(vec2(imageSize(own)) / 64.0, at.x / 16, 1.0);',
+            { internal, hidden: true }, ()=>[63.75, 63.75, 0, 255]],
+    ]).map(([name, declared, body, image, shown])=>({ name: `an image: ${name}`, seed: 5,
+        vertex: PLAIN_VERTEX, image,
+        expected: Array.from({ length: 256 }, (_, k)=>shown(k & 15, k >> 4)).flat(),
+        fragment: `#version 430 compatibility
+        layout(binding = 1, ${declared} own;
+        void main() { ${at} gl_FragColor = vec4(0.5); ${body} }` }));
+}
+
+/**
+ * The same written by a compute program's 256 invocations, each in a fragment's place, and what
+ * only such a program does or reads besides.
+ *
+ * @returns {Case[]}
+ */
+function computeCases(){
+    const head = '#version 430 compatibility\nlayout(local_size_x = 4, local_size_y = 4) in;\n';
+    const at = 'vec2 place = vec2(gl_GlobalInvocationID.xy);';
+    const same = [...writtenCases(), ...imageCases()].filter(one=>!one.image?.hidden)
+        .map(one=>({ ...one, vertex: null, fragment: null, name: `computed, ${one.name}`,
+            compute: head + `${one.fragment}`.replace(/#version.*\n/, '').replaceAll('gl_FragCoord', 'place')
+                .replace('gl_FragColor = vec4(0.5);', '').replace('main() {', `main() { ${at}`) }));
+    const given = Uint8Array.from({ length: 1024 }, (_, k)=>k * 7 % 251);
+    const own = (/** @type {number} */ k)=>k * 7 % 120;
+    const kept = 'layout(std430, binding = 0) buffer Kept { uint word[]; };';
+    const k = 'uint k = gl_GlobalInvocationID.x + 16u * gl_GlobalInvocationID.y;';
+    const bytesTo = (/** @type {number} */ end)=>(/** @type {Uint32Array} */ words)=>{
+        const bytes = new Uint8Array(words.buffer);
+        for (let n = 0; n < end; n++)
+        {
+            bytes[n] = own(n);
+        }
+    };
+    return same.concat(/** @type {[string, string, string, (words: Uint32Array) => void][]} */ ([
+        ['a texture read', 'layout(binding = 3) uniform sampler2D own;',
+            'if (k < 128u) word[k] = packUnorm4x8(texelFetch(own, ivec2(k & 15u, k >> 4u), 0));',
+            bytesTo(512)],
+        ['a texture read between texels', 'layout(binding = 3) uniform sampler2D own;',
+            'if (k < 16u) word[k] = packUnorm4x8(texture(own, vec2(float(k) + 0.5, 0.5) / 16.0));',
+            bytesTo(64)],
+        ['a block of uniforms', 'layout(std140, binding = 5) uniform Block { uvec4 of[32]; };',
+            'if (k < 128u) word[k] = of[k >> 2u][k & 3u];',
+            words=>words.copyWithin(0, 128)],
+        ['what a group shares', 'shared uint total;',
+            `if (gl_LocalInvocationIndex == 0u) total = 0u; barrier();
+                atomicAdd(total, gl_LocalInvocationIndex); barrier();
+                if (gl_LocalInvocationIndex == 3u)
+                    word[gl_WorkGroupID.x + 4u * gl_WorkGroupID.y] = total + gl_NumWorkGroups.x;`,
+            words=>words.fill(124, 0, 16)],
+    ]).map(([name, declared, body, write])=>{
+        const bytes = given.slice();
+        write(new Uint32Array(bytes.buffer));
+        return { name: `computed: ${name}`, seed: 5, vertex: null, fragment: null, written: true,
+            image: { internal: 0x8058 },
+            expected: [...bytes],
+            compute: `${head}${kept}\n${declared}\nvoid main() { ${k} ${body} }` };
+    }));
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
  *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
@@ -232,7 +415,11 @@ function rowCases(){
  *     signed: boolean }, samples?: { sampler: number, internal: number, layers: number,
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
- *     made?: boolean, tall?: number } }} Case */
+ *     made?: boolean, tall?: number },
+ *     compute?: string, written?: boolean, expected?: number[], listed?: boolean,
+ *     arrays?: { what: string, divided?: number, restarts?: boolean },
+ *     image?: import('./gl-language-draw.mjs').ImageCase,
+ *     depths?: { sampler: number, target: number, layers: number } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -358,6 +545,35 @@ function corpusCases(){
     });
 }
 
+/**
+ * What a display list keeps of a program's draws and the calls between them: Rust draws by a list
+ * called when the arrays hold something else, the JavaScript at once. @returns {Case[]}
+ */
+function listCases(){
+    const own = (/** @type {string} */ what, /** @type {string} */ value, more = {})=>({
+        name: `a list of ${what}${Object.keys(more).map(one=>`, ${one}`).join('')}`, seed: 5,
+        arrays: { what, ...more },
+        vertex: `#version 330 compatibility
+            layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
+            layout(location = 6) in ivec2 whole; uniform uvec2 counted; flat out vec4 seen;
+            void main() { gl_Position = vec4(place * (1.0 - float(gl_InstanceID) * 0.15)
+                + vec2(whole) * 0.1, 0.0, 1.0); seen = ${value}; }`,
+        fragment: `#version 330 compatibility
+            flat in vec4 seen; void main() { gl_FragColor = seen; }` });
+    const numbers = 'vec4(float(gl_VertexID & 7) / 7.0, float(gl_InstanceID) / 4.0,'
+        + ' float(counted.x) / 4.0, 1.0)';
+    return [own('range', 'tinted'), own('range', numbers), own('instances', numbers),
+        own('instances', 'tinted', { divided: 1 }), own('instances', 'tinted', { divided: 2 }),
+        own('based instances', 'tinted', { divided: 1 }), own('indices', 'tinted'),
+        own('indices', numbers, { restarts: true }), own('moved indices', numbers),
+        own('instances of indices', 'tinted', { divided: 1, restarts: true }),
+        own('instances of indices', numbers, { restarts: true }),
+        { name: 'a list of corners given between', seed: 5, listed: true,
+            vertex: `attribute vec4 corner; varying vec4 seen;
+                void main() { gl_Position = gl_Vertex; seen = corner; }`,
+            fragment: 'varying vec4 seen; void main() { gl_FragColor = seen; }' }];
+}
+
 /* c8 ignore start -- the page's. */
 function pageRunner(){
     /** @type {any} */ (globalThis).languageRun = async(/** @type {any[]} */ cases)=>{
@@ -407,7 +623,10 @@ async function main(){
     };
     const sets = { state: stateCases(),
         formats: [...formatCases(), ...targetCases(), ...sampleCases(),
-            ...storeCases(), ...rowCases()],
+            ...storeCases(), ...depthCases(), ...rowCases(), ...imageCases(),
+            // Last: a case may read what the window holds, and the JavaScript draws none of these.
+            ...writtenCases(), ...computeCases()],
+        lists: listCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
@@ -433,9 +652,10 @@ async function main(){
                 const some = cases.slice(first, first + 50);
                 const { results } = sound(await call('languageRun', some));
                 some.forEach((c, k)=>{
-                    const [js, rust, left] = results[k];
+                    const [js, rust, left] = c.expected ? [{ linked: true, pixels: c.expected,
+                        said: [], refused: null, error: 0 }, ...results[k].slice(1)] : results[k];
                     const lost = rust.said.some((/** @type {string} */ one)=>
-                        LEFT.some(re=>re.test(one) && !NUMBERS.test(one)));
+                        LEFT.some(re=>re.test(one) && !BOUND.test(one)));
                     if (left === null && lost)
                     {
                         // The choice of who draws would have sent it to Rust (`left-by-rust.js`).

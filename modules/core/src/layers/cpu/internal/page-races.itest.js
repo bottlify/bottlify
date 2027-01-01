@@ -25,6 +25,11 @@ const CODE = 0x50000;
 const DATA = 0x1000000;
 /** Each a hold and its end, or a frame put out: the old code failed within the first 100 000. */
 const ROUNDS = 400_000;
+/** What the fixture adds to its count of slices as it ends. */
+const ENDED = 1 << 20;
+/** A loop that fills the frame as it goes out: how many slices of it, and of how many
+ * instructions. Where the frame did not wait for a slice, most runs of these saw what was lost. */
+const FILLED = { wasm: { slices: 600, each: 40_000 }, translated: { slices: 80, each: 400_000 } };
 
 // mov edi, DATA + 0x180; mov ecx, 2000; L: movdqa [edi], xmm0; dec ecx; jnz L; jmp to the first
 const STORES = [0xbf, 0x80, 0x01, 0x00, 0x01, 0xb9, 0xd0, 0x07, 0, 0, 0x66, 0x0f, 0x7f, 0x07, 0x49,
@@ -33,6 +38,17 @@ const STORES = [0xbf, 0x80, 0x01, 0x00, 0x01, 0xb9, 0xd0, 0x07, 0, 0, 0x66, 0x0f
 // jne D; dec ecx; jmp L; D: mov esi, 1; hlt
 const READS_BACK = [0x31, 0xf6, 0xb9, 0xff, 0xff, 0xff, 0xff, 0x89, 0x0d, 0, 1, 0, 1,
     0xa1, 0, 1, 0, 1, 0x39, 0xc8, 0x75, 0x03, 0x49, 0xeb, 0xee, 0xbe, 1, 0, 0, 0, 0xf4];
+
+// 64 bits: mov ebx, 1; T: mov rdx, rbx; mov ecx, DATA; mov r9d, 1024; L: a turn of a C runtime's
+// memset, 64 bytes in eight stores, its count taken before the last three; jnz L; each quadword
+// compared with rdx, D where one is not; inc rbx; jmp T; D: mov esi, 1; hlt
+const FILLS = [0xbb, 1, 0, 0, 0, 0x48, 0x89, 0xda, 0xb9, 0, 0, 0, 1, 0x41, 0xb9, 0, 4, 0, 0,
+    0x48, 0x89, 0x11, 0x48, 0x89, 0x51, 8, 0x48, 0x89, 0x51, 16, 0x48, 0x83, 0xc1, 64,
+    0x48, 0x89, 0x51, 0xd8, 0x48, 0x89, 0x51, 0xe0, 0x49, 0xff, 0xc9, 0x48, 0x89, 0x51, 0xe8,
+    0x48, 0x89, 0x51, 0xf0, 0x48, 0x89, 0x51, 0xf8, 0x75, 0xd8,
+    0xb9, 0, 0, 0, 1, 0x41, 0xb9, 0, 0x20, 0, 0,
+    0x48, 0x39, 0x11, 0x75, 14, 0x48, 0x83, 0xc1, 8, 0x49, 0xff, 0xc9, 0x75, 0xf2,
+    0x48, 0xff, 0xc3, 0xeb, 0xac, 0xbe, 1, 0, 0, 0, 0xf4];
 
 /** @type {Record<string, (host: any) => void>} */
 const changes = {
@@ -49,20 +65,28 @@ const changes = {
 /** Where the host stores and reads back itself, in the program's place. */
 const WORDS = DATA + 0x100;
 const PUT_OUT = 'put out and brought back';
-for (const { name, change, tier, code, executors } of [
+/** @type {{ name: string, change: (host: any) => void, tier: string, code: number[],
+ *     executors: number[], bits?: 32 | 64 }[]} */
+const RACES = [
     ...Object.keys(changes).map(how=>({ name: how, change: changes[how], tier: 'wasm',
         code: STORES, executors: [1, 2] })),
     // One executor: the page is its own, so what it reads is what it stored.
     ...['wasm', 'JavaScript', 'translated', 'the host'].map(
         how=>({ name: PUT_OUT, change: changes[PUT_OUT],
-            tier: how, code: READS_BACK, executors: [1] }))])
+            tier: how, code: READS_BACK, executors: [1] })),
+    ...['wasm', 'translated'].map(how=>({ name: PUT_OUT, change: changes[PUT_OUT], tier: how,
+        code: FILLS, executors: [1], bits: 64 }))];
+for (const { name, change, tier, code, executors, bits = 32 } of RACES)
 {
     test(`${code === STORES ? 'stores into' : 'what is stored in'} a page ${name} meanwhile`
-        + ` ${code === STORES ? 'are no fault of the program\'s' : 'is read back'}, ${tier}`,
+        + ` ${code === STORES ? 'are no fault of the program\'s' : 'is read back'}, ${tier}${
+            code === FILLS ? ', a whole frame at a time' : ''}`,
     async()=>{
+        const filled = code === FILLS ? FILLED[/** @type {'wasm'} */ (tier)] : null;
         await engine.loadInterpreter();
         const run = await createMemory({ memory: { hot: RAM, limit: 2 * RAM }, threads: 8 });
-        const config = { space: 2 ** 31, memorySize: RAM, trapPort: 0x1234, entryVector: 0x7000,
+        const config = { ...bits === 64 ? { bits, space: 2 ** 33 } : { space: 2 ** 31 },
+            memorySize: RAM, trapPort: 0x1234, entryVector: 0x7000,
             initialStack: 0x300000, executors: 3,
             cork: { hashSlots: 1 << 16, sliceMs: Infinity,
                 ...tier === 'JavaScript' ? { wasmInterpreter: false }
@@ -70,7 +94,7 @@ for (const { name, change, tier, code, executors } of [
         const kept = new SharedArrayBuffer(0x10000);
         const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
             pageFile: keptIn(kept) });
-        const stop = new SharedArrayBuffer(4);
+        const stop = new SharedArrayBuffer(filled ? 8 : 4);
         /** @type {Worker[]} */
         const workers = [];
         /** @param {Worker} worker @returns {Promise<any>} */
@@ -83,7 +107,7 @@ for (const { name, change, tier, code, executors } of [
             host.back(CODE, CODE + 0x10000);
             host.back(DATA, DATA + 0x10000);
             // Another page of the frame closed: every access to the frame is a tested one.
-            host.pageAccess(DATA + 0x8000, 4096, false);
+            bits === 32 && host.pageAccess(DATA + 0x8000, 4096, false);
             host.writePhysical(CODE, Uint8Array.from(code));
             host.frames()?.pin(CODE, 0x10000);
             for (const executor of executors)
@@ -92,16 +116,26 @@ for (const { name, change, tier, code, executors } of [
                 workers.push(worker);
                 const ready = heard(worker);
                 await run.attach(worker, { extra: { stop, kept, tier, code: CODE, words: WORDS,
+                    slice: filled?.each ?? 2000,
                     engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href,
                     config: { ...config, executor, ...host.makeRoomFor(executor) } } });
                 assert.equal(await ready, 'ready');
             }
             const ends = Promise.all(workers.map(heard));
-            for (let k = 0; k < ROUNDS; k++)
+            const word = new Int32Array(stop);
+            // So many slices, the frame gone as often; or the loop over, which adds `ENDED`.
+            const goesOn = (/** @type {number} */ k)=>(filled
+                ? Atomics.load(word, 1) < filled.slices || Atomics.load(word, 1) < ENDED
+                    && host.frames().figures().pagesOut < filled.slices
+                : k < ROUNDS);
+            for (let k = 0; goesOn(k); k += 1000)
             {
-                change(host);
+                for (let one = 0; one < 1000; one++)
+                {
+                    change(host);
+                }
             }
-            Atomics.store(new Int32Array(stop), 0, 1);
+            Atomics.store(word, 0, 1);
             for (const { fault, slices, differs, looked } of await ends)
             {
                 tier === 'the host' && assert.ok(looked.made > 0 && looked.left > 0,
@@ -119,8 +153,6 @@ for (const { name, change, tier, code, executors } of [
     });
 }
 
-/** What the fixture adds to its count of slices as it ends. */
-const ENDED = 1 << 20;
 /** The frames a reader goes over, and what lies in a home once its frame has gone from it. */
 const FRAMES = 200;
 const GONE = 0xeeeeeeee;

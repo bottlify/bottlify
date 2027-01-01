@@ -137,7 +137,8 @@ const FILETIME_EPOCH_MS = 11644473600000;
  * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
  * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(thread?: any) => any} park        Stops a thread; returns the parked token.
- * @property {(thread: any) => { eip: number, esp: number, registers: any } | null} [goesOnAt]
+ * @property {(thread: any) => { eip: number, esp: number, registers: any,
+ *     callStack?: number } | null} [goesOnAt]
  *           Where a thread in a call the host has not answered yet goes on once it has.
  * @property {(thread: any, where: { eip: number, esp: number | null, registers: any }) => void}
  *           [sendOn]  Sends such a thread elsewhere, as its call answers.
@@ -356,6 +357,38 @@ export function createSyncFunctions(host){
         });
 
     /**
+     * SuspendThread's answer for a thread that stands: its count before. One that ended before it
+     * stopped is not stopped, as one that had ended.
+     *
+     * @param {any} thread @param {number} previous
+     */
+    const suspendedFrom = (thread, previous)=>{
+        if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
+        {
+            kernel.resumeThread(thread);
+            host.setLastError?.(ERROR_ACCESS_DENIED);
+            return WAIT_FAILED;
+        }
+        return previous >>> 0;
+    };
+
+    /** The same of one still running on another executor. @param {any} thread @param {number} previous */
+    const suspendedLater = (thread, previous)=>andThen(kernel.settledThread(thread),
+        // cold: a wait for another executor's slice costs more.
+        ()=>suspendedFrom(thread, previous));
+
+    /**
+     * SuspendThread's answer once the thread stands. As a processor stops one in microseconds, it
+     * does by then: one on another executor went on to the end of its slice, and a collector that
+     * had stopped every thread so (an old Mono's) looked through memory that changed under it.
+     *
+     * @param {any} thread @param {number} previous
+     * @returns {number | Promise<number>}
+     */
+    const onceSuspended = (thread, previous)=>(kernel.settleThread(thread) === false
+        ? suspendedLater(thread, previous) : suspendedFrom(thread, previous));
+
+    /**
      * The registers a switched-away thread's saved state holds, in either
      * engine's shape: both keep the eight general registers and eip.
      *
@@ -386,11 +419,13 @@ export function createSyncFunctions(host){
      * send it into the stub for good. Null for one stopped in its own code.
      *
      * @param {any} thread
-     * @returns {{ eip: number, esp: number | null, registers: Record<string, any> | null } | null}
+     * @returns {{ eip: number, esp: number | null, registers: Record<string, any> | null,
+     *     callStack?: number } | null}  `callStack`: where its call's return address lay
      */
     const goesOnAt = thread=>(thread.parkedReturn !== null && thread.parkedReturn !== undefined
         ? { eip: thread.parkedReturn, esp: thread.resumeStack ?? null,
-            registers: thread.resumeRegisters ?? null }
+            registers: thread.resumeRegisters ?? null,
+            callStack: thread.parkedInStub === true ? thread.callStack : 0 }
         : host.goesOnAt?.(thread) ?? null);
 
     /**
@@ -406,11 +441,23 @@ export function createSyncFunctions(host){
         {
             return saved;
         }
+        // In a call, it stands at the stub's own return, the call's arguments past its stack
+        // pointer as Windows leaves them: a collector looks from there up. That return works: it
+        // finds its address where the call left it, which the park loop's had taken: nobody runs it
+        // but who is sent there, the thread going on past it once it is woken.
+        let { eip, esp } = next;
+        if (next.callStack !== undefined && next.callStack > 0
+            && next.callStack === thread.callStack)
+        {
+            guest.setPtr(thread.callStack, eip);
+            eip = thread.callLeaves;
+            esp = thread.callStack;
+        }
         // A 64-bit thread's registers whole are read by `writeLongContext`.
         const registers = { ...next.registers };
         delete registers.long;
-        return { ...saved, ...registers, eip: next.eip >>> 0,
-            ...next.esp === null ? {} : { esp: wholeAddress(next.esp) } };
+        return { ...saved, ...registers, eip: eip >>> 0,
+            ...esp === null ? {} : { esp: wholeAddress(esp) } };
     };
 
     /**
@@ -1463,12 +1510,8 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_SIGNAL_REFUSED);
                     return WAIT_FAILED;
                 }
-                // Another stands by the time this answers, as a processor stops one in
-                // microseconds. One on another executor went on to the end of its slice: a
-                // collector that had stopped every thread so (an old Mono's) looked through memory
-                // that changed under it.
                 return thread === host.currentThread() ? host.park(thread)
-                    : onceStopped(thread, ()=>previous >>> 0);
+                    : onceSuspended(thread, previous);
             },
         },
 

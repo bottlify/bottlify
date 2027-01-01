@@ -17,7 +17,7 @@ import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
     ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PLACEHOLDERS,
-    PROCESS_ALLOCATE, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
+    CODE, PROCESS_ALLOCATE, REGION, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
@@ -1688,6 +1688,9 @@ export function createWin32Module(){
                 setLastErrorFor: setErrorOn,
                 currentThread: callerThread,
                 park: ()=>bridge.park(),
+                allocate: bytes=>heap.allocate(bytes),
+                allocateCode: bytes=>heap.allocateCode(bytes),
+                handleTable,
                 // A stale or mistyped hEvent is the program's mistake and not ours
                 // to fault on: resolving throws, and a completion should not stop
                 // the machine over the half of itself nobody is waiting on.
@@ -2260,7 +2263,7 @@ export function createWin32Module(){
             // The guest code the engine writes itself, on pages nothing else is
             // handed (`code-arena.js`).
             const placeCode = createCodeArena(bytes=>config?.engineCode?.(bytes)
-                ?? allocator.allocate(bytes), ()=>config?.enginePart?.() ?? 0);
+                ?? allocator.allocate(bytes, { owner: CODE }), ()=>config?.enginePart?.() ?? 0);
             // COM's method tables on pages of their own, which VirtualQuery
             // calls writable data rather than code.
             const placeTable = createCodeArena(bytes=>allocator.allocate(bytes,
@@ -2932,6 +2935,13 @@ export function createWin32Module(){
                     },
                 })
                 : null;
+
+            /** A diagnostic of the embedder's own, told of images and faults: null unless asked for. */
+            const faultWatch = config?.faultWatch?.({
+                guest, memory, pointerSize, modules, kernel, registers: cpuRegisters,
+                regionAt: (/** @type {number} */ address)=>
+                    /** @type {any} */ (libraries['KERNEL32.dll'])[REGION](address),
+            }) ?? null;
 
             if (seh64)
             {
@@ -5459,6 +5469,17 @@ export function createWin32Module(){
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     callerThread: ()=>bridge.callerThread(),
                     allocate: bytes=>heap.allocate(bytes), release: at=>heap.free(at),
+                    dumps: { modulePath, asCaller: ()=>{
+                        const as = asCaller(bridge);
+                        return (name, args)=>kernel32Call(as, name, args);
+                    },
+                    threads: ()=>kernel.threads(),
+                    isOwn: process=>libraries['KERNEL32.dll'].GetProcessId.handler([process])
+                            === libraries['KERNEL32.dll'].GetCurrentProcessId.handler([]),
+                    now: ()=>kernel.clock.wallClock(),
+                    system: ()=>({ processors: processors.count(),
+                        version: libraries['KERNEL32.dll'].GetVersion.handler([]) }),
+                    divergence: config?.divergence },
                 }),
 
                 'CRYPT32.dll': ({ createCrypt32Functions, defaultTrustedRoots })=>
@@ -6459,7 +6480,7 @@ export function createWin32Module(){
                     // One the run's own thread writes too, where the memory is the run's.
                     wordsOver: (address, bytes)=>(memory.ramInRun()
                         ? memory.wordsOver(address, bytes) : null),
-                    allocateCode: bytes=>heap.allocateCode(bytes),
+                    allocateCode: (bytes, faults)=>heap.allocateCode(bytes, faults),
                     compareExchangeU32: (address, expected, value)=>
                         memory.compareExchangeU32(address, expected, value),
                     keyState: config?.keyState,
@@ -7939,10 +7960,11 @@ export function createWin32Module(){
                  * The loader mapped and bound an image at `base`: kernel32
                  * watches its copy-on-write pages from now on (A248).
                  *
-                 * @param {number} base
+                 * @param {number} base @param {string} [path]
                  */
-                imageMapped: base=>{
+                imageMapped: (base, path = undefined)=>{
                     /** @type {any} */ (libraries['KERNEL32.dll'])?.[IMAGE_MAPPED]?.(base);
+                    faultWatch?.mapped(base, path);
                 },
                 /**
                  * A block of the process heap, as HeapAlloc(GetProcessHeap())
@@ -7994,6 +8016,9 @@ export function createWin32Module(){
                  * wait long enough to be a completion somebody forgot to post.
                  */
                 ioCompletionWaits: ()=>ports.snapshot(),
+                /** Dequeues of completion ports the host answered: how many took a packet,
+                 * were told there is none, or waited. */
+                ioDequeues: ()=>ports.dequeued(),
 
                 /**
                  * What every open wave device is doing.
@@ -8262,6 +8287,11 @@ export function createWin32Module(){
                  * @returns {Promise<any> | null}
                  */
                 dispatchFault(fault){
+                    if (faultWatch?.fault(fault))
+                    {
+                        // cold: it stands, every thread of it, for whoever looks at it.
+                        return new Promise(()=>{});
+                    }
                     // A 64-bit process's handlers are found through its images'
                     // unwind tables, not the chain at FS:[0]: the registers at
                     // the fault are the block's whole 64-bit state, RIP the
@@ -8379,6 +8409,9 @@ export function createWin32Module(){
                     },
                     get heapHanded(){
                         return current ? current.heapHanded() : null;
+                    },
+                    get ioDequeues(){
+                        return current ? current.ioDequeues() : null;
                     },
                     get crtHanded(){
                         return current ? current.crtHanded() : null;

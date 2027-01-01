@@ -232,6 +232,7 @@
  *     every library and DirectX 9.0c; any other name is refused.
  * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
  *     handleWords?: boolean, userWords?: boolean | string[],
+ *     faultWatch?: { module: string, asked?: object },
  *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
@@ -243,10 +244,14 @@
  *     nothing. `handleWords: false` leaves out the table of handle words that
  *     WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent
  *     answer from in the guest, so every such call is the host's: the second path
- *     of their gates. `userWords` says which of user32's GetCursorPos, ShowCursor,
- *     GetForegroundWindow and PeekMessage are answered in the guest from words of
- *     their own: all (`true`), none (`false`) or a list of names; all but
- *     PeekMessage by default.
+ *     of their gates. `faultWatch` is a diagnostic: a module by its address, whose
+ *     `faultWatch(host, asked)` is told of each image mapped and each fault, may read
+ *     the program's memory, and says whether the program stands there.
+ *     `userWords` says which of user32's GetCursorPos, ShowCursor,
+ *     GetForegroundWindow, GetWindowRect, GetClientRect, ClientToScreen,
+ *     ScreenToClient, GetFocus, GetActiveWindow and PeekMessage are answered in
+ *     the guest from words of their own: all (`true`), none (`false`) or a list of
+ *     names; all but PeekMessage by default.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's

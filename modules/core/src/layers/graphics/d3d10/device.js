@@ -178,6 +178,9 @@ const PREDICATE_QUERIES = new Set([
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
  * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  counts what a swap
  *     chain's present queues, and holds one past the bound
+ * @property {(options: DeviceOptions, eleven: boolean, own: { renderer: () => any,
+ *     state: () => any }) => any} [live]  what draws in the place of
+ *     the renderer and of the bindings kept here (`d3d10-core/live.mjs`), of the side that plays
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
@@ -814,7 +817,8 @@ function createDevice(options = {}){
     const textureOptions = { compressed: options.compressedTextures ?? false,
         formatsTier1: options.formatsTier1, rg11b10Renderable: options.rg11b10Renderable };
     const sharing = sharingOf(options);
-    const renderer = createRenderer({
+    const d3d11 = options.api === 'd3d11';
+    const ownRenderer = ()=>createRenderer({
         backend: options.backend ?? null,
         shaders: options.shaders,
         sharing,
@@ -833,6 +837,13 @@ function createDevice(options = {}){
         frames: options.frames,
         side: options.side,
     });
+    // Direct3D 10's device keeps the rasterizer state it binds alive past the
+    // program's last reference, and nothing else (test_state_refcounting).
+    const ownState = ()=>createPipelineState({ diverge, keepsBound: d3d11, keepsRasterizer: true });
+    // Drawn by a core that keeps what is bound itself (`d3d10-core/live.mjs`).
+    const live = options.live?.(options, d3d11, { renderer: ownRenderer, state: ownState }) ?? null;
+    /** @type {ReturnType<typeof createRenderer>} */
+    const renderer = live ? live.renderer : ownRenderer();
     const statistics = createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
@@ -870,10 +881,8 @@ function createDevice(options = {}){
     const namesNoMemory = data=>!!data && data.some(entry=>!entry || !entry.pSysMem);
 
     /** Whether Direct3D 11 made the device, which decides what it answers to. */
-    const d3d11 = options.api === 'd3d11';
-    // Direct3D 10's device keeps the rasterizer state it binds alive past the
-    // program's last reference, and nothing else (test_state_refcounting).
-    const state = createPipelineState({ diverge, keepsBound: d3d11, keepsRasterizer: true });
+    /** @type {ReturnType<typeof createPipelineState>} */
+    const state = live ? live.state : ownState();
     const featureLevel = options.featureLevel ?? D3D_FEATURE_LEVEL.LEVEL_10_0;
     /** The newest shader model the device takes, as 0xMm (`dxbc.js`). */
     const shaderModel = !d3d11 ? 0x40
@@ -1162,7 +1171,15 @@ function createDevice(options = {}){
             device: deviceHandle,
             storage,
         });
+        live?.made(out.view, kind.bindFlag);
         return S_OK;
+    };
+
+    /** @param {string} kind @param {any} desc @param {{ state?: any }} out */
+    const createState = (kind, desc, out)=>{
+        const hr = states.create(kind, desc, out);
+        out.state && live?.made(out.state);
+        return hr;
     };
 
     /** Shaders made, and their distinct bytecodes. @type {{ objects: number, distinct: Set<string> }} */
@@ -1275,6 +1292,7 @@ function createDevice(options = {}){
                 releaseDevice();
             },
         });
+        live?.made(out.shader, kept?.bytes);
         return S_OK;
     };
 
@@ -1345,7 +1363,8 @@ function createDevice(options = {}){
      */
     const draw = request=>{
         const bound = snapshot();
-        statistics.note(bound, request);
+        // The side that records answers what is counted of draws.
+        live || statistics.note(bound, request);
         renderer.draw(bound, request);
     };
 
@@ -1605,7 +1624,7 @@ function createDevice(options = {}){
         /** @param {any} desc @param {{ state?: any }} out */
         CreateBlendState(desc, out){
             out.state = null;
-            return states.create(STATE_KIND.BLEND, desc, out);
+            return createState(STATE_KIND.BLEND, desc, out);
         },
 
         /**
@@ -1615,25 +1634,25 @@ function createDevice(options = {}){
          */
         CreateBlendState1(desc, out){
             out.state = null;
-            return states.create(STATE_KIND.BLEND1, desc, out);
+            return createState(STATE_KIND.BLEND1, desc, out);
         },
 
         /** @param {any} desc @param {{ state?: any }} out */
         CreateDepthStencilState(desc, out){
             out.state = null;
-            return states.create(STATE_KIND.DEPTH_STENCIL, desc, out);
+            return createState(STATE_KIND.DEPTH_STENCIL, desc, out);
         },
 
         /** @param {any} desc @param {{ state?: any }} out */
         CreateRasterizerState(desc, out){
             out.state = null;
-            return states.create(STATE_KIND.RASTERIZER, desc, out);
+            return createState(STATE_KIND.RASTERIZER, desc, out);
         },
 
         /** @param {any} desc @param {{ state?: any }} out */
         CreateSamplerState(desc, out){
             out.state = null;
-            return states.create(STATE_KIND.SAMPLER, desc, out);
+            return createState(STATE_KIND.SAMPLER, desc, out);
         },
 
         // --- shaders and the input layout ---
@@ -1953,6 +1972,7 @@ function createDevice(options = {}){
                 onFirstRef: retainDevice,
                 onLastRef: releaseDevice,
             });
+            live?.made(out.layout);
             return S_OK;
         },
 
@@ -2468,7 +2488,8 @@ function createDevice(options = {}){
             {
                 return;
             }
-            renderer.generateMips(resource, view.range ?? null);
+            // One that knows it by number takes the view itself.
+            /** @type {any} */ (renderer).generateMips(resource, view.range ?? null, view);
         },
 
         /**
@@ -2725,7 +2746,8 @@ function createDevice(options = {}){
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects, from, to){
-            return D3D10_COMMANDS.runCommands(this, records, objects, refusedNowhere, from, to);
+            return live?.commands ? live.commands(records, objects, from, to)
+                : D3D10_COMMANDS.runCommands(this, records, objects, refusedNowhere, from, to);
         },
 
         /** @returns {Promise<void>} settled when every presented frame has been submitted */

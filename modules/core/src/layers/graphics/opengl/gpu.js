@@ -3805,8 +3805,9 @@ export function createGpuRenderer(services){
     const spareCopies = [];
     /** And of its small uploads, for the next (`uploadSmall`). @type {any[]} */
     const spareUploads = [];
-    /** The pipeline that copies into each format. @type {Map<string, Promise<any>>} */
-    const copyPipelines = new Map();
+    /** The pipeline that copies into each format, by what it does with sRGB's curve.
+     * @type {Record<'' | 'encoded' | 'decoded', Map<string, any>>} */
+    const copyPipelines = { '': new Map(), encoded: new Map(), decoded: new Map() };
     /**
      * The recording most recently presented. A probe is two read-backs a
      * replay waits for, and a replay that has fallen behind the recording
@@ -8082,12 +8083,17 @@ export function createGpuRenderer(services){
                 + ' nothing was copied');
             return;
         }
-        let pipeline = copyPipelines.get(view.format);
+        // Bytes are copied as they are, and the GPU reads and writes sRGB by its curve: of a copy
+        // where one side alone has it, the shader takes it back.
+        const read = !!source.view.format?.endsWith('-srgb');
+        const curve = read === view.format.endsWith('-srgb') ? '' : read ? 'encoded' : 'decoded';
+        const made = copyPipelines[curve];
+        let pipeline = made.get(view.format);
         if (pipeline === undefined)
         {
-            pipeline = pipelineFor(copyKey(view.format), generateCopy(),
+            pipeline = pipelineFor(copyKey(view.format + curve), generateCopy(curve),
                 showDescriptor(view.format), SINGLE_TEXTURE_PLAN);
-            copyPipelines.set(view.format, pipeline);
+            made.set(view.format, pipeline);
         }
         // Its slot its own, as a blit's, shared among its targets, is not: `freeDraws` keeps
         // these alone.
@@ -8334,8 +8340,9 @@ export function createGpuRenderer(services){
         }
         // An array's layers (a cube map array's faces among them) are drawn
         // down one at a time, as a cube map's faces are.
-        const faces = copy.cube ? 6 : copy.dimension === '2d-array'
-            ? texture.levels.get(levelKey(0))?.depth ?? 1 : 1;
+        const top = texture.levels.get(levelKey(0));
+        const faces = copy.cube ? 6 : copy.dimension !== '2d-array' ? 1
+            : (texture.target === TEX.TEXTURE_1D_ARRAY ? top?.height : top?.depth) ?? 1;
         const pipeline = pipelineFor(blitKey(copy.format), generateBlit(),
             showDescriptor(copy.format), SINGLE_TEXTURE_PLAN);
         const first = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;

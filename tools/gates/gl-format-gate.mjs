@@ -205,7 +205,7 @@ export function cases(){
                 ['glGenerateMipmap', TEXTURE_2D], ['glGetTexImage', TEXTURE_2D, 1, RGBA, FLOAT,
                     { answer: 64 }]] });
     }
-    // Levels of an array's layers, which the JavaScript makes for neither of these two.
+    // Levels of an array's layers and a volume's slices, in floats the JavaScript makes none of.
     for (const [name, target, internal, tall] of LAYERED)
     {
         const at = (/** @type {number} */ layer, /** @type {number} */ k)=>layer * 10 + k - 3.5;
@@ -225,6 +225,23 @@ export function cases(){
                 : ['glTexImage3D', target, 0, internal, SIDE, tall, 2, 0, RGBA, FLOAT, given],
             ['glGenerateMipmap', target], ['glGetTexImage', target, 1, RGBA, FLOAT,
                 { answer: 2 * low * 2 * 16 }]] });
+    }
+    for (const [name, internal] of [['RGBA16F', 0x881a], ['RGBA32F', 0x8814], ['R32F', 0x822e]])
+    {
+        const at = (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ z)=>
+            x + y * 4 - z * 8 - 3.5;
+        const corner = [0, 1, 2, 3, 4, 5, 6, 7];
+        // Four slices into two: a level's storage of its own, and a slice of it each.
+        all.push({ name: `a 3D texture of ${name}, its level made`, within: 1e-6, count: 8,
+            wanted: k=>{
+                const mean = corner.reduce((sum, c)=>sum + at((k & 1) * 2 + (c & 1),
+                    (k >> 1 & 1) * 2 + (c >> 1 & 1), (k >> 2) * 2 + (c >> 2)), 0) / 8;
+                return name === 'R32F' ? [mean, 0, 0, 1] : [0, 1, 2, 3].map(n=>mean + n);
+            }, calls: [...FRESH, ['glBindTexture', 0x806f, 9], ['glTexParameteri', 0x806f, 0x2801,
+                0x2600], ['glTexImage3D', 0x806f, 0, internal, SIDE, SIDE, 4, 0, RGBA, FLOAT,
+                floats(Array.from({ length: 64 }, (_, k)=>[0, 1, 2, 3].map(n=>
+                    at(k & 3, k >> 2 & 3, k >> 4) + n)).flat())], ['glGenerateMipmap', 0x806f],
+            ['glGetTexImage', 0x806f, 1, RGBA, FLOAT, { answer: 128 }]] });
     }
     for (const [name, internal, sign, numbers] of WHOLE)
     {

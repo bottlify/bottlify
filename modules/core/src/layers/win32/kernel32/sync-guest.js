@@ -152,7 +152,8 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
         // Free, or the caller's already: any other word differs past the count.
         if (state !== 0 && ((state ^ mine) >>> 0) >= RECURSION)
         {
-            return HANDED;
+            return timeout !== 0 || (state & MUTEX_HOST) !== 0
+                || (state ^ mine) >>> OWNER_SHIFT === 0 ? HANDED : WAIT_TIMEOUT;
         }
         next = state === 0 ? (mine | 1) >>> 0 : (state + 1) >>> 0;
     }

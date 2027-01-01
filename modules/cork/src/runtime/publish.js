@@ -296,7 +296,7 @@ export function createPublish(state, onPublished){
             record.byHash = true;
         }
         tellFormation(record, region, one.targets);
-        if (keepsSources && codeShared === null)
+        if (keepsSources)
         {
             // A store into code met this page before: what forming read is kept,
             // so the next store there is judged by what it changes (`storedInto`).

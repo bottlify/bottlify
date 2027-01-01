@@ -162,6 +162,8 @@ mod assembly;
 mod glsl;
 mod vao;
 mod instances;
+mod listed;
+use listed::Listed;
 mod texture;
 mod texels;
 mod sampler;
@@ -342,7 +344,8 @@ fn set_factors(s: &mut State, slot: Option<usize>, values: [u32; 4]) -> bool {
 }
 
 // Cache the shared factors in the low byte. The high byte selects the
-// dynamic constant. Dual-source factors require a second shader output.
+// dynamic constant. The factors of a second source, 13 to 16, have their fifth bit in bits 8 and 9:
+// such a blend has one target, whose word has no others beside it.
 fn factors(src: u32, dst: u32, alpha: bool) -> u32 {
     let factor = |v| match v {
         0 | 1 => v,
@@ -350,6 +353,9 @@ fn factors(src: u32, dst: u32, alpha: bool) -> u32 {
         0x308 if alpha => 1,
         0x308 => 10,
         0x8001..=0x8004 => 11+((v-0x8001)&1),
+        0x88f9 | 0x88fa => 13 + (v - 0x88f9),
+        0x8589 => 15,
+        0x88fb => 16,
         _ => 255,
     };
     let constant = |v| match v {
@@ -359,7 +365,20 @@ fn factors(src: u32, dst: u32, alpha: bool) -> u32 {
     let from = factor(src);
     let to = factor(dst);
     if kind==3 || from==255 || to==255 { return u32::MAX; }
-    from | (to << 4) | (kind << 24)
+    (from & 15) | ((to & 15) << 4) | (from >> 4 << 8) | (to >> 4 << 9) | (kind << 24)
+}
+
+/// A draw's blend that its device or its targets cannot do, told from one that is refused.
+const LEFT: u32 = u32::MAX - 1;
+
+fn of_second(plan: u32) -> bool {
+    plan & 0x300 != 0 || plan & 15 >= 13 || plan >> 4 & 15 >= 13
+}
+
+/// Whether the one target of a draw is blended by the shader's second output (GL_SRC1_*).
+pub fn second_source(s: &State) -> bool {
+    s[framebuffer::OUTPUTS] <= 1 && s[PIPE] >> 16 & 1 != 0
+        && (of_second(s[PIPE + 4]) || of_second(s[PIPE + 15]))
 }
 
 fn blend_plan(s: &mut State) {
@@ -408,12 +427,17 @@ fn blend_targets(s: &mut State, mut enabled: u32) {
         // WebGPU has one blend constant across all targets. Reject conflicting
         // RGB requirements just as for conflicting factors on one target.
         constant |= color >> 24;
+        let second = color != u32::MAX && opacity != u32::MAX && (of_second(color) || of_second(opacity));
+        if second && (s[framebuffer::OUTPUTS] > 1 || !texels::blends_second() || !glsl::gives_colours(s)) {
+            s[PIPE + 4] = LEFT;
+            return;
+        }
         if color == u32::MAX || opacity == u32::MAX || constant == 3 {
             s[PIPE + 4] = u32::MAX;
             return;
         }
-        alpha_constant |= (opacity & 15) >= 11 || (opacity >> 4) >= 11;
-        rgb |= (color & 255) << (8 * k);
+        alpha_constant |= matches!(opacity & 15, 11 | 12) || matches!(opacity >> 4 & 15, 11 | 12);
+        rgb |= (color & 0x3ff) << (8 * k);
         alpha |= opacity << (8 * k);
         ops |= (co | (ao << 3)) << (1 + 6 * k);
     }
@@ -696,7 +720,7 @@ unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
 unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, usize, u32)> {
     let (logical, slot) = (shader::unit_of(k, word), shader::target(word));
     let id = s[texture::binding(logical, slot)] as usize;
-    let fed = framebuffer::feeds_back(s, id);
+    let fed = s[PIPE + 7] & raster::COMPUTES == 0 && framebuffer::feeds_back(s, id);
     if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
     if word >> 8 & (texture::DEPTH_KEY | texture::COMPARE_KEY) == texture::DEPTH_KEY
         && sampler::comparison(s, logical, id, false) != 0
@@ -776,15 +800,18 @@ const LENT: u32 = 3;
 /// host has asked for it again, and this draw of it is lost.
 const LACKED: u32 = u32::MAX;
 
+/// Of a list's indices: they follow its words, and are the list's own.
+const HERE: u32 = 5;
+
 unsafe fn client_indices(s: &mut State, p: &[u32], mode: u32, width: u32) -> Option<u32> {
     let count = p[1];
-    if mode > 4 || p.len() < 4 { return None; }
+    if mode > HERE || p.len() < 4 { return None; }
     reserve(s,count)?;
     let mut first = s[FIRST];
     let base = s[INDICES] as *mut u32;
     let dest = base.add(first as usize);
     let bytes = (count*width) as usize;
-    if mode == 0 || mode == 2 {
+    if matches!(mode, 0 | 2 | HERE) {
         if (p.len()-4)*4 < bytes { return None; }
         if mode == 0 && width == 4 && s[5804]!=0 {
             first = encoder::resident(&mut *(s[5804] as *mut encoder::Encoder),p.as_ptr(),
@@ -795,7 +822,7 @@ unsafe fn client_indices(s: &mut State, p: &[u32], mode: u32, width: u32) -> Opt
     }
     if mode == 4 {
         emit(18,p.as_ptr(),first,bytes as u32);
-    } else if mode != 0 {
+    } else if !matches!(mode, 0 | HERE) {
         first = emit(17,p.as_ptr(),first,mode) as u32;
         if first == LACKED { return Some(first); }
         if first > s[FIRST] { return None; }
@@ -831,7 +858,7 @@ unsafe fn elements(s: &mut State, primitive: u32, p: &[u32], mode: u32) -> bool 
 // draw is made, and only names it at the next one.
 unsafe fn leave_elements(s: &State, p: &[u32], mode: u32) {
     let width = instances::index_size(p[2]);
-    if mode != 0 && s[ELEMENT] == 0 && width != 0 && (p[1] as i32) > 0 {
+    if !matches!(mode, 0 | HERE) && s[ELEMENT] == 0 && width != 0 && (p[1] as i32) > 0 {
         emit(62, p.as_ptr(), p[1] * width, mode);
     }
 }
@@ -926,6 +953,12 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
         // Polygon CPU clipping only knows fixed positions.
         if polygon::needed(s,primitive) { return None; }
         if !glsl::select(s) { return Some(()); }
+        // A draw that writes buffers has a pass of its own: no other may read them in it.
+        if !glsl::kept(s).is_empty() {
+            alone(s);
+            buffer::mapped::refresh_all(s);
+            glsl::ready_kept(s);
+        }
     } else if !assembly::select(s,0,s[FLAGS]&VERT!=0) || !assembly::select(s,1,s[FLAGS]&FRAG!=0) {
         return None;
     }
@@ -934,6 +967,10 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
     if raster::discard(s) { return Some(()); }
     let clients=prepare(s);
     // Pipeline key and adapter both use 0 for triangle lists.
+    if s[PIPE+4]==LEFT {
+        glsl::lose("a draw blending by the fragment shader's second output (GL_SRC1_*): it has more than one draw buffer, no program of GLSL or a device without dual-source-blending");
+        return Some(());
+    }
     if s[PIPE+4]==u32::MAX || s[PIPE+15]==u32::MAX { return None; }
     s[PIPE+7] = (if (s[WINDING]==0x900)!=framebuffer::offscreen(s) { 4 } else { 0 })
         | match primitive { 0 => 1, 1 => 2, _ => 0 };
@@ -981,18 +1018,23 @@ unsafe fn submit(s:&mut State,primitive:u32,mut first:u32,count:u32,mut source:u
     lighting::prepare(s);
     let split=raster::plan(s,primitive==4);
     let pipe = pipeline(s)?;
-    queue_draw(s,pipe,split,first,count,source)
+    queue_draw(s,pipe,split,first,count,source)?;
+    if !glsl::kept(s).is_empty() {
+        glsl::bind_kept(s, pipe);
+        alone(s);
+    }
+    Some(())
 }
 
-unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
-    let slots = s[PIPELINES+pipe*256+255] as *const u32;
-    let vectors = *slots.add(shader::COUNT_AT);
-    if vectors == 0 || vectors > 128 { return None; }
-    // A program of GLSL has its own before them.
-    let lead = *slots.add(shader::LEAD_AT);
-    let whole = lead + vectors;
-    let stride = (whole*16 + 255) & !255;
-    let end = s[BATCH] + stride;
+// What was drawn before is sent, and what comes is another pass.
+unsafe fn alone(s: &mut State) {
+    drain(s);
+    emit(45, core::ptr::null(), 0, 0);
+}
+
+// Where a draw's uniforms go in the parameters, and where the next one's do.
+unsafe fn uniform_room(s: &mut State, bytes: u32) -> (u32, u32) {
+    let end = s[BATCH] + ((bytes + 255) & !255);
     if end > s[UNIFORM_CAPACITY] {
         // Every native bind group captures the exact parameter buffer.
         // Consume queued packets before the old bindings disappear.
@@ -1003,6 +1045,18 @@ unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,sour
         emit(93, s.as_ptr(), capacity, 0);
         s[UNIFORM_CAPACITY] = capacity;
     }
+    (s[BATCH], end)
+}
+
+unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
+    let slots = s[PIPELINES+pipe*256+255] as *const u32;
+    let vectors = *slots.add(shader::COUNT_AT);
+    if vectors == 0 || vectors > 128 { return None; }
+    // A program of GLSL has its own before them.
+    let lead = *slots.add(shader::LEAD_AT);
+    let whole = lead + vectors;
+    let (_, end) = uniform_room(s, whole*16);
+    let stride = end - s[BATCH];
     let mut group = bindings(s,pipe,slots.add(shader::TEXTURES_AT))?;
     let reference = s[PIPE+9];
     let other = if split {
@@ -1149,6 +1203,7 @@ const COMPRESSED_1D: u32 = 1088;
 // call its old definition until EndList publishes the new one.
 mod lists {
     use super::*;
+    use listed::Instances;
 
     pub const BASE: usize = assembly::FOG_INPUT - 10;
     pub const INDEX: usize = BASE + 1;
@@ -1310,12 +1365,57 @@ mod lists {
     // An ordinary command stream always contains guest addresses.
     pub(super) fn playing(s: &State) -> bool { s[DEPTH] != 0 }
 
+    /// A call of a list's that is the core's own: an image of layers, and its texels as they were.
+    const VOLUME: u32 = 1100;
+
+    /// Keeps the image of such a call in the list being made, in the program's own format and with
+    /// no room between its rows; false where none is. `args` as `texture::listed_volume` reads them.
+    pub unsafe fn save_volume(s: &mut State, args: [u32; 11], pixels: u32) -> bool {
+        if s[INDEX] == 0 || playing(s) { return false; }
+        let [_, t, _, _, _, _, w, h, d, format, ty] = args;
+        // What the call has wrong it is refused for when the list is called.
+        let (source, rows, stride) = buffer::pixels::volume_upload(s, w, h, d, t == 0x8c18, format, ty, pixels)
+            .unwrap_or_default();
+        let row = if source == 0 { 0 } else { rows.bytes_of(w, format, ty) };
+        let Some(bytes) = h.checked_mul(d).and_then(|n| n.checked_mul(row)).filter(|&n| n < 1 << 30) else {
+            fail(s, 0x505);
+            return true;
+        };
+        let start = s[PENDING + 1] as usize;
+        let len = 12 + bytes.div_ceil(4) as usize;
+        let (from_store, origin) = (s[buffer::pixels::UNPACK] != 0, s[FAR]);
+        let Some(words) = extend(&mut s[PENDING..PENDING + 3], len + 3) else { fail(s, 0x505); return true; };
+        let packet = &mut words[start..];
+        packet[..3].copy_from_slice(&[VOLUME, 0, len as u32]);
+        packet[3..14].copy_from_slice(&args);
+        packet[14] = if row == 0 { 0 } else { 1 + rows.swap as u32 };
+        let payload = packet[3..].as_ptr();
+        let to = payload.add(12) as u32;
+        for k in 0..if row == 0 { 0 } else { h * d } {
+            let from = source + k / h * stride + k % h * rows.stride;
+            if from_store { core::ptr::copy_nonoverlapping(from as *const u8, (to + k * row) as *mut u8, row as usize); }
+            else { read_guest(origin, from, row, to + k * row); }
+        }
+        if s[MODE] == 0x1301 {
+            s[DEPTH] += 1;
+            run(s, VOLUME, 0, core::slice::from_raw_parts(payload, len));
+            s[DEPTH] -= 1;
+        }
+        true
+    }
+
     unsafe fn save_image(s: &mut State, op: u32, p: &[u32]) -> Result<bool, u32> {
         let compressed = matches!(op, 1001 | 1021);
         let update = matches!(op, 1008 | 1021);
         let n = if op == 1001 { 8 } else { 9 };
         let target = p[0];
-        if !update && matches!(target, 0x8064 | 0x851b | 0x84f7) {
+        if target == 0x8c18 {
+            let args = if update { [1, target, p[1], p[2], 0, p[3], p[4], 1, p[5], p[6], p[7]] }
+                else { [0, target, p[1], p[2], p[5], 0, p[3], 1, p[4], p[6], p[7]] };
+            save_volume(s, args, p[8]);
+            return Ok(true);
+        }
+        if !update && matches!(target, 0x8064 | 0x851b | 0x84f7 | 0x8c19) {
             // Proxy queries execute now, without reading any image.
             return Ok(false);
         }
@@ -1406,6 +1506,14 @@ mod lists {
     // Only array draw packets in a compiled list use this internal payload.
     // The wire format of glDrawArrays and glDrawElements remains unchanged.
     unsafe fn run(s: &mut State, op: u32, mode: u32, p: &[u32]) -> bool {
+        if op == listed::CALL { return listed::again(s, mode, p); }
+        if op == listed::DRAW { return listed::drawn(s, mode, p); }
+        if op == VOLUME {
+            s[framebuffer::IMAGE_HERE] = p[11];
+            texture::listed_volume(s, p, if p[11] == 0 { 0 } else { p[12..].as_ptr() as u32 });
+            s[framebuffer::IMAGE_HERE] = 0;
+            return true;
+        }
         if matches!(op, 1000 | 1001 | 1008 | 1021) {
             let n = if op == 1001 { 8 } else { 9 };
             let mut args = [0; 9];
@@ -1448,7 +1556,15 @@ mod lists {
         Ok(())
     }
 
-    unsafe fn capture(s: &mut State, op: u32, p: &[u32], mode: u32) -> Result<(), u32> {
+    /// A packet's room in the list being made.
+    pub unsafe fn packet(s: &mut State, op: u32, mode: u32, len: usize) -> Option<&mut [u32]> {
+        let at = s[PENDING + 1] as usize;
+        let words = extend(&mut s[PENDING..PENDING + 3], 3 + len)?;
+        words[at..at + 3].copy_from_slice(&[op, mode, len as u32]);
+        Some(&mut words[at + 3..])
+    }
+
+    unsafe fn capture(s: &mut State, op: u32, p: &[u32], mode: u32, how: Option<Instances>) -> Result<(), u32> {
         if op == 1035 { return single(s, *p.first().ok_or(0x501u32)?); }
         let range = matches!(op, glDrawRangeElementsEXT | glDrawRangeElements);
         let indexed = op != glDrawArrays;
@@ -1467,7 +1583,7 @@ mod lists {
         if primitive == PATCHES || !buffer::feedback_accepts(s, primitive) { return Err(0x502); }
         if !framebuffer::ready(s) { return Err(0x506); }
         let mask = s[VERTEX_MASK];
-        if count == 0 || mask & 1 == 0 { return Ok(()); }
+        if count == 0 || how.is_some_and(|how| how.count == 0) { return Ok(()); }
         if count > INDEX_CAPACITY { return Err(0x505); }
         buffer::mapped::refresh_all(s);
         if !buffer::mapped::draw_ready(s, indexed) { return Err(0x502); }
@@ -1501,6 +1617,11 @@ mod lists {
         let marker = if restart && s[instances::RESTART] & 2 != 0 {
             u32::MAX >> (32 - width * 8)
         } else { s[instances::MARKER] };
+        if how.is_some() || listed::own_arrays(s) {
+            let index: Option<&dyn Fn(u32) -> u32> = if indexed { Some(&index) } else { None };
+            return listed::draw(s, primitive, if indexed { 0 } else { p[1] }, count, index,
+                restart.then_some(marker), how.unwrap_or(listed::ONE));
+        }
         let mut start = 0;
         while start < count {
             let mut end = count;
@@ -1539,9 +1660,15 @@ mod lists {
         Ok(())
     }
 
-    unsafe fn save_draw(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
+    pub unsafe fn save_instances(s: &mut State, indexed: bool, list: &[u32; 4], how: Instances) -> bool {
+        let [primitive, count, _, first] = *list;
+        if indexed { save_draw(s, glDrawElements, list, 4, Some(how)) }
+            else { save_draw(s, glDrawArrays, &[primitive, first, count], 0, Some(how)) }
+    }
+
+    unsafe fn save_draw(s: &mut State, op: u32, p: &[u32], mode: u32, how: Option<Instances>) -> bool {
         let start = s[PENDING + 1];
-        if let Err(code) = capture(s, op, p, mode) {
+        if let Err(code) = capture(s, op, p, mode, how) {
             // A failed conversion must never expose a partially written list.
             s[PENDING + 1] = start;
             return fail(s, code);
@@ -1570,7 +1697,7 @@ mod lists {
             | glLockArraysEXT | glUnlockArraysEXT | glPixelStorei
             | 1025 | 1032 | 1036 | 1043) { return false; }
         if matches!(op, glDrawArrays | glDrawElements | glDrawRangeElements
-            | glDrawRangeElementsEXT | 1035) { return save_draw(s, op, p, mode); }
+            | glDrawRangeElementsEXT | 1035) { return save_draw(s, op, p, mode, None); }
         if matches!(op, 1000 | 1001 | 1008 | 1021) {
             let start = s[PENDING+1];
             return save_image(s, op, p).unwrap_or_else(|code| {

@@ -51,8 +51,8 @@ export function makeKnown(count){
 const CORK = { config: { emitRust: 'alone', worker: true } };
 
 /** @typedef {{ steps: number, waits: number, records: number, regions: number, at: number,
- *     ended: string }} Mark  `records`: those of the calls' ring to the graphics worker, 0 where
- *     there is none; `regions`: what the translator made of the program so far */
+ *     ended: string, drawnBy?: string }} Mark  `records`: those of the calls' ring to the graphics
+ *     worker, 0 where there is none; `regions`: what the translator made of the program so far */
 
 /**
  * @param {{ executable: Uint8Array, step: Step, options?: any, openWorker?: any,
@@ -97,6 +97,6 @@ export async function startScene({ executable, step, options = {}, openWorker, l
         return { steps: count(metricsOf(layer)) / (step.each ?? 1), waits,
             records: metricsOf('graphics')?.worker?.sent.batches ?? 0,
             regions: metricsOf('cpu').cork.emitters.taken.regions,
-            at: performance.now(), ended };
+            at: performance.now(), ended, drawnBy: metricsOf('graphics')?.drawnBy ?? '' };
     };
 }

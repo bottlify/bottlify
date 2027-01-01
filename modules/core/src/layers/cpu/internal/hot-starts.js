@@ -22,10 +22,10 @@ const PASSED = 255;
 const LEAST = 64;
 /** Begun again, a count still says that its start ran: a region is formed of code that did. */
 const MET = 1;
-/** Starts that wait, each in the place its address has: one that takes another's sends it back
- * to be hot for the first time. All a frame comes to once are hot in one frame and wait for the
- * next time together: tens of thousands in a large game. */
-const PLACES = 1 << 16;
+/** Starts that wait, each in one of the places its address has. All a frame comes to once are hot
+ * in one frame and wait for the next time together, tens of thousands in a large game: those that
+ * find no place are hot for the first time again, and have one once the others passed. */
+const PLACES = 1 << 14;
 /** The places a start looks at, one after another. */
 const LOOKS = 4;
 /** The first of a slice's hot starts so many begin the next one ahead, each by so many jumps of the
@@ -55,9 +55,10 @@ export function createHotStarts(counts, threshold){
     let since = 0;
     let wanted = 1;
     /** Where a start waits, or is to: its own of the places it looks at, else the first where
-     * none waits any more, else the first of all. @param {number} address */
+     * none waits any more; -1 where each has one that does, which passes first.
+     * @param {number} address */
     const placeOf = address=>{
-        const first = Math.imul(address, 0x9e3779b1) >>> 16;
+        const first = Math.imul(address, 0x9e3779b1) >>> 18;
         let free = -1;
         for (let near = 0; near < LOOKS; near++)
         {
@@ -71,7 +72,7 @@ export function createHotStarts(counts, threshold){
                 free = at;
             }
         }
-        return free < 0 ? first : free;
+        return free;
     };
     return {
         /** Whether a start told hot is a candidate now; else it is counted again from the start.
@@ -82,6 +83,11 @@ export function createHotStarts(counts, threshold){
                 return true;
             }
             const at = placeOf(address);
+            if (at < 0)
+            {
+                counts[(address >>> 2) & mask] = MET;
+                return false;
+            }
             const waits = times[at] > 0 && starts[at] === address >>> 0 && slices[at] >= since;
             if (waits && times[at] >= wanted && (slices[at] < slice || times[at] >= AT_WORK - 1))
             {

@@ -23,6 +23,8 @@
 - **[`runtime-in-wasm.md`](runtime-in-wasm.md):** what of the translator's runtime on the engine's thread could follow the
   emitter into wasm, what must stay JavaScript, and why it was not taken.
 - **[`second-executor.md`](second-executor.md):** when a program gets a second executor (a plan).
+- **[`executor-loop.md`](executor-loop.md):** a slice, its end, the choice and the change of threads in Rust on every
+  executor, with no JavaScript between: who calls whom, what still goes out, whose files (a plan).
 - **[`scheduler-in-rust.md`](scheduler-in-rust.md):** the scheduler and the waits in Rust: what lies in words, what stays in
   JavaScript, and what it would and would not give (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.

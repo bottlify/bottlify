@@ -1208,6 +1208,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/island.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What does code that runs once a frame cost: by the rule of hot code, all of it translated, and none?",
+   "command": "node tools/translator/island.mjs [--places 1000,4000,16000] [--pieces N] [--alike] [--rest M] [--executors 1|2] [--changing] [--bits 32|64] [--warm 200] [--frames 20] [--reps 3] [--arms by,all,none]",
+   "tests": [],
+   "sample": "32-bit, 1 executor(s), 0 M of a loop a frame (0.0 ms), 260 frames before, 20 timed, median of 3 [least, most], node v24.24.0\n  places  translated      ms a frame  of 33 ms  ns/instr  interpreted  anew  regions   wasm MB\n     200  by rule      0.07 [0.07, 0.09]    0 %       5.4         0 %   0 %      202       0.7\n     200  all of it    0.09 [0.09, 0.12]    0 %       6.9         0 %   0 %      202       0.7\n     200  none of it   0.30 [0.30, 0.31]    1 %      23.3       132 %   0 %        0       0.0\n    4000  by rule      3.80 [3.61, 4.22]   11 %      14.6        12 %   0 %     3642      12.0\n    4000  all of it    2.61 [2.28, 2.84]    8 %      10.0         0 %   0 %     4002      12.8\n    4000  none of it 18.46 [18.44, 18.53]   55 %      71.0       132 %  95 %        0       0.0",
+   "source": "island.mjs --pieces 8 --places 200,4000 --warm 260 --reps 3, node 24.24.0, 4 cores at 2.3 GHz, nothing else at work, 2027-01-01",
+   "read": "A place is a function of its own called once a frame, each piece of it some eight instructions, of other kinds than the next piece's. The three arms are the rule as it stands, a threshold of two, and no translation. \"interpreted\" is the share of the places' instructions the interpreter ran, reckoned at seven and a half a piece (the pieces here have a third more, so none translated is over a hundred), \"anew\" how much of that it read again, having no record of it any more. With --alike every piece is the same and the interpreter looks twice as fast as on a program: judge nothing by it. Give --warm more than the 128 frames a start needs to be hot, or the timed frames are those that translate. A spread of more than a tenth is the machine: run it again.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/wasm-names.mjs",
    "category": "translator",
    "browser": false,
@@ -1221,7 +1233,8 @@
    ],
    "sample": "000f386a: modules/cork/src/interp-run.bytes.js, over a shared memory\n  [84] run::run_step::run_loop\n  [66] run::run_integer::one\n  [139] turn",
    "source": "a profile of Call of Duty 4's battle on 69335180c5, node 24.24.0, Linux x64",
-   "read": "Run it in the tree the build came from: a large module is known by its length alone, and another tree's has another. With nothing asked it lists the modules. One it does not know is a run's own: a batch of regions, whose functions are named by their addresses, the helpers, or Cellar's."
+   "read": "Run it in the tree the build came from: a large module is known by its length alone, and another tree's has another. With nothing asked it lists the modules. One it does not know is a run's own: a batch of regions, whose functions are named by their addresses, the helpers, or Cellar's.",
+   "kind": "instrument"
   },
   {
    "path": "tools/bench/turn-bench.mjs",
@@ -1383,6 +1396,18 @@
    "sample": "JavaScript, 2000 DXT1 of 256, 1 a level: 87.4 MB unlocked, worker 1304 ms of 1788; 0 texture writes, 0.0 MB\nRust, 2000 DXT1 of 256, 1 a level: 87.4 MB unlocked, worker 721 ms of 1086; 18000 texture writes, 87.4 MB",
    "source": "node tools/bench/d3d9-level-load.mjs --textures 2000 --size 256, without and with --rust, on a752726 with the lends' lookup by address as of this change, node 24.24.0 on a 4-core Linux VM shared with a test run, 2026-12-31",
    "read": "The worker's time is what the program's thread waits out while a level loads. It is to grow with the bytes: before the textures were found by address the second line took 101978 ms, as each of 18000 ranges looked at every level of every texture. The renderer in JavaScript sends BC blocks through a staging buffer, so its texture writes read 0. The fake GPU takes no time of its own, and a driver's is not in it.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/bench/d3d11-frame.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What does a frame of thousands of Direct3D 11 draws cost the graphics worker by a game's whole way, by the JavaScript and by the core in Rust?",
+   "command": "node tools/bench/d3d11-frame.mjs [--draws 2000] [--runs 3] [--seconds 6] [--settle 12] [--bits 32|64] [--sites 0]",
+   "tests": [],
+   "sample": "2000 draws a frame, 32 bits, 3 windows of 6 s after 15 s; node 24.24.0\nJavaScript: 17.21, 14.57, 14.89 ms a frame; renderer 70.3%, recording 17.3%, engine, other 7.0%, cache 4.8%, built in 0.3%, garbage 0.2%, fake GPU 0.1%\nRust: 7.10, 7.04, 7.48 ms a frame; recording 23.6%, core 20.9%, cache 14.4%, renderer 13.5%, engine, other 11.6%, its player 9.1%, built in 6.3%, garbage 0.6%, fake GPU 0.1%\nRust: 5.95, 5.77, 5.46 ms a frame; core 22.4%, recording 22.1%, cache 15.9%, renderer 13.9%, its player 10.1%, engine, other 9.8%, built in 5.2%, garbage 0.5%, fake GPU 0.1%\nJavaScript: 16.77, 14.20, 15.40 ms a frame; renderer 70.7%, recording 16.2%, engine, other 7.5%, cache 5.0%, built in 0.5%, garbage 0.0%\nJavaScript: 18.28, 14.73, 12.64 ms a frame; renderer 66.8%, recording 16.7%, engine, other 10.9%, cache 5.0%, built in 0.4%, garbage 0.3%, fake GPU 0.1%\nRust: 6.32, 6.11, 6.47 ms a frame; recording 24.3%, core 21.4%, cache 14.3%, renderer 13.2%, engine, other 11.1%, its player 9.5%, built in 5.3%, garbage 0.7%, fake GPU 0.1%\nmedian: JavaScript 14.89 ms, Rust 6.32 ms a frame, 7.45 and 3.16 us a draw",
+   "source": "node tools/bench/d3d11-frame.mjs --runs 3 --seconds 6 --settle 15 on 1d828fe0 with this tool, node 24.24.0 on a 4-core Linux VM with nothing else running, 2027-01-01",
+   "read": "A line a run: the processor time of the worker's thread a frame, in three windows, then where a fourth went by V8's profiler. The program runs under the engine, so the ring, the recording and the run's memory are a game's; the fake GPU keeps nothing and takes next to no time, and a driver's is not in it. It fails where another renderer draws than the one asked for. Every draw here maps and updates a constant buffer and makes no object: what a game's own frame costs is the stand's to say. --sites n names the costliest functions.",
    "kind": "instrument"
   },
   {
@@ -3520,6 +3545,14 @@
    "tests": [
     "tools/lib/threads-stand.test.js"
    ]
+  },
+  {
+   "path": "tools/lib/fault-report.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": true,
+   "question": "Who holds the memory a program goes wrong over, at the moment it does: every pointer to it in all of the program's memory, by the kind of place each is in, the managed array that held a bad one, and where each thread stands; or stop it at an address where a value is out of its bounds (`game.mjs --fault-report JSON`, off unless asked for)",
+   "tests": []
   },
   {
    "path": "tools/lib/run-opening.mjs",

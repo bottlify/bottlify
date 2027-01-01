@@ -78,6 +78,12 @@ export async function layerConfig(deps){
         mainModule, memory, moduleUnderContext, resolveImport, systemLibraries, threadBlocks,
         win32,
     } = deps;
+    const watching = options.win32?.faultWatch;
+    // cold: a diagnostic's own module, neither loaded unless asked for
+    const faultWatch = watching ? (await import('../layers/win32/kernel32/fault-watch.js'))
+        .createFaultWatch.bind(null, { asked: watching.asked ?? {},
+            // cold: as above
+            make: (await import(watching.module)).faultWatch }) : undefined;
     // A frame runs from one present to the next: it is closed and the next
     // opened where this process's frame is shown (`presentTo`), or, for a
     // process in a worker of its own whose frames another thread shows, where
@@ -351,7 +357,7 @@ export async function layerConfig(deps){
             // itself about whether it is behind.
             now: ()=>core().api('kernel').clock.virtualTime(),
             // But whether the device itself stands still is the host's to say.
-            deviceNow: ()=>core().api('kernel').hostClock.now(),
+            deviceNow: ()=>core().api('kernel').hostClock.whole(),
             // Whether anything is reading the other end of the ring. Told from
             // outside because only the assembling caller knows whether it
             // opened a device, and it decides whether a program's play cursor
@@ -764,6 +770,7 @@ export async function layerConfig(deps){
             trustedRoots: options.win32?.trustedRoots,
             // Off only for a gate's second path (`handleWords`).
             handleWords: options.win32?.handleWords,
+            faultWatch,
             // Which state calls user32 answers in the guest (`user-words.js`).
             userWords: options.win32?.userWords,
             // The Steam account the embedder signed in with and the games it

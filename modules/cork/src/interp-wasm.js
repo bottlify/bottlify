@@ -32,7 +32,9 @@ import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runt
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 import { CallStack } from './runtime/state-places.js';
-import { BUILDS, OWN_BYTES, placesOf } from './interp-builds.js';
+import { BUILDS, MANY_RECORDS, MANY_RECORDS_BYTES, OWN_BYTES, placesOf } from './interp-builds.js';
+
+export { MANY_RECORDS_BYTES };
 import { INSTRUCTION_BYTES, instructionBy } from './instruction-reader.js';
 
 /** How a run of the tier ended. `run_machine.rs` has the same numbers. */
@@ -98,9 +100,9 @@ export const Slices = Object.freeze({ HOSTS: 0, BEGUN: 1, PENDING: 2, PAGES: 3, 
 const SLICES_AT = TURN_AT + 48 + 128;
 const INSTRUCTION_AT = SLICES_AT + 64;
 /** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
- * eleven a place, 65,536 places). */
+ * eleven a place, 16,384 places). */
 const HOT_STARTS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
-const HOT_STARTS_BYTES = 11 << 16;
+const HOT_STARTS_BYTES = 11 << 14;
 /** Where in the area an instance keeps what is its own. */
 export const TIER_OWN_AT = HOT_STARTS_AT + HOT_STARTS_BYTES;
 /** Bytes the tier keeps past the tables. */
@@ -439,6 +441,12 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
                 words: new Int32Array(buffer, words, Rounds.WORDS), slices };
         },
         instructionsRead: ()=>view.getUint32(index + 8, true),
+        readAgain: ()=>(hot?.readAgain?.() ?? 0) >>> 0,
+        useRecords(at){
+            hot ?? instantiate();
+            const { records = 0, count } = placesOf(area + TIER_OWN_AT);
+            hot.configureRecords(place(at === 0 ? records : at), at === 0 ? count : MANY_RECORDS);
+        },
         hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
         hotStarts: {
             still(address){
