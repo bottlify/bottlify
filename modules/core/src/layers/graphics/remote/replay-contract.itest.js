@@ -5145,19 +5145,24 @@ async function heldByBlocks(way, pool, caps = {}){
     return first;
 }
 
-test('a texture the program let go of is drawn with again by the state block that holds it, in'
-    + ' Rust', async()=>{
-    for (const pool of [D3DPOOL.MANAGED, D3DPOOL.DEFAULT])
-    {
-        const held = await heldByBlocks('held', pool, { rustTwin: true });
-        assert.ok(held.length > 0, 'the picture was drawn with');
-        for (const refuses of [0, 1])
+test('a texture the program let go of is drawn with again by the state block that holds it',
+    async()=>{
+        for (const pool of [D3DPOOL.MANAGED, D3DPOOL.DEFAULT])
         {
-            assert.deepEqual(await heldByBlocks('ring', pool, { rustTwin: true, refuses }), held,
-                `pool ${pool}, refuses ${refuses}`);
+            const direct = await heldByBlocks('direct', pool);
+            assert.ok(direct.length > 0, 'the picture was drawn with');
+            for (const inRust of [false, true])
+            {
+                for (const [way, refuses] of /** @type {[string, number][]} */ ([['held', 0],
+                    ['held', 1], ['ring', 0], ['ring', 1]]))
+                {
+                    const drawn = await heldByBlocks(way, pool, { rustTwin: inRust, refuses });
+                    assert.deepEqual(drawn, direct,
+                        `pool ${pool}, ${way}, refuses ${refuses}, Rust ${inRust}`);
+                }
+            }
         }
-    }
-});
+    });
 
 test('a texture of the system\'s memory, which nothing samples, has none of the GPU\'s', async()=>{
     const EDGE = 64, FRAMES = 6;
