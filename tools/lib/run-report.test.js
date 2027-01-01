@@ -690,9 +690,12 @@ test('a run on the slow road to its memory is said loudly, and one that does not
 });
 
 test('a program that plays to a device that takes nothing is said loudly', ()=>{
-    const audio = { pumps: 90, idlePumps: 10, deviceBlocks: 700, starvedBlocks: 3 };
+    const audio = { pumps: 90, idlePumps: 10, deviceBlocks: 700, starvedBlocks: 3,
+        heldFrames: 480, staleDrains: 2 };
     assert.equal(describeSoundTaken(audio),
-        'sound: the device took 700 blocks, 3 of them with too little there');
+        'sound: the device took 700 blocks, 3 of them with too little there; its streams, not'
+            + ' written in time, were silent for 480 frames and played what was played before 2'
+            + ' times');
     assert.match(describeSoundTaken({ ...audio, deviceBlocks: 0 }), /^!!! NO SOUND: /);
     assert.equal(describeSoundTaken({ ...audio, idlePumps: 90, deviceBlocks: 0 }),
         'sound: the program opened none');

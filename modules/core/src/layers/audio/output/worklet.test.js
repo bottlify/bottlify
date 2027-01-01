@@ -195,6 +195,26 @@ test('silence nobody asked a sound in is not hunger', ()=>{
     assert.equal(starvedIn(4), 0, 'and paused it is not');
 });
 
+test('a stream written late is told beside a sound that plays on, where no block is starved', ()=>{
+    const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
+    const played = playedIn(mixer.table);
+    const mono = { sampleRate: 48000, channels: 1, bitsPerSample: 16 };
+    const [loop, stream] = [1024, 8192].map(bytes=>
+        /** @type {any} */ (mixer.openVoice({ ...mono, bytes })));
+    loop.play(true);
+    stream.play(true);
+    stream.wrote(0, 256);
+    stream.wrote(256, 256); // 256 frames of it in all
+    for (let block = 0; block < 5; block++)
+    {
+        mixBlock(played, new Float32Array(256), 128);
+    }
+    assert.equal(readSoundTable(mixer.table).starvedBlocks, 0);
+    assert.equal(mixer.diagnostics().heldFrames, 3 * 128);
+    stream.close();
+    assert.equal(mixer.diagnostics().heldFrames, 3 * 128, 'and stays told once it is closed');
+});
+
 test('MIXED_FRAMES and the ring\'s consumed count advance by exactly what was mixed', ()=>{
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     const track = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16,

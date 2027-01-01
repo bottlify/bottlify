@@ -1060,7 +1060,7 @@ function seriesRow(app, count, at){
             remotes: (layers.cpu?.executors ?? []).map((/** @type {any} */ one)=>({
                 index: one.index, retired: one.retired ?? null,
                 slicesMs: one.spent?.slicesMs ?? null,
-                answerWaitMs: one.spent?.answerWaitMs ?? null,
+                answerWaitMs: one.answerWaitMs ?? one.spent?.answerWaitMs ?? null,
                 idleMs: one.spent?.idleMs ?? null, traps: one.spent?.traps ?? null })),
         },
     };
@@ -2521,6 +2521,7 @@ export function createHarness(canvas, how = {}){
             remotes: [...metrics('cpu').executors ?? [], ...metrics('cpu').executorsGone ?? []]
                 .map((/** @type {any} */ one)=>({
                     index: one.index, retired: one.retired ?? null, spent: one.spent ?? null,
+                    answerWaitMs: one.answerWaitMs ?? null,
                     said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
                     // Why its last report was not answered, where it was not.
                     answer: one.answer ?? null, unanswered: one.unanswered ?? null,

@@ -25,10 +25,13 @@ import { doorbellBytes } from '@bottlify/cellar';
  * between slices. `EMITTED` is the milliseconds its translator emitted on its own thread: what a
  * pool lending it a worker reads as a want. `GIVEN` is when the process gave it the slice
  * (`stampUs`), and `ASKED` when its thread asked the process for an answer, zero once it is read.
+ * `ANSWER_WAIT` is the tenths of a ms it has waited for answers since it opened: read by the
+ * process with nothing asked of its worker, which may be too busy to answer.
  */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
-    GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9, ASKED: 10 });
-export const STATE_WORDS = 11;
+    GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9, ASKED: 10,
+    ANSWER_WAIT: 11 });
+export const STATE_WORDS = 12;
 
 /**
  * The words that say what an executor's own interpreters and translator did since it opened, each

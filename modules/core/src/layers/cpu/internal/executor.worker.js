@@ -375,6 +375,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const noteWaited = (asked, ms)=>{
         const us = Math.round(ms * 1000);
         spent.answerWaitMs += ms;
+        words.store(Word.ANSWER_WAIT, spent.answerWaitMs * 10 | 0);
         spent.answerWaits[underUs(us)]++;
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
         {

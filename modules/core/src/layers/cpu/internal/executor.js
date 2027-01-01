@@ -887,6 +887,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         playProcessor(processor){
             state.store(Word.PLAYS, processor === undefined ? 0 : processor + 1);
         },
+        /** How long its threads have waited for the process's answers since it opened. */
+        answerWaitMs: ()=>state.load(Word.ANSWER_WAIT) / 10,
         /** What it has retired since it opened: the slices taken, and the one out so far. */
         retired: ()=>taken.retired + executor.retiredSoFar(),
         /**

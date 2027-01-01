@@ -102,7 +102,7 @@ test('an executor that does not answer says since when and what it does, and one
         remoteAsked: new Map() };
     /** @type {((value: any) => void)[]} */
     const answers = [];
-    const remote = { index: 2, retired: ()=>40, busy: ()=>true,
+    const remote = { index: 2, retired: ()=>40, busy: ()=>true, answerWaitMs: ()=>12.5,
         diagnostics: ()=>new Promise(resolve=>answers.push(resolve)) };
     assert.equal(executorRow(instance, remote).waiting, true);
     await new Promise(resolve=>setTimeout(resolve, 30));
@@ -110,8 +110,10 @@ test('an executor that does not answer says since when and what it does, and one
         String(executorRow(instance, remote).answer)) ?? [];
     assert.ok(Number(ms) >= 20, `since it was asked: ${ms} ms`);
     assert.equal(answers.length, 1, 'not asked again before it answered');
-    assert.deepEqual(closedRow(instance, remote), { index: 2, closed: true, instructions: 40,
-        said: null, answer: 'closed, no thread on it any more; never answered a report' });
+    assert.equal(executorRow(instance, remote).answerWaitMs, 12.5, 'its own word, with no answer');
+    assert.deepEqual(closedRow(instance, remote), { index: 2, closed: true, answerWaitMs: 12.5,
+        instructions: 40, said: null, answer: 'closed, no thread on it any more;'
+            + ' never answered a report' });
     assert.match(closedRow(instance, remote, 'its worker went (memory)').answer,
         /^its worker went \(memory\); never answered a report$/);
     answers.forEach(answer=>answer({ retired: 30, spent: { traps: 1 } }));

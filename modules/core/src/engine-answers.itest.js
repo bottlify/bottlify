@@ -59,7 +59,7 @@ for (const [cores, placement] of /** @type {const} */ ([[2, 'spread'], [2, 'besi
             const own = JSON.parse(scheduler.sharedTime);
             const waited = tables.find(table=>table.name === 'cpu').metrics.executors
                 ?.reduce((/** @type {number} */ sum, /** @type {any} */ one)=>
-                    sum + (one.cork?.spent?.answerWaitMs ?? NaN), 0);
+                    sum + one.answerWaitMs, 0);
             t.diagnostic(JSON.stringify({ cores, way: JSON.parse(scheduler.placement).way, waited,
                 turns: own.turns, hereMs: own.hereMs, hereRetired: own.hereRetired,
                 elsewhere: own.elsewhereRetired, crossings: own.crossings,
@@ -67,6 +67,7 @@ for (const [cores, placement] of /** @type {const} */ ([[2, 'spread'], [2, 'besi
                 stoodInTurn: own.stoodInTurnMs }));
             assert.equal(JSON.parse(scheduler.placement).way, placement);
             assert.ok(own.stoodTold > 0 && own.stoodInTurnMs <= own.stoodMs);
+            assert.ok(waited > own.stoodMs, 'each call stood before it was answered');
             placement === 'beside' && assert.ok(own.stoodInTurnMs < own.stoodMs / 10 + 5);
         }
         finally

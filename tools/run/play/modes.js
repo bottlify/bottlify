@@ -75,8 +75,8 @@ export function hotBytesOf(mib){
 
 /** The parameters of a page's address that set a run, past those that name what is played. */
 const SETTINGS = ['mode', 'cores', 'executors', 'placement', 'memory', 'cacheHot', 'cork',
-    'translationStore', 'drive', 'graphics', 'concurrency', 'windows', 'gpu', 'machine', 'driverRules', 'maxFps',
-    'quantum', 'prefetch', 'screen', 'sound', 'network', 'rust', 'shown'];
+    'translationStore', 'drive', 'graphics', 'concurrency', 'windows', 'gpu', 'machine',
+    'driverRules', 'maxFps', 'quantum', 'prefetch', 'screen', 'sound', 'network', 'rust', 'shown'];
 
 /**
  * What a run is measured under, from a page's address: a named `mode`, and past it, each over the

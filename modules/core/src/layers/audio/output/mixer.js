@@ -786,6 +786,8 @@ function createSharedMixer(options){
             deviceBlocks: counts.look()[BLOCKS],
             starvedBlocks: counts.look()[STARVED_BLOCKS],
             starvedFrames: counts.look()[STARVED_FRAMES],
+            // Silence one stream gave while another sound played on, which starves no block.
+            heldFrames: slots.reduce((sum, slot)=>sum + (slot.device.look()[HELD] >>> 0), 0),
             shortfall: 0,
             perTrack: [...openTracks].map(t=>`slot=${t.slot} pending=${t.pending()}`
                 + ` played=${t.played()}`),

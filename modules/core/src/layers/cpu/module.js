@@ -413,6 +413,7 @@ export function executorRow(instance, remote, whole = false){
     const said = remote.waits?.() ?? null;
     return figures ? {
         index: remote.index,
+        answerWaitMs: remote.answerWaitMs?.() ?? null,
         instructions,
         retired: figures.retired,
         translatedShare: figures.translatedShare,
@@ -446,7 +447,8 @@ export function executorRow(instance, remote, whole = false){
             : Math.round(performance.now() - answered),
         waiting: unanswered === null && (asked !== undefined || answered === undefined),
         unanswered: unanswered ?? (asked === undefined ? null : out),
-    } : { index: remote.index, instructions, said, waiting: unanswered === null,
+    } : { index: remote.index, answerWaitMs: remote.answerWaitMs?.() ?? null, instructions,
+        said, waiting: unanswered === null,
         answer: unanswered ?? out };
 }
 
@@ -463,7 +465,8 @@ export function closedRow(instance, remote, why = 'closed, no thread on it any m
     const figures = last ?? instance.remoteFigures.get(remote.index);
     const answer = `${why}; ${figures === undefined ? 'never answered a report'
         : last ? 'as it stopped' : 'its last report is from before'}`;
-    return { index: remote.index, closed: true, instructions: remote.retired?.() ?? null,
+    return { index: remote.index, closed: true,
+        answerWaitMs: remote.answerWaitMs?.() ?? null, instructions: remote.retired?.() ?? null,
         said: remote.waits?.() ?? null, answer,
         ...figures === undefined ? {} : { retired: figures.retired, spent: figures.spent,
             cork: figures, unanswered: answer } };

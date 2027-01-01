@@ -1602,6 +1602,8 @@ function describe(result, context, calls, symbols){
         for (const one of executors.remotes ?? [])
         {
             const spent = one.spent;
+            say(`    e${one.index}: waited ${one.answerWaitMs === null ? 'not measured'
+                : seconds(one.answerWaitMs)} for e0's answers, by its own word`);
             if (!spent || one.retired === null)
             {
                 say(`    e${one.index}: ${one.answer ?? 'not answered yet'}`);

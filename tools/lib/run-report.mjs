@@ -771,7 +771,9 @@ export function describeSoundTaken(audio){
     const played = audio.pumps > audio.idlePumps;
     return !played ? 'sound: the program opened none'
         : audio.deviceBlocks > 0 ? `sound: the device took ${audio.deviceBlocks} blocks,`
-            + ` ${audio.starvedBlocks ?? 0} of them with too little there`
+            + ` ${audio.starvedBlocks ?? 0} of them with too little there; its streams, not written`
+            + ` in time, were silent for ${audio.heldFrames ?? 'not measured'} frames and played`
+            + ` what was played before ${audio.staleDrains ?? 'not measured'} times`
             : '!!! NO SOUND: the program plays and the audio device took no block of it: no one'
                 + ' pressed to start it, the page connected no speaker, or its worklet is not'
                 + ' this build\'s !!!';
