@@ -9,7 +9,10 @@
 //! The sink consumes each packet synchronously and never retains a pointer across a call.
 #![no_std]
 #![allow(non_upper_case_globals, dead_code)]
+extern crate alloc;
 include!("slots.rs");
+mod heap;
+extern crate shader_language;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
@@ -458,7 +461,10 @@ fn set_clear_depth(s: &mut State, value: f64) {
 // Per-context tables. A hash finds a candidate, a word comparison decides a hit.
 // The last word of each pipeline is the translator's uniform/texture layout address.
 const PIPELINES: usize = 8192; // 512 x 256 words
-const GROUPS: usize = PIPELINES + 512 * 256; // 8192 x 9 words, then texture names
+const GROUPS: usize = PIPELINES + 512 * 256; // MAX_GROUPS of these, then texture names
+/// A group's pipeline and the revision of each of its textures.
+const GROUP_WORDS: usize = 1 + shader::TEXTURES;
+const MAX_GROUPS: usize = 4096;
 const REVISIONS: usize = GROUPS + 8192 * 10; // 8192 texture names
 const LIST: usize = REVISIONS + 8192; // 512 x 48 words
 const SAMPLERS: usize = LIST + 512 * 48; // 8192 sampler descriptions
@@ -628,9 +634,6 @@ unsafe fn pipeline_for_draw(s: &mut State) -> Option<usize> {
         end+=2;
     }
     if glsl::running(s) {
-        if s[PROGRAM_F]!=0 {
-            s[end]=s[glsl::UNITS_KEY];end+=1;
-        }
         end = glsl::choice_key(s, end);
     }
     find_pipeline(s,end)
@@ -641,11 +644,10 @@ unsafe fn pipeline_for_draw(s: &mut State) -> Option<usize> {
 // changes of base level. A fixed-function key can already fill all 254 words.
 unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
     if slots.is_null() { return false; }
-    for k in 0..8 {
-        let word = *slots.add(640 + k);
+    for k in 0..shader::TEXTURES {
+        let word = *slots.add(shader::TEXTURES_AT + k);
         if word == 0 { continue; }
-        let unit = if word & 0x3c == 0 { k } else { (word >> 2 & 15) as usize };
-        if word >> 8 != texture::sample_key(s, unit, word & 3 == 2, word & shader::COMPARES != 0) {
+        if word >> 8 & texture::KEY_BITS != shader::key(s, shader::unit_of(k, word), word) {
             return false;
         }
     }
@@ -672,41 +674,54 @@ unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
     None
 }
 
+/// The image a slot's draw reads, none of an incomplete texture. One with its levels apart is put
+/// together here, which may draw what waits.
+unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, usize, u32)> {
+    let (logical, slot) = (shader::unit_of(k, word), shader::target(word));
+    let id = s[texture::binding(logical, slot)] as usize;
+    let fed = framebuffer::feeds_back(s, id);
+    if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
+    if word >> 8 & (texture::DEPTH_KEY | texture::COMPARE_KEY) == texture::DEPTH_KEY
+        && sampler::comparison(s, logical, id, false) != 0
+    {
+        raster::report(s, 1 << 13, 0x884c, 0);
+    }
+    if fed || (shader::shadow(word) && !texture::holds_depth(s, id))
+        || (s[PROGRAM_F] != 0 && !encoder::complete(s, id, slot == 1))
+    {
+        return None;
+    }
+    if !texture::apart(s, id) { return Some((logical, id, id as u32)); }
+    let mips = sampler::mips(s, logical, id) && texture::last_level(s, id, true).is_some();
+    let image = texture::whole(s, id, mips);
+    if image.is_none() { glsl::lose("a texture a shader reads is not held by the device"); }
+    image.map(|image| (logical, id, image))
+}
+
 unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option<usize> {
     if s[PIPE+2] & 1 != 0 { framebuffer::hold_depth(s, false); }
-    s[KEY] = pipeline as u32+1;
-    for unit in 0..8 {
-        let encoded = (*layout.add(unit) & 0xff) as usize;
-        let kind = encoded & 3;
-        let logical = if encoded & 0x3c != 0 { encoded >> 2 & 15 } else { unit };
-        if logical >= 16 { return None; }
-        let id = if kind == 0 { 0 } else { s[unit_at(logical)+kind-1] as usize };
-        if id > texture::CUBE { return None; }
-        let fed = kind != 0 && framebuffer::feeds_back(s, id);
-        if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
-        if kind != 0 && *layout.add(unit) >> 8 & (texture::DEPTH_KEY | texture::COMPARE_KEY)
-            == texture::DEPTH_KEY && sampler::comparison(s, logical, id) != 0
-        {
-            raster::report(s, 1 << 13, 0x884c, 0);
-        }
-        let incomplete = fed
-            || (kind != 0 && s[PROGRAM_F] != 0 && !encoder::complete(s, id, kind == 2));
-        s[SAMPLED+unit] = if incomplete { u32::MAX } else { id as u32 };
-        s[KEY+1+unit] = if kind == 0 || incomplete { 0 } else {
-            sampler::revision(s,unit,logical,id)
-        };
+    let mut read = [None; shader::TEXTURES];
+    for (k, image) in read.iter_mut().enumerate() {
+        let word = *layout.add(k);
+        if word != 0 { *image = sampled_image(s, k, word); }
     }
-    let h = hash(&s[KEY..KEY+9]);
-    for step in 0..8192 {
-        let id = (h + step) & 8191;
-        let base = GROUPS + id*9;
+    s[KEY] = pipeline as u32+1;
+    for (k, one) in read.into_iter().enumerate() {
+        let shadow = shader::shadow(*layout.add(k));
+        s[SAMPLED+k] = one.map_or(u32::MAX, |(_, _, image)| image);
+        s[KEY+1+k] = one.map_or(0, |(logical, id, _)| sampler::revision(s, k, logical, id, shadow));
+    }
+    let h = hash(&s[KEY..KEY+GROUP_WORDS]);
+    for step in 0..MAX_GROUPS {
+        let id = (h + step) & (MAX_GROUPS - 1);
+        let base = GROUPS + id*GROUP_WORDS;
         if s[base] == 0 {
-            s.copy_within(KEY..KEY+9,base);
+            s.copy_within(KEY..KEY+GROUP_WORDS,base);
             s[texture::BOUND_GROUPS] = 1;
             emit(14, s.as_ptr().add(SAMPLED), pipeline as u32, id as u32);
             return Some(id);
         }
-        if s[base..base+9] == s[KEY..KEY+9] { return Some(id); }
+        if s[base..base+GROUP_WORDS] == s[KEY..KEY+GROUP_WORDS] { return Some(id); }
     }
     drain(s);
     s[GROUPS..texture::NAMES].fill(0);
@@ -945,9 +960,12 @@ unsafe fn submit(s:&mut State,primitive:u32,mut first:u32,count:u32,mut source:u
 
 unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
     let slots = s[PIPELINES+pipe*256+255] as *const u32;
-    let vectors = *slots.add(128*5+8);
+    let vectors = *slots.add(shader::COUNT_AT);
     if vectors == 0 || vectors > 128 { return None; }
-    let stride = (vectors*16 + 255) & !255;
+    // A program of GLSL has its own before them.
+    let lead = *slots.add(shader::LEAD_AT);
+    let whole = lead + vectors;
+    let stride = (whole*16 + 255) & !255;
     let end = s[BATCH] + stride;
     if end > s[UNIFORM_CAPACITY] {
         // Every native bind group captures the exact parameter buffer.
@@ -959,12 +977,12 @@ unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,sour
         emit(93, s.as_ptr(), capacity, 0);
         s[UNIFORM_CAPACITY] = capacity;
     }
-    let mut group = bindings(s,pipe,slots.add(128*5))?;
+    let mut group = bindings(s,pipe,slots.add(shader::TEXTURES_AT))?;
     let reference = s[PIPE+9];
     let other = if split {
         let back = raster::second(s)?;
         // The second binding can wrap the group table, invalidating the first.
-        group = bindings(s,pipe,slots.add(128*5))?;
+        group = bindings(s,pipe,slots.add(shader::TEXTURES_AT))?;
         Some(back)
     } else {None};
     let at = LIST + 48*s[N] as usize;
@@ -996,11 +1014,12 @@ unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,sour
     }
     let block = s[at+2];
     let written = (s[PARAMS]+block) as *mut u32;
-    uniforms(s, slots, vectors as usize, written);
+    if lead != 0 { glsl::fill(s, written); }
+    uniforms(s, slots, vectors as usize, written.add(4 * lead as usize));
     // A surface lit twice, a shadow volume's two faces: the draw before had
     // the same bits. What lies ahead of the cursor is this arena's own, so
     // equal words there are the block, whichever draw wrote them.
-    let words = vectors as usize * 4;
+    let words = whole as usize * 4;
     if block >= stride
         && core::slice::from_raw_parts(written, words)
             == core::slice::from_raw_parts(written.sub(stride as usize / 4), words)
@@ -1270,17 +1289,18 @@ mod lists {
         let update = matches!(op, 1008 | 1021);
         let n = if op == 1001 { 8 } else { 9 };
         let target = p[0];
-        if !update && matches!(target, 0x8064 | 0x851b) {
+        if !update && matches!(target, 0x8064 | 0x851b | 0x84f7) {
             // Proxy queries execute now, without reading any image.
             return Ok(false);
         }
         let face = match target {
-            0xde1 => 0,
+            0xde1 | 0x84f5 => 0,
             0x8515..=0x851a => (target - 0x8515) as usize,
             _ => return Err(0x500),
         };
         if texture::missing(s, target) { return Err(0x500); }
-        let id = s[unit_at(s[UNIT] as usize) + (target != 0xde1) as usize] as usize;
+        let id = texture::flat(s, target)
+            .unwrap_or_else(|| s[unit_at(s[UNIT] as usize) + 1] as usize);
         let (w, h) = if update { (p[4], p[5]) } else { (p[3], p[4]) };
         if p[1] >= 14 || w > 8192 || h > 8192 || (!update && p[5] != 0) {
             return Err(0x501);
@@ -2036,12 +2056,12 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         }
         1000 | 1001 => {
             if matches!(a, 0xde0 | 0x8063) { return fail(s, 0x500); }
-            s[UNIT_TEX] = s[t + (a != 0xde1) as usize];
+            s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
             send!(if op == 1000 { 8 } else { 9 });
         }
         1008 | 1021 => {
             if a == 0xde0 { return fail(s, 0x500); }
-            s[UNIT_TEX] = s[t + (a != 0xde1) as usize];
+            s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
             if !encoder::validate_update(s, s[UNIT_TEX] as usize, p, op == 1021) { return true; }
             send!(if op==1021 {49} else {19});
         }
@@ -2204,8 +2224,6 @@ pub unsafe extern "C" fn uniforms(state: *const State, slots: *const u32, count:
                     assembly::local_word(s,source-LOCAL+k)
                 } else if source>=vao::CURRENT_BASE {
                     vao::word(s,source-vao::CURRENT_BASE+k)
-                } else if source>=glsl::START {
-                    glsl::word(s,source-glsl::START+k)
                 } else { s[source + k * *from.add(1) as usize] };
             out.add(i*4+k).write(value);
         }
@@ -2256,8 +2274,8 @@ pub unsafe extern "C" fn mirror(state: *mut State) {
         s[BOUND + 4 + stack + 4 * (stack > 1) as usize] = matrix::depth(s, stack) as u32;
     }
     // Dense Rust texture slots -> seam/block.js GL_TEXTURE_SLOTS.
-    // The block reserves slots 4 and 6 for rectangle and 1D array.
-    const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10];
+    // The block reserves slot 6 for 1D arrays.
+    const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10, 4];
     for unit in 0..16 {
         for (slot, &word) in SLOTS.iter().enumerate() {
             s[BOUND + 26 + 16 * unit + word] = texture::bound_name(s, unit, slot);

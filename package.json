@@ -45,6 +45,7 @@
     "cdp:high": "node tools/gates/high-address-gate.mjs",
     "cdp:lighting": "node tools/gates/gl-lighting-gate.mjs",
     "cdp:stages": "node tools/gates/gl-stages-gate.mjs",
+    "cdp:language": "node tools/gates/gl-language-gate.mjs",
     "cdp:depths": "node tools/gates/gl-depth-gate.mjs",
     "cdp:texels": "node tools/gates/gl-texel-gate.mjs",
     "cdp:kept": "node tools/gates/kept-textures-gate.mjs",

@@ -1,0 +1,345 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * GLSL drawn by the renderer in Rust held against the one in JavaScript, pixel by pixel, on a
+ * real WebGPU device: seeded random programs, every shader of the tests' beside a plain one of
+ * the other stage, and a program for each thing of the context's state a shader reads.
+ *
+ *     node tools/gates/gl-language-gate.mjs [--count 300] [--seed 1] [--corpus 1] [--headed]
+ *         [--only NAME] [--text]   those whose name matches NAME, the text of the first that differ
+ *
+ * Both have the same text of a shader (`shader-language/gate.itest.js`): what this finds is in
+ * what stands around it - attributes, uniforms, blocks, textures, varyings, state. A program
+ * the Rust says it does not draw is counted by its reason and fails no run: the list of the
+ * reasons is its `LEFT`, and one that is not there does. Exits 1 on any other difference.
+ */
+
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import { onGatePage, sound } from './gate-page.mjs';
+import {
+    structuresDiffer,
+} from '../../modules/core/src/layers/graphics/opengl-core/shader-language/gate.fixture.js';
+import {
+    randomProgram,
+} from '../../modules/core/src/layers/graphics/opengl-core/shader-language/random.fixture.js';
+import { isMain } from '../lib/common.mjs';
+
+const CORPUS = new URL('../../modules/core/src/layers/graphics/opengl-core/shader-language/'
+    + 'corpus.json.gz', import.meta.url);
+/** A component of eight bits passes within this. */
+const TOLERANCE = 2;
+/** Why the renderer in Rust may say it does not draw a program. */
+const LEFT = [/is a \w+, whose textures are not drawn/, /has an image or an atomic counter/,
+    /is written, or its length asked for/, /ends where its buffer/, /reads \d+ textures, more than/];
+
+const PLAIN_VERTEX = `#version 120
+void main() {
+    gl_Position = gl_Vertex;
+    gl_FrontColor = gl_Color; gl_BackColor = gl_Color.bgra;
+    gl_FrontSecondaryColor = gl_SecondaryColor;
+    gl_TexCoord[0] = gl_MultiTexCoord0; gl_TexCoord[1] = gl_MultiTexCoord1;
+    gl_FogFragCoord = gl_FogCoord;
+}`;
+const PLAIN_FRAGMENT = `#version 120
+void main() {
+    gl_FragColor = vec4(fract(gl_Color.rgb + gl_SecondaryColor.rgb + gl_TexCoord[0].stp
+        + vec3(gl_FogFragCoord)), 1.0);
+}`;
+
+/** A thing of the state by an expression of it, in either stage. */
+const STATE = [
+    'gl_ModelViewMatrix * gl_Vertex',
+    'gl_ProjectionMatrix * gl_Vertex',
+    'gl_ModelViewProjectionMatrix * gl_Vertex',
+    'ftransform()',
+    'vec4(gl_NormalMatrix * gl_Normal, 1.0)',
+    'gl_ModelViewMatrixInverse * gl_Vertex',
+    'gl_ModelViewProjectionMatrixInverse * gl_Vertex',
+    'gl_ProjectionMatrixTranspose * gl_Vertex',
+    'gl_ModelViewMatrixInverseTranspose * gl_Vertex',
+    'gl_TextureMatrix[0] * gl_MultiTexCoord0',
+    'gl_TextureMatrixInverse[0] * gl_MultiTexCoord0',
+    'vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff, gl_NormalScale)',
+    'gl_ClipPlane[1]',
+    'vec4(gl_Point.size, gl_Point.sizeMin, gl_Point.sizeMax / 64.0, gl_Point.fadeThresholdSize)',
+    'gl_FrontMaterial.diffuse + gl_BackMaterial.emission',
+    'vec4(gl_FrontMaterial.shininess / 64.0)',
+    'gl_LightSource[0].ambient + gl_LightSource[0].specular',
+    'gl_LightSource[0].position / 4.0',
+    'gl_LightSource[0].halfVector',
+    'vec4(gl_LightSource[0].spotDirection, gl_LightSource[0].spotCosCutoff)',
+    'vec4(gl_LightSource[0].spotCutoff / 90.0, gl_LightSource[0].spotExponent,'
+        + ' gl_LightSource[0].linearAttenuation, 1.0)',
+    'gl_LightSource[2].halfVector',
+    'gl_LightModel.ambient',
+    'gl_FrontLightModelProduct.sceneColor',
+    'gl_FrontLightProduct[0].diffuse + gl_BackLightProduct[0].ambient',
+    'gl_TextureEnvColor[0]',
+    'gl_EyePlaneS[0] + gl_ObjectPlaneT[0]',
+    'vec4(gl_Fog.density, gl_Fog.start, gl_Fog.end, gl_Fog.scale) + gl_Fog.color',
+];
+
+/** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
+ *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
+ * }} Case */
+
+/** @returns {Case[]} */
+function stateCases(){
+    const shown = 'varying vec4 shown; void main() { gl_FragColor = fract(shown * 0.5); }';
+    const passing = 'varying vec4 place;'
+        + ' void main() { place = gl_Vertex; gl_Position = gl_Vertex; }';
+    const attribute = /gl_(Vertex|Normal|MultiTexCoord)|ftransform/;
+    const one = (/** @type {string} */ name, /** @type {string | null} */ vertex,
+        /** @type {string | null} */ fragment, more = {})=>({ name, seed: 5, vertex, fragment,
+        ...more });
+    return [
+        ...STATE.map(value=>one(`${value} in the vertex stage`, 'varying vec4 shown; void main() {'
+            + ` gl_Position = gl_Vertex; shown = ${value}; }`, shown)),
+        ...STATE.filter(value=>!attribute.test(value)).map(value=>one(
+            `${value} in the fragment stage`, PLAIN_VERTEX,
+            `void main() { gl_FragColor = fract((${value}) * 0.5); }`)),
+        one('where a fragment is', passing, `varying vec4 place; void main() {
+            gl_FragColor = vec4(gl_FragCoord.xy / 16.0, gl_FragCoord.z, 1.0); }`),
+        one('which way it faces', passing, `varying vec4 place; void main() {
+            gl_FragColor = gl_FrontFacing ? vec4(1.0, place.xy, 1.0)
+                : vec4(0.0, place.yx, 1.0); }`),
+        one('a depth of its own', passing, `varying vec4 place; void main() {
+            gl_FragDepth = place.x > 0.0 ? 0.2 : 2.0; gl_FragColor = vec4(1.0); }`),
+        one('derivatives', passing, `varying vec4 place; void main() {
+            gl_FragColor = vec4(dFdx(place.x) * 4.0, dFdy(place.y) * 4.0, fwidth(place.x),
+                1.0); }`),
+        one('colours of two sides', PLAIN_VERTEX, 'void main() { gl_FragColor = gl_Color; }',
+            { twoSide: true }),
+        one('colours of two sides, flat', PLAIN_VERTEX, 'void main() { gl_FragColor = gl_Color; }',
+            { twoSide: true, flat: true }),
+        one('flat colours', PLAIN_VERTEX, 'void main() { gl_FragColor = gl_Color; }',
+            { flat: true }),
+        one('a point\'s size', `void main() { gl_Position = gl_Vertex; gl_FrontColor = gl_Color;
+            gl_PointSize = 2.0 + 4.0 * gl_Color.r; }`, 'void main() { gl_FragColor = gl_Color; }',
+        { points: true }),
+        one('points alone', null, 'void main() { gl_FragColor = gl_Color; }', { points: true }),
+        one('a plane by gl_ClipVertex', 'void main() { gl_Position = gl_Vertex; gl_FrontColor ='
+            + ' gl_Color; gl_ClipVertex = gl_ModelViewMatrix * gl_Vertex; }',
+        'void main() { gl_FragColor = gl_Color; }', { clipped: true }),
+        one('a plane by gl_ClipDistance', `#version 130
+            void main() { gl_Position = gl_Vertex; gl_FrontColor = gl_Color;
+            gl_ClipDistance[1] = gl_Vertex.x; }`, 'void main() { gl_FragColor = gl_Color; }',
+        { clipped: true }),
+        one('a matrix and an attribute of the program\'s', `#version 130
+            uniform mat4 mvp; in vec4 position; void main() { gl_Position = mvp * position; }`,
+        'void main() { gl_FragColor = vec4(1.0, 0.5, 0.0, 1.0); }'),
+        one('an attribute of the program\'s beside the position', `#version 130
+            in vec4 position; in vec2 corner; out vec2 at; void main() { gl_Position = position;
+            at = corner; }`, `#version 130
+            in vec2 at; out vec4 colour; void main() { colour = vec4(at, 0.0, 1.0); }`),
+        one('a uniform of each kind', PLAIN_VERTEX, `#version 130
+            uniform vec4 tint; uniform float one[3]; uniform mat2 two; uniform mat3 three[2];
+            uniform ivec2 whole; uniform uint more; uniform bvec3 truth; uniform bool yes;
+            out vec4 colour; void main() { colour = fract(tint * 0.5 + vec4(one[2], two[1],
+            three[1][2].y) * 0.25 + vec4(whole, more, yes) * 0.125 + vec4(truth, 0.0) * 0.5); }`),
+        ...['texture(layers, vec3(at, 1.0))', 'texture(layers, vec3(at * 4.0, at.x * 3.0))',
+            'textureLod(layers, vec3(at, 2.0), 1.0)', 'texelFetch(layers, ivec3(at * 4.0, 1), 0)',
+            'texelFetch(solid, ivec3(at * 2.0, 1), 1)', 'textureLod(line, at.y, 1.0)',
+            'textureLod(solid, vec3(at, at.y), 1.0)', 'textureLod(plane, at, 0.0)',
+        ].map(value=>one(`${value} of 1.30`, PLAIN_VERTEX, `#version 130
+            uniform sampler3D solid; uniform sampler2DArray layers; uniform sampler1D line;
+            uniform sampler2D plane;
+            void main() { vec2 at = gl_TexCoord[0].xy; gl_FragColor = ${value}; }`)),
+        one('a texture in the vertex stage', `varying vec4 seen; uniform sampler2D early;
+            void main() { gl_Position = gl_Vertex;
+            seen = texture2DLod(early, gl_Vertex.xy, 0.0); }`,
+        'varying vec4 seen; void main() { gl_FragColor = seen; }'),
+        ...['texture2D(plane, at)', 'texture2D(plane, at, 0.5)',
+            'texture2DProj(plane, vec3(at, 2.0))',
+            'textureCube(cube, vec3(at, 0.5))',
+            'texture2D(plane, at) + textureCube(cube, vec3(0.5, at))',
+            'texture1D(line, at.x)', 'texture1D(line, at.x * 8.0)',
+            'texture3D(solid, vec3(at, 0.3))', 'texture3D(solid, vec3(at * 4.0, at.x))',
+            'texture2DRect(wide, at * vec2(5.0, 3.0))',
+            'texture1DProj(line, vec2(at.y, 2.0))',
+            'shadow2D(depth, vec3(at, 0.5))', 'shadow2D(depth, vec3(at, at.x))',
+            'shadow2DProj(depth, vec4(at, 0.6, 2.0)) * texture2D(plane, at)',
+        ].map(value=>one(value, PLAIN_VERTEX, `#extension GL_ARB_texture_rectangle : enable
+            uniform sampler3D solid; uniform sampler2DRect wide;
+            uniform sampler2D plane; uniform samplerCube cube;
+            uniform sampler2DShadow depth; uniform sampler1D line;
+            void main() { vec2 at = gl_TexCoord[0].xy; gl_FragColor = ${value}; }`)),
+        one('the fixed vertices', null, `void main() { gl_FragColor = vec4(fract(gl_Color.rgb
+            + gl_TexCoord[0].stp + gl_TexCoord[1].stp), 1.0); }`),
+        one('the fixed fragments', PLAIN_VERTEX, null),
+        one('the fixed fragments in fog', PLAIN_VERTEX, null, { fog: true }),
+    ];
+}
+
+/** @param {number} count @param {number} first @returns {Case[]} */
+const randomCases = (count, first)=>Array.from({ length: count }, (_, k)=>{
+    const seed = first * 1000 + k;
+    const { vertex, fragment } = randomProgram(seed);
+    // Its last lines throw most of it off the screen and past one: what they add is kept small,
+    // and every value seen.
+    const last = /gl_Position = mvp \* position \+ (.*);\n/;
+    const colour = /((?:colour|gl_FragColor) = )tint \* (.*);\n/;
+    return { name: `random ${seed}`, seed,
+        vertex: vertex.replace(last, (_line, value)=>`vec4 moved = ${value};\n`
+            + '    gl_Position = mvp * position + vec4(moved.x > 0.0 ? 0.1 : 0.0, moved.y > 0.5 ?'
+            + ' 0.1 : 0.0, 0.0, 0.0);\n'),
+        fragment: fragment.replace(colour, (_line, into, value)=>`vec4 made = ${value};\n`
+            + `    ${into}vec4(made.x > 0.3 ? 0.8 : 0.1, clamp(made.y, 0.0, 1.0), fract(made.z),`
+            + ' 1.0) * 0.5 + clamp(tint, 0.0, 1.0) * 0.5;\n') };
+}).filter(one=>!structuresDiffer([one.vertex, one.fragment]));
+
+/** @returns {Case[]} */
+function corpusCases(){
+    /** @type {[string, string[]][]} */
+    const all = JSON.parse(gunzipSync(readFileSync(CORPUS)).toString());
+    return all.flatMap(([stage, sources], k)=>{
+        const source = sources.join('');
+        // By how many levels a texture has room for, which is each renderer's own.
+        if (/textureQuery(LOD|Lod|Levels)/.test(source))
+        {
+            return [];
+        }
+        const name = `the tests' shader ${k}`;
+        return stage === 'vertex'
+            ? [{ name, seed: k, vertex: source, fragment: PLAIN_FRAGMENT }]
+            : stage === 'fragment' ? [{ name, seed: k, vertex: PLAIN_VERTEX, fragment: source },
+                { name: `${name} alone`, seed: k, vertex: null, fragment: source }] : [];
+    });
+}
+
+/* c8 ignore start -- the page's. */
+function pageRunner(){
+    /** @type {any} */ (globalThis).languageRun = async(/** @type {any[]} */ cases)=>{
+        const adapter = await navigator.gpu?.requestAdapter();
+        const device = await adapter?.requestDevice();
+        if (!device)
+        {
+            return { error: 'no WebGPU device' };
+        }
+        const { drawBoth } = await import('/sandbox/gl-language-draw.mjs');
+        return { results: await drawBoth(device, cases) };
+    };
+}
+/* c8 ignore stop */
+
+/** What the two did differently, null for nothing. @param {any} js @param {any} rust */
+function difference(js, rust){
+    for (const key of ['linked', 'error'])
+    {
+        if (js[key] !== rust[key])
+        {
+            return `${key}: ${js[key]} in JavaScript, ${rust[key]} in Rust`;
+        }
+    }
+    if (rust.refused)
+    {
+        return `refused by the device: ${rust.refused}`;
+    }
+    if (!js.pixels)
+    {
+        return null;
+    }
+    const off = js.pixels.map((/** @type {number} */ v, /** @type {number} */ k)=>
+        Math.abs(v - rust.pixels[k]));
+    const most = Math.max(...off);
+    const at = off.indexOf(most);
+    const count = off.filter((/** @type {number} */ v)=>v > TOLERANCE).length;
+    const pixel = (/** @type {any} */ side)=>side.pixels.slice(at & ~3, (at & ~3) + 4);
+    return count === 0 ? null : `${count} components, the most at pixel ${(at >> 2) % 16},`
+        + `${at >> 6}: ${pixel(js)} in JavaScript, ${pixel(rust)} in Rust`;
+}
+
+async function main(){
+    const flag = (/** @type {string} */ name, /** @type {number} */ fallback)=>{
+        const at = process.argv.indexOf(name);
+        return at < 0 ? fallback : Number(process.argv[at + 1]);
+    };
+    const sets = { state: stateCases(),
+        random: randomCases(flag('--count', 300), flag('--seed', 1)),
+        corpus: flag('--corpus', 1) ? corpusCases() : [] };
+    const only = process.argv.indexOf('--only');
+    if (only > 0)
+    {
+        for (const set of /** @type {(keyof typeof sets)[]} */ (Object.keys(sets)))
+        {
+            sets[set] = sets[set].filter(one=>new RegExp(process.argv[only + 1]).test(one.name));
+        }
+    }
+    let failed = 0;
+    await onGatePage([pageRunner], async call=>{
+        for (const [set, cases] of Object.entries(sets))
+        {
+            const counts = { same: 0, blank: 0, unlinked: 0, left: 0, unsure: 0, wrong: 0 };
+            /** @type {Map<string, number>} */
+            const reasons = new Map();
+            for (let first = 0; first < cases.length; first += 50)
+            {
+                const some = cases.slice(first, first + 50);
+                const { results } = sound(await call('languageRun', some));
+                some.forEach((c, k)=>{
+                    const [js, rust] = results[k];
+                    const why = rust.said.find((/** @type {string} */ one)=>
+                        LEFT.some(re=>re.test(one)));
+                    if (why)
+                    {
+                        counts.left++;
+                        const kind = why.replace(/'[^']*' is/, 'one is');
+                        reasons.set(kind, (reasons.get(kind) ?? 0) + 1);
+                        return;
+                    }
+                    if (!js)
+                    {
+                        counts.wrong++;
+                        console.log(`${c.name}: said: ${rust.said.join('; ')}`);
+                        return;
+                    }
+                    if (js.refused || js.said.length > 0)
+                    {
+                        // What the JavaScript does not draw right is no reference.
+                        counts.unsure++;
+                        return;
+                    }
+                    const differs = difference(js, rust);
+                    if (differs)
+                    {
+                        counts.wrong++;
+                        counts.wrong <= 12 && console.log(`${c.name}: ${differs}`);
+                        process.argv.includes('--text') && counts.wrong <= 3
+                            && console.log(c.vertex, '\n~~~\n', c.fragment);
+                        return;
+                    }
+                    const blank = js.pixels?.every((/** @type {number} */ v,
+                        /** @type {number} */ at)=>v === js.pixels[at & 3]);
+                    // A case written here that does not link shows nothing.
+                    if (!js.linked && set === 'state')
+                    {
+                        failed++;
+                        console.log(`${c.name}: does not link`);
+                    }
+                    counts[!js.linked ? 'unlinked' : blank ? 'blank' : 'same']++;
+                });
+            }
+            failed += counts.wrong;
+            console.log(`${set}: ${counts.same} of ${cases.length} programs drawn alike,`
+                + ` ${counts.wrong} not; ${counts.blank} alike and of one colour,`
+                + ` ${counts.unlinked} linked by neither,`
+                + ` ${counts.left} Rust says it does not draw,`
+                + ` ${counts.unsure} JavaScript does not`);
+            for (const [why, n] of reasons)
+            {
+                console.log(`    ${n}: ${why}`);
+            }
+        }
+    });
+    process.exitCode = failed === 0 ? 0 : 1;
+}
+
+if (isMain(import.meta.url))
+{
+    await main();
+}

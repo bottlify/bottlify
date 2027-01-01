@@ -1092,7 +1092,7 @@ impl Encoder {
 // to the bridge so it can signal the missing device writes to the caller.
 #[no_mangle]
 pub unsafe extern "C" fn begin_feedback(s: &mut State, primitive: u32) -> bool {
-    let layout = glsl::feedback_strides(s).copied();
+    let layout = glsl::feedback_strides(s);
     let Some(e) = access(s) else { return false };
     if !matches!(primitive, 0 | 1 | 4) {
         fail(s, 0x500);

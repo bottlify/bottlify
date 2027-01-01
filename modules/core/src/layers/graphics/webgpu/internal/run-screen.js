@@ -152,9 +152,10 @@ export function createRunScreen(options){
     // here instead. Without it a presenter made for a displayless build would
     // swallow every frame.
     const fallbackPresentTo = options.presentTo ?? null;
-    /** `kept`: copies of a picture made, of the `layered` frames there were. */
+    /** `kept`: copies of a picture made, of the `layered` frames there were; `within`: pictures
+     * the frame's own commands put on the canvas. */
     const counters = { shown: 0, gammaShown: 0, layered: 0, kept: 0, composed: 0,
-        unshown: 0, veiled: 0, held: 0 };
+        unshown: 0, veiled: 0, held: 0, within: 0 };
     /** The frame the page had no room for, where no picture is kept. @type {any} */
     let last = null;
     const hands = createHandOver(canvas, ()=>{
@@ -302,6 +303,28 @@ export function createRunScreen(options){
         /** @type {any} */ (queue).submit(commands);
         commands[0] = null;
     };
+    /** What the canvas was given by a frame's own commands (`finishing`): not copied again.
+     * @type {any} */
+    let given = null;
+    /**
+     * A surface onto the canvas, by commands of `encoder`.
+     * @param {any} encoder @param {any} surface
+     */
+    const ontoCanvas = (encoder, surface)=>{
+        const canvasTexture = screen.getCurrentTexture();
+        if (gammaInEffect && readable(surface.texture))
+        {
+            drawThroughRamp(encoder, surface, canvasTexture);
+            counters.gammaShown++;
+            return;
+        }
+        copied.from.texture = surface.texture;
+        copied.to.texture = canvasTexture;
+        copied.size.width = surface.width;
+        copied.size.height = surface.height;
+        encoder.copyTextureToTexture(copied.from, copied.to, copied.size);
+        copied.from.texture = copied.to.texture = null;
+    };
     /** The finished frame, onto the canvas. @param {any} frame */
     const showNow = frame=>{
         const surface = frame.surface;
@@ -331,24 +354,18 @@ export function createRunScreen(options){
                 canvas.width = surface.width;
                 canvas.height = surface.height;
             }
-            configured(surface.format);
-            const encoder = gpu.createCommandEncoder(PRESENT);
-            const canvasTexture = screen.getCurrentTexture();
-            if (gammaInEffect && readable(surface.texture))
+            if (given === null || given !== surface.texture)
             {
-                drawThroughRamp(encoder, surface, canvasTexture);
-                counters.gammaShown++;
+                configured(surface.format);
+                const encoder = gpu.createCommandEncoder(PRESENT);
+                ontoCanvas(encoder, surface);
+                submitted(encoder);
             }
             else
             {
-                copied.from.texture = surface.texture;
-                copied.to.texture = canvasTexture;
-                copied.size.width = surface.width;
-                copied.size.height = surface.height;
-                encoder.copyTextureToTexture(copied.from, copied.to, copied.size);
-                copied.from.texture = copied.to.texture = null;
+                counters.within++;
             }
-            submitted(encoder);
+            given = null;
             hands?.give();
             counters.shown++;
             frameClock?.tick(now());
@@ -808,6 +825,10 @@ export function createRunScreen(options){
 
         /** A frame being recorded writes into a texture. @param {any} [texture]  one not named */
         wrote(texture){
+            if (texture === undefined || texture === given)
+            {
+                given = null;
+            }
             for (let at = 0; at < lentCount; at++)
             {
                 lent[at].wrote ||= texture === undefined || lent[at].texture === texture;
@@ -829,6 +850,29 @@ export function createRunScreen(options){
                     copyOwn(layer.source, layer);
                 }
                 layer.wrote = false;
+            }
+        },
+
+        /**
+         * A frame of a process is about to be submitted and then shown, its picture `surface`: onto
+         * the canvas by its own commands, where the picture is the whole screen as it is and the
+         * canvas is ready for it. `show` then says it shown.
+         *
+         * @param {any} encoder @param {any} surface @param {number | undefined} source
+         */
+        finishing(encoder, surface, source){
+            if (hands !== null || source === undefined || !options.windows || !gpu || !canvas
+                || screenFormat !== surface.format || canvas.width !== surface.width
+                || canvas.height !== surface.height || veils.has(source)
+                || (surface.texture.usage & TEXTURE_USAGE.COPY_SRC) === 0)
+            {
+                return;
+            }
+            const showing = visibleProcess(options.windows());
+            if (showing === null || showing === source)
+            {
+                ontoCanvas(encoder, surface);
+                given = surface.texture;
             }
         },
 

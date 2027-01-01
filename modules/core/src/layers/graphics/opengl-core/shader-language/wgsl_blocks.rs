@@ -12,7 +12,9 @@ use super::prelude::*;
 use super::qualifiers::image_format;
 use super::shader::*;
 use super::types::*;
-use super::wgsl::{base_of, joined, lanes, note, scalar_name, Lines, Writer, Written, LANES};
+use super::wgsl::{
+    base_of, joined, lanes, note, scalar_name, Lines, Memory, Writer, Written, LANES,
+};
 
 /// A block by its place among the program's: uniform blocks and storage blocks count apart.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -202,6 +204,17 @@ impl<'a> Writer<'a> {
         &self.program.storage_blocks[index].block
     }
 
+    /// A storage block's buffer, to be written or measured.
+    pub fn buffer(&self, index: usize) -> Written<()> {
+        match self.options.storage {
+            Memory::Bound(_) => Ok(()),
+            Memory::Copied(_) => Err(format!(
+                "the storage block '{}' is written, or its length asked for",
+                self.storage_name(index)
+            )),
+        }
+    }
+
     /// A storage block's word, as a reference.
     pub fn storage_word(&self, index: usize, at: u32, plus: Option<&str>) -> String {
         match plus {
@@ -213,19 +226,25 @@ impl<'a> Writer<'a> {
 
     fn word(&mut self, spot: &Spot, on: u32) -> String {
         let (at, plus) = (spot.at + on, spot.plus.as_deref());
-        match (spot.block, plus) {
-            (BlockRef::Storage(index), _) => {
+        let (storage, index) = match spot.block {
+            BlockRef::Uniform(index) => (false, index),
+            BlockRef::Storage(index) => (true, index),
+        };
+        let bound = matches!(self.options.storage, Memory::Bound(_));
+        match plus {
+            _ if storage && bound => {
                 let word = self.storage_word(index, at, plus);
                 let atomic = self.atomic_blocks.contains(self.storage_name(index));
                 if atomic { format!("atomicLoad(&{word})") } else { word }
             }
-            (BlockRef::Uniform(index), None) => {
-                format!("glb{index}[{}].{}", at >> 4, LANES[(at >> 2) as usize & 3])
+            None => {
+                let (_, kept) = self.options.copied(storage);
+                format!("{kept}{index}[{}].{}", at >> 4, LANES[(at >> 2) as usize & 3])
             }
-            (BlockRef::Uniform(index), Some(plus)) => {
-                note(&mut self.used.dynamic, index);
+            Some(plus) => {
+                note(&mut self.used.dynamic, (storage, index));
                 let on = if at == 0 { String::new() } else { format!(" + {at}u") };
-                format!("{}ubw{index}({plus}{on})", self.p)
+                format!("{}{}{index}({plus}{on})", self.p, self.options.copied(storage).0)
             }
         }
     }
@@ -259,7 +278,7 @@ impl<'a> Writer<'a> {
                         if from.plus.is_none() && from.step == 4 && first + n <= 4 =>
                     {
                         let part = &lanes(4)[first..first + n];
-                        format!("glb{index}[{}].{part}", from.at >> 4)
+                        format!("{}{index}[{}].{part}", self.options.blocks, from.at >> 4)
                     }
                     _ => {
                         let all: Vec<String> =
@@ -306,6 +325,7 @@ impl<'a> Writer<'a> {
         let BlockRef::Storage(index) = to.block else {
             return Err("a uniform block is written".into());
         };
+        self.buffer(index)?;
         let ty = to.ty.clone();
         if ty == DOUBLE {
             self.used.doubles = true;
@@ -370,6 +390,7 @@ impl<'a> Writer<'a> {
     pub fn run_time_length(&mut self, node: &Expr, out: &mut Lines) -> Written<String> {
         match self.named(node, out)? {
             Some(Named::Spot(Spot { block: BlockRef::Storage(k), at, array_stride, .. })) => {
+                self.buffer(k)?;
                 Ok(format!("i32((arrayLength(&gss{k}) * 4u - {at}u) / {array_stride}u)"))
             }
             _ => Err("length() of an array sized at run time outside a storage block".into()),
@@ -379,19 +400,22 @@ impl<'a> Writer<'a> {
     /// The declarations of what the stage writes: storage blocks, images, counters.
     pub fn memory(&self) -> Written<Lines> {
         let mut lines = Vec::new();
-        let sorted = |list: &[usize]| {
-            let mut list = list.to_vec();
-            list.sort_unstable();
-            list
-        };
-        for index in sorted(&self.used.storage) {
+        let Memory::Bound(first) = self.options.storage else { return self.images(lines) };
+        let mut storage = self.used.storage.clone();
+        storage.sort_unstable();
+        for index in storage {
             let atomic = self.atomic_blocks.contains(self.storage_name(index));
             let word = if atomic { "atomic<u32>" } else { "u32" };
             lines.push(format!(
                 "@group(0) @binding({}) var<storage, read_write> gss{index}: array<{word}>;",
-                STORAGE_BINDING + index
+                first + index
             ));
         }
+        self.images(lines)
+    }
+
+    /// The declarations of the images and the counters after those of the blocks.
+    fn images(&self, mut lines: Lines) -> Written<Lines> {
         let mut images = self.used.images.clone();
         images.sort_unstable_by_key(|one| one.image);
         for used in images {
@@ -422,10 +446,12 @@ impl<'a> Writer<'a> {
                 used.image
             ));
         }
-        for point in sorted(&self.used.counters.iter().map(|&p| p as usize).collect::<Vec<_>>()) {
+        let mut counters = self.used.counters.clone();
+        counters.sort_unstable();
+        for point in counters {
             lines.push(format!(
                 "@group(0) @binding({}) var<storage, read_write> gac{point}: array<atomic<u32>>;",
-                COUNTER_BINDING + point
+                COUNTER_BINDING + point as usize
             ));
         }
         Ok(lines)
