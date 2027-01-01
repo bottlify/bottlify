@@ -28,9 +28,9 @@ export const MOST = Object.freeze({ pipelines: 1024, text: 4 << 20 });
 const FORMAT = 1;
 const NOTHING_ASKED = Object.freeze({});
 /** How long none is asked for before they are kept: writing them out is no part of a busy frame. */
-const QUIET_MS = 10_000;
-/** And how many times that is waited for: a program that asks for ever has its own kept too. */
-const QUIET_TRIES = 3;
+const QUIET_MS = 2500;
+/** And how long the first of them waits at most: a page is closed when it is closed. */
+const KEPT_IN_MS = 10_000;
 /** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
 const IDLE_RUNS = 1;
 
@@ -79,7 +79,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     const used = new Set();
     let changed = false;
     let closed = false;
-    let askedAt = 0;
+    let askedAt = 0, firstAt = 0;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let later = null;
     /** @type {ReadyFigures} */
@@ -157,7 +157,11 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         recipes.set(recipe.key, one ??= { pipeline: null, making: null, idle: 0 });
         used.add(recipe.key);
         askedAt = now();
-        later ??= keep && laterOn();
+        if (later === null && keep)
+        {
+            firstAt = askedAt;
+            later = laterOn();
+        }
         changed = true;
         return one;
     };
@@ -321,12 +325,12 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         }
     };
     /** Once the asking is over for now. */
-    const laterOn = (tries = QUIET_TRIES)=>{
+    const laterOn = ()=>{
         const timer = setTimeout(()=>{
             later = null;
-            if (tries > 1 && now() - askedAt < QUIET_MS / 2)
+            if (now() - askedAt < QUIET_MS && now() - firstAt + QUIET_MS <= KEPT_IN_MS)
             {
-                later = laterOn(tries - 1);
+                later = laterOn();
                 return;
             }
             keepNow();

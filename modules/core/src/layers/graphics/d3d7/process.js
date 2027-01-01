@@ -44,7 +44,7 @@ export async function openProcessor(guest, tell){
         // cold: only at a Direct3D open with the Rust option.
         const { processor } = await import('../d3d9-core/processor.mjs');
         // cold: one compilation per guest, shared by all of its devices.
-        entry.kernel = await processor(guest);
+        entry.kernel = await processor();
     }
     catch (e){
         tell?.('Direct3D 7', 'CPU processing in JavaScript: '
