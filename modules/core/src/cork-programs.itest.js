@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { fixedPastFourGiB } from './fixed-base.fixture.js';
 import { threadCpuMs } from '../../../tools/fixtures/cpu-time.mjs';
 import { assemble } from './layers/win32/msvcrt/guest-code.js';
 
@@ -113,10 +114,10 @@ function buildVectorReturnExe(){
  * @param {Uint8Array} executable
  * @param {boolean} [translated]  false runs the model alone (`MODEL`).
  */
-async function run(executable, translated = true){
+async function run(executable, translated = true, hotThreshold = 2){
     const app = await createApp({
         executable,
-        cork: { config: { feed: 'slice', timings: true, hotThreshold: 2,
+        cork: { config: { feed: 'slice', timings: true, hotThreshold,
             worker: false, ...translated ? {} : MODEL } },
     });
     /** @type {string[]} */
@@ -660,6 +661,28 @@ test('a 64-bit program\'s calls to the engine\'s own msvcrt memset and strlen th
     assert.deepEqual(cork.trapsHot.filter(([name])=>/memset|strlen/i.test(name)), []);
     assert.equal(cork.cork.crtFormed.memset ?? 0, 0);
     assert.equal(cork.cork.crtFormed.strlen ?? 0, 0);
+});
+
+test('a 64-bit program at the base a linker gives it, past 4 GiB, runs translated', async()=>{
+    const exe = buildExe({
+        bits: 64,
+        imageBase: 0x140000000,
+        imports: { 'KERNEL32.dll': ['ExitProcess'] },
+        data: {},
+        codeSize: 0x40,
+        code: ({ iat, code })=>[
+            0x48, 0x83, 0xec, 0x28,                               // sub rsp, 40
+            0xb9, ...u32(20_000_000), 0x31, 0xc0,                 // mov ecx, turns; xor eax, eax
+            0x83, 0xc0, 0x03, 0xff, 0xc9, 0x75, 0xf9,             // add eax, 3; dec ecx; jnz
+            0x0f, 0xb6, 0xc8,                                     // movzx ecx, al
+            0xff, 0x15, ...u32((iat('ExitProcess') - code(27)) >>> 0), 0xf4,
+        ],
+    });
+    // A threshold whose starts wait for a second slice.
+    const cork = await run(fixedPastFourGiB(exe), true, 64);
+    assert.equal(cork.code, 60_000_000 & 0xff);
+    // A start was compared by its low 32 bits with the whole of its address: never met again.
+    assert.ok(cork.cork.translatedShare > 0.9, `${cork.cork.translatedShare} translated`);
 });
 
 test('a 64-bit program\'s msvcrt sin, atan2, acos and pow run as guest code, crossing nothing',
