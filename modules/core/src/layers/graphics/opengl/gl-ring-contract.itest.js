@@ -42,7 +42,7 @@ import { FLAG_SLOW_PATH, GL_BLOCK, GL_DOUBT, GL_RECORD_BYTES as MOST, SHADOW }
     from '../seam/block.js';
 import { pointThread } from '../seam/shadow.js';
 import { isDraw, whyLeft } from './draws-left.js';
-import { GL_COMMANDS } from './commands.js';
+import { GL_CALLS, GL_COMMANDS } from './commands.js';
 import { OTHER_NAMES, PROOFS } from './proofs.js';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
@@ -1186,6 +1186,28 @@ const CASES = {
             'data'], data: cornersOf(MOST), before: drawable(), error: GL.NO_ERROR },
         { label: 'an index past it', args: [GL.TRIANGLES, MOST / 2 + 1, GL.UNSIGNED_SHORT,
             'data'], data: cornersOf(MOST + 2), before: drawable(), error: GL.NO_ERROR },
+        // Vertices of the program's memory too: the record has both.
+        { label: 'shorts over the program\'s vertices',
+            args: [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 'data'],
+            data: SHORTS, before: drawable({ client: true }), error: GL.NO_ERROR },
+        { label: 'bytes over them', args: [GL.TRIANGLES, 3, GL.UNSIGNED_BYTE, 'data'],
+            data: Uint8Array.of(2, 0, 1), before: drawable({ client: true }), error: GL.NO_ERROR },
+        { label: 'ints over them', args: [GL.TRIANGLES, 3, GL.UNSIGNED_INT, 'data'],
+            data: [0, 2, 1], before: drawable({ client: true }), error: GL.NO_ERROR },
+        { label: 'vertices far in, with a colour each between them',
+            args: [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 'data'],
+            data: Uint8Array.of(200, 0, 199, 0, 201, 0),
+            before: apart(16, 12), error: GL.NO_ERROR },
+        { label: 'over arrays past a page of each other',
+            args: [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 'data'],
+            data: SHORTS, before: apart(12, 5000), error: GL.NO_ERROR },
+        { label: 'over the program\'s vertices, its indices in a buffer',
+            args: [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 0],
+            data: [0], before: drawable({ client: true, elements: true }), error: GL.NO_ERROR },
+        { label: 'over them in a mode there is not', args: [BAD, 3, GL.UNSIGNED_SHORT, 'data'],
+            data: SHORTS, before: drawable({ client: true }), error: GL.INVALID_ENUM },
+        { label: 'over them, less than none', args: [GL.TRIANGLES, -3, GL.UNSIGNED_SHORT, 'data'],
+            data: SHORTS, before: drawable({ client: true }), error: GL.INVALID_VALUE },
     ],
     glDrawRangeElementsEXT: [
         { label: 'shorts of the program\'s memory', args: [GL.TRIANGLES, 0, 2, 3,
@@ -1766,7 +1788,7 @@ for (const [name, call] of Object.entries(OTHER_NAMES))
 }
 
 test('every call the ring carries has its cases, and only those', ()=>{
-    assert.deepEqual(Object.keys(CASES).sort(), Object.keys(GL_COMMANDS.COMMANDS).sort());
+    assert.deepEqual(Object.keys(CASES).sort(), GL_CALLS.sort());
 });
 
 /** Tests the calls are made in, each those of its own index. */
@@ -3247,14 +3269,17 @@ test('the report says why each draw was left to the host, a ring full too',
             { ...draw, args: [GL.TRIANGLES, MOST / 2 + 3, GL.UNSIGNED_SHORT, 'data'],
                 data: new Uint8Array(MOST + 6) },
             { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 0] },
-            { make: drawable({ client: true }) }, { host: 'glFlush' }, draw]);
+            { make: drawable({ client: true }) }, { host: 'glFlush' }, draw,
+            { ...draw, args: [GL.TRIANGLES, MOST / 2 + 3, GL.UNSIGNED_SHORT, 'data'],
+                data: new Uint8Array(MOST + 6) }]);
         assert.deepEqual(wrong, []);
         assert.equal(trapped, 3);
         assert.deepEqual(drawsLeft, {
             'glDrawElements: the ring full': { calls: 1, elements: 8190 },
             'glDrawElements: more indices than a record takes': { calls: 1,
                 elements: MOST / 2 + 3 },
-            'glDrawElements: an array in the program\'s memory': { calls: 1, elements: 8190 } });
+            'glDrawElements: an array in the program\'s memory': { calls: 1,
+                elements: MOST / 2 + 3 } });
     });
 
 test('a thread is shown no block a routine may not write: one with no ring, or on the host\'s way',

@@ -22,6 +22,15 @@ export function sentEarly(why){
     early.set(why, (early.get(why) ?? 0) + 1);
 }
 
+/** What a render pass of the OpenGL in Rust was ended by, in this thread: a pass more than a frame
+ * needs is found by its reason. @type {Map<string, number>} */
+const ended = new Map();
+
+/** An open pass ends. @param {string} why */
+export function passEnded(why){
+    ended.set(why, (ended.get(why) ?? 0) + 1);
+}
+
 /** Draws with an index past the end of the vertices bound, by the API's name, in this thread. Every
  * other device reads zeros there; Safari 26 leaves out each draw after it in the pass, with no
  * word (`tools/run/webkit-probe/index-order.html`, row d). @type {Map<string, number>} */
@@ -113,10 +122,11 @@ export function countWork(device){
     const describeWork = ()=>{
         const megabytes = (/** @type {number} */ which)=>(sums[which] / 2 ** 20).toFixed(1);
         return `${sums[PASSES]} passes, ${sums[SUBMITS]} submits, ${sums[WRITES]} writeBuffer of ${
-            megabytes(WRITTEN)} MB, ${sums[TEXTURES]} writeTexture, ${
-            sums[COPIES]} texel copies of ${megabytes(COPIED)} MB; sent before a frame's end: ${
-            describeCounts(early)}; draws with an index past their vertices: ${describeCounts(past)}; right and refused in Rust:`
-            + ` ${describeCounts(refused)}`;
+            megabytes(WRITTEN)} MB, ${sums[TEXTURES]} writeTexture, ${sums[COPIES]} texel copies of`
+            + ` ${megabytes(COPIED)} MB; sent before a frame's end: ${describeCounts(early)}${
+                ended.size === 0 ? '' : `; passes ended by: ${describeCounts(ended)}`}; draws with`
+            + ` an index past their vertices: ${describeCounts(past)}`
+            + `; right and refused in Rust: ${describeCounts(refused)}`;
     };
     return describeWork;
 }

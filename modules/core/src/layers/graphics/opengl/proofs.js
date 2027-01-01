@@ -102,6 +102,8 @@ export const PROOFS = {
     glVertexAttribPointerARB: by([0, 1, 2, 4], 64),
     glDrawArrays: by([0, ...DRAWN], 64, { signs: [1, 2] }),
     glDrawElements: by([0, 2, ...DRAWN], 64, { spread: 3, signs: [1] }),
+    // Judged as the glDrawElements it is.
+    glDrawElementsCopied: UNKNOWN,
     glDrawRangeElementsEXT: by([0, 4, ...DRAWN], 64, { signs: [3], ordered: [1, 2] }),
     // Of another target the block does not hold what is bound.
     glBufferDataARB: by([0, 3], 16, { signs: [1], store: 'given',

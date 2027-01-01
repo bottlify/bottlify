@@ -157,6 +157,9 @@ export function commandRefusals(report){
  * @typedef {Object} CommandEntry
  * @property {number} args
  * @property {number} [given]  how many of them the call has, where the record has more
+ * @property {boolean} [inner]  no call of a program's: another call's routine makes the record
+ * @property {'arrays' | 'elements'} [copies]  an OpenGL draw whose routine copies the program's
+ *     own arrays (`seam/gl-inguest.js`)
  * @property {number} [inline] trailing argument words read as the vector a pointer would name
  * @property {readonly number[]} [objects]
  * @property {number} [pointer]

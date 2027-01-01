@@ -17,10 +17,13 @@
  *     & Pick<import('../../win32/msvcrt/guest-code.js').Guest, 'pointerBytes' | 'teb'>} Guest
  */
 /** @typedef {import('../../win32/msvcrt/guest-code.js').u32} u32 */
+/** @typedef {import('../../win32/msvcrt/guest-code.js').ptr} ptr */
 
 /** `GL_BLOCK.ARRAYS` and `CLIENT_ARRAYS`. */
 const ARRAYS = 44;
 const CLIENT_ARRAYS = 48;
+/** `GL_BLOCK.ELEMENT_BUFFER`. */
+const ELEMENT_BUFFER = 36;
 /** `SHADOW.COMMANDS`, `COMMAND_BYTES` and `COMMAND_HEAD`. */
 const COMMANDS = 4;
 const COMMAND_BYTES = 8;
@@ -42,6 +45,16 @@ const GENERICS = 16;
 const SLOT = 47;
 /** A record's head and its five arguments (`COMMAND`). */
 const HEADER = 28;
+/** The same of glDrawElementsCopied, and where its indices begin. */
+const COPIED_SLOT = 49;
+const LIST = 24;
+/** The most it takes of each: a record's limit is the ring's own (`GL_RECORD_BYTES`). */
+const MOST_INDICES = 8192;
+const MOST_BYTES = 73728;
+/** An array's reach from its first vertex, far under where the sums would wrap. */
+const MOST_SPAN = 0x1000000;
+/** Arrays so near are one run. */
+const NEAR = 64;
 /** The most a run of vertices takes: two pages, each with a vertex in it. */
 const MOST = 4096;
 /** `TEB_GL_CONTEXT` and `TEB64_GL_CONTEXT`. */
@@ -179,6 +192,270 @@ export function glDrawArrays({ u8, u32, setU32, copyUp, compareExchange, teb, ho
     copyUp(record + HEADER, from, bytes);
     // The length last, by a locked instruction: a host that finds it finds the record whole.
     compareExchange(record + 4, 0, length);
+}
+
+/**
+ * void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices): indices and
+ * vertices both the program's, copied as they are at the call: its indices, then the runs of
+ * memory the vertices they name lie in, arrays near each other in one (`glDrawElementsCopied`).
+ * Warcraft 3 draws some 250 times a frame so, over arrays it writes again for the next.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} mode @param {u32} count @param {u32} type
+ * @param {ptr} indices
+ * @returns {void | number}
+ */
+export function glDrawElements({ u8, u16, u32, setU32, copyUp, compareExchange, teb, host,
+    pointerBytes }, mode, count, type, indices)
+{
+    const context = u32(teb() + (pointerBytes === 8 ? TEB64_CONTEXT : TEB_CONTEXT));
+    if (context === 0)
+    {
+        return host();
+    }
+    const client = (u32(context + ARRAYS) & u32(context + CLIENT_ARRAYS)) >>> 0;
+    if (client === 0 || (u32(context + ARRAYS) & 1) === 0 || client >>> GENERICS !== 0
+        || u32(context + ELEMENT_BUFFER) !== 0 || indices === 0 || count === 0
+        || count > MOST_INDICES)
+    {
+        return host();
+    }
+    /** @type {u32} */
+    let least = 0xffffffff;
+    /** @type {u32} */
+    let most = 0;
+    /** @type {u32} */
+    let listed = count;
+    /** @type {u32} */
+    let at = 0;
+    if (type === 0x1403)
+    {
+        listed = count << 1 >>> 0;
+        for (; at < listed; at = (at + 2) >>> 0)
+        {
+            const index = u16(indices + at) >>> 0;
+            if (index < least)
+            {
+                least = index;
+            }
+            if (index > most)
+            {
+                most = index;
+            }
+        }
+    }
+    else if (type === 0x1405)
+    {
+        listed = count << 2 >>> 0;
+        for (; at < listed; at = (at + 4) >>> 0)
+        {
+            const index = u32(indices + at);
+            if (index < least)
+            {
+                least = index;
+            }
+            if (index > most)
+            {
+                most = index;
+            }
+        }
+    }
+    else if (type === 0x1401)
+    {
+        for (; at < listed; at = (at + 1) >>> 0)
+        {
+            const index = u8(indices + at) >>> 0;
+            if (index < least)
+            {
+                least = index;
+            }
+            if (index > most)
+            {
+                most = index;
+            }
+        }
+    }
+    else
+    {
+        return host();
+    }
+    if (most > 0xffff)
+    {
+        return host();
+    }
+    const list = ((listed + 3) & -4) >>> 0;
+    /** @type {u32} */
+    let runs = 0;
+    /** @type {u32} */
+    let bytes = 0;
+    /** @type {u32} */
+    let touched = 0;
+    /** @type {u32} */
+    let entry = 0;
+    /** @type {u32} */
+    let into = 0;
+    // Once to measure and to touch every page, before a record is begun; once to copy.
+    for (let pass = 0; pass < 2; pass++)
+    {
+        if (pass === 1)
+        {
+            const length = (LIST + list + 4 + (runs << 3) + bytes) >>> 0;
+            const head = u32(context + COMMAND_HEAD);
+            if (touched === 0xffffffff || length > MOST_BYTES
+                || (head + length) >>> 0 > u32(context + COMMAND_BYTES)
+                || compareExchange(context + COMMAND_HEAD, head, (head + length) >>> 0) !== head)
+            {
+                return host();
+            }
+            const record = (u32(context + COMMANDS) + head) >>> 0;
+            setU32(record, COPIED_SLOT);
+            setU32(record + 8, mode);
+            setU32(record + 12, count);
+            setU32(record + 16, type);
+            setU32(record + 20, list);
+            copyUp(record + LIST, indices, listed);
+            entry = (record + LIST + list) >>> 0;
+            setU32(entry, runs);
+            into = (entry + 4 + (runs << 3)) >>> 0;
+            entry = (entry + 4) >>> 0;
+        }
+        /** @type {u32} */
+        let from = 0;
+        /** @type {u32} */
+        let end = 0;
+        /** @type {u32} */
+        let safe = 0;
+        for (let array = 0; array <= GENERICS; array++)
+        {
+            /** @type {u32} */
+            let start = 0;
+            /** @type {u32} */
+            let stop = 0;
+            /** @type {u32} */
+            let read = 0;
+            if (array < GENERICS && (client >>> array & 1) !== 0)
+            {
+                const words = (context + POINTERS + array * POINTER_BYTES) >>> 0;
+                const kind = u32(words);
+                if (kind === 0 || u32(words + POINTER_BUFFER) !== 0)
+                {
+                    return host();
+                }
+                let typed = (words + 8) >>> 0;
+                /** @type {u32} */
+                let size = 3;
+                if (kind === KIND_NORMAL)
+                {
+                    typed = (words + 4) >>> 0;
+                }
+                else
+                {
+                    if (kind === KIND_GENERIC)
+                    {
+                        typed = (words + 12) >>> 0;
+                    }
+                    size = u32(typed - 4);
+                }
+                const of = u32(typed);
+                if (size > 4)
+                {
+                    return host();
+                }
+                if (of === 0x1406 || of === 0x1404 || of === 0x1405)
+                {
+                    size = size << 2 >>> 0;
+                }
+                else if (of === 0x1402 || of === 0x1403)
+                {
+                    size = size << 1 >>> 0;
+                }
+                else if (of !== 0x1400 && of !== 0x1401)
+                {
+                    return host();
+                }
+                const last = (typed + (kind === KIND_GENERIC ? 8 : 4)) >>> 0;
+                let stride = u32(last);
+                const address = u32(last + 4);
+                if (stride === 0)
+                {
+                    stride = size;
+                }
+                if (address === 0 || stride > MOST
+                    || Math.imul(most + 1, stride) >>> 0 > MOST_SPAN)
+                {
+                    return host();
+                }
+                start = (address + Math.imul(least, stride)) >>> 0;
+                read = (address + Math.imul(most, stride) + size) >>> 0;
+                stop = (address + Math.imul(most + 1, stride)) >>> 0;
+                if (stop < address || read < address)
+                {
+                    return host();
+                }
+                if (stop < read)
+                {
+                    stop = read;
+                }
+                // What is past the last vertex may lie in a page that is not there.
+                if (((stop - 1) ^ (read - 1)) >>> 12 === 0)
+                {
+                    read = stop;
+                }
+            }
+            if (stop !== 0 && end !== 0 && start <= (end + NEAR) >>> 0
+                && from <= (stop + NEAR) >>> 0)
+            {
+                if (start < from)
+                {
+                    from = start;
+                }
+                if (stop > end)
+                {
+                    end = stop;
+                }
+                if (read > safe)
+                {
+                    safe = read;
+                }
+            }
+            else if (stop !== 0 || array === GENERICS)
+            {
+                if (end !== 0)
+                {
+                    if (pass === 0)
+                    {
+                        // Before a page of it is touched: an index that restarts a primitive
+                        // names a vertex far past them all.
+                        if ((end - from) >>> 0 > MOST_BYTES)
+                        {
+                            return host();
+                        }
+                        for (let page = from; page < safe; page = (page + 4096) >>> 0)
+                        {
+                            touched = (touched + u8(page)) >>> 0;
+                        }
+                        touched = (touched + u8(safe - 1)) >>> 0;
+                        runs = (runs + 1) >>> 0;
+                        bytes = (bytes + ((end - from + 3) & -4)) >>> 0;
+                    }
+                    else
+                    {
+                        setU32(entry, from);
+                        setU32(entry + 4, (end - from) >>> 0);
+                        copyUp(into, from, (safe - from) >>> 0);
+                        entry = (entry + 8) >>> 0;
+                        into = (into + ((end - from + 3) & -4)) >>> 0;
+                    }
+                }
+                from = start;
+                end = stop;
+                safe = read;
+            }
+        }
+    }
+    const length = (LIST + list + 4 + (runs << 3) + bytes) >>> 0;
+    // The record's length last, as above: what was copied ends where it does.
+    compareExchange(into - length + 4, 0, length);
 }
 
 /**

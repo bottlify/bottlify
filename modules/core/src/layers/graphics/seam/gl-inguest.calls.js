@@ -19,6 +19,17 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u8', 'u32', 'setU32', 'copyUp', 'compareExchange', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
+    glDrawElements: {
+        convention: 'stdcall',
+        sig: 'void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)',
+        params: ['u32', 'u32', 'u32', 'ptr'],
+        returns: 'void',
+        uses: [
+            'u8', 'u16', 'u32', 'setU32', 'copyUp', 'compareExchange', 'teb', 'host',
+            'pointerBytes',
+        ],
+        wide: true,
+    },
     glGetError: {
         convention: 'stdcall',
         sig: 'GLenum glGetError()',

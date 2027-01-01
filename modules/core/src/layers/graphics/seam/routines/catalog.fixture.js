@@ -35,7 +35,7 @@ import {
 import { COMMANDS as D3D9_COMMANDS, commandSlot as d3d9Slot } from '../../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../../d3d8/commands.js';
 import { D3D7_COMMANDS } from '../../d3d7/commands.js';
-import { GL_COMMANDS } from '../../opengl/commands.js';
+import { GL_CALLS } from '../../opengl/commands.js';
 
 /** Where every routine is built, and the trap its slow way jumps to. */
 export const ROUTINE_AT = 0x20000;
@@ -119,7 +119,7 @@ function allFor(width){
     commands('Direct3D 7', D3D7_COMMANDS.COMMANDS, D3D7_COMMANDS.commandSlot);
     // OpenGL's are functions, their arguments laid by their own types (`gl-command.js`); what
     // one goes on to is the compiler's, and held to its rules.
-    for (const name of Object.keys(GL_COMMANDS.COMMANDS))
+    for (const name of GL_CALLS)
     {
         routines.push({ name: `OpenGL ${name}`, command: true,
             code: laidCode(AT, TRAP, name, width.bits) });

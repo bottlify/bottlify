@@ -1371,10 +1371,10 @@ pub const OUTPUTS: usize = SKIPPED + 1;
 pub(super) const ONLY: usize = OUTPUTS + 1;
 const _: () = assert!(ONLY < HIGH_UNITS);
 // What the pass draws into: four colours, and the depth and stencil.
-const ATTACHED: usize = ONLY + 1;
+const ATTACHED: usize = raster::BOXES + raster::EXTRA_WORDS;
 /// Whether the pass holds its depth to be read alone, as a draw samples it.
 const READS: usize = ATTACHED + 5;
-const _: () = assert!(READS < assembly::FOG_INPUT);
+const _: () = assert!(READS < HIGH_UNITS);
 
 // A texture a draw samples that its pass draws into: GL has it undefined, and
 // WebGPU refuses the pass. None of it is read, but the depth of a draw that

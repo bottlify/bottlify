@@ -7,18 +7,25 @@
 /**
  * The gate of the run queue: whole schedulers over the queue that is kept and over the one that
  * walks every thread (`run-queue.before.fixture.js`), run on the same seeded programs, choose
- * the same threads, on the same executors, and report the same. And a turn's cost: what it
+ * the same threads, on the same executors, and report the same. So do they over the queue in Rust
+ * with its choice (`sched-rust/lib.rs`), in a memory of either width. And a turn's cost: what it
  * reads does not grow with the threads a program has made.
  */
 
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
 import { random } from '../../../../../cork/src/testing/sequences.js';
 import { SlotRecord } from '../../../system/slot-rows.js';
 import { oneExecutorCpu, scheduled } from './cpu.fixture.js';
 import { createRunQueue } from './run-queue.js';
 import { createWalkedQueue } from './run-queue.before.fixture.js';
 import { runProgram } from './run-programs.fixture.js';
+import { SCHED_32, SCHED_64, SOURCE_SHA256 } from './sched-kernel.bytes.js';
+import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
+import { rustChoice, rustQueueOver } from './sched-queue.fixture.js';
+import { processBytes } from '../../../system/byte-range.js';
+import { testRun } from '../../../system/byte-run.fixture.js';
 import { createSwitcher } from './switch.js';
 import { ThreadState } from './thread-state.js';
 
@@ -26,51 +33,84 @@ const SEEDS = 40;
 /** And on, while something the programs are to come to has not been met. */
 const MOST_SEEDS = 400;
 
-for (const executors of [1, 2, 3])
+/** A run with more addresses than 32 bits tell: its memory is of 64-bit ones. */
+const far = await createMemory({ memory: { hot: 16 << 20, reserve: 5 * 2 ** 30 } });
+const farRun = processBytes(far);
+after(()=>{
+    farRun.scope.close();
+    far.close();
+});
+const inRust = (/** @type {any} */ run)=>(
+    { run, runQueue: rustQueueOver(run), turnChoice: rustChoice });
+/** The queues held to the one that walks. */
+const KEPT = { kept: { run: testRun, runQueue: createRunQueue }, 'in Rust': inRust(testRun),
+    'in Rust, by 64-bit addresses,': inRust(farRun) };
+
+for (const [[which, parts], executors, timed] of Object.entries(KEPT).flatMap(queue=>
+    [1, 2, 3].flatMap(count=>[false, true].map(one=>
+        /** @type {[[string, object], number, boolean]} */ ([queue, count, one])))))
 {
-    for (const timed of [false, true])
-    {
-        test(`a queue kept answers as one walked, executors: ${executors}, quanta ${
-            timed ? 'of host time' : 'of instructions'}`, ()=>{
-            /** What the programs came to: a gate is of what they reached. @type {Record<string, number>} */
-            const reached = { elsewhere: 0, stopped: 0, boosts: 0, late: 0, continued: 0,
-                end: 0, mask: 0, resume: 0, host: 0, make: 0,
-                ...timed && { used: 0, waited: 0, replaced: 0 } };
-            const missing = ()=>Object.entries(reached).filter(([what, count])=>count === 0
+    test(`a queue ${which} answers as one walked, executors: ${executors}, quanta ${
+        timed ? 'of host time' : 'of instructions'}`, ()=>{
+        /** What the programs came to: a gate is of what they reached. @type {Record<string, number>} */
+        const reached = { elsewhere: 0, stopped: 0, boosts: 0, late: 0, continued: 0,
+            end: 0, mask: 0, resume: 0, host: 0, make: 0,
+            ...timed && { used: 0, waited: 0, replaced: 0 } };
+        const missing = ()=>Object.entries(reached).filter(([what, count])=>count === 0
                 && (what !== 'elsewhere' || executors > 1)).map(([what])=>what);
-            for (let seed = 1; seed <= SEEDS || missing().length > 0 && seed <= MOST_SEEDS; seed++)
+        for (let seed = 1; seed <= SEEDS || missing().length > 0 && seed <= MOST_SEEDS; seed++)
+        {
+            const how = { executors, timed, ends: seed % 2 === 0 };
+            const kept = runProgram(options=>scheduled(
+                { ...options, ...parts }), random(seed), how);
+            const walked = runProgram(options=>scheduled(
+                { ...options, run: testRun, runQueue: createWalkedQueue }), random(seed), how);
+            for (let at = 0; at < walked.picks.length; at++)
             {
-                const how = { executors, timed, ends: seed % 2 === 0 };
-                const kept = runProgram(scheduled, random(seed), how);
-                const walked = runProgram(options=>scheduled(
-                    { ...options, runQueue: createWalkedQueue }), random(seed), how);
-                for (let at = 0; at < walked.picks.length; at++)
-                {
-                    assert.equal(kept.picks[at], walked.picks[at], `seed ${seed}, pick ${at}`);
-                }
-                assert.equal(kept.picks.length, walked.picks.length);
-                const [report, before] = [kept, walked].map(({ sched })=>sched.diagnostics());
-                assert.deepEqual(report, before, `seed ${seed}: the report`);
-                reached.elsewhere += kept.picks.filter(pick=>/^e[12]/.test(pick)).length;
-                reached.stopped += kept.picks.filter(pick=>pick === 'stopped').length;
-                reached.boosts += report.boosts;
-                for (const end of timed ? ['used', 'waited', 'replaced'] : [])
-                {
-                    reached[end] += report.raises[end];
-                }
-                for (const what of ['late', 'continued'])
-                {
-                    reached[what] += report.hostTurns[what];
-                }
-                for (const what of ['end', 'mask', 'resume', 'host', 'make'])
-                {
-                    reached[what] += kept.did[what] ?? 0;
-                }
+                assert.equal(kept.picks[at], walked.picks[at], `seed ${seed}, pick ${at}`);
             }
-            assert.deepEqual(missing(), [], 'never met');
-        });
-    }
+            assert.equal(kept.picks.length, walked.picks.length);
+            const [report, before] = [kept, walked].map(({ sched })=>sched.diagnostics());
+            assert.deepEqual(report, before, `seed ${seed}: the report`);
+            kept.sched.dispose();
+            walked.sched.dispose();
+            reached.elsewhere += kept.picks.filter(pick=>/^e[12]/.test(pick)).length;
+            reached.stopped += kept.picks.filter(pick=>pick === 'stopped').length;
+            reached.boosts += report.boosts;
+            for (const end of timed ? ['used', 'waited', 'replaced'] : [])
+            {
+                reached[end] += report.raises[end];
+            }
+            for (const what of ['late', 'continued'])
+            {
+                reached[what] += report.hostTurns[what];
+            }
+            for (const what of ['end', 'mask', 'resume', 'host', 'make'])
+            {
+                reached[what] += kept.did[what] ?? 0;
+            }
+        }
+        assert.deepEqual(missing(), [], 'never met');
+    });
 }
+
+test('each width of memory takes its own build', ()=>{
+    for (const [{ memory }, bytes, other] of /** @type {const} */ ([
+        [testRun, SCHED_32, SCHED_64], [farRun, SCHED_64, SCHED_32]]))
+    {
+        const link = (/** @type {any} */ of, /** @type {any} */ zero)=>new WebAssembly.Instance(
+            new WebAssembly.Module(of), { env: { memory, __memory_base: zero,
+                __table_base: zero } });
+        const zeros = bytes === SCHED_64 ? [0n, 0] : [0, 0n];
+        link(bytes, zeros[0]);
+        assert.throws(()=>link(other, zeros[1]), WebAssembly.LinkError);
+    }
+});
+
+test('the module in Rust is of its source', ()=>{
+    assert.equal(SOURCE_SHA256, sourceDigest(PARTS.sched),
+        'run `node modules/core/scripts/build-rust-bytes.mjs`');
+});
 
 /** Threads of a queue alone, ready, none back from a wait. @param {string} names */
 function queued(names){

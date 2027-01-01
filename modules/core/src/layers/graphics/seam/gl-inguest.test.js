@@ -18,7 +18,7 @@ import { COMPILED } from './gl-inguest.calls.js';
 import * as sources from './gl-inguest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { COMMAND, GL_BLOCK, GL_DOUBT, GL_NO_ERROR_KEPT, GL_POINTERS,
-    SHADOW } from './block.js';
+    GL_RECORD_BYTES, SHADOW } from './block.js';
 import { TEB64_GL_CONTEXT, TEB_GL_CONTEXT } from './routines/assemble.js';
 import { GL_COMMANDS } from '../opengl/commands.js';
 import { GL } from '../opengl/constants.js';
@@ -42,6 +42,10 @@ test('the offsets the guest code reads are the block\'s', async()=>{
         DOUBT: GL_DOUBT.CALL, PRIMITIVE: GL_BLOCK.PRIMITIVE, NO_ERROR_KEPT: GL_NO_ERROR_KEPT,
         SLOT: GL_COMMANDS.commandSlot('glDrawArrays'),
         HEADER: COMMAND.ARGS + 4 * GL_COMMANDS.COMMANDS.glDrawArrays.args,
+        ELEMENT_BUFFER: GL_BLOCK.ELEMENT_BUFFER,
+        COPIED_SLOT: GL_COMMANDS.commandSlot('glDrawElementsCopied'),
+        LIST: COMMAND.ARGS + 4 * GL_COMMANDS.COMMANDS.glDrawElementsCopied.args,
+        MOST_BYTES: GL_RECORD_BYTES,
         TEB_CONTEXT: TEB_GL_CONTEXT, TEB64_CONTEXT: TEB64_GL_CONTEXT };
     for (const [name, value] of Object.entries(expected))
     {
@@ -114,6 +118,37 @@ test('glDrawArrays in the guest writes the record its JavaScript writes, or leav
     }
     assert.ok(taken.near > 200 && taken.near < 700, `${taken.near} of 750 taken`);
     assert.ok(taken.any > 20 && taken.any < 500, `${taken.any} of 750 taken`);
+});
+
+test('glDrawElements in the guest writes its JavaScript\'s record, or leaves the draw', ()=>{
+    const next = random(53);
+    const INDICES = DATA + 0x10000;
+    const taken = { near: 0, any: 0 };
+    for (let round = 0; round < 1500; round++)
+    {
+        const plain = round % 2 === 0;
+        const type = next() % 40 === 0 ? 0x1402 : [0x1401, 0x1403, 0x1403, 0x1405][next() % 4];
+        const width = type === 0x1401 ? 1 : type === 0x1405 ? 4 : 2;
+        const count = next() % 20 === 0 ? pickCount(next) : 3 + next() % 200;
+        const reach = plain ? 40 : 1 + next() % 300;
+        const list = new Uint8Array(0x8000);
+        for (let k = 0; k < 400; k++)
+        {
+            const index = next() % 400 === 0 ? 0xffffffff : next() % reach;
+            list.set([index & 255, index >>> 8 & 255, index >>> 16 & 255, index >>> 24]
+                .slice(0, width), k * width);
+        }
+        const memory = memoryOf(next, plain);
+        new DataView(memory[1][1].buffer).setUint32(GL_BLOCK.ELEMENT_BUFFER,
+            next() % 20 === 0 ? 3 : 0, true);
+        const input = { teb: TEB, stack: [next() % 10, count, type,
+            next() % 40 === 0 ? 0 : INDICES], memory: /** @type {[number, Uint8Array][]} */ ([...memory, [INDICES, list]]) };
+        same('glDrawElements', input, HANDED);
+        const { handedOver } = sameAt64('glDrawElements', input, HANDED);
+        taken[plain ? 'near' : 'any'] += handedOver ? 0 : 1;
+    }
+    assert.ok(taken.near > 200 && taken.near < 700, `${taken.near} of 750 taken`);
+    assert.ok(taken.any > 20 && taken.any < 600, `${taken.any} of 750 taken`);
 });
 
 /** A count at an edge. @param {() => number} next */
