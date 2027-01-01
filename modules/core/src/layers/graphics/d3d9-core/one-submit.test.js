@@ -892,6 +892,9 @@ test('a draw has a shader that discards only while the alpha test is on and can 
             call.op === 'draw' && seen.push(bound);
         }
         assert.deepEqual(seen, [false, false, true, false, true, false]);
+        const stage = shaded ? 'ps_main' : 'shade';
+        assert.ok(spentLine().includes(`{"${stage}":[4],"${stage} discard":[2]}`),
+            spentLine());
         assert.deepEqual(gpu.errors, []);
         probe.destroy();
     }
@@ -933,7 +936,8 @@ test('a depth bias is the pipeline\'s, a step at least, and no shader writes dep
             assert.deepEqual(made.map(one=>[one.depthStencil.depthBias,
                 one.depthStencil.depthBiasSlopeScale]), cases.map(one=>[one[column], one[1]]));
             assert.ok(made.every(one=>!one.fragment.module.descriptor.code.includes('frag_depth')));
-            assert.match(spentLine(), /tested late: 0 draws with a discard, 0 with a depth/);
+            assert.ok(spentLine().includes(`pixel stages: {"${
+                shaded ? 'ps_main' : 'shade'}":[${cases.length}]}`), spentLine());
             assert.deepEqual(gpu.errors, []);
             probe.destroy();
         }

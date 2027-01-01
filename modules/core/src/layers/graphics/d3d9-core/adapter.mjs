@@ -297,16 +297,19 @@ export function createProbeSync(device, compiledModule, width, height,
         }
     }
     const drawState = passState(stats);
-    /** Draws by what their shader does to early depth, as `late` of it says. */
-    const late = [0, 0, 0, 0];
+    /**
+     * Draws by what shades a pixel of them: the program's shader or an entry of the fixed
+     * stages', and what has the GPU test depth after it.
+     *
+     * @type {Record<string, number[]>}
+     */
+    const shades = {};
     const held = ()=>{
         const [draws, software, own, past] =
             new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
         return `${images.held()}; vertex shaders: ${draws} draws, ${software} in software, ${
             Math.round(own / draws)} B of constants each and ${Math.round(past / draws)} past c255,`
-            + ` written up to c${core.highest_written()}; depth tested late: ${
-                late[1] + late[3]} draws with a discard, ${
-                late[2] + late[3]} with a depth of their own, of ${stats.draws}`;
+            + ` written up to c${core.highest_written()}; pixel stages: ${JSON.stringify(shades)}`;
     };
     HELD.add(held);
     const queries = queryAdapter(device, options);
@@ -861,6 +864,8 @@ export function createProbeSync(device, compiledModule, width, height,
         const counted = bias && Math.sign(bias) * steps;
         const began = performance.now();
         const pixels = nativeShader(ps ?? extended, flat, clip, tested);
+        const entry = which || (ps ? 'ps_main' : !vs ? 'shade'
+            : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
         const built = device.createRenderPipeline({
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
             vertex: { module: nativeShader(vs ?? extended, flat, clip), entryPoint, buffers,
@@ -869,8 +874,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 stripIndexFormat: format[key >> 2 & 3],
                 cullMode: face[key >> 5 & 3] },
             fragment: { module: pixels,
-                entryPoint: which || (ps ? 'ps_main' : !vs ? 'shade'
-                    : variantInfo?.fog ? 'diffuseFog' : 'diffuse'),
+                entryPoint: entry,
                 targets: targets.colors.map(
                     (/** @type {any} */ t, /** @type {number} */ i)=>t && ({ format: t.gpu.format,
                         writeMask: !(outputs & (1 << i)) ? 0
@@ -887,7 +891,8 @@ export function createProbeSync(device, compiledModule, width, height,
                 stencilWriteMask } : undefined,
         });
         spend(PIPELINES, began);
-        built.late = pixels.late ?? 0;
+        const shade = [entry, key & 0x40000000 && 'chain', pixels.late].filter(Boolean).join(' ');
+        built.shade = shades[shade] ??= [0];
         cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
             targets: targets.signature,
             stencil, bias, clamp, separate, ccw, masks, tested,
@@ -1657,7 +1662,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const drawn = pipeline(key, stride, specialized?.shared ?? vertexModule?.shared,
             fragment, specialized, sampled, targets, at);
         drawState.setPipeline(drawn);
-        late[drawn.late]++;
+        drawn.shade[0]++;
         const alphaBlend = state[at + 105];
         if ((key >> 16 & 255) && ((key >> 16 & 15) >= 14 || (key >> 20 & 15) >= 14
             || (alphaBlend & 65536 && ((alphaBlend & 15) >= 14 || (alphaBlend >> 4 & 15) >= 14))))
@@ -1985,9 +1990,9 @@ export function createProbeSync(device, compiledModule, width, height,
         else
         {
             shader = device.createShaderModule({ code: shared.code });
-            // What has the GPU test depth after it: a discard, 1, and a depth of its own, 2.
+            // Either has the GPU test depth after it.
             const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
-            shader.late = Number(said.includes('discard;')) | (said.includes('frag_depth') ? 2 : 0);
+            shader.late = ['discard', 'frag_depth'].filter(word=>said.includes(word)).join(' ');
             stats.shaderCreates++;
             if (native.size === capacityLimit)
             {
