@@ -1657,6 +1657,15 @@
    "tests": []
   },
   {
+   "path": "tools/gates/d3d10-core-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the Direct3D 10 core in Rust draw a triangle on a real device, from its bytecode to its pixels?",
+   "command": "npm run cdp:d3d10",
+   "tests": []
+  },
+  {
    "path": "tools/gates/past-run-gate.mjs",
    "category": "gates",
    "kind": "gate",

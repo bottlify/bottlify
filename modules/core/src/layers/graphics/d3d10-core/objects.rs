@@ -1,0 +1,328 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+//! The objects a program makes, by the numbers it knows them by. A state is Direct3D's own
+//! structure, read as the program wrote it.
+use crate::pipeline::{Blend, Depth, Element, Face, Raster};
+use crate::shader::{ConstantBuffer, Sampler, Shader, Texture};
+use crate::table::{Address, Compare, Filter, Format, Number, Sampled, ViewDimension, Words, NONE};
+use crate::dxbc::{system, Container, Stage};
+use crate::wire::Request;
+use crate::{dxbc, table, translate};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+/// A program, and what of it a draw looks at. Its text is made where a pipeline is, and is not
+/// kept.
+pub struct Program {
+    pub bytes: Box<[u8]>,
+    pub textures: Vec<Texture>,
+    pub samplers: Vec<Sampler>,
+    pub buffers: Vec<ConstantBuffer>,
+    /// Writes through views, which only the other way draws yet.
+    pub writes: bool,
+    /// What a stage before the rasterizer writes: a position, a layer, a viewport.
+    pub positioned: bool,
+    pub layered: bool,
+    pub routed: bool,
+}
+
+pub struct OwnElement {
+    pub semantic: Box<[u8]>,
+    /// Of an empty name.
+    pub element: Element<'static>,
+}
+pub struct Layout {
+    pub elements: Vec<OwnElement>,
+    /// The slots they are in, each once.
+    pub slots: Vec<u32>,
+}
+
+pub struct Blending {
+    pub alpha_to_coverage: bool,
+    pub targets: [Blend; 8],
+}
+
+pub struct SamplerState {
+    pub words: [u32; 13],
+    /// Made as first bound: as it says, and at the nearest texel.
+    pub made: [Number; 2],
+}
+
+/// Where in the frame's uniforms a constant buffer's bytes were last laid.
+#[derive(Clone, Copy, Default)]
+pub struct Laid {
+    /// None is zero.
+    pub frame: u32,
+    pub bytes: u32,
+    pub page: Number,
+    pub offset: u32,
+}
+
+pub struct Buffer {
+    pub size: u32,
+    pub indices: bool,
+    /// None of a constant buffer, whose bytes are laid at each draw from `kept`.
+    pub gpu: Number,
+    /// The bytes the GPU's has.
+    pub room: u32,
+    pub kept: Vec<u8>,
+    pub constant: bool,
+    pub laid: Laid,
+    /// The last frame whose commands read it or wrote into it.
+    pub touched: u32,
+}
+
+/// Subresources of a texture: the first and how many, of its levels and of its layers.
+#[derive(Clone, Copy)]
+pub struct Range {
+    pub texture: u32,
+    pub levels: (u32, u32),
+    pub layers: (u32, u32),
+}
+impl Range {
+    pub fn meets(&self, other: &Self) -> bool {
+        let meet = |a: (u32, u32), b: (u32, u32)| a.0 < b.0 + b.1 && b.0 < a.0 + a.1;
+        self.texture == other.texture && meet(self.levels, other.levels)
+            && meet(self.layers, other.layers)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct View {
+    pub image: Number,
+    pub sampled: Sampled,
+    pub shape: ViewDimension,
+    pub multisampled: bool,
+    pub stencil: bool,
+    pub of: Range,
+}
+
+pub const READ_ONLY_DEPTH: u32 = 1;
+pub const READ_ONLY_STENCIL: u32 = 2;
+
+#[derive(Clone, Copy)]
+pub struct Target {
+    pub image: Number,
+    pub format: Format,
+    pub width: u32,
+    pub height: u32,
+    pub samples: u32,
+    /// The channels it has.
+    pub mask: u32,
+    pub of: Range,
+    pub read_only: u32,
+}
+impl Target {
+    /// The subresource drawn into. Two views of one agree by it.
+    pub fn key(&self) -> [u32; 3] {
+        [self.of.texture, self.of.levels.0, self.of.layers.0]
+    }
+    pub fn has_stencil(&self) -> bool {
+        Format::NAMES[self.format as usize].ends_with("stencil8")
+    }
+}
+
+pub enum Object {
+    None,
+    Program(Program),
+    Layout(Layout),
+    Blending(Blending),
+    Depth(Depth),
+    Raster(Raster, bool),
+    Sampler(SamplerState),
+    Buffer(Buffer),
+    View(View),
+    Target(Target),
+}
+
+/// What `make` is asked for, by its place: `OBJECT` of `drawing.mjs`.
+const PROGRAM: u32 = 1;
+const LAYOUT: u32 = 2;
+const BLENDING: u32 = 3;
+const DEPTH: u32 = 4;
+const RASTER: u32 = 5;
+const SAMPLER: u32 = 6;
+const BUFFER: u32 = 7;
+const VIEW: u32 = 8;
+const TARGET: u32 = 9;
+
+/// D3D10_BIND_FLAG.
+const BIND_INDEX: u32 = 2;
+const BIND_CONSTANT: u32 = 4;
+/// D3D10_FILTER: linear between two levels, as enlarged and as reduced; anisotropic; a comparison.
+const LINEAR_MIP: u32 = 1;
+const LINEAR_MAG: u32 = 4;
+const LINEAR_MIN: u32 = 0x10;
+const ANISOTROPIC: u32 = 0x40;
+const COMPARISON: u32 = 0x80;
+const TEXT_1BIT: u32 = 0x8000_0000;
+
+fn program(bytes: &[u8]) -> Option<Program> {
+    let container = dxbc::read(bytes)?;
+    let shader = translated(&container, &crate::shader::Options::default())?;
+    let writes = |value| container.outputs.iter().any(|one| one.system == value);
+    Some(Program {
+        textures: shader.textures.clone(),
+        samplers: shader.samplers.clone(),
+        buffers: shader.buffers.clone(),
+        writes: !shader.uavs.is_empty(),
+        positioned: container.stage == Stage::Pixel || writes(system::POSITION),
+        layered: writes(system::TARGET_LAYER),
+        routed: writes(system::VIEWPORT),
+        bytes: bytes.into(),
+    })
+}
+pub fn translated<'a>(container: &Container<'a>, options: &crate::shader::Options<'a>)
+    -> Option<Shader<'a>>
+{
+    translate::translate(container, &container.tokens, options).ok()
+}
+
+fn blending(request: &mut Request) -> Blending {
+    let alpha_to_coverage = request.flag();
+    let independent = request.flag();
+    let mut targets = core::array::from_fn(|_| {
+        let enabled = request.flag();
+        let [from, to, operation] = request.some();
+        let [from_alpha, to_alpha, operation_alpha] = request.some();
+        Blend { enabled, colour: [operation, from, to],
+            alpha: [operation_alpha, from_alpha, to_alpha], mask: request.word() & 15 }
+    });
+    if !independent {
+        targets = [targets[0]; 8];
+    }
+    Blending { alpha_to_coverage, targets }
+}
+
+fn depth(request: &mut Request) -> Depth {
+    let [enabled, writes, compare, stencil, masks] = request.some();
+    let mut face = || {
+        let [fail, depth_fail, pass, compare] = request.some();
+        Face { compare, fail, depth_fail, pass }
+    };
+    Depth { enabled: enabled != 0, writes: writes != 0, compare, stencil: stencil != 0,
+        read_mask: masks & 255, write_mask: masks >> 8 & 255, faces: [face(), face()] }
+}
+
+fn raster(request: &mut Request) -> Object {
+    let [fill, cull, counter_clockwise, bias, clamp, slope, clips, scissors] = request.some();
+    Object::Raster(Raster { fill, cull, counter_clockwise: counter_clockwise != 0,
+        bias: bias as i32, clamp, slope, clips_depth: clips != 0 }, scissors != 0)
+}
+
+fn layout(request: &mut Request) -> Layout {
+    let elements = request.list(|request| {
+        let semantic = request.bytes().into();
+        let [index, format, slot, offset, instanced, rate] = request.some();
+        OwnElement { semantic, element: Element { semantic: b"", index, format, slot, offset,
+            instanced: instanced != 0, rate } }
+    });
+    let mut slots: Vec<u32> = elements.iter().map(|one| one.element.slot).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    Layout { elements, slots }
+}
+
+/// A subresource range's words: the texture, its levels, its layers.
+fn range(request: &mut Request) -> Range {
+    let [texture, level, levels, layer, layers] = request.some();
+    Range { texture, levels: (level, levels), layers: (layer, layers) }
+}
+
+/// An object of a description, or none of a program that is damaged or a word no side writes.
+pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
+    Some(match kind {
+        PROGRAM => Object::Program(program(request.bytes())?),
+        LAYOUT => Object::Layout(layout(request)),
+        BLENDING => Object::Blending(blending(request)),
+        DEPTH => Object::Depth(depth(request)),
+        RASTER => raster(request),
+        SAMPLER => Object::Sampler(SamplerState { words: request.some(), made: [NONE; 2] }),
+        BUFFER => {
+            let [size, _, bind] = request.some();
+            let constant = bind & BIND_CONSTANT != 0;
+            let room = size.next_multiple_of(4).max(4);
+            Object::Buffer(Buffer { size, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
+                kept: if constant { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
+                laid: Laid::default(), touched: 0 })
+        }
+        VIEW => Object::View(View {
+            image: request.word(),
+            sampled: Sampled::at(request.word())?,
+            shape: ViewDimension::at(request.word())?,
+            multisampled: request.flag(),
+            stencil: request.flag(),
+            of: range(request),
+        }),
+        TARGET => Object::Target(Target {
+            image: request.word(),
+            format: Format::at(request.word())?,
+            width: request.word(),
+            height: request.word(),
+            samples: request.word(),
+            mask: request.word(),
+            of: range(request),
+            read_only: request.word(),
+        }),
+        _ => return None,
+    })
+}
+
+impl SamplerState {
+    pub fn compares(&self) -> bool {
+        self.words[0] & COMPARISON != 0
+    }
+    /// The level it adds to every one sampled: a float's bits.
+    pub fn bias(&self) -> u32 {
+        self.words[4]
+    }
+    /// What it is drawn otherwise than asked as, if anything.
+    pub fn departure(&self, nearest: bool) -> Option<&'static str> {
+        let filters = self.words[0] & (LINEAR_MIP | LINEAR_MAG | LINEAR_MIN | ANISOTROPIC) != 0;
+        if self.words[0] == TEXT_1BIT {
+            Some("a text-filtering sampler is used as a point sampler")
+        } else if nearest && filters {
+            Some("a depth texture read through a filtering sampler is read at its nearest texel: \
+                WebGPU filters depth only when it compares it")
+        } else {
+            None
+        }
+    }
+    pub fn describe(&self, nearest: bool) -> Words {
+        let [filter, u, v, w, _, anisotropy, compare, _, _, _, _, least, most] = self.words;
+        let anisotropic = filter & ANISOTROPIC != 0;
+        let of = |bit| {
+            if !nearest && (anisotropic || filter & bit != 0) {
+                Filter::Linear
+            } else {
+                Filter::Nearest
+            }
+        };
+        // Border and mirror-once have no counterpart: the nearest is clamping.
+        let address = |mode| match mode {
+            1 => Address::Repeat,
+            2 => Address::Mirror,
+            _ => Address::Clamp,
+        };
+        let least = f32::from_bits(least).clamp(0.0, 32.0);
+        Words::sampler(&table::Sampler {
+            address: [address(u), address(v), address(w)],
+            magnify: of(LINEAR_MAG),
+            minify: of(LINEAR_MIN),
+            between: of(LINEAR_MIP),
+            least,
+            // Direct3D takes a most under the least; WebGPU refuses it.
+            most: f32::from_bits(most).min(32.0).max(least),
+            compare: if self.compares() {
+                Compare::at(compare).unwrap_or(Compare::Never)
+            } else {
+                Compare::None
+            },
+            anisotropy: if anisotropic && !nearest { anisotropy.max(1) } else { 1 },
+        })
+    }
+}

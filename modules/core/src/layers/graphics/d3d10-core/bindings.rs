@@ -1,0 +1,410 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+//! What a stage of a draw binds: the layout its shader asks for, and the group of what the program
+//! has bound there, found again by what is in it.
+use crate::declare::{self, binding, Dimension, Entry, Kind as Asked};
+use crate::frame::{Frame, Numbers};
+use crate::objects::{Laid, Object, View};
+use crate::said::{cannot, Said};
+use crate::table::*;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::vec::Vec;
+
+/// The constant buffers of a stage bound at an offset given with each draw: a pipeline's two share
+/// the eight every GPU allows. The group is then the same wherever their bytes lie.
+const MOVED: usize = 4;
+/// The frames a group waits to be found again.
+const RESTS: u32 = 60;
+const TEXTURE_BINDING: u32 = 4;
+const COPY_DST: u32 = 2;
+/// The bytes a vertex stream nothing is bound to is read through.
+const NOTHING: u32 = 16;
+
+enum Takes {
+    Constants(u32),
+    /// Where each stream the stage reads itself begins.
+    Pulls,
+    Pulled(usize),
+    Texture(Sampled, ViewDimension, bool),
+    Sampler(SamplerBinding),
+}
+struct Bind {
+    binding: u32,
+    takes: Takes,
+    /// At an offset given with each draw.
+    moved: bool,
+}
+pub struct Bindings {
+    pub layout: Number,
+    binds: Vec<Bind>,
+}
+
+/// The stage's half of what the program has bound, by slot, in the program's numbers.
+#[derive(Clone)]
+pub struct Bound {
+    pub program: u32,
+    pub constants: [u32; 14],
+    pub views: [u32; 128],
+    pub samplers: [u32; 16],
+}
+impl Default for Bound {
+    fn default() -> Self {
+        Self { program: 0, constants: [0; 14], views: [0; 128], samplers: [0; 16] }
+    }
+}
+
+/// What the streams a vertex stage reads itself are bound by.
+pub struct Pulls<'a> {
+    /// Each one's start, stride, length and first instance, and then the draw's first vertex.
+    pub words: &'a [u32],
+    pub buffers: &'a [Number],
+}
+
+fn sampled(of: declare::Sampled) -> Sampled {
+    match of {
+        declare::Sampled::Float => Sampled::Float,
+        declare::Sampled::Unfilterable => Sampled::Unfilterable,
+        declare::Sampled::Depth => Sampled::Depth,
+        declare::Sampled::Sint => Sampled::Sint,
+        declare::Sampled::Uint => Sampled::Uint,
+    }
+}
+fn shape(of: Dimension) -> ViewDimension {
+    match of {
+        Dimension::Two => ViewDimension::Two,
+        Dimension::TwoArray => ViewDimension::TwoArray,
+        Dimension::Three => ViewDimension::Three,
+        Dimension::Cube => ViewDimension::Cube,
+        Dimension::CubeArray => ViewDimension::CubeArray,
+    }
+}
+
+fn bind(entry: &Entry) -> Bind {
+    let at = entry.binding;
+    let takes = match entry.kind {
+        Asked::Buffer(_, least) if at < binding::TEXTURE => Takes::Constants(least),
+        Asked::Buffer(..) if at == binding::PULL_PARAMS => Takes::Pulls,
+        Asked::Buffer(..) if (binding::PULL..binding::PULL_PARAMS).contains(&at) => {
+            Takes::Pulled((at - binding::PULL) as usize)
+        }
+        Asked::Texture(of, in_shape, multisampled) if at < binding::SAMPLER => {
+            Takes::Texture(sampled(of), shape(in_shape), multisampled)
+        }
+        Asked::Sampler(filter) => Takes::Sampler(match filter {
+            declare::Filter::Filtering => SamplerBinding::Filtering,
+            declare::Filter::NonFiltering => SamplerBinding::NonFiltering,
+            declare::Filter::Comparison => SamplerBinding::Comparison,
+        }),
+        _ => cannot("a shader that reads a buffer through a view, or writes through one"),
+    };
+    Bind { binding: at, takes, moved: false }
+}
+
+impl Bindings {
+    /// `pulls`: the bytes of where the streams begin.
+    pub fn of(entries: &[Entry], pulls: u32, groups: &mut Groups, numbers: &mut Numbers) -> Self {
+        let mut binds: Vec<Bind> = entries.iter().map(bind).collect();
+        binds.sort_unstable_by_key(|one| one.binding);
+        // Where the streams begin differs by draw more than any constants do.
+        let uniform = |one: &&mut Bind| matches!(one.takes, Takes::Constants(_) | Takes::Pulls);
+        binds.iter_mut().rev().filter(|one| matches!(one.takes, Takes::Pulls))
+            .for_each(|one| one.moved = true);
+        let left = MOVED - binds.iter().filter(|one| one.moved).count();
+        binds.iter_mut().filter(uniform).filter(|one| !one.moved).take(left)
+            .for_each(|one| one.moved = true);
+        let seen = entries.first().map_or(declare::VERTEX, |one| one.visibility);
+        let layout: Vec<LayoutEntry> = binds.iter().map(|one| LayoutEntry {
+            binding: one.binding,
+            visibility: seen,
+            kind: match one.takes {
+                Takes::Constants(least) => {
+                    Binding::Buffer(BufferBinding::Uniform, least, one.moved)
+                }
+                Takes::Pulls => Binding::Buffer(BufferBinding::Uniform, pulls, one.moved),
+                Takes::Pulled(_) => Binding::Buffer(BufferBinding::ReadOnly, 0, false),
+                Takes::Texture(of, shape, multisampled) => {
+                    Binding::Texture(of, shape, multisampled)
+                }
+                Takes::Sampler(ty) => Binding::Sampler(ty),
+            },
+        }).collect();
+        Self { layout: groups.layout(Words::layout(&layout), numbers), binds }
+    }
+}
+
+/// An image of nothing a shader reads where no texture it can read is bound: what it is read as,
+/// and its shape.
+struct Empty {
+    of: (Sampled, ViewDimension),
+    view: Number,
+}
+
+struct Group {
+    number: Number,
+    frame: u32,
+}
+
+/// The layouts and the groups made, by their words.
+#[derive(Default)]
+pub struct Groups {
+    layouts: BTreeMap<Vec<u32>, Number>,
+    groups: BTreeMap<Vec<u32>, Group>,
+    empties: Vec<Empty>,
+    /// A point sampler and a comparison that never passes, for where none of the kind is bound.
+    plain: [Number; 2],
+    /// A group's words as they are put together.
+    words: Words,
+    offsets: Vec<u32>,
+    /// The constants of nothing, and where the last draw's streams began, as they were laid.
+    zeros: Laid,
+    pulled: (Vec<u32>, Laid),
+    /// Views made outside that are gone.
+    left: Vec<Number>,
+}
+
+/// Whether a binding of the first kind reads a texture of the second.
+fn reads(asked: Sampled, held: Sampled) -> bool {
+    asked == held || (asked == Sampled::Unfilterable
+        && matches!(held, Sampled::Float | Sampled::Depth))
+}
+fn name(of: Sampled) -> &'static str {
+    Sampled::NAMES[of as usize]
+}
+fn name_shape(of: ViewDimension) -> &'static str {
+    ViewDimension::NAMES[of as usize]
+}
+
+/// Why a view bound is not read, if it is not.
+fn mismatch(view: &View, asked: Sampled, shape: ViewDimension, multisampled: bool)
+    -> Option<alloc::string::String>
+{
+    if !reads(asked, view.sampled) {
+        return Some(format!("a {} texture bound where the shader reads a {} one is read as an \
+            empty texture", name(view.sampled), name(asked)));
+    }
+    if view.multisampled != multisampled {
+        return Some(format!("a {} texture bound where the shader reads the other kind is read as \
+            an empty texture", if view.multisampled { "multisampled" } else { "one-sample" }));
+    }
+    (view.shape != shape).then(|| format!("a {} view bound where the shader reads a {} one is \
+        read as an empty texture", name_shape(view.shape), name_shape(shape)))
+}
+
+impl Groups {
+    fn layout(&mut self, words: Words, numbers: &mut Numbers) -> Number {
+        *self.layouts.entry(words.0).or_insert_with_key(|key| {
+            numbers.make(Kind::Layout, &Words(key.clone()))
+        })
+    }
+
+    fn empty(&mut self, of: (Sampled, ViewDimension), numbers: &mut Numbers) -> Number {
+        if let Some(empty) = self.empties.iter().find(|one| one.of == of) {
+            return empty.view;
+        }
+        let (sampled, shape) = of;
+        let layers = if matches!(shape, ViewDimension::Cube | ViewDimension::CubeArray) { 6 }
+            else { 1 };
+        let texture = numbers.make(Kind::Texture, &Words::texture(&Texture {
+            format: match sampled {
+                Sampled::Float | Sampled::Unfilterable => Format::Rgba8Unorm,
+                Sampled::Depth => Format::Depth32,
+                Sampled::Sint => Format::Rgba8Sint,
+                Sampled::Uint => Format::Rgba8Uint,
+            },
+            volume: shape == ViewDimension::Three,
+            size: [1, 1, layers],
+            levels: 1,
+            samples: 1,
+            usage: TEXTURE_BINDING | COPY_DST,
+            views: &[],
+        }));
+        let view = numbers.make(Kind::View, &Words::view(&crate::table::View { texture,
+            format: Format::None, shape, levels: (0, 1), layers: (0, layers),
+            aspect: Aspect::All }));
+        self.empties.push(Empty { of, view });
+        view
+    }
+
+    fn plain(&mut self, compares: bool, numbers: &mut Numbers) -> Number {
+        let made = &mut self.plain[compares as usize];
+        if *made == NONE {
+            *made = numbers.make(Kind::Sampler, &Words::sampler(&Sampler {
+                address: [Address::Clamp; 3],
+                magnify: Filter::Nearest,
+                minify: Filter::Nearest,
+                between: Filter::Nearest,
+                least: 0.0,
+                most: 32.0,
+                compare: if compares { Compare::Never } else { Compare::None },
+                anisotropy: 1,
+            }));
+        }
+        *made
+    }
+
+    /// The group of what is bound for a stage, and the offsets its constants begin at, told to the
+    /// pass. Every texture it reads was settled before (`Bindings::textures`).
+    pub fn bind(&mut self, slot: usize, of: &Bindings, bound: &Bound, pulls: &Pulls,
+        objects: &mut [crate::device::Held], frame: &mut Frame, said: &mut Said)
+    {
+        let mut words = core::mem::take(&mut self.words);
+        words.0.clear();
+        self.offsets.clear();
+        words.words(&[of.layout, of.binds.len() as u32]);
+        for one in &of.binds {
+            words.word(one.binding);
+            let uniform = match one.takes {
+                Takes::Constants(declared) => {
+                    let number = bound.constants[one.binding as usize];
+                    let object = &mut objects[number as usize].object;
+                    Some((constants(object, declared, &mut self.zeros, frame), declared))
+                }
+                Takes::Pulls => Some((self.pulls(pulls.words, frame), pulls.words.len() as u32 * 4)),
+                _ => None,
+            };
+            if let Some(((page, offset), declared)) = uniform {
+                let fixed = if one.moved {
+                    self.offsets.push(offset);
+                    0
+                } else {
+                    offset
+                };
+                words.words(&[1, page, fixed, declared]);
+                continue;
+            }
+            match one.takes {
+                Takes::Pulled(at) => match pulls.buffers[at] {
+                    NONE => {
+                        words.words(&[1, frame.zeros(NOTHING), 0, NOTHING]);
+                    }
+                    buffer => {
+                        words.words(&[1, buffer, 0, 0]);
+                    }
+                },
+                Takes::Texture(asked, shape, multisampled) => {
+                    let number = bound.views[(one.binding - binding::TEXTURE) as usize];
+                    let view = match &objects[number as usize].object {
+                        Object::View(view) => {
+                            let why = mismatch(view, asked, shape, multisampled);
+                            if let Some(why) = &why {
+                                said.diverge(why);
+                            }
+                            why.is_none().then_some(view.image)
+                        }
+                        _ => None,
+                    };
+                    let view = view.unwrap_or_else(|| {
+                        self.empty((asked, shape), &mut frame.numbers)
+                    });
+                    words.words(&[0, view, 0, 0]);
+                }
+                Takes::Sampler(ty) => {
+                    let number = bound.samplers[(one.binding - binding::SAMPLER) as usize];
+                    let sampler = self.sampler(ty, &mut objects[number as usize].object, frame,
+                        said);
+                    words.words(&[0, sampler, 0, 0]);
+                }
+                _ => (),
+            }
+        }
+        let now = frame.number;
+        let number = match self.groups.get_mut(&words.0) {
+            Some(group) => {
+                group.frame = now;
+                group.number
+            }
+            None => {
+                let number = frame.numbers.make(Kind::Group, &words);
+                self.groups.insert(words.0.clone(), Group { number, frame: now });
+                number
+            }
+        };
+        frame.group(slot, number, &self.offsets);
+        self.words = words;
+    }
+
+    fn pulls(&mut self, words: &[u32], frame: &mut Frame) -> (Number, u32) {
+        let (last, laid) = &mut self.pulled;
+        if last != words {
+            last.clear();
+            last.extend_from_slice(words);
+            laid.frame = 0;
+        }
+        // Words are bytes one after another.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4)
+        };
+        laid_in(laid, bytes, bytes.len() as u32, frame)
+    }
+
+    fn sampler(&mut self, ty: SamplerBinding, object: &mut Object, frame: &mut Frame,
+        said: &mut Said) -> Number
+    {
+        let compares = ty == SamplerBinding::Comparison;
+        let Object::Sampler(state) = object else {
+            return self.plain(compares, &mut frame.numbers);
+        };
+        if state.compares() != compares {
+            said.diverge("a sampler bound where the shader declares the other kind, comparison or \
+                not, is replaced by a point sampler of the declared kind");
+            return self.plain(compares, &mut frame.numbers);
+        }
+        let nearest = ty == SamplerBinding::NonFiltering;
+        let made = state.made[nearest as usize];
+        if made != NONE {
+            return made;
+        }
+        if let Some(departure) = state.departure(nearest) {
+            said.diverge(departure);
+        }
+        let made = frame.numbers.make(Kind::Sampler, &state.describe(nearest));
+        state.made[nearest as usize] = made;
+        made
+    }
+
+    /// A view made outside that no draw to come reads.
+    pub fn leave(&mut self, view: Number) {
+        self.left.push(view);
+    }
+    /// After a run: the groups that name what is gone, and those no draw found for long.
+    pub fn forget(&mut self, gone: &[Number], frame: &mut Frame) {
+        let now = frame.number;
+        let numbers = &mut frame.numbers;
+        let left = core::mem::take(&mut self.left);
+        self.groups.retain(|words, group| {
+            let names = || words[2..].chunks(5)
+                .any(|one| gone.contains(&one[2]) || left.contains(&one[2]));
+            let none = gone.is_empty() && left.is_empty();
+            let kept = now - group.frame <= RESTS && (none || !names());
+            if !kept {
+                numbers.let_go(Kind::Group, group.number);
+            }
+            kept
+        });
+    }
+}
+
+/// Where a constant buffer's bytes lie among the frame's uniforms, laid again where they changed
+/// since. Zeros where none is bound, and past its end.
+fn constants(object: &mut Object, declared: u32, zeros: &mut Laid, frame: &mut Frame)
+    -> (Number, u32)
+{
+    let (bytes, laid): (&[u8], _) = match object {
+        Object::Buffer(buffer) if buffer.constant => (&buffer.kept, &mut buffer.laid),
+        Object::Buffer(_) => cannot("a buffer bound as constants and made for something else"),
+        _ => (&[], zeros),
+    };
+    laid_in(laid, bytes, declared, frame)
+}
+fn laid_in(laid: &mut Laid, bytes: &[u8], declared: u32, frame: &mut Frame) -> (Number, u32) {
+    if laid.frame != frame.number || laid.bytes < declared {
+        let (page, offset) = frame.lay(bytes, declared as usize);
+        *laid = Laid { frame: frame.number, bytes: declared, page, offset };
+    }
+    (laid.page, laid.offset)
+}

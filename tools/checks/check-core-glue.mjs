@@ -28,6 +28,8 @@ const BASELINE = fileURLToPath(new URL('./core-glue-baseline.json', import.meta.
 /** Each core's folder, by the module that plays with it. */
 const CORES = Object.freeze({ 'd3d9-core': 'remote/plays-d3d9-rust.js',
     'd3d10-core': 'remote/plays-d3d10-rust.js',
+    // The table under them: until a player reaches it, its own file does.
+    'gpu-core': 'gpu-core/player.mjs',
     'opengl-core': 'remote/plays-opengl-rust.js' });
 
 /** The lines of a module that have code on them. @param {string} source */
