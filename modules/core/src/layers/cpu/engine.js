@@ -469,6 +469,7 @@ export function engineContractProblem(engineModule, url){
  *     give(bytes: number): void } | null} [charge]
  *     Where the host bounds what its runtimes hold together (the tab's memory): each
  *     module held is taken by its wasm bytes and given back as it is let go.
+ * @property {(() => any) | null} [mapIn]  The interpreter's module, which keeps the entry map.
  * @property {import('./internal/compiled-bytes.js').CompiledBytes | null} [codeCount]  What the
  *     run's runtimes had compiled together, for `codeRoom`.
  * @property {{ take(bytes: number): boolean, give(bytes: number): void } | null} [sharedCharge]
@@ -546,6 +547,7 @@ export function engineContractProblem(engineModule, url){
  * @property {(read: (address: number) => number, address: number) => any} instructionAt  what the
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not
+ * @property {() => any} module  its exports, which the runtime's tables are kept by (`mapIn`)
  * @property {(range?: number) => RegionTurns | null} [turnsOf]  turns of translated regions
  *     (`wasmRuntime`), null where the module has none; `range`: where the process's range lies, if
  *     regions carry it

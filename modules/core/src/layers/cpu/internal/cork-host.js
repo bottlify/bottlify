@@ -3770,6 +3770,7 @@ export function createCorkHost(config){
             charge: translationCharge,
             sharedCharge,
             codeCount: compiledBytes,
+            ...wasmTier === null ? {} : { mapIn: wasmTier.module },
             codeByBytes: runsV8(),
             ...(runsJavaScriptCore() ? { engine: 'JavaScriptCore' } : {}),
             ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },

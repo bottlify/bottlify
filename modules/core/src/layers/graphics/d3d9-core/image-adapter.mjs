@@ -16,9 +16,8 @@ const formats = [null, 'bgra8unorm', 'rgba8unorm', 'depth24plus-stencil8', 'rg16
 // View aliases share the underlying GPU storage. Only colour formats with
 // a compatible sRGB twin permit decode-before-filter sampling.
 const twins = formats.map((format, i)=>[1, 2, 7, 8, 9].includes(i) ? [format + '-srgb'] : []);
-/** @param {any} core @param {any} format */
-export function depthFormatOf(core, format){
-    const value = core.default_depth_format(format);
+/** @param {number} value  the core's `default_depth_format` of it @param {any} format */
+export function depthFormatOf(value, format){
     if (value < 0)
     {
         throw new RangeError('Unsupported D3D9 depth format ' + format);

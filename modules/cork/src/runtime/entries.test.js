@@ -29,18 +29,14 @@ test('an entry is found by its address and answers its function and label', ()=>
     assert.equal(entries.at(a).label, 0);
 });
 
-test('removing a page drops every entry in it and no other', ()=>{
+test('a removed entry is found no more, its index told as gone, and the rest stand', ()=>{
     const entries = createEntries();
     const a = entries.add(0x1000, fn, 0);
-    entries.add(0x1ffc, fn, 1);
     const c = entries.add(0x2000, fn, 0);
-    assert.equal(entries.removePage(1), 2);
+    entries.remove(a);
     assert.equal(entries.entryOf(0x1000), -1);
-    assert.equal(entries.entryOf(0x1ffc), -1);
     assert.equal(entries.entryOf(0x2000), c);
-    assert.equal(entries.count(), 1);
     assert.throws(()=>entries.at(a), /not live/);
-    assert.equal(entries.removePage(1), 0, 'nothing left there');
     entries.remove(c);
     assert.equal(entries.count(), 0);
     entries.remove(c);
@@ -76,8 +72,8 @@ test('an entry just found is found again, and an add or a removal there is seen'
     assert.equal(entries.entryOf(0x3000, 4), any, 'another top still has the one for any');
     entries.remove(five);
     assert.equal(entries.entryOf(0x3000, 5), any);
-    entries.removePage(3);
-    assert.equal(entries.entryOf(0x3000, 5), -1, 'nor one kept past its page');
+    entries.remove(any);
+    assert.equal(entries.entryOf(0x3000, 5), -1, 'nor one kept past its end');
     assert.equal(entries.entryOf(0x3000, 4), -1);
 });
 
@@ -298,7 +294,6 @@ function model(){
         entryOf: (/** @type {number} */ eip, /** @type {number} */ top)=>by.get(key(eip, top))
             ?? by.get(key(eip, 8)),
         remove: (/** @type {any} */ one)=>by.delete(key(one.eip, one.top)),
-        page: (/** @type {number} */ page)=>[...by.values()].filter(one=>one.eip >>> 12 === page),
     };
 }
 
@@ -374,12 +369,6 @@ for (const where of ['spare pages', 'arrays of its own'])
                         one.fn = fns[pick(20)];
                         one.table = pick(5000);
                         entries.retable(index, one.fn, one.table);
-                    }
-                    else if (what > 0.9995)
-                    {
-                        const on = plain.page(at >>> 12);
-                        assert.equal(entries.removePage(at >>> 12), on.length);
-                        on.forEach(plain.remove);
                     }
                     if (step % 1000 === 0)
                     {

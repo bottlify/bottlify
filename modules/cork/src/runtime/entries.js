@@ -10,6 +10,9 @@
  * to the host's slice loop, and what an invalidation removes by page. A
  * region without x87 instructions is entered with any top: its entries are
  * added under `ANY_TOP` and found whatever the top asked.
+ *
+ * A program's is `entries.rs`, over the run's memory (`entries-rust.js`); this is its reference,
+ * and the map of a runtime with no run.
  */
 
 import { EntrySlot, Tables, HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN } from './layout.js';
@@ -76,9 +79,8 @@ const REMOVED_TOP = 0xff;
  * @typedef {(label: number, budget: number, ...state: number[]) => number} EntryFunction */
 
 /** An entry's row, in words. MARKS: its label, top and empty code; LIFE: the
- * generation of its last entry, from 1; NEXT and PREVIOUS, by row plus one, the entries of its
- * page, NEXT the free rows too. */
-const EIP = 0, TABLE = 1, MARKS = 2, SLOT = 3, HEAT = 4, NEXT = 5, PREVIOUS = 6, LIFE = 7;
+ * generation of its last entry, from 1; NEXT, of a free row, the next one plus one. */
+const EIP = 0, TABLE = 1, MARKS = 2, SLOT = 3, HEAT = 4, NEXT = 5, LIFE = 7;
 const ROW_SHIFT = 3;
 /** The rows of a page of words: a row never crosses one. */
 const ROWS_MASK = (PAGE_MASK + 1 >>> ROW_SHIFT) - 1;
@@ -130,6 +132,12 @@ export function rowIn(keys, rows, mask, eip, top, other){
     }
     return second;
 }
+
+/** Where pages of words lie in the run's memory, -1 for one of a table's own.
+ * @param {Uint32Array[]} pages */
+// cold: once a batch asked for
+export const placesOf = pages=>pages.map(words=>(words.buffer instanceof ArrayBuffer ? -1
+    : words.byteOffset));
 
 /** Where the facts of a row's region lie, -1 where it says none.
  * @param {Uint32Array[]} rows @param {number} row */
@@ -237,8 +245,6 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     /** Rows by key, open-addressed: a row plus one, 0 for none. Never past half full. */
     let keys = createPagedWords(run);
     let keyMask = PAGE_WORDS - 1;
-    /** By page, the row plus one its entries begin with. @type {Map<number, number>} */
-    const byPage = new Map();
 
     /** @param {number} row @param {number} word */
     const get = (row, word)=>pages[row >>> ROWS_SHIFT][(row & ROWS_MASK) << ROW_SHIFT | word];
@@ -344,25 +350,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         table: -1 };
     /** @param {number} row */
     const removeRow = row=>{
-        const eip = get(row, EIP), slot = get(row, SLOT) | 0;
+        const slot = get(row, SLOT) | 0;
         dropKey(row);
-        const next = get(row, NEXT), previous = get(row, PREVIOUS);
-        if (next !== 0)
-        {
-            set(next - 1, PREVIOUS, previous);
-        }
-        if (previous !== 0)
-        {
-            set(previous - 1, NEXT, next);
-        }
-        else if (next !== 0)
-        {
-            byPage.set(eip >>> 12, next);
-        }
-        else
-        {
-            byPage.delete(eip >>> 12);
-        }
         fns.set(row, null);
         set(row, NEXT, free);
         free = row + 1;
@@ -400,6 +389,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         }
     };
     return {
+        /** By what. @type {'Rust' | 'JavaScript'} */
+        kept: 'JavaScript',
         /**
          * Adds an entry and answers its index; an address already mapped
          * keeps its earlier entry.
@@ -445,15 +436,6 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             set(row, SLOT, insert(eip, table, label, top, empty));
             set(row, HEAT, 0);
             set(row, LIFE, (get(row, LIFE) & GENERATIONS) % GENERATIONS + 1);
-            const page = eip >>> 12;
-            const next = byPage.get(page) ?? 0;
-            set(row, NEXT, next);
-            set(row, PREVIOUS, 0);
-            if (next !== 0)
-            {
-                set(next - 1, PREVIOUS, row + 1);
-            }
-            byPage.set(page, row + 1);
             placeKey(row);
             // One for the top alone comes before one for any top.
             lastEip = -1;
@@ -496,6 +478,9 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             }
             return -1;
         },
+        /** Whether an address with no entry at the top asked has one at another, or is a block some
+         * region holds and cannot enter. @param {number} eip */
+        elsewhere: eip=>specialised.has(eip) || blocked.has(eip),
         /** Whether some entry at the address was compiled for a top. @param {number} eip */
         isSpecialised(eip){
             return specialised.has(eip);
@@ -529,8 +514,13 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             const row = rowAt(eip, top, ANY_TOP);
             return row < 0 ? -1 : factsIn(pages, row);
         },
-        /** The pages of the rows and of their keys, and the keys' mask. */
-        tables: ()=>({ rows: pages, keys: keys.pages, keyMask }),
+        /** Where the pages of the rows and of their keys lie in the run's memory, -1 for one that
+         * does not, and the keys' mask. */
+        // cold: as the tables grew
+        places: ()=>({ rows: placesOf(pages), keys: placesOf(keys.pages), keyMask }),
+        /** How many they are. */
+        // cold: once a batch asked for
+        sizes: ()=>({ rows: pages.length, keys: keys.pages.length, keyMask }),
         /** Whether they all lie in the run now (`home` of `paged-words.js`). */
         tablesHome: ()=>rows.home() && keys.home(),
         /** @param {number} index */
@@ -634,19 +624,6 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         hashed(){
             return inHash;
         },
-        /**
-         * Drops every entry that starts in the page; answers how many.
-         *
-         * @param {number} page
-         */
-        removePage(page){
-            let count = 0;
-            for (let row; (row = byPage.get(page)) !== undefined; count++)
-            {
-                removeRow(row - 1);
-            }
-            return count;
-        },
         /** How many live, or lived as the runtime ended. */
         count(){
             return ended ?? live;
@@ -661,7 +638,6 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             run = undefined;
             ended = live;
             fns.clear();
-            byPage.clear();
             free = live = 0;
             lastEip = -1;
         },

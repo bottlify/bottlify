@@ -4,10 +4,15 @@
  * See LICENSE for details
  */
 
-import { bufferReaching, createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { plainRows } from './plain-rows.js';
 
 /** @typedef {import('@bottlify/cellar').Table} Table */
-/** @typedef {{ rows: SlotRows, table: Table }} Page */
+/** Rows together: their cells, which of them are taken, and how many. @typedef {{ rows: SlotRows,
+ *     cells: Float64Array, taken: Uint8Array, used: number }} Page */
+/** What a record has of its row. @typedef {{ readonly fractions: Float64Array | null,
+ *     read: (column: number) => number, write: (column: number, value: number) => void,
+ *     releaseRow: () => void }} RowOfRecord */
 /** @typedef {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} Run */
 
 /**
@@ -35,22 +40,26 @@ export function localTable(run, shape, extra = 0,
     }
 }
 
+/** A row's first columns: what has it, and the owner's id. */
+const TYPE = 0;
+const OWNER = 1;
+
 /**
- * Private rows for records owned by one machine thread. An opening of
- * another machine, even in the same run, is never handed these tables.
- * Growing adds a page without relocating a record. Cellar claims and
- * releases individual rows and verifies the generation at release.
+ * Private rows for records owned by one machine thread. An opening of another machine, even in the
+ * same run, is never handed these. Growing adds a page without relocating a record.
  */
 export class SlotRows {
     /**
-     * @param {Run | undefined} run @param {string[]} columns @param {number} rows
-     * @param {number} [fractions]  Host times keep their fractional milliseconds
-     *     beside the integer table, in the same placement and under the same lease.
+     * @param {Run | undefined} run @param {string[]} columns @param {number} rows  of a page
+     * @param {number} [fractions]  columns past them that keep their fractions (`fractions` of a
+     *     record), in the same row
      */
     constructor(run, columns, rows, fractions = 0){
         this.fractions = fractions;
         this.run = run;
-        this.shape = { slots: true, local: true, columns, rows };
+        this.rows = rows;
+        this.numbers = columns.length + 2;
+        this.width = this.numbers + fractions;
         /** @type {Page[]} */
         this.pages = [];
         /** @type {Page | undefined} */
@@ -59,30 +68,35 @@ export class SlotRows {
 
     /** @returns {Page} */
     room(){
-        if (this.available && this.available.table.used() < this.shape.rows)
+        if (this.available && this.available.used < this.rows)
         {
             return this.available;
         }
         for (const page of this.pages)
         {
-            if (page.table.used() < this.shape.rows)
+            if (page.used < this.rows)
             {
                 this.available = page;
                 return page;
             }
         }
-        const table = localTable(this.run, this.shape, 8 * this.fractions * this.shape.rows);
-        const page = { rows: this, table };
+        const page = { rows: this, cells: plainRows(this.run, this.rows, this.width),
+            taken: new Uint8Array(this.rows), used: 0 };
         this.pages.push(page);
         this.available = page;
         return page;
+    }
+
+    /** A row for a record. @param {number} type @param {number} owner @returns {RowOfRecord} */
+    claim(type, owner){
+        return new SlotRecord(this, type, owner);
     }
 
     /** @param {Page} page */
     freed(page){
         // Keep the first page for repeated opens. Give back empty overflow
         // pages even when the process lives much longer than its peak.
-        if (page.table.used() === 0 && this.pages[0] !== page)
+        if (page.used === 0 && this.pages[0] !== page)
         {
             const index = this.pages.indexOf(page);
             this.pages[index] = this.pages[this.pages.length - 1];
@@ -91,55 +105,60 @@ export class SlotRows {
             {
                 this.available = undefined;
             }
-            this.run?.give(page.table.memory.at ?? 0);
+            this.run?.give(page.cells.byteOffset);
             return;
         }
         this.available = page;
     }
 
     dispose(){
-        if (this.pages.some(page=>page.table.used() !== 0))
+        if (this.pages.some(page=>page.used !== 0))
         {
             throw new Error('Rows still in use');
         }
         for (const page of this.pages)
         {
-            this.run?.give(page.table.memory.at ?? 0);
+            this.run?.give(page.cells.byteOffset);
         }
         this.available = undefined;
         this.pages.length = 0;
     }
 }
 
+/** What a record that gave its row back reads and writes: no cell. */
+const GONE = new Float64Array(0);
+
 /**
- * The object carries host references. Numeric fields belong to the lease.
+ * The object carries host references. Numeric fields belong to the row.
  * Row identity and memory are private so neither enumeration nor posting a
- * record can pass a table to another thread.
+ * record can pass a row to another thread.
  */
 export class SlotRecord {
     /** @type {Page | null} */
     #page;
-    #lease;
+    #row;
+    /** The page's cells and where the row begins in them. */
+    #cells;
+    #at;
     /** @type {Float64Array | null} */
     #fractions = null;
 
     /** @param {SlotRows} rows @param {number} type @param {number} owner */
     constructor(rows, type, owner){
-        this.#page = rows.room();
-        this.#lease = this.#page.table.claim(type, owner);
-        if (this.#lease < 0)
-        {
-            throw new Error('Private slot page filled during claim');
-        }
+        const page = rows.room();
+        this.#page = page;
+        this.#row = page.taken.indexOf(0);
+        this.#cells = page.cells;
+        this.#at = this.#row * rows.width;
+        page.taken[this.#row] = 1;
+        page.used++;
+        this.#cells.fill(0, this.#at, this.#at + rows.width);
+        this.#cells[this.#at + TYPE] = type;
+        this.#cells[this.#at + OWNER] = owner;
         if (rows.fractions)
         {
-            const { table } = this.#page;
-            const row = table.slot(this.#lease);
-            const at = (table.memory.at ?? 0) + tableBytes(rows.shape) + 8 * rows.fractions * row;
-            this.#fractions = rows.run
-                ? new Float64Array(bufferReaching(rows.run.memory,
-                    at + 8 * rows.fractions), at, rows.fractions)
-                : new Float64Array(rows.fractions);
+            const from = this.#at + rows.numbers;
+            this.#fractions = this.#cells.subarray(from, from + rows.fractions); // cold: once.
         }
     }
 
@@ -153,22 +172,21 @@ export class SlotRecord {
 
     /** @param {number} column */
     read(column){
-        const page = this.#page;
-        if (!page)
+        const value = this.#cells[this.#at + column];
+        if (value === undefined)
         {
             throw new Error('Record already released');
         }
-        return page.table.get(this.#lease % page.table.rows, column);
+        return value;
     }
 
     /** @param {number} column @param {number} value */
     write(column, value){
-        const page = this.#page;
-        if (!page)
+        if (this.#page === null)
         {
             throw new Error('Record already released');
         }
-        page.table.set(this.#lease % page.table.rows, column, value);
+        this.#cells[this.#at + column] = value;
     }
 
     releaseRow(){
@@ -177,12 +195,11 @@ export class SlotRecord {
         {
             return;
         }
-        if (!page.table.release(this.#lease))
-        {
-            throw new Error('Lost slot generation');
-        }
+        page.taken[this.#row] = 0;
+        page.used--;
         this.#fractions = null;
         this.#page = null;
+        this.#cells = GONE;
         page.rows.freed(page);
     }
 }
@@ -274,13 +291,14 @@ export function slotLayout(fields, fractions = [], told = {}){
         index, fractions: fractions.length,
         /** @param {any} record @returns {Float64Array} */
         numbers: record=>record[LEASE].fractions,
-        /** @param {SlotRows} rows @param {any} record */
+        /** @param {{ claim: (type: number, owner: number) => RowOfRecord }} rows
+         * @param {any} record */
         bind(rows, record){
             if (record[LEASE])
             {
                 return;
             }
-            const row = new SlotRecord(rows, 1, record.id);
+            const row = rows.claim(1, record.id);
             try
             {
                 for (let i = 0; i < columns.length; i++)

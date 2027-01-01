@@ -11074,9 +11074,6 @@
  "modules/cork/src/runtime/entries.js": {
   "at: object answered": 1,
   "looks: object answered": 1,
-  "release: cleared": 1,
-  "removeRow: key taken off": 1,
-  "tables: object answered": 1,
   "view: shared length": 1
  },
  "modules/cork/src/emit/calls.js": {

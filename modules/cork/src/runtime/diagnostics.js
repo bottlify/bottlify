@@ -308,6 +308,8 @@ export function createDiagnostics(state){
         // Regions that left their module, by why (`made-log.js`'s `Death`).
         /** @type {Record<string, number>} */
         regionsGone: {},
+        // Block starts with no entry, the run having no page for it.
+        entriesUnkept: 0,
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
         chargeRefused: 0, overdrawnBytes: 0,
@@ -816,6 +818,7 @@ export function createDiagnostics(state){
             // Every entry, hashed or not: past the hash's room the rest are
             // reached from translated code only through the host.
             entriesAll: entries.count(),
+            entriesKept: entries.kept,
             // What the hash has room for, three quarters of it live at the most.
             hashSlots: table ? hashSlotsOf(layout) : 0,
             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs
@@ -1030,6 +1033,7 @@ export function createDiagnostics(state){
             regionPace: lookAtPace(),
             moduleFlow: rt.moduleFlow(),
             regionsGone: { ...counts.regionsGone },
+            entriesUnkept: counts.entriesUnkept,
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && blocks && profiled
                 ? { blockCounts: blocks, topBlocks: topBlocks(blocks, profiled),
                     // Each region's guest bytes, blocks and whether it was batched as a

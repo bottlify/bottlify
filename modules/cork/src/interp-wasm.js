@@ -386,6 +386,10 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             return instructionBy(readInstruction, place, view, area + INSTRUCTION_AT, read,
                 address);
         },
+        module(){
+            hot ?? instantiate();
+            return hot;
+        },
         turnsOf(range){
             if (run === null)
             {

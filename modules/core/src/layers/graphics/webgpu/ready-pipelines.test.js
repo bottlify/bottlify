@@ -127,19 +127,38 @@ test('with nowhere to keep them for the next run none is written down, and it is
     assert.equal(only.made(), 1, 'it is made as ever');
 });
 
-test('a program that goes on asking has its pipelines kept all the same', t=>{
+test('pipelines are kept in a pause of the asking, and ten seconds after the first at the latest', t=>{
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let at = 0;
-    let kept = 0;
+    /** @type {number[]} */
+    const kept = [];
     const only = run({ now: ()=>at, keep: async()=>{
-        kept++;
+        kept.push(at);
         return true;
     } });
-    for (let n = 1; n <= 40; n++)
+    /** @param {number} ms */
+    const pass = ms=>{
+        for (const end = at + ms; at < end;)
+        {
+            at += 100;
+            t.mock.timers.tick(100);
+        }
+    };
+    // A battle that asks for some as it begins, and for no more.
+    for (let n = 0; n < 190; n++)
     {
         only.device.createRenderPipeline(only.asked(n));
-        at += 1000;
-        t.mock.timers.tick(1000);
     }
-    assert.equal(kept, 1, 'once in half a minute');
+    pass(8000);
+    assert.equal(kept.length, 1);
+    assert.ok(kept[0] >= 2500 && kept[0] <= 5000, String(kept[0]));
+    // And one that never ends asking.
+    const from = at;
+    for (let n = 200; n < 245; n++)
+    {
+        only.device.createRenderPipeline(only.asked(n));
+        pass(1000);
+    }
+    const late = kept.slice(1).map(when=>when - from);
+    assert.ok(late[0] <= 10_000 && late.length >= 4, late.join());
 });

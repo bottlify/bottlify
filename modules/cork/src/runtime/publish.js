@@ -362,6 +362,12 @@ export function createPublish(state, onPublished){
             const empty = settings.emptyCalls !== false ? emptyAt(summary, start) : 0;
             noteWay(start, 'published');
             let slot = entries.add(start, fn, label, top, record.table, empty);
+            if (slot < 0)
+            {
+                // The run has no page for it: the interpreter runs it.
+                counts.entriesUnkept++;
+                continue;
+            }
             const holder = recordOf.get(slot);
             if (entries.fnOf(slot) !== fn && holder !== undefined && entries.topOf(slot) === top
                 && entries.labelOf(slot) >= 2 * (holder.blocks ?? Infinity)

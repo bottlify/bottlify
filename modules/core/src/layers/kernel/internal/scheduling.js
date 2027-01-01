@@ -15,7 +15,7 @@ import { bufferReaching } from '@bottlify/cellar';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { createRustDeadlines } from './rust-deadlines.js';
 import {
-    CHOICE, FLAG, HEAD, NEXT, PLACE, RECENT_TURNS, ROW, SECONDS, SUMS, closedKernel,
+    ASK, CHOICE, FLAG, HEAD, NEXT, PLACE, RECENT_TURNS, ROW, SECONDS, SUMS, closedKernel,
     schedKernelOf,
 } from './sched-kernel.js';
 import { KeptList } from '../../../system/kept-list.js';
@@ -382,6 +382,25 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
                 release();
             }
             return next;
+        },
+        /**
+         * The same of all that are ready, `processor` being the only one open: null where none is,
+         * and undefined where a mask keeps one from it or, where one more `asks`, several are
+         * ready: who chooses looks at each then.
+         * @param {number} processor @param {boolean} asks
+         * @returns {any | null | undefined}
+         */
+        next(processor, asks){
+            const place = kernel.next(head, processor, asks ? 1 : 0, clock[UPTIME_MS]);
+            if (place === ASK)
+            {
+                return undefined;
+            }
+            if (ended.length > 0)
+            {
+                release();
+            }
+            return place === 0 ? null : threadAt(place);
         },
         /** To the back of the queue, its quantum whole again: what it had is used, or given away.
          * @param {any} thread */

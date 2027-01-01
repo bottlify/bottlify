@@ -7,6 +7,7 @@
 import { BufferUsage, ShaderStage, TextureUsage } from '../webgpu/gpu-flags.js';
 import { utf8 } from '../../../system/text.js';
 import { ownedBuffer } from '../../../system/buffers.js';
+import { relayed } from '../internal/relayed.js';
 import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
@@ -82,11 +83,10 @@ const LANE = 1 << 18;
 export function createProbeSync(device, compiledModule, width, height,
     /** @type {any} */ options = {})
 {
-    const instance = new WebAssembly.Instance(compiledModule, { gpu: {
+    const { core, letGo } = relayed(compiledModule, { gpu: {
         upload, clear, draw, submit, stretch, clear_rect: clearRect,
         make_buffer: makeBuffer, write_buffer: writeBuffer,
         read_buffer: readBuffer, drop_buffer: dropBuffer, idle_buffer: idleBuffer } });
-    const core = /** @type {any} */ (instance.exports);
     if (core.reset(width, height) !== 0)
     {
         throw new RangeError('Bad D3D9 probe extent');
@@ -150,7 +150,8 @@ export function createProbeSync(device, compiledModule, width, height,
     core.lazy_buffers(Number(Boolean(options.readBuffer)));
     const newColor = ()=>device.createTexture({ label: 'target', format: 'bgra8unorm',
         size: [width, height], usage: DRAWN_AND_COPIED | TextureUsage.TEXTURE_BINDING });
-    let defaultZ = depthFormatOf(core, options.autoDepthFormat || 75);
+    const depthOf = (kind = 75)=>depthFormatOf(core.default_depth_format(kind), kind);
+    let defaultZ = depthOf(options.autoDepthFormat || 75);
     const newDepth = ()=>device.createTexture({ format: defaultZ, size: [width, height],
         usage: DRAWN_AND_COPIED | (options.readDepth ? TextureUsage.TEXTURE_BINDING : 0) });
     /** @param {any} z */
@@ -2365,7 +2366,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 core.auto_depth(Number(autoDepth));
             }
             front.reset();
-            const nextZ = depthFormatOf(core, autoDepthFormat || 75);
+            const nextZ = depthOf(autoDepthFormat || 75);
             if (width !== w || height !== h || nextZ !== defaultZ)
             {
                 defaultZ = nextZ;
@@ -2749,21 +2750,16 @@ export function createProbeSync(device, compiledModule, width, height,
             renames.dispose();
             HELD.delete(held);
             images.dispose();
-            declarations.clear();
-            shapes.clear();
             onScreen?.overwriting(texture);
             texture.destroy();
             depth.destroy();
             zeroPoint?.destroy();
             zeroStream?.destroy();
             arenas.forEach(one=>one.buffer.destroy());
-            partials.clear();
-            pipelines.clear();
-            modules.clear();
-            native.clear();
+            for (const kept of [declarations, shapes, partials, pipelines, modules, native,
+                vertex.modules, pixel.modules]) kept.clear();
             stats.liveShaders = 0;
-            vertex.modules.clear();
-            pixel.modules.clear();
+            letGo();
         },
     };
 }
