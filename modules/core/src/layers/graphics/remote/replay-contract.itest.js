@@ -262,7 +262,7 @@ async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
     const lend = way !== 'direct';
     const { reuse = false, putOut = false, refuses = 0, unsaid = false,
-        packed = false } = /** @type {any} */ (caps);
+        packed = false, early = undefined } = /** @type {any} */ (caps);
     const memory = await guestMemory(lend, reuse, putOut, packed);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
@@ -320,6 +320,11 @@ async function rig(version, way, caps = {}){
         const lendIt = lender.lend;
         lender.lend = (/** @type {any[]} */ ...range)=>(refuses > 0 && roll(refuses) === 0 ? -1
             : lendIt(...range));
+        if (early === false)
+        {
+            // Far behind, as it says, a texture is left to its draw (`sendQuiet`).
+            sender.behind = ()=>Infinity;
+        }
         return sender;
     };
     const holds = memory.holds;
@@ -491,7 +496,7 @@ async function rig(version, way, caps = {}){
                 ...services, holdPages }, refusing(sender));
         }
     }
-    return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
+    return { version, way, early, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
         losses, numbered, textures };
 }
 
@@ -736,7 +741,15 @@ function runner(on){
          */
         async look(label){
             await on.settle();
-            looks.push({ label, ...asked(on.gpu.calls), calls: on.given.splice(0) });
+            const looked = { label, ...asked(on.gpu.calls), calls: on.given.splice(0) };
+            if (on.early)
+            {
+                // Sent before a draw asks, a texture's writes are split otherwise and stand at no
+                // set place among the rest: what each holds by now is compared for them.
+                looked.stream = [...on.textures.map(texture=>heldBy(texture).join(' ')).sort(),
+                    ...looked.stream.filter(line=>!line.includes('"op":"writeTexture"'))];
+            }
+            looks.push(looked);
             on.gpu.reset();
             seen.push(`${label}: memory ${createHash('sha1').update(on.memory.ram).digest('hex')}`);
         },
@@ -4612,9 +4625,22 @@ const comingAndGoing = (version, seed, steps)=>async run=>{
     /** @param {any} buffer */
     const stream = buffer=>(version === 9 ? device.SetStreamSource(0, buffer, 0, STRIDE)
         : device.SetStreamSource(0, buffer, STRIDE));
-    /** @type {{ texture: any, size: number }[]} */
+    /** `touched`: how many presents came before it was written last.
+     * @type {{ texture: any, size: number, touched: number }[]} */
     const textures = [{ texture: await makeTexture(run, device, 'first', { size: 32, seed }),
-        size: 32 }];
+        size: 32, touched: 0 }];
+    let presents = 0;
+    /** A texture let be for two presents goes up by itself where it is played (`sendQuiet`): the
+     * device that draws itself is asked for it then. @param {string} label */
+    const present = async label=>{
+        await run.call(`Present ${label}`, ()=>device.Present(null, null, 0, null));
+        presents++;
+        for (const { texture } of textures.filter(({ touched })=>presents - touched === 3
+            && run.on.early && run.on.way === 'direct'))
+        {
+            texture.PreLoad();
+        }
+    };
     /** @type {{ buffer: any, first: number }[]} */
     const buffers = [];
     /** @type {{ buffer?: any }} */
@@ -4630,7 +4656,8 @@ const comingAndGoing = (version, seed, steps)=>async run=>{
                 // 4 KiB to 64 KiB a level.
                 const size = 32 << pick(4);
                 textures.push({ texture: await makeTexture(run, device, `t${label}`,
-                    { size, levels: 1 + pick(2), seed: pick(200) }), size });
+                    { size, levels: 1 + pick(2), seed: pick(200) }), size,
+                touched: presents });
                 break;
             }
             case 1:
@@ -4653,7 +4680,10 @@ const comingAndGoing = (version, seed, steps)=>async run=>{
             }
             case 2:
             {
-                const { texture } = textures[pick(textures.length)];
+                const named = textures[pick(textures.length)];
+                const { texture } = named;
+                // A draw hands over what it names, one that draws nothing too.
+                named.touched = NaN;
                 await run.call(`BeginScene ${label}`, ()=>device.BeginScene());
                 if (buffers.length > 0 && pick(2) === 0)
                 {
@@ -4694,7 +4724,9 @@ const comingAndGoing = (version, seed, steps)=>async run=>{
             }
             case 4:
             {
-                const { texture, size } = textures[pick(textures.length)];
+                const written = textures[pick(textures.length)];
+                const { texture, size } = written;
+                written.touched = presents;
                 const left = pick(size / 2);
                 const top = pick(size / 2);
                 await fillLevel(run, texture, `rect ${label}`, 0, pick(200), { size,
@@ -4713,14 +4745,14 @@ const comingAndGoing = (version, seed, steps)=>async run=>{
             }
             default:
             {
-                await run.call(`Present ${label}`, ()=>device.Present(null, null, 0, null));
+                await present(label);
                 await run.call(`idle ${label}`, ()=>device.idle());
                 await run.look(`step ${label}`);
                 break;
             }
         }
     }
-    await run.call('Present last', ()=>device.Present(null, null, 0, null));
+    await present('last');
     await run.call('idle', ()=>device.idle());
     await run.look('last');
     await run.call('SetTexture none', ()=>device.SetTexture(0, null));
@@ -4742,9 +4774,13 @@ test('seeded Direct3D 9 and 8 programs whose textures and buffers come and go ov
     {
         for (let seed = 1; seed <= 4; seed++)
         {
-            const found = await divergences(version, comingAndGoing(version, seed, 60),
-                ['held', 'ring']);
-            assert.deepEqual(found, [], `Direct3D ${version}, seed ${seed}:\n${found.join('\n')}`);
+            for (const early of [false, true])
+            {
+                const found = await divergences(version, comingAndGoing(version, seed, 60),
+                    ['held', 'ring'], { early });
+                assert.deepEqual(found, [], `Direct3D ${version}, seed ${seed}, ${early ? 'some'
+                    : 'none'} sent before a draw asks:\n${found.join('\n')}`);
+            }
         }
     }
 });

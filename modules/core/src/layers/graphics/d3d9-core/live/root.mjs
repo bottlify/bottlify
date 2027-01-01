@@ -411,10 +411,7 @@ export function rustFactory(services, create, notify, replayed = false){
                         store.rotate();
                     }
                     counts.presents++;
-                    if (counts.presents === 1 || counts.presents%60 === 0 || services.reportAll)
-                    {
-                        notify(status());
-                    }
+                    services.reportAll && notify(status());
                     store.sweep();
                     const wait = frames?.held();
                     return wait ? wait.then(()=>result) : result;
