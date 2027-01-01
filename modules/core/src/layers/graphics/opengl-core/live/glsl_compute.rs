@@ -83,10 +83,10 @@ pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32,
     s[PROGRAM_F] = program;
 }
 
-/// What a pass of ours has past a program's uniforms, and the one buffer it writes.
+/// What a pass of ours has past a program's uniforms, and its buffers.
 pub(super) struct Own<'a> {
     pub numbers: &'a [u32],
-    pub scratch: [u32; 4],
+    pub given: &'a [[u32; 4]],
 }
 
 /// A pass of the pipeline that is set: a compute program's, or a draw's vertices captured.
@@ -98,7 +98,8 @@ pub(super) unsafe fn computes(
     if own.is_none() { ready_kept(s); }
     s[KEY] = s[PIPE + 7];
     s[KEY + 1] = s[PROGRAM_F];
-    let end = choice_key(s, KEY + 2);
+    let fixed = s[PIPE + 7] & raster::FIXED != 0;
+    let end = if fixed { KEY + 2 } else { choice_key(s, KEY + 2) };
     let pipe = find_pipeline(s, end)?;
     reserve(s, 0)?;
     let slots = s[PIPELINES + pipe * 256 + 255] as *const u32;
@@ -108,14 +109,14 @@ pub(super) unsafe fn computes(
     let group = bindings(s, pipe, slots.add(shader::TEXTURES_AT))?;
     let written = (s[PARAMS] + block) as *mut u32;
     core::slice::from_raw_parts_mut(written, bytes as usize / 4).fill(0);
-    fill(s, written);
+    if !fixed { fill(s, written); }
     if let Some(own) = &own {
         core::ptr::copy_nonoverlapping(own.numbers.as_ptr(), written.add(4 * lead as usize), own.numbers.len());
     }
     s[BATCH] = end;
     emit(28, core::ptr::null(), block, bytes);
     match &own {
-        Some(own) => { emit(97, own.scratch.as_ptr(), 1, pipe as u32); }
+        Some(own) => { emit(97, own.given.as_ptr().cast(), own.given.len() as u32, pipe as u32); }
         None => bind_kept(s, pipe),
     }
     let packet = [grid[0], grid[1], grid[2], block, indirect as u32];
