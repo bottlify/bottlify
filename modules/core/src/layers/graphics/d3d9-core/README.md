@@ -333,10 +333,6 @@ A buffer has the GPU's memory once something is written into it or drawn from it
 discarded gives its own back (`idle_buffer`) for the next of that size, and one nobody asks for in
 sixty submits goes; drawn from again, it is written from the mirror.
 
-A texture the program let go of may still be held by a state block, for as long as the block is. The
-GPU's copy of it goes once nothing read it for sixty submits (`giveUp`) and is made again from the
-program's memory if the block is applied; one whose only copy is the GPU's stays.
-
 The GPU is given no index past the vertices of a stream: Safari loses the draws after it in the pass
 with it. The primitives that name one are left out and the others drawn as a list (`list` in lib.rs);
 a draw of none but such is left out and said. Triangles filled as lines or points are drawn as lists of

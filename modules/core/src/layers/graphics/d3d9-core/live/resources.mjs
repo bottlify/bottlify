@@ -184,22 +184,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
         return ref.id;
     }
-    /** Textures the program let go of that something of its still holds, a state block it made
-     * while they were bound: it may never end, and the picture of a movie long past is as large on
-     * the GPU as in memory. @type {Set<any>} */
-    const letGoOf = new Set();
     function sweep(){
-        for (const ref of letGoOf)
-        {
-            if (ref.owner.destroyed || ref.owner.refCount > 0)
-            {
-                letGoOf.delete(ref);
-            }
-            else if (ref.active && ref.owner.kept !== false)
-            {
-                probe.giveUp(ref.id);
-            }
-        }
         for (let at = live.length - 1; at >= 0; at--)
         {
             const ref = live[at];
@@ -483,10 +468,6 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 probe.setLOD(id, lod);
             }
         });
-        if (owner.counter)
-        {
-            owner.counter.whenZero = ()=>letGoOf.add(ref);
-        }
         // A refusal can arrive before the first binding. Track the owner until release
         // without allocating a GPU image or visiting the live textures twice per present.
         if (takers && owner.pool !== D3DPOOL.SYSTEMMEM && !(owner.usage & 3))
