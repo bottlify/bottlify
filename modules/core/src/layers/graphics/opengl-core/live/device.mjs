@@ -108,6 +108,27 @@ export function createDevice(services, s, f, wasm, holder){
         }
         return gpu.createBuffer({ size, usage: 60 });
     }
+    /**
+     * A store on the GPU, made as something first reads or writes it: till then it is a size. A
+     * program may give the size of one many times over and no bytes. One first written whole,
+     * `whole`, may be one used before.
+     * @param {number} id @param {boolean} [whole]
+     */
+    function storeOf(id, whole = false){
+        const named = storesFor(id);
+        let store = named.get(id);
+        if (typeof store === 'number')
+        {
+            store = bufferOf(store, whole);
+            named.set(id, store);
+        }
+        return store;
+    }
+    /** What a name had goes once what draws with it is sent. @param {number} id */
+    function leaveStore(id){
+        const old = storesFor(id).get(id);
+        typeof old === 'object' && recycling.push(old);
+    }
     const colourFormat = 'rgba8unorm';
     const depthFormat = 'depth24plus-stencil8';
     /**
@@ -204,7 +225,8 @@ export function createDevice(services, s, f, wasm, holder){
     let immediateAt = 0;
     let immediateEnd = 0;
     let immediateSent = 0;
-    const immediateName = 0xffffffff;
+    // The core's `immediate::NAME`, signed: V8 makes an object of a number past 2^31 at each use.
+    const immediateName = -1;
     /** @type {any} */
     let error = null;
     const stats = ()=>({ indexHits: wasm.hit_count(plan), submitted: issued, lists,
@@ -651,12 +673,26 @@ export function createDevice(services, s, f, wasm, holder){
             }
         }
     }
-    /** @param {any} t @param {number} level @param {any} x @param {any} y @param {number} deep */
-    function subresource(t, level, x, y, deep){
+    /** What a copy or an upload is given, filled again by the next: where it reads from and what it
+     * writes, which the backend's `uploadTexture` reads whole. */
+    const readPart = { texture: /** @type {any} */ (null), mipLevel: 0, origin: { x: 0, y: 0, z: 0 } };
+    const writePart = { texture: /** @type {any} */ (null), mipLevel: 0, origin: { x: 0, y: 0, z: 0 },
+        format: '', width: 0, height: 0, data: /** @type {any} */ (null), offset: 0, bytesPerRow: 0,
+        staging: true };
+    const extent = { width: 0, height: 0, depthOrArrayLayers: 1 };
+    const rowsOf = { bytesPerRow: 0 };
+    /**
+     * @param {any} t @param {number} level @param {number} x @param {number} y
+     * @param {number} deep @param {typeof readPart} part
+     */
+    function subresource(t, level, x, y, deep, part){
         const alias = t.alias?.[level];
-        return alias ? { texture: alias.source.gpu, mipLevel: alias.mip,
-            origin: [x, y, alias.layer+deep] }
-            : { texture: t.gpu, mipLevel: level, origin: [x, y, deep] };
+        part.texture = alias ? alias.source.gpu : t.gpu;
+        part.mipLevel = alias ? alias.mip : level;
+        part.origin.x = x;
+        part.origin.y = y;
+        part.origin.z = alias ? alias.layer + deep : deep;
+        return part;
     }
     /**
      * @param {any} t @param {any} w @param {any} h @param {boolean} cube @param {any} levels
@@ -752,10 +788,7 @@ export function createDevice(services, s, f, wasm, holder){
     function scratch(required){
         if (uploadBytes < required)
         {
-            if (uploadAt)
-            {
-                run.give(uploadAt);
-            }
+            uploadAt && run.give(uploadAt);
             uploadAt = run.place(required, { name: 'gl' });
             uploadBytes = required;
         }
@@ -769,13 +802,14 @@ export function createDevice(services, s, f, wasm, holder){
         const t = imageOf(w[i]);
         const x = w[i+3];
         const y = w[i+4];
-        const bytes = w[i+7];
-        let data;
+        let bytes = w[i+7];
+        let data = null;
+        // Where they are in the run's memory.
+        let place = w[i+6];
         if (w[i+8] === 3)
         {
-            const at = scratch(bytes);
-            wasm.fill_texels(at, x*y, w[i+6]);
-            data = new Uint8Array(run.memory.buffer, at, bytes);
+            place = scratch(bytes);
+            wasm.fill_texels(place, x*y, w[i+6]);
         }
         else if (w[i+8])
         {
@@ -798,38 +832,41 @@ export function createDevice(services, s, f, wasm, holder){
                 wasm.unpack_colour(from, dst, x, y, w[i+10], w[i+9], w[i+15], w[i+14],
                     !!w[i+16], w[i+17]);
             }
-            data = new Uint8Array(run.memory.buffer, dst, x*y*4);
+            place = dst;
+            bytes = x*y*4;
         }
-        else
+        else if (!w[i+13])
         {
-            data = w[i+13] ? new Uint8Array(run.memory.buffer, w[i+6], bytes)
-                : guest.view(given(w[i+6]), bytes);
+            data = guest.view(given(w[i+6]), bytes);
+            place = 0;
         }
-        const to = subresource(t, w[i+1], w[i+11], w[i+12], w[i+2]);
+        if (!data && place + bytes > heap.byteLength)
+        {
+            heap = new Uint8Array(run.memory.buffer);
+        }
+        subresource(t, w[i+1], w[i+11], w[i+12], w[i+2], writePart);
+        writePart.width = extent.width = x;
+        writePart.height = extent.height = y;
+        writePart.bytesPerRow = w[i+5];
         const root = rootOf(t, w[i+1]);
         if (frame && root.inFrame === making)
         {
             // Draws before it in the frame sample the old texels, and the queue would write
             // ahead of them all: it is copied among them.
             end('a texture written');
-            [patch.origin.x, patch.origin.y, patch.origin.z] = to.origin;
-            patch.texture = to.texture;
-            patch.format = to.texture.format;
-            patch.mipLevel = to.mipLevel;
-            patch.width = x;
-            patch.height = y;
-            patch.data = data;
-            patch.bytesPerRow = w[i+5];
-            backend.uploadTexture(patch);
-            patch.texture = patch.data = null;
-            return;
+            writePart.format = writePart.texture.format;
+            writePart.data = data ?? heap;
+            writePart.offset = place;
+            backend.uploadTexture(writePart);
         }
-        queue.writeTexture(to, data, { bytesPerRow: w[i+5] }, [x, y, 1]);
+        else
+        {
+            rowsOf.bytesPerRow = w[i+5];
+            queue.writeTexture(writePart, data ?? heap.subarray(place, place+bytes), rowsOf,
+                extent);
+        }
+        writePart.texture = writePart.data = null;
     }
-    /** What the backend is given of such a part, filled again by each. */
-    const patch = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
-        height: 0, origin: { x: 0, y: 0, z: 0 }, data: /** @type {any} */ (null),
-        bytesPerRow: 0, staging: true };
     let compiler = 0;
     function translate(){
         compiler ||= run.place(196608+649*4, { name: 'gl' });
@@ -1286,22 +1323,23 @@ struct Out {
         transferOffset += 256;
     }
     /** @param {number} key @param {any} x @param {any} y */
-    function readImage(key, x, y, window = reader.surface){
+    function readImage(key, x, y, window = reader.surface, part = readPart){
         if (!key)
         {
-            return { texture: window.texture, origin: [x, y] };
+            subresource(window, 0, x, y, 0, part).texture = window.texture;
+            return part;
         }
         const flat = key & 0x40000;
         const image = imageOf(key & (flat ? 0x7ffff : 0x3ffff));
         const level = flat ? 0 : key>>20 & 15;
         note(rootOf(image, level));
-        return subresource(image, level, x, y, flat ? key>>>20 : key>>>24);
+        return subresource(image, level, x, y, flat ? key>>>20 : key>>>24, part);
     }
     /** @param {any} w @param {number} i @param {any} from @param {any} to */
     function copyImage(w, i, from, to){
         end('a copy');
         const source = readImage(from, w[i], w[i+1]);
-        const into = readImage(to, w[i+2], w[i+3], surface);
+        readImage(to, w[i+2], w[i+3], surface, writePart);
         const size = [w[i+4], w[i+5], w[i+6]];
         const command = commands();
         if (w[i+7])
@@ -1317,12 +1355,13 @@ struct Out {
                 copyScratch = { format, size, side: { texture: temp } };
             }
             command.copyTextureToTexture(source, copyScratch.side, size);
-            command.copyTextureToTexture(copyScratch.side, into, size);
+            command.copyTextureToTexture(copyScratch.side, writePart, size);
         }
         else
         {
-            command.copyTextureToTexture(source, into, size);
+            command.copyTextureToTexture(source, writePart, size);
         }
+        readPart.texture = writePart.texture = null;
     }
     /**
      * @param {any} x @param {any} top @param {any} width @param {any} height
@@ -1419,7 +1458,7 @@ struct Out {
                 return sink;
             }
             const map = storesFor(id);
-            const old = map.get(id);
+            const old = storeOf(id);
             if ((old.usage & 384) === 384)
             {
                 return old;
@@ -1479,8 +1518,8 @@ struct Out {
      * @param {number} from
      */
     function transferBytes(id, to, length, sourceId, from){
-        const dst = storesFor(id).get(id);
-        const src = sourceId ? storesFor(sourceId).get(sourceId) : null;
+        const dst = storeOf(id);
+        const src = sourceId ? storeOf(sourceId) : null;
         if (src && src !== dst && !((from | to | length) & 3))
         {
             const copyHere = gpu.createCommandEncoder();
@@ -1587,7 +1626,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
         {
             return;
         }
-        const source = storesFor(id).get(id);
+        const source = storeOf(id);
         return (async()=>{
             early('compute read');
             // A partial reply does not refresh the whole CPU mirror. Copy
@@ -1714,7 +1753,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             }
             for (const store of stores.values())
             {
-                store.destroy();
+                store.destroy?.();
             }
             if (uploadAt)
             {
@@ -1844,7 +1883,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 }
                 case 23: pass.setScissorRect(w[i+12], w[i+13], w[i+14], w[i+15]); break;
                 case 24: pass.setStencilReference(length); break;
-                case 25: pass.setVertexBuffer(length, storesFor(w[i]).get(w[i]), w[i+1]); break;
+                case 25: pass.setVertexBuffer(length, storeOf(w[i] | 0), w[i+1]); break;
                 case 26:
                     offsets[0] = w[i+2];
                     pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
@@ -1885,7 +1924,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         indexCapacity = 16384;
                         index = gpu.createBuffer({ size: indexCapacity, usage: 24 });
                     }
-                    pass.setIndexBuffer(length ? storesFor(length).get(length) : index,
+                    pass.setIndexBuffer(length ? storeOf(length) : index,
                         mode ? 'uint16' : 'uint32');
                     break;
                 case 35: {
@@ -1915,23 +1954,22 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 36: immediateEnd = length; break;
                 case 27: queue.writeBuffer(index, length, indexBytes, length, mode); break;
                 case 28: queue.writeBuffer(params, length, paramBytes, length, mode); break;
-                case 30: {
-                    const named = storesFor(w[i]);
-                    const old = named.get(w[i]);
-                    old && recycling.push(old);
-                    named.set(w[i], bufferOf(w[i+1], w[i+2]));
+                case 30:
+                    leaveStore(w[i]);
+                    storesFor(w[i]).set(w[i], w[i+1]);
                     break;
-                }
                 case 31:
                     w[i+2]+w[i+3] > heap.byteLength && (heap = new Uint8Array(run.memory.buffer));
-                    queue.writeBuffer(storesFor(w[i]).get(w[i]), w[i+1], heap, w[i+2], w[i+3]);
+                    // A store's size while none is made: `storeOf`.
+                    queue.writeBuffer(storeOf(w[i], w[i+3] === storesFor(w[i]).get(w[i])), w[i+1],
+                        heap, w[i+2], w[i+3]);
                     break;
                 case 45:
                     early(mode ? 'as much waits as may' : 'buffer updated under draws (list)');
                     length && (immediateSent = immediateEnd = 0);
                     break;
                 case 44:
-                    recycling.push(storesFor(length).get(length));
+                    leaveStore(length);
                     storesFor(length).delete(length);
                     break;
                 case 13: return createPipeline(mode);

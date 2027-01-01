@@ -103,6 +103,38 @@ test('a thread that stands beside a busy one has an executor in half a second', 
     }
 });
 
+test('a load that stays under six tenths and needs one has it in three short windows, and the'
+    + ' thickest that did not need one never, however their work and their rests lie', ()=>{
+    // Work and rests of up to 60 ms. One load of Call of Duty 4 did so for two seconds; 0.35 is
+    // the most Warcraft 3 came to.
+    for (let seed = 1; seed <= 200; seed++)
+    {
+        for (const [part, needs] of /** @type {[number, boolean][]} */ ([[0.56, true],
+            [0.35, false]]))
+        {
+            const next = random(seed);
+            /** @type {boolean[]} */
+            const stands = [];
+            for (let worked = 0, length = 0; length < 4 * windowMs / STEP;)
+            {
+                const ahead = worked >= part * length;
+                for (let run = 1 + Math.floor(next() * (ahead ? 12 * (1 - part) : 12 * part));
+                    run > 0; run--)
+                {
+                    stands.push(!ahead);
+                    worked += ahead ? 0 : 1;
+                    length++;
+                }
+            }
+            const began = Math.floor(next() * atOnceMs / STEP) * STEP;
+            const [first] = over(ms=>(ms > began && stands[(ms - began) / STEP] ? 2 : 1), 2);
+            assert.equal(first !== undefined, needs, `seed ${seed}, a share of ${part}`);
+            assert.ok(!needs || first.window * windowMs - began <= 3 * atOnceMs,
+                `seed ${seed}: ${first?.window * windowMs - began} ms`);
+        }
+    }
+});
+
 test('the most a short window came to is told, where it opens one and where it does not', ()=>{
     const need = createExecutorNeed();
     need.glance(0, false);
@@ -118,8 +150,8 @@ test('the most a short window came to is told, where it opens one and where it d
 });
 
 test('need that has gaps waits for its several windows', ()=>{
-    // Half of each tenth of a second: never nine tenths of a quarter of one.
-    const [first] = over(ms=>(ms % 100 < 50 ? 2 : 1), 20);
+    // Four tenths of each tenth of a second: never half of a quarter of one.
+    const [first] = over(ms=>(ms % 100 < 40 ? 2 : 1), 20);
     assert.equal(first.window, openAfter);
 });
 

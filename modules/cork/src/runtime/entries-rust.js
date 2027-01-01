@@ -111,6 +111,8 @@ export function createEntriesInRust(module, { run, hashBase = 0, shift = 16, loa
     };
     return {
         kept: 'Rust',
+        /** Where the map lies, 0 before its first entry. */
+        mapAt: ()=>at,
         add(eip, fn, label, top = ANY_TOP, table = -1, empty = 0){
             if (eip !== eip >>> 0 || label > 0xffff)
             {

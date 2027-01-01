@@ -755,10 +755,10 @@ pub unsafe extern "C" fn store(
         if e.buffers[id] != needed {
             // Retain CPU storage across small changes to a dynamic buffer.
             // Keep the GL limit and native buffer sized to the new request.
-            // An orphaned or deleted name must still release its allocation.
+            // So across an orphaning, which is the same store for its next bytes.
             const MAX_SLACK: u32 = 256 * 1024;
             let cap = e.stores[id].capacity;
-            if address != 0 && cap >= needed && cap - needed <= MAX_SLACK {
+            if cap >= needed && cap - needed <= MAX_SLACK {
                 let slack = e.slack - (cap - e.buffers[id]) + (cap - needed);
                 if slack <= MAX_SLACK {
                     mapped::detach(e, id);
@@ -770,13 +770,15 @@ pub unsafe extern "C" fn store(
                 release(e, id);
             }
         }
+        // One never written was never made (`storeOf`): nothing of it waits.
+        let made = e.stores[id].ready != 0 && !e.submitted;
         e.logical[id] = size;
         e.stores[id].ready = 0;
         e.stores[id].usage = words[3] as u16;
         e.stores[id].flags = mapped::MUTABLE;
         if address == 0 || !e.submitted || e.buffers[id] != needed {
             let packet = [name, needed, (address != 0 && size == needed) as u32];
-            let old = if e.submitted { 0 } else { e.buffers[id] };
+            let old = if made { e.buffers[id] } else { 0 };
             emit(30, packet.as_ptr(), 0, 0);
             e.buffers[id] = needed;
             e.invalidate(name);
