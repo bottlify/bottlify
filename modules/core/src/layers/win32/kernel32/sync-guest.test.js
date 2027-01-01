@@ -232,19 +232,22 @@ test('an event is taken, set and reset by its word, and what changes nothing of 
 test('a mutex is taken free or by its owner again, and given back by its owner alone', ()=>{
     const H = MUTEX_WORD.HOST;
     const top = MUTEX_WORD.RECURSION;
-    for (const [word, wait, release] of /** @type {any[]} */ ([
+    for (const [word, wait, release, asked = wait] of /** @type {any[]} */ ([
         [0, [0, mine(ME, 1)], ['host', 0]],
         [mine(ME, 1), [0, mine(ME, 2)], [1, 0]],
         [mine(ME, 2), [0, mine(ME, 3)], [1, mine(ME, 1)]],
         [mine(ME, top), ['host', mine(ME, top)], [1, mine(ME, top - 1)]],
-        ...[mine(OTHER, 1), H, mine(ME, 1) | H, mine(OTHER, 1) | H]
+        // Another's: known where it is only asked.
+        ...[mine(OTHER, 1), mine(OTHER, top), mine(ME ^ 0x800000, 1)].map(its=>[its,
+            ['host', its], ['host', its], [TIMEOUT, its]]),
+        ...[H, mine(ME, 1) | H, mine(OTHER, 1) | H, H | MUTEX_WORD.ABANDONED]
             .map(kept=>[kept >>> 0, ['host', kept >>> 0], ['host', kept >>> 0]]),
     ]))
     {
         for (const timeout of [0, FOREVER])
         {
             assert.deepEqual(calls('WaitForSingleObject', MUTEX_TAG, word, [timeout]).slice(0, 2),
-                wait, `wait on ${word.toString(16)}`);
+                timeout === 0 ? asked : wait, `wait on ${word.toString(16)}`);
         }
         assert.deepEqual(calls('ReleaseMutex', MUTEX_TAG, word).slice(0, 2), release,
             `release of ${word.toString(16)}`);
@@ -286,7 +289,7 @@ test('a wait looks at a mutex another holds as often as it is told, and takes it
         assert.deepEqual(wait(FOREVER, 2), [0, 3, mine(ME, 1)], 'free at the second look again');
         assert.deepEqual(wait(FOREVER, LOOKS), [0, LOOKS + 1, mine(ME, 1)], 'at the last');
         assert.deepEqual(wait(FOREVER, 99), ['host', LOOKS + 1, mine(OTHER, 1)], 'never');
-        assert.deepEqual(wait(0, 2), ['host', 1, mine(OTHER, 1)], 'a poll looks once');
+        assert.deepEqual(wait(0, 2), [TIMEOUT, 1, mine(OTHER, 1)], 'a poll looks once');
         assert.deepEqual(wait(FOREVER, 99, MUTEX_WORD.HOST).slice(0, 2), ['host', 1],
             'one a thread is queued on is the host\'s at once');
     });
