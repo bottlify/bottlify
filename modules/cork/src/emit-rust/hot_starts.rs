@@ -15,8 +15,11 @@ const LEAST: u32 = 64;
 /// Begun again, a count still says that its start ran: a region is formed of code that did.
 const MET: u8 = 1;
 /// Starts that wait, each in the place its address has: one that takes another's sends it back to
-/// be hot for the first time.
-const PLACES: usize = 4096;
+/// be hot for the first time. All a frame comes to once are hot in one frame and wait for the next
+/// time together: tens of thousands in a large game.
+const PLACES: usize = 1 << 16;
+/// The places a start looks at, one after another.
+const LOOKS: usize = 4;
 /// The first of a slice's hot starts so many begin the next one ahead, each by so many jumps of the
 /// one after it: of a loop's starts the first hot is where a region holds all of it, and a slice
 /// begins in the middle of a turn.
@@ -53,9 +56,22 @@ struct Hot {
 static mut HOT: Hot =
     Hot { waiting: core::ptr::null_mut(), taken: 0, slice: 1, since: 0, wanted: 1 };
 
-#[inline(always)]
-fn place_of(at: u32) -> usize {
-    (at.wrapping_mul(0x9e37_79b1) >> 20) as usize
+/// Where a start waits, or is to: its own of the places it looks at, else the first where none
+/// waits any more, else the first of all. With one place each, two of a frame took it from each
+/// other at every turn, and neither was ever translated.
+unsafe fn place_of(at: u32, of: &Waiting, since: u32) -> usize {
+    let first = (at.wrapping_mul(0x9e37_79b1) >> 16) as usize;
+    let mut free = None;
+    for near in 0..LOOKS {
+        let k = (first + near) & (PLACES - 1);
+        if of.times[k] > 0 && of.starts[k] == at {
+            return k;
+        }
+        if free.is_none() && (of.times[k] == 0 || of.times[k] == PASSED || of.slices[k] < since) {
+            free = Some(k);
+        }
+    }
+    free.unwrap_or(first)
 }
 
 unsafe fn count_of(at: u32) -> *mut u8 {
@@ -71,7 +87,7 @@ pub unsafe fn still(at: u32) -> bool {
     }
     let hot = &mut *core::ptr::addr_of_mut!(HOT);
     let of = &mut *hot.waiting;
-    let k = place_of(at);
+    let k = place_of(at, of, hot.since);
     let waits = of.times[k] > 0 && of.starts[k] == at && of.slices[k] >= hot.since;
     if waits && of.times[k] as u32 >= hot.wanted
         && (of.slices[k] < hot.slice || of.times[k] >= AT_WORK - 1) {
@@ -105,7 +121,7 @@ pub unsafe fn class_of(at: u32) -> u32 {
     }
     let hot = &*core::ptr::addr_of!(HOT);
     let of = &*hot.waiting;
-    let k = place_of(at);
+    let k = place_of(at, of, hot.since);
     if of.times[k] == 0 || of.starts[k] != at {
         0
     } else if of.times[k] == PASSED {

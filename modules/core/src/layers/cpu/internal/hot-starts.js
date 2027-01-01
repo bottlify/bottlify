@@ -23,8 +23,11 @@ const LEAST = 64;
 /** Begun again, a count still says that its start ran: a region is formed of code that did. */
 const MET = 1;
 /** Starts that wait, each in the place its address has: one that takes another's sends it back
- * to be hot for the first time. */
-const PLACES = 4096;
+ * to be hot for the first time. All a frame comes to once are hot in one frame and wait for the
+ * next time together: tens of thousands in a large game. */
+const PLACES = 1 << 16;
+/** The places a start looks at, one after another. */
+const LOOKS = 4;
 /** The first of a slice's hot starts so many begin the next one ahead, each by so many jumps of the
  * one after it: of a loop's starts the first hot is where a region holds all of it, and a slice
  * begins in the middle of a turn. */
@@ -51,6 +54,25 @@ export function createHotStarts(counts, threshold){
     /** What became hot in an earlier slice than this waits no more. */
     let since = 0;
     let wanted = 1;
+    /** Where a start waits, or is to: its own of the places it looks at, else the first where
+     * none waits any more, else the first of all. @param {number} address */
+    const placeOf = address=>{
+        const first = Math.imul(address, 0x9e3779b1) >>> 16;
+        let free = -1;
+        for (let near = 0; near < LOOKS; near++)
+        {
+            const at = first + near & PLACES - 1;
+            if (times[at] > 0 && starts[at] === address >>> 0)
+            {
+                return at;
+            }
+            if (free < 0 && (times[at] === 0 || times[at] === PASSED || slices[at] < since))
+            {
+                free = at;
+            }
+        }
+        return free < 0 ? first : free;
+    };
     return {
         /** Whether a start told hot is a candidate now; else it is counted again from the start.
          * @param {number} address */
@@ -59,7 +81,7 @@ export function createHotStarts(counts, threshold){
             {
                 return true;
             }
-            const at = Math.imul(address, 0x9e3779b1) >>> 20;
+            const at = placeOf(address);
             const waits = times[at] > 0 && starts[at] === address >>> 0 && slices[at] >= since;
             if (waits && times[at] >= wanted && (slices[at] < slice || times[at] >= AT_WORK - 1))
             {

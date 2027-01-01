@@ -4064,12 +4064,14 @@ export function createCorkHost(config){
     // burst and never again cools before it is translated; a loop stays hot. Counted in
     // the guest's instructions, not time: what is translated is then the same however
     // fast or busy the machine. 0: counts only grow.
-    const hotDecay = corkConfig?.hotDecay ?? 2 ** 27;
+    const hotDecay = corkConfig?.hotDecay ?? 2 ** 26;
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset,
         hotCounts.length >>> 2);
     let halvingsSinceForgot = 0;
     const decayHot = ()=>{
-        const since = totals[HOT] - totals[DECAYED_AT];
+        // By what was interpreted: the more of a program is translated, the seldomer the rest is
+        // met among all it runs, and counts halved by that never told what it runs once a frame.
+        const since = interpretedSoFar() - totals[DECAYED_AT];
         const halvings = Math.min(8, Math.floor(since / hotDecay));
         if (halvings <= 0)
         {

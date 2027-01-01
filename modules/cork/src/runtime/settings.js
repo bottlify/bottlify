@@ -472,8 +472,8 @@ export const SETTINGS = {
     sharedModulePart: { kind: 'test', value: 3,
         doc: 'An executor running a stored module whole that another pays for is charged this'
             + ' part of it (a third): its instance and the records of its regions.' },
-    hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
-        doc: 'Instructions a host retires between two halvings of every hot count, which makes'
+    hotDecay: { kind: 'test', value: 2 ** 26, shown: '2^26',
+        doc: 'Instructions a host interprets between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },
     // A stub reached through such exits alone is no jump of the interpreter's, which counts it
     // in no other way.

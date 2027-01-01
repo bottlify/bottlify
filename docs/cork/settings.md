@@ -122,7 +122,7 @@ default is the product's.
 | `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |
 | `sharedWholeBytes` | 10 MiB | The largest stored module taken whole for a few of its regions because another executor of the process runs it so: the code is then one for both, where regions cut out of it are a copy. Its bytes are walked again on the thread that takes it, some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all. |
 | `sharedModulePart` | 3 | An executor running a stored module whole that another pays for is charged this part of it (a third): its instance and the records of its regions. |
-| `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
+| `hotDecay` | 2^26 | Instructions a host interprets between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
 | `missThreshold` | 256 | Untranslated exits to one address before it is a candidate. |
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |
 | `batchRegions` | 32 | Regions per wasm module. |

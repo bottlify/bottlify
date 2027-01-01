@@ -98,9 +98,9 @@ export const Slices = Object.freeze({ HOSTS: 0, BEGUN: 1, PENDING: 2, PAGES: 3, 
 const SLICES_AT = TURN_AT + 48 + 128;
 const INSTRUCTION_AT = SLICES_AT + 64;
 /** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
- * eleven a place, 4,096 places). */
+ * eleven a place, 65,536 places). */
 const HOT_STARTS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
-const HOT_STARTS_BYTES = 11 * 4096;
+const HOT_STARTS_BYTES = 11 << 16;
 /** Where in the area an instance keeps what is its own. */
 export const TIER_OWN_AT = HOT_STARTS_AT + HOT_STARTS_BYTES;
 /** Bytes the tier keeps past the tables. */
