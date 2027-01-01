@@ -123,7 +123,7 @@ even if Cellar reuses both places and the volume issues the same ticket. Repeate
 disposal does nothing. Discard the volume descriptor when the owner releases it.
 
 Each placement has a slot budget including its root. `tree_bytes(slots)` gives the
-exact allocation. Tree version 0x465406 uses 17520 bytes plus 896 per slot, 1752 per
+exact allocation. Tree version 0x465407 uses 57100 bytes plus 896 per slot, 1820 per
 handle row and 56 per page of budget. The page budget is the larger of 16 times the
 handle capacity and twice the slot count. This includes two bucket arrays and
 a shared pool of 4096 + 64 × slots words for source keys, store spelling and point data.
@@ -776,8 +776,8 @@ after disposal even after both private addresses are reused.
 ## Wave 7 kernel entry
 
 The existing counted entries and their signatures remain available. Regenerate
-both widths together. Workspace version 0x465304 includes the guest pointer width.
-Allocate with `bytes()`. Each view gained two words for its guest base. Neither
+both widths together. Workspace version 0x465305 includes guest width and identity.
+Allocate with `bytes()`. Views carry a split guest base and process index. Neither
 the old workspace nor the old tree layout is attachable.
 
 Cold setup creates one tree, initializes a catalog with `DRIVE_INIT`, binds the
@@ -796,13 +796,13 @@ are i32. No JS conversion, access checks or state updates intervene on a live ca
 
 `thunk(word, slots, local, lifetime, op, unit, frameLo, frameHi, K_BYTES, ready)`
 accepts a four-byte aligned 248-byte frame in little endian order. Unit 1 selects
-Windows-1252 and 2 selects UTF-16LE. Character and pointer widths are independent. The final
+Windows-1252 by default and 2 selects UTF-16LE. Character and pointer widths are independent. The final
 argument is the resident prefix in bytes. Use the exported offsets in words.
 
 | Words | Contents |
 |---|---|
 | 0–35 | Nine API argument slots in declaration order. Each holds low, high, byte capacity, resident bytes. Use zero lengths for scalars. |
-| `K_GUEST` | Word 24, scalar slot 6 only for `K_FULL` and `K_MAP`. Guest address of the string buffer or granted view. |
+| `K_GUEST` | Word 24, scalar slot 6 for `K_FULL`, `K_MAP` and `K_ALIAS_MAP`. Guest address of the string buffer or view. |
 | 36 `K_NEW` | Fresh kernel HANDLE from the caller, at least 64 and divisible by four. |
 | 37 `K_EXPECT` | Optional generation token for the input file or section. Zero skips the check. |
 | 38–41 `K_CATALOG` | Span of exactly `CATALOG_BYTES` for drive and path calls. Serialize access across volumes. |
@@ -851,6 +851,9 @@ Retry the original call after servicing it. Keep arguments and generation stable
 | `NEED_VIEW` | Reply 0–3 give total storage bytes low/high and file offset low/high. |
 | `NEED_CURSOR` | Reply 0 gives required snapshot bytes. |
 | `NEED_NUMBER` | Issue `K_FILE_ID` on the routed path of the existing profile, then retry. |
+| `NEED_COMPLETION` | Lend an empty 72-byte completion slot. |
+| `NEED_SEGMENT` | Reply 0 is the first short segment, counting from one. |
+| `STALE_IO` | Discard this retry. Its operation, owner, handle generation, serial or block no longer matches. |
 | `BUSY` | Contention, stale grant, conflicting owner or migration in use. Recheck ownership before retrying. |
 | `NO_ROOM` | Placement, generation, revision or decoding budget exhausted. Only placement budgets grow by relocation. |
 | `BAD_RANGE`, `BAD_LAYOUT`, `UNSUPPORTED` | Reject invalid or overlapping spans, corrupt or stale state, or an unimplemented operation. Stop the integration on unsupported work. |
@@ -900,7 +903,7 @@ and matching guest pointer sizes. A mismatch returns `BAD_LAYOUT`.
   slot 1 on x64. OVERLAPPED is 20/32 bytes. Status and count use pointer width,
   offset starts at 8/16 and event at 16/24. Explicit transfers publish count,
   NTSTATUS and event DWORD in reply 0–2. Unbuffered overlapped completion returns
-  false with 997, including status 0xc0000011 for EOF. No completion is posted here.
+  false with 997, including status 0xc0000011 for EOF. See publication below.
 * `K_FULL`, `K_CURRENT`, `K_CHDIR`, `K_MKDIR`, `K_RMDIR`, `K_MOVE`, `K_LINK`,
   `K_DELETE`, `K_LONG`, `K_SHORT`, `K_FINAL`, `K_ATTRIBUTES`, `K_ATTRIBUTES_EX`,
   `K_SET_ATTRIBUTES`, `K_COMPRESSED`. Move uses MoveFileEx argument order with
@@ -924,7 +927,7 @@ and matching guest pointer sizes. A mismatch returns `BAD_LAYOUT`.
   Set classes 0, 3, 4, 5, 6, 12, 21 and 22 cover basic
   information, rename, disposition, allocation, EOF, priority hint and extended
   flags. Rename name length starts at 8/16 and text at 12/20. A size change
-  through information preserves the shared position. POSIX delete is unsupported.
+  through information preserves the shared position. See POSIX limits below.
 * `K_SECTION`, `K_OPEN_SECTION`, `K_MAP`, `K_MARK`, `K_FLUSH_VIEW`, `K_UNMAP`.
   Sections have per-handle grants. The last remaining section alias or view
   still prevents truncation. Map uses MapViewOfFileEx order. Keep the backing
@@ -950,7 +953,222 @@ and matching guest pointer sizes. A mismatch returns `BAD_LAYOUT`.
   up to 196612 bytes. On creation Rust publishes the number and holds each
   4 KiB piece. Existing files use the regular pin services.
 
+## Wave 8 process and I/O contract
+
+The frame, earlier opcodes and unscoped setup signatures are unchanged. The new
+layout requires fresh placements and matching bytes for both widths. The older
+counted interfaces take trusted internal tokens. Expose only the scoped thunk
+when translating guest HANDLEs. A file number identifies the volume object,
+a token identifies its current alias generation and a HANDLE belongs to a process.
+
+### Identity and worker handoff
+
+For each guest thread use
+`openFileKernel(run, place, lifetime, pointerSize, processId, threadId)`.
+The cold entry calls `bind_process(word, slots, local, ticket, lifetime, width, pid, tid)`.
+Supply both nonzero DWORD identities and the explicit width, fixed for that PID.
+Each worker owns a private attachment. The guest thread identity follows the
+guest across executors. The lifetime still belongs to the attachment. Give a
+thread one executor at a time. Use fresh IDs even when the kernel recycles names.
+
+* The tree records up to 256 distinct scoped PIDs including retired IDs.
+  Unscoped attachments use slot zero and the earlier current-directory rules.
+  A scoped process starts at the bound drive root with ANSI file APIs. Its
+  directory hold follows the node through renames and prevents removal from
+  another process. Renaming the held directory itself fails with sharing
+  violation. File aliases, searches, section handles, volume cursors and
+  guest view addresses are scoped. A duplicate shares its open description,
+  position, directory snapshots and mode. Sharing, locks, named sections,
+  sources, file IDs, backing grants and dirty revisions remain volume-wide.
+* After `DRIVE_INIT`, `BIND_DRIVE` and mount setup, pass the exclusive catalog in
+  `K_CATALOG` once to `K_ADOPT_DRIVE`. The catalog must contain the bound letter.
+  Rust moves it into the tree and zeroes the original. Leave the slot empty on
+  subsequent calls. A second external catalog is refused. Changes through
+  `K_LABEL` and `K_DOS_DEFINE` and source insertions through `SOURCE_FILE` or
+  `SOURCE_DIR` are visible to independent attachments under the volume lock.
+  Source import retains its mount-time restriction of zero open high-water mark.
+  Complete any unscoped volume cursors before adoption. Scoped volume searches
+  need adoption. Lower-level catalog operations still address explicit loans.
+* `K_DRAIN()` clears every retry owned by this PID and TID. Invoke it at thread
+  exit. `K_RETIRE()` returns `BUSY` while the process has aliases, section
+  handles, views or search cursors. Success drops its directory hold and OEM
+  selection and invalidates every attachment of that PID. They remain disposable.
+  Detaching a worker alone preserves guest state. Relocation requires matching
+  PIDs and widths and carries the process table, catalog and outstanding requests.
+* Unit 1 uses CP1252 or CP437 for the file path, search and final-name calls.
+  Unit 2 always means UTF-16LE. Drive, profile and section names retain their
+  original conversions. Find snapshots keep UTF-16, so the consuming thread
+  can change the output width or page between records.
+* Scoped DuplicateHandle needs both current-process pseudo handles, zero
+  inheritance and options 0–3. Supply null security and template pointers
+  on scoped creation, and zero inheritance on OpenFileMapping.
+
+### Handler map
+
+Each row lists the callable methods and the corresponding opcodes in order.
+A/W variants use the unit argument where both spellings exist. The earlier
+guest-call section specifies record sizes, supported flags and output rules.
+The map covers ordinary files and directories on this tree. An absent method
+has no live entry. Unknown opcodes return `UNSUPPORTED` before dispatch.
+The linker must reject unsupported input forms that have no frame representation.
+
+| Win32 method | Thunk operation |
+| --- | --- |
+| SetFileApisToOEM, SetFileApisToANSI, AreFileApisANSI | `K_OEM`, `K_ANSI`, `K_IS_ANSI` |
+| GetFullPathName, GetCurrentDirectory, SetCurrentDirectory | `K_FULL`, `K_CURRENT`, `K_CHDIR` |
+| GetLongPathName, GetShortPathName, GetFinalPathNameByHandle | `K_LONG`, `K_SHORT`, `K_FINAL` |
+| CreateDirectory, RemoveDirectory, DeleteFile | `K_MKDIR`, `K_RMDIR`, `K_DELETE` |
+| MoveFile, MoveFileEx, CreateHardLink | `K_MOVE` with zero flags, `K_MOVE`, `K_LINK` |
+| GetFileAttributes, GetFileAttributesEx, SetFileAttributes, GetCompressedFileSize | `K_ATTRIBUTES`, `K_ATTRIBUTES_EX`, `K_SET_ATTRIBUTES`, `K_COMPRESSED` |
+| FindFirstFile, FindFirstFileEx, FindNextFile, FindClose | `K_FIRST`, `K_FIRST_EX`, `K_NEXT`, `K_FIND_CLOSE` |
+| CreateFile, CreateFile2, ReOpenFile, DuplicateHandle, CloseHandle | `K_CREATE`, `K_CREATE2`, `K_REOPEN`, `K_DUP`, `K_CLOSE` |
+| GetFileType, GetFileSize, GetFileSizeEx | `K_TYPE`, `K_SIZE`, `K_SIZE_EX` |
+| SetFilePointer, SetFilePointerEx, SetEndOfFile, FlushFileBuffers | `K_SEEK`, `K_SEEK_EX`, `K_END`, `K_FLUSH` |
+| LockFile, UnlockFile, LockFileEx, UnlockFileEx | `K_LOCK`, `K_UNLOCK`, `K_LOCK_EX`, `K_UNLOCK_EX` |
+| ReadFile, WriteFile, ReadFileEx, WriteFileEx | `K_READ`, `K_WRITE`, `K_READ_EX`, `K_WRITE_EX` |
+| ReadFileScatter, WriteFileGather | `K_SCATTER`, `K_GATHER` |
+| CancelIo, CancelIoEx, GetOverlappedResult | `K_CANCEL`, `K_CANCEL_EX`, `K_RESULT` |
+| SetFileCompletionNotificationModes | `K_MODES` |
+| CreateIoCompletionPort association only | `K_PORT` after the kernel supplies the port |
+| GetFileTime, SetFileTime | `K_GET_TIME`, `K_SET_TIME` |
+| GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle | `K_INFO`, `K_INFO_EX`, `K_SET_INFO` |
+| CreateFileMapping, OpenFileMapping | `K_SECTION`, `K_OPEN_SECTION` |
+| MapViewOfFile, MapViewOfFileEx | `K_MAP` with zero requested address, `K_MAP` |
+| FlushViewOfFile, UnmapViewOfFile | `K_FLUSH_VIEW`, `K_UNMAP` |
+| GetLogicalDrives, GetLogicalDriveStrings, GetDriveType | `K_DRIVES`, `K_DRIVE_STRINGS`, `K_DRIVE_TYPE` |
+| GetDiskFreeSpace, GetDiskFreeSpaceEx, SetVolumeLabel | `K_SPACE`, `K_SPACE_EX`, `K_LABEL` |
+| QueryDosDevice, DefineDosDevice | `K_DOS_QUERY`, `K_DOS_DEFINE` |
+| GetVolumeNameForVolumeMountPoint, GetVolumePathName, GetVolumePathNamesForVolumeName | `K_VOLUME_NAME`, `K_VOLUME_PATH`, `K_VOLUME_PATHS` |
+| GetVolumeInformation, GetVolumeInformationByHandleW | `K_VOLUME_INFO`, `K_HANDLE_VOLUME` |
+| FindFirstVolume, FindNextVolume, FindVolumeClose | `K_VOLUME_FIRST`, `K_VOLUME_NEXT`, `K_VOLUME_CLOSE` |
+| GetComputerName, GetComputerNameEx | `K_HOST`, `K_HOST_EX` |
+| GetPrivateProfileString, GetPrivateProfileSectionNames, GetPrivateProfileSection, GetPrivateProfileInt | `K_INI_STRING`, `K_INI_NAMES`, `K_INI_SECTION`, `K_INI_INT` |
+| WritePrivateProfileString, WritePrivateProfileSection | `K_INI_WRITE`, `K_INI_REPLACE` |
+| GetPrivateProfileStruct, WritePrivateProfileStruct | `K_INI_STRUCT`, `K_INI_PACK` |
+
+| Native method | Operation and scope |
+| --- | --- |
+| NtCreateFile, NtOpenFile | `NT_CREATE`, `NT_OPEN` with the native name layout below |
+| NtQueryAttributesFile, NtQueryFullAttributesFile | `NT_BASIC` (40 bytes), `NT_NETWORK` (56 bytes) |
+| NtDeleteFile | `NT_DELETE` by native name |
+| NtQueryInformationFile | `NT_QUERY` classes 4, 5, 6, 7, 8, 9, 14, 16, 17, 18, 34, 35, 41 |
+| NtSetInformationFile | `NT_SET` classes 4, 10, 13, 14, 16, 19, 20, 30, 39, 41, 43, 64, 65 |
+| NtQueryDirectoryFile | `NT_DIRECTORY` classes 1, 2, 3, 12, 37, 38 |
+| NtReadFile, NtWriteFile | `NT_READ`, `NT_WRITE` |
+| NtFlushBuffersFile, NtClose | `NT_FLUSH` for files, `NT_CLOSE` for file, directory and section aliases |
+| NtCancelIoFile, NtCancelIoFileEx | `NT_CANCEL`, `NT_CANCEL_EX` |
+| NtQueryVolumeInformationFile | Counted media `VOLUME_QUERY` only, classes 1, 3, 4, 5, 7 |
+
+### Native records
+
+A native answer is unsigned NTSTATUS in `K_RETURN`. It preserves last error.
+An IO_STATUS_BLOCK occupies two pointer-width words, zero extended. The
+information field is at byte 4 or 8. Short queries report length mismatch.
+Name and all-information queries can return a clipped record including an
+odd final byte. A failing set leaves the block alone.
+
+* Use unit 2 and a single span containing OBJECT_ATTRIBUTES (6 pointer widths),
+  UNICODE_STRING (2 widths) and its counted text. The descriptor and nonempty
+  text must lie after the header, disjoint, in either order. Put the virtual
+  header address in the low/high words of `K_GRANT`, lengths zero, or leave
+  zero for identity. Use argument 2 for open and argument 0 for name queries
+  and deletion. Accepted names include `\??\C:\path`, `\GLOBAL??\` and
+  `\DosDevices\` on the bound drive and names relative to a directory handle.
+  OPEN_BY_FILE_ID takes eight bytes and a root file or directory handle.
+* NtCreateFile uses slots 0–8 through CreateOptions. AllocationSize must be
+  null. Reject EA input before framing. Options are limited to mask 0x20307f.
+  Dispositions 0–5 are supersede, open, create, open-if, overwrite and
+  overwrite-if. Information is 2 on creation, otherwise 0 for supersede,
+  3 for overwrite and 1 for open. NtOpenFile uses the six declared arguments.
+  Both require an issued HANDLE and a writable pointer-width destination.
+* Set classes 10 and 65 accept a bare name with zero root. Classes 13 and 64
+  and Win32 classes 4 and 21 use the same pending, on-close and POSIX state.
+  DELETE with POSIX removes the name at the last alias of the requesting
+  description. Other opens retain the detached spelling. ON_CLOSE changes
+  the description's own delete flag. IGNORE_READONLY bypasses the file bit.
+  Mapped names, current directories and nonempty directories remain protected.
+* `NT_DIRECTORY` takes handle, event, optional counted UTF-16 mask bytes,
+  guest block address, writable block, output, capacity, class and a pair
+  (ReturnSingleEntry, RestartScan). The caller translates the UNICODE_STRING.
+  Omit the mask to keep the previous one on restart. A separate pooled cursor
+  follows the description through duplicates. No first match leaves the block
+  untouched. Exhaustion writes a warning and zero bytes. An event is published
+  only for a reported result. A directory APC is outside this frame.
+
+### Completion, retry and shared backing
+
+* Native transfers use declared slots 0–7. Slot 8 supplies the virtual block
+  address in place of the unused Key. Win32 uses slot 7 for the virtual
+  OVERLAPPED address. Zero means identity. Native synchronous offsets allow
+  -2 for the shared position. Writes also accept -1 for EOF. An asynchronous
+  native call needs an explicit offset. Ex transfers leave the position alone.
+  `K_RESULT` reads Internal and InternalHigh. It supports success, EOF,
+  cancelled, denied, disk full and a nonblocking pending poll (996).
+* Scatter/gather uses the five Win32 arguments with null reserved pointer.
+  Slot 1 contains 8 bytes per segment. Slot 5 lends one aligned 24-byte
+  record per started 4096 bytes, at most 4096 records. Each record contains
+  a guest-address pair followed by the four-word Cellar span. The last span
+  covers exactly the tail. Virtual addresses must match the list. Both
+  address spaces must be disjoint within the list. Every segment is checked
+  against all frame loans, workspaces, page holds, cursors and views before
+  transfer. Rust checks both address words. The JS handler reads the low one.
+* `K_PORT(file, port, key)` records a vetted port number and pointer-width
+  key on the handle. Zero unbinds. Native set class 30 takes the two fields
+  at pointer stride. Slot 5 must repeat the port number validated by the kernel.
+  `K_MODES(file, flags)`
+  accumulates bits 0–1. Native class 41 accumulates bits 0–2. A successful
+  ordinary overlapped call skips the port for bit 0. Pending completions,
+  scatter and gather follow their own handler paths. Native disk transfers
+  signal events and queue APCs as in files.js. A bound file refuses a native APC.
+* Lend an aligned `COMPLETION_BYTES` slot via `K_GRANT` for scoped events,
+  native events, ports or APCs. An optional slot also requests publication.
+  Each outstanding call needs exclusive storage. Word 0 must be zero or the
+  call returns `BUSY`. The 18 DWORDs are opcode, PID, TID, HANDLE, token,
+  event, port, serial, key pair, routine pair, block pair, context pair,
+  NTSTATUS and count. Zero event, port or routine means no such delivery.
+  Rust commits the bytes, status and payload before an atomic SeqCst store of
+  the opcode. Acquire word 0 before consumption and clear it atomically after
+  consuming. The actual OS queue, wake and callback belong to the kernel.
+* Optional `K_ARM(file, transferOpcode, virtualBlock)` reserves one request
+  per scoped alias. Put a fresh nonzero serial in `K_NEW` and the alias token
+  in `K_EXPECT`. Repeat both on the transfer and every retry. A miss retains
+  only numbers. Resupply every physical span. Keep the arguments stable.
+  A different thread, opcode, block, generation or serial cannot complete it.
+  `K_ABORT(file)` takes the same serial and token on the owning thread.
+  CancelIo targets this thread. CancelIoEx matches any thread by block, or
+  every request on that handle for null. Native cancellation also reports
+  through its own block. Final answers and close disarm the alias. An aborted
+  retry returns `STALE_IO` without publishing. JS disk calls ordinarily
+  finish immediately, so only the no-request cancellation path has a JS oracle.
+* `K_ALIAS_MAP` takes the map arguments, explicit guest base in slot 6,
+  existing physical base in slot 7 and no grant. It joins a scoped view of
+  the same file, offset, length and read-only or write-through protection,
+  at most 16 MiB. No copy occurs. Different processes may reuse a virtual
+  address. `K_MARK` marks every exact backing alias. `K_SETTLE(file, offset,
+  count)` settles all dirty views in range, count zero through EOF. Separate
+  backings become coherent at settlement. Scoped unmap returns the remaining
+  backing holds in reply 0. Keep the physical grant until this reaches zero.
+
 ## Gate
+
+`process.itest.js` is the separate wave 8 gate. It needs the workspace preload,
+Node workers, shared memory64 and regenerated files bytes. Use the same serial
+reservation as the earlier gates. The two workers are participants in a single
+test. Commands cross the worker boundary one at a time on the same frame.
+Two seeds each exercise x86 on memory32, x64 on memory64 and x86 on memory64.
+The x64 transfer crosses 4 GiB, the nested native pointers have nonzero high
+words and the mixed-width backing sits above 4 GiB.
+
+The JS oracle and Rust operate on separate ranges of the same Cellar run.
+The oracle uses createFilesystemModule, createVolume and the actual file,
+threading, drive, mapping, notification and completion-port handlers.
+The seeded transitions compare return values, last error, guest bytes,
+positions and stored bytes. Directed cases cover native records and cursor
+continuation through a duplicate, callback arguments, queue delivery, shared
+views, cross-process isolation, stale generations and cancellation. Service
+refusals are repeated with snapshots of placement, private scratch, frame,
+guest buffers and retained backing. Alias ownership, retirement and cancelled
+preflight retries are Rust contract checks. Earlier gates remain separate.
 
 Use rustc 1.100.1 and the existing `files` part in `scripts/build-rust-bytes.mjs`.
 The central runner regenerates this part and runs one gate at a time across machines.
@@ -1081,17 +1299,18 @@ Two further mutations for the guest ABI review
 
 * Activation, run reporting, guest trap registration and the linker that translates
   guest pages into resident spans, supplies the thread error cell, reserves HANDLEs
-  and services misses. The frame requires contiguous addresses. Split physical
-  frames for one pointer, guard/access faults, OEM and runtime code pages are absent.
+  and services misses. Each span must be contiguous. Arbitrary split physical
+  frames for one pointer, guard/access faults and configurable code pages are absent.
   The caller must enforce pointer permissions and invalidate changed guest code.
   Process setup must propagate pointerSize to every attachment and supply guest
   buffer and view addresses for nonidentity translations. Guest virtual-address
-  reservation, per-process view namespaces and write-watch delivery are external.
-  The current view table assumes one guest address space per volume.
+  reservation and write-watch delivery are external. Legacy token interfaces
+  have no process identity. Only scoped thunks enforce process ownership.
 * Inputs beyond 32,767 units, either matcher operand beyond 4,096 units, and more than
   32,768 directory-tail units across drives (`NO_ROOM`). Shell MAX_PATH rules still apply.
-* Automatic dispatch from a run's drive number to its tree, process-specific
-  current directories, preservation of a deleted inactive directory's spelling,
+* Automatic dispatch from a run's drive number to its tree, synchronizing
+  per-process drive selection and OEM settings across multiple trees,
+  preservation of a deleted inactive directory's spelling,
   remote shares and cross-drive reparse traversal. Current slots track the
   directory node and use its stored display spelling. `ENTER_DIR` alone cannot
   release a different tree's hold. Use the pair operation for a drive change.
@@ -1118,9 +1337,18 @@ Two further mutations for the guest ABI review
   child's number by its name when emitting a record. A name reused between
   capture and emission can therefore have the replacement's number.
 * Integration with the global kernel HANDLE allocator, cross-process duplication,
-  inheritance, protection from close, process teardown, native opens, security
-  descriptors, POSIX deletion, device I/O, sharing across separate trees
-  or with JS opens. Pending deletion uses the node.
+  inheritance, protection from close and forced process teardown. The scheduler
+  must drain threads, close objects and retire each PID. Retired slots are
+  reserved for this volume lifetime. No sharing with JS opens or separate trees.
+* Security descriptors, EA buffers, allocation hints, alternate streams, devices,
+  pipes, consoles, nonlocal native names, native reparse traversal at the last
+  component, creating untrimmed native names, native rename with a root or a
+  path, native link information, native directory APCs and other information
+  classes. The original handler accepts some options that Rust refuses.
+  Native records use the tree's stored spelling. Handles retain DWORD values
+  in pointer-sized fields. Pending deletion uses the node. POSIX combined with
+  existing pending or on-close state and I/O on detached native objects remain
+  incomplete. POSIX close can return `UNSUPPORTED` if a new hold prevents unlink.
   Moving or explicitly unlinking a pending name returns `UNSUPPORTED`, as do lock
   and detached-name snapshots over 260 units. Re-creation under moved ancestors is
   outside the differential contract. Positioning uses exact 64-bit integers.
@@ -1132,16 +1360,20 @@ Two further mutations for the guest ABI review
   not certify the provenance of a loan. Rust holds a reservation on the supplied
   range until release. The provider still owns its physical lifetime. Flat-only writes remain
   synchronous loans without revision tracking. Guest spans are contiguous and
-  limited to 0x7fffffff bytes. Guest scatter/gather, native I/O status blocks,
-  ReadFileEx and WriteFileEx routines, ports, events, waits, pipes and consoles
-  remain outside this entry. A miss does not park a guest or reserve its position.
+  limited to 0x7fffffff bytes. The kernel still owns actual port allocation,
+  queue storage and dequeue, event state, APC dispatch and waits. Blocking
+  GetOverlappedResult on a pending request and unknown statuses are refused.
+  No concurrent armed requests on one alias, cancellation completion packets
+  or autonomous resume. A miss does not park a guest or reserve its position.
   The dispatcher must order retries on a shared description. FlushFileBuffers
   acknowledges a file handle as in JS. Durable flush is a separate keeper operation.
 * Anonymous sections, global named objects and collisions with other object types,
   SEC_IMAGE, native section calls, placeholder replacement, virtual address
   allocation, protection changes, write-watch wiring, lazy frame mapping, turn
   scheduling and cross-process teardown. Named sections are volume-local,
-  case-sensitive, with a simple Local prefix. The view path copies into a pinned span.
+  case-sensitive, with a simple Local prefix. Only exact scoped aliases share
+  physical storage. Partial backing overlap, mixed protections, private aliases
+  and exact aliases above 16 MiB are refused. Ordinary maps copy into a pin.
   It settles by 4 KiB page instead of grouping comparisons in
   64 KiB pieces. JS write-back is incremental. Here a later shortage commits
   no earlier pages. The integrating caller must report any error returned by

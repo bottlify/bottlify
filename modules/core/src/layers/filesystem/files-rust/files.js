@@ -248,8 +248,10 @@ export function openFileTree(run, place){
  * including reusing a placement in a later volume on the same memory.
  * @param {Run} run @param {TreePlace} place @param {number} lifetime
  * @param {4 | 8} [pointerSize] Guest pointer bytes. Omit for legacy same-width callers.
+ * @param {number} [processId] Positive run identity, shared by its threads.
+ * @param {number} [threadId] Positive guest thread identity.
  */
-export function openFileKernel(run, place, lifetime, pointerSize){
+export function openFileKernel(run, place, lifetime, pointerSize, processId, threadId){
     if (!isWord(lifetime) || lifetime < 1 || lifetime > 0x7fffffff)
     {
         throw new RangeError('files: invalid kernel lifetime');
@@ -258,13 +260,21 @@ export function openFileKernel(run, place, lifetime, pointerSize){
     {
         throw new RangeError('files: invalid guest pointer width');
     }
+    if ((processId !== undefined || threadId !== undefined)
+        && (!processId || !threadId || !isWord(processId) || !isWord(threadId) || !pointerSize))
+    {
+        throw new RangeError('files: invalid process or thread identity');
+    }
     const wasm = instance(run);
     const { kernel, numbers } = wasm;
     const { word, slots } = place;
     const { bytes, local, ticket, leave } = join(run, place, wasm);
     const status = pointerSize === undefined
         ? kernel.bind_thread(word, slots, local, ticket, lifetime)
-        : kernel.bind_thread_abi(word, slots, local, ticket, lifetime, pointerSize);
+        : processId === undefined || threadId === undefined
+            ? kernel.bind_thread_abi(word, slots, local, ticket, lifetime, pointerSize)
+            : kernel.bind_process(word, slots, local, ticket, lifetime, pointerSize,
+                processId, threadId);
     if (status !== 0)
     {
         leave();
