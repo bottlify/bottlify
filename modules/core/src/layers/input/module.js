@@ -120,6 +120,12 @@ export function createInputModule(){
                 // reads input only in the foreground needs to be acquired. Not
                 // the browser's focus: that never reaches the guest.
                 foreground: config?.foreground ?? (()=>win32.activeWindow()),
+                whenActivationMoves: win32.whenActivationMoves,
+                rows: config?.deviceRows === false ? undefined : {
+                    allocate: bytes=>win32.heap().allocate(bytes),
+                    free: at=>win32.heap().free(at),
+                    allocateCode: bytes=>win32.heap().allocateCode?.(bytes) ?? 0,
+                },
             });
 
             const xinput = createXInput();
