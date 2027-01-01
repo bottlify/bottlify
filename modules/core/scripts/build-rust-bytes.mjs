@@ -156,7 +156,7 @@ function shared(bytes, { source, asks }){
  * number for who parses it, and all of them took the checks gigabytes. A small one stays a list,
  * which a worklet, having no `atob`, can take. */
 const LISTED_MOST = 32768;
-const ROW = 96;
+const ROW = 92;
 
 /** A module by its name: an array of its bytes, sixteen a line, or its base64.
  * @param {string} name @param {Uint8Array} bytes */
