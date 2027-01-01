@@ -10,7 +10,7 @@
 //! A draw's uniforms are one structure: each stage's own (`wgsl::Plan`), the uniform blocks,
 //! then the vec4s the renderer's own code reads. What is before those is filled here (`fill`).
 use super::*;
-use super::kept::Kept;
+use super::kept::{self, Kept};
 use shader_language::wgsl_blocks::STORAGE_BINDING;
 use shader_language::types::{Base, Type};
 use shader_language::wgsl::{self, Memory, Options, Plan, StageText};
@@ -20,7 +20,7 @@ pub struct Layout {
     stages: [Option<Placed>; 3],
     blocks: Vec<Copied>,
     words: u32,
-    /// What the fragment stage has as it is, if it writes any: then no block of it is copied.
+    /// What the fragment or the compute stage has as it is, where it must: then no storage block of it is copied.
     pub kept: Vec<Kept>,
     /// What the first draw's text is made of.
     pub texts: [Option<StageText>; 3],
@@ -138,6 +138,9 @@ impl Executable {
             }
             layout.texts[k] = Some(text);
         }
+        if layout.kept.len() > kept::MOST {
+            return Err(format!("it has {} blocks, counters and images", layout.kept.len()));
+        }
         if samplers.len() > shader::TEXTURES {
             return Err(format!("it reads {} textures, more than {}", samplers.len(),
                 shader::TEXTURES));
@@ -168,7 +171,7 @@ impl Executable {
             uniforms: WRITTEN.iter().find(|one| one.0 == stage).map_or("u.v", |one| one.1),
             blocks: "u.b",
             storage: if bound { Memory::Bound(STORAGE_BINDING) } else { Memory::Copied("u.s") },
-            group: 1,
+            apart: true,
             swizzle,
             geometry: None,
             subroutine: &|name| self.implementation(stage, name),
@@ -176,12 +179,16 @@ impl Executable {
     }
 
     /// Whether a text that writes no block has a second group all the same: for counters or images,
-    /// or for a block that ends where its buffer does.
+    /// or for a block that ends where its buffer does, or is too large to copy for each draw.
     fn stores(&self, text: &StageText) -> bool {
         !text.counters.is_empty() || !text.images.is_empty()
-            || text.storage.iter().any(|&k| self.linked.storage_blocks[k].open_stride() != 0)
+            || text.storage.iter().map(|&k| &self.linked.storage_blocks[k])
+                .any(|one| one.open_stride() != 0 || one.size > COPIED_BYTES)
     }
 }
+
+/// The most of a storage block that is copied among a draw's uniforms.
+const COPIED_BYTES: u32 = 16384;
 
 /// 64 KB, what every device binds, less the renderer's vec4s.
 const UNIFORM_WORDS: u32 = 16384 - 4 * 128;

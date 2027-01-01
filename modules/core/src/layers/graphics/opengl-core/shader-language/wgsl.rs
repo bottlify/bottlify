@@ -49,8 +49,9 @@ pub struct Options<'a> {
     /// What a uniform block is named by, before its place in the program: an array of vec4u.
     pub blocks: &'a str,
     pub storage: Memory<'a>,
-    /// The bind group of the storage blocks in their buffers, the images and the counters.
-    pub group: usize,
+    /// Whether the storage blocks in their buffers, the images and the counters are a second bind
+    /// group, each block said to be only read where it is; else they are as JavaScript's.
+    pub apart: bool,
     /// The swizzle of the texture a sampler reads, of `rgba01`, where it has one.
     pub swizzle: &'a dyn Fn(usize) -> Option<[u8; 4]>,
     /// Of a geometry stage, its pass; else the entry point is the caller's.

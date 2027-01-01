@@ -1453,11 +1453,11 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** The layout of a group of what a stage writes. @param {number[]} words
      * @param {number} visibility */
     const storeLayout = (words, visibility)=>gpu.createBindGroupLayout({
-        entries: [...words.map(word=>({ binding: word & 255, visibility, ...word >> 8
+        entries: words.map(word=>({ binding: word & 255, visibility, ...word >> 8 & 127
             ? { storageTexture: { format: shownAs(word).format,
                 viewDimension: shownAs(word).dimension,
-                access: ['read-only', 'write-only', 'read-write'][word >> 20] } }
-            : { buffer: { type: 'storage' } } }))] });
+                access: ['read-only', 'write-only', 'read-write'][word >> 20 & 3] } }
+            : { buffer: { type: word >> 20 & 3 ? 'storage' : 'read-only-storage' } } })) });
     /** An image a shader may write, for no key a texel nothing keeps. @param {number} word
      * @param {number} key @param {number} mip @param {number} layers */
     function writableImage(word, key, mip, layers){
@@ -1495,8 +1495,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
      * @param {any} w @param {number} at @param {number} count @returns {any[]} */
     const storeEntries = (w, at, count)=>Array.from({ length: count }, (_, k)=>{
         const [word, id, offset, size] = w.subarray(at+4*k, at+4*k+4);
-        return { binding: word & 255, resource: word >> 8 ? writableImage(word, id, offset, size)
-            : { buffer: writable(id, size), offset, size } };
+        return { binding: word & 255, resource: word >> 8 & 127
+            ? writableImage(word, id, offset, size) : { buffer: writable(id, size), offset, size } };
     });
     /** Those of the one draw that waits. @type {any} */
     let writtenHere = null;

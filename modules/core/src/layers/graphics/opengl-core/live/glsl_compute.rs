@@ -11,24 +11,26 @@ use super::*;
 pub(super) const STORAGE_TARGET: u32 = 0x90d2;
 pub(super) const COUNTER_TARGET: u32 = 0x92c0;
 
-/// A buffer a stage writes, as the adapter binds it: the binding, the buffer, from where and how
+/// A buffer a stage has, as the adapter binds it: its word (`Kept::word`), the buffer, from where and how
 /// much. One too small for what the shader has there, or none, is a buffer nothing keeps.
 pub(super) unsafe fn stored(
-    s: &mut State, binding: u32, target: u32, index: u32, least: u32,
+    s: &mut State, word: u32, target: u32, index: u32, least: u32,
 ) -> [u32; 4] {
     let [id, offset, range] = buffer::indexed_range(s, target, index as usize);
     let held = buffer::store_length(s, id as usize).unwrap_or(0).saturating_sub(offset);
     let size = if range == 0 { held } else { held.min(range) } & !3;
     let least = least.max(4);
     if id == 0 || size < least {
-        return [binding, 0, 0, least];
+        return [word, 0, 0, least];
     }
     if offset % 256 != 0 {
-        uniforms::lose("a shader writes a buffer bound from an offset WebGPU binds none at");
-        return [binding, 0, 0, least];
+        uniforms::lose("a shader has a buffer bound from an offset WebGPU binds none at");
+        return [word, 0, 0, least];
     }
-    buffer::device_write(s, id as usize);
-    [binding, id, offset, size]
+    if kept::writes(word) {
+        buffer::device_write(s, id as usize);
+    }
+    [word, id, offset, size]
 }
 
 // 94 names a synchronous packet: the adapter copies what is in it, or submits what refers to it,

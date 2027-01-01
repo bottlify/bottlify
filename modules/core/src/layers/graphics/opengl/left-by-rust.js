@@ -65,14 +65,6 @@ export function leftByRust(linked, spirv = false){
             return 'a second source of blending';
         }
     }
-    for (const { stages } of linked.storageBlocks ?? [])
-    {
-        // Read in copies of a size known beforehand: only the fragment stage has the buffer.
-        if (stages.vertex)
-        {
-            return 'a storage block in a vertex shader';
-        }
-    }
     for (const { type } of linked.images ?? [])
     {
         if (type.dim === '1D')

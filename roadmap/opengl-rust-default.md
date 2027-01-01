@@ -21,8 +21,9 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
   taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
   (`opengl-core/shader-language`, its gate); before, Rust compiled 60 of 134. What it draws is the
   JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 562 programs alike and
-  none not). What is left, each a loss that says so: geometry and tessellation shaders, a storage
-  block read by a vertex shader, an image of one dimension.
+  none not). What is left, each a loss that says so: geometry and tessellation shaders, an
+  image of one dimension. A storage block in a vertex shader links in neither: `GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS`
+  is 0, as GL lets it be.
 - A fragment shader's storage blocks, atomic counters and images are a pipeline's second group, and
   such a draw has a pass of its own (`glsl_kept.rs`). What WebGPU refuses a whole frame for is not
   bound, a loss: one part of a buffer or an image through two bindings, an image the same draw
