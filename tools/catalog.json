@@ -1220,6 +1220,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/sound-mix.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What does mixing a block of sound cost the audio thread, by the voices playing, and a frame of an MP3 the engine's, in Rust and in the JavaScript it replaced?",
+   "command": "node tools/bench/sound-mix.mjs [--runs 9] [--blocks 1000]",
+   "tests": [],
+   "sample": "  1 voices, 22050 Hz, 1 ch:  Rust 1.3 (1.2-1.9), first 738;  JavaScript 5.1 (5.0-5.7), first 863\n 30 voices, 22050 Hz, 1 ch:  Rust 30.1 (29.6-30.4), first 43;  JavaScript 98.0 (97.3-100.7), first 157\n 60 voices, 44100 Hz, 2 ch:  Rust 65.1 (65.0-65.5), first 79;  JavaScript 221.2 (219.4-226.2), first 286\nan MP3 frame of 26122 us, 44100 Hz, 2 ch:  Rust 97.5 (91.8-135.8), first 9186;  JavaScript 285.7 (281.2-305.4), first 7986",
+   "source": "node tools/bench/sound-mix.mjs, Node 22.24.0, a 4-core VM at 2.1 GHz with no other work, 2027-01-01",
+   "read": "Microseconds a block of 128 frames: the median, the least and the most of nine runs, and the first block of a device just made, which has its code compiled in it. A block lasts 2667 us at 48 kHz, and the browser's own share comes out of that too: a click is heard where the first or the most comes near it. The first MP3 frame makes the numbers decoding reads, once a run.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/bench/memory-road.mjs",
    "category": "bench",
    "browser": false,
@@ -1636,6 +1648,15 @@
    "tests": []
   },
   {
+   "path": "tools/gates/gpu-table-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the table under the drawing cores in Rust draw a triangle on a real device?",
+   "command": "npm run cdp:table",
+   "tests": []
+  },
+  {
    "path": "tools/gates/past-run-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1798,6 +1819,18 @@
    "tests": [],
    "parts": [
     "tools/gates/gl-language-draw.mjs"
+   ]
+  },
+  {
+   "path": "tools/gates/gl-depth-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL renderer in Rust hold a depth texture as the specification has it: given by the program, copied or blitted from a depth buffer, compared as it is read?",
+   "command": "npm run cdp:depths",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-depth-draw.mjs"
    ]
   },
   {

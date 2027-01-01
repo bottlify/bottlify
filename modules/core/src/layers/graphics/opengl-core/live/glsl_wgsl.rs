@@ -109,7 +109,7 @@ impl<'a> Shader<'a> {
         for &sampler in used {
             let unit = exe.unit(sampler);
             let cube = exe.linked.samplers[sampler].texture.dim == Dim::Cube;
-            let key = texture::sample_key(self.state, unit, cube);
+            let key = texture::sample_key(self.state, unit, cube, false);
             let word = (1 + cube as u32) | (unit as u32) << 2 | NAMED | key << 8;
             let name = Some(sampler);
             let slot = match self.names.iter().position(|one| *one == name) {

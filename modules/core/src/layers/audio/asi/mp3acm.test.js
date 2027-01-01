@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMp3AcmCodec } from './mp3acm.js';
-import { decodeLayer3Frame, LAYER3_STATE_BYTES } from './layer3.js';
+import { decodeLayer3, decodeLayer3Frame } from './layer3.fixture.js';
+import { LAYER3_STATE_BYTES } from './layer3.js';
 import { makeStream } from './layer3-frames.fixture.js';
 
 /** MPEG-1 layer III, 128 kbit/s, 44.1 kHz, stereo, and nothing coded: silence. */
@@ -47,7 +48,7 @@ function guest(){
             return address;
         },
         free: address=>freed.push(address),
-        lose: text=>losses.push(text),
+        decode: decodeLayer3, lose: text=>losses.push(text),
     });
     return {
         bytes, codec, allocations, freed, losses,

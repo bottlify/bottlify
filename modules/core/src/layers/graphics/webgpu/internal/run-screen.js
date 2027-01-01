@@ -22,8 +22,20 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  * the last frame of the one before stays until it has something to show.
  */
 
-/** The format every presented texture has; the same one the drawing APIs render to. */
+/** The format of the pictures the drawing APIs in JavaScript and the presenter make. */
 export const FORMAT = 'bgra8unorm';
+/** And of those with red first. */
+const RED_FIRST = 'rgba8unorm';
+
+/** @param {Uint8Array} bytes  pixels of four, the first and the third of each exchanged */
+function redFirst(bytes){
+    for (let at = 0; at < bytes.length; at += 4)
+    {
+        const first = bytes[at];
+        bytes[at] = bytes[at + 2];
+        bytes[at + 2] = first;
+    }
+}
 const LAYER = { label: 'layer' };
 /** Frames of a process shown from its own surface before the texture of a copy is let go of. */
 export const SETTLE_SHOWN = 120;
@@ -424,11 +436,11 @@ export function createRunScreen(options){
      * those windows are. Laid over each frame of that process as it is shown,
      * into a texture of its own, so the frame kept as its layer is the frame.
      *
-     * @type {Map<number, { texture: any, width: number, height: number,
+     * @type {Map<number, { texture: any, width: number, height: number, format: string,
      *     rects: { left: number, top: number, right: number, bottom: number }[] }>}
      */
     const veils = new Map();
-    /** @type {Map<number, { texture: any, width: number, height: number }>} */
+    /** @type {Map<number, { texture: any, width: number, height: number, format: string }>} */
     const veiled = new Map();
 
     /** Lets go of what is laid over a process's picture. @param {number} source */
@@ -449,23 +461,24 @@ export function createRunScreen(options){
      */
     const pictureOf = (source, layer)=>{
         const veil = veils.get(source);
-        if (!veil || layer.format !== FORMAT)
+        if (!veil || layer.format !== veil.format)
         {
             return layer;
         }
         let over = veiled.get(source);
-        if (!over || over.width !== layer.width || over.height !== layer.height)
+        if (!over || over.width !== layer.width || over.height !== layer.height
+            || over.format !== layer.format)
         {
             over?.texture.destroy?.();
             over = {
                 texture: /** @type {any} */ (gpu).createTexture({
                     label: `windows over process ${source}`,
                     size: { width: layer.width, height: layer.height },
-                    format: FORMAT,
+                    format: layer.format,
                     usage: TEXTURE_USAGE.COPY_SRC | TEXTURE_USAGE.COPY_DST
                         | TEXTURE_USAGE.TEXTURE_BINDING,
                 }),
-                width: layer.width, height: layer.height,
+                width: layer.width, height: layer.height, format: layer.format,
             };
             veiled.set(source, over);
         }
@@ -487,7 +500,8 @@ export function createRunScreen(options){
         }
         /** @type {any} */ (queue).submit([encoder.finish()]);
         counters.veiled++;
-        return { texture: over.texture, width: over.width, height: over.height, format: FORMAT };
+        return { texture: over.texture, width: over.width, height: over.height,
+            format: over.format };
     };
 
     /** The layers that are a surface of someone else's now, the first `lentCount`: a list emptied
@@ -836,21 +850,28 @@ export function createRunScreen(options){
          * no frame to carry them.
          *
          * @param {number} source @param {{ width: number, height: number }} desktop
-         * @param {import('./compose.js').Rect[]} rects @param {Uint8Array} bytes
+         * @param {import('./compose.js').Rect[]} rects @param {Uint8Array} bytes  blue first;
+         *     turned round in place where the picture is red first, as OpenGL's in Rust
          */
         veil(source, { width, height }, rects, bytes){
             let veil = veils.get(source);
-            if (!veil || veil.width !== width || veil.height !== height)
+            // A copy between textures changes no format: it is the picture's.
+            const format = layers.get(source)?.format ?? FORMAT;
+            if (format === RED_FIRST)
+            {
+                redFirst(bytes);
+            }
+            if (!veil || veil.width !== width || veil.height !== height || veil.format !== format)
             {
                 veil?.texture.destroy?.();
                 veil = {
                     texture: gpu.createTexture({
                         label: `desktop of process ${source}`,
                         size: { width, height },
-                        format: FORMAT,
+                        format,
                         usage: TEXTURE_USAGE.COPY_SRC | TEXTURE_USAGE.COPY_DST,
                     }),
-                    width, height, rects,
+                    width, height, format, rects,
                 };
                 veils.set(source, veil);
             }

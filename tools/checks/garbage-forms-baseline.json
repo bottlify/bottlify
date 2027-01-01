@@ -826,16 +826,6 @@
  "modules/core/src/system/seqlock-copy.js": {
   "copyOf: object answered": 1
  },
- "modules/core/src/layers/audio/output/mix.js": {
-  "playedTable: arrow handed over": 1,
-  "playedTable: object answered": 1,
-  "ringIn: object answered": 1,
-  "slotParts: object answered": 1,
-  "tableViews: object answered": 1,
-  "tableViews: spread": 1,
-  "tableWords: object answered": 1,
-  "writerOf: object answered": 1
- },
  "modules/core/src/layers/audio/output/mixer.js": {
   "(anonymous): object answered": 1,
   "balance: list answered": 1,
@@ -848,6 +838,14 @@
   "outputMemory: object answered": 1,
   "release: arrow handed over": 1,
   "retune: spread": 2
+ },
+ "modules/core/src/layers/audio/output/table.js": {
+  "ringIn: object answered": 1,
+  "slotParts: object answered": 1,
+  "tableViews: object answered": 1,
+  "tableViews: spread": 1,
+  "tableWords: object answered": 1,
+  "writerOf: object answered": 1
  },
  "modules/core/src/layers/audio/asi/provider.js": {
   "(anonymous): awaited": 1,

@@ -30,7 +30,7 @@
         "lowDword": 4,
         "pointerArg": 27,
         "wholeAddress": 3412,
-        "| 0": 672
+        "| 0": 671
     },
     "variadics": {
         "ADVAPI32.dll": 1,

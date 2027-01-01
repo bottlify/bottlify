@@ -10,8 +10,9 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
   `-opengl`, the stand, three each: 19.1 19.7 19.3 | 19.7 19.4 19.4, the graphics thread 38 39 38 |
   24 23 24 % busy, its passes 3.0 | 17.1 a frame before the fix for texels of an unused image.
 - Of the 465 `gl*` methods of the JavaScript context each is there in Rust, but not each with all it
-  takes. A depth texture is made, attached and sampled (`cdp:glsl`); bytes given for one, one made
-  by `glCopyTexImage2D` and a comparison as it is sampled are not done. What else is not, a run says.
+  takes. A depth texture is made, attached, sampled, given bytes, copied or blitted from a
+  depth buffer and compared (`cdp:glsl`, `cdp:depths`); not a one-dimensional one, one of a display list, a stencil
+  copied with it, nor a comparison an ARB program asks for. What else is not, a run says.
 - **Nor are vertex, fragment and compute shaders, since step 1.** Every GLSL source of our tests is
   taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
   (`opengl-core/shader-language`, its gate); before, Rust compiled 60 of 134. What it draws is the
@@ -48,8 +49,7 @@ report's `gpuWork` line counts them: a game run once in Rust says what it wants 
    uniforms and attributes; seeded random shaders down both, compared as pixels by the real
    browser's gate. Until it is whole, a shader Rust refuses and JavaScript took is a loss. *Done for
    vertex, fragment and compute, 2027-01-01;* geometry, tessellation and the textures above remain.
-   1a. **What calls take**: a depth copied from the depth buffer, a depth of given bytes, then what
-   the runs name.
+   1a. **What calls take**: what the runs name.
 2. **No worker, the same renderer.** The direct way of `bridge.mjs` as the product's. *Gate:* the
    player gate on `'pixels'` and without a worker.
 3. **The engine's thread asks Rust.** One core twice: with a device where it draws, without where

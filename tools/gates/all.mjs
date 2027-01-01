@@ -59,10 +59,12 @@ export const GATES = [
     { name: 'sound', limitS: 900 }, // 8
     { name: 'stages', limitS: 900 }, // 22 to 31
     { name: 'language', limitS: 600 }, // 39 to 45
+    { name: 'depths', limitS: 300 }, // 6
     { name: 'texels', limitS: 900 }, // 84 to 86
     { name: 'words', limitS: 900 }, // 4
     { name: 'high', limitS: 900 }, // 194 to 199
     { name: 'blocks', limitS: 900 }, // 2
+    { name: 'table', limitS: 300 }, // 2
     { name: 'past', limitS: 300 }, // 2
     { name: 'modules', limitS: 300 }, // 2
     { name: 'bottle', limitS: 600 },

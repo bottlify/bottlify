@@ -9,7 +9,8 @@
 use crate::declare::{Entry, Kind};
 use crate::dxbc::{self, Container, Element};
 use crate::ir::{Base, NO_NUMBER};
-use crate::link::{Attribute, Bias, Early, Linking, Pass, Pull, Pulled, Stream};
+use crate::link::{Attribute, Bias, Early, Linked, Linking, Pass, Pull, Pulled, Stream};
+use crate::pipeline::{self, Asked, Blend, Depth, Face, Made, Raster};
 use crate::shader::*;
 use crate::stages::{Geometry, Layout, Patch};
 use crate::translate::{translate, Damaged};
@@ -153,8 +154,67 @@ impl Request {
                 .list(|request| (request.word(), request.word(), request.text())),
         })
     }
+    fn pass(&mut self) -> Pass {
+        Pass { index: self.word(), count: self.word() }
+    }
+    fn early(&mut self) -> Early<'static> {
+        Early { compare: self.text(), multisampled: self.flag() }
+    }
+    fn face(&mut self) -> Face {
+        Face { compare: self.word(), fail: self.word(), depth_fail: self.word(), pass: self.word() }
+    }
+    fn part(&mut self) -> pipeline::Part {
+        core::array::from_fn(|_| self.word())
+    }
+    /// What a pipeline is asked by, in the order its structures have.
+    pub fn pipeline(&mut self) -> Asked<'static> {
+        Asked {
+            elements: self.list(|request| pipeline::Element {
+                semantic: request.bytes(),
+                index: request.word(),
+                format: request.word(),
+                slot: request.word(),
+                offset: request.word(),
+                instanced: request.flag(),
+                rate: request.word(),
+            }),
+            strides: self.list(Self::word),
+            indirect: self.flag(),
+            targets: self.list(|request| (request.option(Self::text), request.word())),
+            depth_format: self.option(Self::text),
+            depth_read_only: self.word(),
+            samples: self.word(),
+            layer: self.option(Self::pass),
+            viewport: self.option(Self::pass),
+            early: self.option(Self::early),
+            raster: Raster {
+                fill: self.word(),
+                cull: self.word(),
+                counter_clockwise: self.flag(),
+                bias: self.word() as i32,
+                clamp: self.word(),
+                slope: self.word(),
+                clips_depth: self.flag(),
+            },
+            depth: Depth {
+                enabled: self.flag(),
+                writes: self.flag(),
+                compare: self.word(),
+                stencil: self.flag(),
+                read_mask: self.word(),
+                write_mask: self.word(),
+                faces: [self.face(), self.face()],
+            },
+            alpha_to_coverage: self.flag(),
+            blends: self.list(|request| Blend { enabled: request.flag(), colour: request.part(),
+                alpha: request.part(), mask: request.word() }),
+            dual_source: self.flag(),
+            clips: self.flag(),
+            blends_floats: self.flag(),
+            unclips: self.flag(),
+        }
+    }
     pub fn linking(&mut self) -> Linking<'static> {
-        let pass = |request: &mut Self| Pass { index: request.word(), count: request.word() };
         Linking {
             targets: self.option(|request| request.list(Self::word)),
             scalars: self.list(|request| (request.word(), match request.word() {
@@ -176,12 +236,11 @@ impl Request {
                     format: request.text(),
                 }),
             }),
-            layer: self.option(pass),
-            viewport: self.option(pass),
+            layer: self.option(Self::pass),
+            viewport: self.option(Self::pass),
             alpha_coverage: self.flag(),
             samples: self.word(),
-            early: self.option(|request| Early { compare: request.text(),
-                multisampled: request.flag() }),
+            early: self.option(Self::early),
             dual_source: self.flag(),
             clips: self.flag(),
         }
@@ -249,6 +308,50 @@ impl Reply {
             reply.bytes(one.semantic);
             reply.word(one.index);
             reply.word(one.component);
+        });
+    }
+    /// The two modules of a pair and what they bind.
+    pub fn stages(&mut self, linked: &Linked) {
+        self.bytes(&linked.vertex.0);
+        self.bytes(&linked.fragment.0);
+        linked.groups.iter().for_each(|entries| self.entries(entries));
+    }
+    fn option<T>(&mut self, one: Option<&T>, write: impl FnOnce(&mut Self, &T)) {
+        self.word(one.is_some() as u32);
+        if let Some(one) = one {
+            write(self, one);
+        }
+    }
+    fn all(&mut self, words: &[u32]) {
+        words.iter().for_each(|&word| self.word(word));
+    }
+    pub fn pipeline(&mut self, made: &Made) {
+        self.stages(&made.linked);
+        self.list(&made.buffers, |reply, (slot, buffer)| {
+            reply.all(&[*slot, buffer.stride, buffer.instanced as u32]);
+            reply.list(&buffer.attributes, |reply, (location, offset, format)| {
+                reply.all(&[*location, *offset]);
+                reply.bytes(format.as_bytes());
+            });
+        });
+        self.list(&made.targets, |reply, target| reply.option(target.as_ref(), |reply, target| {
+            reply.word(target.mask);
+            reply.option(target.blend.as_ref(), |reply, (colour, alpha)| {
+                reply.all(colour);
+                reply.all(alpha);
+            });
+        }));
+        self.all(&[made.cull, made.counter_clockwise as u32, made.unclipped as u32,
+            made.alpha_to_coverage as u32]);
+        self.option(made.depth.as_ref(), |reply, depth| {
+            reply.all(&[depth.writes as u32, depth.compare, depth.bias as u32, depth.slope,
+                depth.clamp]);
+            reply.option(depth.stencil.as_ref(), |reply, (faces, read, write)| {
+                reply.all(&[*read, *write]);
+                for face in faces {
+                    reply.all(&[face.compare, face.fail, face.depth_fail, face.pass]);
+                }
+            });
         });
     }
     pub fn module(&mut self, module: &stages::Module) {

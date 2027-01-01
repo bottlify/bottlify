@@ -12,6 +12,7 @@ import { createGuest } from '../win32/common/guest.js';
 import { DSBSTATUS_LOOPING, DSBSTATUS_PLAYING } from './dsound/buffers.js';
 import { createMixer, outputFormat, outputMemory } from './output/mixer.js';
 import { createMp3Provider } from './asi/provider.js';
+import { createLayer3 } from './asi/layer3.js';
 
 /** The level at which the program writes the primary buffer itself. */
 const DSSCL_WRITEPRIMARY = 4;
@@ -71,6 +72,8 @@ export function createAudioModule(){
     let current = null;
     /** Closes what this process opened on the output, where it stood beside another. */
     let closeOnDispose = ()=>{};
+    /** Gives back what an MP3's decoder placed in the run. */
+    let letGoOfDecoder = ()=>{};
 
     return {
         name: 'audio',
@@ -133,12 +136,16 @@ export function createAudioModule(){
             /** @param {string} api */
             const loss = api=>(/** @type {string} */ text)=>config?.divergence?.(api, text, 'loss');
 
+            // One decoder for whatever plays an MP3: the codec, the provider and DirectMusic.
+            const layer3 = createLayer3(()=>config?.run);
+            letGoOfDecoder = layer3.release;
+
             // The codec manager Windows keeps the MPEG Layer-3 codec in, for an
             // engine that decodes its MP3 WAVs there.
             win32.installAcmCodec(createMp3AcmCodec({
                 window: (address, length)=>memory.window(address, length),
                 writeBytes: (address, bytes)=>memory.writeBytes(address, bytes),
-                allocate, free, lose: loss('msacm32 MPEG Layer-3'),
+                allocate, free, decode: layer3.decode, lose: loss('msacm32 MPEG Layer-3'),
             }));
 
             /**
@@ -283,6 +290,7 @@ export function createAudioModule(){
                 withFile: (/** @type {string} */ path,
                     /** @type {(bytes: Uint8Array) => any} */ use)=>win32.withFile(path, use),
                 run: config?.run,
+                decode: layer3.decode,
             });
 
             // The MPEG decoder a sound library of this era loads beside a program
@@ -295,6 +303,8 @@ export function createAudioModule(){
                 window: (address, length)=>memory.window(address, length),
                 /** @param {number} address @param {Uint8Array} bytes */
                 writeMemory: (address, bytes)=>memory.writeBytes(address, bytes),
+                windowStands: memory.windowStands,
+                copyMemory: guest.copy,
                 allocate,
                 free,
                 callGuest: config?.callGuest
@@ -302,6 +312,7 @@ export function createAudioModule(){
                         /** @type {any} */ thread)=>bridge.callGuest({ entry, args, thread })),
                 currentThread: config?.currentThread ?? (()=>undefined),
                 resolveImport: config?.resolveImport ?? (()=>null),
+                decode: layer3.decode,
                 /** @param {string} text */
                 warn: text=>config?.divergence?.('Mp3dec.asi', text),
                 lose: loss('Mp3dec.asi'),
@@ -628,6 +639,8 @@ export function createAudioModule(){
             current?.dsound().dispose();
             closeOnDispose();
             closeOnDispose = ()=>{};
+            letGoOfDecoder();
+            letGoOfDecoder = ()=>{};
             current = null;
         },
     };

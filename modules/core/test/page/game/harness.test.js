@@ -22,8 +22,9 @@ import {
     executorsAnswered, asPlayed, showsLive,
 } from './harness.js';
 import { createMemory } from '@bottlify/cellar';
-import { drainTable } from './sound-drain.js';
+import { drainOutput } from './sound-drain.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
+import { soundDirectory } from '../../../src/layers/audio/output/directory.js';
 import { soundMemory, soundRun } from '../../../src/layers/audio/output/sound.fixture.js';
 import { createApp } from '../../../src/app.js';
 import { buildExe } from '../../../../../tools/fixtures/make-pe.mjs';
@@ -368,7 +369,7 @@ test('the table drain captures each block as mixed, not added onto the one befor
     t.mock.method(performance, 'now', ()=>now);
     t.mock.timers.enable({ apis: ['setInterval'] });
     const capture = { fromMs: 0, toMs: Infinity, blocks: /** @type {Int16Array[]} */ ([]) };
-    drainTable(mixer.table, soundRun.memory, 48000, capture);
+    drainOutput(soundDirectory(soundRun, mixer.table).memory, 48000, capture);
     for (let tick = 0; tick < 5; tick++)
     {
         now += 20;
