@@ -83,7 +83,8 @@ for (const clip of [false, true])
         assert.deepEqual(entries,
             ['post_shade2d', 'post_shadePair', 'post_shadeMany3', 'post_shadeMany4',
                 'post_shadeMany5', 'post_shadeMany6', 'post_shadeMany7', 'post_shadeMany8',
-                'post_shadeMany2',
+                'post_shadeMany7', 'post_shadeMany6', 'post_shadeMany5', 'post_shadeMany4',
+                'post_shadeMany3', 'post_shadeMany2',
                 'post_shadeMany1', 'post_constant', 'shade2d']);
         for (const d of descriptors)
         {
@@ -95,9 +96,9 @@ for (const clip of [false, true])
             if (many)
             {
                 for (let i=2;i<=9;i++)assert.ok(code(d.vertex).includes('@location('+i+')'));
-                assert.ok(code(d.fragment).includes('uv[g.coordinates[0].x]'));
+                assert.ok(code(d.fragment).includes('uv[kReads[0].w >> 1u]'));
             }
         }
-        assert.equal(p.stats.pipelineHits, 7);
+        assert.equal(p.stats.pipelineHits, 2);
     });
 }

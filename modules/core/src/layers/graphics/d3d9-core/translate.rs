@@ -44,7 +44,7 @@ impl From<crate::bytecode::Error> for Error {
 
 const LOW: usize = crate::stages::LOW;
 
-struct Text<'a> {
+pub struct Text<'a> {
     data: &'a mut [u8],
     len: usize,
 }
@@ -833,11 +833,6 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     if !p {
         t.write_str("/*clip @location(12) clip0:vec4f, @location(13) clip1:vec2f, */\n")?;
     }
-    // An explicit oDepth supersedes the rasterizer's depth and its bias.
-    let can_bias = p && !info.links[..info.linked].iter().any(|l| l.location == DEPTH);
-    if can_bias {
-        t.write_str("/*bias @builtin(frag_depth) depth:f32, */\n")?;
-    }
     for l in &info.links[..info.linked] {
         let (k, n) = (l.kind, l.index);
         match l.location {
@@ -858,9 +853,6 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
         t.write_str("@vertex fn vs_main")?;
     }
     t.write_str("(arg:Inputs)->ResultData{\nvar result:ResultData;\n")?;
-    if can_bias {
-        t.write_str("/*bias result.depth=biasedDepth(arg.pos.z); */\n")?;
-    }
     for n in 0..32 {
         if info.temp & (1 << n) != 0 {
             writeln!(t, "var r{n}:vec4f;")?;
@@ -1971,30 +1963,43 @@ fn typed_chain(t: &mut Text, count: u32, kinds: u32, raw: u32) -> fmt::Result {
     t.write_str("    return tex;
 }
 @fragment fn shadeTyped(v: MixedOut) -> PixelResult {
-    let z = fixedDepth(v.position.z);
-    return fixedResult(z,combineMany(v,typedSamples(v)));
+    return fixedResult(combineMany(v,typedSamples(v)));
 }
 @fragment fn post_shadeTyped(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,typedSamples(v)));
+    return fixedResult(combineMany(v,typedSamples(v)));
 }
 ")
 }
 
+// The fixed stages' text an entry of theirs reaches, its name in `token_input` and `bytes` long:
+// with a chain of them for `level` 1, and with more than two reads for 2, which `reads` types as
+// the draw's `second_stage` does where they are not all of two dimensions. In `wgsl`: how long.
 #[no_mangle]
-pub unsafe extern "C" fn compile_chain(flags: u32) -> i32 {
-    let count = flags & 15;
-    let kinds = (flags >> 5) & 0xffff;
-    let raw = flags >> 21;
-    if !(1..=8).contains(&count) || kinds == 0 || kinds >> (2 * count) != 0 || raw >> count != 0
-        || (0..count).any(|i| raw & (1 << i) != 0 && (kinds >> (2 * i)) & 3 != 3)
+pub unsafe extern "C" fn compile_fixed(level: u32, reads: u32, shape: u32, bytes: usize) -> i32 {
+    let (count, kinds, raw) = (reads & 15, reads >> 5 & 0xffff, reads >> 21);
+    let name = core::slice::from_raw_parts(addr_of!(INPUT).cast::<u8>(), bytes.min(64));
+    let (Ok(entry), Some(shape)) = (core::str::from_utf8(name), crate::combiner::shape(shape)) else {
+        return crate::INVALID;
+    };
+    if kinds | raw != 0 && (!(1..=8).contains(&count) || kinds >> (2 * count) != 0 || raw >> count != 0
+        || (0..count).any(|i| raw & (1 << i) != 0 && (kinds >> (2 * i)) & 3 != 3))
     {
         return crate::INVALID;
     }
-    let mut t = Text { data: &mut *addr_of_mut!(OUTPUT), len: 0 };
-    match typed_chain(&mut t, count, kinds, raw) {
-        Ok(()) => t.len as i32,
+    // All of it is put together in one half, and what is reached goes to the other.
+    let (data, whole) = (*addr_of_mut!(OUTPUT)).split_at_mut(BYTES / 2);
+    let mut all = Text { data: whole, len: 0 };
+    let mut out = Text { data, len: 0 };
+    let made = crate::reached::sections(&mut all, crate::SHADER, level)
+        .and_then(|()| if kinds == 0 { Ok(()) } else { typed_chain(&mut all, count, kinds, raw) })
+        .and_then(|()| crate::combiner::text(&mut all, &shape))
+        .and_then(|()| {
+            let whole = core::str::from_utf8(&all.data[..all.len]).map_err(|_| fmt::Error)?;
+            crate::reached::write(&mut out, whole, entry)
+        });
+    match made {
+        Ok(()) => out.len as i32,
         Err(_) => crate::FULL,
     }
 }

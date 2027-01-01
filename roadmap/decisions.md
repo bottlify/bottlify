@@ -973,8 +973,10 @@ format's smallest steps, counted as 2^-24 for a 24-bit format.** WebGPU keeps de
 the step is a power of two by the polygon's largest depth: from 0.5 to 1 it is 2^-24 as counted,
 and a polygon that reaches 1.0 gets twice the bias asked for (Wine's d3d9 test_depthbias draws
 a quad from depth 0 to 1). The bias a program puts on a decal over a wall, at depths below 1, is
-the one asked for. It stands until the constant part of the bias is added in the vertex stage,
-in depth units, whatever the format. *2026-11-06.*
+the one asked for. In Rust it is exact where the device clamps a bias and the program gives no
+slope, and a bias of less than a step is one step; its shader does not add it, since one that
+writes depth has the GPU test depth after it. It stands until the constant part of the bias is added in the vertex stage,
+in depth units, whatever the format. *2026-11-06, 2027-01-01.*
 
 **A91. The screen a program is told it has is the resolution of the Direct3D device it shows.**
 The page is one window: a full-screen device's mode is the screen from its creation or reset, and a
