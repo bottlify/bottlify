@@ -282,11 +282,10 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         onDeparture: (/** @type {string} */ detail)=>{
             across('departs', [detail]);
         },
-        keepKnown: sentIfRoom(body=>{
-            across('known', [body]);
-        }, detail=>{
-            across('departs', [detail]);
-        }),
+        // cold: once an executor
+        keepKnown: sentIfRoom(body=>void across('known', [body]),
+            // cold: once an executor
+            detail=>void across('departs', [detail])),
         tellInterpreted: (/** @type {Record<string, any>} */ brief)=>{
             across('brief', [JSON.stringify(Object.assign(brief, { spent: spentNow() }))]);
         },
