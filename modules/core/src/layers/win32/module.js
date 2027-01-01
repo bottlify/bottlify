@@ -17,7 +17,7 @@ import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
     ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PLACEHOLDERS,
-    PROCESS_ALLOCATE, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
+    CODE, PROCESS_ALLOCATE, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
@@ -2255,7 +2255,7 @@ export function createWin32Module(){
             // The guest code the engine writes itself, on pages nothing else is
             // handed (`code-arena.js`).
             const placeCode = createCodeArena(bytes=>config?.engineCode?.(bytes)
-                ?? allocator.allocate(bytes), ()=>config?.enginePart?.() ?? 0);
+                ?? allocator.allocate(bytes, { owner: CODE }), ()=>config?.enginePart?.() ?? 0);
             // COM's method tables on pages of their own, which VirtualQuery
             // calls writable data rather than code.
             const placeTable = createCodeArena(bytes=>allocator.allocate(bytes,

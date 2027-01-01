@@ -133,8 +133,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
 {
     for (const cores of [1, 2])
     {
-        test(`each of ${THREADS} stacks is memory of its own, read and written, ${bits} bits, executors: ${
-            cores}`, { timeout: 60_000 }, async()=>{
+        test(`each of ${THREADS} stacks is memory of its own, read and written, ${bits} bits, on ${
+            cores} executors`, { timeout: 60_000 }, async()=>{
             const app = await createApp({ executable: program(bits), exitNotice: false,
                 cpu: { cores, eager: true } });
             try
