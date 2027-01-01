@@ -3417,6 +3417,10 @@ export function createScheduler(options){
                 betweenWaits: -1,
                 parkedReturn: null,
                 resumeStack: null,
+                /** Of the call that stopped it: its stub's own return, and where the return
+                 * address lay (`stoppedRegisters`, `kernel32/sync.js`). */
+                callLeaves: 0,
+                callStack: 0,
                 waitResult: null,
                 /** What its wait answers where that is a quadword whole. */
                 waitWhole: null,

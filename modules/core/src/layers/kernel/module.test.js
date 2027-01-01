@@ -602,7 +602,7 @@ test('a thread parked or held in its call ends its turn there', async()=>{
     // ran -- so what the thread retired depended on what else happened.
     const memory = fakeMemory();
     let stops = 0;
-    const cpu = { ...fakeCpu(0x2ffed0), stop: ()=>{
+    const cpu = { ...fakeCpu(0x2ffed0), eip: ()=>0x10008a, stop: ()=>{
         stops++;
     } };
     const kernel = await kernelModule.create(
@@ -617,6 +617,8 @@ test('a thread parked or held in its call ends its turn there', async()=>{
     memory.words.set(0x2ffed0, 0x007e8166);
     kernel.parkThread(thread, 0x2ffedc);
     assert.equal(stops, 1, 'parked');
+    assert.deepEqual([thread.callLeaves, thread.callStack], [0x10008a, 0x2ffed0],
+        'at its stub\'s return, whose address lay there');
     memory.words.set(0x2ffed0, 0x007e8166);
     assert.equal(kernel.holdThread(), 0x007e8166);
     assert.equal(stops, 2, 'held');
