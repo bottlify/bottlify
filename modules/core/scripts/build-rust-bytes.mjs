@@ -50,6 +50,9 @@ export const PARTS = Object.freeze({
         own: ['-C', 'target-feature=+atomics'] },
     walk: { source: 'layers/graphics/remote/walk-rust/lib.rs',
         target: 'layers/graphics/remote/walk.bytes.js', name: 'WALK' },
+    words: { source: 'layers/cpu/internal/words-rust/lib.rs',
+        target: 'layers/cpu/internal/words.bytes.js', name: 'WORDS',
+        own: ['-C', 'target-feature=+atomics'] },
 });
 /**
  * `own`: what the compiler is told of it beside; `asks`: the function it imports beside.

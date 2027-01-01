@@ -427,6 +427,21 @@ export function createRegionMap({ backed = ()=>true } = {}){
             return check(this.find(address), address, length, 'write');
         },
 
+        /**
+         * Whether the span lies in one region that may be written: no where it runs on into
+         * another, which `assertWrite` looks at.
+         * @param {number} address @param {number} length
+         */
+        writable(address, length){
+            if (awaited.length > 0)
+            {
+                met(address, length);
+            }
+            const region = this.find(address);
+            return region !== undefined && address + length <= region.base + region.size
+                && PERMITS[region.access].write;
+        },
+
         /** @returns {Region[]} every region, lowest address first. */
         list: ()=>regions.slice(),
         /** The same, read where they lie: until the next is registered or given back.

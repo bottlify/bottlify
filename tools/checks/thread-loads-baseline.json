@@ -68,6 +68,8 @@
   "core/src/layers/cpu/internal/tsc.js",
   "core/src/layers/cpu/internal/unbroken.js",
   "core/src/layers/cpu/internal/watched-thread.js",
+  "core/src/layers/cpu/internal/word-stores.js",
+  "core/src/layers/cpu/internal/words.bytes.js",
   "core/src/layers/cpu/internal/write-clock.js",
   "core/src/layers/cpu/machine.js",
   "core/src/layers/cpu/module.js",
@@ -728,6 +730,8 @@
   "core/src/layers/cpu/internal/tsc.js",
   "core/src/layers/cpu/internal/unbroken.js",
   "core/src/layers/cpu/internal/watched-thread.js",
+  "core/src/layers/cpu/internal/word-stores.js",
+  "core/src/layers/cpu/internal/words.bytes.js",
   "core/src/layers/cpu/internal/write-clock.js",
   "core/src/layers/cpu/machine.js",
   "core/src/layers/cpu/module.js",
@@ -1413,6 +1417,8 @@
   "core/src/layers/cpu/internal/tsc.js",
   "core/src/layers/cpu/internal/unbroken.js",
   "core/src/layers/cpu/internal/watched-thread.js",
+  "core/src/layers/cpu/internal/word-stores.js",
+  "core/src/layers/cpu/internal/words.bytes.js",
   "core/src/layers/cpu/machine.js"
  ],
  "opengl": [

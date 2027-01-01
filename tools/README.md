@@ -1537,6 +1537,20 @@ a turn, executors 2: 10 threads 2.58 us, 100 threads 2.84 us, 1000 threads 2.66 
 
 From `node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24`. Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.
 
+### What does a call into the host cost a program, and each structure the host reads or writes in it?
+
+[`bench/call-cost.mjs`](bench/call-cost.mjs): `node tools/bench/call-cost.mjs [--calls 400000] [--runs 5] [--bits 32,64] [--dist DIR]`
+
+```
+IsWindow                        nothing             32-bit   715 (695-916)  64-bit   960 (924-1119)
+IsRectEmpty   stack             reads 4             32-bit   944 (905-1089)  64-bit  1192 (1160-1224)
+SetRectEmpty  stack             writes 4            32-bit  1347 (1064-1645)  64-bit  1480 (1310-1571)
+SetRectEmpty  data              writes 4            32-bit  1154 (1088-1732)  64-bit  1375 (1347-1519)
+IntersectRect stack, data, data reads 8, writes 4   32-bit  1938 (1746-2984)  64-bit  2195 (2123-2536)
+```
+
+From `node tools/bench/call-cost.mjs, Node 24.24.0, a 4-core VM at 2.1 GHz with no other work, 2027-01-01`. Nanoseconds a call: the median, the least and the most of the runs. IsWindow of no window touches no memory, so it is the crossing itself; what another function costs over it is its structures. The loop does nothing else, so the engine's code stays in the processor's cache. A game works through megabytes of its own between two calls, and then a call costs several times more: with 16 MB stored into between them, IsWindow took 7.0 us in the host and GetCursorPos 13.5, against 0.5 and 0.9 in a loop (medians, the same VM). So judge a change meant for games by what a call touches, not by this loop alone.
+
 ### What does mixing a block of sound cost the audio thread, by the voices playing, and a frame of an MP3 the engine's, in Rust and in the JavaScript it replaced?
 
 [`bench/sound-mix.mjs`](bench/sound-mix.mjs): `node tools/bench/sound-mix.mjs [--runs 9] [--blocks 1000]`
