@@ -58,6 +58,7 @@ export const GATES = [
     { name: 'bench', limitS: 600 }, // 12 to 15
     { name: 'sound', limitS: 900 }, // 8
     { name: 'stages', limitS: 900 }, // 22 to 31
+    { name: 'language', limitS: 600 }, // 39 to 45
     { name: 'depths', limitS: 300 }, // 6
     { name: 'texels', limitS: 900 }, // 84 to 86
     { name: 'words', limitS: 900 }, // 4
@@ -66,6 +67,7 @@ export const GATES = [
     { name: 'table', limitS: 300 }, // 2
     { name: 'd3d10', limitS: 300 }, // 2
     { name: 'past', limitS: 300 }, // 2
+    { name: 'fixed', limitS: 900 }, // 60 to 80
     { name: 'modules', limitS: 300 }, // 2
     { name: 'bottle', limitS: 600 },
     { name: 'kept', limitS: 900 },

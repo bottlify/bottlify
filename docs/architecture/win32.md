@@ -143,7 +143,9 @@ value where it lies, `f32s` a fixed count of floats into an array the caller kee
 matrix, a shader's constants: their span checked once) and `i32s` as many dwords, signed (a ring
 record's words, none made a heap number on the way), `set8` to `setPtr` and `set32s` write
 one (a quadword in one store, so one that faults on its second half writes nothing of its
-first), `snapshot` copies a block into a
+first), `setWords` up to four dwords in a row (a RECT, a POINT), which the memory looks at once, in
+Rust, as it does at any dword ([`word-stores.js`](../../modules/core/src/layers/cpu/internal/word-stores.js)):
+what is out of the ordinary there goes the long way, `snapshot` copies a block into a
 buffer it is given (at an offset in it, no view made on the way) or one it makes, `view` is the block in place until anything else runs,
 `setBytes`, `fill` and `copy` (as memmove) write one, and `load32` and `compareExchange32` are
 the memory's ordered read and indivisible swap of a dword, against the guest's threads on other
@@ -282,10 +284,12 @@ sequenceDiagram
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
-  initialisation, SLists, the heap's small blocks (up to 1 KiB; the caches
+  initialisation, SLists, the heap's small blocks (up to 4 KiB; the caches
   they come from are filled by [Rust](../../modules/core/src/layers/win32/kernel32/heap-rust/lib.rs)
-  over the run's memory), and events,
-  mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
+  over the run's memory) and its freed blocks up to 1 MiB, which wait on a shelf of their heap for
+  the next of their size ([long-blocks-guest.js](../../modules/core/src/layers/win32/kernel32/long-blocks-guest.js):
+  ten megabytes a heap at most, the arena's again after ten seconds untouched or once it has no
+  other room), and events, mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
   SetEvent and ResetEvent change it and a wait on it alone (WaitForSingleObject,
   WaitForMultipleObjects of one handle, and their Ex forms) takes a signalled one with
   `lock cmpxchg`, and a poll of one that is not

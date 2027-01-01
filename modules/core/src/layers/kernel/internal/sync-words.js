@@ -189,6 +189,11 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
     }]));
     /** The same in a list: a walk of a map makes its iterator. */
     const all = [...tables.values()];
+    /** Where the events' and semaphores' words lie in the run's memory, by word, for the
+     * scheduler's Rust, and the place of each that is waited for.
+     * @typedef {{ from: number, at: number, places: number, count: number }} Pinned */
+    /** @type {Pinned | null} */
+    let pinned = null;
     /** Set while the host keeps every word (`detach`). */
     let detached = false;
 
@@ -250,7 +255,7 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
      * @param {any} object
      */
     const giveBack = object=>{
-        if (detached || !object.hostKeeps || object.waiters.count > 0 || object.remote)
+        if (detached || !object.hostKeeps || object.waiters.place > 0 || object.remote)
         {
             return;
         }
@@ -354,6 +359,13 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
         const bit = 31 - Math.clz32(free & -free);
         table.occupied.set(table.first, 0, (mask | (1 << bit)) >>> 0);
         object.word = table.base + (table.first * 32 + bit) * kind.size;
+        const index = pinned === null || object.kind === SyncKind.MUTEX ? -1
+            : (object.word - pinned.from) / 4;
+        if (pinned !== null && index >= 0 && index < pinned.count)
+        {
+            object.stateAt = pinned.at + index;
+            object.placeAt = pinned.places + index;
+        }
         table.used++;
         object.hostKeeps = true;
         object.place = table.placed.push(object) - 1;
@@ -381,6 +393,11 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
     };
 
     return {
+        /** Told before `attach`. @param {Pinned} where */
+        pin(where){
+            pinned = where;
+        },
+
         /**
          * Where a kind's words go: `count` objects' from `at`, which the guest
          * reads and writes; those made before have theirs now.

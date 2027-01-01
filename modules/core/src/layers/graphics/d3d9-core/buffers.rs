@@ -30,7 +30,7 @@ extern "C" {
     fn idle_buffer(slot: usize);
     fn read_buffer(
         id: u32,
-        address: u32,
+        address: f64,
         offset: usize,
         size: usize,
         base: usize,
@@ -57,7 +57,8 @@ pub extern "C" fn submit_number() -> *mut u32 {
 #[derive(Clone, Copy, Default)]
 pub struct Buffer {
     pub id: u32,
-    address: u32,
+    // Names a storage, and nothing is read by it here: a double holds any address whole.
+    address: f64,
     active: usize,
     sibling: usize,
     dynamic: bool,
@@ -437,8 +438,9 @@ impl Resources {
         self.entries[prev].next = slot;
         Ok(slot)
     }
-    pub fn storage(&self, owner: usize, address: u32) -> Checked<usize> {
-        if address == 0 {
+    pub fn storage(&self, owner: usize, address: f64) -> Checked<usize> {
+        // None given, which a host may say by leaving it out.
+        if !(address > 0.) {
             return Ok(self.entries[owner].active);
         }
         let mut slot = owner;
@@ -451,14 +453,14 @@ impl Resources {
         }
         Err(INVALID)
     }
-    fn add_storage(&mut self, id: u32, address: u32, initial: bool) -> Checked<()> {
+    fn add_storage(&mut self, id: u32, address: f64, initial: bool) -> Checked<()> {
         let owner = self.lookup(id)?;
         let b = self.entries[owner];
-        if address == 0 || self.storage(owner, address).is_ok() {
+        if !(address > 0.) || self.storage(owner, address).is_ok() {
             return Err(INVALID);
         }
         if initial {
-            if b.address != 0 {
+            if b.address != 0. {
                 return Err(INVALID);
             }
             self.entries[owner].address = address;
@@ -495,7 +497,7 @@ impl Resources {
         offset: usize,
         size: usize,
         flags: u32,
-        address: u32,
+        address: f64,
     ) -> Checked<usize> {
         let slot = self.storage(self.lookup(id)?, address)?;
         let b = &mut self.entries[slot];
@@ -515,7 +517,7 @@ impl Resources {
         self.last_len = size;
         Ok(b.start + offset)
     }
-    fn unlock(&mut self, id: u32, address: u32) -> Checked<()> {
+    fn unlock(&mut self, id: u32, address: f64) -> Checked<()> {
         let slot = self.storage(self.lookup(id)?, address)?;
         let b = &mut self.entries[slot];
         b.locks = b.locks.checked_sub(1).ok_or(INVALID)?;
@@ -531,7 +533,7 @@ impl Resources {
         let mut i = self.entries[0].next;
         while i != 0 {
             let b = &self.entries[i];
-            if b.format == u32::MAX && b.fvf == key && b.address == kind {
+            if b.format == u32::MAX && b.fvf == key && b.address == kind as f64 {
                 return Some(i);
             }
             i = b.next;
@@ -544,7 +546,7 @@ impl Resources {
             let i = self.allocate(0, data.len() * 4, u32::MAX, false)?;
             let b = &mut self.entries[i];
             b.fvf = key;
-            b.address = kind;
+            b.address = kind as f64;
             unsafe {
                 core::ptr::copy_nonoverlapping(data.as_ptr(), b.start as *mut u32, data.len())
             }
@@ -562,7 +564,7 @@ impl Resources {
         let mut i = self.entries[0].next;
         while i != 0 {
             let b = &self.entries[i];
-            if b.format == u32::MAX && b.address == 2 {
+            if b.format == u32::MAX && b.address == 2. {
                 let words = unsafe {
                     core::slice::from_raw_parts_mut(b.start as *mut u32, b.length / 4)
                 };
@@ -630,7 +632,7 @@ impl Resources {
 pub static mut BUFFERS: Resources = Resources {
     entries: [Buffer {
         id: 0,
-        address: 0,
+        address: 0.,
         active: 0,
         sibling: 0,
         dynamic: false,
@@ -697,7 +699,7 @@ pub unsafe extern "C" fn lock(
     offset: usize,
     size: usize,
     flags: u32,
-    address: u32,
+    address: f64,
 ) -> i32 {
     match (*addr_of_mut!(BUFFERS)).lock(id, offset, size, flags, address) {
         Ok(at) => at as i32,
@@ -709,7 +711,7 @@ pub unsafe extern "C" fn locked_size() -> usize {
     BUFFERS.last_len
 }
 #[no_mangle]
-pub unsafe extern "C" fn unlock(id: u32, address: u32) -> i32 {
+pub unsafe extern "C" fn unlock(id: u32, address: f64) -> i32 {
     status((*addr_of_mut!(BUFFERS)).unlock(id, address))
 }
 #[no_mangle]
@@ -719,6 +721,6 @@ pub unsafe extern "C" fn release_buffer(id: u32) -> i32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn add_storage(id: u32, address: u32, initial: u32) -> i32 {
+pub unsafe extern "C" fn add_storage(id: u32, address: f64, initial: u32) -> i32 {
     status((*addr_of_mut!(BUFFERS)).add_storage(id, address, initial != 0))
 }

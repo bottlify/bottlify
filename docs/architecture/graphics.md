@@ -598,8 +598,10 @@ flowchart TB
   `IMMEDIATE` (windowed Direct3D 8 only under `COPY_VSYNC`) the calling thread stops until the next
   blank of the guest's raster, or as many blanks on as the interval says, at the rate of the mode
   the device asked for when the display lists it and 60 Hz otherwise; how often the page shows a
-  frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
-  `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown.
+  frame does not pace the program. Of several frames between two refreshes of the page's display
+  the newest goes onto the canvas, at the refresh (decision A30). OpenGL's `SwapBuffers` waits the
+  same way, as many blanks on as `wglSwapIntervalEXT` set (one unless set, none for zero), once
+  three frames wait to be shown.
   A frame the graphics thread holds is counted for its blank as any other, and its call answers
   at the later of the two. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion
@@ -626,7 +628,9 @@ flowchart TB
   (`webgpu/internal/fixedfunction.js`). OpenGL's GLSL 1.10 to 4.60 is compiled on the engine thread
   (`graphics/opengl/glsl-*.js`: preprocessor, parser, checker, linker) and written as WGSL where it
   is drawn (`glsl-wgsl.js`), with GL's built-in state packed into the program's uniform block; ARB
-  assembly programs go through `arb-wgsl.js`.
+  assembly programs go through `arb-wgsl.js`. The renderer in Rust has a compiler of its own for
+  the same versions ([`opengl-core/shader-language`](../../modules/core/src/layers/graphics/opengl-core/shader-language/README.md)),
+  which answers and writes the same text.
 - **Textures** of up to eight bits a channel go to the GPU as `bgra8unorm`, those of sixteen and
   thirty-two bits a channel as half floats (`rgba16float`, `rg16float`, `r16float`), the formats
   every WebGPU device filters and blends; DXT-compressed ones stay compressed

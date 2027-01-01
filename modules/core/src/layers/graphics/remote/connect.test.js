@@ -1074,7 +1074,7 @@ test('an OpenGL root is told of with the first that has to go, and with whether 
             assert.equal(coming.length, names.some(name=>/Shader/.test(name)) ? 1 : 0,
                 'what draws GLSL is waited for, once');
             assert.deepEqual(worker.posted.filter(({ type })=>type === 'bring')
-                .map(({ args })=>args), coming.length === 0 ? [] : [['opengl', 4, true]]);
+                .map(({ args })=>args), coming.length === 0 ? [] : [['opengl', true]]);
             // Turns and a timer pass, and what was set waits for the one who is to draw it.
             await new Promise(done=>setTimeout(done, 20));
             assert.equal(told().length, 0);

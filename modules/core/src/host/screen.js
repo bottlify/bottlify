@@ -220,3 +220,44 @@ export function keepScreenAwake(scope = /** @type {any} */ (globalThis)){
         refusal: ()=>refusal,
     };
 }
+
+/** Gaps between animation frames looked at, and which of them is taken, the shortest first: a page
+ * busy with a start misses some, and the gap is then two refreshes. Chosen. */
+const GAPS = 40;
+const TAKEN = 10;
+
+/**
+ * How long a refresh of the display the page is on lasts, by the times of its animation frames.
+ * Told once, when enough of them came: a page that is hidden has none.
+ *
+ * @param {{ requestAnimationFrame?: (take: (at: number) => void) => number,
+ *     cancelAnimationFrame?: (id: number) => void } | null | undefined} view
+ * @param {(ms: number) => void} told
+ * @returns {() => void} stops looking
+ */
+export function measureRefresh(view, told){
+    return view?.requestAnimationFrame ? gapsOf(/** @type {any} */ (view), told) : nothing;
+}
+const nothing = ()=>{};
+
+/** @param {{ requestAnimationFrame: (take: (at: number) => void) => number,
+ *     cancelAnimationFrame?: (id: number) => void }} view
+ * @param {(ms: number) => void} told */
+function gapsOf(view, told){
+    /** @type {number[]} */
+    const gaps = [];
+    let last = -1;
+    const look = (/** @type {number} */ at)=>{
+        last >= 0 && at > last && gaps.push(at - last);
+        last = at;
+        if (gaps.length < GAPS)
+        {
+            id = view.requestAnimationFrame(look);
+            return;
+        }
+        gaps.sort((a, b)=>a - b); // cold: once each time the page is seen
+        told(gaps[TAKEN]);
+    };
+    let id = view.requestAnimationFrame(look);
+    return ()=>view.cancelAnimationFrame?.(id);
+}

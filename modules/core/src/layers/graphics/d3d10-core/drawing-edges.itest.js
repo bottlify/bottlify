@@ -24,7 +24,7 @@ import {
 } from '../d3d10/shader-fixtures.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
-import { bits, inJavaScript, inRust, record } from './two-sides.fixture.js';
+import { bits, inJavaScript, inRust, placeOf, record } from './two-sides.fixture.js';
 
 /** @typedef {import('./two-sides.fixture.js').Side} Side */
 
@@ -62,6 +62,14 @@ const elementVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
     instructions: [dclResource(0, RESOURCE_DIMENSION.BUFFER, RETURN_TYPE.FLOAT), dclInput(v(0)),
         dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), mov(o(0), v(0)),
         ld(o(1), lu(0, 0, 0, 0), t(0)), ret()] });
+
+/** One that reads a texel of a texture. */
+const texelPixelShader = ()=>assemble({ kind: SHADER_KIND.PIXEL,
+    inputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+        { name: 'COLOR', register: 1 }],
+    outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+    instructions: [dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UNORM),
+        dclOutput(o(0)), ld(o(0), lu(0, 0, 0, 0), t(0)), ret()] });
 
 /** A coloured triangle over one target, all of it bound. @param {Side} side */
 function scene(side){
@@ -414,7 +422,7 @@ test('a query begun again counts anew, and one that lost its draw says no number
     drawing.countTo(2);
     await side.frame();
     assert.ok(Number.isNaN(drawing.counted(2)));
-    assert.match(side.said.join(), /samples counted are lost: gone/);
+    assert.match(side.said.join(), /what the GPU was to send back is lost: gone/);
 });
 
 test('draws that share their stand-ins share a pass, copied into before and back after', async()=>{
@@ -469,6 +477,142 @@ test('texels fewer than their rows are lost, and said', ()=>{
     side.drawing.updateTexture(IMAGE, 0, null, new Uint8Array(100), SIDE * 4, 0);
     assert.deepEqual(side.said, ['lost: UpdateSubresource of fewer bytes than its rows have']);
     assert.equal(side.gpu.count('writeTexture'), 0);
+});
+
+/** Bytes that tell their places apart. @param {number} length @param {number} [from] */
+const counted = (length, from = 1)=>Uint8Array.from({ length }, (_, at)=>(at * 7 + from) % 251);
+/** @param {number} left @param {number} top @param {number} right @param {number} bottom */
+const boxOf = (left, top, right, bottom)=>({ left, top, front: 0, right, bottom, back: 1 });
+/** Two sides with one world, each told what the first answered. */
+function pair(){
+    const sides = [inJavaScript(PLAIN), inRust(PLAIN)];
+    return { sides,
+        /** @param {number} number @param {any} desc @param {string} [name] */
+        placed(number, desc, name){
+            const place = sides[0].placed(number, desc, name);
+            sides[1].placed(number, desc, name, place);
+            return place;
+        },
+        /** The bytes both find alike. @param {number} number @param {number} at
+         * @param {number} address @param {number} length */
+        async found(number, at, address, length){
+            const [asked, own] = [await sides[0].found(number, at, address, length),
+                await sides[1].found(number, at, address, length)];
+            assert.deepEqual(own, asked);
+            return own;
+        } };
+}
+
+test('texels come back where the program reads them, a box beside what was there', async()=>{
+    const { sides, placed, found } = pair();
+    const RGBA = { ...described(DXGI_FORMAT.R8G8B8A8_UNORM, 8), MipLevels: 2, ArraySize: 2 };
+    const texel = { bytes: 4 };
+    const place = placed(OTHER, RGBA);
+    for (const side of sides)
+    {
+        side.texture(IMAGE, 'from', RGBA, [0, 1, 2, 3].map(at=>{
+            const width = at % 2 ? 4 : 8;
+            return { bytes: counted(width * width * 4, at * 50), pitch: width * 4 };
+        }));
+        side.copyAll(OTHER, IMAGE);
+        side.copy(OTHER, 2, [3, 5, 0], IMAGE, 0, boxOf(1, 2, 4, 4));
+    }
+    for (let at = 0; at < 4; at++)
+    {
+        const { at: from, length } = placeOf(RGBA, at, texel);
+        const got = await found(OTHER, at, place + from, length);
+        const wanted = counted(length, at * 50);
+        if (at === 2)
+        {
+            const source = counted(256, 0);
+            [0, 1].forEach(row=>wanted.set(source.subarray((2 + row) * 32 + 4, (2 + row) * 32 + 16),
+                (5 + row) * 32 + 12));
+        }
+        assert.deepEqual(got, wanted);
+    }
+    sides.forEach(side=>assert.deepEqual(side.gpu.errors, []));
+});
+
+test('a buffer comes back, its part at any byte, and goes out again', async()=>{
+    const { sides, placed, found } = pair();
+    const place = placed(OTHER, { ByteWidth: 64, BindFlags: 0 });
+    for (const side of sides)
+    {
+        side.buffer(STREAM, counted(48), 1);
+        side.buffer(MAPPED, counted(64, 100), 1);
+        side.copy(OTHER, 0, [5, 0, 0], STREAM, 0, boxOf(3, 0, 14, 1));
+        side.buffer(VIEW, counted(32, 30), 4);
+        side.copy(OTHER, 0, [40, 0, 0], VIEW, 0, boxOf(8, 0, 24, 1));
+    }
+    const wanted = new Uint8Array(64);
+    wanted.set(counted(48).subarray(3, 14), 5);
+    wanted.set(counted(32, 30).subarray(8, 24), 40);
+    assert.deepEqual(await found(OTHER, 0, place, 64), wanted);
+    for (const side of sides)
+    {
+        await side.written(OTHER, 0, place, 16, counted(48, 9));
+        side.copyAll(MAPPED, OTHER);
+        side.copyAll(OTHER, MAPPED);
+    }
+    wanted.set(counted(48, 9), 16);
+    assert.deepEqual(await found(OTHER, 0, place, 64), wanted);
+});
+
+test('what is written after a copy into it stays, and a copy of it has what came', async()=>{
+    const { sides, placed, found } = pair();
+    const RGBA = described(DXGI_FORMAT.R8G8B8A8_UNORM, 8);
+    const [place, second, third] = [OTHER, VIEW, MAPPED].map(number=>placed(number, RGBA));
+    for (const side of sides)
+    {
+        await side.written(MAPPED, 0, third, 0, new Uint8Array(8).fill(255));
+        side.texture(IMAGE, 'from', RGBA, [{ bytes: counted(256), pitch: 32 }]);
+        side.copyAll(OTHER, IMAGE);
+        side.copy(OTHER, 0, [2, 2, 0], MAPPED, 0, boxOf(0, 0, 2, 1));
+        side.copyAll(VIEW, OTHER);
+        side.copy(OTHER, 0, [0, 0, 0], MAPPED, 0, boxOf(5, 5, 6, 6));
+    }
+    const wanted = counted(256).fill(255, 72, 80);
+    assert.deepEqual(await found(VIEW, 0, second, 256), wanted);
+    assert.deepEqual(await found(OTHER, 0, place, 256), wanted.fill(0, 0, 4));
+});
+
+test('nothing lands in memory the program was given back', async()=>{
+    const side = inRust(PLAIN);
+    const RGBA = described(DXGI_FORMAT.R8G8B8A8_UNORM, 8);
+    side.texture(IMAGE, 'from', RGBA, [{ bytes: counted(256), pitch: 32 }]);
+    side.placed(OTHER, RGBA, undefined, 0x8000);
+    side.copyAll(OTHER, IMAGE);
+    side.drawing.letGo(OTHER);
+    side.placed(OTHER, RGBA, undefined, 0x9000);
+    await side.frame();
+    for (const place of [0x8000, 0x9000])
+    {
+        assert.deepEqual(await side.found(OTHER, 0, place, 256), new Uint8Array(256));
+    }
+});
+
+test('a texture the program maps is read as it was last unmapped', async()=>{
+    const { sides, placed } = pair();
+    sides.forEach(scene);
+    // A page of the memory ends inside a row.
+    const RGBA = described(DXGI_FORMAT.R8G8B8A8_UNORM, 8, 60);
+    const place = placed(OTHER, RGBA, 'mapped');
+    const seen = [];
+    for (const side of sides)
+    {
+        side.view(VIEW, { of: OTHER, desc: null, whole: RGBA });
+        side.shader(SLICES, texelPixelShader(), true);
+        play(side, record('PSSetShader', SLICES), record('PSSetShaderResources', 0, 1, VIEW));
+        // Of two pages and more, the first time; then some of the second page, between two draws.
+        side.rewritten(OTHER, place, 0, counted(60 * 60 * 4));
+        play(side, TRIANGLE);
+        side.rewritten(OTHER, place, 5000, counted(300, 77));
+        play(side, TRIANGLE);
+        seen.push(await side.frame());
+        assert.deepEqual(side.gpu.errors, []);
+    }
+    assert.deepEqual(seen[1], seen[0]);
+    assert.notDeepEqual(seen[1][0].groups, seen[1][1].groups);
 });
 
 test('what the core cannot draw stops it, by name', ()=>{

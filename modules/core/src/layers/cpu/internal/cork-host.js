@@ -48,6 +48,7 @@ import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
 import { captureBlockContext, readBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
+import { WORD_STORES_BYTES, createWordStores } from './word-stores.js';
 import { createLeftInstructions } from './left-instructions.js';
 import { openTsc } from './tsc.js';
 import { PagingTimes, TimedPageFile } from './paging-times.js';
@@ -443,7 +444,7 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @property {{ at: number, size: number }} [hostAlias]  With `codeBase`: the image's span at
  *     its low dword, kept free below 4 GiB; a host access there is the image's (`codeBase`
  *     past it), the pointer a handler reads as `args[i] >>> 0`. The RAM is lent in place
- *     (`ramView`) to nobody then.
+ *     (`ramView`) then only to who looks up where each address lies.
  * @property {number} trapPort
  * @property {number} entryVector  Linear address of the dword holding the entry point.
  * @property {number} [thunkBase]  Where the thunk table and its park loop begin.
@@ -849,8 +850,9 @@ export function createCorkHost(config){
     const spaceFrames = spaceTop / 0x10000;
     const keptClosedWords = spaceFrames * 16 / 32;
     const keptClosedBytes = wordsBytes({ count: keptClosedWords });
-    /** What the process keeps in its own range past its tables: those bits and its images. */
-    const keptBytes = keptClosedBytes + IMAGES_BYTES;
+    /** What the process keeps in its own range past its tables: those bits, its images and what
+     * it says of itself to `word-stores.js`. */
+    const keptBytes = keptClosedBytes + IMAGES_BYTES + WORD_STORES_BYTES;
     /**
      * The space's frames' head (Cellar's `openFrames`) and its threads' quiet words, the
      * last pages of the process's own range: a slot of quiet for each thread of the run.
@@ -1444,6 +1446,9 @@ export function createCorkHost(config){
             ? new BigInt64Array(ramWords.buffer, mmuWord * 4, spaceFrames)
             : ramWords.subarray(mmuWord, mmuWord + spaceFrames)));
     const nullAt = mmuWord < 0 ? 0 : engine.nullFrameOf(layout);
+    const wordStores = frames === null ? null : createWordStores({ memory: framesMemory, frames,
+        at: keptAt + keptClosedBytes + IMAGES_BYTES, flagsAt: engine.pageFlagsAt(own),
+        nullFrame: nullAt });
     /**
      * Whether a frame of the space is backed, by one look at its entry: put out by another
      * thread between two, a backed one was the null frame's with nothing kept elsewhere.
@@ -6282,6 +6287,24 @@ export function createCorkHost(config){
         writeData: writeBlock,
         moveData,
         /**
+         * The first `count` of four dwords in a row, stored with one look at what they go into
+         * (`word-stores.js`), code or data: false, and nothing stored, where that is out of
+         * the ordinary, and `writeU32Data`'s or `writePhysical`'s to do or to refuse.
+         *
+         * @param {number} at @param {number} count  1 to 4
+         * @param {number} a @param {number} b @param {number} c @param {number} d
+         */
+        storeWords: (at, count, a, b, c, d)=>{
+            if (wordStores === null || !wordStores.store(hostAt(at), count, a, b, c, d))
+            {
+                return false;
+            }
+            countWrite(count * 4);
+            return true;
+        },
+        /** How often they were stored at one look, and how often not. */
+        wordStores: ()=>wordStores?.counts ?? null,
+        /**
          * A dword the host stores into data: one word into the RAM, nothing
          * made for it, where it lies whole in the RAM clear of the engine's
          * own ranges; anywhere else the bytes go as writeData's.
@@ -7510,6 +7533,8 @@ export function createCorkHost(config){
             trace.write(hostAt(address), length, 'host', 0, config.writer?.() || name, store,
                 name);
         host.traced = trace.overlaps;
+        // Each dword is traced by the long way.
+        host.storeWords = ()=>false;
         for (const name of ['writePhysical', 'writeData', 'writePhysicalInto', 'writeU32Data',
             'fillData', 'moveData', 'wrote', 'markWritten'])
         {
@@ -7534,16 +7559,17 @@ export function createCorkHost(config){
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
             'viewStands', 'foldPhysical', 'foldRuns', 'readInto', 'readU32', 'readU32sInto',
             'readF32', 'writePhysical', 'writeData', 'moveData', 'writePhysicalInto',
-            'writeU32Data', 'fillData']))
+            'writeU32Data', 'storeWords', 'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
-            // Four, the most one takes: a list of them was an array made at each access.
-            /** @param {any} a @param {any} b @param {any} c @param {any} d */
-            const guarded = (a, b, c, d)=>{
+            // Six, the most one takes: a list of them was an array made at each access.
+            /** @param {any} a @param {any} b @param {any} c @param {any} d @param {any} e
+             * @param {any} f */
+            const guarded = (a, b, c, d, e, f)=>{
                 inside.enter();
                 try
                 {
-                    return access(a, b, c, d);
+                    return access(a, b, c, d, e, f);
                 }
                 finally
                 {

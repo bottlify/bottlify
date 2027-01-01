@@ -125,6 +125,20 @@ export async function rustLanguage(bytes){
 export const plain = text=>text.replace(/\b\d+\.?\d*(e[+-]?\d+)?(?=f\b)/g, number=>
     String(Math.fround(Number(number)))).replace(/^(\w+ refused:).*$/gm, '$1');
 
+/**
+ * Whether the two shaders of a program declare a structure of one name with other members. The
+ * JavaScript takes the two for one type and reads the values of the one as the other's; the Rust
+ * refuses the link, as OpenGL does.
+ *
+ * @param {readonly string[]} shaders  their texts
+ */
+export function structuresDiffer([first, second]){
+    const of = (/** @type {string} */ text)=>new Map([...(text ?? '')
+        .matchAll(/struct (\w+)\s*\{([^}]*)\}/g)].map(([, name, body])=>[name, body]));
+    const others = of(second);
+    return [...of(first)].some(([name, body])=>others.has(name) && others.get(name) !== body);
+}
+
 /** @param {Source} source */
 export function compiledInJavaScript({ stage, sources }){
     const { ok, log } = compileShader(sources, stage);
@@ -203,6 +217,10 @@ function told(program){
         lines.push(...(table?.uniforms ?? []).map((/** @type {any} */ one)=>
             `chooses ${stage} ${one.name} ${one.location} ${listed(one.compatible)}`));
     }
+    if (program.localSize)
+    {
+        lines.push(`group ${program.localSize.join(' ')}`);
+    }
     const feedback = program.feedback;
     if (feedback)
     {
@@ -215,10 +233,10 @@ function told(program){
 
 /** An entry point's text, and the structure only it has. */
 const ENTRY = { vertex: /\n\n@vertex\nfn vertexMain[^]*$/,
-    fragment: /\n\n@fragment\nfn fragmentMain[^]*$/ };
+    fragment: /\n\n@fragment\nfn fragmentMain[^]*$/, compute: /\n\n@compute [^]*$/ };
 /** A line that fills a variable from what the stage is given, or the entry point's first. */
-const FILLED = /^ {4}[vf](g_\w+(\[\d\]|\.m_\w+)* = input\.|g_\w+ = .*vertex\.|gl_)|^fn /;
-const OWN = /struct FragmentOut \{[^]*?\n\};\n\n|\n@group\(\d\) @binding\(\d+\) var<uniform> [vf]u: \w+;/g;
+const FILLED = /^ {4}[vfc](g_\w+(\[\d\]|\.m_\w+)* = input\.|g_\w+ = .*vertex\.|gl_)|^fn /;
+const OWN = /struct FragmentOut \{[^]*?\n\};\n\n|\n@group\(\d\) @binding\(\d+\) var<uniform> [vfc]u: \w+;/g;
 
 /**
  * A stage without its atomic counters, which the JavaScript gives a place among the uniforms
@@ -242,7 +260,7 @@ function written(program, asked){
     const partner = program.vertex && program.fragment ? 'glsl' : 'fixed';
     /** @type {any[]} */
     let fields = [];
-    for (const stage of /** @type {const} */ (['vertex', 'fragment']))
+    for (const stage of /** @type {const} */ (['vertex', 'fragment', 'compute']))
     {
         if (!program[stage])
         {

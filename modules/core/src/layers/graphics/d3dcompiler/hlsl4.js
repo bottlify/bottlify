@@ -18,10 +18,10 @@
  * A texture and a sampler are objects bound to t# and s#; a method of a texture is one
  * instruction (`sample`, `sample_l`, `ld`, `resinfo`, ...), its offset an immediate of the
  * instruction.
+ * cold: once a shader, as it is compiled.
  */
 
 import { baseOf, scalarCount, vectorOf } from '../../win32/d3dx9/hlsl-types.js';
-import { TargetError4 } from './sm4-build.js';
 import { floatBits } from '../../../system/floats.js';
 
 /** @typedef {import('./sm4-ir.js').ConstantBuffer} ConstantBuffer */
@@ -187,6 +187,10 @@ export function layoutProgram(program, module, entry, fail){
     const textureOf = new Map();
     /** @type {Map<Symbol, SamplerBinding>} */
     const samplerOf = new Map();
+    /** What was said of a sampler where it is declared. @type {Map<SamplerBinding, Symbol>} */
+    const stateOf = new Map();
+    /** @type {Map<SamplerBinding, Resource>} */
+    const pairs = new Map();
     const byDecl = new Map(module.globals.map(g=>[g.decl, g]));
     let order = 0;
 
@@ -269,6 +273,7 @@ export function layoutProgram(program, module, entry, fail){
             used: false, order: order++ };
             samplers.push(sampler);
             samplerOf.set(sym, sampler);
+            stateOf.set(sampler, sym);
         }
     };
 
@@ -368,20 +373,57 @@ export function layoutProgram(program, module, entry, fail){
             }
         }
     }
-    return { buffers, resources, samplers, places, textureOf, samplerOf };
+
+    /**
+     * The texture a sampler of Direct3D 9 reads: the one its `Texture` state names, or one of the
+     * sampler's own name and, where that is free, of its number (decision A381).
+     *
+     * @param {SamplerBinding} sampler @param {string} dim  what the function that reads it takes
+     * @returns {Resource}
+     */
+    const pairOf = (sampler, dim)=>{
+        const sym = stateOf.get(sampler);
+        const named = sym?.samplerState?.find(({ name })=>name.toLowerCase() === 'texture')
+            ?.valueText.replace(/[<>()\s]/g, '');
+        const texture = module.globals.find(one=>one.name === named && textureOf.has(one));
+        const own = texture ? textureOf.get(texture) : pairs.get(sampler);
+        if (own)
+        {
+            // `texture t;` says no shape: what reads it does.
+            let declared = texture?.type;
+            while (declared?.kind === 'array')
+            {
+                declared = declared.elem;
+            }
+            if (!own.used && (!declared || (declared.kind === 'texture' && declared.dim === 'any')))
+            {
+                own.dim = /** @type {Resource['dim']} */ (dim);
+            }
+            return own;
+        }
+        const { name, explicit, count, order: at } = sampler;
+        /** @type {Resource} */
+        const resource = { name, slot: -1, explicit: resources.some(one=>one.explicit === explicit)
+            ? null : explicit, count, dim: /** @type {Resource['dim']} */ (dim), kind: 'f',
+        components: 4, samples: 0, used: false, order: at };
+        resources.push(resource);
+        pairs.set(sampler, resource);
+        return resource;
+    };
+    return { buffers, resources, samplers, places, textureOf, samplerOf, pairOf };
 }
 
 /**
  * The hooks of the lowering for one entry point.
  *
  * @param {ReturnType<typeof import('./sm4-build.js').createSm4Builder>} b
- * @param {Profile4} profile
- * @param {ReturnType<typeof layoutProgram>} layout
+ * @param {Profile4} profile @param {ReturnType<typeof layoutProgram>} layout
  * @param {Module} module
  * @param {(code: string, message: string, pos: any) => never} fail
+ * @param {boolean} legacy  whether the functions of Direct3D 9 that read a texture are taken
  * @returns {import('../../win32/d3dx9/hlsl-lower.js').LowerTarget}
  */
-export function createTarget(b, profile, layout, module, fail){
+export function createTarget(b, profile, layout, module, fail, legacy){
     /** @param {string | undefined | null} base @returns {'f' | 'i' | 'u' | 'b'} */
     const kindOf = base=>(base === 'int' ? 'i' : base === 'uint' ? 'u' : base === 'bool' ? 'b'
         : 'f');
@@ -740,6 +782,51 @@ export function createTarget(b, profile, layout, module, fail){
     };
 
     /**
+     * `tex2D` and its kin, as the method of the texture its sampler is paired with. fxc takes them
+     * in model 4 only where it is asked to (D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY).
+     *
+     * @param {any} ctx @param {string} name @param {any[]} args @param {Type} result @param {any} e
+     */
+    const lookup = (ctx, name, args, result, e)=>{
+        if (!legacy)
+        {
+            return fail('X3523', 'DX9-style intrinsics are disabled when not in dx9 compatibility '
+                + `mode: '${name}'`, e.pos);
+        }
+        const shape = name.startsWith('texCUBE') ? 'CUBE' : name.slice(3, 5);
+        const form = name.slice(3 + shape.length);
+        const dim = shape.toLowerCase();
+        const lanes = dim === 'cube' ? 3 : Number(dim[0]);
+        const sampler = args[0].value;
+        if (sampler?.k !== 'samplerstate')
+        {
+            return fail('X3500', `'${name}' of what is not a sampler`, e.pos);
+        }
+        const texture = { k: 'texture', resource: layout.pairOf(sampler.sampler, dim),
+            element: sampler.element };
+        const all = b.as(ctx.vecOf(args[1].value), 'f');
+        const at = b.swizzle(all, [0, 1, 2].slice(0, lanes));
+        let method = 'Sample';
+        let values = [at];
+        if (args.length === 4)
+        {
+            method = 'SampleGrad';
+            values = [at, ctx.vecOf(args[2].value), ctx.vecOf(args[3].value)];
+        }
+        else if (form === 'proj')
+        {
+            values = [b.div(at, b.swizzle(all, [3]))];
+        }
+        else if (form !== '')
+        {
+            method = form === 'lod' ? 'SampleLevel' : 'SampleBias';
+            values = [at, b.swizzle(all, [3])];
+        }
+        return texop({ method, sampler: true, type: result, pos: e.pos },
+            { texture, sampler, args: values.map(ctx.vec) }, null, ctx);
+    };
+
+    /**
      * The functions of Shader Model 4 the common library has none of.
      *
      * @param {any} ctx @param {string} name @param {any[]} args @param {Type} result
@@ -796,12 +883,7 @@ export function createTarget(b, profile, layout, module, fail){
             case 'sign':
                 return null;
             default:
-                if (name.startsWith('tex'))
-                {
-                    throw new TargetError4('X3500', `'${name}' is not available in ${profile.name}`
-                        + ': read a texture through its methods (tex.Sample)');
-                }
-                return null;
+                return name.startsWith('tex') ? lookup(ctx, name, args, result, e) : null;
         }
     };
 

@@ -22,10 +22,11 @@
 
 import { EINVAL, ENOMEM } from './globals.js';
 import {
-    callocCode, freeCode, mallocCode, msizeCode, reallocCode, zeroedTo,
+    beforeLong, callocCode, freeCode, mallocCode, msizeCode, reallocCode, zeroedTo,
 } from '../kernel32/guest-heap.js';
 import {
-    bindLong, callocLongCode, freeLongCode, mallocLongCode, msizeLongCode, reallocLongCode,
+    beforeLong as longAfter, bindLong, callocLongCode, freeLongCode, mallocLongCode,
+    msizeLongCode, reallocLongCode,
 } from '../kernel32/guest-heap-long.js';
 import { CALL, countedCall } from '../kernel32/heap-handed.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -307,13 +308,15 @@ export function createHeapFunctions(host){
         };
         const placeAll = ()=>({
             malloc: place('<malloc>', allocator,
-                (p, at, trap)=>mallocCode(p, at, trap, heap)),
+                beforeLong((p, at, trap)=>mallocCode(p, at, trap, heap), 'longMalloc', heap)),
             new: place('<new>', newAllocator,
-                (p, at, trap)=>mallocCode(p, at, trap, heap)),
-            free: place('<free>', deallocator, freeCode),
-            calloc: place('<calloc>', table.calloc, (p, at, trap)=>callocCode(p, at, trap, heap)),
-            realloc: place('<realloc>', table.realloc, reallocCode),
-            msize: place('<msize>', table._msize, msizeCode),
+                beforeLong((p, at, trap)=>mallocCode(p, at, trap, heap), 'longMalloc', heap)),
+            free: place('<free>', deallocator, beforeLong(freeCode, 'longFreeOfC')),
+            calloc: place('<calloc>', table.calloc,
+                beforeLong((p, at, trap)=>callocCode(p, at, trap, heap), 'longCalloc', heap)),
+            realloc: place('<realloc>', table.realloc,
+                beforeLong(reallocCode, 'longRealloc', heap)),
+            msize: place('<msize>', table._msize, beforeLong(msizeCode, 'longMsize')),
         });
         // Every C runtime's, and made for whichever is loaded first.
         routines = host.sharedPart ? host.sharedPart('<C runtime heap>', placeAll) : placeAll();
@@ -331,12 +334,12 @@ export function createHeapFunctions(host){
      *         => import('../kernel32/guest-heap-long.js').LongRoutine]>}
      */
     const longRoutines = {
-        malloc: [()=>allocator, mallocLongCode],
-        new: [()=>newAllocator, mallocLongCode],
-        free: [()=>deallocator, freeLongCode],
-        calloc: [()=>table.calloc, callocLongCode],
-        realloc: [()=>table.realloc, reallocLongCode],
-        msize: [()=>table._msize, msizeLongCode],
+        malloc: [()=>allocator, longAfter(mallocLongCode, 'longMalloc')],
+        new: [()=>newAllocator, longAfter(mallocLongCode, 'longMalloc')],
+        free: [()=>deallocator, longAfter(freeLongCode, 'longFreeOfC')],
+        calloc: [()=>table.calloc, longAfter(callocLongCode, 'longCalloc')],
+        realloc: [()=>table.realloc, longAfter(reallocLongCode, 'longRealloc')],
+        msize: [()=>table._msize, longAfter(msizeLongCode, 'longMsize')],
     };
     /** @param {'malloc' | 'new' | 'free' | 'calloc' | 'realloc' | 'msize'} which */
     const routine = which=>(host.guestHeap && host.heapHandle && host.allocateCode
