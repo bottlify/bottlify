@@ -17,6 +17,7 @@ import { buildFamily } from './families.mjs';
 import { carried } from './package-code.mjs';
 import { listsOfBundle } from './lists-by-number.mjs';
 import { importsAhead } from './import-ahead.mjs';
+import { roomInRust } from './room-in-rust.mjs';
 import { cellarStanding, refuseWrongCellar } from '../../../tools/lib/cellar-commit.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -192,7 +193,7 @@ const HOST_GLOBALS = join(ROOT, 'scripts', 'lib', 'host-globals.js');
 const ENGINE_BUILD = {
     bundle: true,
     // The one form a bundle has otherwise than the sources: a list taken apart.
-    plugins: [importsAhead(), binaryGuestCode(compiled), listsOfBundle()],
+    plugins: [importsAhead(), binaryGuestCode(compiled), listsOfBundle(), roomInRust()],
     format: /** @type {const} */ ('esm'),
     platform: /** @type {const} */ ('browser'),
     target: ['es2022'],
@@ -294,7 +295,7 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     platform: 'browser',
     target: ['es2022'],
     external: ['node:worker_threads', 'node:zlib', 'node:fs', 'node:fs/promises'],
-    plugins: [listsOfBundle()],
+    plugins: [listsOfBundle(), roomInRust()],
     minify: !readable,
     sourcemap: false,
     inject: [HOST_GLOBALS],
