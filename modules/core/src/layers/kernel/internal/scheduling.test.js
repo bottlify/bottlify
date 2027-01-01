@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testRun } from '../../../system/byte-run.fixture.js';
 import { ROW } from './sched-kernel.js';
-import { CLEAR, ENDED, HELD, createScheduling } from './scheduling.js';
+import { CLEAR, HELD, createScheduling } from './scheduling.js';
 import { ThreadState } from './thread-state.js';
 
 test('closed, a scheduling writes nothing where it lay, whatever it is asked', t=>{
@@ -57,11 +57,12 @@ test('closed, a scheduling writes nothing where it lay, whatever it is asked', t
         }
         choice.ran(thread, 1);
         choice.settle();
-        slices.of[CLEAR] = slices.of[HELD] = slices.of[ENDED] = 3;
+        slices.of[CLEAR] = slices.of[HELD] = 3;
         slices.asked(thread, true, true);
         slices.rated(thread, 10, 5);
         slices.calledIn(thread, 10, 5);
-        slices.ended(thread, 10, true, true);
+        slices.ended(thread, 10, true, true, 0);
+        slices.heaviestFrom();
         assert.equal(choice.outranked(thread), false);
         assert.equal(choice.isRaised(thread), false);
     }

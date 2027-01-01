@@ -11,10 +11,11 @@ part ends.
 
 The order of the parts is the owner's: the turn (with the need of executors, not begun), then waits
 and wakes, then the loop that calls cork from wasm ([wasm-to-wasm.md](wasm-to-wasm.md)). What is
-measured is how many large functions of JavaScript are left on a turn and a sleep, and what their
-compiled code holds in Safari: 2.1 MB of the kernel's 2.8 a generation were `threads.js`. The
-numbers below are of 2026-12-31 (node 24.24, one executor, a 4-core VM) unless marked as an
-estimate.
+measured is what the compiled code of the whole kernel holds in Safari: 2.0 to 2.6 MB of FTL's
+records before the queue and the choice moved and 2.05 to 2.63 after (Doom 3's demo, WebKitGTK
+2.52.6, 200 s, two runs each): what moved whole was lighter, and `account` and `runHere` stayed the
+heaviest. Their sums for the report are in Rust since, and both are in parts. The numbers below are
+of 2026-12-31 (node 24.24, one executor, a 4-core VM) unless marked as an estimate.
 
 ## Why
 
