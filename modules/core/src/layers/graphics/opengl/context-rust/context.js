@@ -54,6 +54,14 @@ const IMMEDIATE = new RegExp('^gl(Vertex|Color[34P]|SecondaryColor|Normal|TexCoo
 const PIXELS = new RegExp('^(pixel|gl((Getn?)?(Tex(?!Coord)|Buffer(Sub)?Data|PixelMap)'
     + '|CopyTex|ClearTex|Readn?Pixels|GenerateMipmap|Pixel(Zoom|Transfer|Storef)))');
 
+const PROGRAMS = new RegExp('^(program|gl((Create|Is|Delete|Use|Validate|Compile|Link)'
+    + '(Program|Shader|ObjectARB)|AttachShader|DetachShader|Shader|Program|Uniform'
+    + '|Bind(AttribLocation|FragDataLocation|ImageTexture)|BufferStorage|CopyBufferSubData'
+    + '|SamplerParameter|(Get)?TexParameterI|Get(n?Uniform|Active(Attrib|Uniform|AtomicCounter)'
+    + '|Program|Shader'
+    + '|AttribLocation|AttachedShaders|FragData|ObjectParameter|HandleARB|InfoLogARB'
+    + '|TransformFeedbackVarying|BufferParameter|SamplerParameter)))');
+
 const OBJECT = new RegExp('^(shareLists|copyAttribs|listBytes|queryClock|deviceQueries|queryIssue'
     + '|completeQuery|signalSync|gl(Gen|Delete|Create|Bind|Is(?!Enabled)|AreTexturesResident'
     + '|NewList|EndList|CallList|ListBase|BeginQuery|EndQuery|QueryCounter|BeginConditional'
@@ -190,9 +198,16 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20){
     const objects = {};
     /** @type {Kernel} */
     const pixels = {};
+    /** @type {Kernel} */
+    const programs = {};
     for (const [name, entry] of Object.entries(raw))
     {
-        if (PIXELS.test(name))
+        if (PROGRAMS.test(name))
+        {
+            // cold: expose the wasm functions themselves for the engine's numerical imports.
+            programs[name] = entry;
+        }
+        else if (PIXELS.test(name))
         {
             // cold: retain the original wasm exports for direct numeric imports.
             pixels[name] = entry;
@@ -333,6 +348,8 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20){
         immediate,
         objects,
         pixels,
+        programs,
+        get programRoot(){ return root; },
         get pixelRoot(){ return root; },
         directoryBytes: length + pixelBytes,
         immediateLayout: raw.immediateLayout(),

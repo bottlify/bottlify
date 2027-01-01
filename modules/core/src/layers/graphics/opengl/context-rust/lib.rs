@@ -198,13 +198,15 @@ struct Context {
     frame_width: u32,
     frame_height: u32,
     map_set: u32,
+    program: Reference,
+    image_units: [ImageUnit; 8],
 }
 
 // Context numbers live for one owner. A place can be returned and used again
 // immediately. Only the directory and its links ever supply a place to a GL call.
 const BUCKETS: usize = 64;
 // The prefix of a context stays at layout 3. Only this directory owns the longer places.
-const DIRECTORY: u32 = 0x474c_4406;
+const DIRECTORY: u32 = 0x474c_4407;
 
 #[repr(C)]
 struct Directory {
@@ -220,6 +222,7 @@ struct Directory {
     pixel_bytes: u32,
     pixel_check: u32,
     maps: [MapSet; MAP_SETS],
+    shaders: ShaderTable,
 }
 
 #[no_mangle]
@@ -354,11 +357,14 @@ pub unsafe extern "C" fn release(root: u32, id: u32) -> u32 {
     let Some(c) = find(root, id, false) else { return 0 };
     let Some(dir) = directory(root) else { return 0 };
     if !dir.valid_owner(c) { return 0; }
+    if !dir.shaders.valid(c) { return 0; }
     if c.map_set != 0 {
         let Some(set) = dir.maps.get_mut((c.map_set - 1) as usize) else { return 0 };
         if set.owner != id { return 0; }
         set.owner = 0;
     }
+    dir.shaders.unbind(c);
+    for sampler in &c.objects.samplers { dir.names.drop_ref(sampler.serial); }
     dir.names.drop_ref(c.objects.draw.serial);
     dir.names.drop_ref(c.objects.read.serial);
     dir.names.drop_ref(c.objects.render.serial);
@@ -433,6 +439,10 @@ pub unsafe extern "C" fn init(
     c.extensions = count;
     c.rgba_mode = 1;
     c.compiler = 1;
+    for image in &mut c.image_units {
+        image.access = 0x88b8;
+        image.format = 0x8229;
+    }
     c.immediate.init();
     c.objects.default_array.pointers.init();
     c.objects.window_draw = 0x405;
@@ -1338,7 +1348,7 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x80a8 => scalar!(0), // SAMPLE_BUFFERS
         0x80a9 => scalar!(0), // SAMPLES
         0x8b8b => scalar!(4352), // FRAGMENT_SHADER_DERIVATIVE_HINT
-        0x8b8d => scalar!(0), // CURRENT_PROGRAM
+        0x8b8d => scalar!(c.program.name),
         0x8826 => scalar!(s.draw_rest[0]),
         0x8827 => scalar!(s.draw_rest[1]),
         0x8828 => scalar!(s.draw_rest[2]),
@@ -3488,7 +3498,19 @@ unsafe fn element_bytes(c: &Context, index: u32, base: u64) -> i32 {
         if matches!(slot, INDEX | EDGE | 4) || !c.client.enabled(slot) {
             continue;
         }
-        if p.buffer != 0 { return UNSUPPORTED; }
+        if p.buffer != 0 {
+            let names = c.catalog();
+            if !names.book.valid(c.capacity()) { return BAD_CONTEXT; }
+            let serial = names.row(names.find(BUFFER, c.group, p.buffer)).serial;
+            let store = names.book.image(serial as u64, BUFFER_KEY);
+            if store.token == 0 { return UNSUPPORTED; }
+            let Some(at) = p.at.checked_add(p.offset(index)) else { return BAD_OUTPUT };
+            if at > store.length as u64 || p.bytes() as u64 > store.length as u64 - at {
+                return BAD_OUTPUT;
+            }
+            if store.device != 0 { return NEED_PIXELS; }
+            continue;
+        }
         let Some(at) = p.at.checked_add(p.offset(index)) else { return BAD_OUTPUT };
         let Some(end) = at.checked_add(u64::from(p.bytes())) else { return BAD_OUTPUT };
         if at < base || end > memory_bytes() {
@@ -3529,7 +3551,8 @@ pub unsafe extern "C" fn glArrayElement(
     }
     let index = index as u32;
     let need = element_bytes(c, index, address(lo, hi));
-    if need <= 0 {
+    if need < 0 || (need == 0 && !(0..16).any(|s| !matches!(s, INDEX | EDGE | 4)
+        && c.client.enabled(s))) {
         return need;
     }
     if room < need as u32 {
@@ -3555,7 +3578,7 @@ pub unsafe extern "C" fn glArrayElement(
             let slot = match k { 0 => PRIMARY, 1 => NORMAL, 15 => POSITION, _ => k + 1 };
             if matches!(slot, INDEX | EDGE | 4) || !c.client.enabled(slot) { continue; }
             let Some(p) = c.immediate.arrays.slots.get(slot as usize) else { return BAD_CONTEXT };
-            let at = p.at + p.offset(index);
+            let at = array_source(c, p, index);
             let norm = p.flags & 1 != 0;
             let key = TEXTURE0 + slot.saturating_sub(TEX_COORD);
             let status = c.attribute(array_target(slot), key, p.lane(at, 0, norm),
@@ -3579,7 +3602,7 @@ pub unsafe extern "C" fn glArrayElement(
         if matches!(slot, INDEX | EDGE | 4) || !c.client.enabled(slot) {
             continue;
         }
-        let at = p.at + p.offset(index);
+        let at = array_source(c, p, index);
         let norm = p.flags & 1 != 0;
         let x = p.lane(at, 0, norm);
         let y = p.lane(at, 1, norm);
@@ -3589,7 +3612,7 @@ pub unsafe extern "C" fn glArrayElement(
     }
     if emit {
         let p = &c.immediate.arrays.slots[0];
-        let at = p.at + p.offset(index);
+        let at = array_source(c, p, index);
         let norm = p.flags & 1 != 0;
         c.immediate.emit(p.lane(at, 0, norm), p.lane(at, 1, norm),
             p.lane(at, 2, norm), p.lane(at, 3, norm));
@@ -3841,6 +3864,7 @@ impl Names {
 
 impl Directory {
     fn valid_owner(&self, c: &Context) -> bool {
+        if !self.shaders.current(c) { return false; }
         if c.map_set != 0 {
             let Some(set) = self.maps.get((c.map_set - 1) as usize) else { return false };
             if set.owner != c.id || set.count.iter().any(|&v| v > 256) { return false; }
@@ -3865,6 +3889,18 @@ impl Directory {
             row.owner == c.group && row.refs > 0 && row.refs <= SLOTS as u32 * 3
                 && (row.name == 0 || row.name == r.name)
         };
+        for r in &c.objects.samplers {
+            if r.serial == 0 {
+                if r.name != 0 { return false; }
+                continue;
+            }
+            let row = self.names.row(self.names.by_serial(SAMPLER, r.serial));
+            if row.owner != c.group || row.refs == 0 || row.refs > SLOTS as u32 * UNITS
+                || (row.name != 0 && row.name != r.name)
+            {
+                return false;
+            }
+        }
         held(FBO, &c.objects.draw) && held(FBO, &c.objects.read) && held(RBO, &c.objects.render)
     }
 
@@ -3873,10 +3909,13 @@ impl Directory {
         held.target -= 1;
         if held.target != 0 { return; }
         held.kind = 0;
+        for object in &mut self.shaders.objects {
+            if object.group == group { object.group = 0; }
+        }
         for row in &mut self.names.rows {
             if row.owner == group && !matches!(row.kind, GROUP | VAO | QUERY | 0) {
                 if row.kind == LIST { self.tape.discard(row.serial); }
-                if matches!(row.kind, TEX | BUFFER) {
+                if matches!(row.kind, TEX | BUFFER | SAMPLER) {
                     self.names.book.release(row.serial as u64);
                 }
                 row.kind = 0;
@@ -4212,7 +4251,9 @@ unsafe fn delete(c: &mut Context, kind: u32, count: i32, at: u64, room: u32) -> 
                 }
             }
             SAMPLER => {
-                for sampler in &mut c.objects.samplers { sampler.detach(serial); }
+                for sampler in &mut c.objects.samplers {
+                    if sampler.serial == serial { names.replace_ref(sampler, 0); }
+                }
             }
             QUERY => {
                 for active in &mut c.objects.active {
@@ -4221,7 +4262,7 @@ unsafe fn delete(c: &mut Context, kind: u32, count: i32, at: u64, room: u32) -> 
             }
             _ => {}
         }
-        if matches!(kind, FBO | RBO | TEX) {
+        if matches!(kind, FBO | RBO | TEX | SAMPLER) {
             names.edit(slot).name = 0;
             names.collect(slot);
         } else {
@@ -4310,10 +4351,11 @@ listed!(glBindTexture(c, target: u32, name: u32), false, {
 unsafe fn bind_unit(c: &mut Context, kind: u32, unit: u32, name: u32) -> i32 {
     if unit >= UNITS { return c.fail(INVALID_VALUE); }
     let names = c.names();
-    let row = names.row(names.find(kind, c.group, name));
+    let slot = names.find(kind, c.group, name);
+    let row = names.row(slot);
     if name != 0 && row.target == 0 { return c.fail(INVALID_OPERATION); }
     if kind == SAMPLER {
-        c.objects.samplers[(unit & 15) as usize].bind(row);
+        names.replace_ref(&mut c.objects.samplers[(unit & 15) as usize], slot);
     } else {
         let bindings = &mut c.server.textures[(unit & 15) as usize];
         if name == 0 {
@@ -4538,6 +4580,27 @@ call!(glBindBuffersRange(c, target: u32, first: u32, n: i32, lo: u32, hi: u32, r
     false, { bind_points(c, target, first, n, address(lo, hi), room, true) });
 
 unsafe fn indexed(c: &mut Context, q: u32, index: u32, kind: u32, at: u64, room: u32) -> i32 {
+    if matches!(q, 0x8f3a..=0x8f3e | 0x906e) {
+        let Some(u) = c.image_units.get(index as usize) else { return c.fail(INVALID_VALUE) };
+        let value = match q {
+            0x8f3a => {
+                let names = c.catalog();
+                let row = names.row(names.find(TEX, c.group, u.texture.name));
+                if row.target != 0 { u.texture.name } else { 0 }
+            }
+            0x8f3b => u.level,
+            0x8f3c => u.layered,
+            0x8f3d => u.layer,
+            0x8f3e => u.access,
+            _ => u.format,
+        };
+        return single(c, kind, at, room, value as f64);
+    }
+    if matches!(q, 0x91be | 0x91bf) {
+        if index >= 3 { return c.fail(INVALID_VALUE); }
+        let max = if q == 0x91be { 65535 } else if index == 2 { 64 } else { 256 };
+        return single(c, kind, at, room, max as f64);
+    }
     if matches!(q, 0x82d6..=0x82d8 | 0x8f4f) {
         let Some(p) = c.immediate.arrays.points.get(index as usize)
             else { return c.fail(INVALID_VALUE) };
@@ -5443,7 +5506,7 @@ impl Names {
         if serial == 0 { return; }
         for i in 1..=self.high {
             let row = self.edit(i);
-            if matches!(row.kind, FBO | RBO | TEX) && row.serial == serial {
+            if matches!(row.kind, FBO | RBO | TEX | SAMPLER) && row.serial == serial {
                 row.refs = row.refs.saturating_sub(1);
                 self.collect(i);
                 return;
@@ -5456,7 +5519,7 @@ impl Names {
         if row.name != 0 || row.refs != 0 { return; }
         let frame = row.kind == FBO;
         let serial = row.serial;
-        let texture = row.kind == TEX;
+        let texture = matches!(row.kind, TEX | SAMPLER);
         row.kind = 0;
         if texture { self.book.release(serial as u64); }
         if frame {
@@ -7104,10 +7167,28 @@ pixels!(glBufferDataARB(c, target: u32, size: i32, lo: u32, hi: u32, room: u32, 
         return c.fail(INVALID_ENUM);
     }
     if size < 0 { return c.fail(INVALID_VALUE); }
+    buffer_store(c, target, size as u32, address(lo, hi), room, usage, false, 0x103)
+});
+
+pixels!(glBufferStorage(c, target: u32, size: i32, lo: u32, hi: u32, room: u32, flags: u32),
+    false, {
+    if size <= 0 || flags & !0x3c3 != 0 || (flags & 64 != 0 && flags & 3 == 0)
+        || (flags & 128 != 0 && flags & 64 == 0)
+    {
+        return c.fail(INVALID_VALUE);
+    }
+    buffer_store(c, target, size as u32, address(lo, hi), room, 0x88e8, true, flags)
+});
+
+unsafe fn buffer_store(c: &mut Context, target: u32, size: u32, src: u64,
+    room: u32, usage: u32, immutable: bool, flags: u32) -> i32
+{
     if buffer_slot(target) == 15 { return c.fail(INVALID_ENUM); }
     let owner = c.buffer_id(target);
     if owner == 0 { return c.fail(INVALID_OPERATION); }
-    let src = address(lo, hi);
+    let names = c.catalog();
+    let slot = names.by_serial(BUFFER, owner as u32);
+    if names.row(slot).fixed != 0 { return c.fail(INVALID_OPERATION); }
     if room > i32::MAX as u32 || (src != 0 && !guest_grant(c, src, room, size as u64)) {
         return BAD_OUTPUT;
     }
@@ -7118,12 +7199,13 @@ pixels!(glBufferDataARB(c, target: u32, size: i32, lo: u32, hi: u32, room: u32, 
         if src == 0 { write_bytes(to, 0, size as usize); }
         else { core::ptr::copy_nonoverlapping(src as *const u8, to, size as usize); }
     }
-    book.define(owner, BUFFER_KEY, 0, 0, 0, 0, 0, 0, offset, size as u32);
-    let names = c.names();
-    let slot = names.by_serial(BUFFER, owner as u32);
-    names.edit(slot).detail = usage;
+    book.define(owner, BUFFER_KEY, 0, 0, 0, 0, 0, 0, offset, size);
+    let row = c.names().edit(slot);
+    row.detail = usage;
+    row.aux = flags;
+    row.fixed = immutable as u32;
     0
-});
+}
 
 unsafe fn buffer_sub(c: &mut Context, target: u32, offset: u64, size: u32,
     at: u64, room: u32, get: bool) -> i32
@@ -7134,6 +7216,11 @@ unsafe fn buffer_sub(c: &mut Context, target: u32, offset: u64, size: u32,
     let row = c.catalog().book.image(owner, BUFFER_KEY);
     if offset > row.length as u64 || size as u64 > row.length as u64 - offset {
         return c.fail(INVALID_VALUE);
+    }
+    let names = c.catalog();
+    let buffer = names.row(names.by_serial(BUFFER, owner as u32));
+    if !get && buffer.fixed != 0 && buffer.aux & 0x100 == 0 {
+        return c.fail(INVALID_OPERATION);
     }
     if !guest_grant(c, at, room, size as u64) { return BAD_OUTPUT; }
     if size == 0 { return 0; }
@@ -8408,4 +8495,2342 @@ pixels!(glClearTexImage(c, texture: u32, level: u32, format: u32, ty: u32,
 pixels!(glClearTexSubImage(c, texture: u32, level: u32, x: u32, y: u32, z: u32,
     w: u32, h: u32, d: u32, format: u32, ty: u32, lo: u32, hi: u32, room: u32), false, {
     clear_image(c, texture, level, true, x, y, z, w, h, d, format, ty, address(lo, hi), room)
+});
+
+// Shader names and program names occupy the same namespace. The serial identifies
+// the object, the revision identifies the compiler inputs and the executable number
+// identifies a successful link. None can roll over into a previous incarnation.
+const GLSL_OBJECTS: usize = 40;
+const MAX_LINK: usize = 32768;
+const LINK_LAYOUT: u32 = 0x474c_4c01;
+const LINK_HEAD: u32 = 18;
+const RESOURCE: u32 = 20;
+const UNIFORM: u32 = 0x92e1;
+const BLOCK: u32 = 0x92e2;
+const INPUTS: u32 = 0x92e3;
+const OUTPUTS: u32 = 0x92e4;
+const VARIABLE: u32 = 0x92e5;
+const STORAGE: u32 = 0x92e6;
+const COUNTERS: u32 = 0x92c0;
+const VARYING: u32 = 0x92f4;
+const FEEDBACK: u32 = 0x8c8e;
+const PROGRAM: u32 = 0x8b40;
+const SHADER: u32 = 0x8b48;
+const NONE_INDEX: u32 = u32::MAX;
+const STALE: i32 = -17;
+
+#[repr(C)]
+struct ShaderTable {
+    issued: u32,
+    objects: [ShaderObject; GLSL_OBJECTS],
+}
+
+#[repr(C)]
+struct ShaderObject {
+    group: u32,
+    name: u32,
+    serial: u32,
+    revision: u32,
+    stage: u32,
+    deleted: u32,
+    users: u32,
+    success: u32,
+    validated: u32,
+    separable: u32,
+    retrievable: u32,
+    executable: u32,
+    version: u32,
+    attached: u32,
+    shaders: [u32; 16],
+    bindings: u32,
+    requests: [LocationRequest; 32],
+    log_size: u32,
+    log: [u8; 2048],
+    strings: u32,
+    lengths: [u32; 64],
+    length: u32,
+    bytes: [u8; MAX_LINK],
+}
+
+#[repr(C)]
+struct LocationRequest {
+    interface: u32,
+    location: u32,
+    index: u32,
+    length: u32,
+    name: [u8; 112],
+}
+
+fn stage_bit(stage: u32) -> u32 {
+    match stage {
+        0x8b31 => 1,
+        0x8e88 => 2,
+        0x8e87 => 4,
+        0x8dd9 => 8,
+        0x8b30 => 16,
+        0x91b9 => 32,
+        _ => 0,
+    }
+}
+
+unsafe fn get_word(at: u64, i: u32) -> u32 {
+    read_unaligned((at + i as u64 * 4) as *const u32)
+}
+
+unsafe fn put_word(at: u64, i: u32, v: u32) {
+    write_unaligned((at + i as u64 * 4) as *mut u32, v);
+}
+
+unsafe fn duplicate(dst: u64, src: u64, bytes: u32) {
+    if bytes != 0 {
+        core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, bytes as usize);
+    }
+}
+
+unsafe fn same_text(a: u64, b: u64, n: u32) -> bool {
+    for k in 0..n as u64 {
+        if *((a + k) as *const u8) != *((b + k) as *const u8) { return false; }
+    }
+    true
+}
+
+unsafe fn reserved_name(at: u64, length: u32) -> bool {
+    length >= 3 && read_bits(at, 2, false) == 0x6c67 && *((at + 2) as *const u8) == b'_'
+}
+
+unsafe fn zero_suffix(at: u64, n: u32) -> bool {
+    n >= 3 && read_bits(at + n as u64 - 3, 2, false) == 0x305b
+        && *((at + n as u64 - 1) as *const u8) == b']'
+}
+
+impl ShaderObject {
+    fn kind(&self) -> u32 { if self.stage == 0 { PROGRAM } else { SHADER } }
+
+    fn data(&self) -> u64 { self.bytes.as_ptr() as u64 }
+
+    fn holds(&self, serial: u32) -> bool {
+        self.shaders.iter().take(self.attached as usize).any(|&v| v == serial)
+    }
+
+    fn check(&self, c: &mut Context, kind: u32) -> bool {
+        if kind != 0 && self.kind() != kind {
+            c.fail(INVALID_OPERATION);
+            return false;
+        }
+        true
+    }
+
+    unsafe fn set_log(&mut self, src: u64, n: u32) {
+        self.log_size = n;
+        duplicate(self.log.as_mut_ptr() as u64, src, n);
+    }
+}
+
+impl ShaderTable {
+    #[inline(always)]
+    fn named(&self, group: u32, name: u32) -> Option<usize> {
+        self.objects.iter().position(|o| o.group == group && o.name == name)
+    }
+
+    #[inline(always)]
+    fn serial(&self, group: u32, serial: u32) -> Option<usize> {
+        self.objects.iter().position(|o| o.group == group && o.serial == serial)
+    }
+
+    #[inline(always)]
+    fn lookup(&self, c: &mut Context, name: u32, kind: u32) -> Option<usize> {
+        let Some(i) = self.named(c.group, name) else {
+            c.fail(INVALID_VALUE);
+            return None;
+        };
+        let o = self.objects.get(i)?;
+        o.check(c, kind).then_some(i)
+    }
+
+    fn current(&self, c: &Context) -> bool {
+        let r = &c.program;
+        if r.serial == 0 { return r.name == 0; }
+        self.objects.iter().any(|o| o.group == c.group && o.name == r.name
+            && o.serial == r.serial && o.stage == 0 && o.users > 0 && o.executable != 0)
+    }
+
+    unsafe fn valid(&self, c: &Context) -> bool {
+        if self.issued > i32::MAX as u32 || !self.current(c) { return false; }
+        for (index, o) in self.objects.iter().enumerate() {
+            if o.group != c.group { continue; }
+            if o.serial == 0 || o.serial > o.revision || o.revision > self.issued
+                || o.version > i32::MAX as u32 || o.executable > o.revision
+                || self.objects.iter().take(index).any(|s| s.group == c.group
+                    && (s.name == o.name || s.serial == o.serial))
+                || o.executable > self.issued || o.name == 0 || o.name > GLSL_OBJECTS as u32
+                || o.length > MAX_LINK as u32 || o.log_size > o.log.len() as u32
+                || o.bindings > 32 || o.attached > 16 || o.users > SLOTS as u32
+                || o.deleted | o.validated | o.success | o.separable | o.retrievable > 1
+                || (o.deleted != 0 && o.users == 0)
+                || (o.success != 0 && o.executable == 0)
+            {
+                return false;
+            }
+            if o.stage != 0 {
+                if o.strings > 64 || o.lengths.iter().take(o.strings as usize)
+                    .map(|&v| v as u64).sum::<u64>() != o.length as u64
+                {
+                    return false;
+                }
+                if stage_bit(o.stage) == 0 || o.attached | o.bindings != 0
+                    || (o.version != 0) != (o.success != 0)
+                    || o.users != self.objects.iter().filter(|p| p.group == c.group
+                        && p.stage == 0 && p.holds(o.serial)).count() as u32
+                {
+                    return false;
+                }
+                continue;
+            }
+            if o.users > c.catalog().row(c.group).target || (o.validated != 0 && o.success == 0) {
+                return false;
+            }
+            if o.executable == 0 {
+                if o.length != 0 { return false; }
+            } else if !valid_link(o.data(), o.length, 0) || get_word(o.data(), 2) >= o.executable {
+                return false;
+            }
+            for (k, &serial) in o.shaders.iter().take(o.attached as usize).enumerate() {
+                if o.shaders.iter().take(k).any(|&v| v == serial)
+                    || !self.objects.iter().any(|s| s.group == c.group && s.serial == serial
+                        && s.stage != 0)
+                {
+                    return false;
+                }
+            }
+            for r in o.requests.iter().take(o.bindings as usize) {
+                if r.length > 112 || !valid_binding(r.interface, r.location, r.index) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn next(&mut self) -> u32 {
+        self.issued += 1;
+        self.issued
+    }
+
+    unsafe fn create(&mut self, c: &Context, stage: u32) -> i32 {
+        if self.issued == i32::MAX as u32 { return CAPACITY; }
+        let mut name = 1;
+        while self.named(c.group, name).is_some() { name += 1; }
+        let Some(o) = self.objects.iter_mut().find(|o| o.group == 0) else { return CAPACITY };
+        write_bytes(o, 0, 1);
+        self.issued += 1;
+        o.group = c.group;
+        o.name = name;
+        o.serial = self.issued;
+        o.revision = self.issued;
+        o.stage = stage;
+        c.names().edit(c.group).first = 1;
+        name as i32
+    }
+
+    fn collect(&mut self, i: usize) {
+        let Some(o) = self.objects.get(i) else { return };
+        if o.deleted == 0 || o.users != 0 { return; }
+        let group = o.group;
+        let count = o.attached;
+        for k in 0..count {
+            let Some(p) = self.objects.get(i) else { return };
+            let serial = p.shaders[k as usize & 15];
+            if let Some(s) = self.objects.iter_mut()
+                .find(|s| s.group == group && s.serial == serial)
+            {
+                s.users -= 1;
+                if s.users == 0 && s.deleted != 0 { s.group = 0; }
+            }
+        }
+        if let Some(o) = self.objects.get_mut(i) { o.group = 0; }
+    }
+
+    fn unbind(&mut self, c: &mut Context) {
+        if c.program.serial == 0 { return; }
+        if let Some(i) = self.serial(c.group, c.program.serial) {
+            if let Some(p) = self.objects.get_mut(i) { p.users -= 1; }
+            self.collect(i);
+        }
+        c.program.serial = 0;
+        c.program.name = 0;
+    }
+}
+
+macro_rules! shader_call {
+    ($name:ident($c:ident, $t:ident $(, $arg:ident: $ty:ty)*), $body:block) => {
+        call!($name($c $(, $arg: $ty)*), false, {
+            let $t = &mut (*(($c.root as usize * 4) as *mut Directory)).shaders;
+            if !$t.valid($c) { return BAD_CONTEXT; }
+            $body
+        });
+    };
+}
+
+macro_rules! object {
+    ($t:ident, $c:ident, $name:expr, $kind:expr) => {{
+        let Some(i) = $t.lookup($c, $name, $kind) else { return 0 };
+        let Some(o) = $t.objects.get_mut(i) else { return BAD_CONTEXT };
+        o
+    }};
+}
+
+shader_call!(glCreateShader(c, t, stage: u32), {
+    if stage_bit(stage) == 0 { return c.fail(INVALID_ENUM); }
+    t.create(c, stage)
+});
+shader_call!(glCreateProgram(c, t), { t.create(c, 0) });
+
+// A one-stage program has no observable intermediate shader. Its transient
+// shader takes the lowest free name until the program has taken the next.
+shader_call!(programTicket(c, t), {
+    if t.issued > i32::MAX as u32 - 2 { return CAPACITY; }
+    (t.issued + 1) as i32
+});
+
+shader_call!(glCreateShaderProgramv(c, t, stage: u32, count: i32,
+    src_lo: u32, src_hi: u32, src_room: u32, ticket: u32,
+    lo: u32, hi: u32, length: u32, room: u32,
+    log_lo: u32, log_hi: u32, log_length: u32, log_room: u32), {
+    if count < 0 { return c.fail(INVALID_VALUE); }
+    let mask = stage_bit(stage);
+    if mask == 0 { return c.fail(INVALID_ENUM); }
+    if ticket != t.issued + 1 { return STALE; }
+    if t.issued > i32::MAX as u32 - 2 || count > 64 || length > MAX_LINK as u32
+        || log_length > 2048 { return CAPACITY; }
+    let src = address(src_lo, src_hi);
+    let count = count as u32;
+    if !name_span(c, src, src_room, count, 4) { return BAD_OUTPUT; }
+    let mut total = 0u64;
+    for k in 0..count { total += get_word(src, k) as u64; }
+    if total > MAX_LINK as u64 { return CAPACITY; }
+    let bytes = total as u32 + count * 4;
+    let at = address(lo, hi);
+    let log = address(log_lo, log_hi);
+    if !guest_grant(c, src, src_room, bytes as u64)
+        || !guest_grant(c, at, room, length as u64)
+        || !guest_grant(c, log, log_room, log_length as u64)
+        || intersect(src, bytes, at, length) || intersect(src, bytes, log, log_length)
+        || intersect(at, length, log, log_length)
+        || (length != 0 && (!valid_link(at, length, ticket) || get_word(at, 4) != mask))
+    {
+        return BAD_OUTPUT;
+    }
+    let mut name = 1;
+    while t.named(c.group, name).is_some() { name += 1; }
+    name += 1;
+    while t.named(c.group, name).is_some() { name += 1; }
+    if name > GLSL_OBJECTS as u32 { return CAPACITY; }
+    let Some(p) = t.objects.iter_mut().find(|o| o.group == 0) else { return CAPACITY };
+    write_bytes(p, 0, 1);
+    t.issued = ticket + 1;
+    p.group = c.group;
+    p.name = name;
+    p.serial = ticket;
+    p.revision = t.issued;
+    p.separable = 1;
+    p.set_log(log, log_length);
+    if length != 0 {
+        p.success = 1;
+        p.executable = t.issued;
+        p.length = length;
+        duplicate(p.bytes.as_mut_ptr() as u64, at, length);
+    }
+    c.names().edit(c.group).first = 1;
+    name as i32
+});
+
+macro_rules! shader_lifetime {
+    ($delete:ident, $is:ident, $kind:expr) => {
+        shader_call!($is(c, t, name: u32), {
+            t.objects.iter().any(|o| o.group == c.group && o.name == name
+                && o.kind() == $kind) as i32
+        });
+        shader_call!($delete(c, t, name: u32), {
+            if name == 0 { return 0; }
+            let Some(i) = t.lookup(c, name, $kind) else { return 0 };
+            let Some(o) = t.objects.get_mut(i) else { return BAD_CONTEXT };
+            o.deleted = 1;
+            t.collect(i);
+            0
+        });
+    };
+}
+shader_lifetime!(glDeleteShader, glIsShader, SHADER);
+shader_lifetime!(glDeleteProgram, glIsProgram, PROGRAM);
+
+shader_call!(glDeleteObjectARB(c, t, name: u32), {
+    if name == 0 { return 0; }
+    let Some(i) = t.lookup(c, name, 0) else { return 0 };
+    let Some(o) = t.objects.get_mut(i) else { return BAD_CONTEXT };
+    o.deleted = 1;
+    t.collect(i);
+    0
+});
+
+shader_call!(glUseProgram(c, t, name: u32), {
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    if name == 0 {
+        t.unbind(c);
+        return 0;
+    }
+    let p = object!(t, c, name, PROGRAM);
+    if p.success == 0 { return c.fail(INVALID_OPERATION); }
+    if c.program.serial != p.serial {
+        let serial = p.serial;
+        p.users += 1;
+        t.unbind(c);
+        c.program.serial = serial;
+        c.program.name = name;
+    }
+    0
+});
+
+call!(glGetHandleARB(c, q: u32), false, {
+    if q != PROGRAM { return c.fail(INVALID_ENUM); }
+    c.program.name as i32
+});
+
+fn attachment(c: &mut Context, t: &mut ShaderTable, program: u32, shader: u32, add: bool) -> i32 {
+    let Some(i) = t.lookup(c, program, PROGRAM) else { return 0 };
+    let Some(j) = t.lookup(c, shader, SHADER) else { return 0 };
+    let Some(s) = t.objects.get(j) else { return BAD_CONTEXT };
+    let serial = s.serial;
+    let Some(p) = t.objects.get_mut(i) else { return BAD_CONTEXT };
+    if p.holds(serial) == add { return c.fail(INVALID_OPERATION); }
+    if t.issued == i32::MAX as u32 || (add && p.attached == 16) { return CAPACITY; }
+    t.issued += 1;
+    p.revision = t.issued;
+    if add {
+        p.shaders[p.attached as usize & 15] = serial;
+        p.attached += 1;
+    } else {
+        let mut dst = 0usize;
+        for k in 0..p.attached {
+            let value = p.shaders[k as usize & 15];
+            if value != serial {
+                p.shaders[dst & 15] = value;
+                dst += 1;
+            }
+        }
+        p.attached -= 1;
+    }
+    let Some(s) = t.objects.get_mut(j) else { return BAD_CONTEXT };
+    if add { s.users += 1; } else { s.users -= 1; }
+    t.collect(j);
+    0
+}
+
+shader_call!(glAttachShader(c, t, program: u32, shader: u32), {
+    attachment(c, t, program, shader, true)
+});
+shader_call!(glDetachShader(c, t, program: u32, shader: u32), {
+    attachment(c, t, program, shader, false)
+});
+
+shader_call!(glGetAttachedShaders(c, t, name: u32, max: i32, lo: u32, hi: u32, room: u32), {
+    let Some(i) = t.lookup(c, name, PROGRAM) else { return 0 };
+    let Some(p) = t.objects.get(i) else { return BAD_CONTEXT };
+    if max < 0 { return c.fail(INVALID_VALUE); }
+    let n = p.attached.min(max as u32);
+    let at = address(lo, hi);
+    if !name_span(c, at, room, n, 4) { return BAD_OUTPUT; }
+    for k in 0..n {
+        let serial = p.shaders[k as usize & 15];
+        let s = t.objects.iter().find(|s| s.group == c.group && s.serial == serial);
+        put_word(at, k, s.map_or(0, |s| s.name));
+    }
+    n as i32
+});
+
+// Inputs are counted bytes. Keeping the original string boundaries lets the compiler
+// reproduce #line and diagnostics even when two shaders have the same joined source.
+shader_call!(glShaderSource(c, t, name: u32, count: i32, lo: u32, hi: u32, room: u32), {
+    if count < 0 { return c.fail(INVALID_VALUE); }
+    let Some(i) = t.lookup(c, name, SHADER) else { return 0 };
+    if count > 64 || t.issued == i32::MAX as u32 { return CAPACITY; }
+    let at = address(lo, hi);
+    let count = count as u32;
+    if !name_span(c, at, room, count, 4) { return BAD_OUTPUT; }
+    let mut n = 0u64;
+    for k in 0..count { n += get_word(at, k) as u64; }
+    if n > MAX_LINK as u64 { return CAPACITY; }
+    if !guest_grant(c, at, room, n + 4 * count as u64) { return BAD_OUTPUT; }
+    let revision = t.next();
+    let Some(s) = t.objects.get_mut(i) else { return BAD_CONTEXT };
+    s.revision = revision;
+    s.strings = count;
+    s.length = n as u32;
+    duplicate(s.lengths.as_mut_ptr() as u64, at, count * 4);
+    duplicate(s.bytes.as_mut_ptr() as u64, at + 4 * count as u64, n as u32);
+    0
+});
+
+shader_call!(programRevision(c, t, name: u32), {
+    object!(t, c, name, 0).revision as i32
+});
+
+shader_call!(programIdentity(c, t, name: u32, field: u32), {
+    let o = object!(t, c, name, 0);
+    match field {
+        0 => o.serial as i32,
+        1 => o.executable as i32,
+        2 => o.version as i32,
+        _ => BAD_OUTPUT,
+    }
+});
+
+shader_call!(glCompileShader(c, t, name: u32, revision: u32, artifact: u32,
+    lo: u32, hi: u32, length: u32, room: u32), {
+    let Some(i) = t.lookup(c, name, SHADER) else { return 0 };
+    let Some(s) = t.objects.get(i) else { return BAD_CONTEXT };
+    if revision != s.revision { return STALE; }
+    if artifact > i32::MAX as u32 { return BAD_OUTPUT; }
+    let serial = s.serial;
+    let mut holders = 0u32;
+    for o in &t.objects {
+        if o.group == c.group && o.holds(serial) { holders += 1; }
+    }
+    if length > 2048 || t.issued >= i32::MAX as u32 - holders { return CAPACITY; }
+    let at = address(lo, hi);
+    if !guest_grant(c, at, room, length as u64) { return BAD_OUTPUT; }
+    let next = t.next();
+    let Some(s) = t.objects.get_mut(i) else { return BAD_CONTEXT };
+    s.revision = next;
+    s.success = (artifact != 0) as u32;
+    s.executable = next;
+    s.version = artifact;
+    s.set_log(at, length);
+    for p in &mut t.objects {
+        if p.group == c.group && p.holds(serial) {
+            t.issued += 1;
+            p.revision = t.issued;
+        }
+    }
+    0
+});
+
+fn valid_binding(interface: u32, location: u32, index: u32) -> bool {
+    if interface == INPUTS { return location < 16 && index == 0; }
+    interface == OUTPUTS && ((index == 0 && location < 4) || (index == 1 && location == 0))
+}
+
+unsafe fn bind_location(c: &mut Context, t: &mut ShaderTable, name: u32, interface: u32,
+    location: u32, index: u32, at: u64, length: u32, room: u32) -> i32
+{
+    if interface == INPUTS && location >= 16 { return c.fail(INVALID_VALUE); }
+    let Some(i) = t.lookup(c, name, PROGRAM) else { return 0 };
+    if !valid_binding(interface, location, index) { return c.fail(INVALID_VALUE); }
+    if !guest_grant(c, at, room, length as u64) { return BAD_OUTPUT; }
+    if reserved_name(at, length) { return c.fail(INVALID_OPERATION); }
+    if length > 112 || t.issued == i32::MAX as u32 { return CAPACITY; }
+    let Some(p) = t.objects.get_mut(i) else { return BAD_CONTEXT };
+    let n = p.bindings as usize;
+    let mut k = 0;
+    while k < n {
+        let Some(r) = p.requests.get(k) else { return BAD_CONTEXT };
+        if r.interface == interface && r.length == length
+            && same_text(r.name.as_ptr() as u64, at, length)
+        {
+            break;
+        }
+        k += 1;
+    }
+    let Some(r) = p.requests.get_mut(k) else { return CAPACITY };
+    t.issued += 1;
+    p.revision = t.issued;
+    p.bindings += (k == n) as u32;
+    r.interface = interface;
+    r.location = location;
+    r.index = index;
+    r.length = length;
+    duplicate(r.name.as_mut_ptr() as u64, at, length);
+    0
+}
+
+shader_call!(glBindAttribLocation(c, t, name: u32, location: u32,
+    lo: u32, hi: u32, length: u32, room: u32), {
+    bind_location(c, t, name, INPUTS, location, 0, address(lo, hi), length, room)
+});
+shader_call!(glBindFragDataLocation(c, t, name: u32, location: u32,
+    lo: u32, hi: u32, length: u32, room: u32), {
+    bind_location(c, t, name, OUTPUTS, location, 0, address(lo, hi), length, room)
+});
+shader_call!(glBindFragDataLocationIndexed(c, t, name: u32, location: u32, index: u32,
+    lo: u32, hi: u32, length: u32, room: u32), {
+    bind_location(c, t, name, OUTPUTS, location, index, address(lo, hi), length, room)
+});
+
+shader_call!(glProgramParameteri(c, t, name: u32, q: u32, value: u32), {
+    let p = object!(t, c, name, PROGRAM);
+    if !matches!(q, 0x8257 | 0x8258) { return c.fail(INVALID_ENUM); }
+    if value > 1 { return c.fail(INVALID_VALUE); }
+    if q == 0x8257 { p.retrievable = value; } else { p.separable = value; }
+    0
+});
+shader_call!(glGetProgramBinary(c, t, name: u32), {
+    let _ = object!(t, c, name, PROGRAM);
+    c.fail(INVALID_OPERATION)
+});
+shader_call!(glProgramBinary(c, t, name: u32, format: u32), {
+    let _ = format;
+    let _ = object!(t, c, name, PROGRAM);
+    c.fail(INVALID_ENUM)
+});
+
+// The linker sees a stable input generation, including each compilation's own
+// artifact number. A reply is accepted only once against exactly that revision.
+shader_call!(programInputs(c, t, name: u32, lo: u32, hi: u32, room: u32), {
+    let Some(i) = t.lookup(c, name, 0) else { return 0 };
+    let Some(p) = t.objects.get(i) else { return BAD_CONTEXT };
+    let mut size = 20 + p.attached * 20;
+    if p.stage != 0 { size += p.strings * 4 + p.length; }
+    for r in p.requests.iter().take(p.bindings as usize) { size += 16 + r.length; }
+    let at = address(lo, hi);
+    if room < size { return -(size as i32); }
+    if !guest_grant(c, at, room, size as u64) { return BAD_OUTPUT; }
+    put_word(at, 0, p.serial);
+    put_word(at, 1, p.revision);
+    put_word(at, 2, p.stage);
+    put_word(at, 3, if p.stage != 0 { p.strings } else { p.attached });
+    put_word(at, 4, p.bindings);
+    let mut dst = at + 20;
+    if p.stage != 0 {
+        duplicate(dst, p.lengths.as_ptr() as u64, p.strings * 4);
+        duplicate(dst + p.strings as u64 * 4, p.data(), p.length);
+    } else {
+        for &serial in p.shaders.iter().take(p.attached as usize) {
+            if let Some(s) = t.objects.iter().find(|s| s.group == p.group && s.serial == serial) {
+                put_word(dst, 0, s.name);
+                put_word(dst, 1, s.serial);
+                put_word(dst, 2, s.stage);
+                put_word(dst, 3, s.executable);
+                put_word(dst, 4, s.version);
+                dst += 20;
+            }
+        }
+        for r in p.requests.iter().take(p.bindings as usize) {
+            put_word(dst, 0, r.interface);
+            put_word(dst, 1, r.location);
+            put_word(dst, 2, r.index);
+            put_word(dst, 3, r.length);
+            duplicate(dst + 16, r.name.as_ptr() as u64, r.length);
+            dst += 16 + r.length as u64;
+        }
+    }
+    size as i32
+});
+
+#[no_mangle]
+pub extern "C" fn programLayout() -> u32 { LINK_LAYOUT }
+#[no_mangle]
+pub extern "C" fn programHeaderWords() -> u32 { LINK_HEAD }
+#[no_mangle]
+pub extern "C" fn programResourceWords() -> u32 { RESOURCE }
+
+fn interface_ok(i: u32) -> bool {
+    matches!(i, UNIFORM..=STORAGE | COUNTERS | FEEDBACK | VARYING)
+}
+
+fn holder(i: u32) -> bool { matches!(i, BLOCK | STORAGE | COUNTERS | FEEDBACK) }
+
+fn sampler_type(ty: u32) -> bool {
+    matches!(ty, 0x8b5d..=0x8b64 | 0x8dc0..=0x8dc5 | 0x8dc9..=0x8dd8 | 0x9108..=0x910d)
+}
+
+fn image_type(ty: u32) -> bool { (0x904c..=0x906c).contains(&ty) }
+
+// High byte is the column count for a matrix, zero for scalars and vectors.
+fn shape(ty: u32) -> u32 {
+    if matches!(ty, F32 | F64 | I32 | U32 | 0x8b56 | 0x92db)
+        || sampler_type(ty) || image_type(ty) { return 1; }
+    if (0x8b50..=0x8b55).contains(&ty) { return 2 + (ty - 0x8b50) % 3; }
+    if (0x8b57..=0x8b59).contains(&ty) { return ty - 0x8b55; }
+    if (0x8dc6..=0x8dc8).contains(&ty) { return ty - 0x8dc4; }
+    if (0x8ffc..=0x8ffe).contains(&ty) { return ty - 0x8ffa; }
+    if (0x8b5a..=0x8b5c).contains(&ty) { return (ty - 0x8b58) * 257; }
+    if (0x8f46..=0x8f48).contains(&ty) { return (ty - 0x8f44) * 257; }
+    let k = if (0x8b65..=0x8b6a).contains(&ty) { ty - 0x8b65 }
+        else if (0x8f49..=0x8f4e).contains(&ty) { ty - 0x8f49 }
+        else { return 0 };
+    let cols = 2 + k / 2;
+    let row = 2 + k % 2;
+    cols * 256 + row + (row >= cols) as u32
+}
+
+fn uniform_base(ty: u32) -> u32 {
+    match ty {
+        F64 | 0x8ffc..=0x8ffe | 0x8f46..=0x8f4e => F64,
+        0x8b56..=0x8b59 => 0x8b56,
+        U32 | 0x8dc6..=0x8dc8 => U32,
+        I32 | 0x8b53..=0x8b55 => I32,
+        _ if sampler_type(ty) || image_type(ty) => I32,
+        _ => F32,
+    }
+}
+
+fn lanes(ty: u32) -> u32 {
+    let s = shape(ty);
+    (s >> 8).max(1) * (s & 255)
+}
+
+fn vertex_slots(ty: u32) -> u32 {
+    let s = shape(ty);
+    (s >> 8).max(1) * if uniform_base(ty) == F64 && s & 255 > 2 { 2 } else { 1 }
+}
+
+unsafe fn resource(at: u64, i: u32) -> u64 {
+    at + (LINK_HEAD + RESOURCE * i) as u64 * 4
+}
+
+unsafe fn locate_row(at: u64, interface: u32, index: u32) -> u64 {
+    if at == 0 { return 0; }
+    let mut k = 0;
+    for i in 0..get_word(at, 5) {
+        let r = resource(at, i);
+        if get_word(r, 0) == interface {
+            if k == index { return r; }
+            k += 1;
+        }
+    }
+    0
+}
+
+unsafe fn store_at(at: u64) -> u64 { resource(at, get_word(at, 5)) }
+
+// Compatibility inputs have no GetAttribLocation result. Their canonical GL
+// indices still select a precise current value and a conventional array slot.
+unsafe fn builtin_index(at: u64, n: u32) -> u32 {
+    if n < 8 { return NONE_INDEX; }
+    let start = read_unaligned(at as *const u64);
+    if n == 8 && start == u64::from_le_bytes(*b"gl_Color") { return 3; }
+    if n == 9 {
+        let last = *((at + 8) as *const u8);
+        if start == u64::from_le_bytes(*b"gl_Verte") && last == b'x' { return 0; }
+        if start == u64::from_le_bytes(*b"gl_Norma") && last == b'l' { return 2; }
+    }
+    if n == 11 && start == u64::from_le_bytes(*b"gl_FogCo")
+        && read_bits(at + 8, 2, false) == 0x726f && *((at + 10) as *const u8) == b'd'
+    {
+        return 5;
+    }
+    if n == 17 {
+        let middle = read_unaligned((at + 8) as *const u64);
+        let last = *((at + 16) as *const u8);
+        if start == u64::from_le_bytes(*b"gl_Secon")
+            && middle == u64::from_le_bytes(*b"daryColo") && last == b'r' { return 4; }
+        if start == u64::from_le_bytes(*b"gl_Multi")
+            && middle == u64::from_le_bytes(*b"TexCoord") && (b'0'..=b'7').contains(&last)
+        {
+            return 8 + (last - b'0') as u32;
+        }
+    }
+    NONE_INDEX
+}
+
+unsafe fn valid_link(at: u64, length: u32, revision: u32) -> bool {
+    if length < LINK_HEAD * 4 || length > MAX_LINK as u32
+        || get_word(at, 0) != LINK_LAYOUT || get_word(at, 1) != length
+        || get_word(at, 2) == 0 || (revision != 0 && get_word(at, 2) != revision)
+        || get_word(at, 3) == 0
+    {
+        return false;
+    }
+    let stages = get_word(at, 4);
+    let count = get_word(at, 5);
+    let words = get_word(at, 6);
+    if stages == 0 || stages >= 64 || (stages & 32 != 0 && stages != 32)
+        || count > 256 || words > 4096 || (LINK_HEAD + count * RESOURCE + words) * 4 > length
+        || get_word(at, 17) > 1 || get_word(at, 13) > 0x10020
+        || get_word(at, 13) & 0xffff > 32
+    {
+        return false;
+    }
+    let x = get_word(at, 7);
+    let y = get_word(at, 8);
+    let z = get_word(at, 9);
+    if stages == 32 {
+        if x > 256 || y > 256 || z > 64 || !(1..=256).contains(&(x * y * z)) {
+            return false;
+        }
+    } else if x | y | z != 0 { return false; }
+    let mut next = (LINK_HEAD + count * RESOURCE + words) * 4;
+    let mut location = 0;
+    let mut offset = 0;
+    let mut blocks = 0;
+    let mut storage = 0;
+    let mut counters = 0;
+    let mut samplers = 0;
+    let mut images = 0;
+    let mut assigned = 0u32;
+    for i in 0..count {
+        let r = resource(at, i);
+        let class = get_word(r, 0);
+        let n = get_word(r, 2);
+        let ty = get_word(r, 3);
+        let size = get_word(r, 4);
+        let loc = get_word(r, 5);
+        let block = get_word(r, 7);
+        let binding = get_word(r, 13);
+        let counter = get_word(r, 12);
+        if !interface_ok(class) || get_word(r, 1) != next || n > length - next
+            || (n == 0) != matches!(class, COUNTERS | FEEDBACK)
+            || get_word(r, 6) & !stages != 0 || get_word(r, 11) > 1
+            || get_word(r, 17) != 0 || get_word(r, 18) > 1 || get_word(r, 19) > 3
+            || (matches!(class, INPUTS | OUTPUTS) && get_word(r, 14) > 1)
+        {
+            return false;
+        }
+        next += n;
+        if holder(class) {
+            let limit = match class { BLOCK => 24, STORAGE => 8, FEEDBACK => 4, _ => 1 };
+            if binding >= limit || size > i32::MAX as u32 || loc != NONE_INDEX || ty != 0
+                || (class == BLOCK && size > 16384) || (class == COUNTERS && size > 32)
+                || (class == STORAGE && size > 1 << 27)
+            {
+                return false;
+            }
+            let element = get_word(r, 14);
+            if class == BLOCK {
+                if element > blocks { return false; }
+                blocks += 1;
+            } else if class == STORAGE {
+                if element > storage { return false; }
+                storage += 1;
+            } else if class == COUNTERS { counters += 1; }
+            continue;
+        }
+        if shape(ty) == 0 && !(class == VARYING && ty == 0) { return false; }
+        if (size == 0 && class != VARIABLE && !(class == VARYING && ty == 0))
+            || size > i32::MAX as u32 { return false; }
+        if class == UNIFORM {
+            if block != NONE_INDEX || counter != NONE_INDEX {
+                if loc != NONE_INDEX || (block != NONE_INDEX && counter != NONE_INDEX)
+                    || (counter != NONE_INDEX) != (ty == 0x92db)
+                {
+                    return false;
+                }
+                continue;
+            }
+            if loc != location || get_word(r, 14) != offset || ty == 0x92db
+                || size > words || lanes(ty) * size > words - offset
+                || (size > 1 && !zero_suffix(at + get_word(r, 1) as u64, n))
+            {
+                return false;
+            }
+            if sampler_type(ty) || image_type(ty) {
+                let limit = if sampler_type(ty) {
+                    samplers += size;
+                    16
+                } else {
+                    images += size;
+                    8
+                };
+                for k in 0..size {
+                    if get_word(store_at(at), offset + k) >= limit { return false; }
+                }
+            }
+            offset += size * lanes(ty);
+            location += size;
+        } else if class == INPUTS && stages & 1 != 0 {
+            let text = at + get_word(r, 1) as u64;
+            let builtin = reserved_name(text, n);
+            let expected = if builtin { builtin_index(text, n) } else { loc };
+            if size != 1 || binding >= 16 || binding != expected || builtin != (loc == NONE_INDEX)
+                || vertex_slots(ty) > 16 - binding || get_word(r, 6) != 1
+                || uniform_base(ty) == 0x8b56 || sampler_type(ty) || image_type(ty)
+                || ty == 0x92db
+            {
+                return false;
+            }
+            let slots = ((1u32 << vertex_slots(ty)) - 1) << binding;
+            if assigned & slots != 0 && get_word(r, 14) != 0 { return false; }
+            assigned |= slots;
+        } else if class == OUTPUTS && stages & 16 != 0 {
+            let builtin = reserved_name(at + get_word(r, 1) as u64, n);
+            if builtin != (loc == NONE_INDEX) || get_word(r, 6) != 16
+                || (builtin && binding != NONE_INDEX)
+                || (!builtin && (!valid_binding(OUTPUTS, loc, binding) || size > 4 - loc))
+            {
+                return false;
+            }
+        }
+    }
+    if next != length || offset != words || blocks > 20 || storage > 8 || counters > 1
+        || images > 8 || samplers > 16 { return false; }
+    for i in 0..count {
+        let r = resource(at, i);
+        let b = get_word(r, 7);
+        let counter = get_word(r, 12);
+        let class = get_word(r, 0);
+        let reference = if class == VARIABLE { locate_row(at, STORAGE, b) }
+            else if class != UNIFORM { continue }
+            else if b != NONE_INDEX { locate_row(at, BLOCK, b) }
+            else if counter != NONE_INDEX { locate_row(at, COUNTERS, counter) }
+            else { continue };
+        if reference == 0 || get_word(r, 5) != NONE_INDEX || get_word(reference, 14) != 0
+            || get_word(r, 6) & !get_word(reference, 6) != 0 { return false; }
+        let size = get_word(reference, 4) as u64;
+        let start = get_word(r, 8) as u64;
+        let last = get_word(r, 4).saturating_sub(1) as u64;
+        let stride = get_word(r, 9) as u64;
+        if start & 3 != 0 || (last > 0 && stride == 0)
+            || start + last * stride + 4 > size
+        {
+            return false;
+        }
+    }
+    true
+}
+
+// Write fixed GL diagnostics as immediates. No wasm data section needs relocation.
+unsafe fn log_part(at: u64, bytes: u64, count: u32) {
+    for k in 0..count {
+        *((at + k as u64) as *mut u8) = (bytes >> (k * 8)) as u8;
+    }
+}
+
+macro_rules! log_bytes {
+    ($at:expr, $bytes:literal, $n:expr) => {{
+        const BITS: u64 = u64::from_le_bytes(*$bytes);
+        log_part($at, BITS, $n)
+    }};
+}
+
+unsafe fn not_compiled(dst: u64, name: u32) -> u64 {
+    log_bytes!(dst, b"ERROR: s", 8);
+    log_bytes!(dst + 8, b"hader   ", 6);
+    let at = dst + 14;
+    if name >= 10 { *(at as *mut u8) = b'0' + (name / 10) as u8; }
+    let at = at + (name >= 10) as u64;
+    *(at as *mut u8) = b'0' + (name % 10) as u8;
+    log_bytes!(at + 1, b" is not ", 8);
+    log_bytes!(at + 9, b"compiled", 8);
+    *((at + 17) as *mut u8) = 10;
+    at + 18
+}
+
+unsafe fn requests_match(p: &ShaderObject, at: u64) -> bool {
+    for i in 0..get_word(at, 5) {
+        let r = resource(at, i);
+        let class = get_word(r, 0);
+        let location = get_word(r, 5);
+        // A shader layout beats an API binding. Builtins have no assignable location.
+        if !matches!(class, INPUTS | OUTPUTS) || get_word(r, 14) == 1 || location == NONE_INDEX {
+            continue;
+        }
+        let src = at + get_word(r, 1) as u64;
+        let mut n = get_word(r, 2);
+        if class == OUTPUTS && zero_suffix(src, n) { n -= 3; }
+        for b in p.requests.iter().take(p.bindings as usize) {
+            if class == b.interface && b.length == n && same_text(b.name.as_ptr() as u64, src, n)
+                && (b.location != location || (class == OUTPUTS && b.index != get_word(r, 13)))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+shader_call!(glLinkProgram(c, t, name: u32, revision: u32, lo: u32, hi: u32, length: u32,
+    room: u32, log_lo: u32, log_hi: u32, log_length: u32, log_room: u32), {
+    let Some(i) = t.lookup(c, name, PROGRAM) else { return 0 };
+    let Some(p) = t.objects.get(i) else { return BAD_CONTEXT };
+    if revision != p.revision { return STALE; }
+    if t.issued == i32::MAX as u32 || length > MAX_LINK as u32 || log_length > 2048 {
+        return CAPACITY;
+    }
+    let at = address(lo, hi);
+    let log = address(log_lo, log_hi);
+    if !guest_grant(c, at, room, length as u64) || !guest_grant(c, log, log_room, log_length as u64)
+        || (length != 0 && log_length != 0 && at < log + log_length as u64
+            && log < at + length as u64)
+    {
+        return BAD_OUTPUT;
+    }
+    let mut stages = 0;
+    let mut missing = false;
+    for s in &t.objects {
+        if s.group == c.group && p.holds(s.serial) {
+            stages |= stage_bit(s.stage);
+            missing |= s.success == 0;
+        }
+    }
+    if length != 0 && (missing || !valid_link(at, length, revision) || get_word(at, 4) != stages
+        || !requests_match(p, at))
+    {
+        return BAD_OUTPUT;
+    }
+    let next = t.next();
+    let Some(p) = t.objects.get_mut(i) else { return BAD_CONTEXT };
+    p.revision = next;
+    p.validated = 0;
+    p.success = (length != 0) as u32;
+    if missing {
+        let count = p.attached;
+        p.log_size = 0;
+        for k in 0..count {
+            let Some(p) = t.objects.get(i) else { return BAD_CONTEXT };
+            let serial = p.shaders[k as usize & 15];
+            let failed = t.objects.iter().find(|s| s.group == c.group && s.serial == serial
+                && s.success == 0).map_or(0, |s| s.name);
+            if failed != 0 {
+                let Some(p) = t.objects.get_mut(i) else { return BAD_CONTEXT };
+                let start = p.log.as_mut_ptr() as u64;
+                let end = not_compiled(start + p.log_size as u64, failed);
+                p.log_size = (end - start) as u32;
+            }
+        }
+    } else {
+        p.set_log(log, log_length);
+        if length != 0 {
+            p.executable = next;
+            p.length = length;
+            p.version = 0;
+            duplicate(p.bytes.as_mut_ptr() as u64, at, length);
+        }
+    }
+    0
+});
+
+impl ShaderObject {
+    fn linked(&self) -> u64 { if self.length == 0 { 0 } else { self.data() } }
+}
+
+shader_call!(programExport(c, t, name: u32, lo: u32, hi: u32, room: u32), {
+    let p = object!(t, c, name, PROGRAM);
+    let at = address(lo, hi);
+    if !guest_grant(c, at, room, p.length as u64) { return BAD_OUTPUT; }
+    duplicate(at, p.data(), p.length);
+    p.length as i32
+});
+
+// The JS validator compares dimension and shadow only. Array, multisample and
+// sampled scalar kind select the texture target but do not change this comparison.
+fn sampler_kind(ty: u32) -> u32 {
+    if (0x8dc9..=0x8dd8).contains(&ty) {
+        let n = (ty - 0x8dc9) & 7;
+        return if n < 5 { n + 1 } else if n < 7 { n - 4 } else { 6 };
+    }
+    match ty {
+        0x8b5d..=0x8b60 => ty - 0x8b5c,
+        0x8b61 | 0x8dc3 => 9,
+        0x8b62 | 0x8dc4 => 10,
+        0x8b63 => 5,
+        0x8b64 => 13,
+        0x8dc0 => 1,
+        0x8dc2 => 6,
+        0x8dc5 => 12,
+        _ => 2,
+    }
+}
+
+unsafe fn samplers_agree(at: u64) -> bool {
+    let mut units = 0u64;
+    for i in 0..get_word(at, 5) {
+        let r = resource(at, i);
+        let ty = get_word(r, 3);
+        if get_word(r, 0) != UNIFORM || get_word(r, 5) == NONE_INDEX || !sampler_type(ty) {
+            continue;
+        }
+        let kind = sampler_kind(ty) as u64;
+        for k in 0..get_word(r, 4) {
+            let shift = get_word(store_at(at), get_word(r, 14) + k) * 4;
+            let old = (units >> shift) & 15;
+            if old != 0 && old != kind { return false; }
+            units |= kind << shift;
+        }
+    }
+    true
+}
+
+shader_call!(glValidateProgram(c, t, name: u32), {
+    let p = object!(t, c, name, PROGRAM);
+    let at = p.log.as_mut_ptr() as u64;
+    p.validated = 0;
+    if p.success == 0 {
+        log_bytes!(at, b"ERROR: t", 8);
+        log_bytes!(at + 8, b"he progr", 8);
+        log_bytes!(at + 16, b"am is no", 8);
+        log_bytes!(at + 24, b"t linked", 8);
+        *((at + 32) as *mut u8) = 10;
+        p.log_size = 33;
+    } else if !samplers_agree(p.data()) {
+        log_bytes!(at, b"ERROR: t", 8);
+        log_bytes!(at + 8, b"wo sampl", 8);
+        log_bytes!(at + 16, b"ers of d", 8);
+        log_bytes!(at + 24, b"ifferent", 8);
+        log_bytes!(at + 32, b" types u", 8);
+        log_bytes!(at + 40, b"se one t", 8);
+        log_bytes!(at + 48, b"exture u", 8);
+        log_bytes!(at + 56, b"nit\n    ", 4);
+        p.log_size = 60;
+    } else {
+        p.validated = 1;
+        p.log_size = 0;
+    }
+    0
+});
+
+unsafe fn string_result(c: &mut Context, src: u64, length: u32, max: i32,
+    dst: u64, room: u32) -> i32
+{
+    if max < 0 { return c.fail(INVALID_VALUE); }
+    if max == 0 { return 0; }
+    let n = length.min(max as u32 - 1);
+    if !guest_grant(c, dst, room, n as u64 + 1) { return BAD_OUTPUT; }
+    duplicate(dst, src, n);
+    *((dst + n as u64) as *mut u8) = 0;
+    n as i32
+}
+
+macro_rules! shader_text {
+    ($name:ident, $kind:expr, $source:expr) => {
+        shader_call!($name(c, t, name: u32, max: i32, lo: u32, hi: u32, room: u32), {
+            let o = object!(t, c, name, $kind);
+            if $source {
+                string_result(c, o.data(), o.length, max, address(lo, hi), room)
+            } else {
+                string_result(c, o.log.as_ptr() as u64, o.log_size, max, address(lo, hi), room)
+            }
+        });
+    };
+}
+
+shader_text!(glGetShaderSource, SHADER, true);
+shader_text!(glGetShaderInfoLog, SHADER, false);
+shader_text!(glGetProgramInfoLog, PROGRAM, false);
+shader_text!(glGetInfoLogARB, 0, false);
+
+unsafe fn resource_stat(at: u64, interface: u32, property: u32) -> u32 {
+    if at == 0 { return 0; }
+    let mut count = 0;
+    let mut most = 0;
+    for i in 0..get_word(at, 5) {
+        let r = resource(at, i);
+        if get_word(r, 0) != interface { continue; }
+        if property == 0x92f6 { most = most.max(get_word(r, 2) + 1); }
+        if property == 0x92f7 {
+            most = most.max(members(at, r, count, 0, 0));
+        }
+        count += 1;
+    }
+    if property == 0x92f5 { count } else { most }
+}
+
+fn text_size(length: u32) -> u32 { length + (length != 0) as u32 }
+
+unsafe fn parameter(c: &mut Context, o: &ShaderObject, arb: bool, q: u32,
+    kind: u32, dst: u64, room: u32) -> i32
+{
+    let at = o.linked();
+    let value = match q {
+        0x8b4e if arb => o.kind(),
+        0x8b4f if o.stage != 0 => o.stage,
+        0x8b4f if arb => return c.fail(INVALID_OPERATION),
+        0x8b80 => o.deleted,
+        0x8b84 => text_size(o.log_size),
+        0x8b81 if o.stage != 0 => o.success,
+        0x9552 if o.stage != 0 => 0,
+        0x8b88 if o.stage != 0 => text_size(o.length),
+        _ if o.stage != 0 => return c.fail(INVALID_ENUM),
+        0x8b82 => o.success,
+        0x8b83 => o.validated,
+        0x8b85 => o.attached,
+        0x8257 => o.retrievable,
+        0x8258 => o.separable,
+        0x8741 => 0,
+        0x8b86 => resource_stat(at, UNIFORM, 0x92f5),
+        0x8b87 => resource_stat(at, UNIFORM, 0x92f6),
+        0x8b89 | 0x8b8a if at == 0 || get_word(at, 4) & 1 == 0 => 0,
+        0x8b89 => resource_stat(at, INPUTS, 0x92f5),
+        0x8b8a => resource_stat(at, INPUTS, 0x92f6),
+        0x8a35 => resource_stat(at, BLOCK, 0x92f6),
+        0x8a36 => resource_stat(at, BLOCK, 0x92f5),
+        0x92d9 => resource_stat(at, COUNTERS, 0x92f5),
+        0x8c7f => 0x8c8c + if at == 0 { 0 } else { get_word(at, 13) >> 16 },
+        0x8c83 => resource_stat(at, VARYING, 0x92f5),
+        0x8c76 => resource_stat(at, VARYING, 0x92f6),
+        0x8916..=0x8918 => {
+            if o.success == 0 || get_word(at, 4) & 8 == 0 { return c.fail(INVALID_OPERATION); }
+            get_word(at, 10 + q - 0x8916)
+        }
+        0x8e75..=0x8e79 => {
+            let mask = if q == 0x8e75 { 2 } else { 4 };
+            if o.success == 0 || get_word(at, 4) & mask == 0 { return c.fail(INVALID_OPERATION); }
+            get_word(at, 13 + q - 0x8e75) & 0xffff
+        }
+        0x8267 => {
+            if o.success == 0 || get_word(at, 4) != 32 { return c.fail(INVALID_OPERATION); }
+            return output(c, kind, dst, room, 3, false, get_word(at, 7) as f64,
+                get_word(at, 8) as f64, get_word(at, 9) as f64, 0.0);
+        }
+        _ => return c.fail(INVALID_ENUM),
+    };
+    single(c, kind, dst, room, value as f64)
+}
+
+macro_rules! shader_parameter {
+    ($name:ident, $object:expr, $type:expr) => {
+        shader_call!($name(c, t, name: u32, q: u32, lo: u32, hi: u32, room: u32), {
+            let o = object!(t, c, name, $object);
+            parameter(c, o, $object == 0, q, $type, address(lo, hi), room)
+        });
+    };
+}
+shader_parameter!(glGetShaderiv, SHADER, INT);
+shader_parameter!(glGetProgramiv, PROGRAM, INT);
+shader_parameter!(glGetObjectParameterivARB, 0, INT);
+shader_parameter!(glGetObjectParameterfvARB, 0, FLOAT);
+
+// Only a default-block leaf has a location. An array consumes one per element,
+// including a matrix array. Matrix values occupy a contiguous column-major store.
+unsafe fn uniform_row(at: u64, location: u32) -> u64 {
+    for k in 0..get_word(at, 5) {
+        let r = resource(at, k);
+        let first = get_word(r, 5);
+        if get_word(r, 0) == UNIFORM && first != NONE_INDEX && location >= first
+            && location - first < get_word(r, 4)
+        {
+            return r;
+        }
+    }
+    0
+}
+
+#[inline(never)]
+unsafe fn write_uniform(c: &mut Context, t: &mut ShaderTable, direct: bool, name: u32,
+    location: u32, count: i32, kind: u32, form: u32, transpose: bool,
+    vector: bool, src: u64, room: u32, a: f64, b: f64, d: f64, e: f64) -> i32
+{
+    if !direct && c.list.mode != 0 { return UNSUPPORTED; }
+    let index = if direct { t.lookup(c, name, PROGRAM) } else { t.serial(c.group, c.program.serial) };
+    if direct && index.is_none() { return 0; }
+    if count < 0 { return c.fail(INVALID_VALUE); }
+    let Some(p) = index.and_then(|i| t.objects.get_mut(i)) else {
+        return c.fail(INVALID_OPERATION);
+    };
+    if p.executable == 0 || (direct && p.success == 0) { return c.fail(INVALID_OPERATION); }
+    if location == NONE_INDEX { return 0; }
+    let at = p.bytes.as_mut_ptr() as u64;
+    let r = uniform_row(at, location);
+    if r == 0 { return c.fail(INVALID_OPERATION); }
+    let ty = get_word(r, 3);
+    let base = uniform_base(ty);
+    let size = get_word(r, 4);
+    if form != shape(ty) || (base == 0x8b56 && kind == F64) || (base != 0x8b56 && base != kind)
+        || (count > 1 && size == 1) { return c.fail(INVALID_OPERATION); }
+    let width = if kind == F64 { 8 } else { 4 };
+    let components = lanes(ty);
+    let rows = form & 255;
+    if components == 0 || (transpose && rows == 0) { return BAD_CONTEXT; }
+    let count = count as u32;
+    if vector && !guest_grant(c, src, room, count as u64 * components as u64 * width) {
+        return BAD_OUTPUT;
+    }
+    if sampler_type(ty) || image_type(ty) {
+        let limit = if sampler_type(ty) { 16 } else { 8 };
+        for k in 0..count {
+            let unit = if vector { get_word(src, k) } else { a as i32 as u32 };
+            if unit >= limit { return c.fail(INVALID_VALUE); }
+        }
+    }
+    let element = location - get_word(r, 5);
+    let words = count.min(size - element) * components;
+    let dst = store_at(at) + (get_word(r, 14) + element * components) as u64 * 4;
+    let mut changed = false;
+    for k in 0..words {
+        let j = if transpose {
+            let lane = k % components;
+            k - lane + (lane % rows) * (form >> 8) + lane / rows
+        } else { k };
+        let old = get_word(dst, k);
+        let bits = if vector && kind == F32 && base == F32 {
+            get_word(src, j)
+        } else {
+            let value = if vector {
+                component(src + j as u64 * width, kind, false)
+            } else {
+                match k { 0 => a, 1 => b, 2 => d, _ => e }
+            };
+            if base == 0x8b56 { (value != 0.0) as u32 }
+            else if matches!(base, F32 | F64) {
+                let v = value as f32;
+                let before = f32::from_bits(old);
+                if v == before || (v.is_nan() && before.is_nan()) { continue; }
+                v.to_bits()
+            } else { value as i64 as u32 }
+        };
+        if bits != old {
+            if !changed && p.version == i32::MAX as u32 { return CAPACITY; }
+            put_word(dst, k, bits);
+            changed = true;
+        }
+    }
+    p.version += changed as u32;
+    0
+}
+
+macro_rules! uniform_calls {
+    ($one:ident, $many:ident, $named:ident, $array:ident, $kind:expr, $n:expr,
+        $ty:ty, ($($v:ident),+), ($a:expr, $b:expr, $d:expr, $e:expr)) => {
+        shader_call!($one(c, t, loc: u32, $($v: $ty),+), {
+            write_uniform(c, t, false, 0, loc, 1, $kind, $n, false, false, 0, 0,
+                $a as f64, $b as f64, $d as f64, $e as f64)
+        });
+        shader_call!($named(c, t, p: u32, loc: u32, $($v: $ty),+), {
+            write_uniform(c, t, true, p, loc, 1, $kind, $n, false, false, 0, 0,
+                $a as f64, $b as f64, $d as f64, $e as f64)
+        });
+        shader_call!($many(c, t, loc: u32, count: i32, lo: u32, hi: u32, room: u32), {
+            write_uniform(c, t, false, 0, loc, count, $kind, $n, false, true,
+                address(lo, hi), room, 0.0, 0.0, 0.0, 0.0)
+        });
+        shader_call!($array(c, t, p: u32, loc: u32, count: i32, lo: u32, hi: u32, room: u32), {
+            write_uniform(c, t, true, p, loc, count, $kind, $n, false, true,
+                address(lo, hi), room, 0.0, 0.0, 0.0, 0.0)
+        });
+    };
+}
+
+macro_rules! matrix_uniforms {
+    ($many:ident, $array:ident, $kind:expr, $cols:expr, $rows:expr) => {
+        shader_call!($many(c, t, loc: u32, count: i32, tr: u32, lo: u32, hi: u32, room: u32), {
+            write_uniform(c, t, false, 0, loc, count, $kind, $cols * 256 + $rows,
+                tr & 255 != 0, true, address(lo, hi), room, 0.0, 0.0, 0.0, 0.0)
+        });
+        shader_call!($array(c, t, p: u32, loc: u32, count: i32, tr: u32,
+            lo: u32, hi: u32, room: u32), {
+            write_uniform(c, t, true, p, loc, count, $kind, $cols * 256 + $rows,
+                tr & 255 != 0, true, address(lo, hi), room, 0.0, 0.0, 0.0, 0.0)
+        });
+    };
+}
+
+unsafe fn read_uniform(c: &mut Context, p: &ShaderObject, location: u32, kind: u32,
+    max: i32, dst: u64, room: u32) -> i32
+{
+    if p.success == 0 { return c.fail(INVALID_OPERATION); }
+    let at = p.data();
+    let r = uniform_row(at, location);
+    if r == 0 { return c.fail(INVALID_OPERATION); }
+    let ty = get_word(r, 3);
+    let count = lanes(ty);
+    let base = uniform_base(ty);
+    let width = if kind == F64 { 8 } else { 4 };
+    if max < (width * count) as i32 { return c.fail(INVALID_OPERATION); }
+    if !name_span(c, dst, room, count, width) { return BAD_OUTPUT; }
+    let offset = get_word(r, 14) + (location - get_word(r, 5)) * count;
+    for k in 0..count {
+        let bits = get_word(store_at(at), offset + k);
+        let float = matches!(base, F32 | F64);
+        let v = if float { f32::from_bits(bits) as f64 }
+            else if base == U32 { bits as f64 } else { bits as i32 as f64 };
+        if kind == F64 { write_unaligned((dst + k as u64 * 8) as *mut f64, v); }
+        else if kind == F32 && float { put_word(dst, k, bits); }
+        else if kind == F32 { put_word(dst, k, (v as f32).to_bits()); }
+        else { put_word(dst, k, index_word(v)); }
+    }
+    count as i32
+}
+
+macro_rules! uniform_get {
+    ($get:ident, $bounded:ident, $kind:expr) => {
+        shader_call!($get(c, t, name: u32, loc: u32, lo: u32, hi: u32, room: u32), {
+            let p = object!(t, c, name, PROGRAM);
+            read_uniform(c, p, loc, $kind, i32::MAX, address(lo, hi), room)
+        });
+        shader_call!($bounded(c, t, name: u32, loc: u32, max: i32, lo: u32, hi: u32, room: u32), {
+            let p = object!(t, c, name, PROGRAM);
+            read_uniform(c, p, loc, $kind, max, address(lo, hi), room)
+        });
+    };
+}
+
+uniform_get!(glGetUniformfv, glGetnUniformfv, F32);
+uniform_calls!(glUniform1f, glUniform1fv, glProgramUniform1f, glProgramUniform1fv,
+    F32, 1, f32, (x), (x, 0, 0, 0));
+uniform_calls!(glUniform2f, glUniform2fv, glProgramUniform2f, glProgramUniform2fv,
+    F32, 2, f32, (x, y), (x, y, 0, 0));
+uniform_calls!(glUniform3f, glUniform3fv, glProgramUniform3f, glProgramUniform3fv,
+    F32, 3, f32, (x, y, z), (x, y, z, 0));
+uniform_calls!(glUniform4f, glUniform4fv, glProgramUniform4f, glProgramUniform4fv,
+    F32, 4, f32, (x, y, z, w), (x, y, z, w));
+matrix_uniforms!(glUniformMatrix2fv, glProgramUniformMatrix2fv, F32, 2, 2);
+matrix_uniforms!(glUniformMatrix2x3fv, glProgramUniformMatrix2x3fv, F32, 2, 3);
+matrix_uniforms!(glUniformMatrix2x4fv, glProgramUniformMatrix2x4fv, F32, 2, 4);
+matrix_uniforms!(glUniformMatrix3x2fv, glProgramUniformMatrix3x2fv, F32, 3, 2);
+matrix_uniforms!(glUniformMatrix3fv, glProgramUniformMatrix3fv, F32, 3, 3);
+matrix_uniforms!(glUniformMatrix3x4fv, glProgramUniformMatrix3x4fv, F32, 3, 4);
+matrix_uniforms!(glUniformMatrix4x2fv, glProgramUniformMatrix4x2fv, F32, 4, 2);
+matrix_uniforms!(glUniformMatrix4x3fv, glProgramUniformMatrix4x3fv, F32, 4, 3);
+matrix_uniforms!(glUniformMatrix4fv, glProgramUniformMatrix4fv, F32, 4, 4);
+uniform_get!(glGetUniformdv, glGetnUniformdv, F64);
+uniform_calls!(glUniform1d, glUniform1dv, glProgramUniform1d, glProgramUniform1dv,
+    F64, 1, f64, (x), (x, 0, 0, 0));
+uniform_calls!(glUniform2d, glUniform2dv, glProgramUniform2d, glProgramUniform2dv,
+    F64, 2, f64, (x, y), (x, y, 0, 0));
+uniform_calls!(glUniform3d, glUniform3dv, glProgramUniform3d, glProgramUniform3dv,
+    F64, 3, f64, (x, y, z), (x, y, z, 0));
+uniform_calls!(glUniform4d, glUniform4dv, glProgramUniform4d, glProgramUniform4dv,
+    F64, 4, f64, (x, y, z, w), (x, y, z, w));
+matrix_uniforms!(glUniformMatrix2dv, glProgramUniformMatrix2dv, F64, 2, 2);
+matrix_uniforms!(glUniformMatrix2x3dv, glProgramUniformMatrix2x3dv, F64, 2, 3);
+matrix_uniforms!(glUniformMatrix2x4dv, glProgramUniformMatrix2x4dv, F64, 2, 4);
+matrix_uniforms!(glUniformMatrix3x2dv, glProgramUniformMatrix3x2dv, F64, 3, 2);
+matrix_uniforms!(glUniformMatrix3dv, glProgramUniformMatrix3dv, F64, 3, 3);
+matrix_uniforms!(glUniformMatrix3x4dv, glProgramUniformMatrix3x4dv, F64, 3, 4);
+matrix_uniforms!(glUniformMatrix4x2dv, glProgramUniformMatrix4x2dv, F64, 4, 2);
+matrix_uniforms!(glUniformMatrix4x3dv, glProgramUniformMatrix4x3dv, F64, 4, 3);
+matrix_uniforms!(glUniformMatrix4dv, glProgramUniformMatrix4dv, F64, 4, 4);
+uniform_get!(glGetUniformiv, glGetnUniformiv, I32);
+uniform_calls!(glUniform1i, glUniform1iv, glProgramUniform1i, glProgramUniform1iv,
+    I32, 1, i32, (x), (x, 0, 0, 0));
+uniform_calls!(glUniform2i, glUniform2iv, glProgramUniform2i, glProgramUniform2iv,
+    I32, 2, i32, (x, y), (x, y, 0, 0));
+uniform_calls!(glUniform3i, glUniform3iv, glProgramUniform3i, glProgramUniform3iv,
+    I32, 3, i32, (x, y, z), (x, y, z, 0));
+uniform_calls!(glUniform4i, glUniform4iv, glProgramUniform4i, glProgramUniform4iv,
+    I32, 4, i32, (x, y, z, w), (x, y, z, w));
+uniform_get!(glGetUniformuiv, glGetnUniformuiv, U32);
+uniform_calls!(glUniform1ui, glUniform1uiv, glProgramUniform1ui, glProgramUniform1uiv,
+    U32, 1, u32, (x), (x, 0, 0, 0));
+uniform_calls!(glUniform2ui, glUniform2uiv, glProgramUniform2ui, glProgramUniform2uiv,
+    U32, 2, u32, (x, y), (x, y, 0, 0));
+uniform_calls!(glUniform3ui, glUniform3uiv, glProgramUniform3ui, glProgramUniform3uiv,
+    U32, 3, u32, (x, y, z), (x, y, z, 0));
+uniform_calls!(glUniform4ui, glUniform4uiv, glProgramUniform4ui, glProgramUniform4uiv,
+    U32, 4, u32, (x, y, z, w), (x, y, z, w));
+
+
+// Locations and resource indices are returned plus one. Zero is GL's missing
+// result, so even a stale context is distinguishable from a missing variable.
+unsafe fn index_of(at: u64, class: u32, name: u64, length: u32) -> i32 {
+    if at == 0 { return 0; }
+    let mut index = 0;
+    let mut base = 0;
+    for k in 0..get_word(at, 5) {
+        let r = resource(at, k);
+        if get_word(r, 0) != class { continue; }
+        index += 1;
+        let n = get_word(r, 2);
+        let text = at + get_word(r, 1) as u64;
+        if n == length && same_text(text, name, n) { return index; }
+        if n == length + 3 && zero_suffix(text, n) && same_text(text, name, length) {
+            base = index;
+        }
+    }
+    base
+}
+
+unsafe fn location_of(at: u64, class: u32, name: u64, length: u32, index: bool) -> i32 {
+    if length == 0 || reserved_name(name, length) { return 0; }
+    let vertex = class == INPUTS && get_word(at, 4) & 1 != 0;
+    let mut base = length;
+    let mut element = 0u32;
+    if !vertex && length >= 4 && *((name + length as u64 - 1) as *const u8) == b']' {
+        let mut start = length - 1;
+        while start > 0 && (*((name + start as u64 - 1) as *const u8)).is_ascii_digit() {
+            start -= 1;
+        }
+        if start > 1 && start < length - 1 && *((name + start as u64 - 1) as *const u8) == b'[' {
+            base = start - 1;
+            for k in start..length - 1 {
+                let digit = *((name + k as u64) as *const u8) - b'0';
+                element = element.saturating_mul(10).saturating_add(digit as u32);
+            }
+        }
+    }
+    for i in 0..get_word(at, 5) {
+        let r = resource(at, i);
+        if get_word(r, 0) != class { continue; }
+        let text = at + get_word(r, 1) as u64;
+        let n = get_word(r, 2);
+        let array = !vertex && zero_suffix(text, n);
+        if (!array && length != base) || n != base + if array { 3 } else { 0 }
+            || !same_text(text, name, base) || element >= get_word(r, 4)
+        {
+            continue;
+        }
+        let v = if index { get_word(r, 13) } else { get_word(r, 5).saturating_add(element) };
+        return if v >= i32::MAX as u32 { 0 } else { v as i32 + 1 };
+    }
+    0
+}
+
+unsafe fn named_query(c: &mut Context, p: &ShaderObject, class: u32, what: u32,
+    name: u64, n: u32, room: u32) -> i32
+{
+    if (0x92e8..=0x92f3).contains(&class) { return UNSUPPORTED; }
+    if !interface_ok(class) || matches!(class, COUNTERS | FEEDBACK)
+        || (what == 1 && !matches!(class, INPUTS | OUTPUTS | UNIFORM))
+        || (what == 2 && class != OUTPUTS)
+    {
+        return c.fail(INVALID_ENUM);
+    }
+    if p.success == 0 { return if what == 0 { 0 } else { c.fail(INVALID_OPERATION) }; }
+    if !guest_grant(c, name, room, n as u64) { return BAD_OUTPUT; }
+    if what == 0 { index_of(p.data(), class, name, n) }
+    else { location_of(p.data(), class, name, n, what == 2) }
+}
+
+macro_rules! lookup_name {
+    ($entry:ident, $class:expr, $what:expr) => {
+        shader_call!($entry(c, t, name: u32, lo: u32, hi: u32, n: u32, room: u32), {
+            let p = object!(t, c, name, PROGRAM);
+            named_query(c, p, $class, $what, address(lo, hi), n, room)
+        });
+    };
+}
+
+lookup_name!(glGetAttribLocation, INPUTS, 1);
+lookup_name!(glGetUniformLocation, UNIFORM, 1);
+lookup_name!(glGetUniformBlockIndex, BLOCK, 0);
+lookup_name!(glGetFragDataLocation, OUTPUTS, 1);
+lookup_name!(glGetFragDataIndex, OUTPUTS, 2);
+
+macro_rules! lookup_resource {
+    ($entry:ident, $what:expr) => {
+        shader_call!($entry(c, t, name: u32, class: u32, lo: u32, hi: u32, n: u32, room: u32), {
+            let p = object!(t, c, name, PROGRAM);
+            named_query(c, p, class, $what, address(lo, hi), n, room)
+        });
+    };
+}
+lookup_resource!(glGetProgramResourceIndex, 0);
+lookup_resource!(glGetProgramResourceLocation, 1);
+lookup_resource!(glGetProgramResourceLocationIndex, 2);
+
+unsafe fn active_name(c: &mut Context, p: &ShaderObject, class: u32, index: u32,
+    max: i32, dst: u64, room: u32, full: bool, modern: bool) -> i32
+{
+    if (0x92e8..=0x92f3).contains(&class) { return UNSUPPORTED; }
+    if matches!(class, COUNTERS | FEEDBACK) || !interface_ok(class) { return c.fail(INVALID_ENUM); }
+    let at = if modern && p.success == 0 { 0 } else { p.linked() };
+    let r = locate_row(at, class, index);
+    if max < 0 || r == 0 || (!modern && class == INPUTS && get_word(at, 4) & 1 == 0) {
+        return c.fail(INVALID_VALUE);
+    }
+    let src = at + get_word(r, 1) as u64;
+    let n = get_word(r, 2);
+    if !full { return string_result(c, src, n, max, dst, room); }
+    let copied = (max as u32).min(n + 1);
+    if !guest_grant(c, dst, room, 12 + copied as u64) { return BAD_OUTPUT; }
+    put_word(dst, 0, copied.saturating_sub(1));
+    put_word(dst, 1, get_word(r, 4));
+    put_word(dst, 2, get_word(r, 3));
+    if copied != 0 {
+        duplicate(dst + 12, src, copied - 1);
+        *((dst + 11 + copied as u64) as *mut u8) = 0;
+    }
+    (12 + copied) as i32
+}
+
+macro_rules! active_query {
+    ($entry:ident, $class:expr, $full:expr) => {
+        shader_call!($entry(c, t, name: u32, index: u32, max: i32, lo: u32, hi: u32, room: u32), {
+            let p = object!(t, c, name, PROGRAM);
+            active_name(c, p, $class, index, max, address(lo, hi), room, $full, false)
+        });
+    };
+}
+active_query!(glGetActiveUniform, UNIFORM, true);
+active_query!(glGetActiveAttrib, INPUTS, true);
+active_query!(glGetActiveUniformName, UNIFORM, false);
+active_query!(glGetActiveUniformBlockName, BLOCK, false);
+active_query!(glGetTransformFeedbackVarying, VARYING, true);
+
+shader_call!(glGetProgramResourceName(c, t, name: u32, class: u32, index: u32, max: i32,
+    lo: u32, hi: u32, room: u32), {
+    let p = object!(t, c, name, PROGRAM);
+    active_name(c, p, class, index, max, address(lo, hi), room, false, true)
+});
+
+shader_call!(glGetProgramInterfaceiv(c, t, name: u32, class: u32, q: u32,
+    lo: u32, hi: u32, room: u32), {
+    let p = object!(t, c, name, PROGRAM);
+    if (0x92e8..=0x92f3).contains(&class) { return UNSUPPORTED; }
+    if !interface_ok(class) || !(0x92f5..=0x92f8).contains(&q) { return c.fail(INVALID_ENUM); }
+    if (q == 0x92f6 && matches!(class, COUNTERS | FEEDBACK)) || (q == 0x92f7 && !holder(class))
+        || q == 0x92f8 { return c.fail(INVALID_OPERATION); }
+    let value = if p.success == 0 { 0 } else { resource_stat(p.data(), class, q) };
+    single(c, INT, address(lo, hi), room, value as f64)
+});
+
+unsafe fn members(at: u64, r: u64, index: u32, dst: u64, limit: u32) -> u32 {
+    let class = get_word(r, 0);
+    let list = if class == STORAGE { VARIABLE } else if class == FEEDBACK { VARYING }
+        else { UNIFORM };
+    let first = if matches!(class, BLOCK | STORAGE) { index - get_word(r, 14) } else { index };
+    let mut n = 0;
+    let mut k = 0;
+    for i in 0..get_word(at, 5) {
+        let v = resource(at, i);
+        if get_word(v, 0) != list { continue; }
+        let owned = match class {
+            COUNTERS => get_word(v, 12) == first,
+            FEEDBACK => get_word(v, 13) == first && get_word(v, 3) != 0,
+            _ => get_word(v, 7) == first,
+        };
+        if owned {
+            if n < limit && dst != 0 { put_word(dst, n, k); }
+            n += 1;
+        }
+        k += 1;
+    }
+    n
+}
+
+fn has_property(class: u32, prop: u32) -> bool {
+    match prop {
+        0x92f9 => !matches!(class, COUNTERS | FEEDBACK),
+        0x92fa | 0x92fb => !holder(class),
+        0x92fc => matches!(class, UNIFORM | VARIABLE | VARYING),
+        0x92fd..=0x9300 => matches!(class, UNIFORM | VARIABLE),
+        0x9301 => class == UNIFORM,
+        0x9302 | 0x9304 | 0x9305 => holder(class),
+        0x9303 => matches!(class, BLOCK | COUNTERS | STORAGE),
+        0x9306..=0x930b => !matches!(class, VARYING | FEEDBACK),
+        0x930c | 0x930d => class == VARIABLE,
+        0x930e => matches!(class, UNIFORM | INPUTS | OUTPUTS),
+        0x930f => class == OUTPUTS,
+        0x92e7 | 0x934a => matches!(class, INPUTS | OUTPUTS),
+        0x934b => class == VARYING,
+        0x934c => class == FEEDBACK,
+        _ => false,
+    }
+}
+
+unsafe fn property_value(at: u64, r: u64, index: u32, prop: u32) -> u32 {
+    match prop {
+        0x92f9 => get_word(r, 2) + 1,
+        0x92fa => get_word(r, 3),
+        0x92fb | 0x9303 | 0x934c => get_word(r, 4),
+        0x92fc => get_word(r, 8),
+        0x92fd => get_word(r, 7),
+        0x92fe..=0x9301 => get_word(r, prop - 0x92fe + 9),
+        0x9302 | 0x930f | 0x934b => get_word(r, 13),
+        0x9304 => members(at, r, index, 0, 0),
+        0x9306..=0x930b => (get_word(r, 6) >> (prop - 0x9306)) & 1,
+        0x930c | 0x930d => get_word(r, 15 + prop - 0x930c),
+        0x930e => get_word(r, 5),
+        0x92e7 => get_word(r, 18),
+        _ => get_word(r, 19),
+    }
+}
+
+fn intersect(a: u64, n: u32, b: u64, m: u32) -> bool {
+    n != 0 && m != 0 && a < b + m as u64 && b < a + n as u64
+}
+
+// Enumerant errors have priority over a known but inapplicable property anywhere
+// in the list. Truncation applies after expanding ACTIVE_VARIABLES.
+shader_call!(glGetProgramResourceiv(c, t, name: u32, class: u32, index: u32, count: i32,
+    x: u32, y: u32, bytes: u32, max: i32, lo: u32, hi: u32, room: u32), {
+    let p = object!(t, c, name, PROGRAM);
+    if (0x92e8..=0x92f3).contains(&class) { return UNSUPPORTED; }
+    if !interface_ok(class) { return c.fail(INVALID_ENUM); }
+    let at = if p.success == 0 { 0 } else { p.data() };
+    let r = locate_row(at, class, index);
+    if r == 0 || count <= 0 || max < 0 { return c.fail(INVALID_VALUE); }
+    let src = address(x, y);
+    let dst = address(lo, hi);
+    let count = count as u32;
+    if !name_span(c, src, bytes, count, 4) { return BAD_OUTPUT; }
+    let mut invalid = false;
+    let mut n = 0;
+    for k in 0..count {
+        let prop = get_word(src, k);
+        if !matches!(prop, 0x92f9..=0x930f | 0x92e7 | 0x8e4a | 0x8e4b | 0x934a..=0x934c) {
+            return c.fail(INVALID_ENUM);
+        }
+        invalid |= !has_property(class, prop);
+        let width = if prop == 0x9305 && !invalid { members(at, r, index, 0, 0) } else { 1 };
+        n = (n + width).min(max as u32);
+    }
+    if invalid { return c.fail(INVALID_OPERATION); }
+    if !name_span(c, dst, room, n, 4) || intersect(src, count * 4, dst, n * 4) {
+        return BAD_OUTPUT;
+    }
+    let mut used = 0;
+    for k in 0..count {
+        if used == n { break; }
+        let prop = get_word(src, k);
+        if prop == 0x9305 {
+            used += members(at, r, index, dst + used as u64 * 4, n - used).min(n - used);
+        } else {
+            put_word(dst, used, property_value(at, r, index, prop));
+            used += 1;
+        }
+    }
+    n as i32
+});
+
+unsafe fn bind_block(c: &mut Context, p: &mut ShaderObject, class: u32,
+    index: u32, point: u32) -> i32
+{
+    let at = p.bytes.as_mut_ptr() as u64;
+    if p.executable == 0 { return c.fail(INVALID_VALUE); }
+    let r = locate_row(at, class, index);
+    let limit = if class == BLOCK { 24 } else { 8 };
+    if r == 0 || point >= limit { return c.fail(INVALID_VALUE); }
+    put_word(r, 13, point);
+    0
+}
+
+shader_call!(glUniformBlockBinding(c, t, name: u32, index: u32, point: u32), {
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    let p = object!(t, c, name, PROGRAM);
+    bind_block(c, p, BLOCK, index, point)
+});
+shader_call!(glShaderStorageBlockBinding(c, t, name: u32, index: u32, point: u32), {
+    let p = object!(t, c, name, PROGRAM);
+    bind_block(c, p, STORAGE, index, point)
+});
+
+unsafe fn block_query(c: &mut Context, p: &ShaderObject, class: u32, index: u32, q: u32,
+    dst: u64, room: u32) -> i32
+{
+    let at = p.linked();
+    let r = locate_row(at, class, index);
+    if r == 0 || (class == COUNTERS && p.success == 0) { return c.fail(INVALID_VALUE); }
+    let prop = if class == BLOCK {
+        match q {
+            0x8a3f | 0x8a40 => q + 0x9302 - 0x8a3f,
+            0x8a41 => 0x92f9,
+            0x8a42..=0x8a44 => q + 0x9304 - 0x8a42,
+            0x84f0 | 0x84f1 => q + 0x9307 - 0x84f0,
+            0x8a45 | 0x8a46 => q + 0x9309 - 0x8a45,
+            0x90ec => 0x930b,
+            _ => return c.fail(INVALID_ENUM),
+        }
+    } else {
+        match q {
+            0x92c1 => 0x9302,
+            0x92c4..=0x92cb => q + 0x9303 - 0x92c4,
+            0x90ed => 0x930b,
+            _ => return c.fail(INVALID_ENUM),
+        }
+    };
+    if prop == 0x9305 {
+        let n = members(at, r, index, 0, 0);
+        if !name_span(c, dst, room, n, 4) { return BAD_OUTPUT; }
+        return members(at, r, index, dst, n) as i32;
+    }
+    single(c, INT, dst, room, property_value(at, r, index, prop) as i32 as f64)
+}
+
+macro_rules! block_get {
+    ($entry:ident, $class:expr) => {
+        shader_call!($entry(c, t, name: u32, index: u32, q: u32, lo: u32, hi: u32, room: u32), {
+            let p = object!(t, c, name, PROGRAM);
+            block_query(c, p, $class, index, q, address(lo, hi), room)
+        });
+    };
+}
+block_get!(glGetActiveUniformBlockiv, BLOCK);
+block_get!(glGetActiveAtomicCounterBufferiv, COUNTERS);
+
+shader_call!(glGetActiveUniformsiv(c, t, name: u32, count: i32, x: u32, y: u32,
+    bytes: u32, q: u32, lo: u32, hi: u32, room: u32), {
+    let p = object!(t, c, name, PROGRAM);
+    if count < 0 { return c.fail(INVALID_VALUE); }
+    let src = address(x, y);
+    let dst = address(lo, hi);
+    let n = count as u32;
+    if !name_span(c, src, bytes, n, 4) { return BAD_OUTPUT; }
+    let at = p.linked();
+    let size = resource_stat(at, UNIFORM, 0x92f5);
+    for k in 0..n {
+        if get_word(src, k) >= size { return c.fail(INVALID_VALUE); }
+    }
+    let prop = match q {
+        0x8a37 | 0x8a38 => q + 0x92fa - 0x8a37,
+        0x8a39 => 0x92f9,
+        0x8a3a => 0x92fd,
+        0x8a3b => 0x92fc,
+        0x8a3c..=0x8a3e => q + 0x92fe - 0x8a3c,
+        0x92da => 0x9301,
+        _ => return c.fail(INVALID_ENUM),
+    };
+    if !name_span(c, dst, room, n, 4) || intersect(src, n * 4, dst, n * 4) { return BAD_OUTPUT; }
+    for k in 0..n {
+        let index = get_word(src, k);
+        let r = locate_row(at, UNIFORM, index);
+        put_word(dst, k, property_value(at, r, index, prop));
+    }
+    count
+});
+
+shader_call!(glGetUniformIndices(c, t, name: u32, count: i32, x: u32, y: u32,
+    bytes: u32, lo: u32, hi: u32, room: u32), {
+    let p = object!(t, c, name, PROGRAM);
+    if count < 0 { return c.fail(INVALID_VALUE); }
+    let src = address(x, y);
+    let dst = address(lo, hi);
+    let n = count as u32;
+    if !name_span(c, src, bytes, n, 4) || !name_span(c, dst, room, n, 4) { return BAD_OUTPUT; }
+    let mut length = n as u64 * 4;
+    for k in 0..n { length += get_word(src, k) as u64; }
+    if !guest_grant(c, src, bytes, length) || intersect(src, length as u32, dst, n * 4) {
+        return BAD_OUTPUT;
+    }
+    let at = if p.success == 0 { 0 } else { p.data() };
+    let mut cursor = src + n as u64 * 4;
+    for k in 0..n {
+        let size = get_word(src, k);
+        put_word(dst, k, (index_of(at, UNIFORM, cursor, size) - 1) as u32);
+        cursor += size as u64;
+    }
+    count
+});
+
+// Buffer-backed arrays have already passed the same preflight as client arrays.
+unsafe fn array_source(c: &Context, p: &Pointer, index: u32) -> u64 {
+    let at = p.at + p.offset(index);
+    if p.buffer == 0 { return at; }
+    let names = c.catalog();
+    let serial = names.row(names.find(BUFFER, c.group, p.buffer)).serial;
+    c.pixel_base() + names.book.image(serial as u64, BUFFER_KEY).offset as u64 + at
+}
+
+pixels!(glCopyBufferSubData(c, from: u32, to: u32, x: u32, x_hi: u32,
+    y: u32, y_hi: u32, size: u32), false, {
+    if buffer_slot(from) == 15 { return c.fail(INVALID_ENUM); }
+    let a = c.buffer_id(from);
+    if a == 0 { return c.fail(INVALID_OPERATION); }
+    if buffer_slot(to) == 15 { return c.fail(INVALID_ENUM); }
+    let b = c.buffer_id(to);
+    if b == 0 { return c.fail(INVALID_OPERATION); }
+    let src = c.catalog().book.image(a, BUFFER_KEY);
+    let dst = c.catalog().book.image(b, BUFFER_KEY);
+    let x = address(x, x_hi);
+    let y = address(y, y_hi);
+    if x > src.length as u64 || size as u64 > src.length as u64 - x
+        || y > dst.length as u64 || size as u64 > dst.length as u64 - y
+        || (a == b && intersect(x, size, y, size))
+    {
+        return c.fail(INVALID_VALUE);
+    }
+    if size == 0 { return 0; }
+    if src.device != 0 || dst.device != 0 { return NEED_PIXELS; }
+    let read = c.pixel_base() + src.offset as u64 + x;
+    let write = c.writable_buffer(b);
+    if write == 0 { return CAPACITY; }
+    duplicate(write + y, read, size);
+    0
+});
+
+macro_rules! buffer_query {
+    ($entry:ident, $kind:expr) => {
+        pixels!($entry(c, target: u32, q: u32, lo: u32, hi: u32, room: u32), false, {
+            if buffer_slot(target) == 15 { return c.fail(INVALID_ENUM); }
+            let owner = c.buffer_id(target);
+            if owner == 0 { return c.fail(INVALID_OPERATION); }
+            let names = c.catalog();
+            let b = names.row(names.by_serial(BUFFER, owner as u32));
+            let v = match q {
+                0x8764 => names.book.image(owner, BUFFER_KEY).length,
+                0x8765 => if b.detail == 0 { 0x88e4 } else { b.detail },
+                0x88bb => 0x88ba,
+                0x88bc | 0x911f..=0x9121 => 0,
+                0x821f => b.fixed,
+                0x8220 => b.aux,
+                _ => return c.fail(INVALID_ENUM),
+            };
+            single(c, $kind, address(lo, hi), room, v as f64)
+        });
+    };
+}
+
+buffer_query!(glGetBufferParameterivARB, INT);
+buffer_query!(glGetBufferParameteri64v, LONG);
+
+#[repr(C)]
+struct ImageUnit {
+    texture: Reference,
+    level: u32,
+    layered: u32,
+    layer: u32,
+    access: u32,
+    format: u32,
+}
+
+fn image_format(f: u32) -> bool {
+    matches!(f, 0x8814 | 0x881a | 0x8229..=0x823c | 0x8058 | 0x8059 | 0x805b | 0x8c3a
+        | 0x8d82 | 0x8d88 | 0x8d8e | 0x8d70 | 0x8d76 | 0x8d7c | 0x906f
+        | 0x8f94 | 0x8f95 | 0x8f97..=0x8f99 | 0x8f9b)
+}
+
+call!(glBindImageTexture(c, unit: u32, name: u32, level: i32, layered: u32, layer: i32,
+    access: u32, format: u32), false, {
+    let names = c.names();
+    let row = names.row(names.find(TEX, c.group, name));
+    if unit >= 8 || level < 0 || layer < 0 || (name != 0 && row.target == 0)
+        || !image_format(format) { return c.fail(INVALID_VALUE); }
+    if !(0x88b8..=0x88ba).contains(&access) { return c.fail(INVALID_ENUM); }
+    let dst = &mut c.image_units[unit as usize & 7];
+    dst.texture.bind(row);
+    dst.level = level as u32;
+    dst.layered = (layered & 255 != 0) as u32;
+    dst.layer = layer as u32;
+    dst.access = access;
+    dst.format = format;
+    0
+});
+
+unsafe fn sampler_parameter(c: &mut Context, name: u32, q: u32, kind: u32, scalar: f64,
+    vector: bool, raw: bool, get: bool, at: u64, room: u32) -> i32
+{
+    let names = c.names();
+    let owner = names.row(names.find(SAMPLER, c.group, name)).serial as u64;
+    if owner == 0 { return c.fail(INVALID_OPERATION); }
+    let border = q == 0x1004;
+    let index = sampling_index(q);
+    if !matches!(index, 0..=6 | 13..=15 | 20) || (border && !vector) {
+        return c.fail(INVALID_ENUM);
+    }
+    let n = if border { 4 } else { 1 };
+    if vector && !name_span(c, at, room, n, 4) { return BAD_OUTPUT; }
+    if get {
+        let s = names.book.setting(owner);
+        for k in 0..n {
+            let v = if border { s.value[20 + (k as usize & 3)] } else { s.get(0xde1, q) };
+            let bits = if kind == F32 { (v as f32).to_bits() } else if raw { index_word(v) }
+                else if border { integer(v.clamp(-1.0, 1.0) * 2147483647.0) as u32 }
+                else { integer(v) as u32 };
+            put_word(at, k, bits);
+        }
+        return n as i32;
+    }
+    let v = if vector { component(at, kind, false) } else { scalar };
+    let value = v as u32;
+    let valid = match q {
+        0x2800 => matches!(value, 0x2600 | 0x2601),
+        0x2801 => matches!(value, 0x2600 | 0x2601 | 0x2700..=0x2703),
+        0x2802 | 0x2803 | 0x8072 => matches!(value, 0x2900 | 0x812d | 0x812f | 0x2901 | 0x8370),
+        0x884c => matches!(value, 0 | 0x884e),
+        0x884d => matches!(value, 0x200..=0x207),
+        0x84fe if !(v >= 1.0) => return c.fail(INVALID_VALUE),
+        _ => true,
+    };
+    if !valid || (!matches!(q, 0x1004 | 0x813a | 0x813b | 0x84fe) && v != value as f64) {
+        return c.fail(INVALID_ENUM);
+    }
+    let Some(s) = names.book.configure(owner) else { return CAPACITY };
+    if border {
+        for k in 0..4 {
+            let lane = component(at + k * 4, kind, false);
+            s.set(20 + k as usize, if !raw && kind == I32 { lane / 2147483647.0 } else { lane });
+        }
+    } else { s.set(index, v); }
+    0
+}
+
+pixels!(glSamplerParameterf(c, name: u32, q: u32, value: f32), false, {
+    sampler_parameter(c, name, q, F32, value as f64, false, false, false, 0, 0)
+});
+pixels!(glSamplerParameteri(c, name: u32, q: u32, value: i32), false, {
+    sampler_parameter(c, name, q, I32, value as f64, false, false, false, 0, 0)
+});
+
+macro_rules! sampler_calls {
+    ($set:ident, $get:ident, $kind:expr, $raw:expr) => {
+        pixels!($set(c, name: u32, q: u32, lo: u32, hi: u32, room: u32), false, {
+            sampler_parameter(c, name, q, $kind, 0.0, true, $raw, false, address(lo, hi), room)
+        });
+        pixels!($get(c, name: u32, q: u32, lo: u32, hi: u32, room: u32), false, {
+            sampler_parameter(c, name, q, $kind, 0.0, true, $raw, true, address(lo, hi), room)
+        });
+    };
+}
+sampler_calls!(glSamplerParameteriv, glGetSamplerParameteriv, I32, false);
+sampler_calls!(glSamplerParameterfv, glGetSamplerParameterfv, F32, false);
+sampler_calls!(glSamplerParameterIiv, glGetSamplerParameterIiv, I32, true);
+sampler_calls!(glSamplerParameterIuiv, glGetSamplerParameterIuiv, U32, true);
+
+// Integer texture borders bypass the normalisation of TexParameteriv. The
+// integer getters return the stored lanes as words, including unsigned colours.
+unsafe fn integer_texture(c: &mut Context, target: u32, q: u32, at: u64,
+    room: u32, kind: u32, get: bool) -> i32
+{
+    if !get && c.list.mode != 0 { return UNSUPPORTED; }
+    if texture_slot(target) == 11 { return c.fail(INVALID_ENUM); }
+    let owner = c.texture_id(target);
+    if owner == 0 { return c.fail(INVALID_ENUM); }
+    if q != 0x1004 && q != 0x8e46 && sampling_index(q) == 24
+        && !matches!(q, 0x8067 | 0x912f | 0x82db..=0x82df)
+    {
+        return c.fail(INVALID_ENUM);
+    }
+    let n = if matches!(q, 0x1004 | 0x8e46) { 4 } else { 1 };
+    if !name_span(c, at, room, n, 4) { return BAD_OUTPUT; }
+    if get {
+        let s = c.catalog().book.setting(owner);
+        for k in 0..n {
+            let value = match q {
+                0x1004 => s.value[20 + (k as usize & 3)],
+                0x8e46 => s.get(target, 0x8e42 + k),
+                _ => s.get(target, q),
+            };
+            put_word(at, k, index_word(value));
+        }
+        return n as i32;
+    }
+    if q == 0x1004 {
+        let Some(s) = c.names().book.configure(owner) else { return CAPACITY };
+        for k in 0..4 {
+            s.set(20 + k as usize, component(at + k * 4, kind, false));
+        }
+        return 0;
+    }
+    let x = component(at, kind, false);
+    if n == 1 { return sampling(c, target, q, x, false, 0.0, 0.0, 0.0); }
+    sampling(c, target, q, x, true, component(at + 4, kind, false),
+        component(at + 8, kind, false), component(at + 12, kind, false))
+}
+
+macro_rules! texture_integers {
+    ($entry:ident, $kind:expr, $get:expr) => {
+        pixels!($entry(c, target: u32, q: u32, lo: u32, hi: u32, room: u32), false, {
+            integer_texture(c, target, q, address(lo, hi), room, $kind, $get)
+        });
+    };
+}
+texture_integers!(glTexParameterIiv, I32, false);
+texture_integers!(glTexParameterIuiv, U32, false);
+texture_integers!(glGetTexParameterIiv, I32, true);
+texture_integers!(glGetTexParameterIuiv, U32, true);
+
+// Snapshots contain no live pointers. Every store descriptor owns one pixel hold.
+// Measure the whole record before publishing any word or taking any hold.
+const SNAP_LAYOUT: u32 = 0x474c_5301;
+const SNAP_HEAD: u32 = 16;
+const SNAP_ROW: u32 = 20;
+const SNAP_LEVEL: u32 = 12;
+const BAD_BINDING: i32 = -18;
+
+#[no_mangle]
+pub extern "C" fn programSnapshotLayout() -> u32 { SNAP_LAYOUT }
+
+fn sampler_target(ty: u32) -> u32 {
+    if (0x9108..=0x910d).contains(&ty) { return if ty < 0x910b { 0x9100 } else { 0x9102 }; }
+    if matches!(ty, 0x8dc0 | 0x8dc3 | 0x8dce | 0x8dd6) { return ROWS; }
+    if matches!(ty, 0x8dc1 | 0x8dc4 | 0x8dcf | 0x8dd7) { return 0x8c1a; }
+    match sampler_kind(ty) & 7 {
+        1 => 0xde0,
+        2 => 0xde1,
+        3 => VOLUME,
+        4 => CUBE,
+        5 => RECTANGLE,
+        _ => TEX_BUFFER,
+    }
+}
+
+unsafe fn image_descriptor(dst: u64, row: &Image) {
+    put_word(dst, 0, row.token);
+    put_word(dst, 1, row.length);
+    put_word(dst, 2, row.key);
+    put_word(dst, 3, row.target);
+    put_word(dst, 4, row.internal);
+    put_word(dst, 5, row.border);
+    put_word(dst, 6, row.w);
+    put_word(dst, 7, row.h);
+    put_word(dst, 8, row.d);
+    put_word(dst, 9, row.owner as u32);
+    put_word(dst, 10, (row.owner >> 32) as u32);
+    put_word(dst, 11, row.offset);
+}
+
+unsafe fn capture_row(c: &Context, at: u64, i: u32, element: u32, first: u32,
+    count: u32, instances: u32, dst: u64, pending: bool) -> i32
+{
+    let names = c.catalog();
+    let book = &names.book;
+    let r = resource(at, i);
+    let class = get_word(r, 0);
+    let ty = get_word(r, 3);
+    let mut slot = get_word(r, 13);
+    let mut owner = 0;
+    let mut offset = 0;
+    let mut length = 0;
+    let mut name = 0;
+    let mut serial = 0;
+    let mut settings = 0;
+    let mut level = NONE_INDEX;
+    let mut explicit_range = false;
+    let mut buffer = true;
+    if dst != 0 { write_bytes(dst as *mut u8, 0, (SNAP_ROW * 4) as usize); }
+    if class == INPUTS {
+        slot += element;
+        let arrays = &c.immediate.arrays;
+        let Some(p) = arrays.slots.get(generic_slot(slot)) else { return BAD_CONTEXT };
+        let enabled = arrays.query(c.client.arrays, c.client.coordinates, slot, 0x8622);
+        let Some(point) = arrays.points.get(slot as usize) else { return BAD_CONTEXT };
+        let step = if p.literal != 0 { p.literal - 1 }
+            else if p.stride != 0 { p.stride } else { p.bytes() };
+        if enabled == Some(1) {
+            if p.buffer == 0 { return UNSUPPORTED; }
+            name = p.buffer;
+            serial = names.row(names.find(BUFFER, c.group, name)).serial;
+            if serial == 0 { return BAD_BINDING; }
+            owner = serial as u64;
+            let n = book.image(owner, BUFFER_KEY).length;
+            if p.at > n as u64 { return BAD_BINDING; }
+            offset = p.at as u32;
+            if count > 0 && instances > 0 {
+                let last = if p.divisor == 0 { first as u64 + count as u64 - 1 }
+                    else { ((instances - 1) / p.divisor) as u64 };
+                let bytes = last * step as u64 + p.bytes() as u64;
+                if bytes > (n - offset) as u64 { return BAD_BINDING; }
+                length = bytes as u32;
+            }
+        }
+        if dst != 0 {
+            put_word(dst, 10, enabled.unwrap_or(0));
+            put_word(dst, 11, p.kind);
+            put_word(dst, 12, p.size);
+            put_word(dst, 13, step);
+            put_word(dst, 14, p.flags);
+            put_word(dst, 15, p.divisor);
+            put_word(dst, 16, point.binding);
+            put_word(dst, 17, point.relative);
+            put_word(dst, 18, generic_slot(slot) as u32);
+        }
+    } else if holder(class) {
+        let target = match class {
+            BLOCK => 0x8a11, STORAGE => 0x90d2, COUNTERS => 0x92c0, _ => 0x8c8e,
+        };
+        let Some(point) = c.objects.points.get((point_start(target) + slot) as usize)
+            else { return BAD_CONTEXT };
+        name = point.buffer.name;
+        serial = point.buffer.serial;
+        if serial == 0 || names.row(names.find(BUFFER, c.group, name)).serial != serial {
+            return BAD_BINDING;
+        }
+        owner = serial as u64;
+        let n = book.image(owner, BUFFER_KEY).length;
+        if point.offset != point.offset as u32 as f64 || point.size != point.size as u32 as f64
+            || point.offset + point.size > n as f64
+        {
+            return BAD_BINDING;
+        }
+        offset = point.offset as u32;
+        explicit_range = point.size != 0.0;
+        length = if explicit_range { point.size as u32 } else { n - offset };
+        if length < get_word(r, 4) { return BAD_BINDING; }
+    } else {
+        slot = get_word(store_at(at), get_word(r, 14) + element);
+        let target;
+        let mut sampler = 0;
+        if image_type(ty) {
+            let Some(u) = c.image_units.get(slot as usize) else { return BAD_CONTEXT };
+            name = u.texture.name;
+            let row = names.row(names.find(TEX, c.group, name));
+            if row.serial == 0 || row.target == 0 { return BAD_BINDING; }
+            target = row.target;
+            serial = row.serial;
+            owner = serial as u64;
+            level = u.level;
+            if u.layered > 1 || !(0x88b8..=0x88ba).contains(&u.access)
+                || !image_format(u.format) || u.layer > i32::MAX as u32
+            {
+                return BAD_CONTEXT;
+            }
+            if level > 26 || (target == TEX_BUFFER && level != 0) { return BAD_BINDING; }
+            let view = if u.layered != 0 { target } else {
+                match target {
+                    ROWS => 0xde0,
+                    VOLUME | CUBE | 0x8c1a | 0x9009 => 0xde1,
+                    0x9102 => 0x9100,
+                    _ => target,
+                }
+            };
+            let expected = match (ty - 0x904c) % 11 {
+                0 => 0xde0, 1 => 0xde1, 2 => VOLUME, 3 => RECTANGLE, 4 => CUBE,
+                5 => TEX_BUFFER, 6 => ROWS, 7 => 0x8c1a, 8 => 0x9009,
+                9 => 0x9100, _ => 0x9102,
+            };
+            if view != expected { return BAD_BINDING; }
+            if u.layered == 0 && target == CUBE && u.layer >= 6 { return BAD_BINDING; }
+            if dst != 0 {
+                put_word(dst, 11, u.level);
+                put_word(dst, 12, u.layered);
+                put_word(dst, 13, u.layer);
+                put_word(dst, 14, u.access);
+                put_word(dst, 15, u.format);
+            }
+        } else {
+            target = sampler_target(ty);
+            let unit = (slot & 15) as usize;
+            name = c.server.textures[unit][texture_slot(target) % 11];
+            if name != 0 {
+                let row = names.row(names.find(TEX, c.group, name));
+                if row.target != target { return BAD_BINDING; }
+                serial = row.serial;
+                owner = serial as u64;
+            } else { owner = address(c.id, target); }
+            sampler = c.objects.samplers[unit].serial;
+            if sampler != 0 && names.by_serial(SAMPLER, sampler) == 0 { return BAD_CONTEXT; }
+        }
+        if matches!(target, 0x9100 | 0x9102) { return UNSUPPORTED; }
+        let s = book.setting(owner);
+        let sz = size_of::<Sampling>() as u32;
+        settings = 2 * sz;
+        if dst != 0 {
+            put_word(dst, 10, target);
+            put_word(dst, 16, sampler);
+            let to = dst + (SNAP_ROW * 4) as u64;
+            duplicate(to, s as *const Sampling as u64, sz);
+            duplicate(to + sz as u64, book.setting(sampler as u64) as *const Sampling as u64, sz);
+        }
+        buffer = target == TEX_BUFFER;
+        if buffer {
+            let row = names.row(names.find(BUFFER, c.group, s.buffer));
+            if row.target == 0 || !buffer_format(s.internal) { return BAD_BINDING; }
+            owner = row.serial as u64;
+            let n = book.image(owner, BUFFER_KEY).length;
+            offset = s.offset;
+            explicit_range = s.size != 0;
+            length = if explicit_range { s.size } else { n.saturating_sub(offset) };
+            if offset > n || length == 0 || length > n - offset { return BAD_BINDING; }
+        }
+    }
+    let mut size = SNAP_ROW * 4 + settings;
+    let mut stores = 0;
+    if owner != 0 {
+        for row in book.active() {
+            if row.owner != owner || (level != NONE_INDEX && !buffer && row.key % 32 != level) {
+                continue;
+            }
+            if dst == 0 {
+                if image_type(ty) && !buffer {
+                    let Some(u) = c.image_units.get(slot as usize) else { return BAD_CONTEXT };
+                    if u.layered == 0 && ((row.target == ROWS && u.layer >= row.h)
+                        || (matches!(row.target, VOLUME | 0x8c1a | 0x9009) && u.layer >= row.d))
+                    {
+                        return BAD_BINDING;
+                    }
+                }
+                if row.device != 0 { return if pending { row.token as i32 } else { NEED_PIXELS }; }
+                if row.held > i32::MAX as u32 - 8192 { return CAPACITY; }
+            } else {
+                image_descriptor(dst + size as u64, row);
+            }
+            stores += 1;
+            size += SNAP_LEVEL * 4;
+        }
+        if stores == 0 && (buffer || image_type(ty)) { return BAD_BINDING; }
+    }
+    if dst != 0 {
+        put_word(dst, 0, size);
+        put_word(dst, 1, i);
+        put_word(dst, 2, element);
+        put_word(dst, 3, slot);
+        put_word(dst, 4, name);
+        put_word(dst, 5, serial);
+        put_word(dst, 6, offset);
+        put_word(dst, 7, length);
+        put_word(dst, 8, settings);
+        put_word(dst, 9, stores);
+        put_word(dst, 19, explicit_range as u32);
+    }
+    if pending { 0 } else { size as i32 }
+}
+
+unsafe fn capture_program(c: &Context, p: &ShaderObject, first: u32, count: u32,
+    instances: u32, dst: u64, pending: bool) -> i32
+{
+    let at = p.data();
+    let server = SNAP_HEAD * 4 + p.length;
+    let attributes = server + size_of::<Server>() as u32;
+    let matrices = attributes + size_of::<ImmediateState>() as u32;
+    let rows = matrices + size_of::<[Matrix; STACKS]>() as u32;
+    let mut size = rows;
+    let mut n = 0;
+    if !samplers_agree(at) { return BAD_BINDING; }
+    for i in 0..get_word(at, 5) {
+        let r = resource(at, i);
+        let class = get_word(r, 0);
+        let ty = get_word(r, 3);
+        let elements = if class == INPUTS && get_word(at, 4) & 1 != 0 { vertex_slots(ty) }
+            else if holder(class) { 1 }
+            else if class == UNIFORM && get_word(r, 5) != NONE_INDEX
+                && (sampler_type(ty) || image_type(ty)) { get_word(r, 4) }
+            else { continue };
+        for element in 0..elements {
+            let out = if dst == 0 { 0 } else { dst + size as u64 };
+            let answer = capture_row(c, at, i, element, first, count, instances, out, pending);
+            if answer < 0 || (pending && answer != 0) { return answer; }
+            size += answer as u32;
+            n += 1;
+        }
+    }
+    if pending { return 0; }
+    if dst == 0 { return size as i32; }
+    put_word(dst, 0, SNAP_LAYOUT);
+    put_word(dst, 1, size);
+    put_word(dst, 2, p.name);
+    put_word(dst, 3, p.serial);
+    put_word(dst, 4, p.executable);
+    put_word(dst, 5, p.version);
+    put_word(dst, 6, SNAP_HEAD * 4);
+    put_word(dst, 7, server);
+    put_word(dst, 8, attributes);
+    put_word(dst, 9, matrices);
+    put_word(dst, 10, rows);
+    put_word(dst, 11, n);
+    put_word(dst, 12, first);
+    put_word(dst, 13, count);
+    put_word(dst, 14, instances);
+    put_word(dst, 15, SNAP_LEVEL * 4);
+    duplicate(dst + (SNAP_HEAD * 4) as u64, at, p.length);
+    duplicate(dst + server as u64, &c.server as *const Server as u64, attributes - server);
+    duplicate(dst + attributes as u64, &c.immediate.live as *const ImmediateState as u64,
+        matrices - attributes);
+    duplicate(dst + matrices as u64, c.matrices.current.as_ptr() as u64, rows - matrices);
+    // The destination is exclusively owned until return. No live state or guest
+    // input can change between the counting pass and this commit.
+    let book = &mut c.names().book;
+    let mut row = dst + rows as u64;
+    for _ in 0..n {
+        let levels = row + (SNAP_ROW * 4 + get_word(row, 8)) as u64;
+        for k in 0..get_word(row, 9) {
+            let token = get_word(levels, k * SNAP_LEVEL);
+            let slot = book.token_index(token);
+            book.images[slot & (IMAGES - 1)].held += 1;
+        }
+        row += get_word(row, 0) as u64;
+    }
+    size as i32
+}
+
+unsafe fn snapshot(c: &Context, t: &ShaderTable, first: u32, count: u32, instances: u32,
+    dst: u64, room: u32, mode: u32) -> i32
+{
+    if first | count | instances > i32::MAX as u32 { return BAD_OUTPUT; }
+    if !c.catalog().book.valid(c.capacity()) { return BAD_CONTEXT; }
+    if c.program.serial == 0 { return 0; }
+    let Some(p) = t.objects.iter().find(|p| p.serial == c.program.serial && p.group == c.group)
+        else { return BAD_CONTEXT };
+    let size = capture_program(c, p, first, count, instances, 0, mode == 2);
+    if mode != 0 || size <= 0 { return size; }
+    if !guest_grant(c, dst, room, size as u64) { return BAD_OUTPUT; }
+    capture_program(c, p, first, count, instances, dst, false)
+}
+
+shader_call!(programSnapshotBytes(c, t, first: u32, count: u32, instances: u32), {
+    snapshot(c, t, first, count, instances, 0, 0, 1)
+});
+shader_call!(programPending(c, t, first: u32, count: u32, instances: u32), {
+    snapshot(c, t, first, count, instances, 0, 0, 2)
+});
+shader_call!(programSnapshot(c, t, first: u32, count: u32, instances: u32,
+    lo: u32, hi: u32, room: u32), {
+    snapshot(c, t, first, count, instances, address(lo, hi), room, 0)
 });

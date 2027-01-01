@@ -74,7 +74,9 @@ the reference. Negative answers require action by the caller before continuing.
 | -13 | Fixed storage, serial numbers or playback budget exhausted |
 | -14 | Supply a nanosecond sample with queryClock and retry |
 | -15 | A query result or fence needs the device owner |
-| -16 | In owner.pixels only, supply a frame or device bytes. Handle before checked |
+| -16 | Supply a frame or device bytes. Handle before checked |
+| -17 | Stale shader or program reply. Request the inputs again |
+| -18 | A snapshot needs different bindings, ranges or compatible sampler units |
 | Other negative answers | The magnitude gives the total grant required in bytes |
 
 ### Immediate mode ABI
@@ -132,7 +134,9 @@ requires a reservation for a four-vertex POLYGON and completes it in one call.
   write one pointer of the memory's width. CLIENT_VERTEX_ARRAY_BIT saves shapes, addresses,
   enables and client unit. Generic queries see the conventional aliases.
 - `glArrayElement(id, index, lo, hi, room)` grants one readable span covering all
-  enabled elements at this index. `arrayElementBytes(id, index, lo, hi)` gives the required
+  enabled client elements at this index. Buffer pointers are offsets into the bound
+  stores. A buffer-only call needs no guest grant. Missing storage returns -3 and
+  pending device bytes return -16. `arrayElementBytes(id, index, lo, hi)` gives the required
   size from that base. On -5 extend the input and repeat. On a short record extend the
   reservation and repeat. ArrayElement changes currents even outside Begin. Only an
   enabled vertex array emits a vertex. The reference skips edge and index arrays.
@@ -197,7 +201,7 @@ Between those calls, invoke `probeRotation(root, cosA, cosB, sinC)` once. Comput
 radian argument as `degrees * Math.PI / 180` in that order. The three angles in degrees
 are 55.43773247860372, -420.7405660673976 and 11311962.003819644. A zero status means
 the probe was recorded. An omitted or unmatched probe leaves rotations unsupported.
-The directory layout is 0x474c4406. The context prefix still reports 0x474c4303.
+The directory layout is 0x474c4407. The context prefix still reports 0x474c4303.
 Both sizes changed. Use `directoryBytes()` and `contextBytes()` and eight-byte alignment.
 Recreate all places together. For diagnostics, `contextGroupOffset()` supplies the byte
 offset of the current u32 share-group slot within a context. The cold owner exposes it
@@ -437,6 +441,145 @@ large enough for the entire command. Allow for live old data, held versions and 
 new mip levels. Metadata also reserves one new row per definition before replacement.
 Capacity exhaustion or fragmentation returns -13. No compaction can move a reader's bytes.
 
+### Shader and program ABI
+
+`owner.programs` holds the original wasm exports. Pass `owner.programRoot` (a word
+number), then the context id, then the arguments below. Only the four layout functions
+take no arguments. All grants are byte addresses split low first. Use `G = lo, hi, room`
+for a byte capacity and `B = lo, hi, length, room` for a counted input. Addresses can
+be unaligned. Names, log and source bytes have no terminator on input. Lengths count
+bytes. The compiler producer must use one-byte identifiers and diagnostics for the JS
+lengths to agree. Do not retain a grant across calls.
+
+The GL shader and program calls use one namespace per share group. A delete marks
+the object until its last attachment or current context goes away. Destroying a context
+drops that use. The directory has 40 shader/program slots in total. Each allows 16
+attachments, 32 pending location bindings of up to 112 bytes, a 2048-byte log and
+32768 bytes of source or link data. Capacity refusal leaves the object intact.
+
+1. Use glCreateShader(stage), glCreateProgram(), glAttachShader and glDetachShader
+   with GL argument order. `glShaderSource(shader, count, G)` reads up to 64 u32
+   byte lengths followed by all strings in order. A source change preserves the last
+   compilation until the next compile. BindAttribLocation takes program, location,
+   B. BindFragDataLocationIndexed adds the output index before B. Bindings affect the
+   next link. Explicit shader layouts take precedence.
+2. `programRevision(name)` identifies a compiler request. `programInputs(name, G)`
+   returns bytes written or minus the required byte count on short room. The five
+   header words are object serial, revision, GL shader type (zero for a program),
+   string or attachment count and binding count. A shader has the ShaderSource payload.
+   A program has five words per attachment in order (name, serial, type, compilation
+   serial, external artifact), then each request (interface, location, output index,
+   name length and the name bytes, no padding).
+3. `glCompileShader(shader, revision, artifact, logB)` consumes the result. Artifact
+   zero means failure. Recompiling invalidates every attached program's outstanding
+   request. `glLinkProgram(program, revision, linkB, logB)` accepts a complete record
+   or zero link bytes for failure. Missing compilations produce the GL log in attachment
+   order. Every accepted reply consumes the revision. The compiler owns its artifact
+   numbers and must keep the corresponding code available for every recorded use.
+4. `programIdentity(name, field)` selects object serial (0), last compilation or
+   successful executable serial (1), or shader artifact or program uniform version
+   (2). Serials and compiler handles are independent of reusable public names.
+   `programExport(program, G)` copies the last successful record including current
+   uniform words and block bindings. The returned size is in bytes.
+5. For a one-stage separable program get `programTicket()` and use it as the record
+   revision. `glCreateShaderProgramv(stage, count, sourceG, ticket, linkB, logB)` takes
+   ShaderSource packing and the concatenated compilation and link log. Keep the input
+   fixed through the call. A zero-length link still creates a queryable failed program.
+   The temporary shader occupies the first free name only during creation.
+
+The compiler returns little-endian u32 words. `programLayout()` gives 0x474c4c01.
+`programHeaderWords()` gives 18 and `programResourceWords()` gives 20. The header,
+resource rows, initial store words and packed names follow each other without padding.
+All missing indices and locations use 0xffffffff. Stage bits from least significant
+are vertex, tessellation control, tessellation evaluation, geometry, fragment, compute.
+
+| Words | Header | Resource row |
+| --- | --- | --- |
+| 0–2 | Layout, total bytes, request revision | GL interface, absolute byte offset in record, name bytes |
+| 3–4 | Nonzero compiler artifact, stages | GL type, array size or holder bytes (feedback stride) |
+| 5–6 | Resource count, store word count | Location, referenced stages |
+| 7–9 | Compute local size xyz | Block index, member byte offset, array stride |
+| 10–12 | Geometry maximum vertices, input and output | Matrix stride, row major, counter buffer index |
+| 13 | Control vertices plus separate feedback bit 16 | Binding, vertex semantic, output index or feedback buffer |
+| 14 | Tessellation mode | Store word offset, block array element or explicit location bit |
+| 15–17 | Spacing, order, point mode | Top array size, top stride, reserved zero |
+| 18–19 | | Per patch, location component |
+
+Use the compiler's order within each interface. The packet allows 256 rows and 4096
+store words, subject to the total byte limit. Counts, spans, store partition, references,
+stage membership, requested bindings, vertex slots and opaque units are checked before
+installation. The compiler remains responsible for language and interstage validity,
+names and types of declarations, block packing and the truth of explicit layout flags.
+Ordinary vertex inputs use their GL location as semantic index. Compatibility inputs
+use 0 for position, 2 for normal, 3 and 4 for colours, 5 for fog and 8–15 for texture
+coordinates. Their queried location stays -1. The VAO slot can differ from this index.
+
+#### Results, writes and relinks
+
+- glGetShaderiv, glGetProgramiv, ARB object parameters, indexed block, atomic and
+  interface queries append G and return component counts. glGetAttachedShaders takes
+  program, maximum names and G. String getters take maximum bytes and G after their
+  keys and return the copied length excluding NUL. A zero maximum copies no string.
+  ActiveAttrib, ActiveUniform and TransformFeedbackVarying prefix the string with
+  copied length, element count and GL type, and return total bytes including the header.
+- Location and single resource index lookups take B after their keys and return the
+  result plus one. Zero means absent. glGetUniformIndices takes program, count, packed
+  names as for ShaderSource, then output G and writes actual GL indices. For
+  glGetActiveUniformsiv use program, count, index G, pname, output G. For
+  glGetProgramResourceiv use program, interface, index, property count, property G,
+  maximum result words and output G. Lists of active variables expand before truncation.
+- Use the GL suffixes of glUniform and glProgramUniform (named calls prepend program).
+  Vectors take location, count, G. Matrices insert transpose before G. Scalar calls
+  take values directly. Float, double, signed and unsigned reads take program, location,
+  G. Getn adds the byte limit before G. The store uses one word per component, including
+  double values narrowed to f32 as in the JS executable. Typed float vectors copy exact
+  bits. A changed call advances the version once. Counts clip at the last array element
+  after validating the full input, including unused sampler or image units.
+- A link attempt clears validation. A failed link preserves the executable for current
+  users, legacy active queries and ordinary uniform writes. New use, named writes and
+  location reads require link success. Modern interface counts drop to zero. A successful
+  link installs fresh values, bindings, locations and identity in all sharing contexts.
+  glValidateProgram checks the link and conflicts of sampler dimensions and shadow types.
+  glGetProgramBinary and glProgramBinary give the reference's format refusals.
+
+#### Resources and snapshots
+
+The program table also exports glBufferStorage(target, size, G, flags),
+glCopyBufferSubData(read, write, readLo, readHi, writeLo, writeHi, size),
+glGetBufferParameterivARB, glGetBufferParameteri64v, glBindImageTexture and the
+sampler parameter calls. TexParameterIiv, TexParameterIuiv and their getters take
+target, pname, G and preserve integer border colours. Buffer and sampler queries
+append G. Use the existing pixel
+table for subdata and texture storage. Pending device data stops CPU reads. In-use
+buffer stores are renamed before writes. An immutable store requires DYNAMIC_STORAGE_BIT
+for BufferSubData. Buffer copies check both extents and forbid overlapping self copies.
+Live image and texture-buffer names resolve again on capture, as in JS. Indexed buffer
+bindings retain the serial check. Peer sampler bindings retain their deleted object.
+
+Pass first vertex, vertex count and instance count to `programSnapshotBytes` for
+the exact size, `programPending` for the first missing store token or zero, and
+`programSnapshot` with a final G for the record. No current program returns zero.
+On -16 use pixelSupply on the indicated token and retry. A complete preflight precedes
+writing or taking any holds. A pending token can precede a later invalid binding.
+
+- `programSnapshotLayout()` gives 0x474c5301. The 16 words are layout, total bytes,
+  program name, object serial, executable serial, uniform version, byte offsets of
+  the exported link, Server, current ImmediateState, current matrices and rows, row
+  count, first, count, instances and bytes per store descriptor. The three state copies
+  are internal to this build. No live context or program pointer is needed.
+- Each row starts with 20 words. Words 0–9 give row bytes, resource row number, element
+  or vertex slot offset, resolved unit or point, name, serial, byte offset, length,
+  settings bytes and store count. Word 19 marks an explicit range. Vertex words 10–18
+  give enable, type, size, step, flags, divisor, binding, relative offset and VAO slot.
+  Texture words 10–16 give target, level, layered, layer, access, format and sampler
+  serial. They precede two Sampling copies (texture then sampler). Buffer texture rows
+  identify the texture, with its backing owner in the descriptor.
+- Each descriptor gives token, bytes, key, target, internal format, border, width,
+  height, depth, owner low and high and arena byte offset. Resolve the token through
+  pixelInfo. Release **once per descriptor** with pixelRelease, including repeated
+  tokens. Keep the output record and arena alive through consumption. No draw or
+  dispatch is issued. Deleting, replacing or relinking after capture cannot edit it.
+
 ## Implemented
 
 - All 468 records of the initial state table, version and profile queries, live matrix
@@ -473,11 +616,10 @@ Capacity exhaustion or fragmentation returns -13. No compaction can move a reade
 - Converting nonfinite values to integer64. The JS export throws RangeError before its
   guest write. Rust refuses the whole query as unsupported, including mixed vectors.
 - WGL handle selection, current-thread checks, last-error mapping, runtime reporting,
-  scene and resource snapshots, command-ring publication, renderer replay and GPU submission.
+  complete scene and framebuffer snapshots, command-ring publication, replay and GPU submission.
   The immediate record can be assembled without a drawable. It carries no draw state.
 - Explicit compressed block uploads, block subimages, compression, decoding and block
-  readback, compressed immutable storage, texture views, multisample storage, image
-  units, sampler object parameters, integer border-colour variants, texture environments
+  readback, compressed immutable storage, texture views, multisample storage, texture environments
   and generation planes. No CopyImageSubData, DrawPixels, CopyPixels, bitmap, raster
   position, accumulation, renderbuffer pixels, framebuffer clears, blits or resolves.
 - Device synchronisation, draw snapshots, dirty rectangles and automatic discovery of
@@ -487,12 +629,27 @@ Capacity exhaustion or fragmentation returns -13. No compaction can move a reade
 - Recording image payloads, pixel maps and vector texture setters in display lists.
   No colour-index bitmap path, stencil transfer or index shift during conversion.
   Depth scale and bias are query state. More pixel differences are listed below.
-- Program phase needs shader and program namespaces, ARB programs, compilation and linking,
-  uniforms, attribute locations and shader inputs, blocks, pipelines, transform feedback,
-  draw validation and program snapshots. Generic current values and vertex formats alone
-  do not execute a shader.
-- Immutable buffer storage, mapping, buffer copies, DrawArrays, DrawElements, buffer-backed
-  ArrayElement (returns -3), discontiguous grants, instanced and indirect draws, remaining DSA forms
+- No runtime compiler adapter or artifact cache lifetime protocol. The gate encodes actual
+  JS compiler results. No changes to shader-language or the renderer. No SPIR-V, assembly
+  ARB programs, subroutine interfaces, separate program pipelines,
+  transform feedback configuration, capture or execution, compute dispatch or barriers.
+  Geometry, tessellation and feedback fields can carry reflection supplied by a producer.
+  They have no end-to-end gate here. No per-version entry filtering or WGL/DLL marshalling
+  for the new calls. The gate uses desktop 4.6 compatibility.
+- Arrays use flattened compiler leaf paths, one trailing array index and consecutive
+  locations. No nested array type, explicit uniform location gaps or aggregate writes.
+  Attribute arrays with an array GL type are unsupported. Matrices have 2–4 columns and
+  rows, consecutive column slots (two slots for long columns of 3 or 4 doubles) and a
+  column-major default store. No independent f64 storage, automatic block repacking or
+  generated per-draw built-in matrices. No Unicode or embedded NUL translation at the ABI.
+- No list opcodes for UseProgram, ordinary uniform writes or UniformBlockBinding. They
+  refuse compilation with -3. Sampler setters execute immediately during compilation.
+  No active feedback interlocks. Program records
+  cover nonindexed ranges with resident buffer attributes or current values. No client
+  array capture, base instance, index scanning, multisample sampling, device format or
+  completeness checks, hazard tracking, automatic token release or GPU writeback.
+- Buffer mapping, DrawArrays, DrawElements, discontiguous grants, instanced and indirect
+  draws, remaining DSA forms
   and EXT aliases. Guest address translation and lifetime belong to the caller. Pointer
   queries give the translated address. Multibind row packing needs a guest-side producer.
 - Applying lighting and colour material, evaluators, derived draw matrices,
@@ -532,7 +689,7 @@ Capacity exhaustion or fragmentation returns -13. No compaction can move a reade
 ## Gate
 
 Central runner only. Regenerate glContext for both widths with rustc 1.100.1 before
-running the seven integration files with the installed Cellar. Run one test at a time
+running the eight integration files with the installed Cellar. Run one test at a time
 across both machines, outside measurements. The VM lock alone cannot coordinate hosts.
 
 ```sh
@@ -615,3 +772,39 @@ Each of these independent wave 5 mutations requires new bytes.
    2^64 should change from zero to 0xffffffff.
 4. Remove `&& !value.is_nan()` from the flag in `pixel_store`. PACK_SWAP_BYTES should
    incorrectly read back as one after a NaN argument.
+
+### Wave 6 gate
+
+`programs.itest.js` is separate from the previous gates. Use the same preload and
+one-at-a-time runner above. Wave 6 changes are source only. The generated module still
+needs regeneration and both widths need central verification. No GPU or new dependency
+is required. Keep the existing no-data, no-stack, no-indirect-call wasm checks enabled.
+
+Eight seeded runs per width share programs between two actual contexts and use
+`compileShader` and `linkProgram` from the reference as the independent producer.
+`programs.fixture.js` encodes their public results for the test only. The gate checks
+errors in order, source boundaries, stale requests, malformed rows, corrupted resident
+metadata, aliased and short grants, active and absent names, reflected properties,
+uniform stores and versions. Refused transactions compare both states, the directory,
+the arena and guarded guest bytes twice. Memory64 uses reached addresses above 4 GiB
+with a distinct low-word guard. Targeted cases cover failed compilation and interface
+links, relink recovery, a third isolated context, conventional semantics, signed zero
+and NaN payloads, doubles, storage blocks, atomic counters, image and sampler units,
+pending bytes, duplicate store holds, deletion, name reuse and release after teardown.
+
+The compiler lifetime case fills all 32 pending bindings and replaces the final
+output while an input has the same spelling. A failed compilation invalidates two
+outstanding link requests. The peer checks the attachment bytes with an exact grant.
+An in-use program then fails relink, receives a uniform write and supplies a snapshot
+of its last successful executable. The record must survive reuse of both public names
+and destruction of both contexts. Old replies to the reused names must return -17.
+The gate also retries invalid high address words and a compile log crossing one byte
+into the peer context before accepting the real compiler log.
+
+Two independent mutations to check after regenerating both widths each time
+
+1. In `write_uniform` replace the transposed source index by `k`. The deterministic
+   second mat2x3 should read back 1, 3, 5, 2, 4, 6. The mutation keeps 1 through 6.
+2. In the final hold loop of `capture_program` increment only when held is zero.
+   The same buffer supplies a vertex array and a uniform block. The gate expects two
+   holds for its pending-then-supplied generation before the first replacement.
