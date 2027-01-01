@@ -30,7 +30,8 @@ async function brought(rust, api, { pointerSize = 4, fails = false, shaders = fa
     const linking = linkedGraphics(await lendingOver(1 << 20));
     /** @type {string[]} */
     const loaded = [];
-    const parts = Object.fromEntries(['opengl', 'd3d7', 'd3d8', 'd3d9'].map(name=>[name, async()=>{
+    const names = ['opengl', 'd3d7', 'd3d8', 'd3d9', 'd3d10'];
+    const parts = Object.fromEntries(names.map(name=>[name, async()=>{
         loaded.push(name);
         if (fails)
         {
@@ -81,6 +82,23 @@ test('one that says no, or names another, has none of it', async()=>{
     assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
     assert.deepEqual(await brought('direct3d9', 'opengl'), { loaded: [], said: [] });
     assert.deepEqual(await brought('direct3d9', 'd3d8'), { loaded: [], said: [] });
+});
+
+test('Direct3D 10 and 11 are in Rust only where they are asked for, at either width', async()=>{
+    for (const pointerSize of [4, 8])
+    {
+        for (const rust of /** @type {const} */ ([undefined, false, 'direct3d', 'direct3d9']))
+        {
+            assert.deepEqual(await brought(rust, 'd3d10', { pointerSize }),
+                { loaded: [], said: [] }, `${rust}`);
+        }
+        for (const rust of /** @type {const} */ ([true, 'direct3d10']))
+        {
+            assert.deepEqual(await brought(rust, 'd3d10', { pointerSize }),
+                { loaded: ['d3d10'], said: [] });
+        }
+    }
+    assert.deepEqual(await brought('direct3d10', 'd3d9'), { loaded: [], said: [] });
 });
 
 test('asked for, it is loaded once, as a library is brought', async()=>{

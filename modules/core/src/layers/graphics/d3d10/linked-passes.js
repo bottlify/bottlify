@@ -11,7 +11,7 @@
  */
 
 import { SYSTEM_VALUE } from './dxbc.js';
-import { STAGE, VERTEX_PATCH_BINDING, linkVertexPatches } from './wgsl.js';
+import { STAGE, VERTEX_PATCH_BINDING } from './wgsl.js';
 
 /**
  * What was linked of three objects, kept no longer than any of them lives.
@@ -73,6 +73,7 @@ const VERTEX_PATCH_ENTRIES = [
  * asked, `placeholder` is a storage buffer of zeros for one not bound.
  *
  * @typedef {ComputePipelines & PassReads & { backend: any, BufferUsage: any,
+ *     shaders: import('../d3d10-core/shaders.mjs').Shaders,
  *     records: import('./draw-records.js').DrawRecords, lose: (detail: string) => void,
  *     diverge?: (detail: string) => void, idOf: (object: any) => number }} PassServices
  */
@@ -151,8 +152,8 @@ export function createVertexPasses(services, { key: prefix, label }){
         {
             return layout;
         }
-        const { code, entries, unsupported } = linkVertexPatches(vs, next.inputs, next.registers,
-            layout.buffers);
+        const { code, entries, unsupported } = services.shaders.linkVertexPatches(vs, next.inputs,
+            next.registers, layout.buffers);
         const key = `${prefix}:${idOf(vertexShader)}|${idOf(next.shader)}|${next.vertices}|`
             + `${idOf(inputLayout)}|`
             + `${layout.buffers.map(buffer=>`${buffer.stepMode}:${buffer.arrayStride}`)}`;
