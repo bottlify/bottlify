@@ -41,7 +41,8 @@ in order, by one thread: they fit a readback or a query, not a frame.
    records, our slots, draws passed over but for what a draw by pointer unbinds, stopping at one it refuses.
    Without it nothing is won.
 2. **Room for a game.** 4,096 objects for all devices, and 512 KB of shaders and declarations, both fixed.
-   Call of Duty 4's count is not measured; a program past either is refused. The rooms have to grow.
+   Call of Duty 4 made 841 textures and 675 pixel shaders in 125 s of play, on one thread of two; how many
+   live at once is not measured. A program past either is refused. The rooms have to grow.
 3. **One count of references.** The crate keeps its own. The guest's AddRef and Release count in words of
    the guest's (`createCountCells`). Two owners would part: it has to count in those words, and
    [can](#one-count-of-references).
@@ -93,6 +94,26 @@ word, so every crossing of zero is the host's. Three things are theirs, and the 
 The pages with the counts are held in the RAM (`placedRun`), as a ring's are: 512 objects a page. What would
 refute it: a crossing of zero in the guest for an object with no owner, or a count the host stores rather
 than exchanges. Both are to be looked for by the gate, with a second executor taking references meanwhile.
+
+## What another thread of the program waits for
+
+Call of Duty 4, its second executor waiting for the engine's thread, 125 s (the stand's count of
+2027-01-01, times and milliseconds): UpdateTexture 1,813 and 1,064; a texture's LockRect 6,065 and 340,
+UnlockRect 6,067 and 227; CreateTexture 841 and 305; a vertex buffer's Lock 184 and 265, Unlock 661 and 282;
+an index buffer's Lock 385 and 215; CreatePixelShader 675 and 158. 2.9 s of the 16.8 it waited in all.
+
+So the form has to let that thread answer some of it, where it stands:
+
+- **What a lock asks is a word, not a call.** Whether a level is locked, its range and where its bytes lie are
+  words of the row that guest code may read and change under the device's lock (`SHADOW.HELD`), as a buffer's
+  block is today (`seam/routines/locks.js`). The crate finds there what was done and keeps no second state of
+  it. A level in system memory asks the GPU nothing, so its lock can always be answered so.
+- **UpdateTexture is a record of the ring**: both pointers, with the dirty rectangles taken out of the source
+  as it is written. Its bytes are read later, so a lock of the source that may write waits for `READ` to pass
+  the record, or has them copied: the rule of a buffer, for a texture.
+- **Creating** needs a row and memory. It stays the engine's until rows are handed out ahead.
+
+Direct3D 9 refuses a program little here that is not known from the row: the same checks as a draw's.
 
 ## The table by pointer
 
