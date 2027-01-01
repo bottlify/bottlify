@@ -588,7 +588,10 @@ const RUNS_KEPT_HALVINGS = 128;
 const READ_AGAIN = 512;
 /** Instructions retired between two looks at it. */
 const READ_LOOKED = 2 ** 27;
-/** After so many of them the counts of hot starts are halved, however little was interpreted. */
+/** After so many of them the counts of hot starts are halved, however little was interpreted. It is
+ * the machine's time and no number of frames, which nothing here knows: some 9 s at 500 million a
+ * second, so what a start is to be met in is every second frame at 10 a second and every eighth at
+ * 30. Under 4 frames a second a start of every frame may stay interpreted. */
 const LOOKS_HALVE = 32;
 
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
