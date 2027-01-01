@@ -23,14 +23,15 @@ import {
     BLOCKS, tableViews,
     ARENA_STEP, RINGS_STEP, ARENA_UNIT,
 } from './output/table.js';
-import { mixBlock, mixSlot, playedIn } from './output/sound.fixture.js';
+import { mixBlock, mixSlot, playedIn, roomIn, soundRun } from './output/sound.fixture.js';
 import {
     WAVEFORMATEX, DSBUFFERDESC, DS_OK, IID_IDirectSoundNotify,
 } from './dsound/seam.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { createMemory } from '@bottlify/cellar';
 import { testWin32 } from './win32.fixture.js';
-import { LAYER3_STATE_BYTES, decodeLayer3Frame } from './asi/layer3.js';
+import { decodeLayer3Frame } from './asi/layer3.fixture.js';
+import { LAYER3_STATE_BYTES } from './asi/layer3.js';
 import { makeStream } from './asi/layer3-frames.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
 import { copyOf } from '../../system/seqlock-copy.js';
@@ -863,7 +864,8 @@ test('the MP3 codec\'s region lies whole in one frame of the program\'s heap, so
         codec = made;
     };
     const f = fixture();
-    const bytes = new Uint8Array(0x100000);
+    // The decoder works in the run's memory, where a program's is.
+    const bytes = roomIn(0x100000);
     const frameOf = (/** @type {number} */ at)=>Math.floor(at / 0x10000);
     const memory = { ...f.memory,
         // As a space's: frames apart are answered with a copy of them joined.
@@ -872,7 +874,7 @@ test('the MP3 codec\'s region lies whole in one frame of the program\'s heap, so
                 : bytes.subarray(at, at + length)),
         writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
             bytes.set(data, at) };
-    await audioModule.create({ ...f.config }, {
+    await audioModule.create({ ...f.config, run: soundRun }, {
         requireApi: (/** @type {string} */ name)=>({
             bridge: { callGuest: async()=>0 }, win32, memory,
         })[name],

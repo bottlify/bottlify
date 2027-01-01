@@ -1,6 +1,8 @@
 {
  "engine": [
+  "core/src/layers/audio/asi/layer3-numbers.js",
   "core/src/layers/audio/asi/layer3-tables.js",
+  "core/src/layers/audio/asi/layer3.bytes.js",
   "core/src/layers/audio/asi/layer3.js",
   "core/src/layers/audio/asi/mp3.js",
   "core/src/layers/audio/asi/mp3acm.js",
@@ -640,7 +642,9 @@
   "core/src/layers/win32/wsock32/transport.js"
  ],
  "process": [
+  "core/src/layers/audio/asi/layer3-numbers.js",
   "core/src/layers/audio/asi/layer3-tables.js",
+  "core/src/layers/audio/asi/layer3.bytes.js",
   "core/src/layers/audio/asi/layer3.js",
   "core/src/layers/audio/asi/mp3.js",
   "core/src/layers/audio/asi/mp3acm.js",

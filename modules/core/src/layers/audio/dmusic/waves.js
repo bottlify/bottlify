@@ -8,7 +8,7 @@ import { bufferReaching } from '@bottlify/cellar';
 import { GuestSpan, putBytes } from '../../../system/byte-source.js';
 import { ByteRange } from '../../../system/byte-range.js';
 import { splitFrames } from '../asi/mp3.js';
-import { decodeLayer3Frame, LAYER3_STATE_BYTES } from '../asi/layer3.js';
+import { LAYER3_STATE_BYTES } from '../asi/layer3.js';
 import { parseWave } from './riff.js';
 
 /** @typedef {import('@bottlify/cellar').MemoryHandle} Run */
@@ -58,9 +58,10 @@ export class Wave {
  * Only live allocations are listed, for exit without COM Release.
  */
 export class WaveStore {
-    /** @param {Run | undefined} run */
-    constructor(run){
+    /** @param {Run | undefined} run @param {import('../asi/layer3.js').DecodeLayer3} decode */
+    constructor(run, decode){
         this.run = run;
+        this.decode = decode;
         /** @type {Wave | null} */
         this.first = null;
         this.bytes = 0;
@@ -153,7 +154,7 @@ export class WaveStore {
                             putBytes(frame, 0, data, offset, header.length);
                         }
                         const into = pcm.subarray(cursor, cursor + count);
-                        if (!decodeLayer3Frame(state, frame, into))
+                        if (!this.decode(state, frame, 0, header.length, into))
                         {
                             into.fill(0);
                             report('a frame of a wave decoded as silence');

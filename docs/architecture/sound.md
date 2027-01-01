@@ -149,11 +149,11 @@ flowchart TB
   host, so its wakes follow the device and not the guest's clock.
 - **MP3 for Miles.** In place of the program's own `Mp3dec.asi`, our provider runs, attached through
   `mss32.dll`'s `RIB` entry points; the same decoder is the ACM's MPEG Layer-3 codec. Decoding is
-  our own layer III decoder (`audio/asi/layer3.js`, from ISO/IEC 11172-3 and 13818-3), in place:
-  frames are read where the program's fetch callback or source buffer put them, and samples written
-  into the program's buffer. A stream holds one 32 KiB region of guest memory - a frame's samples,
+  our own layer III decoder in Rust (`audio/asi/layer3-rust/lib.rs`, from ISO/IEC 11172-3 and
+  13818-3), a module of 22 KB over the run's memory, held to the JavaScript it replaced sample for
+  sample (`layer3.itest.js`). A stream holds one 32 KiB region of guest memory - a frame's samples,
   the decoder's state (bit reservoir, IMDCT overlap, synthesis buffer) and an input window - and
-  nothing outside it. A seek starts decoding over at the byte named, its first frame silent where it
+  the numbers every stream decodes by lie once in the run, 110 KB, from the first frame on. A seek starts decoding over at the byte named, its first frame silent where it
   reaches back before it; a frame decoded as silence is a loss.
 - **Limits.** With no free slot, or no room for its copy in the arena (a span lies in the smallest
   block of a power of two that holds it), a buffer plays through a

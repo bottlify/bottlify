@@ -30,7 +30,7 @@
  "modules/core/src/host/screen.js": 1,
  "modules/core/src/host/serve.js": 6,
  "modules/core/src/host/speaker.js": 2,
- "modules/core/src/layers/audio/asi/layer3.js": 2,
+ "modules/core/src/layers/audio/asi/layer3.js": 1,
  "modules/core/src/layers/audio/asi/mp3.js": 1,
  "modules/core/src/layers/audio/asi/mp3acm.js": 1,
  "modules/core/src/layers/audio/asi/provider.js": 4,
