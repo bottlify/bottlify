@@ -34,7 +34,7 @@ import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
 import { COMPILED as FILE_CODE } from './file-guest.calls.js';
-import { placeCompiled } from '../../../system/guest-code.js';
+import { createCodeOverHandles } from './handle-table.js';
 import {
     FILE_IMPLIED, SYNCHRONIZE, allows, asksMaximum, fileRights, mappedAccess, openedRights,
 } from './access.js';
@@ -4223,33 +4223,10 @@ export function createFileFunctions(host){
         });
     };
 
-    /** Where each of the guest's own routines went, once bound. @type {Map<string, number>} */
-    const placedRoutines = new Map();
-    /**
-     * An export's guest code (`file-guest.js`), placed once; its trap alone where the guest
-     * reads no file by itself.
-     *
-     * @param {keyof typeof FILE_CODE} name
-     */
-    const inGuest = name=>({ // cold: once an export
-        guestLong: true,
-        guest: (/** @type {import('./sync.js').GuestBuilder} */ builder)=>{
-            const already = placedRoutines.get(name);
-            if (already !== undefined)
-            {
-                return already;
-            }
-            const trap = builder.register(`KERNEL32.dll!${name}`, // cold: once an export
-                { .../** @type {any} */ (table)[name], guest: undefined });
-            const words = host.fileRows && host.allocateCode ? host.handleTable?.() ?? null : null;
-            const at = words === null ? trap : placeCompiled(
-                FILE_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
-                { allocateCode: /** @type {any} */ (host).allocateCode, guest },
-                { HANDLE_WORDS: words });
-            placedRoutines.set(name, at);
-            return at;
-        },
-    });
+    /** An export's guest code (`file-guest.js`), where the guest reads files by itself. */
+    const inGuest = createCodeOverHandles(FILE_CODE, ()=>table, { guest,
+        pointerSize: host.pointerSize, allocateCode: host.allocateCode,
+        handleTable: host.fileRows ? host.handleTable : undefined });
 
     /** Where a ReadFile's bytes go, none being read: kept for the next.
      * @type {ReturnType<typeof guestTarget> | null} */

@@ -1688,6 +1688,9 @@ export function createWin32Module(){
                 setLastErrorFor: setErrorOn,
                 currentThread: callerThread,
                 park: ()=>bridge.park(),
+                allocate: bytes=>heap.allocate(bytes),
+                allocateCode: bytes=>heap.allocateCode(bytes),
+                handleTable,
                 // A stale or mistyped hEvent is the program's mistake and not ours
                 // to fault on: resolving throws, and a completion should not stop
                 // the machine over the half of itself nobody is waiting on.
@@ -8013,6 +8016,9 @@ export function createWin32Module(){
                  * wait long enough to be a completion somebody forgot to post.
                  */
                 ioCompletionWaits: ()=>ports.snapshot(),
+                /** Dequeues of completion ports the host answered: how many took a packet,
+                 * were told there is none, or waited. */
+                ioDequeues: ()=>ports.dequeued(),
 
                 /**
                  * What every open wave device is doing.
@@ -8403,6 +8409,9 @@ export function createWin32Module(){
                     },
                     get heapHanded(){
                         return current ? current.heapHanded() : null;
+                    },
+                    get ioDequeues(){
+                        return current ? current.ioDequeues() : null;
                     },
                     get crtHanded(){
                         return current ? current.crtHanded() : null;
