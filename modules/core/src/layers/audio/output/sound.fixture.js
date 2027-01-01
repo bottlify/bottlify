@@ -10,7 +10,7 @@
  * the run's.
  */
 
-import { createMemory } from '@bottlify/cellar';
+import { bufferReaching, createMemory } from '@bottlify/cellar';
 import { copyOf } from '../../../system/seqlock-copy.js';
 import {
     ARENA_UNIT, BASE, LENGTH, MOST_FRAMES, STATES_HEAD, STATE_BYTES, deviceBytes, ringIn,
@@ -59,6 +59,12 @@ export function soundMemory(){
     };
     out.push(once);
     return { ...made, release: once };
+}
+
+/** `bytes` of a run's memory, zeros, for what a test has there. @param {number} bytes */
+export function roomIn(bytes, run = soundRun){
+    const at = run.place(bytes);
+    return new Uint8Array(bufferReaching(run.memory, at + bytes), at, bytes).fill(0);
 }
 
 /** A run's one device, its room placed in it. @type {WeakMap<object, ReturnType<typeof createDevice>>} */

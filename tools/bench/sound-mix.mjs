@@ -7,7 +7,8 @@
 /**
  * What a block of sound costs the audio thread: so many DirectSound voices, looping, mixed by
  * the device the package ships, in Rust, and by its reference in JavaScript, in node. The first
- * block is of a device just made, as the AudioWorklet's is.
+ * block is of a device just made, as the AudioWorklet's is. And what a frame of an MP3 costs the
+ * engine's thread, by both decoders: a seeded one with every line coded, more than music has.
  *
  *     node tools/bench/sound-mix.mjs [--runs 9] [--blocks 1000]
  */
@@ -16,8 +17,13 @@ import { cpus } from 'node:os';
 import { createMixer } from '../../modules/core/src/layers/audio/output/mixer.js';
 import { mixBlock, playedTable }
     from '../../modules/core/src/layers/audio/output/mix.fixture.js';
-import { playedIn, soundMemory, soundRun }
+import { playedIn, roomIn, soundMemory, soundRun }
     from '../../modules/core/src/layers/audio/output/sound.fixture.js';
+import { frameConfigurations, makeStream }
+    from '../../modules/core/src/layers/audio/asi/layer3-frames.fixture.js';
+import { decodeLayer3 } from '../../modules/core/src/layers/audio/asi/layer3.fixture.js';
+import { LAYER3_STATE_BYTES, createLayer3 }
+    from '../../modules/core/src/layers/audio/asi/layer3.js';
 import { commitHere } from '../lib/commit.mjs';
 import { isMain, number } from '../lib/common.mjs';
 
@@ -85,6 +91,29 @@ export function compareMixing(options){
     });
 }
 
+/**
+ * Microseconds a frame of 44.1 kHz stereo takes both decoders.
+ *
+ * @param {{ runs: number, blocks: number }} options
+ */
+export function compareDecoding({ runs, blocks }){
+    const configuration = frameConfigurations().find(({ version, rate, mode, kind })=>
+        version === 3 && rate === 0 && mode === 0 && kind === 'long');
+    const frames = makeStream(/** @type {any} */ (configuration), 1, 20).map(({ frame })=>frame);
+    const room = roomIn(1152 * 4);
+    const pcm = new Int16Array(room.buffer, room.byteOffset, 1152 * 2);
+    /** @param {import('../../modules/core/src/layers/audio/asi/layer3.js').DecodeLayer3} decode */
+    const of = decode=>{
+        const state = roomIn(LAYER3_STATE_BYTES);
+        let next = 0;
+        return measure(()=>{
+            const frame = frames[next++ % frames.length];
+            decode(state, frame, 0, frame.length, pcm);
+        }, { runs, blocks: Math.ceil(blocks / 5) });
+    };
+    return { rust: of(createLayer3(()=>soundRun).decode), js: of(decodeLayer3) };
+}
+
 if (isMain(import.meta.url))
 {
     const options = { runs: number(process.argv, '--runs', 9),
@@ -98,4 +127,7 @@ if (isMain(import.meta.url))
         console.log(`${String(voices).padStart(3)} voices, ${sampleRate} Hz, ${channels} ch:`
             + `  Rust ${shown(rust)};  JavaScript ${shown(js)}`);
     }
+    const { rust, js } = compareDecoding(options);
+    console.log(`an MP3 frame of 26122 us, 44100 Hz, 2 ch:  Rust ${shown(rust)};  JavaScript ${
+        shown(js)}`);
 }

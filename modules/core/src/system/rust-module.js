@@ -5,6 +5,15 @@
  */
 
 /**
+ * Our modules in Rust as a thread takes them up.
+ *
+ * cold: a module once a thread
+ */
+
+/** What a module imports that asks for the memory alone. @type {Record<string, () => void>} */
+const NOTHING_MORE = Object.freeze({});
+
+/**
  * A module of ours in Rust (`build-rust-bytes.mjs`) over the run's memory: of its two builds, the
  * one whose addresses are as wide as the memory's.
  *
@@ -13,7 +22,7 @@
  * @param {Record<string, () => void>} [more]  functions it imports beside
  * @returns {WebAssembly.Exports}
  */
-export function rustModule(memory, narrow, wide, more = {}){
+export function rustModule(memory, narrow, wide, more = NOTHING_MORE){
     // Where its statics and its table would be, had it any: a number of the memory's width.
     /** @type {[Uint8Array, any][]} */
     const builds = [[narrow, 0], [wide, 0n]];
