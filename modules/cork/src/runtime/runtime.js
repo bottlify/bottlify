@@ -40,7 +40,6 @@ import { baseState, join } from './state.js';
 import { seedRecords } from './cache.js';
 import { createDiagnostics } from './diagnostics.js';
 import { createEntered } from './entered.js';
-import { createMetCode } from './met-code.js';
 import { createKnownCode } from './known-code.js';
 import { createMadeLog } from './made-log.js';
 import { createVariants } from './variants.js';
@@ -105,6 +104,20 @@ const toldSummary = region=>/** @type {import('./standing-region.js').RegionSumm
     region.summary);
 /** @param {SummedRegion} region */
 const toldX87 = region=>hasX87(toldSummary(region));
+
+/** So many milliseconds from now. Loaded for a run under observation alone.
+ * @param {import('./state.js').State} rt @param {number} ms
+ * @param {(...pages: number[]) => void} configure */
+function countLater(rt, ms, configure){
+    // cold: once a run
+    const later = setTimeout(async()=>{
+        // cold: once a run
+        const { countMetCode } = await import('./met-code.js');
+        // The program may be over by now.
+        rt.metCode = rt.metCode === null ? countMetCode(rt, configure) : undefined;
+    }, ms);
+    /** @type {any} */ (later).unref?.();
+}
 
 /**
  * @param {OwnEmitter} emitter
@@ -208,8 +221,7 @@ export function createRuntimeBy(emitter, env){
     join(rt, createPublish(rt, env.onPublished));
     join(rt, createRelink(rt));
     const knownCode = createKnownCode(rt);
-    const metCode = createMetCode(rt);
-    join(rt, { knownCode, metCode });
+    join(rt, { knownCode, metCode: null });
     for (let n = 0; n < settings.translators; n++)
     {
         openTranslator();
@@ -928,7 +940,8 @@ export function createRuntimeBy(emitter, env){
             met.release();
             exitTargets.release();
             knownCode.release();
-            metCode.release();
+            rt.metCode?.release();
+            rt.metCode = undefined;
             rt.facts.release();
             rt.releaseClaims();
             if (workspaceOf !== undefined)
@@ -1002,8 +1015,10 @@ export function createRuntimeBy(emitter, env){
         noteSlice: stretches?.slice,
         /** What the next run may translate before it is asked for (`known-code.js`). */
         knownCode,
-        /** What is interpreted, counted for a report (`met-code.js`). */
-        metCode,
+        /** What is interpreted is counted for a report with `interpretedBy` (`met-code.js`). */
+        countInterpreted(configure){
+            settings.interpretedBy !== false && countLater(rt, settings.interpretedBy, configure);
+        },
         codeRoom: ()=>settings.codeRoom,
         workMs: ()=>rt.workMs(),
         slicePaced: ()=>rt.regionPace?.wanted() === true,

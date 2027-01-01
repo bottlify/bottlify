@@ -92,7 +92,8 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
-    describeLinks, describeCodeRoom, describeKnownCode, describeMetCode, describeRounds, describeMade,
+    describeLinks, describeCodeRoom, describeKnownCode, describeMetCode, describeRounds,
+    describeMade,
     describeModuleFlow, describeModuleLives, describePageFile, describeRegionPace,
     describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,

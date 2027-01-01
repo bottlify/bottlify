@@ -827,7 +827,7 @@ export function createDiagnostics(state){
             entriesAll: entries.count(),
             entriesKept: entries.kept,
             knownCode: rt.knownCode.figures(),
-            metCode: rt.metCode.report(),
+            metCode: rt.metCode?.report() ?? null,
             // What the hash has room for, three quarters of it live at the most.
             hashSlots: table ? hashSlotsOf(layout) : 0,
             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs

@@ -3888,7 +3888,7 @@ export function createCorkHost(config){
             body && config.keepKnown?.(body);
         });
     knownLater && runtime.knownCode?.heard(knownLater.came);
-    wasmTier?.configureMet && runtime.metCode?.begin(wasmTier.configureMet);
+    wasmTier?.configureMet && runtime.countInterpreted?.(wasmTier.configureMet);
     /** An idle translator returns the same promise. One handler sees its answer.
      * @type {Promise<number> | undefined} */
     let observed;

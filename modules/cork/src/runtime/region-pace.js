@@ -9,8 +9,9 @@
  * one's module was made: code an engine never compiled, having no room for it (JavaScriptCore,
  * past its bound on machine code), is told by a pace several times the rest's, and an old one.
  * Kept while somebody looks: a report asked for has the slices after it timed, `ASKED` of them,
- * and the next says what they were; with `timings` it is the whole run's. `over` begins anew
- * at each look: what a stop of the frames was spent in. A slice is given to the
+ * and the next says what they were; with `timings` it is the whole run's, with `interpretedBy` all
+ * from there on (`keep`): an executor beside the program's thread is often asked but once. `over`
+ * begins anew at each look: what a stop of the frames was spent in. A slice is given to the
  * region it ended in, so the figures are a sample: one that crossed into the host or was
  * interpreted for a tenth or more is in none.
  */
@@ -45,6 +46,12 @@ export function createRegionPace(room = KEPT, always = false){
                 spent.fill(0);
             }
             left = always ? 1 : ASKED;
+        },
+        /** All of it is timed from here on, whoever looks. */
+        keep(){
+            always = true;
+            left = 0;
+            this.ask();
         },
         /**
          * What was timed since the look before, and from here on anew: all of it, and the region

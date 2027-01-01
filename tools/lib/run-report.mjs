@@ -466,18 +466,18 @@ export function describeMetCode(cork){
     const share = (/** @type {number} */ ran)=>`${(100 * ran / Math.max(1, met.ran)).toFixed(1)} %`;
     const why = Object.entries(met.byWhy).sort(([, a], [, b])=>b.ran - a.ran)
         .map(([name, { ran, starts }])=>`${name} ${share(ran)} (${starts} starts)`);
+    const asItRan = Object.entries(met.asItRan).map(([name, ran])=>`${name} ${share(ran)}`);
+    const often = met.often.map((/** @type {any} */ { most, ran, starts })=>
+        `${Number.isFinite(most ?? Infinity) ? `to ${most}` : 'more'} ${share(ran)} (${starts})`);
     return [`interpreted for ${(met.forMs / 1000).toFixed(1)} s: ${(met.ran / 1e6).toFixed(2)} M`
-        + ` instructions in ${met.stretches} stretches, ${met.leftOut} of them from starts there was`
-        + ' no row for',
+        + ` instructions in ${met.stretches} stretches, ${met.leftOut} of them from starts there`
+        + ' was no row for',
     `  why, as it stands now: ${why.join(', ')}`,
-    `  as it ran: ${Object.entries(met.asItRan).map(([name, ran])=>`${name} ${share(ran)}`)
-        .join(', ')}`,
-    `  by how often a start was come to: ${met.often.map((/** @type {any} */ one)=>`${
-        one.most === Infinity || one.most === null ? 'more' : `to ${one.most}`} ${share(one.ran)} (${
-        one.starts})`).join(', ')}`,
-    ...met.top.map((/** @type {any} */ one)=>`  0x${one.address.toString(16).padStart(8, '0')} ${
-        share(one.ran)}, ${one.ran} instructions in ${
-        one.times} over ${one.halvings} halvings: ${one.why}`)];
+    `  as it ran: ${asItRan.join(', ')}`,
+    `  by how often a start was come to: ${often.join(', ')}`,
+    ...met.top.map((/** @type {any} */ one)=>`  0x${one.address.toString(16).padStart(8, '0')}`
+        + ` ${share(one.ran)}, ${one.ran} instructions in ${one.times} over ${one.halvings}`
+        + ` halvings: ${one.why}`)];
 }
 
 /**

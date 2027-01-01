@@ -23,122 +23,146 @@ const FEW = 2;
 const CLASSES = ['cold', 'hot once', 'asked for', 'hot, no room for more code',
     'hot once, forgotten by a halving'];
 const TOLD = 24;
+/** Starts are told by how often they were come to, up to each. */
+const OFTEN = [1, 10, 100, 1000, Infinity];
 
-/** @param {import('./state.js').Runtime} rt */
-export function createMetCode(rt){
-    const { settings } = rt;
-    const words = createPagedWords(settings.run);
-    let since = -1;
-    /** Has the interpreter write no more. @type {(() => void) | null} */
-    let off = null;
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let later;
-    /** Why a start the counts call cold is: what it was come to would have made it hot were they
-     * never halved, or it is come to seldom for long, or it is new. @param {number} times
-     * @param {number} over  halvings it was met across */
-    const coldBy = (times, over)=>{
-        const needs = settings.hotThreshold ?? 64;
-        return times >= needs ? 'cold: come to often enough, the count halved before'
-            : over > FEW ? 'cold: seldom, for long' : 'cold: not often enough yet';
-    };
-    /** What keeps a start from running translated, as things stand. @param {number} at
-     * @param {number} met  its class @param {number} times @param {number} over */
-    const why = (at, met, times, over)=>{
-        const { entries, candidates, pages } = rt;
-        for (let top = 0; top < 8; top++)
+/** @typedef {{ address: number, ran: number, times: number, halvings: number, why: string }} Start */
+/** @typedef {ReturnType<typeof createPagedWords>} Words */
+
+/** Why a start the counts call cold is: what it was come to would have made it hot were they never
+ * halved, or it is come to seldom for long, or it is new. @param {number} times
+ * @param {number} over  halvings it was met across @param {number} needs */
+const coldBy = (times, over, needs)=>
+    (times >= needs ? 'cold: come to often enough, the count halved before'
+        : over > FEW ? 'cold: seldom, for long' : 'cold: not often enough yet');
+
+/** What keeps a start from running translated, as things stand.
+ * @param {import('./state.js').State} rt @param {number} at @param {number} met  its class
+ * @param {number} times @param {number} over */
+function whyOf({ entries, candidates, pages, settings }, at, met, times, over){
+    for (let top = 0; top < 8; top++)
+    {
+        if (entries.entryOf(at, top) >= 0)
         {
-            if (entries.entryOf(at, top) >= 0)
-            {
-                return 'translated by now';
-            }
+            return 'translated by now';
         }
-        if (((pages.get(at >>> 12) ?? 0) & PageFlag.VOLATILE) !== 0)
+    }
+    if (((pages.get(at >>> 12) ?? 0) & PageFlag.VOLATILE) !== 0)
+    {
+        return 'its page is written too often';
+    }
+    for (let top = 0; top < 8; top++)
+    {
+        if (candidates.flying(at, top))
         {
-            return 'its page is written too often';
+            return 'being translated';
         }
-        for (let top = 0; top < 8; top++)
+        if (candidates.heatOf(at, top) >= 0)
         {
-            if (candidates.flying(at, top))
-            {
-                return 'being translated';
-            }
-            if (candidates.heatOf(at, top) >= 0)
-            {
-                return 'waits for a translator';
-            }
+            return 'waits for a translator';
         }
-        return entries.isBlocked(at) ? 'inside a region that is not entered there'
-            : met === 2 ? 'asked for and none made' : met === 0 ? coldBy(times, over) : CLASSES[met];
-    };
+    }
+    return entries.isBlocked(at) ? 'inside a region that is not entered there'
+        : met === 2 ? 'asked for and none made'
+            : met === 0 ? coldBy(times, over, settings.hotThreshold ?? 64) : CLASSES[met];
+}
+
+/** @param {import('./state.js').State} rt @param {Words} words @returns {Start[]} */
+function startsIn(rt, words){
+    /** @type {Start[]} */
+    const all = [];
+    for (let row = SUMS; row < PAGES * PAGE_ROWS; row++)
+    {
+        const at = row % PAGE_ROWS * WORDS;
+        const one = words.pages[Math.floor(row / PAGE_ROWS)].subarray(at, at + WORDS);
+        if (one[TIMES] > 0)
+        {
+            const when = one[CLASS_WHEN];
+            const halvings = (when >>> LAST) - (when >>> FIRST & HALVINGS);
+            all.push({ address: one[AT], ran: one[RAN], times: one[TIMES], halvings,
+                why: whyOf(rt, one[AT], when & CLASS, one[TIMES], halvings) });
+        }
+    }
+    return all.sort((a, b)=>b.ran - a.ran);
+}
+
+/** What ran from the starts come to more than `above` times and `most` at the most.
+ * @param {Start[]} all @param {number} above @param {number} most */
+function between(all, above, most){
+    let starts = 0, ran = 0;
+    for (const one of all)
+    {
+        const counts = one.times > above && one.times <= most;
+        starts += counts ? 1 : 0;
+        ran += counts ? one.ran : 0;
+    }
+    return { most, starts, ran };
+}
+
+/**
+ * @param {import('./state.js').State} rt @param {Words} words
+ * @param {number} since  ms from the runtime's birth
+ */
+function reportOf(rt, words, since){
+    const [{ buffer, byteOffset }] = words.pages;
+    const sums = new Float64Array(buffer, byteOffset, 2 * CLASSES.length + 1);
+    /** @type {Record<string, { ran: number, times: number, starts: number }>} */
+    const byWhy = {};
+    const all = startsIn(rt, words);
+    for (const one of all)
+    {
+        const sum = byWhy[one.why] ??= { ran: 0, times: 0, starts: 0 };
+        sum.ran += one.ran;
+        sum.times += one.times;
+        sum.starts++;
+    }
+    /** @type {Record<string, number>} */
+    const asItRan = {};
+    let ran = 0, stretches = 0;
+    for (const [k, name] of CLASSES.entries())
+    {
+        asItRan[name] = sums[2 * k];
+        ran += sums[2 * k];
+        stretches += sums[2 * k + 1];
+    }
+    return { sinceMs: Math.round(since), forMs: Math.round(performance.now() - rt.bornAt - since),
+        ran, stretches, leftOut: sums[2 * CLASSES.length], asItRan, byWhy,
+        // What runs once a frame comes to few a halving, however long the run.
+        often: OFTEN.map((most, k)=>between(all, OFTEN[k - 1] ?? 0, most)),
+        top: all.slice(0, TOLD) };
+}
+
+/** @param {import('./state.js').State} rt @param {Words} words
+ * @param {(...pages: number[]) => void} configure */
+function counting(rt, words, configure){
+    const since = performance.now() - rt.bornAt;
+    configure(...words.pages.map(({ byteOffset })=>byteOffset));
+    // Beside what was not translated, how fast the translated went.
+    rt.regionPace.keep();
     return {
-        /** Counted from now on, or from so long after the runtime was made.
-         * @param {(...pages: number[]) => void} configure  `configureMet` of interp-wasm.js */
-        begin(configure){
-            if (settings.interpretedBy === false)
-            {
-                return;
-            }
-            const start = ()=>{
-                words.reach(PAGES * PAGE_ROWS * WORDS);
-                if (words.pages.some(({ buffer })=>buffer instanceof ArrayBuffer))
-                {
-                    // The run had no room: none is in reach of the interpreter.
-                    return;
-                }
-                since = performance.now() - rt.bornAt;
-                off = ()=>configure(0, 0, 0, 0);
-                configure(...words.pages.map(({ byteOffset })=>byteOffset));
-            };
-            later = setTimeout(start, Math.max(0, settings.interpretedBy));
-            /** @type {any} */ (later).unref?.();
-        },
-        /** What came of it: null while nothing is counted. */
-        report(){
-            if (since < 0)
-            {
-                return null;
-            }
-            const sums = new Float64Array(words.pages[0].buffer, words.pages[0].byteOffset,
-                2 * CLASSES.length + 1);
-            /** @type {Record<string, { ran: number, times: number, starts: number }>} */
-            const byWhy = {};
-            const all = [];
-            for (let row = SUMS; row < PAGES * PAGE_ROWS; row++)
-            {
-                const page = words.pages[Math.floor(row / PAGE_ROWS)];
-                const at = row % PAGE_ROWS * WORDS;
-                if (page[at + TIMES] === 0)
-                {
-                    continue;
-                }
-                const [address, ran, times, when] = page.subarray(at, at + WORDS);
-                const halvings = (when >>> LAST) - (when >>> FIRST & HALVINGS);
-                const one = { address, ran, times, halvings,
-                    why: why(address, when & CLASS, times, halvings) };
-                const sum = byWhy[one.why] ??= { ran: 0, times: 0, starts: 0 };
-                sum.ran += one.ran;
-                sum.times += one.times;
-                sum.starts++;
-                all.push(one);
-            }
-            const of = (/** @type {number} */ k)=>CLASSES.reduce((all, _, at)=>
-                all + sums[2 * at + k], 0);
-            const ran = of(0);
-            return { sinceMs: Math.round(since), forMs: Math.round(performance.now() - rt.bornAt
-                - since), ran, stretches: of(1), leftOut: sums[2 * CLASSES.length],
-            asItRan: Object.fromEntries(CLASSES.map((name, k)=>[name, sums[2 * k]])), byWhy,
-            // By how often a start was come to: what runs once a frame is never hot by a rate.
-            often: [1, 10, 100, 1000, Infinity].map((most, k, list)=>{
-                const these = all.filter(({ times })=>times <= most && times > (list[k - 1] ?? 0));
-                return { most, starts: these.length,
-                    ran: these.reduce((sum, one)=>sum + one.ran, 0) };
-            }), top: all.sort((a, b)=>b.ran - a.ran).slice(0, TOLD) };
-        },
+        report: ()=>reportOf(rt, words, since),
         release(){
-            clearTimeout(later);
-            off?.();
-            since = -1;
+            configure(0, 0, 0, 0);
             words.release();
         },
     };
+}
+
+/** Whether a page lies outside the run. @param {Uint32Array} page */
+const apart = ({ buffer })=>buffer instanceof ArrayBuffer;
+
+/**
+ * Counts from now on. Null where the run has no room for the count, which the interpreter writes.
+ * @param {import('./state.js').State} rt
+ * @param {(...pages: number[]) => void} configure  `configureMet` of interp-wasm.js
+ */
+export function countMetCode(rt, configure){
+    const words = createPagedWords(rt.settings.run);
+    words.reach(PAGES * PAGE_ROWS * WORDS);
+    if (words.pages.some(apart))
+    {
+        words.release();
+        return null;
+    }
+    return counting(rt, words, configure);
 }

@@ -442,8 +442,9 @@ export const SETTINGS = {
             + ' (`emitterChecked`); what the Rust made runs.' },
     interpretedBy: { kind: 'test', value: /** @type {number | false} */ (false),
         doc: 'What is interpreted is counted by where a stretch begins and why it was not'
-            + ' translated (`metCode` of the diagnostics), from so many milliseconds after the'
-            + ' executor was made on. An address past 4 GiB is told by its low half.' },
+            + ' translated (`metCode` of the diagnostics), and the regions are timed'
+            + ' (`regionPace`), from so many milliseconds after the executor was made on. An'
+            + ' address past 4 GiB is told by its low half.' },
     // A call out of a region a wasm call, and the region going on after the
     // `ret` that comes back to it, rather than a transfer through the entry
     // hash each way (`callAndReturn` in emit/integer.js).

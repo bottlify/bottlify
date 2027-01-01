@@ -50,19 +50,23 @@ async function run(bits, interpretedBy){
     {
         h.writeReg32(/** @type {'eax'} */ (name), value);
     }
-    // The count begins by a timer.
-    await new Promise(done=>void setTimeout(done, 5));
+    // The count begins by a timer, and loads what it reports with.
+    for (let k = 0; k < 400 && (h.corkDiagnostics().metCode === null) === (interpretedBy !== false);
+        k++)
+    {
+        await new Promise(done=>void setTimeout(done, 5));
+    }
     const ran = [];
     while (!h.halted())
     {
         ran.push(h.runSlice(3000));
         await h.cork().translatePending();
     }
-    const { metCode, interpreted } = h.corkDiagnostics();
+    const { metCode, interpreted, regionPace } = h.corkDiagnostics();
     const eax = h.readReg32('eax');
     await h.cork().flush();
     memory.close();
-    return { metCode, interpreted, ran, eax };
+    return { metCode, regionPace, interpreted, ran, eax };
 }
 
 for (const bits of /** @type {const} */ ([32, 64]))
@@ -86,6 +90,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // Called once in 256 turns: never hot, and each of its runs is counted.
         assert.deepEqual([at(RARE)?.why, at(RARE)?.times], ['cold: not often enough yet',
             Math.floor(TURNS / 256)]);
+        // The one report asked for has the regions' pace too.
+        assert.ok(counted.regionPace.instructions > 0);
         assert.ok(byWhy['translated by now'].ran > 0, 'the loop, interpreted till it was hot');
     });
 }

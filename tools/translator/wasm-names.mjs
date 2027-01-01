@@ -178,9 +178,9 @@ if (isMain(import.meta.url))
         console.log(`${module}: ${ours[which].name}`);
         names ?? console.log('  not named: this tool does not build it, or the compiler here makes'
             + ' other code');
-        for (const index of names === null ? [] : indices.split(',').filter(Boolean))
+        for (const index of indices.split(',').filter(Boolean))
         {
-            console.log(`  [${index}] ${plain(names.get(Number(index)) ?? 'an import')}`);
+            names && console.log(`  [${index}] ${plain(names.get(Number(index)) ?? 'an import')}`);
         }
     }
 }
