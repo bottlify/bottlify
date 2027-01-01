@@ -6,9 +6,10 @@
 
 /**
  * A 64-bit program whose image may not be moved from past 4 GiB, with code below it too - its
- * libraries, what it makes as it runs: seeded programs of functions on either side that call one
- * another over one stack below, some of them written over as they run, leave what the interpreter
- * leaves.
+ * libraries, what it makes as it runs - on one to four executors: seeded programs of functions on
+ * either side that call one another over one stack below, some of them written over as they run by
+ * whichever executor the thread is on, leave what the interpreter leaves. The thread goes from
+ * executor to executor at every slice; and the code of both sides is translated on each.
  */
 
 import { test } from 'node:test';
@@ -159,7 +160,7 @@ async function run({ parts, begins, seed }, executors, translate){
     }
 }
 
-for (const executors of [1])
+for (const executors of [1, 2, 3, 4])
 {
     test(`code on both sides of 4 GiB leaves what the interpreter leaves on ${executors} executors`,
         { timeout: 300_000 }, async()=>{
@@ -182,3 +183,30 @@ for (const executors of [1])
                 past > 10_000 && below > 10_000), JSON.stringify(ran));
         });
 }
+
+test('code in neither block is interpreted, and said to be', async()=>{
+    const memory = await createMemory({ memory: { hot: 64 << 20, limit: 128 << 20 } });
+    /** @type {string[]} */
+    const told = [];
+    const host = createCorkHost({ bits: 64, space: 2 ** 34, codeBase: BLOCK, engine, run: memory,
+        memorySize: 64 << 20, trapPort: 0xb077, entryVector: 0x7000, memoryBudget: testAccount(),
+        initialStack: STACK[1] - 0x100, closedBelow: FRAME, pageFile: testPageFile(),
+        onDeparture: detail=>void told.push(detail), cork: { sliceMs: Infinity, worker: false } });
+    const at = 3 * BLOCK + 0x10000;
+    assert.ok(host.back(at, at + FRAME));
+    // L: inc eax; jmp L
+    host.writePhysical(at, Uint8Array.of(0xff, 0xc0, 0xeb, 0xfc));
+    const context = host.captureContext();
+    context.eip = at;
+    host.restoreContext(context);
+    let ran = host.runSlice(300_000);
+    assert.deepEqual(told, []);
+    for (let slice = 0; slice < 5; slice++)
+    {
+        ran += host.runSlice(300_000);
+    }
+    assert.equal(told.length, 1, `${told}`);
+    assert.match(told[0], /0x30001000[0-4] lies in no block/);
+    assert.equal(host.corkFigures().untranslatable.ran, ran);
+    memory.close();
+});

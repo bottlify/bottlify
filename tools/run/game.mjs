@@ -93,7 +93,8 @@ import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
     describeLinks, describeCodeRoom, describeKnownCode, describeBrief, describeMetCode,
-    describeRounds, describeMade, describeTinyFloats,
+    describeRounds,
+    describeUntranslatable, describeMade, describeTinyFloats,
     describeModuleFlow, describeModuleLives, describePageFile, describeRegionPace,
     describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
@@ -1179,6 +1180,7 @@ function describeCork(cork, say){
     say(`    ${describeModuleFlow(cork)}`);
     say(`    ${describeCodeRoom(cork)}`);
     say(`    ${describeRounds(cork)}`);
+    describeUntranslatable(cork).forEach(line=>say(`    ${line}`));
     say(`    ${describeTinyFloats(cork)}`);
     say(`    ${describeKnownCode(cork)}`);
     describeMetCode(cork).forEach(line=>say(`    ${line}`));
