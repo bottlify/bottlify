@@ -70,6 +70,11 @@ function fixture(run, at){
     assert.equal(f.source_dc, f.dc + f.MAP_WORDS);
     assert.equal(f.GLYPH_BYTES, 40);
     assert.equal(f.GDI_WORDS, f.value + 1);
+    assert.equal(f.GDI_V1_VERSION, 0x47444901);
+    assert.equal(f.GDI_VERSION, 0x47444902);
+    assert.equal(f.pen_tile_masks, f.dib_mode);
+    assert.equal(f.pen_tile_indices, f.dib_offset);
+    assert.equal(f.mask_is_dest, f.dib_size);
     assert.equal(f.ADDRESS_BYTES, at >= HIGH ? 8 : 4);
     // cold: one fixture at this width, including scratch and both exact-match maps.
     return { raster, f, words, data, all, view, word: at / 4, room: (at + ROOM) / 4 };
@@ -1155,6 +1160,538 @@ function exchange(side, pick){
     }
 }
 
+/** @param {number} value */
+function floatWord(value){
+    return new Uint32Array(Float32Array.of(value).buffer)[0];
+}
+
+/** @param {Side} side @param {Pick} pick */
+function reflectedBlits(side, pick){
+    const { data, f } = side;
+    const { fns, dc, at, section, bytes, errors } = painted(8, 1);
+    const mask = section(8, 1, { bitCount: 1 });
+    const color = 0xffffff;
+    fns.SelectObject.handler([dc, fns.CreateSolidBrush.handler([color])]);
+    fns.SetMapMode.handler([dc, 8]);
+    fns.SetWindowExtEx.handler([dc, 1, 1, 0]);
+    fns.SetViewportExtEx.handler([dc, -1, 1, 0]);
+    fns.SetViewportOrgEx.handler([dc, 8, 0, 0]);
+    const rop = 0x00f00021;
+    const dest = createSurface({ width: 8, height: 1 });
+    const bits = createSurface({ width: 8, height: 1, bitCount: 1, palette: [0, color] });
+    for (const kind of ['BIT_BLT', 'MASK_BLT', 'null mask', 'PAT_BLT', 'legacy'])
+    {
+        const pat = kind === 'PAT_BLT' || kind === 'legacy';
+        const live = kind === 'MASK_BLT';
+        const op = kind === 'legacy' ? 'BIT_BLT' : kind === 'null mask' ? 'MASK_BLT' : kind;
+        for (const width of [3, -3, 0])
+        {
+            seed(side, pick);
+            bytes.set(data.subarray(OUT, OUT + 32), at);
+            bytes.set(data.subarray(MASK, MASK + 4), mask.at);
+            const x = width < 0 ? 5 : 1;
+            begin(side, op, { x, width, height: 1, color, rop, last_error: 91 });
+            if (kind === 'legacy')
+            {
+                set(side, { version: f.GDI_V1_VERSION });
+            }
+            bitmap(side, f.dest, dest, OUT);
+            if (live)
+            {
+                bitmap(side, f.mask_bitmap, bits, MASK);
+            }
+            set(side, { mapped_dc: 1, window_cx: 1, window_cy: 1, viewport_cx: -1,
+                viewport_cy: 1, viewport_x: 8 }, f.dc);
+            const args = [dc, x, 0, width, 1];
+            errors.length = 0;
+            const answer = pat ? fns.PatBlt.handler([...args, rop])
+                : op === 'BIT_BLT' ? fns.BitBlt.handler([...args, 0, 0, 0, rop])
+                    : fns.MaskBlt.handler([...args, 0, 0, 0, live ? mask.bitmap : 0, 0, 0, rop]);
+            assert.equal(answer, Number(pat || width <= 0));
+            const expected = data.slice();
+            expected.set(bytes.subarray(at, at + 32), OUT);
+            compare(side, answer, expected, kind + ' reflected ' + width,
+                { last_error: errors.at(-1) ?? 91 });
+        }
+    }
+}
+
+/** @param {Side} side @param {Pick} pick */
+function blendEdges(side, pick){
+    const { data, f } = side;
+    const { dc, section, fns, at, bytes, errors } = painted(4, 1);
+    const src = section(4, 1);
+    const surface = createSurface({ width: 4, height: 1 });
+    fns.SetMapMode.handler([src.dc, 8]);
+    fns.SetWindowExtEx.handler([src.dc, 1, 1, 0]);
+    const cases = [[0x40000001, 0, 0, 4], [-0x40000001, 4, 0, 4],
+        [0x40000000, 0, 4, 0], [-1, 4, 0, 4], [1, 0, 0, -4], [1, 0, 0, 4],
+        [1, -0x7fffffff, 0x7fffffff, 4]];
+    for (const [cx, origin, x, width] of cases)
+    {
+        fns.SetViewportExtEx.handler([src.dc, cx, 1, 0]);
+        fns.SetViewportOrgEx.handler([src.dc, origin, 0, 0]);
+        for (const alpha of [false, true])
+        {
+            seed(side, pick);
+            if (!alpha && cx === 1)
+            {
+                // The first and last keyed pixels stay outside the accumulated bounds.
+                put(side, IN, [0, 0x112233, 0x445566, 0xff000000]);
+            }
+            bytes.set(data.subarray(OUT, OUT + 16), at);
+            bytes.set(data.subarray(IN, IN + 16), src.at);
+            const op = alpha ? 'ALPHA_BLEND' : 'TRANSPARENT_BLT';
+            const blend = 0xff0000;
+            begin(side, op, { width: 4, height: 1, src_x: x, src_width: width,
+                src_height: 1, blend_function: blend, last_error: 91 });
+            bitmap(side, f.dest, surface, OUT);
+            bitmap(side, f.src, surface, IN);
+            set(side, { mapped_dc: 1, window_cx: 1, window_cy: 1, viewport_cx: cx,
+                viewport_cy: 1, viewport_x: origin }, f.source_dc);
+            data.fill(0, RESULT, RESULT + 16);
+            bind(side, 'result', RESULT, 16);
+            assert.equal(side.raster.outputBytes(side.word), 16);
+            withhold(side, f.result_bytes, f.NEED_RESULT, 15);
+            withhold(side, f.result_lo, f.BAD_RECORD, side.words[f.dest + f.lo]);
+            if (x === 0x7fffffff)
+            {
+                put(side, RESULT, [-1, -1, 1, 1]);
+                bytes.set(data.subarray(RESULT, RESULT + 16), RESULT);
+                fns.SetBoundsRect.handler([dc, RESULT, 7]);
+            }
+            else
+            {
+                fns.SetBoundsRect.handler([dc, 0, 5]);
+            }
+            errors.length = 0;
+            const args = [dc, 0, 0, 4, 1, src.dc, x, 0, width, 1];
+            const answer = alpha ? fns.GdiAlphaBlend.handler([...args, blend])
+                : fns.GdiTransparentBlt.handler([...args, 0]);
+            const error = errors.at(-1) ?? 91;
+            const state = fns.GetBoundsRect.handler([dc, RESULT, 1]);
+            if (Math.abs(cx) > 1)
+            {
+                assert.equal(answer, 0);
+                assert.equal(error, alpha ? 87 : 91);
+                assert.equal(state, 1);
+            }
+            const expected = data.slice();
+            expected.set(bytes.subarray(at, at + 16), OUT);
+            expected.set(bytes.subarray(src.at, src.at + 16), IN);
+            expected.set(bytes.subarray(RESULT, RESULT + 16), RESULT);
+            compare(side, answer, expected, op + ' mapped edges ' + [cx, origin, x, width],
+                { last_error: error });
+        }
+    }
+}
+
+/** @param {Side} side @param {Pick} pick */
+function mappedOverlap(side, pick){
+    const { f, data, words } = side;
+    const { dc, fns, at, bytes, errors } = painted(4, 1);
+    const surface = createSurface({ width: 4, height: 1 });
+    const right = 0x7fffffff;
+    const blend = 0x800000;
+    fns.SetMapMode.handler([dc, 8]);
+    // The first target starts at 2^32. The second crosses LONG_MAX in logical units.
+    for (const [win, vp, origin, x, from, width] of [[1, 2, 2, right, -1, 1],
+        [2, 1, -0x40000000, right, right, 4]])
+    {
+        seed(side, pick);
+        bytes.set(data.subarray(OUT, OUT + 16), at);
+        fns.SetWindowExtEx.handler([dc, win, 1, 0]);
+        fns.SetViewportExtEx.handler([dc, vp, 1, 0]);
+        fns.SetViewportOrgEx.handler([dc, origin, 0, 0]);
+        begin(side, 'ALPHA_BLEND', { width, x, height: 1, src_x: from, src_width: width,
+            src_height: 1, blend_function: blend, same_dc: 1, last_error: 91 });
+        bitmap(side, f.dest, surface, OUT);
+        words.copyWithin(f.src, f.dest, f.dest + f.SURFACE_WORDS);
+        set(side, { mapped_dc: 1, window_cx: win, window_cy: 1, viewport_cx: vp,
+            viewport_cy: 1, viewport_x: origin }, f.dc);
+        words.copyWithin(f.source_dc, f.dc, f.dc + f.MAP_WORDS);
+        errors.length = 0;
+        const answer = fns.GdiAlphaBlend.handler([dc, x, 0, width, 1, dc, from, 0,
+            width, 1, blend]);
+        assert.equal(answer, Number(win === 1));
+        const expected = data.slice();
+        expected.set(bytes.subarray(at, at + 16), OUT);
+        compare(side, answer, expected, 'same DC ' + [win, vp, origin],
+            { last_error: errors.at(-1) ?? 91 });
+    }
+}
+
+/** @param {Side} side */
+function liveMask(side){
+    const { f, data, words } = side;
+    const { fns, bytes, section } = painted(1, 1);
+    const { dc, bitmap: handle, at } = section(8, 1, { bitCount: 1 });
+    const surface = createSurface({ width: 8, height: 1, bitCount: 1, palette: [0, 0xffffff] });
+    for (const shift of [0, -1, -2, 1])
+    {
+        data.set([0xa0, 0x52, 0xb5, 0x78], OUT);
+        bytes.set(data.subarray(OUT, OUT + 4), at);
+        const rop = 0xff000000;
+        begin(side, 'MASK_BLT', { width: 8, height: 1, rop, mask_x: shift, mask_is_dest: 1 });
+        bitmap(side, f.dest, surface, OUT);
+        words.copyWithin(f.mask_bitmap, f.dest, f.dest + f.SURFACE_WORDS);
+        set(side, { matches: 0 }, f.mask_bitmap);
+        withhold(side, f.mask_is_dest, f.BAD_RECORD);
+        withhold(side, f.mask_is_dest, f.BAD_RECORD, 2);
+        withhold(side, f.mask_bitmap + f.columns, f.BAD_RECORD, 7);
+        withhold(side, f.mask_bitmap + f.lo, f.BAD_RECORD, words[f.dest + f.lo] + 1);
+        const answer = fns.MaskBlt.handler([dc, 0, 0, 8, 1, 0, 0, 0, handle, shift, 0, rop]);
+        assert.equal(answer, 1);
+        if (shift === 0)
+        {
+            assert.equal(bytes[at], 0x5f);
+        }
+        const expected = data.slice();
+        expected.set(bytes.subarray(at, at + 4), OUT);
+        compare(side, answer, expected, 'live mask ' + shift);
+    }
+}
+
+/** @typedef {{handler: (args: number[])=>unknown}} DrawCall */
+/**
+ * @typedef {{dc: number, view: DataView, bytes: Uint8Array,
+ *     fns: Record<string, DrawCall>}} PathFixture
+ */
+
+/** @param {Side} side @param {PathFixture} machine @param {number[]} matrix */
+function world(side, machine, matrix){
+    const { dc, fns, view } = machine;
+    fns.SetGraphicsMode.handler([dc, 2]);
+    matrix.forEach((v, i)=>view.setFloat32(INFO + i * 4, v, true));
+    assert.equal(fns.SetWorldTransform.handler([dc, INFO]), 1);
+    const [m11, m12, m21, m22, translate_x, translate_y] = matrix.map(floatWord);
+    set(side, { mapped_dc: 1, window_cx: 1, window_cy: 1, viewport_cx: 1, viewport_cy: 1,
+        world: 1, m11, m12, m21, m22, translate_x, translate_y }, side.f.dc);
+}
+
+/** @param {Side} side */
+function transformedFrames(side){
+    const { data, f } = side;
+    const max = 0x7fffffff;
+    const dest = createSurface({ width: 12, height: 5 });
+    const machine = painted(12, 5);
+    const { dc, fns, at, bytes } = machine;
+    const brush = fns.CreateSolidBrush.handler([0xffffff]);
+    const cases = [
+        [1, 0, 1, 1, 0, 0, 6, 1, 1],
+        [0, 1, -1, 0, 7, 0, 6, 1, -1],
+        [-1, 0, 0, -1, 8, 4, 6, -1, 1],
+        [-1, 0, 1, 1, 6, 0, 6, 1, 1],
+        [1, 0, 1, 1, 0, 0, max, 1, 1],
+        [2, 0, 1, 1, 0, 0, max - 1, 1, -0x80000000],
+    ];
+    for (const values of cases)
+    {
+        const [right, width, height] = values.slice(6);
+        const box = [0, 0, right, 4];
+        const region = fns.CreateRectRgn.handler(box);
+        for (const rop2 of [13, 7])
+        {
+            machine.fill(0);
+            data.fill(0, OUT, OUT + 240);
+            fns.SetROP2.handler([dc, rop2]);
+            begin(side, 'FRAME_RGN', { width, height, rop2, color: 0xffffff });
+            world(side, machine, values.slice(0, 6));
+            bitmap(side, f.dest, dest, OUT);
+            put(side, CLIP, [32, 1, 1, 16, ...box, ...box]);
+            bind(side, 'area', CLIP, 48);
+            withhold(side, f.area_ready, f.NEED_AREA);
+            withhold(side, f.area_bytes, f.NEED_AREA, 47);
+            const answer = fns.FrameRgn.handler([dc, region, brush, width, height]);
+            assert.equal(answer, 1);
+            const expected = data.slice();
+            expected.set(bytes.subarray(at, at + 240), OUT);
+            compare(side, answer, expected, 'FrameRgn ' + values + ' ROP2 ' + rop2);
+        }
+    }
+}
+
+/** @param {Side} side */
+function independentTiles(side){
+    const { f, data } = side;
+    const dest = createSurface({ width: 9, height: 9 });
+    const entries = [0xff, 0xff0000];
+    for (const relative of [-1, 0, 1])
+    {
+        const { dc, fns, at, bytes, view, pixel } = painted(9, 9);
+        const indexed = relative >= 0;
+        const bitCount = indexed ? 4 : 16;
+        const first = (data.byteOffset + TILE) / 4;
+        begin(side, 'RECTANGLE', { x: 1, y: 1, end_x: 8, end_y: 8, rop2: 13,
+            brush: f.BITMAP_BRUSH, color: first, pen_style: 0x10000, pen_width: 2,
+            pen_hatch: f.BITMAP_INK, pen_color: first + f.TILE_BYTES / 4, inputs_ready: 1,
+            tile_ready: 1, tile_bytes: f.TILE_BYTES, tile_indices: Number(relative === 0),
+            pen_tile_ready: 1, pen_tile_bytes: f.TILE_BYTES,
+            pen_tile_indices: Number(relative === 1) });
+        bitmap(side, f.dest, dest, OUT);
+        data.fill(0, OUT, OUT + 324);
+        if (indexed)
+        {
+            put(side, LOG, entries);
+            set(side, { logical_count: 2 });
+            bind(side, 'logical', LOG, 8);
+            view.setUint32(LOG, 0x20300, true);
+            bytes.set(data.subarray(LOG, LOG + 8), LOG + 4);
+            const palette = fns.CreatePalette.handler([LOG]);
+            assert.ok(palette);
+            fns.SelectPalette.handler([dc, palette, 0]);
+        }
+        for (const pen of [0, 1])
+        {
+            const usage = Number(relative === pen);
+            const masks = pen ? [0xf800, 0x7e0, 31] : [31, 0x7e0, 0xf800];
+            const table = usage ? [pen, 0] : [pen ? 0xff : 0xff0000, 0];
+            const raw = indexed ? 0 : 31;
+            const colorsOrMasks = indexed ? usage ? [pen] : table : masks;
+            const packed = [40, 1, -1, bitCount << 16 | 1, indexed ? 0 : 3, 4, 0, 0,
+                indexed ? 2 : 0, 0, ...colorsOrMasks, raw];
+            packed.forEach((v, i)=>view.setUint32(INFO + 4 * i, v, true));
+            if (pen)
+            {
+                [6, usage, INFO].forEach((v, i)=>view.setUint32(RESULT + i * 4, v, true));
+            }
+            const handle = pen ? fns.ExtCreatePen.handler([0x10000, 2, RESULT, 0, 0])
+                : fns.CreateDIBPatternBrushPt.handler([INFO, usage]);
+            assert.ok(handle);
+            fns.SelectObject.handler([dc, handle]);
+            const offset = IN + pen * 4;
+            const colors = PAL + pen * 8;
+            const pixels = data.byteOffset + offset;
+            const palette = indexed ? data.byteOffset + colors : 0;
+            put(side, offset, [raw]);
+            put(side, colors, table);
+            put(side, TILE + pen * f.TILE_BYTES, [7 + pen, pixels, Math.floor(pixels / HIGH),
+                2, 1, 1, 1, 2, 0, bitCount, palette, Math.floor(palette / HIGH),
+                indexed ? 2 : 0, 0, 0, 0]);
+            if (!indexed)
+            {
+                const [red, green, blue] = masks;
+                set(side, { custom: 1, red, green, blue }, pen ? f.pen_tile_masks : f.tile_masks);
+            }
+        }
+        withhold(side, f.pen_tile_bytes, f.NEED_SRC, f.TILE_BYTES - 1);
+        withhold(side, f.pen_tile_ready, f.NEED_SRC);
+        withhold(side, f.pen_tile_indices, f.BAD_RECORD, 2);
+        withhold(side, f.pen_tile_masks + f.custom, f.BAD_RECORD, 2);
+        const answer = fns.Rectangle.handler([dc, 1, 1, 8, 8]);
+        assert.equal(answer, 1);
+        assert.equal(pixel(4, 4), 0xff0000);
+        assert.equal(pixel(1, 4), 0xff);
+        const expected = data.slice();
+        expected.set(bytes.subarray(at, at + 324), OUT);
+        compare(side, answer, expected, 'Rectangle tiles ' + relative);
+    }
+}
+
+/** @param {Side} side */
+function largeAngles(side){
+    const { data, f, raster, word } = side;
+    for (const degrees of [72000000, -72000000, 2 ** 80, 3e38])
+    {
+        const { fns, dc, at, bytes, view } = painted(9, 9);
+        const pen = 0x135c7f;
+        fns.SelectObject.handler([dc, fns.CreatePen.handler([0, 1, pen])]);
+        const start = floatWord(degrees);
+        const sweep = floatWord(90);
+        data.fill(0, OUT, OUT + 324);
+        begin(side, 'ANGLE_ARC', { x: 4, y: 4, end_x: 2, src_x: start, src_y: sweep,
+            pen_width: 1, pen_color: pen, rop2: 13 });
+        bitmap(side, f.dest, createSurface({ width: 9, height: 9 }), OUT);
+        assert.equal(raster.roomBytes(word), 3 * 16);
+        const answer = fns.AngleArc.handler([dc, 4, 4, 2, start, sweep]);
+        assert.equal(answer, 1);
+        fns.GetCurrentPositionEx.handler([dc, LOG]);
+        const current_x = view.getInt32(LOG, true);
+        const current_y = view.getInt32(LOG + 4, true);
+        if (degrees === 72000000)
+        {
+            assert.deepEqual([current_x, current_y], [4, 2]);
+        }
+        const expected = data.slice();
+        expected.set(bytes.subarray(at, at + 324), OUT);
+        compare(side, answer, expected, 'AngleArc ' + degrees, { current_x, current_y });
+    }
+}
+
+/**
+ * @param {Side} side @param {PathFixture} machine
+ * @param {number} offset @param {number} capacity @param {string} label
+ * @param {number[]} [matrix]
+ */
+function checkedPath(side, machine, offset, capacity, label, matrix){
+    const { raster, word, all, f } = side;
+    const { dc, fns, bytes, view } = machine;
+    begin(side, 'GET_PATH');
+    if (matrix)
+    {
+        world(side, machine, matrix);
+    }
+    const count = Number(fns.GetPath.handler([dc, 0, 0, 0]));
+    bind(side, 'path', offset, capacity);
+    assert.equal(raster.draw(word, 0, 0), count, label);
+    assert.ok(count >= 0 && count * 9 + 1 <= offset, label);
+    const path = new DataView(all.buffer, all.byteOffset + DATA + offset, capacity);
+    assert.equal(path.getUint32(f.path_count * 4, true), count, label);
+    fns.GetCurrentPositionEx.handler([dc, LOG]);
+    assert.equal(path.getInt32(4 * f.position_x, true), view.getInt32(LOG, true));
+    assert.equal(path.getInt32(4 * f.position_y, true), view.getInt32(LOG + 4, true));
+    if (count === 0)
+    {
+        return;
+    }
+    const points = 0x10000;
+    const types = points + 8 * count;
+    const answer = fns.GetPath.handler([dc, points, types, count]);
+    set(side, { point_count: count, inputs_ready: 1 });
+    bind(side, 'points', 1, 8 * count);
+    bind(side, 'counts', 1 + 8 * count, count);
+    withhold(side, f.points_bytes, f.NEED_DEST, 8 * count - 1);
+    const expected = all.slice();
+    expected.set(bytes.subarray(points, types + count), DATA + 1);
+    assert.equal(raster.draw(word, 0, 0), answer, label);
+    assert.deepEqual(all, expected, label);
+}
+
+/**
+ * @param {Side} side @param {import('@bottlify/cellar').MemoryHandle} run
+ * @param {Pick} pick
+ */
+function pathGrants(side, run, pick){
+    const { f, raster, word, room, all, words } = side;
+    const offset = 48000;
+    const address = all.byteOffset + DATA + offset;
+    const small = 256;
+    for (const kind of ['arc', 'diagonal', 'limit', 'shear', 'rotation', 'cubic'])
+    {
+        const machine = painted(12, 8);
+        const { dc, fns, errors } = machine;
+        const matrix = kind === 'shear' ? [1, 1, 1, 2, -15, 2]
+            : kind === 'rotation' ? [0, -2, 1, 0, 8, 41] : null;
+        let held = run.place(small, { name: 'gdi' });
+        let current = held;
+        let capacity = small;
+        /** @param {string} op @param {Fields} [args] */
+        const prepare = (op, args = {})=>{
+            begin(side, op, { ...args, path_lo: current >>> 0,
+                path_hi: Math.floor(current / HIGH), path_bytes: capacity, path_ready: 1 });
+            if (matrix)
+            {
+                world(side, machine, matrix);
+            }
+        };
+        /** @param {string} op @param {number} answer @param {Fields} [args] */
+        const send = (op, answer, args = {})=>{
+            prepare(op, args);
+            assert.equal(raster.draw(word, 0, 0), answer, kind + ' ' + op);
+        };
+        try
+        {
+            const width = matrix ? 3 : 1;
+            fns.SelectObject.handler([dc, fns.CreatePen.handler([0, width, 0])]);
+            send('INIT_PATH', 1);
+            send('BEGIN_PATH', fns.BeginPath.handler([dc]));
+            send('MOVE_TO', fns.MoveToEx.handler([dc, 0, 0, 0]));
+            if (kind === 'arc' || kind === 'cubic')
+            {
+                const src_x = floatWord(72000000);
+                const src_y = floatWord(90);
+                send('ANGLE_ARC', fns.AngleArc.handler([dc, 4, 4, 2, src_x, src_y]),
+                    { x: 4, y: 4, end_x: 2, src_x, src_y });
+            }
+            else
+            {
+                const x = kind === 'limit' ? 2 ** 27 : matrix ? 12 + pick(15) : 1024;
+                const y = matrix ? 11 + pick(14) : 1024;
+                send('LINE_TO', fns.LineTo.handler([dc, x, y]), { x, y });
+                if (matrix)
+                {
+                    send('LINE_TO', fns.LineTo.handler([dc, 3, 5]), { x: 3, y: 5 });
+                    send('CLOSE_FIGURE', fns.CloseFigure.handler([dc]));
+                }
+            }
+            send('END_PATH', fns.EndPath.handler([dc]));
+            prepare('WIDEN_PATH', { pen_width: width });
+            const old = new Uint8Array(run.memory.buffer, held, small);
+            const saved = old.slice();
+            const before = all.slice();
+            const size = raster.outputBytes(word);
+            const need = raster.roomBytes(word);
+            assert.ok(need >= 0 && need <= SIZE - ROOM);
+            assert.ok(size >= 0 && size <= ROOM - DATA - offset);
+            assert.deepEqual(all, before);
+            if (kind === 'diagonal')
+            {
+                assert.ok(size > 4096 * f.NODE_BYTES);
+                refuse(side, f.NEED_PATH);
+                assert.deepEqual(old, saved);
+            }
+            capacity = Math.max(small, size);
+            prepare('COPY_PATH');
+            set(side, { path_bytes: small });
+            bind(side, 'result', offset, capacity);
+            const live = raster.outputBytes(word);
+            withhold(side, f.result_bytes, f.NEED_RESULT, live - 1);
+            assert.equal(raster.draw(word, 0, 0), 1);
+            assert.deepEqual(old, saved);
+            assert.deepEqual(all.subarray(DATA + offset, DATA + offset + live),
+                saved.subarray(0, live));
+            current = address;
+            run.give(held);
+            held = 0;
+            if (kind !== 'arc')
+            {
+                prepare('WIDEN_PATH', { pen_width: width });
+                withhold(side, f.path_ready, f.NEED_PATH);
+                const path = new Uint32Array(all.buffer, address, f.PATH_BYTES / 4);
+                const phase = path[f.phase];
+                path[f.phase] = 3;
+                refuse(side, f.BAD_RECORD);
+                path[f.phase] = phase;
+                if (size > live)
+                {
+                    withhold(side, f.path_bytes, f.NEED_PATH, size - 1);
+                }
+                if (need)
+                {
+                    refuse(side, f.NEED_ROOM, need - 1);
+                    const pristine = all.slice();
+                    assert.equal(raster.draw(word, address / 4, need), f.BAD_RECORD);
+                    assert.deepEqual(all, pristine);
+                }
+                const original = all.slice();
+                const answer = fns.WidenPath.handler([dc]);
+                assert.equal(answer, 1);
+                assert.equal(raster.draw(word, room, need), answer, kind);
+                const done = all.slice();
+                all.set(original);
+                assert.equal(raster.draw(word, room, need), answer, kind);
+                assert.deepEqual(all, done);
+                assert.deepEqual(all.subarray(ROOM + need), original.subarray(ROOM + need));
+                assert.equal(words[f.last_error], errors.at(-1) ?? 0);
+            }
+            if (matrix)
+            {
+                // Compare the stored device path and the inverse logical projection separately.
+                checkedPath(side, machine, offset, capacity, kind + ' logical', matrix);
+                world(side, machine, [1, 0, 0, 1, 0, 0]);
+            }
+            checkedPath(side, machine, offset, capacity, kind);
+        }
+        finally
+        {
+            if (held)
+            {
+                run.give(held);
+            }
+        }
+    }
+}
+
 for (const wide of [false, true])
 {
     test(`GDI device raster in Cellar memory${wide ? 64 : 32}`, async()=>{
@@ -1188,6 +1725,14 @@ for (const wide of [false, true])
             narrowFlood(side);
             aliasedStretch(side);
             longStroke(side);
+            reflectedBlits(side, pick);
+            blendEdges(side, pick);
+            mappedOverlap(side, pick);
+            liveMask(side);
+            transformedFrames(side);
+            independentTiles(side);
+            largeAngles(side);
+            pathGrants(side, run, pick);
             if (wide)
             {
                 assert.ok(guard.every(value=>value === 0x71));

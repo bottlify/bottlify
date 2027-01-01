@@ -79,7 +79,8 @@ function loadRaster(run){
  */
 export function createGdiRaster(run){
     const { kernel, layout } = loadRaster(run);
-    if (!layout.GDI_VERSION)
+    if (!layout.GDI_VERSION || !layout.GDI_V1_VERSION || !layout.PAT_BLT
+        || !layout.pen_tile_masks || !layout.pen_tile_indices || !layout.mask_is_dest)
     {
         throw new Error('GDI raster bytes need regeneration');
     }

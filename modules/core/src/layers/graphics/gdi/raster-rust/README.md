@@ -32,12 +32,12 @@ stack in linear memory, heap or callbacks.
 
 | Field in the command | Meaning |
 | --- | --- |
-| `operation` | `BIT_BLT`, `STRETCH_BLT`, `ALPHA_BLEND`, `TRANSPARENT_BLT`, DIB or figure code |
+| `operation` | `BIT_BLT`, `PAT_BLT`, stretch, blend, DIB or figure code |
 | `dest`, `src` | First word of an inline surface, e.g. `get(f.dest + f.pitch)` for layout `f` |
 | `x y width height` | Signed destination rectangle, also the source extents for BitBlt |
 | `src_x src_y src_width src_height` | Signed source rectangle |
 | `clipped` | 1 applies `left top right bottom`, exclusive right and bottom. 0 uses surface bounds |
-| `rop` | Win32 ROP3, truth table in bits 16 through 23. BitBlt with no source covers PatBlt |
+| `rop` | Win32 ROP3, truth table in bits 16 through 23. Use `PAT_BLT` for PatBlt |
 | `mode` | StretchBlt modes 1 through 4, AND, OR, first pixel, rounded box mean |
 | `constant_alpha per_pixel` | Source constant byte and AC_SRC_ALPHA as 0 or 1 |
 | `key` | TransparentBlt source pixel, RGB only |
@@ -201,14 +201,16 @@ requested index even past a short table, or takes index zero if it exceeds the d
 For an RGB lookup, a missing entry or absent table means black. A monochrome DDB uses
 its implicit black and white table. An inexact one-bit pen contrasts with the nearest
 bit of the resolved background unless the original COLORREFs match, flags included.
-For VERSION and VECTOR_VERSION resolve PALETTEINDEX before submission. Only GDI_VERSION
-also binds a logical palette.
+For VERSION and VECTOR_VERSION resolve PALETTEINDEX before submission. Both GDI versions
+also bind a logical palette.
 
 The scratch query includes 16 bytes per generated curve vertex and four bytes per
 clipped column for up to 32 scanlines when filling polygons or widening strokes.
-Thin lines and plain brush boxes need no scratch. The curve code uses a wasm square
-root and local angle reduction. Floating-point ties near a pixel or step boundary
-can depend on the JavaScript engine's trigonometric rounding.
+Thin lines and plain brush boxes need no scratch. AngleArc converts FLOAT degrees to
+radians before adding the sweep or dividing it among the steps. Large angles use the
+significand and 192 fractional bits of 2/pi to retain the quadrant. Path recording
+includes the terminal zero-length cubic at a quarter boundary. Floating-point ties
+near a pixel or step boundary can depend on the JavaScript engine's trigonometric rounding.
 
 ## Region and path commands
 
@@ -376,9 +378,25 @@ per pair of crossings before merging, with one event array for the busiest band.
 For path regions the read-only pass counts rounded samples and measures the vertical
 range of non-horizontal edges, including each figure's implicit closing edge. It
 checks the coordinate limit before sizing the sweep. Horizontal figures add no rows.
-An empty edge range needs no flattened storage. Widen reserves up to
-one span per two columns rounded up on each row of the expanded hull. These are
-conservative reservations. Only the actual header and live output are published.
+An empty edge range needs no flattened storage.
+
+WidenPath replays rounded curve samples and the device nib without a surface or clip.
+It counts intersections at row centres. Scratch holds eight bytes per crossing, sorted
+by row, column and winding direction. Each span consumes at least two crossings so the
+merged RECTs fit in that same storage. The path grant covers four nodes per pair before
+merging. Only live nodes and the header are published. A non-horizontal edge reaching
+absolute coordinate 2^27 empties the widened path as in polygonArea. With no crossings
+or an out-of-range edge, both queries return zero. Keep the resident path for the
+empty result. WidenPath and mapped FrameRgn require a representable exclusive scratch
+end, below 4 GiB on memory32.
+
+On `NEED_PATH` with a resident, complete path, keep the old grant. Obtain the pending
+operation's `outputBytes` and the live size from `COPY_PATH`'s `outputBytes`. Allocate
+`run.place(Math.max(live, requested), { name: 'raster' })`. Submit `COPY_PATH` with
+the old `path` and the new placement in `result`, using the full grants and both ready
+flags. Only after success rebind `path`, clear the temporary result binding and
+`run.give(old)`. Restore the pending operation and retry. A missing or truncated input
+first needs the complete live path. Never copy a partial path or free it on refusal.
 
 Start `last_error` at zero. A path state error stores 1003. Invalid GetPath arguments,
 invalid polygon region parameters, invalid clip path mode and missing gradient arguments
@@ -441,8 +459,17 @@ wasm functions `draw(word, room, capacity)`, `roomBytes(word)` and `outputBytes(
 The owner supplies and releases both places. Use aligned u32 word numbers for the
 command and scratch and a byte count for capacity. A zero room is valid with zero
 capacity. Clear `GDI_WORDS` words, set `version = GDI_VERSION` and populate the operation.
-The first `VECTOR_WORDS` words preserve the earlier layouts. The two older versions keep
+The first `VECTOR_WORDS` words preserve the earlier layouts. VERSION and VECTOR_VERSION keep
 their earlier overlap refusals, device coordinates, flood queue and clip restrictions.
+
+The current GDI command uses `GDI_VERSION` (0x47444902). The original tag is accepted
+as `GDI_V1_VERSION` (0x47444901). Both use the same `GDI_WORDS`, offsets and tile size.
+V2 reuses DIB-only fields on shapes and MaskBlt. Zero the entire command between calls.
+Allocate `run.place(4 * f.GDI_WORDS, { name: 'raster' })` for the command. Allocate
+`run.place(need, { name: 'raster' })` for nonzero `need = raster.roomBytes(word)`.
+Divide those aligned byte addresses by four for `word` and `room`. On growth take the
+new grant before giving back the old one. Scratch contents need no copy. Keep both word
+numbers within u32. Use split byte addresses for the bindings inside the command.
 
 The new tail follows [context.js](../context.js), [text.js](../text.js) and gdi32.
 Offsets in Mapping, Masks, Surface and Glyph are relative to each record. Other command
@@ -469,7 +496,11 @@ or a valid path prefix. Preserve the incoming error word on submission.
 - `clip` holds normalized effective device RGNDATA. INTERSECT_CLIP and EXCLUDE_CLIP
   map the logical box. CLIP_BOX, PT_VISIBLE and RECT_VISIBLE read that effective
   region in `area`. CLIP_BOX writes a logical RECT to `result` and returns complexity.
-  Region painting takes logical RGNDATA. Frame widths are logical. GRADIENT_FILL walks
+  Region painting takes logical RGNDATA. Mapped FRAME_RGN sweeps the region and its
+  four translated copies in logical coordinates, removes runs inside all four, and
+  merges adjacent equal bands in scratch. It maps each remaining RECT's two opposite
+  corners, takes their signed words and orders them. Mapped pieces paint in band order
+  even where their device rectangles overlap under shear. GRADIENT_FILL walks
   each clip piece in mesh order. FLOOD_FILL uses scanline seeds and a visited byte per
   cell, reserving 9 times the rectangular clip area plus 4 bytes. An empty clip
   still reserves the initial word. Areas above floor((INT_MAX - 4) / 9) cells
@@ -484,17 +515,30 @@ or a valid path prefix. Preserve the incoming error word on submission.
 
 ### Transfers
 
-- Set `custom=1` and `red green blue` in `dest_masks`, `src_masks` or `tile_masks`
-  for non-native 16- or 32-bit channel masks. As in masksOf, use ordinary 32, 16 or
-  RGB_565 for native layouts. The tile format applies to both ink bindings.
+- Set `custom=1` and `red green blue` in `dest_masks`, `src_masks`, `tile_masks` or
+  `pen_tile_masks` for non-native 16- or 32-bit channel masks. As in masksOf, use 32, 16 or
+  RGB_565 for native layouts. Add each relative Masks offset to the chosen base.
   BITMAP_BRUSH and BITMAP_INK also need `tile_bytes tile_ready` and
   `pen_tile_bytes pen_tile_ready` respectively. The size covers the descriptor.
-  `tile_indices=1` interprets its indexed table as u32 logical palette indices.
+  `tile_indices=1` interprets the brush's indexed table as u32 logical palette indices.
+  `pen_tile_indices` does the same for the pen. Zero means pixel words. The pen masks
+  start at `dib_mode`, the pen flag aliases `dib_offset`. V1 uses the brush settings for
+  both roles. V2 resolves the roles separately even when they name one descriptor.
   CHECKER_BRUSH alternates black and white from the origin for the gray invert brush.
+- Select `BIT_BLT` for BitBlt even with `src.id=0`. It and `MASK_BLT` preserve signed
+  mapped extents, including with a null mask. Negative device extents fail. Select
+  `PAT_BLT` with no source for PatBlt. It orders mapped corners and applies the RTL
+  edge adjustment. V1 retains the old source-free `BIT_BLT` spelling for PatBlt.
+  In device coordinates the original owners also accept source-free `BIT_BLT`.
 - BIT_BLT and MASK_BLT take a source origin. For a mask bind a one-bit surface at
   `mask_bitmap` with no match table and set `mask_x mask_y`. Its second color selects
   the foreground ROP3. Clear or missing pixels use the high byte of ROP4. An absent
-  mask selects the foreground throughout. PLG_BLT takes three POINTs in `info`,
+  mask selects the foreground throughout. For a live one-bit destination used as its
+  own mask, set V2 `mask_is_dest=1` (alias of `dib_size`). Copy the destination binding
+  into `mask_bitmap` and clear just the mask's `matches`. The two must have identical
+  pixel and palette ranges, layout and dimensions. Each run samples the first pixel
+  of the next run before writing. Unmarked and partial overlaps remain BAD_RECORD.
+  PLG_BLT takes three POINTs in `info`,
   signed source extents and an optional mask. DRAW_PICTURE takes straight BGRA in `src`.
 - Use view identity independently of physical overlap. Matching views move rows away
   from the displacement, saving a row when layouts cross. Matching-view stretches
@@ -503,6 +547,13 @@ or a valid path prefix. Preserve the incoming error word on submission.
   negative origins and shortens forward AND/OR folds onto one pixel.
 - ALPHA_BLEND takes a packed `blend_function` and `same_dc` for overlap checks.
   Invalid arguments can set error 87. TRANSPARENT_BLT takes a COLORREF in `key`.
+  Both check the logical signs and the full mapped source span before narrowing for
+  sampling. Alpha overlap also uses full device spans. As in deviceRect, the far
+  corner is the sum of two signed inputs in Number precision. BitBlt's mappedView
+  takes the signed low word of the destination sum before projection.
+  For either blend in V2, optionally bind `result` to a resident 16-byte device RECT
+  holding accumulated bounds. Start empty with four zero words. Each pixel write
+  expands the RECT. Keyed skips and rejected calls leave it untouched.
 
 ### Ready text
 
@@ -567,31 +618,34 @@ gdi32 implementations. The memory64 case addresses the command, scratch and bind
 above 4 GiB and guards the corresponding low bytes. Directed cases include mapped
 ExtTextOutA edges beyond signed LONG, negative viewport extents, RTL, padded rows,
 empty and single-column floods and an overlapping top-down StretchDIBits. The
-long diagonal uses only its visible segment in JS to avoid billions of hidden steps.
+long clipped line uses only its visible segment in JS to avoid billions of hidden steps.
+The gate compares a full 1024-pixel diagonal through WidenPath and GetPath, with a
+short path, relocation, scratch alias and retry. It covers reflected source-free ROPs,
+mapped widths beyond 2^32, bounds, live masks, independent DIB pen and brush formats,
+rotated and sheared frames, FLOAT AngleArc pixels and recorded cubics.
 
 ## НЕ НАПИСАНО
 
 - Runtime activation, run loss reporting and presentation. HDC, HBITMAP, HPEN,
   HBRUSH, HRGN, HFONT and HPALETTE ownership, object selection, DC defaults,
-  SaveDC/RestoreDC, bounds accumulation and guest last-error publication belong
-  to the handle adapter. It must retain the selected, meta, visible and system
-  regions, combine them into the effective clip and visit live palette links.
+  SaveDC/RestoreDC, bounds outside the two blend operations and guest last-error
+  publication belong to the handle adapter. It must retain the selected, meta, visible
+  and system regions, combine them into the effective clip and visit live palette links.
   LINE_DDA supplies arguments only. Guest callback invocation stays outside.
 - Text decoding, font selection, spacing policy, shaping, rasterizing glyphs, the
   built-in five-by-seven face and outline construction. Only ready runs enter here.
 - Discontiguous pages, borrowed mappings aliasing at distinct addresses, parent
-  views outside their allocation, file-backed sections, overlapping mask or tile
-  storage and custom callbacks. Brush and pen tiles share channel masks and index
-  interpretation. FrameRgn rejects rotation or shear. Mapped frames assume monotonic
-  axes without signed coordinate wrap.
+  views outside their allocation, file-backed sections, writable overlaps with tiles,
+  mask overlaps outside the explicit destination mode and custom callbacks.
 - Immediate mapped shapes that need stroke centres or ellipse arithmetic can
   return UNSUPPORTED at absolute device coordinates of 2^52 or above. The check
   includes curve bounds and input vertices. It does not apply to GLYPHS, FILL_RECT
   or FRAME_RECT. The gate checks this refusal before a retry with a smaller scale.
-- Scratch and reported output must fit a positive i32. Curves over 1048576 vertices
-  or cubic steps, paths over 1048576 nodes, wider WidenPath reservations, widened
-  hulls reaching absolute coordinate 2^27 and AngleArc absolute start plus sweep
-  over 1000000 radians are unsupported. Trigonometric ties can differ by one pixel.
+- Scratch and reported output must fit a positive i32, including the path header and
+  the pre-merge WidenPath grant. Immediate curve generation, individual cubic step
+  counts and recorded POINT input counts still have a 1048576 limit. AngleArc path
+  recording refuses quarter indices reaching 2^53 where adding one can stop advancing.
+  Trigonometric ties can differ by one pixel.
 - A device copy preflights the source rectangle even behind region holes. A visible
   DIB stretch requires the complete image through its last active byte. Shape and DIB
   palette lookups can follow raster order across multiple clip pieces. Cache eviction

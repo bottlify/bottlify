@@ -180,7 +180,11 @@ aliases! {
     pen_hatch = text, miter_limit = src_background,
     types_lo = counts_lo, types_hi = counts_hi, types_bytes = counts_bytes,
     flood_color = key,
+    pen_tile_masks = dib_mode, pen_tile_indices = dib_offset, mask_is_dest = dib_size,
 }
+
+const _: () = assert!(offset_of!(Gdi, dib_offset)
+    == offset_of!(Gdi, dib_mode) + size_of::<Masks>());
 
 macro_rules! numbers {
     ($($name:ident = $value:expr),* $(,)?) => {
@@ -228,7 +232,8 @@ numbers! {
     RGN_AND = 1, RGN_OR = 2, RGN_XOR = 3, RGN_DIFF = 4, RGN_COPY = 5,
     PT_MOVE = 6, PT_LINE = 2, PT_CURVE = 4, PT_CLOSE = 1,
     ALTERNATE = 1, WINDING = 2,
-    GDI_VERSION = 0x4744_4901, GDI_WORDS = VECTOR_WORDS + (size_of::<Gdi>() / 4) as i32,
+    GDI_V1_VERSION = 0x4744_4901, GDI_VERSION = 0x4744_4902,
+    GDI_WORDS = VECTOR_WORDS + (size_of::<Gdi>() / 4) as i32,
     GLYPH_BYTES = size_of::<Glyph>() as i32, MAP_WORDS = (size_of::<Mapping>() / 4) as i32,
     MASK_BLT = 78, PLG_BLT = 79, STRETCH_DIBITS = 81, GLYPHS = 84, SET_PIXEL = 15,
     GET_PIXEL = 0x240, NEAREST_COLOR = 0x241, DRAW_PICTURE = 0x242, PARSE_DIB = 0x243,
@@ -240,7 +245,7 @@ numbers! {
     NEED_GLYPH = -14,
     HALFTONE_PALETTE = 0x251, SYSTEM_PALETTE = 0x252, DEFAULT_TABLE = 0x253,
     SET_DIBITS = 0x254, GET_DIBITS = 0x255, LINE_DDA = 0x256, SECTION_TABLE = 0x257,
-    LOAD_PALETTE = 0x258,
+    LOAD_PALETTE = 0x258, PAT_BLT = 0x259,
 }
 
 // The per-surface map of exact hits in surface.js clears on a miss after 4096 entries.
@@ -733,7 +738,7 @@ impl Call {
             return None;
         }
         if self.brush == BITMAP_BRUSH as u32 {
-            return Some(self.tile_word(self.color, x as i32, y as i32, rgb));
+            return Some(self.tile_word(self.color, x as i32, y as i32, rgb, false));
         }
         if self.brush == CHECKER_BRUSH as u32 {
             let pixel = 0u32.wrapping_sub((col ^ row) & 1);
@@ -795,6 +800,8 @@ impl Call {
         let same = bit && use_src && src.same_words(dst)
             && (!self.gdi() || self.device().dest_masks.same(&self.device().src_masks));
         let masked = self.operation == MASK_BLT && self.device().mask_bitmap.id != 0;
+        let live = self.live_mask();
+        let bounds = if self.tracks_blend() { self.extra().result() } else { 0 };
         let transparent = if self.gdi() && self.operation == TRANSPARENT_BLT {
             self.source_pixel(self.source_match(self.key))
         } else { self.key };
@@ -830,6 +837,9 @@ impl Call {
                     (horizontal.to - horizontal.from) as usize * size);
                 continue;
             }
+            let mut end = horizontal.from;
+            let mut pending = 0;
+            let mut active = 0;
             for i in horizontal.from..horizontal.to {
                 let x = if backward && !rows && shift_x < 0 {
                     horizontal.to - 1 - (i - horizontal.from)
@@ -843,6 +853,21 @@ impl Call {
                 };
                 if l >= r {
                     continue;
+                }
+                if live && i == end {
+                    // blitRows samples the first pixel of the next run before
+                    // storing this one. A shifted mask can see earlier runs.
+                    active = if i == horizontal.from {
+                        self.mask_operation(i, y, horizontal.dest_start, vertical.dest_start,
+                            table, use_pattern)
+                    } else { pending };
+                    end += 1;
+                    while end < horizontal.to {
+                        pending = self.mask_operation(end, y, horizontal.dest_start,
+                            vertical.dest_start, table, use_pattern);
+                        if pending != active { break; }
+                        end += 1;
+                    }
                 }
                 let p = if use_pattern {
                     let Some(word) = self.pattern(x, y, &mut solid, false) else { continue };
@@ -864,8 +889,9 @@ impl Call {
                             self.converted_word(self.source_pixel(word), background, true)
                         }
                     };
-                    let op = if masked && !self.mask_set(x - horizontal.dest_start,
-                        y - vertical.dest_start) { self.rop >> 24 } else { table };
+                    let op = if live { active }
+                        else if masked && !self.mask_set(x - horizontal.dest_start,
+                            y - vertical.dest_start) { self.rop >> 24 } else { table };
                     ternary(op, p, s, d)
                 } else if !use_src {
                     ternary(table, p, 0, d)
@@ -889,6 +915,9 @@ impl Call {
                     }
                 };
                 dst.put(x, y, out);
+                if bounds != 0 {
+                    grow_bounds(bounds, x as i32, y as i32);
+                }
             }
         }
     }
@@ -931,7 +960,8 @@ impl Call {
         if self.gdi() && self.operation == STRETCH_DIBITS {
             return self.stretch_dib(command, room, capacity, measure);
         }
-        let bit_blt = self.operation == BIT_BLT || self.gdi() && self.operation == MASK_BLT;
+        let pat = self.operation == PAT_BLT;
+        let bit_blt = self.operation == BIT_BLT || pat || self.gdi() && self.operation == MASK_BLT;
         let stretch = self.operation == STRETCH_BLT;
         let boolean = bit_blt || stretch;
         if !boolean && !matches!(self.operation, ALPHA_BLEND | TRANSPARENT_BLT)
@@ -956,10 +986,18 @@ impl Call {
         let dst = &self.dest;
         let src = &self.src;
         let present = src.id != 0;
+        if pat && present {
+            return BAD_RECORD;
+        }
         if dst.id == 0 || !present && (!bit_blt || use_src) {
             return 0;
         }
-        let (mut x, mut y, w, height) = self.destination_box(bit_blt && !present);
+        let legacy_pat = self.version == GDI_V1_VERSION as u32 && !present
+            && self.operation == BIT_BLT;
+        let blend_call = self.gdi() && !boolean;
+        let (mut x, mut y, mut w, mut height) = if blend_call {
+            (0, 0, 0, 0)
+        } else { self.destination_box(pat || legacy_pat) };
         if bit_blt && (w < 0 || height < 0) {
             return 0;
         }
@@ -978,31 +1016,44 @@ impl Call {
         }
 
         let nothing = if measure { 0 } else { 1 };
-        let (mut sx, mut sy, mut sw, mut sh) = self.source_box();
-        if self.gdi() && !boolean {
+        let (mut sx, mut sy, mut sw, mut sh) = if blend_call {
             let alpha = self.operation == ALPHA_BLEND;
             let g = self.device();
             let blend = g.blend_function;
-            let x2 = x as i64 + w as i64;
-            let y2 = y as i64 + height as i64;
-            let sx2 = sx as i64 + sw as i64;
-            let sy2 = sy as i64 + sh as i64;
-            let left = sx2.min(sx as i64);
-            let top = sy2.min(sy as i64);
-            let right = sx2.max(sx as i64);
-            let bottom = sy2.max(sy as i64);
+            // spanOf sees Number-sized positions and extents. Only stretchEach
+            // narrows the accepted rectangles to signed words.
+            let (dx, dy, dw, dh) = self.device_rect(false);
+            let (u, v, du, dv) = self.device_rect(true);
+            let left = u.min(u + du);
+            let top = v.min(v + dv);
+            let right = u.max(u + du);
+            let bottom = v.max(v + dv);
             let shared = g.same_dc == 1
-                && left.max(x2.min(x as i64)) < right.min(x2.max(x as i64))
-                && top.max(y2.min(y as i64)) < bottom.min(y2.max(y as i64));
+                && left.max(dx.min(dx + dw)) < right.min(dx.max(dx + dw))
+                && top.max(dy.min(dy + dh)) < bottom.min(dy.max(dy + dh));
             if self.width < 0 || self.height < 0 || self.src_width < 0 || self.src_height < 0
-                || left < 0 || top < 0 || right > src.columns as i64 || bottom > src.rows as i64
+                || left < 0.0 || top < 0.0 || right > src.columns as f64 || bottom > src.rows as f64
                 || alpha && (shared || blend & 0xfe00ffff != 0 || blend >> 24 != 0
                     && (src.storage() != 32 || g.src_masks.custom != 0))
             {
                 return if alpha { self.failure(measure as u32, 87) } else { 0 };
             }
-        }
+            x = mapped_word(dx);
+            y = mapped_word(dy);
+            w = mapped_word(dw);
+            height = mapped_word(dh);
+            (mapped_word(u), mapped_word(v), mapped_word(du), mapped_word(dv))
+        } else { self.source_box() };
         if bit_blt {
+            // BitBlt clips against srcX - (x | 0), without truncating srcX.
+            if self.gdi() && present {
+                let (u, v, _, _) = self.device_rect(true);
+                if u >= src.columns as f64 || v >= src.rows as f64
+                    || u + w as f64 <= 0.0 || v + height as f64 <= 0.0
+                {
+                    return nothing;
+                }
+            }
             sw = w;
             sh = height;
         } else if stretch && self.gdi() {
@@ -1082,7 +1133,7 @@ impl Call {
         if !self.gdi() && alias && use_src && (!same_view || bit && !src.shares_rows(dst)) {
             return UNSUPPORTED;
         }
-        let movable = alias && bit && same_view && src.start() == dst.start()
+        let movable = alias && bit && same_view && !self.live_mask() && src.start() == dst.start()
             && src.depth() == dst.depth() && src.shares_rows(dst);
         // A distinct view can see earlier writes. readRow into aligned destination words
         // streams in place except when the source itself has a Uint32Array.
@@ -1711,6 +1762,7 @@ impl Dib {
 // neighbouring bands, joins and caps of a single stroke share one application of ROP2.
 const BAND_ROWS: i32 = 32;
 const MAX_VERTICES: u32 = 1 << 20;
+const MAX_PATH_NODES: u32 = (i32::MAX as u32 - PATH_BYTES as u32) / NODE_BYTES as u32;
 const GEOMETRIC: u32 = 0x10000;
 const SQUARE: u32 = 0x100;
 const FLAT: u32 = 0x200;
@@ -1878,22 +1930,18 @@ impl Call {
     }
 
     fn clip_l(&self) -> i32 {
-        if self.operation == WIDEN_PATH { return self.left; }
         if self.clipped == 0 { 0 } else { self.left.max(0) }
     }
 
     fn clip_t(&self) -> i32 {
-        if self.operation == WIDEN_PATH { return self.top; }
         if self.clipped == 0 { 0 } else { self.top.max(0) }
     }
 
     fn clip_r(&self) -> i32 {
-        if self.operation == WIDEN_PATH { return self.right; }
         if self.clipped == 0 { self.dest.columns } else { self.right.min(self.dest.columns) }
     }
 
     fn clip_b(&self) -> i32 {
-        if self.operation == WIDEN_PATH { return self.bottom; }
         if self.clipped == 0 { self.dest.rows } else { self.bottom.min(self.dest.rows) }
     }
 
@@ -2147,11 +2195,44 @@ fn ceiling(value: f64) -> i32 {
     whole.saturating_add((value > whole as f64) as i32)
 }
 
-// Reduce by a split pi/2. Keeping its tail matters at the axes of a half-integral ellipse.
+// Multiply the significand by the first 192 fractional bits of 2/pi, low byte
+// first. Keep two quadrant bits and the signed fraction, even when the integer
+// part no longer fits a double. A FLOAT angle in radians has exponent below 123.
+#[inline(always)]
+fn large_quadrant(angle: f64) -> (i32, f64) {
+    let bits = angle.abs().to_bits();
+    let mantissa = (bits & ((1 << 52) - 1)) | (1 << 52);
+    let shift = 192 + 52 + 1023 - (bits >> 52) as u32;
+    let mut high = 0xa2f9_836e_4e44_1529u64;
+    let mut mid = 0xfc27_57d1_f534_ddc0u64;
+    let mut low = 0xdb62_9599_3c43_9041u64;
+    let mut carry = 0;
+    let mut window = 0u64;
+    let mut used = 0;
+    while used < shift + 2 {
+        let product = (low & 255) * mantissa + carry;
+        window = (window >> 8) | (product << 56);
+        carry = product >> 8;
+        low = (low >> 8) | (mid << 56);
+        mid = (mid >> 8) | (high << 56);
+        high >>= 8;
+        used += 8;
+    }
+    window <<= used - shift - 2;
+    let quadrant = (window.wrapping_add(1 << 61) >> 62) as i32;
+    let rest = (window << 2) as i64 as f64 * (FRAC_PI_2 / 18446744073709551616.0);
+    if angle < 0.0 { (-quadrant, -rest) } else { (quadrant, rest) }
+}
+
+// Keeping the tail of pi/2 matters at the axes of a half-integral ellipse.
 #[inline(always)]
 fn circular(angle: f64) -> (f64, f64) {
-    let q = rounded(angle / FRAC_PI_2);
-    let x = (angle - q * 1.5707963267341256) - q * 6.077100506506192e-11;
+    let (quadrant, x) = if angle.abs() > 1_000_000.0 {
+        large_quadrant(angle)
+    } else {
+        let q = rounded(angle / FRAC_PI_2);
+        (q as i32, (angle - q * 1.5707963267341256) - q * 6.077100506506192e-11)
+    };
     let z = x * x;
     let mut sine = 1.0;
     let mut cosine = 1.0;
@@ -2162,7 +2243,7 @@ fn circular(angle: f64) -> (f64, f64) {
     }
     let s = x - x * z * sine / 6.0;
     let c = 1.0 - z * cosine / 2.0;
-    match q as i32 & 3 {
+    match quadrant & 3 {
         0 => (s, c),
         1 => (c, -s),
         2 => (-s, -c),
@@ -2318,9 +2399,6 @@ impl Call {
             if self.width < 0 || !from.is_finite() || !turn.is_finite() {
                 return 0;
             }
-            if from.abs() + turn.abs() > 1_000_000.0 {
-                return UNSUPPORTED;
-            }
             let radius = self.width as f64;
             let turns = ceiling(turn.abs() / TAU + 1.0);
             if turns < 1 || turns > i32::MAX / 4096 {
@@ -2463,7 +2541,7 @@ impl Call {
         } else if gap {
             self.ink_word(self.background)
         } else if bitmap {
-            self.tile_word(if brush { self.color } else { self.key }, x, y, false)
+            self.tile_word(if brush { self.color } else { self.key }, x, y, false, !brush)
         } else if brush && self.brush == CHECKER_BRUSH as u32 {
             self.packed(0u32.wrapping_sub((col ^ row) & 1))
         } else if brush && !hatched && dst.format == MONO {
@@ -2686,11 +2764,7 @@ impl Call {
         let delta = if by > ay { 1 } else { -1 };
         for y in first..past {
             let distance = y as f64 + 0.5 - ay;
-            let crossing = if self.operation == WIDEN_PATH {
-                ax + distance * (bx - ax) / (by - ay)
-            } else {
-                ax + distance / (by - ay) * (bx - ax)
-            };
+            let crossing = ax + distance / (by - ay) * (bx - ax);
             let x = ceiling(crossing - 0.5).max(left_edge);
             if x < self.clip_r() {
                 let index = (y - top) * stride + (x - left_edge);
@@ -2726,7 +2800,7 @@ impl Call {
             let past = top.saturating_add(BAND_ROWS).min(self.clip_b());
             write_bytes(band as *mut i32, 0, ((past - top) * stride) as usize);
             if stroke {
-                self.stroke(base, band, top, start, n, closed);
+                self.stroke(base, band, top, start, n, closed, 0);
             } else if self.node_source() {
                 let mut first = start;
                 while first < start + n {
@@ -2780,31 +2854,60 @@ impl Call {
         }
     }
 
+    // WidenPath has no device clip. Charge just the crossings, in the same
+    // traversal that emits them. A non-horizontal edge outside the region
+    // domain empties the entire polygon, including the other figures.
+    unsafe fn stroke_edge(&self, band: usize, top: i32, count: u32,
+        ax: f64, ay: f64, bx: f64, by: f64) -> u32
+    {
+        if self.operation != WIDEN_PATH {
+            self.edge(band, top, ax, ay, bx, by);
+            return count;
+        }
+        if ay == by || count == u32::MAX { return count; }
+        if ax.abs().max(ay.abs()).max(bx.abs()).max(by.abs()) >= LIMIT as f64 {
+            return u32::MAX;
+        }
+        let first = ceiling(ay.min(by) - 0.5);
+        let past = ceiling(ay.max(by) - 0.5);
+        if band != 0 {
+            for y in first..past {
+                let crossing = ax + (y as f64 + 0.5 - ay) * (bx - ax) / (by - ay);
+                let x = ceiling(crossing - 0.5);
+                let key = (y as i64) << 32 | ((x + LIMIT) as i64) << 1 | (by < ay) as i64;
+                let i = count + (y - first) as u32;
+                write_unaligned((band + i as usize * 8) as *mut i64, key);
+            }
+        }
+        count.saturating_add((past - first) as u32).min(u32::MAX - 1)
+    }
+
     // Orient every piece alike, including the order of the endpoints in interpolation.
-    unsafe fn piece(&self, band: usize, top: i32, ax: f64, ay: f64, bx: f64, by: f64,
-        cx: f64, cy: f64, dx: f64, dy: f64)
+    unsafe fn piece(&self, band: usize, top: i32, mut count: u32,
+        ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) -> u32
     {
         let area = ax * by - bx * ay + bx * cy - cx * by + cx * dy - dx * cy
             + dx * ay - ax * dy;
         if area < 0.0 {
-            self.edge(band, top, ax, ay, dx, dy);
-            self.edge(band, top, dx, dy, cx, cy);
-            self.edge(band, top, cx, cy, bx, by);
-            self.edge(band, top, bx, by, ax, ay);
+            count = self.stroke_edge(band, top, count, ax, ay, dx, dy);
+            count = self.stroke_edge(band, top, count, dx, dy, cx, cy);
+            count = self.stroke_edge(band, top, count, cx, cy, bx, by);
+            self.stroke_edge(band, top, count, bx, by, ax, ay)
         } else {
-            self.edge(band, top, ax, ay, bx, by);
-            self.edge(band, top, bx, by, cx, cy);
-            self.edge(band, top, cx, cy, dx, dy);
-            self.edge(band, top, dx, dy, ax, ay);
+            count = self.stroke_edge(band, top, count, ax, ay, bx, by);
+            count = self.stroke_edge(band, top, count, bx, by, cx, cy);
+            count = self.stroke_edge(band, top, count, cx, cy, dx, dy);
+            self.stroke_edge(band, top, count, dx, dy, ax, ay)
         }
     }
 
-    unsafe fn disc(&self, band: usize, top: i32, x: f64, y: f64) {
+    unsafe fn disc(&self, band: usize, top: i32, mut count: u32, x: f64, y: f64) -> u32 {
         let h = self.nib_width() as f64 / 2.0;
-        if y + h < top as f64 || y - h > top as f64 + BAND_ROWS as f64
-            || x + h < self.clip_l() as f64 || x - h > self.clip_r() as f64
+        if self.operation != WIDEN_PATH && (y + h < top as f64
+            || y - h > top as f64 + BAND_ROWS as f64
+            || x + h < self.clip_l() as f64 || x - h > self.clip_r() as f64)
         {
-            return;
+            return count;
         }
         let n = sides(h);
         let mut ax = x + h;
@@ -2813,22 +2916,21 @@ impl Call {
             let (s, c) = circular(TAU * i as f64 / n as f64);
             let bx = x + h * c;
             let by = y + h * s;
-            self.edge(band, top, ax, ay, bx, by);
+            count = self.stroke_edge(band, top, count, ax, ay, bx, by);
             ax = bx;
             ay = by;
         }
-        self.edge(band, top, ax, ay, x + h, y);
+        self.stroke_edge(band, top, count, ax, ay, x + h, y)
     }
 
-    unsafe fn turn(&self, band: usize, top: i32, x: f64, y: f64,
-        ix: f64, iy: f64, ox: f64, oy: f64)
+    unsafe fn turn(&self, band: usize, top: i32, count: u32, x: f64, y: f64,
+        ix: f64, iy: f64, ox: f64, oy: f64) -> u32
     {
         let h = self.nib_width() as f64 / 2.0;
         let cosine = sqrtf64(((1.0 + (ix * ox + iy * oy) / (h * h)) / 2.0).max(0.0));
         let round = self.join() == 0;
         if round && h * (1.0 - cosine) > 0.05 {
-            self.disc(band, top, x, y);
-            return;
+            return self.disc(band, top, count, x, y);
         }
         let side = if ix * oy - iy * ox > 0.0 { 1.0 } else { -1.0 };
         let ax = x + side * iy;
@@ -2836,12 +2938,12 @@ impl Call {
         let bx = x + side * oy;
         let by = y - side * ox;
         if self.join() == BEVEL || !round && cosine * self.miter() < 1.0 {
-            self.piece(band, top, x, y, ax, ay, bx, by, bx, by);
+            self.piece(band, top, count, x, y, ax, ay, bx, by, bx, by)
         } else {
             let reach = 1.0 / (2.0 * (cosine * cosine));
             let tx = x + (ax + bx - 2.0 * x) * reach;
             let ty = y + (ay + by - 2.0 * y) * reach;
-            self.piece(band, top, x, y, ax, ay, tx, ty, bx, by);
+            self.piece(band, top, count, x, y, ax, ay, tx, ty, bx, by)
         }
     }
 
@@ -2869,12 +2971,27 @@ impl Call {
     }
 
     unsafe fn stroke(&self, base: usize, band: usize, top: i32, first: u32, count: u32,
-        closed: bool)
+        closed: bool, mut events: u32) -> u32
     {
         let h = self.nib_width() as f64 / 2.0;
         let begin = self.vertex(base, first).centre();
         let mut n = count;
-        while n > 1 {
+        let widen = self.operation == WIDEN_PATH;
+        let mut cursor = (first + 1) as u64;
+        if widen {
+            let mut at = cursor;
+            let mut prev = begin;
+            let mut distinct = 1;
+            n = 1;
+            while at != 0 {
+                (at, prev) = next_centre(base, first + count, at, prev);
+                if at != 0 {
+                    distinct += 1;
+                    if !closed || !prev.same(begin) { n = distinct; }
+                }
+            }
+        }
+        while !widen && n > 1 {
             let z = self.vertex(base, first + n - 1).centre();
             let prev = self.vertex(base, first + n - 2).centre();
             if !z.same(prev) && !(closed && z.same(begin)) {
@@ -2885,11 +3002,12 @@ impl Call {
         if n == 1 {
             let Point { x, y } = begin;
             if self.cap() == SQUARE {
-                self.piece(band, top, x - h, y - h, x + h, y - h, x + h, y + h, x - h, y + h);
+                return self.piece(band, top, events, x - h, y - h, x + h, y - h,
+                    x + h, y + h, x - h, y + h);
             } else if self.cap() != FLAT {
-                self.disc(band, top, x, y);
+                return self.disc(band, top, events, x, y);
             }
-            return;
+            return events;
         }
         let runs = self.runs();
         let looped = closed && runs == 0;
@@ -2906,6 +3024,11 @@ impl Call {
         let past = n + closed as u32;
         for i in 1..past {
             let z = if i == n { begin }
+                else if widen {
+                    let (next, z) = next_centre(base, first + count, cursor, a);
+                    cursor = next;
+                    z
+                }
                 else { self.stroke_vertex(base, first, first + i).centre() };
             if a.same(z) {
                 continue;
@@ -2913,7 +3036,7 @@ impl Call {
             let dx = z.x - a.x;
             let dy = z.y - a.y;
             let length = hypotenuse(dx, dy);
-            let (enters, leaves) = if runs != 0 {
+            let (enters, leaves) = if runs != 0 && !widen {
                 let by = 4.0 * h + period;
                 let (u, v) = interval(a.x, dx, self.clip_l() as f64 - by,
                     self.clip_r() as f64 + by);
@@ -2958,13 +3081,14 @@ impl Call {
                     if fresh {
                         initial = out;
                         if !looped && self.cap() == 0 {
-                            self.disc(band, top, p.x, p.y);
+                            events = self.disc(band, top, events, p.x, p.y);
                         }
                     } else {
-                        self.turn(band, top, p.x, p.y, into.x, into.y, out.x, out.y);
+                        events = self.turn(band, top, events, p.x, p.y, into.x, into.y,
+                            out.x, out.y);
                     }
                     if last && !looped && self.cap() == 0 {
-                        self.disc(band, top, q.x, q.y);
+                        events = self.disc(band, top, events, q.x, q.y);
                     }
                     let square = self.cap() == SQUARE && !looped;
                     let before = (square && fresh) as u32 as f64;
@@ -2973,8 +3097,9 @@ impl Call {
                     let ay = p.y - before * out.y;
                     let bx = q.x + after * out.x;
                     let by = q.y + after * out.y;
-                    self.piece(band, top, ax - out.y, ay + out.x, bx - out.y, by + out.x,
-                        bx + out.y, by - out.x, ax + out.y, ay - out.x);
+                    events = self.piece(band, top, events, ax - out.y, ay + out.x,
+                        bx - out.y, by + out.x, bx + out.y, by - out.x, ax + out.y, ay - out.x);
+                    if events == u32::MAX { return events; }
                     into = out;
                 }
                 fresh = split;
@@ -2990,8 +3115,10 @@ impl Call {
             a = z;
         }
         if looped {
-            self.turn(band, top, begin.x, begin.y, into.x, into.y, initial.x, initial.y);
+            events = self.turn(band, top, events, begin.x, begin.y, into.x, into.y,
+                initial.x, initial.y);
         }
+        events
     }
 }
 
@@ -3040,14 +3167,28 @@ impl Call {
             || tile.hits_data(at, size) || tile.hits_palette(tile.start(), tile.bytes)
             || !self.tile_clear(command, room, capacity, tile.start(), tile.bytes)
             || !self.tile_clear(command, room, capacity, tile.palette(), tile.entries * 4)
-            || self.gdi() && !self.device().tile_masks.valid_for(tile.format)
+            || self.gdi() && (!self.ink_masks(pen).valid_for(tile.format)
+                || self.ink_indices(pen) > 1)
         {
             return BAD_RECORD;
         }
         if tile.ready == 0 { NEED_SRC } else { 1 }
     }
 
-    unsafe fn tile_word(&self, word: u32, x: i32, y: i32, rgb: bool) -> u32 {
+    // Shapes have no DIB input. V2 uses that part of the command for the pen.
+    fn ink_masks(&self, pen: bool) -> &Masks {
+        let g = self.device();
+        if pen && self.version == GDI_VERSION as u32 {
+            unsafe { &*core::ptr::addr_of!(g.dib_mode).cast::<Masks>() }
+        } else { &g.tile_masks }
+    }
+
+    fn ink_indices(&self, pen: bool) -> u32 {
+        if pen && self.version == GDI_VERSION as u32 { self.device().dib_offset }
+        else { self.device().tile_indices }
+    }
+
+    unsafe fn tile_word(&self, word: u32, x: i32, y: i32, rgb: bool, pen: bool) -> u32 {
         let tile = &*((word as usize * 4) as *const Tile);
         let bitmap = &tile.bitmap;
         // check_tile rejects nonpositive dimensions before drawing. Keep the divisors
@@ -3064,13 +3205,13 @@ impl Call {
             return self.pattern_ink(value, rgb);
         }
         if dst.depth() == 16 && dst.format == bitmap.format
-            && (!self.gdi() || self.device().dest_masks.same(&self.device().tile_masks))
+            && (!self.gdi() || self.device().dest_masks.same(self.ink_masks(pen)))
         {
             return if rgb { self.shown(raw) } else { raw };
         }
-        let pixel = if self.gdi() && self.device().tile_masks.custom != 0 {
-            self.device().tile_masks.channels().unpack(raw)
-        } else if self.gdi() && self.device().tile_indices != 0 && bitmap.format <= 8 {
+        let pixel = if self.gdi() && self.ink_masks(pen).custom != 0 {
+            self.ink_masks(pen).channels().unpack(raw)
+        } else if self.gdi() && self.ink_indices(pen) != 0 && bitmap.format <= 8 {
             if raw < bitmap.entries { self.device().entry(false, bitmap.pixel(raw), true) }
             else { 0 }
         } else { bitmap.pixel(raw) };
@@ -3253,7 +3394,7 @@ impl Call {
     }
 
     fn transfer_call(&self) -> bool {
-        matches!(self.operation, BIT_BLT | STRETCH_BLT | TRANSPARENT_BLT | ALPHA_BLEND
+        matches!(self.operation, BIT_BLT | PAT_BLT | STRETCH_BLT | TRANSPARENT_BLT | ALPHA_BLEND
             | DECODE_DIB | ENCODE_DIB | SET_DIBITS_TO_DEVICE)
             || self.gdi() && matches!(self.operation, MASK_BLT | PLG_BLT | STRETCH_DIBITS
                 | DRAW_PICTURE | PARSE_DIB | SET_DIBITS | GET_DIBITS | SECTION_TABLE)
@@ -3315,8 +3456,7 @@ impl Call {
                 continue;
             }
             if !s.storage_valid(at) || s.hits_data(at, size) || s.hits_cache(at, size)
-                || self.gdi() && (self.device().hits(s.start(), s.bytes)
-                    || s.entries != 0 && self.device().hits(s.palette(), s.entries * 4)
+                || self.gdi() && (self.surface_conflict(s)
                     || s.matches != 0 && self.device().hits(s.cache(), MATCH_BYTES as u32))
                 || capacity != 0 && (s.hits_data(room, capacity) || s.hits_cache(room, capacity))
                 || v.hits(s.start(), s.bytes)
@@ -3399,6 +3539,13 @@ impl Call {
         if query == 0 && v.result() != 0 && v.result_ready == 0 {
             return NEED_RESULT;
         }
+        if self.tracks_blend() && v.result() != 0 && query == 0 {
+            if v.result_bytes < 16 { return NEED_RESULT; }
+            let p = v.result();
+            if load(p, 0) > load(p, 2) || load(p, 1) > load(p, 3) {
+                return BAD_RECORD;
+            }
+        }
         1
     }
 
@@ -3449,7 +3596,7 @@ impl Call {
             return self.direct_curve(at, room, capacity, query);
         }
         if query == 2 {
-            return 0;
+            return if self.tracks_blend() && self.extra().result() != 0 { 16 } else { 0 };
         }
         let answer = self.execute(at, room, capacity, query != 0);
         if answer == 1 && query == 0 && !state.is_null() && self.moving() {
@@ -3506,7 +3653,7 @@ impl Path {
     unsafe fn check(&self, bytes: u32) -> i32 {
         let n = self.path_count;
         if self.path_version != PATH_VERSION as u32 || self.path_state > 2
-            || self.phase > 2 || n > MAX_VERTICES || self.path_state == 0 && n != 0
+            || self.phase > 2 || n > MAX_PATH_NODES || self.path_state == 0 && n != 0
             || self.phase == 0 && self.start_index != 0
             || self.phase != 0 && self.start_index >= n
         {
@@ -3576,7 +3723,7 @@ impl Path {
                 n += added as u32;
                 i += 2;
             } else {
-                if n == MAX_VERTICES {
+                if n == MAX_PATH_NODES {
                     return (UNSUPPORTED, 0);
                 }
                 if kind == PT_MOVE {
@@ -3613,30 +3760,65 @@ unsafe fn cubic(out: usize, n: u32, a: Point, b: Point, c: Point, d: Point) -> i
 }
 
 #[inline(always)]
+fn cubic_steps(a: Point, b: Point, c: Point, d: Point) -> u32 {
+    let reach = hypotenuse(b.x - a.x, b.y - a.y) + hypotenuse(c.x - b.x, c.y - b.y)
+        + hypotenuse(d.x - c.x, d.y - c.y);
+    ceiling(reach / 2.0).max(1) as u32
+}
+
+#[inline(always)]
+fn cubic_point(a: Point, b: Point, c: Point, d: Point, i: u32, steps: u32) -> Point {
+    let t = i as f64 / steps as f64;
+    let u = 1.0 - t;
+    let w = u * u * u;
+    let x = 3.0 * u * u * t;
+    let y = 3.0 * u * t * t;
+    let z = t * t * t;
+    Point {
+        x: rounded(w * a.x + x * b.x + y * c.x + z * d.x),
+        y: rounded(w * a.y + x * b.y + y * c.y + z * d.y),
+    }
+}
+
+// WidenPath's read-only sizing pass cannot stage flattened nodes. Replay the
+// same samples on both passes, with the cubic step in the cursor's high word.
+#[inline(always)]
+unsafe fn next_centre(base: usize, end: u32, mut cursor: u64, previous: Point) -> (u64, Point) {
+    while (cursor as u32) < end {
+        let i = cursor as u32;
+        let p = node(base, i);
+        let next = if load(p, 2) == PT_CURVE {
+            let a = point(p - 12);
+            let b = point(p);
+            let c = point(p + 12);
+            let d = point(p + 24);
+            let steps = cubic_steps(a, b, c, d);
+            let step = (cursor >> 32) as u32 + 1;
+            cursor = if step == steps { (i + 3) as u64 } else { address(i, step) };
+            cubic_point(a, b, c, d, step, steps)
+        } else {
+            cursor += 1;
+            point(p)
+        }.centre();
+        if !previous.same(next) { return (cursor, next); }
+    }
+    (0, previous)
+}
+
+#[inline(always)]
 unsafe fn walk_cubic(out: usize, n: u32, a: Point, b: Point, c: Point, d: Point,
     region: bool, mut range: u64) -> (i32, u64)
 {
-    let reach = hypotenuse(b.x - a.x, b.y - a.y) + hypotenuse(c.x - b.x, c.y - b.y)
-        + hypotenuse(d.x - c.x, d.y - c.y);
-    let steps = ceiling(reach / 2.0).max(1) as u32;
+    let steps = cubic_steps(a, b, c, d);
     if steps > MAX_VERTICES {
         return (UNSUPPORTED, 0);
     }
     let mut prev = a;
     let mut next = n;
     for i in 1..=steps {
-        let t = i as f64 / steps as f64;
-        let u = 1.0 - t;
-        let w = u * u * u;
-        let x = 3.0 * u * u * t;
-        let y = 3.0 * u * t * t;
-        let z = t * t * t;
-        let p = Point {
-            x: rounded(w * a.x + x * b.x + y * c.x + z * d.x),
-            y: rounded(w * a.y + x * b.y + y * c.y + z * d.y),
-        };
+        let p = cubic_point(a, b, c, d, i, steps);
         if !p.same(prev) {
-            if next == MAX_VERTICES {
+            if next == MAX_PATH_NODES {
                 return (UNSUPPORTED, 0);
             }
             if region {
@@ -3839,7 +4021,7 @@ impl Call {
             return ok;
         }
         if op == WIDEN_PATH {
-            return self.widen(path, n, room, capacity, query);
+            return self.widen(path, room, capacity, query);
         }
         let need = self.figure_room(n);
         if need < 0 {
@@ -4013,7 +4195,7 @@ impl Call {
                 i += 1;
             }
         }
-        if n > MAX_VERTICES {
+        if n > MAX_PATH_NODES {
             return UNSUPPORTED;
         }
         if out == 0 {
@@ -4114,9 +4296,6 @@ impl Call {
         let (cx, cy, rx, ry, from, to) = if self.operation == ANGLE_ARC {
             let a = f32::from_bits(self.src_x as u32) as f64 * PI / 180.0;
             let sweep = f32::from_bits(self.src_y as u32) as f64 * PI / 180.0;
-            if a.abs() + sweep.abs() > 1_000_000.0 {
-                return UNSUPPORTED;
-            }
             (self.x as f64, self.y as f64, self.width as f64, self.width as f64, -a, -(a + sweep))
         } else {
             let cx = (l + r - 1) as f64 / 2.0;
@@ -4136,13 +4315,22 @@ impl Call {
         let (s, c) = circular(from);
         emit(out, n, cx + rx * c, cy + ry * s, if joined { PT_LINE } else { PT_MOVE });
         let mut next = n + 1;
-        let way = if to >= from { 1 } else { -1 };
-        let mut cut = if way > 0 { 1 - ceiling(-from / FRAC_PI_2) }
-            else { ceiling(from / FRAC_PI_2) - 1 };
+        let way = if to >= from { 1.0 } else { -1.0 };
+        let quarter = way * from / FRAC_PI_2;
+        if quarter.abs() >= 9007199254740992.0
+            || (to - from).abs() / FRAC_PI_2 > (MAX_PATH_NODES / 3 + 2) as f64
+        {
+            return UNSUPPORTED;
+        }
+        let whole = quarter as i64;
+        let mut cut = (whole - (whole as f64 > quarter) as i64 + 1) as f64 * way;
         let mut a = from;
         loop {
-            let q = cut as f64 * FRAC_PI_2;
-            let last = if way > 0 { q > to + 1e-9 } else { q < to - 1e-9 };
+            if next > MAX_PATH_NODES - 3 || cut + way == cut {
+                return UNSUPPORTED;
+            }
+            let q = cut * FRAC_PI_2;
+            let last = if way > 0.0 { q > to + 1e-9 } else { q < to - 1e-9 };
             let z = if last { to } else { q };
             if out != 0 {
                 let (s, c) = circular((z - a) / 4.0);
@@ -4294,9 +4482,7 @@ unsafe fn sift(base: usize, mut i: u32, end: u32, value: i64) {
     write_unaligned((base + i as usize * 8) as *mut i64, value);
 }
 
-unsafe fn spans(base: usize, count: u32, mode: i32, alternate: bool,
-    out: usize, y: i32, past: i32) -> usize
-{
+unsafe fn sort_events(base: usize, count: u32) {
     for i in (0..count / 2).rev() {
         sift(base, i, count, event_at(base, i));
     }
@@ -4305,6 +4491,12 @@ unsafe fn spans(base: usize, count: u32, mode: i32, alternate: bool,
         write_unaligned((base + i as usize * 8) as *mut i64, event_at(base, 0));
         sift(base, 0, i, last);
     }
+}
+
+unsafe fn spans(base: usize, count: u32, mode: i32, alternate: bool,
+    out: usize, y: i32, past: i32) -> usize
+{
+    sort_events(base, count);
     let mut a = 0;
     let mut b = 0;
     let mut i = 0;
@@ -4330,6 +4522,7 @@ unsafe fn spans(base: usize, count: u32, mode: i32, alternate: bool,
             RGN_OR => first || second,
             RGN_XOR => first != second,
             RGN_DIFF => first && !second,
+            FRAME_RGN => first && b != 4,
             _ => second,
         };
         if keep != inside {
@@ -4788,6 +4981,7 @@ impl Call {
             COMBINE_RGN | SELECT_CLIP | SELECT_CLIP_PATH => v.combine as i32,
             INTERSECT_CLIP => RGN_AND,
             EXCLUDE_CLIP => RGN_DIFF,
+            FRAME_RGN => FRAME_RGN,
             _ => RGN_COPY,
         };
         let polygon = matches!(op, POLYGON_RGN | PATH_TO_REGION | SELECT_CLIP_PATH);
@@ -4810,7 +5004,19 @@ impl Call {
                 past = (info >> 32) as i32;
             }
             let mut rows = 1u64;
-            if op == IMPORT_RGN && self.shape().points() != 0 {
+            if op == FRAME_RGN {
+                // Each translated copy has disjoint runs even after dropping
+                // inverted ones. Four simultaneous hits identify the interior.
+                for i in 0..4 {
+                    let dx = if i < 2 { self.width } else { 0 };
+                    let dy = if i >= 2 { self.height } else { 0 };
+                    let info = area_events(v.area(), y, events, 2, op,
+                        if i & 1 == 0 { dx } else { dx.wrapping_neg() },
+                        if i & 1 == 0 { dy } else { dy.wrapping_neg() }, count, past);
+                    count = info as u32;
+                    past = (info >> 32) as i32;
+                }
+            } else if op == IMPORT_RGN && self.shape().points() != 0 {
                 let matrix = self.shape().points() as usize;
                 let shear = coefficient(matrix, 1) != 0.0 || coefficient(matrix, 2) != 0.0;
                 let info = transformed_events(v.area(), matrix, shear, y, events);
@@ -4888,106 +5094,72 @@ impl Call {
 }
 
 impl Call {
-    // All the widened figures share one winding sum. As in paths.js each
-    // rectangle of the resulting region becomes one closed four-point figure.
-    unsafe fn widen(&mut self, path: &mut Path, n: u32, room: u64,
-        capacity: u32, query: u32) -> i32
-    {
-        if n == 0 {
-            return if query == 0 { 1 } else { 0 };
+    unsafe fn stroke_events(&self, path: &Path, out: usize) -> u32 {
+        let base = path.nodes();
+        let mut count = 0;
+        let mut first = 0;
+        while first < path.path_count {
+            let end = figure_end(base, first, path.path_count);
+            let closed = load(node(base, end - 1), 2) & PT_CLOSE != 0;
+            count = self.stroke(base, out, 0, first, end - first, closed, count);
+            if count == u32::MAX { break; }
+            first = end;
         }
-        let mut l = i32::MAX;
-        let mut t = i32::MAX;
-        let mut r = i32::MIN;
-        let mut b = i32::MIN;
-        for i in 0..path.path_count {
-            let p = node(path.nodes(), i);
-            l = l.min(load(p, 0));
-            t = t.min(load(p, 1));
-            r = r.max(load(p, 0));
-            b = b.max(load(p, 1));
+        count
+    }
+
+    // Sort by row, column and winding. Two consumed crossings pay for
+    // each RECT, so the sorted array can become the bands in place.
+    unsafe fn widen(&self, path: &mut Path, room: u64, capacity: u32, query: u32) -> i32 {
+        let count = self.stroke_events(path, 0);
+        if count == u32::MAX || count == 0 {
+            if query != 0 { return 0; }
+            path.reset(2);
+            return 1;
         }
-        let miter = if self.join() == MITER { self.miter().max(2.0) } else { 2.0 };
-        let margin = ceiling(miter * self.nib_width() as f64 / 2.0 + 2.0);
-        l = l.saturating_sub(margin);
-        t = t.saturating_sub(margin);
-        r = r.saturating_add(margin);
-        b = b.saturating_add(margin);
-        if outside(l, t) || outside(r, b) {
+        if count / 2 > MAX_PATH_NODES / 4 {
             return UNSUPPORTED;
         }
-        let stride = (r - l) as u64;
-        let rows = (b - t) as u64;
-        let rects = stride.div_ceil(2) * rows;
-        if rects > MAX_VERTICES as u64 / 4 {
-            return UNSUPPORTED;
-        }
-        let size = path_size(rects as u32 * 4);
-        let cells = stride * rows.min(BAND_ROWS as u64);
-        let need = n as u64 * 12 + cells * 4 + rects * 16;
+        let size = path_size(count / 2 * 4);
+        let need = count * 8;
         if query != 0 {
             return if query == 2 { size as i32 } else { need as i32 };
         }
-        if size > self.extra().path_bytes {
-            return NEED_PATH;
-        }
-        if need > capacity as u64 {
-            return NEED_ROOM;
-        }
-        let base = room as usize;
-        path.flatten(base);
-        let band = node(base, n);
-        let out = band + cells as usize * 4;
+        if size > self.extra().path_bytes { return NEED_PATH; }
+        if need > capacity { return NEED_ROOM; }
+        // join_band uses the exclusive end as a native cursor.
+        if room + need as u64 > usize::MAX as u64 { return BAD_RECORD; }
+
+        let out = room as usize;
+        self.stroke_events(path, out);
+        sort_events(out, count);
         let mut previous = out;
         let mut next = out;
-        let old_l = self.left;
-        let old_t = self.top;
-        let old_r = self.right;
-        let old_b = self.bottom;
-        self.left = l;
-        self.top = t;
-        self.right = r;
-        self.bottom = b;
-        while t < b {
-            let past = (t + BAND_ROWS).min(b);
-            write_bytes(band as *mut i32, 0, (past - t) as usize * stride as usize);
-            let mut first = 0;
-            while first < n {
-                let end = figure_end(base, first, n);
-                let closed = load(node(base, end - 1), 2) & PT_CLOSE != 0;
-                self.stroke(base, band, t, first, end - first, closed);
-                first = end;
-            }
-            let mut cell = band as *const i32;
-            for y in t..past {
-                let mut sum = 0i32;
-                let mut from = l;
-                let mut end = next;
-                for x in l..r {
-                    let before = sum;
-                    sum = sum.wrapping_add(*cell);
-                    cell = cell.add(1);
-                    if sum != 0 && before == 0 {
-                        from = x;
-                    } else if sum == 0 && before != 0 {
-                        rect(end, from, y, x, y + 1);
-                        end += 16;
-                    }
+        let mut i = 0;
+        while i < count {
+            let y = (event_at(out, i) >> 32) as i32;
+            let mut end = next;
+            let mut winding = 0;
+            let mut left = 0;
+            while i < count && (event_at(out, i) >> 32) as i32 == y {
+                let key = event_at(out, i) & !1;
+                let x = (key as u32 >> 1) as i32 - LIMIT;
+                let before = winding;
+                while i < count && event_at(out, i) & !1 == key {
+                    winding += if event_at(out, i) & 1 == 0 { 1 } else { -1 };
+                    i += 1;
                 }
-                if sum != 0 {
-                    rect(end, from, y, r, y + 1);
+                if before == 0 {
+                    left = x;
+                } else if winding == 0 {
+                    rect(end, left, y, x, y + 1);
                     end += 16;
                 }
-                let joined = join_band(out, previous, next, end);
-                previous = out + (joined >> 32) as usize;
-                next = out + joined as u32 as usize;
             }
-            t = past;
+            let joined = join_band(out, previous, next, end);
+            previous = out + (joined >> 32) as usize;
+            next = out + joined as u32 as usize;
         }
-        self.left = old_l;
-        self.top = old_t;
-        self.right = old_r;
-        self.bottom = old_b;
         path.reset(2);
         let mut p = out;
         while p < next {
@@ -5009,21 +5181,6 @@ impl Call {
 }
 
 impl Call {
-    // A logical frame is cut before mapping. Locate the cell whose mapped
-    // half-open interval contains the device pixel, including a reversed axis.
-    fn frame_cell(&self, from: i32, to: i32, pixel: i32, across: bool, reversed: bool) -> i32 {
-        if !self.gdi() || self.device().dc.mapped_dc == 0 { return pixel; }
-        let mut lo = from as i64;
-        let mut hi = to as i64;
-        while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2;
-            let edge = if across { self.at_device(mid as i32, 0).x }
-                else { self.at_device(0, mid as i32).y };
-            if (mapped_word(edge) <= pixel) != reversed { lo = mid; } else { hi = mid; }
-        }
-        lo as i32
-    }
-
     unsafe fn paint_area(&self, at: u64, room: u64, capacity: u32, query: u32) -> i32 {
         if self.operation == GRADIENT_FILL {
             return self.gradient(at, room, capacity, query);
@@ -5040,12 +5197,9 @@ impl Call {
         if !flood && a == 0 {
             return NEED_AREA;
         }
-        if self.gdi() && self.operation == FRAME_RGN {
-            let dc = &self.device().dc;
-            if dc.world != 0 && (dc.m12 != 0.0 || dc.m21 != 0.0) {
-                return UNSUPPORTED;
-            }
-        }
+        let frame = self.operation == FRAME_RGN && self.gdi() && self.device().dc.mapped_dc != 0;
+        let plan = if frame { self.sweep(0, 0, 0, 0, 0, 0) } else { 0 };
+        if plan == u64::MAX { return UNSUPPORTED; }
         let w = self.clip_r().saturating_sub(self.clip_l()).max(0);
         let h = self.clip_b().saturating_sub(self.clip_t()).max(0);
         let size = if flood {
@@ -5059,7 +5213,7 @@ impl Call {
                 if cells > (i32::MAX / 4) as u64 { return UNSUPPORTED; }
                 cells as u32 * 4
             }
-        } else { 0 };
+        } else { (plan >> 32) as u32 + plan as u32 };
         if query != 0 {
             return if query == 1 { size as i32 } else { 0 };
         }
@@ -5077,6 +5231,12 @@ impl Call {
         }
         let dx = self.width.wrapping_abs();
         let dy = self.height.wrapping_abs();
+        let a = if frame {
+            if room + size as u64 > usize::MAX as u64 { return BAD_RECORD; }
+            let out = (room + (plan >> 32)) as usize;
+            self.sweep(room as usize, out, 0, 0, 0, 0);
+            out
+        } else { a };
         let mut p = a + 32;
         while p < region_end(a) {
             // regionPieces explicitly calls orderedRect, which coerces both corners.
@@ -5095,13 +5255,11 @@ impl Call {
                         }
                     }
                 }
-            } else if self.operation == FRAME_RGN && self.brush != 1 {
+            } else if self.operation == FRAME_RGN && !frame && self.brush != 1 {
                 for y in t..b {
-                    let v = self.frame_cell(load(p, 1), load(p, 3), y, false, first.y > last.y);
                     for x in l..r {
-                        let u = self.frame_cell(load(p, 0), load(p, 2), x, true, first.x > last.x);
-                        if !shifted(a, u, v, dx, 0) || !shifted(a, u, v, dx.wrapping_neg(), 0)
-                            || !shifted(a, u, v, 0, dy) || !shifted(a, u, v, 0, dy.wrapping_neg())
+                        if !shifted(a, x, y, dx, 0) || !shifted(a, x, y, dx.wrapping_neg(), 0)
+                            || !shifted(a, x, y, 0, dy) || !shifted(a, x, y, 0, dy.wrapping_neg())
                         {
                             self.plot(x, y, BRUSH_INK);
                         }
@@ -5425,6 +5583,10 @@ impl Gdi {
     }
 
     fn hits(&self, at: u64, n: u32) -> bool {
+        self.hits_inputs(at, n) || self.mask_bitmap.id != 0 && self.mask_bitmap.hits_data(at, n)
+    }
+
+    fn hits_inputs(&self, at: u64, n: u32) -> bool {
         unsafe {
             for i in 0..3 {
                 let p = self.binding(i);
@@ -5434,7 +5596,7 @@ impl Gdi {
                 }
             }
         }
-        self.mask_bitmap.id != 0 && self.mask_bitmap.hits_data(at, n)
+        false
     }
 
     unsafe fn entry(&self, source: bool, index: u32, wrap: bool) -> u32 {
@@ -5449,8 +5611,49 @@ impl Gdi {
     }
 }
 
+unsafe fn grow_bounds(p: usize, x: i32, y: i32) {
+    let l = load(p, 0);
+    let t = load(p, 1);
+    let r = load(p, 2);
+    let b = load(p, 3);
+    if l == r || t == b {
+        rect(p, x, y, x + 1, y + 1);
+    } else {
+        rect(p, l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
+    }
+}
+
 impl Call {
-    fn gdi(&self) -> bool { self.version == GDI_VERSION as u32 }
+    fn tracks_blend(&self) -> bool {
+        self.version == GDI_VERSION as u32 && matches!(self.operation, ALPHA_BLEND | TRANSPARENT_BLT)
+    }
+
+    fn live_mask(&self) -> bool {
+        self.version == GDI_VERSION as u32 && self.operation == MASK_BLT
+            && self.device().dib_size == 1
+    }
+
+    fn mask_view(&self, surface: &Surface) -> bool {
+        let mask = &self.device().mask_bitmap;
+        surface.id != 0 && surface.start() == mask.start() && surface.bytes == mask.bytes
+            && surface.columns == mask.columns && surface.rows == mask.rows
+            && surface.pitch == mask.pitch && surface.bottom_up == mask.bottom_up
+            && surface.format == mask.format && surface.entries == mask.entries
+            && (mask.entries == 0 || surface.palette() == mask.palette())
+    }
+
+    fn surface_conflict(&self, s: &Surface) -> bool {
+        let g = self.device();
+        if self.live_mask() && self.mask_view(s) {
+            return g.hits_inputs(s.start(), s.bytes)
+                || s.entries != 0 && g.hits_inputs(s.palette(), s.entries * 4);
+        }
+        g.hits(s.start(), s.bytes) || s.entries != 0 && g.hits(s.palette(), s.entries * 4)
+    }
+
+    fn gdi(&self) -> bool {
+        self.version == GDI_VERSION as u32 || self.version == GDI_V1_VERSION as u32
+    }
 
     fn device(&self) -> &Gdi {
         unsafe { &*((self as *const Self as usize + VECTOR_WORDS as usize * 4) as *const Gdi) }
@@ -5463,6 +5666,11 @@ impl Call {
     unsafe fn device_bindings(&self, at: u64, room: u64, capacity: u32) -> i32 {
         let g = self.device();
         let mask = &g.mask_bitmap;
+        if self.version == GDI_VERSION as u32 && self.operation == MASK_BLT
+            && (g.dib_size > 1 || self.live_mask() && (mask.id == 0 || !self.mask_view(&self.dest)))
+        {
+            return BAD_RECORD;
+        }
         if !g.dc.valid() || !g.source_dc.valid() || g.stock > 1 || g.same_dc > 1
             || g.cosmetic > 1 || g.tile_indices > 1 || g.tile_masks.custom > 1
             || !g.dest_masks.valid_for(self.dest.format) || !g.src_masks.valid_for(self.src.format)
@@ -6223,6 +6431,20 @@ impl Call {
     }
 
     #[inline(always)]
+    fn device_rect(&self, source: bool) -> (f64, f64, f64, f64) {
+        let g = self.device();
+        let (dc, columns, x, y, w, h) = if source {
+            (&g.source_dc, self.src.columns, self.src_x, self.src_y, self.src_width, self.src_height)
+        } else {
+            (&g.dc, self.dest.columns, self.x, self.y, self.width, self.height)
+        };
+        let p = Point { x: x as f64, y: y as f64 };
+        let a = dc.map(p, columns, false);
+        let b = dc.map(Point { x: p.x + w as f64, y: p.y + h as f64 }, columns, false);
+        (a.x, a.y, b.x - a.x, b.y - a.y)
+    }
+
+    #[inline(always)]
     fn destination_box(&self, ordered: bool) -> (i32, i32, i32, i32) {
         if !self.gdi() || self.device().dc.mapped_dc == 0 {
             return (self.x, self.y, self.width, self.height);
@@ -6242,12 +6464,20 @@ impl Call {
         if !self.gdi() || self.device().source_dc.mapped_dc == 0 {
             return (self.src_x, self.src_y, self.src_width, self.src_height);
         }
-        let dc = &self.device().source_dc;
-        let p = Point { x: self.src_x as f64, y: self.src_y as f64 };
-        let a = dc.map(p, self.src.columns, false);
-        let b = dc.map(Point { x: p.x + self.src_width as f64, y: p.y + self.src_height as f64 },
-            self.src.columns, false);
-        (mapped_word(a.x), mapped_word(a.y), mapped_word(b.x - a.x), mapped_word(b.y - a.y))
+        let (x, y, w, h) = self.device_rect(true);
+        (mapped_word(x), mapped_word(y), mapped_word(w), mapped_word(h))
+    }
+
+    unsafe fn mask_operation(&self, x: i64, y: i64, left: i64, top: i64, table: u32,
+        pattern: bool) -> u32
+    {
+        if pattern && self.brush == 2 && self.opaque == 0
+            && !covers_hatch(self.hatch, (x - self.origin_x as i64) as u32 & 7,
+                (y - self.origin_y as i64) as u32 & 7)
+        {
+            return 256;
+        }
+        if self.mask_set(x - left, y - top) { table } else { self.rop >> 24 }
     }
 
     unsafe fn mask_set(&self, u: i64, v: i64) -> bool {
