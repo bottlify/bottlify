@@ -846,7 +846,11 @@ test('an executor at work is told by what it said itself, one that said nothing 
     assert.deepEqual(describeBrief({ index: 1, brief: null }), []);
     const said = describeBrief({ index: 1, brief: { agoMs: 1200, retired: 50, allRetired: 100,
         translatedShare: 0.5, interpreted: 50, metCode: null, regionPace: null,
-        knownCode: { listed: 3, asked: 2, met: 5, came: 1, alike: 1 } } });
+        knownCode: { listed: 3, asked: 2, met: 5, came: 1, alike: 1 },
+        spent: { wallMs: 9000, slicesMs: 7000, answerWaitMs: 1500, inChainYieldMs: 300,
+            idleMs: 1000 } } });
     assert.match(said[0], /^e1 at work, 1\.2 s before this: share 50\.0% .*interpreted 50/);
-    assert.match(said[1], /known code: 3 regions/);
+    assert.match(said[1], /of 9\.0 s: in slices 7\.0 s .* 1\.5 s, .* 0\.3 s\), between them 1\.0 s/);
+    assert.match(said[1], /forming there not measured/);
+    assert.match(said[2], /known code: 3 regions/);
 });
