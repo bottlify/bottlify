@@ -458,6 +458,22 @@ export function createSyncFunctions(host){
             mxcsr: pending?.long?.mxcsr ?? saved.getUint32(layout.mxcsr, true),
             extended: host.float?.images(thread.context)?.extended ?? null,
         }, thread);
+        const differ = [];
+        const all = [];
+        for (let index = 0; index < 16; index++)
+        {
+            const whole = saved.getBigUint64(layout.regs + index * 8, true);
+            const given = registerAt(thread, next, saved, index);
+            all.push(given.toString(16));
+            index < 8 && Number(whole & 0xffffffffn) !== (thread.context.reg32[index] >>> 0)
+                && differ.push(`${index}: block ${whole.toString(16)} reg32 ${
+                    (thread.context.reg32[index] >>> 0).toString(16)}`);
+        }
+        console.log(`gc-trace ${performance.now().toFixed(1)} context of ${thread.id} by ${
+            host.currentThread()?.id} rip ${wholeAddress(next?.eip ?? eip).toString(16)} regs ${
+            all.join(' ')} flags ${guest.u32(at + 48).toString(16)} ${next === null ? 'in its code'
+            : 'goes on from a call'} state ${thread.state} copies ${
+            differ.length ? differ.join(', ') : 'agree'}`);
     };
 
     /**
@@ -1460,6 +1476,8 @@ export function createSyncFunctions(host){
                 // The count before, which is what tells a caller whether it was
                 // the one that stopped the thread or merely the second to ask.
                 const previous = kernel.suspendThread(thread);
+                console.log(`gc-trace ${performance.now().toFixed(1)} suspend ${thread.id} by ${
+                    host.currentThread()?.id} before ${previous} state ${thread.state}`);
                 if (previous === null)
                 {
                     host.setLastError?.(ERROR_SIGNAL_REFUSED);
@@ -1487,6 +1505,8 @@ export function createSyncFunctions(host){
                     return WAIT_FAILED;
                 }
                 const previous = kernel.resumeThread(thread);
+                console.log(`gc-trace ${performance.now().toFixed(1)} resume ${thread.id} by ${
+                    host.currentThread()?.id} before ${previous}`);
                 if (previous === 1)
                 {
                     // A section released while it was suspended may be its now.

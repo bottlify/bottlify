@@ -3167,6 +3167,14 @@ export async function game(options){
                     ((Date.now() - openedAt) / 1000).toFixed(1)} s: ${text}`);
             });
         }
+        cdp.on('Runtime.consoleAPICalled', (/** @type {any} */ params)=>{
+            const text = String(params.args?.[0]?.value ?? '');
+            text.startsWith('gc-trace ') && console.log(text);
+        });
+        cdp.on('Target.attachedToTarget', (/** @type {any} */ params)=>{
+            params.targetInfo?.type === 'worker'
+                && cdp?.send('Runtime.enable', {}, params.sessionId).catch(()=>{});
+        });
         if (options.watchLeft)
         {
             // Said on the console of whichever thread found it, a worker's of a worker too.
