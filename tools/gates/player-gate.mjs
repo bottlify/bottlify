@@ -71,16 +71,20 @@ const COUNTS = `(()=>{
     {
         return;
     }
-    const by = location.pathname.split('/').at(-1);
-    const told = new BroadcastChannel('gpu-devices');
+    // Each at its first use: this runs while the worker waits for the debugger, before its first
+    // line, and Chrome 159's tab dies of either there.
+    const by = ()=>location.pathname.split('/').at(-1);
+    let channel = null;
+    const told = { postMessage: what=>
+        (channel ??= new BroadcastChannel('gpu-devices')).postMessage(what) };
     gpu.requestAdapter = async function(...args){
-        told.postMessage({ by, asked: 'adapters' });
+        told.postMessage({ by: by(), asked: 'adapters' });
         const adapter = await askAdapter.apply(gpu, args);
         const askDevice = adapter?.requestDevice;
         if (adapter)
         {
             adapter.requestDevice = function(...how){
-                told.postMessage({ by, asked: 'devices' });
+                told.postMessage({ by: by(), asked: 'devices' });
                 return askDevice.apply(adapter, how).then(device=>{
                     const id = Math.random();
                     const { destroy } = device;
