@@ -19,6 +19,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { random } from '../../../../cork/src/testing/sequences.js';
+import { LateAnswer } from '../../system/late-answer.js';
 import { RoomRefused } from '@bottlify/cellar';
 import { bridgeModule } from './module.js';
 import { Level } from '../log/internal/journal.js';
@@ -251,6 +253,74 @@ test('answers out of turn, one refused, each go to the call that waits for them'
     await settle();
     assert.match(String(machine.api.failure()), /gone/);
     assert.equal(machine.resumed.length, 0);
+});
+
+/**
+ * Two threads' calls waited for and answered in a seeded order: what the kernel is told, what
+ * waits, and the records, a turn of the event loop after each answer.
+ *
+ * @param {number} seed @param {() => { answer: any, give: (value: number) => void }} begin
+ */
+async function answeredBy(seed, begin){
+    const draw = random(seed);
+    const machine = await bridge(64);
+    const values = [0, 1, -1, 0x7fffffff, 0x80000000, 0xfffffffe];
+    /** @type {((value: number) => void)[]} */
+    let asked = [];
+    for (const name of ['One', 'Other'])
+    {
+        machine.api.register(`TEST.dll!${name}`, { argBytes: name === 'One' ? 4 : 8,
+            handler: ()=>{
+                const { answer, give } = begin();
+                asked.push(give);
+                return answer;
+            } });
+    }
+    const last = machine.lastTrap();
+    const said = [];
+    for (let round = 0; round < 12; round++)
+    {
+        const free = [[machine.main, MAIN.top], [machine.worker, WORKER.top]];
+        const order = draw() < 0.5 ? free : free.reverse();
+        for (const [thread, top] of order.slice(0, draw() < 0.3 ? 1 : 2))
+        {
+            machine.trap(last - Math.floor(draw() * 2), thread,
+                /** @type {number} */ (top) - 0x100 - 4 * Math.floor(draw() * 9));
+        }
+        asked = draw() < 0.5 ? asked : asked.reverse();
+        for (const give of asked.splice(0))
+        {
+            give(values[Math.floor(draw() * values.length)]);
+            await settle();
+            said.push([machine.api.waitingOnHost(), machine.api.suspended(),
+                machine.resumed.splice(0).map(where=>({ ...where })),
+                [machine.main, machine.worker].map((/** @type {any} */ one)=>one.awaitingHost)]);
+        }
+    }
+    return { said, failure: machine.api.failure(), did: machine.api.recorded().map(
+        (/** @type {any} */ { t, name, thread })=>[t, name, thread]) };
+}
+
+test('a call answered by a record given later goes on as one answered by a promise', async()=>{
+    for (let seed = 0; seed < 40; seed++)
+    {
+        const late = await answeredBy(seed, ()=>{
+            const answer = new LateAnswer();
+            answer.begin(undefined);
+            return { answer, give: value=>{
+                answer.value = value;
+                assert.equal(answer.give(), true, 'nobody took it for a promise');
+            } };
+        });
+        const promised = await answeredBy(seed, ()=>{
+            /** @type {(value: number) => void} */
+            let give = ()=>{};
+            return { answer: new Promise(resolve=>{
+                give = resolve;
+            }), give: value=>give(value) };
+        });
+        assert.deepEqual(late, promised, `seed ${seed}`);
+    }
 });
 
 test('a handler holding the processor calls back onto its own thread', async()=>{

@@ -51,6 +51,7 @@
  * flag every routine checks first, and leaves to the trap.
  */
 
+import { LateAnswer } from '../../../system/late-answer.js';
 import { NumberList } from '../internal/number-list.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
@@ -683,7 +684,7 @@ const settledLater = (answer, shadow, args, report)=>{
     one.shadow = shadow;
     one.args = args;
     one.report = report;
-    return answer.then(one.met);
+    return answer instanceof LateAnswer ? answer.ahead(one.met) : answer.then(one.met);
 };
 
 /**
