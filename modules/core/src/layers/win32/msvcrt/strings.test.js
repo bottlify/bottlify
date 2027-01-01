@@ -9,12 +9,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStringFunctions } from './strings.js';
 import { fakeMemory } from './harness.test.js';
+import { oneThread } from './thread-words.fixture.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const build = ()=>{
     const memory = fakeMemory();
-    return { memory, table: createStringFunctions(memory) };
+    return { memory, table: { ...createStringFunctions(memory), ...oneThread(memory).functions } };
 };
 
 test('strrchr finds the last one, and the terminator when asked for it', ()=>{
@@ -182,14 +183,16 @@ test('at 64 bits past 4 GiB: _pctype is a whole pointer, strtok and _strdup whol
         const bytes = new Uint8Array(0x2000);
         const view = new DataView(bytes.buffer);
         let next = base + 0x1000;
-        const table = createStringFunctions({
+        const host = {
             guest: guestWindow(bytes, { base, pointerSize: 8 }),
-            allocate: size=>{
+            allocate: (/** @type {number} */ size)=>{
                 const at = next;
                 next += size + 15 & ~15;
                 return at;
             },
-        });
+        };
+        const table = createStringFunctions(host);
+        const { strtok } = oneThread(host).functions;
         const pointer = table._pctype.data();
         assert.equal(pointer.length, 8);
         const at = new DataView(pointer.buffer).getUint32(0, true)
@@ -197,9 +200,9 @@ test('at 64 bits past 4 GiB: _pctype is a whole pointer, strtok and _strdup whol
         assert.equal(at, base + 0x1002, 'one element into the table, whole');
         assert.equal(view.getUint16(at - base + 'A'.charCodeAt(0) * 2, true) & 1, 1);
         bytes.set([...'a,b\0,\0'].map(c=>c.charCodeAt(0)), 0x100);
-        assert.equal(table.strtok.handler([base + 0x100, base + 0x104]), base + 0x100);
+        assert.equal(Number(strtok.handler([base + 0x100, base + 0x104])), base + 0x100);
         assert.equal(bytes[0x101], 0, 'the delimiter ended');
-        assert.equal(table.strtok.handler([0, base + 0x104]), base + 0x102);
+        assert.equal(Number(strtok.handler([0, base + 0x104])), base + 0x102);
         const copy = table._strdup.handler([base + 0x102]);
         assert.ok(copy > base);
         assert.deepEqual([...bytes.subarray(copy - base, copy - base + 2)], [0x62, 0]);

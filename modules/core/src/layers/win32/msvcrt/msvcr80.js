@@ -27,6 +27,7 @@ import { INVALID_CRUNTIME_PARAMETER, INVALID_PARAMETERS, createInvalidParameterR
 import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
 import { wholeAddress } from '../common/pointers.js';
+import { errnoAt } from './thread-words.js';
 import { signed } from '../../../system/signature.js';
 
 const EINVAL = 22;
@@ -76,7 +77,7 @@ export function createMsvcr80Functions(crt, host){
 
     /** The calling thread's errno, set. @param {number} code */
     const fail = code=>{
-        guest.set32(crt._errno.handler([]), code);
+        guest.set32(errnoAt(crt), code);
         seam?.watch.note(code);
         return code;
     };
@@ -159,7 +160,7 @@ export function createMsvcr80Functions(crt, host){
             return settle(crt[open].handler([path, flags, share, mode]), fd=>{
                 if ((fd | 0) < 0)
                 {
-                    return guest.u32(crt._errno.handler([]));
+                    return guest.u32(errnoAt(crt));
                 }
                 guest.set32(out, fd);
                 return 0;
@@ -250,7 +251,7 @@ export function createMsvcr80Functions(crt, host){
                 {
                     return 0;
                 }
-                return guest.i32(crt._errno.handler([]));
+                return guest.i32(errnoAt(crt));
             },
         },
 
