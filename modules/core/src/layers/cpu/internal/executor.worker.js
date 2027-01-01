@@ -272,7 +272,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         keepKnown: (/** @type {Uint8Array} */ body)=>{
             across('known', [body]);
         },
-        tellInterpreted: (/** @type {Uint8Array} */ brief)=>{
+        tellInterpreted: (/** @type {string} */ brief)=>{
             across('brief', [brief]);
         },
         // The images its process mapped are read here, where their files lie in the run's
