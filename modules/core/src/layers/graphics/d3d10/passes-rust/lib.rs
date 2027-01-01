@@ -21,6 +21,17 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     wasm::unreachable()
 }
 
+#[link(wasm_import_module = "env")]
+extern "C" {
+    #[link_name = "tessellate"]
+    fn emit_patch(
+        word: u32, domain: u32, partition: u32, output: u32,
+        src_lo: u32, src_hi: u32, src_len: u32,
+        xy_lo: u32, xy_hi: u32, xy_len: u32,
+        idx_lo: u32, idx_hi: u32, idx_len: u32,
+    ) -> i32;
+}
+
 const INVALID: i32 = -2;
 const STATE: i32 = -3;
 const STALE: i32 = -4;
@@ -109,6 +120,9 @@ const COUNTERS: u32 = 9;
 const SERIAL: u32 = 10;
 const STORAGE: u32 = 11;
 const GROUPS: u32 = 12;
+const CPU: u32 = 13;
+const RESOURCES: u32 = 14;
+const MAPPINGS: u32 = 15;
 const BUFFERS: u32 = 16;
 const PINS: u32 = 80;
 const MAX_PINS: u32 = 32;
@@ -119,6 +133,39 @@ const CACHE: u32 = IDS + BUCKETS * 3;
 const KEY: u32 = 70;
 const LINKS: u32 = 128;
 const WORDS: u32 = CACHE + LINKS * (KEY + 2);
+
+// Keep the declaration reader's original table size. Only the emitter writes
+// the first 33 words. The trailing view-to-counter map belongs to this owner.
+const ROOM: u32 = 33;
+const EMITTER: u32 = 0x5445_0001;
+const VIEWS: u32 = 4096;
+const MAPPING: u32 = 6;
+
+#[no_mangle]
+pub extern "C" fn link_bytes() -> u32 {
+    (ROOM + VIEWS * MAPPING) * 4
+}
+
+fn linked(s: Words) -> u64 {
+    s.get(CPU) as u64 * 4
+}
+
+#[no_mangle]
+pub extern "C" fn attach(word: u32, cpu: u32, bytes: u32, room: u32, offset: u32) -> i32 {
+    let s = state(word);
+    if s.0 == 0 { return STATE; }
+    if s.get(CPU) != 0 || s.get(GENERATION) != 0 { return BUSY; }
+    let a = cpu as u64 * 4;
+    if room != ROOM * 4 || offset != 4 || bytes != link_bytes() || !available(s, a, bytes) {
+        return INVALID;
+    }
+    let base = Words(a as usize);
+    if base.get(0) != EMITTER { return STATE; }
+    base.at(ROOM).zero(VIEWS * MAPPING);
+    s.put(CPU, cpu);
+    seal(s);
+    0
+}
 
 #[no_mangle]
 pub extern "C" fn room_bytes() -> u32 {
@@ -167,16 +214,24 @@ fn state(word: u32) -> Words {
     {
         return Words(0);
     }
+    let cpu = linked(s);
+    if s.get(MAPPINGS) > VIEWS || cpu != 0 && (!valid(cpu, link_bytes())
+        || overlap(cpu, link_bytes(), a, room_bytes()) || Words(cpu as usize).get(0) != EMITTER)
+    {
+        return Words(0);
+    }
     for i in 0..s.get(LIVE) {
         let p = pin(s, i);
         let at = address(p.get(0), p.get(1));
         if !valid(at, p.get(2)) || p.get(2) < (PREFIX + HEADER) * 4
             || p.get(2) & 3 != 0 || p.get(3) == 0 || p.get(3) > s.get(GENERATION)
             || overlap(at, p.get(2), a, room_bytes())
+            || cpu != 0 && overlap(at, p.get(2), cpu, link_bytes())
         {
             return Words(0);
         }
     }
+    if s.get(RESOURCES) != 0 && !resource_owner(s, s.get(RESOURCES)) { return Words(0); }
     s
 }
 
@@ -185,7 +240,14 @@ fn pin(s: Words, i: u32) -> Words {
 }
 
 fn available(s: Words, a: u64, n: u32) -> bool {
-    if !valid(a, n) || overlap(a, n, s.0 as u64, room_bytes()) {
+    let word = s.get(RESOURCES);
+    free_span(s, a, n) && (word == 0 || outside(Words(word as usize * 4), a, n))
+}
+
+fn free_span(s: Words, a: u64, n: u32) -> bool {
+    if !valid(a, n) || overlap(a, n, s.0 as u64, room_bytes())
+        || s.get(CPU) != 0 && overlap(a, n, linked(s), link_bytes())
+    {
         return false;
     }
     for i in 0..s.get(LIVE) {
@@ -596,7 +658,7 @@ fn binding(q: Words, i: u32) -> Words {
 
 // A binding carries both the view's identity and the precise backing generation.
 // Write aliases in one dispatch are refused before any pipeline is cached.
-fn bindings(s: Words, q: Words) -> i32 {
+fn bindings(s: Words, q: Words, bound: bool) -> i32 {
     for i in 0..q.get(55) {
         let b = binding(q, i);
         let stage = b.get(0);
@@ -621,7 +683,7 @@ fn bindings(s: Words, q: Words) -> i32 {
         for j in 0..i {
             let a = binding(q, j);
             if a.get(0) == stage && (a.get(1) == b.get(1)
-                || (a.get(3) == b.get(3) && a.get(4) == b.get(4)
+                || (!bound && a.get(3) == b.get(3) && a.get(4) == b.get(4)
                     && (matches!(kind, 2 | 5) || matches!(a.get(2), 2 | 5))))
             {
                 return ARG;
@@ -933,7 +995,7 @@ fn index_bytes(q: Words) -> u32 {
     if !flag(q, INDEXED) { 0 } else if q.get(19) == 57 { 2 } else { 4 }
 }
 
-fn preflight(s: Words, q: Words, source: Words, bytes: u32) -> i32 {
+fn preflight(s: Words, q: Words, source: Words, bytes: u32, owner: Words) -> i32 {
     let op = q.get(0);
     if !(DRAW..=DECLARE).contains(&op) || q.get(1) >= 1024
         || flag(q, HOST) && flag(q, GPU)
@@ -965,8 +1027,12 @@ fn preflight(s: Words, q: Words, source: Words, bytes: u32) -> i32 {
             if bytes < n { return SOURCE; }
         }
     }
-    let bound = bindings(s, q);
+    let bound = bindings(s, q, owner.0 != 0);
     if bound != 0 { return bound; }
+    if owner.0 != 0 {
+        let status = checked_bindings(s, q, owner);
+        if status != 0 { return status; }
+    }
     if op == DISPATCH {
         if q.get(CS) == 0 { return EMPTY; }
         if !flag(q, GPU) {
@@ -1164,7 +1230,12 @@ fn link(q: Words, r: Words, key: Words, program: u32) {
         for i in 0..q.get(55) {
             let b = binding(q, i);
             if b.get(0) == CS && b.get(2) == 5 {
-                key.put(2 + b.get(1) - 288, b.get(9));
+                let slot = b.get(1) - 288;
+                key.put(2 + slot, b.get(9));
+                if r.get(BOUND) != 0 && b.get(6) == 2 {
+                    let mask = 66 + slot / 32;
+                    key.put(mask, key.get(mask) | (1 << (slot & 31)));
+                }
             }
         }
     } else if program == VERTEX_GS || program == VERTEX_HS {
@@ -1249,7 +1320,10 @@ fn own(q: Words, r: Words, stage: u32) {
     let mut n = 0;
     if !(stage == GS && flag(q, PASS)) {
         for i in 0..q.get(55) {
-            n += (binding(q, i).get(0) == stage) as u32;
+            let b = binding(q, i);
+            if b.get(0) == stage {
+                n += 1 + (r.get(BOUND) != 0 && b.get(2) == 5 && b.get(6) == 2) as u32;
+            }
         }
     }
     let mut into = group(r, 0, n);
@@ -1259,6 +1333,18 @@ fn own(q: Words, r: Words, stage: u32) {
         if b.get(0) == stage {
             into.take(b.at(1), 4);
             into.at(4).take(b.at(6), 4);
+            if r.get(BOUND) != 0 && matches!(b.get(2), 4 | 5) {
+                into.put(4, 0);
+                if b.get(6) == 1 { into.put(1, 7); }
+                if b.get(6) == 2 {
+                    into.put(1, 8);
+                    into.at(8).take(into, 8);
+                    into = into.at(8);
+                    into.put(0, b.get(1) + 64);
+                    into.put(1, 9);
+                    into.put(5, 16);
+                }
+            }
             into = into.at(8);
         }
     }
@@ -1716,6 +1802,23 @@ pub extern "C" fn record(
     word: u32, lo: u32, hi: u32, bytes: u32, src_lo: u32, src_hi: u32, src_bytes: u32,
     dst_lo: u32, dst_hi: u32, dst_bytes: u32,
 ) -> i32 {
+    record_inner(word, 0, lo, hi, bytes, src_lo, src_hi, src_bytes, dst_lo, dst_hi, dst_bytes)
+}
+
+#[no_mangle]
+pub extern "C" fn record_bound(
+    word: u32, resources: u32, lo: u32, hi: u32, bytes: u32,
+    src_lo: u32, src_hi: u32, src_bytes: u32, dst_lo: u32, dst_hi: u32, dst_bytes: u32,
+) -> i32 {
+    if resources == 0 { return STATE; }
+    record_inner(word, resources, lo, hi, bytes, src_lo, src_hi, src_bytes,
+        dst_lo, dst_hi, dst_bytes)
+}
+
+fn record_inner(
+    word: u32, resources: u32, lo: u32, hi: u32, bytes: u32,
+    src_lo: u32, src_hi: u32, src_bytes: u32, dst_lo: u32, dst_hi: u32, dst_bytes: u32,
+) -> i32 {
     let s = state(word);
     if s.0 == 0 { return STATE; }
     let input = address(lo, hi);
@@ -1730,11 +1833,21 @@ pub extern "C" fn record(
     let q = Words(input as usize);
     let source = Words(src as usize);
     let r = Words(dst as usize);
+    let owner = Words((resources as u64 * 4) as usize);
+    if resources != 0 {
+        if s.get(CPU) == 0 || !resource_owner(s, resources) { return STATE; }
+        if !outside(owner, input, bytes) || !outside(owner, src, src_bytes)
+            || !outside(owner, dst, dst_bytes) { return INVALID; }
+    }
     let status = shape(q, bytes);
     if status != 0 { return status; }
-    let status = preflight(s, q, source, src_bytes);
+    if resources != 0 && !matches!(q.get(0), DRAW | DISPATCH) { return ARG; }
+    let status = preflight(s, q, source, src_bytes, owner);
     if status != 0 { return status; }
-    if dst_bytes < reserve(q) * 4 { return OUTPUT; }
+    let extra = if resources != 0 { q.get(55) * 56 + 8 } else { 0 };
+    let needed = (reserve(q) + extra) * 4;
+    if resources != 0 && dst_bytes == 0 { return needed as i32; }
+    if dst_bytes < needed { return OUTPUT; }
     if s.get(LIVE) == MAX_PINS { return BUSY; }
     if s.get(GENERATION) == LOCAL - 1 { return LIMIT; }
 
@@ -1761,6 +1874,11 @@ pub extern "C" fn record(
     let start = r.get(37) + 4 * r.get(36);
     r.put(4, start);
     r.put(2, start);
+    if resources != 0 {
+        s.put(RESOURCES, resources);
+        r.put(BOUND, 1);
+        prepare_bindings(s, q, owner, r);
+    }
     let op = q.get(0);
     if op == DRAW {
         if !flag(q, GPU) || (!tess(q) && q.get(GS) != 0) {
@@ -1778,9 +1896,11 @@ pub extern "C" fn record(
             if !flag(q, NO_POSITION) {
                 if tess(q) {
                     r.put(19, topology(q));
+                    if resources != 0 && q.get(55) != 0 { own(q, r, DS); }
                     domain_group(s, q, r, group(r, 2, 6));
                     draw_indirect(s, r, T_ARGS, r.get(28), false);
                 } else {
+                    if resources != 0 && q.get(55) != 0 { own(q, r, VS); }
                     ordinary(s, q, r);
                 }
             }
@@ -1791,6 +1911,7 @@ pub extern "C" fn record(
         }
     } else if op == DISPATCH {
         dispatch(s, q, r, source);
+        if resources != 0 { sync_images(q, owner, r, true); }
     } else if op == SET || op == AUTO {
         filled(s, q, r);
     } else if op == STATS {
@@ -1826,9 +1947,7 @@ fn pinned(s: Words, serial: u32) -> Words {
 fn names(q: Words, id: u32, revision: u32) -> bool {
     let pair = address(id, revision);
     for i in 0..38 {
-        let b = if i < 32 { vertex(q, i) } else if i < 36 {
-            target(q, i - 32)
-        } else if i == 36 { q.at(INDEX) } else { q.at(ARGS) };
+        let b = fixed_buffer(q, i);
         if address(b.get(0), b.get(1)) == pair { return true; }
     }
     for i in 0..q.get(55) {
@@ -2220,4 +2339,770 @@ fn stream_out(r: Words, src: Words, n: u32, dst: Words, bytes: u32) -> i32 {
         }
     }
     0
+}
+
+// A CPU batch replaces the three fixed dispatches in an unpublished draw.
+// Its uploads are ordered copies inside run. Queue writes to shared scratch
+// would let a later draw overwrite these bytes before this one used them.
+const STAGE_BYTES: u32 = 25;
+const CPU_ARGS: u32 = 28;
+const CPU_BATCH: u32 = 53;
+const XY: u32 = 54;
+const LIST_AT: u32 = 55;
+const OFFSETS_AT: u32 = 56;
+const ARG_AT: u32 = 57;
+const KEPT: u32 = 58;
+
+fn staged(r: Words, id: u32, rev: u32, at: u32, bytes: u32) {
+    if bytes == 0 { return; }
+    let c = run(r, STAGE_BYTES, 5);
+    c.put(0, id);
+    c.put(1, rev);
+    c.put(2, 0);
+    c.put(3, at);
+    c.put(4, bytes);
+}
+
+// Read the backing pairs of this draw, even when subsequent draws have
+// already grown the owner's scratch buffers or started a new frame.
+fn cpu_uploads(dst: Words, g: Words) {
+    let c = call(dst, MAKE, 5);
+    c.put(0, 1);
+    c.put(1, LOCAL | CPU_ARGS);
+    c.put(2, dst.get(1));
+    c.put(3, 256);
+    c.put(4, 0x18c);
+    staged(dst, LOCAL | CPU_ARGS, dst.get(1), dst.get(ARG_AT), 24);
+    staged(dst, g.get(18), g.get(19), dst.get(OFFSETS_AT), (dst.get(CPU_BATCH) - 1) * 8);
+    staged(dst, g.get(26), g.get(27), dst.get(XY), dst.get(KEPT) * 8);
+    staged(dst, g.get(34), g.get(35), dst.get(LIST_AT), dst.get(dst.get(ARG_AT)) * 4);
+}
+
+fn redirect_args(c: Words, serial: u32) {
+    if c.get(0) == READ && c.get(2) == LOCAL | T_ARGS {
+        c.put(2, LOCAL | CPU_ARGS);
+        c.put(3, serial);
+        c.put(4, 16);
+    } else if c.get(0) == RUN && c.get(2) == DRAW_INDIRECT && c.get(3) == LOCAL | T_ARGS {
+        c.put(3, LOCAL | CPU_ARGS);
+        c.put(4, serial);
+        c.put(5, 0);
+    } else if c.get(0) == RUN && c.get(2) == GROUP {
+        for j in 0..c.get(4) {
+            let b = c.at(5 + j * 8);
+            if b.get(2) == LOCAL | T_ARGS {
+                b.put(2, LOCAL | CPU_ARGS);
+                b.put(3, serial);
+                b.put(4, 0);
+            }
+        }
+    }
+}
+
+// Make commands survive even for skipped dispatches. A later cache hit can
+// depend on them. Only the first fixed group supplies the three scratch pairs.
+fn cpu_commands(r: Words, dst: Words, count: u32, points: u32, indices: u32) -> u32 {
+    let mut at = r.get(4);
+    let mut skip = false;
+    let mut replaced = 0;
+    let mut words = 7 + 8 * (1 + (count != 0) as u32 + (points != 0) as u32
+        + (indices != 0) as u32);
+    while at < r.get(2) {
+        let c = r.at(at);
+        let n = c.get(1);
+        if n < 3 || n > r.get(2) - at { return 0; }
+        if c.get(0) == RUN && c.get(2) == BEGIN_COMPUTE && matches!(c.get(3), FIXED | SCAN) {
+            skip = true;
+        }
+        if skip {
+            if c.get(2) == GROUP && replaced == 0 {
+                if n != 53 || c.get(4) != 6 { return 0; }
+                let g = c.at(5);
+                if g.get(18) != LOCAL | T_OFFSETS || g.get(26) != LOCAL | DOMAIN
+                    || g.get(34) != LOCAL | T_LIST
+                {
+                    return 0;
+                }
+                if dst.0 != 0 { cpu_uploads(dst, g); }
+            }
+            if c.get(2) == END {
+                replaced += 1;
+                skip = false;
+            }
+        } else {
+            words += n;
+            if dst.0 != 0 {
+                let out = dst.at(dst.get(2));
+                out.take(c, n);
+                redirect_args(out, r.get(1));
+                dst.put(2, dst.get(2) + n);
+                dst.put(3, dst.get(3) + 1);
+            }
+        }
+        at += n;
+    }
+    if replaced == 3 && !skip { words } else { 0 }
+}
+
+fn patch_call(cpu: u32, p: Words, xy: u64, xy_bytes: u32, list: u64, list_bytes: u32) -> i32 {
+    let factors = p.at(4).0 as u64;
+    let domain = p.get(0);
+    unsafe {
+        emit_patch(cpu, domain, p.get(1), p.get(2),
+            factors as u32, (factors >> 32) as u32, (domain + 1) * 8,
+            xy as u32, (xy >> 32) as u32, xy_bytes,
+            list as u32, (list >> 32) as u32, list_bytes)
+    }
+}
+
+// Validate the optional resident scan against the original hull rows. In
+// particular its erased suffix alone cannot establish the demand for growth.
+fn job_matches(job: Words, p: Words, pair: u64, points: u32, indices: u32, fits: bool) -> bool {
+    if address(job.get(12), job.get(13)) != pair || job.get(14) != points
+        || job.get(15) != indices
+    {
+        return false;
+    }
+    for k in 0..12 {
+        let expected = if !fits && (4..8).contains(&k) { 0 } else { p.get(k) };
+        if job.get(k) != expected { return false; }
+    }
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn cpu_batch(
+    word: u32, serial: u32, count: u32, phase: u32,
+    lo: u32, hi: u32, n: u32, job_lo: u32, job_hi: u32, job_bytes: u32,
+    out_lo: u32, out_hi: u32, bytes: u32,
+) -> i32 {
+    let s = state(word);
+    if s.0 == 0 || s.get(CPU) == 0 { return STATE; }
+    let r = pinned(s, serial);
+    if r.0 == 0 || r.get(CPU_BATCH) != 0 { return STALE; }
+    let input = address(lo, hi);
+    let scan = address(job_lo, job_hi);
+    let output = address(out_lo, out_hi);
+    if !available(s, input, n) || !available(s, scan, job_bytes) || !available(s, output, bytes)
+        || overlap(input, n, scan, job_bytes) || overlap(input, n, output, bytes)
+        || overlap(scan, job_bytes, output, bytes)
+    {
+        return INVALID;
+    }
+    if phase > 1 || r.get(10) == 0 || count > r.get(10) || r.get(35) == 0 && count != r.get(10) {
+        return ARG;
+    }
+    if n < count * 48 { return SOURCE; }
+    let supplied = scan != 0 || job_bytes != 0;
+    if supplied && job_bytes < 32 + 64 * count { return INPUT; }
+    let jobs = Words(scan as usize);
+    let hull = Words(input as usize);
+    let q = r.at(PREFIX);
+    let mut points = 0;
+    let mut indices = 0;
+    let mut kept = 0;
+    let mut drawn = 0;
+    for i in 0..count {
+        let p = hull.at(i * 12);
+        if p.get(0) != q.get(44) || p.get(1) != q.get(45) || p.get(2) != q.get(56) {
+            return ARG;
+        }
+        let pair = counts(p);
+        let next = points + pair as u32;
+        let end = indices + (pair >> 32) as u32;
+        let fits = next <= r.get(12) && end <= r.get(13);
+        if supplied && !job_matches(jobs.at(8 + i * 16), p, pair, points, indices, fits) {
+            return STALE;
+        }
+        if fits {
+            kept = next;
+            drawn = end;
+        }
+        points = next;
+        indices = end;
+    }
+    if supplied && (jobs.get(0) != drawn || jobs.get(1) != 1 || jobs.get(2) | jobs.get(3) != 0
+        || jobs.get(4) != points || jobs.get(5) != indices)
+    {
+        return STALE;
+    }
+    let commands = cpu_commands(r, Words(0), count, kept, drawn);
+    if commands == 0 { return STATE; }
+    let args = r.get(4);
+    let offsets = args + 8;
+    let xy = offsets + count * 2;
+    let list = xy + kept * 2;
+    let start = list + drawn;
+    let required = (start + commands) * 4;
+    if phase == 0 { return required as i32; }
+    if bytes < required { return OUTPUT; }
+
+    let cpu = s.get(CPU);
+    let room = Words(linked(s) as usize);
+    let dst = Words(output as usize);
+    // A nonempty patch with either grant missing returns its exact need
+    // without changing even the emitter. Probe every row before writing any.
+    for writing in 0..2 {
+        let mut u = 0;
+        let mut k = 0;
+        for i in 0..count {
+            let job = if supplied { jobs.at(8 + i * 16) } else { hull.at(i * 12) };
+            let pair = if supplied { address(job.get(12), job.get(13)) } else { counts(job) };
+            let a = pair as u32;
+            let b = (pair >> 32) as u32;
+            if writing != 0 {
+                dst.put(offsets + 2 * i, u);
+                dst.put(offsets + 2 * i + 1, k);
+            }
+            if a != 0 && u + a <= kept && k + b <= drawn {
+                let x = output + (xy + 2 * u) as u64 * 4;
+                let y = output + (list + k) as u64 * 4;
+                if writing == 0 {
+                    if patch_call(cpu, job, 0, 0, 0, 0) != (8 * a + 2) as i32
+                        || patch_call(cpu, job, x, 8 * a, 0, 0) != (4 * b + 3) as i32
+                    {
+                        return STATE;
+                    }
+                } else if patch_call(cpu, job, x, 8 * a, y, 4 * b) != 0
+                    || room.get(1) != a || room.get(2) != b
+                {
+                    // A broken module contract or concurrent mutation is a fault.
+                    wasm::unreachable();
+                }
+            }
+            u += a;
+            k += b;
+        }
+    }
+    dst.take(r, args);
+    dst.put(2, start);
+    dst.put(3, 0);
+    dst.put(4, start);
+    dst.put(28, 0);
+    dst.put(CPU_BATCH, count + 1);
+    dst.put(XY, xy);
+    dst.put(LIST_AT, list);
+    dst.put(OFFSETS_AT, offsets);
+    dst.put(ARG_AT, args);
+    dst.put(KEPT, kept);
+    dst.at(args).zero(8);
+    dst.put(args, drawn);
+    dst.put(args + 1, 1);
+    dst.put(args + 4, points);
+    dst.put(args + 5, indices);
+    cpu_commands(r, dst, count, kept, drawn);
+    for i in 0..s.get(LIVE) {
+        let p = pin(s, i);
+        if p.get(3) == serial {
+            p.put(0, out_lo);
+            p.put(1, out_hi);
+            p.put(2, required);
+            p.put(4, dst.get(3));
+            p.put(5, dst.hash(required / 4));
+            break;
+        }
+    }
+    seal(s);
+    0
+}
+
+// W10 linked_request supplies immutable identities. Read only the resource
+// owner's versioned geometry and leases, at this packet's replay position.
+const BOUND: u32 = 59;
+const RESOURCE_TAG: u32 = 0x5231_0002;
+const RH: u32 = 40;
+const ROW: u32 = 38;
+const REV: u32 = 26;
+const HIDDEN: u32 = REV + 5;
+const COUNTER_STATE: u32 = HIDDEN + 1;
+const DESC: u32 = 15;
+const HAZARD: i32 = -6;
+const SYNC: u32 = 26;
+const RANGE: u32 = 27;
+const COUNT: u32 = 28;
+
+fn intact(p: Words, n: u32) -> bool {
+    let mut sum = RESOURCE_TAG ^ p.0 as u32;
+    for i in 0..n - 1 {
+        sum = sum.rotate_left(7).wrapping_add(p.get(i));
+    }
+    sum == p.get(n - 1)
+}
+
+fn owner_size(h: Words) -> u32 {
+    (RH + h.get(1) * (ROW + 7)) * 4
+}
+
+fn pool(h: Words) -> u64 {
+    address(h.get(5), h.get(6))
+}
+
+fn outside(h: Words, a: u64, n: u32) -> bool {
+    !overlap(a, n, h.0 as u64, owner_size(h)) && !overlap(a, n, pool(h), h.get(7))
+}
+
+fn resource_owner(s: Words, word: u32) -> bool {
+    let a = word as u64 * 4;
+    let h = Words(a as usize);
+    if s.get(RESOURCES) != 0 && s.get(RESOURCES) != word || !valid(a, RH * 4)
+        || h.get(0) != RESOURCE_TAG || !intact(h, RH)
+        || !(1..=(0x1fff_ffff - RH) / (ROW + 7)).contains(&h.get(1))
+        || !matches!(h.get(2), 10 | 11) || !matches!(h.get(3), 0xa000 | 0xa100 | 0xb000)
+        || h.get(4) > 31 || h.get(8) >= LOCAL || h.get(9) > h.get(1)
+        || h.get(22) >> 29 > 2 || h.get(37) >= LOCAL || h.get(38) > h.get(1) || h.get(7) == 0
+    {
+        return false;
+    }
+    free_span(s, a, owner_size(h)) && free_span(s, pool(h), h.get(7))
+        && !overlap(a, owner_size(h), pool(h), h.get(7))
+}
+
+fn object(h: Words, id: u32) -> Words {
+    if id == 0 || id > h.get(8) { return Words(0); }
+    let p = h.at(RH + (id - 1) % h.get(1).max(1) * ROW);
+    if p.get(0) != id || !intact(p, ROW) { return Words(0); }
+    p
+}
+
+fn image_levels(b: Words) -> u32 {
+    if b.get(1) == 1 { 1 } else { b.get(DESC + b.get(1) - 1).max(1) }
+}
+
+fn extent(b: Words, mip: u32, axis: u32) -> u32 {
+    if axis + 1 >= b.get(1) { 1 } else { (b.get(DESC + axis) >> mip.min(31)).max(1) }
+}
+
+fn inside_view(b: Words, v: Words, index: u32) -> bool {
+    if v.0 == 0 || b.get(1) == 1 { return true; }
+    let n = image_levels(b).max(1);
+    (index % n).wrapping_sub(v.get(10)) < v.get(11)
+        && (b.get(1) == 4 || (index / n).wrapping_sub(v.get(12)) < v.get(13))
+}
+
+fn backing(h: Words, triple: Words, v: Words, write: bool) -> i32 {
+    let b = object(h, triple.get(0));
+    if b.0 == 0 || b.get(REV) != triple.get(1) || b.get(7) != triple.get(2) { return STALE; }
+    if !(1..=4).contains(&b.get(1)) || b.get(9) != 0 || b.get(7) > h.get(7)
+        || b.get(7) == 0 || b.get(8) >= 9 || b.get(REV) == 0
+        || b.get(6) > h.get(7) - b.get(7) || b.get(27) > h.get(38) || b.get(28) > h.get(37)
+    {
+        return STATE;
+    }
+    if v.0 != 0 && (b.get(4) == 0 || v.get(9) != b.get(0)) { return STALE; }
+    if b.get(28) != 0 { return 7; }
+    if b.get(27) == 0 { return 0; }
+    let slices = if matches!(b.get(1), 2 | 3) { b.get(DESC + b.get(1)) } else { 1 };
+    let total = image_levels(b) as u64 * slices as u64;
+    let mut seen = 0;
+    for i in 0..h.get(38) {
+        let a = h.at(RH + h.get(1) * ROW + i * 7);
+        if !intact(a, 7) || !(1..=8).contains(&a.get(2)) || a.get(4) == 0
+            || a.get(4) > h.get(7) || a.get(3) > h.get(7) - a.get(4)
+        {
+            return STATE;
+        }
+        if a.get(0) != b.get(0) { continue; }
+        seen += 1;
+        if a.get(4) != b.get(7) || a.get(2) <= 6 && a.get(3) != b.get(6)
+            || a.get(2) == 7 && (a.get(5) == 0 || a.get(5) > h.get(37))
+            || a.get(2) != 8 && a.get(1) as u64 >= total
+        {
+            return STATE;
+        }
+        if a.get(3) != b.get(6) || !inside_view(b, v, a.get(1)) { continue; }
+        if a.get(2) <= 6 { return 9; }
+        if write && a.get(2) == 7 { return 8; }
+    }
+    if seen != b.get(27) { STATE } else { 0 }
+}
+
+fn intersects(h: Words, a: Words, b: Words) -> bool {
+    if !matches!(a.get(2), 4 | 5) || !matches!(b.get(2), 4 | 5) { return true; }
+    let x = object(h, a.get(8));
+    let y = object(h, b.get(8));
+    let image = object(h, a.get(3));
+    x.get(10) < y.get(10) + y.get(11) && y.get(10) < x.get(10) + x.get(11)
+        && (image.get(1) == 4 || (x.get(12) < y.get(12) + y.get(13)
+            && y.get(12) < x.get(12) + x.get(13)))
+}
+
+fn canonical(f: u32) -> u32 {
+    if f == 89 { 24 } else { f - (f == 88) as u32 - 2 * (f == 93) as u32 }
+}
+
+fn home_format(b: Words) -> u32 {
+    let dim = b.get(1);
+    let f = b.get(DESC + 3 + (dim != 2) as u32);
+    let bind = b.get(DESC + 5 + 3 * (dim == 3) as u32 + (dim == 4) as u32);
+    if bind & 64 != 0 && matches!(f, 19 | 39 | 44 | 53) {
+        return f + 1 + (f == 53) as u32;
+    }
+    if matches!(f, 90 | 92) { return 87; }
+    if matches!(f, 1 | 5 | 9 | 15 | 23 | 27 | 33 | 39 | 48 | 53 | 60 | 70 | 73 | 76
+        | 79 | 82 | 94 | 97)
+    {
+        return f + 1 + (f == 39) as u32;
+    }
+    canonical(f)
+}
+
+fn texel(f: u32) -> u32 {
+    16 * matches!(f, 2..=4) as u32 + 8 * matches!(f, 10..=18) as u32
+        + 4 * matches!(f, 24..=32 | 34..=43 | 67 | 87 | 91) as u32
+        + 2 * matches!(f, 49..=52 | 54..=59) as u32 + matches!(f, 61..=64) as u32
+}
+
+// Zero is a native view, one a reinterpretation, two a depth fill and
+// three an atomic or packed UAV mirror with 256-byte pitch.
+fn image_mode(b: Words, v: Words, row: Words) -> u32 {
+    if row.get(6) != 0 { return row.get(6) + 1; }
+    let home = home_format(b);
+    let own = canonical(v.get(DESC));
+    let srgb = (matches!(home, 28 | 71 | 74 | 77 | 98) && own == home + 1)
+        || home == 87 && own == 91;
+    (home != own && !srgb && !matches!(home, 20 | 40 | 45 | 55)) as u32
+}
+
+fn image_check(s: Words, h: Words, b: Words, v: Words, row: Words) -> i32 {
+    let dim = b.get(1);
+    let mip = v.get(10);
+    let layers = if dim == 4 { extent(b, mip, 2) } else { b.get(DESC + dim) };
+    if dim == 1 || row.get(6) > 2 || row.get(7) != 0 || v.get(11) == 0 || v.get(13) == 0
+        || mip >= image_levels(b) || v.get(11) > image_levels(b) - mip
+        || v.get(12) >= layers || v.get(13) > layers - v.get(12)
+    {
+        return ARG;
+    }
+    let own = canonical(v.get(DESC));
+    let home = home_format(b);
+    if row.get(2) == 5 && (row.get(9) != own || v.get(11) != 1) { return ARG; }
+    let mode = image_mode(b, v, row);
+    if mode == 0 { return 0; }
+    if dim == 3 && b.get(DESC + 5) != 1 { return UNSUPPORTED; }
+    if mode == 2 {
+        return if dim == 3 && row.get(2) == 4 && matches!(home, 20 | 40 | 45 | 55)
+            && !matches!(own, 22 | 47) { 0 } else { ARG };
+    }
+    let unit = texel(home);
+    if unit == 0 || unit != texel(own) || matches!(home, 20 | 40 | 45 | 55)
+        || h.get(4) & 8 != 0 && (matches!(home, 11 | 13 | 35 | 37 | 56 | 58)
+            || matches!(own, 11 | 13 | 35 | 37 | 56 | 58))
+    {
+        return UNSUPPORTED;
+    }
+    if mode == 3 {
+        if row.get(2) != 5 || unit > 4 { return ARG; }
+        let pitch = (extent(b, mip, 0) as u64 * unit as u64 + 255) & !255;
+        if pitch * extent(b, mip, 1) as u64 * v.get(13) as u64 > s.get(STORAGE) as u64 {
+            return LIMIT;
+        }
+    }
+    0
+}
+
+fn mapping(s: Words, i: u32) -> Words {
+    Words(linked(s) as usize).at(ROOM + i * MAPPING)
+}
+
+fn counter_index(s: Words, view: u32) -> u32 {
+    for i in 0..s.get(MAPPINGS) {
+        if mapping(s, i).get(0) == view { return i; }
+    }
+    s.get(MAPPINGS)
+}
+
+// CopyStructureCount can follow retirement of the writing pass. Use the
+// resource owner's revision after its replay receipt, before a later reset.
+#[no_mangle]
+pub extern "C" fn counter_binding(
+    word: u32, view: u32, revision: u32, lo: u32, hi: u32, bytes: u32,
+) -> i32 {
+    let s = state(word);
+    if s.0 == 0 || s.get(RESOURCES) == 0 { return STATE; }
+    let out = address(lo, hi);
+    if !available(s, out, bytes) { return INVALID; }
+    let h = Words(s.get(RESOURCES) as usize * 4);
+    let v = object(h, view);
+    if v.0 == 0 || v.get(REV) != revision { return STALE; }
+    if v.get(1) != 128 || v.get(16) != 1 || v.get(19) & 6 == 0 { return ARG; }
+    if v.get(COUNTER_STATE) != 2 { return EMPTY; }
+    for i in 0..s.get(MAPPINGS) {
+        let m = mapping(s, i);
+        if m.hash(5) != m.get(5) { return STATE; }
+        if m.get(0) != view { continue; }
+        let b = object(h, m.get(2));
+        if revision != m.get(1).saturating_add(1) || b.0 == 0 || b.get(1) != 1
+            || b.get(REV) != m.get(3) || b.get(7) < 4 || m.get(4) > b.get(7) - 4
+        {
+            return STALE;
+        }
+        if bytes < 16 { return OUTPUT; }
+        let dst = Words(out as usize);
+        dst.take(m.at(2), 3);
+        dst.put(3, 4);
+        return 0;
+    }
+    STALE
+}
+
+// A GPU-newer counter must keep the previous buffer. A new initial
+// count discards it, even when the previous generation is still playing.
+fn check_counter(s: Words, v: Words, row: Words) -> i32 {
+    if v.get(16) != 1 || v.get(19) & 6 == 0 || v.get(COUNTER_STATE) > 2
+        || v.get(REV) == 0 || row.get(7) != 4
+    {
+        return ARG;
+    }
+    let mut known = false;
+    let mut rename = false;
+    for i in 0..s.get(MAPPINGS) {
+        let m = mapping(s, i);
+        if m.hash(5) != m.get(5) { return STATE; }
+        let same = m.at(2).same(row.at(3), 2);
+        if m.get(0) != v.get(0) {
+            if same { return HAZARD; }
+            continue;
+        }
+        known = true;
+        if v.get(REV) < m.get(1) || v.get(COUNTER_STATE) == 2 && v.get(REV) - m.get(1) > 1 {
+            return STALE;
+        }
+        if v.get(COUNTER_STATE) == 2 || v.get(REV) == m.get(1) {
+            if !same || m.get(4) != row.get(6) { return STALE; }
+        } else if same {
+            return HAZARD;
+        } else {
+            rename = true;
+        }
+    }
+    if !known && v.get(COUNTER_STATE) == 2 { return STALE; }
+    if !known || rename {
+        for i in 0..s.get(LIVE) {
+            let r = pinned(s, pin(s, i).get(3));
+            if r.0 == 0 { return STATE; }
+            if names(r.at(PREFIX), row.get(3), row.get(4)) { return HAZARD; }
+        }
+    }
+    0
+}
+
+fn auxiliary(q: Words, b: Words) -> bool {
+    let n = b.get(1);
+    let primary = if n < 288 { n - 144 } else if n < 416 { n - 64 } else { n - 128 };
+    for i in 0..q.get(55) {
+        let other = binding(q, i);
+        if other.get(0) == b.get(0) && other.get(1) == primary {
+            return other.get(8) == b.get(8) && other.get(3) != b.get(3)
+                && other.get(2) == 1 + (n >= 352) as u32;
+        }
+    }
+    false
+}
+
+fn check_binding(s: Words, q: Words, h: Words, row: Words) -> i32 {
+    let stage = row.get(0);
+    let number = row.get(1);
+    let kind = row.get(2);
+    if (q.get(0) == DISPATCH) != (stage == CS) || stage == GS && flag(q, PASS)
+        || number >= 288 && stage != CS || kind != 5 && row.get(9) != 0
+    {
+        return ARG;
+    }
+    if (144..160).contains(&number) {
+        return if kind == 6 && row.get(8) >= LOCAL && row.get(6) | row.get(7) == 0 {
+            0
+        } else {
+            ARG
+        };
+    }
+    let cb = number < 14;
+    let aux = (160..288).contains(&number) || number >= 352;
+    let count = number >= 416;
+    let v = object(h, row.get(8));
+    if cb {
+        if row.get(8) != 0 || kind != 3 { return ARG; }
+    } else {
+        if number < 16 || v.0 == 0 || v.get(1) != if number < 288 { 8 } else { 128 } {
+            return STALE;
+        }
+        if aux && (!auxiliary(q, row) || kind != if count { 2 } else { 3 }
+            || !count && row.get(7) != 16)
+        {
+            return ARG;
+        }
+    }
+    // A depth fill reads the full chain, including levels outside the bound view.
+    let whole = aux || kind == 4 && row.get(6) == 1;
+    let status = backing(h, row.at(3), if whole { Words(0) } else { v },
+        aux || matches!(kind, 2 | 5));
+    if status != 0 { return status; }
+    let b = object(h, row.get(3));
+    if whole && !aux && (b.get(4) == 0 || v.get(9) != b.get(0)) { return STALE; }
+    if cb || aux {
+        if b.get(1) != 1 { return ARG; }
+        if count { return check_counter(s, v, row); }
+        return 0;
+    }
+    let expected = 1 + (number >= 288) as u32 + 3 * (b.get(1) != 1) as u32;
+    if kind != expected { return ARG; }
+    if b.get(1) == 1 {
+        if row.get(6) != 0 || row.get(7) != b.get(7) || v.get(14) == 0 { return ARG; }
+        return 0;
+    }
+    image_check(s, h, b, v, row)
+}
+
+fn fixed_buffer(q: Words, i: u32) -> Words {
+    if i < 32 { vertex(q, i) } else if i < 36 { target(q, i - 32) }
+        else if i == 36 { q.at(INDEX) } else { q.at(ARGS) }
+}
+
+fn fixed_used(q: Words, i: u32) -> bool {
+    if i == 37 { return flag(q, GPU | HOST); }
+    q.get(0) == DRAW && (i < 36 || flag(q, INDEXED))
+}
+
+fn checked_bindings(s: Words, q: Words, h: Words) -> i32 {
+    for i in 0..38 {
+        if !fixed_used(q, i) { continue; }
+        let b = fixed_buffer(q, i);
+        if !resource(b) { return ARG; }
+        if b.get(0) == 0 { continue; }
+        let write = (32..36).contains(&i);
+        let code = backing(h, b, Words(0), write);
+        if code != 0 { return code; }
+        if object(h, b.get(0)).get(1) != 1 { return ARG; }
+        if write {
+            for j in 0..38 {
+                if i != j && fixed_used(q, j) && fixed_buffer(q, j).get(0) == b.get(0) {
+                    return HAZARD;
+                }
+            }
+        }
+    }
+    let mut needed = s.get(MAPPINGS);
+    for i in 0..q.get(55) {
+        let b = binding(q, i);
+        let result = check_binding(s, q, h, b);
+        if result != 0 { return result; }
+        if b.get(2) == 6 { continue; }
+        if b.get(1) >= 416 && counter_index(s, b.get(8)) == s.get(MAPPINGS) {
+            needed += 1;
+        }
+        let write = matches!(b.get(2), 2 | 5);
+        let upload = b.get(2) == 3 && b.get(1) >= 160;
+        for j in 0..38 {
+            if fixed_used(q, j) && fixed_buffer(q, j).get(0) == b.get(3)
+                && (write || upload || (32..36).contains(&j))
+            {
+                return HAZARD;
+            }
+        }
+        for j in 0..i {
+            let a = binding(q, j);
+            if a.get(2) == 6 || a.get(3) != b.get(3) { continue; }
+            if upload || a.get(2) == 3 && a.get(1) >= 160 {
+                if a.get(2) == 3 && b.get(2) == 3 && (a.get(6) + a.get(7) <= b.get(6)
+                    || b.get(6) + b.get(7) <= a.get(6) || a.get(8) == b.get(8))
+                {
+                    continue;
+                }
+                return HAZARD;
+            }
+            if (write || matches!(a.get(2), 2 | 5)) && intersects(h, a, b) { return HAZARD; }
+        }
+    }
+    if needed > VIEWS { LIMIT } else { 0 }
+}
+
+fn duplicate_image(q: Words, h: Words, i: u32, mode: u32, v: Words) -> bool {
+    let b = object(h, v.get(9));
+    for j in 0..i {
+        let a = binding(q, j);
+        if !matches!(a.get(2), 4 | 5) || a.get(3) != b.get(0) { continue; }
+        let other = object(h, a.get(8));
+        if image_mode(b, other, a) == mode && (mode == 2
+            || other.at(10).same(v.at(10), 4) && other.get(DESC) == v.get(DESC))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// A twin is keyed by its backing pair and format. Word mirrors include
+// their subrange in the key. Volume reinterprets copy the entire mip.
+fn sync_images(q: Words, h: Words, r: Words, back: bool) {
+    for i in 0..q.get(55) {
+        let row = binding(q, i);
+        if !matches!(row.get(2), 4 | 5) || back && row.get(2) != 5 { continue; }
+        let b = object(h, row.get(3));
+        let v = object(h, row.get(8));
+        let mode = image_mode(b, v, row);
+        if mode == 0 || duplicate_image(q, h, i, mode, v) { continue; }
+        let mip = if mode == 2 { 0 } else { v.get(10) };
+        let unit = texel(home_format(b));
+        let width = extent(b, mip, 0);
+        let height = extent(b, mip, 1);
+        let volume = b.get(1) == 4;
+        let c = run(r, SYNC, 18);
+        c.put(0, mode);
+        c.put(1, back as u32);
+        c.at(2).take(row.at(3), 2);
+        c.put(4, row.get(8));
+        c.put(5, if mode == 2 { 41 } else { canonical(v.get(DESC)) });
+        c.put(6, mip);
+        c.put(7, if mode == 2 { image_levels(b) } else { v.get(11) });
+        c.put(8, v.get(12));
+        c.put(9, v.get(13));
+        if mode == 2 || volume && mode == 1 {
+            c.put(8, 0);
+            c.put(9, if volume { extent(b, mip, 2) } else { b.get(DESC + 3) });
+        }
+        c.put(10, width);
+        c.put(11, height);
+        c.put(12, b.get(1));
+        c.put(13, if mode == 2 { 4 } else { unit });
+        if mode == 3 {
+            c.put(14, ((width * unit + 255) & !255) / unit.max(1));
+            c.put(15, height);
+            c.put(16, width);
+            c.put(17, v.get(13));
+        } else {
+            c.at(14).zero(4);
+        }
+    }
+}
+
+fn prepare_bindings(s: Words, q: Words, h: Words, r: Words) {
+    for i in 0..q.get(55) {
+        let row = binding(q, i);
+        let n = row.get(1);
+        if !(160..288).contains(&n) && n < 352 { continue; }
+        let v = object(h, row.get(8));
+        if n < 416 {
+            let c = run(r, RANGE, 8);
+            c.put(4, v.get(DESC));
+            c.at(5).take(v.at(12), 3);
+            c.take(row.at(3), 2);
+            c.put(2, row.get(6));
+            c.put(3, v.get(0));
+        } else {
+            let index = counter_index(s, v.get(0));
+            let m = mapping(s, index);
+            let fresh = index == s.get(MAPPINGS);
+            let upload = fresh || v.get(COUNTER_STATE) != 2 && v.get(REV) != m.get(1);
+            if fresh { s.put(MAPPINGS, index + 1); }
+            m.put(0, v.get(0));
+            m.put(1, v.get(REV));
+            m.at(2).take(row.at(3), 2);
+            m.put(4, row.get(6));
+            m.put(5, m.hash(5));
+            let c = run(r, COUNT, 7);
+            c.take(m, 5);
+            c.put(5, upload as u32);
+            c.put(6, if upload { v.get(HIDDEN) } else { 0 });
+        }
+    }
+    sync_images(q, h, r, false);
 }

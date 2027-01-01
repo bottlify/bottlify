@@ -35,13 +35,21 @@ const random = seed=>(/** @type {number} */ n)=>{
     return Math.floor(seed / HIGH * n);
 };
 
-test('passes builds have just the memory and bases', ()=>{
+test('passes builds have just the memory, bases and raw tessellator', ()=>{
     assert.equal(SOURCE_SHA256, sourceDigest(PARTS.passes));
     for (const bytes of [PASSES_32, PASSES_64])
     {
         const module = new WebAssembly.Module(/** @type {BufferSource} */ (bytes));
-        assert.deepEqual(WebAssembly.Module.imports(module).map(entry=>entry.name),
+        const imports = WebAssembly.Module.imports(module);
+        assert.deepEqual(imports.filter(i=>i.kind !== 'function').map(entry=>entry.name),
             ['memory', '__memory_base', '__table_base']);
+        assert.deepEqual(imports.filter(i=>i.kind === 'function'),
+            [{ module: 'env', name: 'tessellate', kind: 'function' }]);
+        assert.deepEqual(imports.filter(i=>i.kind !== 'function'), [
+            { module: 'env', name: 'memory', kind: 'memory' },
+            { module: 'env', name: '__memory_base', kind: 'global' },
+            { module: 'env', name: '__table_base', kind: 'global' },
+        ]);
     }
 });
 

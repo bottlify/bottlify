@@ -39,7 +39,7 @@ export const PARTS = Object.freeze({
     // A pass selector must not leave a lookup table in shared memory.
     passes: { source: 'layers/graphics/d3d10/passes-rust/lib.rs',
         target: 'layers/graphics/d3d10/passes-rust/passes.bytes.js', name: 'PASSES',
-        own: ['-Cjump-tables=no'] },
+        asks: 'tessellate', own: ['-Cjump-tables=no'] },
     // Pin and release resources through their owner's reference export.
     device10: { source: 'layers/graphics/d3d10/device-rust/lib.rs',
         target: 'layers/graphics/d3d10/device-rust/device.bytes.js', name: 'DEVICE10', asks: 'reference',

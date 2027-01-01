@@ -10,12 +10,28 @@ entry. The references are [geometry](../geometry.js), [stream output](../streamo
 ## One owner
 
 `createPasses(run, storage = 134217728, groups = 65535)` in [passes.js](passes.js) loads
-the build for the run and opens one private place named `passes`. Storage is the largest
+the builds for the run and opens private places named `passes` and `ptess`. Storage is the largest
 binding in bytes, 16 through 128 MiB. Groups is the largest grid dimension, 1 through
 65535. The result gives `word`, `bytes`, `api` (the wasm exports themselves) and
-`release()`. Call release after all acknowledgements. A busy or damaged room throws.
+`cpu`, `linkBytes` and `release()`. Call release after all acknowledgements. A busy or
+damaged room throws.
 Release twice is harmless. Raw exports, word and records expire with the owner.
 Never retain a word across reuse of the place.
+
+The entry instantiates [tessellator-rust](../tessellator-rust/README.md) over the
+same Cellar memory first. Its raw Wasm export is the only function import,
+`env.tessellate(i32 × 13) -> i32`. The loader also supplies the shared memory and
+the two immutable bases. Both builds must agree on address width. No global
+feature selection changes. The device's existing declaration reader still sees
+the same table, tag, seal, pin offsets and record prefix.
+
+Setup opens the tessellator once at the **word** `cpu`. `link_bytes()` gives the
+whole second allocation. `attach(word,cpu,linkBytes,roomBytes,countsOffset)` checks
+the 132-byte room, tag 0x54450001 and counts at byte 4 before the first record.
+Only the emitter writes those 33 words. The remaining 4096 six-word rows keep
+counter mappings. Header words 13..15 are cpu, resource owner word and mapping count.
+The original raw `open` still works alone for the original API. Release returns
+both places once. Never open a second owner over either allocation.
 
 Use one writer. Every argument and answer is i32. A span below expands to three arguments
 `lo, hi, bytes`, a split byte address, low word first, and a u32 byte length. High is zero
@@ -104,10 +120,10 @@ storage, uniform, texture, storage texture and sampler. For nonbuffers give a no
 extent in the triple and zero range. Pass resolved storage format numbers for texture
 UAVs at bindings 288..351. The CS key orders these by slot, independent of binding row
 order. A view's range uniform and counter are separate rows at 352+slot and 416+slot.
-The resource owner supplies resolved backings, including any initial UAV counter upload.
+For `record` the resource owner supplies resolved backings and any initial UAV counter upload.
 Buffer ranges start on 256-byte boundaries, are nonempty whole words and fit the backing
 and binding limits. Use materialized offsets. Multiple writable aliases in one stage
-are refused. This layer does not resolve overlapping image subresources.
+are refused. Use `record_bound` below for subresource resolution and auxiliary writes.
 
 ## Snapshot
 
@@ -123,6 +139,8 @@ are refused. This layer does not resolve overlapping image subresources.
 | 36..39 | Used attributes, first attribute word, instance mask and zero-step mask |
 | 40..46 | Resolved count, instances, first, base vertex, first instance, primitive and instance bases |
 | 47..52 | Effective tess uniform byte offset and up to five original host argument words |
+| 53..58 | CPU count plus one, XY, indices, offsets and args word positions, kept points |
+| 59 | One for a resource-checked record |
 | 64..383 | Five tessellation uniform slots |
 | 384..767 | Six geometry uniform slots, also used for counter calls |
 | 768 onward | Request, then SO rows of five words, then IA rows of four words, then commands |
@@ -137,7 +155,7 @@ A GS after tessellation and a pass-through stay whole.
 
 ### Reservation bound
 
-The maximum reservation is **151488 bytes** for this ABI. Each of the five counts is
+The maximum `record` reservation is **151488 bytes**. Each of the five counts is
 at most 512 before sizing. The request copy needs at most
 `240 + 512 * (5 + 6 + 4 + 7 + 10) = 16624` words. Each named SO entry adds at most
 four five-word rows, gaps add none and each IA element adds at most four words.
@@ -206,6 +224,10 @@ stage it there if later commands can change the counters.
 | 20 begin compute | Program selector |
 | 21 dispatch | X Y Z |
 | 22 dispatch indirect, 23 draw indirect, 24 draw indexed indirect | Pair, offset |
+| 25 ordered upload | Pair, destination byte offset, record word, byte length |
+| 26 synchronize image | Mode and direction followed by the image and range described below |
+| 27 range upload | Pair, offset, view, format, first element, element count, element bytes |
+| 28 counter mapping | View, view revision, pair, offset, upload flag, value or zero |
 
 Entries are `binding kind id generation offset size view format`. The draw suffix
 assumes the ordinary renderer supplies the render pass and pipeline. Group 2 carries GS
@@ -216,7 +238,7 @@ Key word zero selects the program. The rest are zero beyond these fields.
 
 | Selector | Program and further key words |
 | --- | --- |
-| 1 | computeMain, CS, 64 slot formats |
+| 1 | computeMain, CS, 64 slot formats, two 32-bit mirror slot masks for checked bindings |
 | 2, 12 | vertexPatches before GS or HS, VS, next shader, vertices, layout, slot and instance masks, 32 effective strides |
 | 3 | domainPositions, DS HS GS and input vertices |
 | 4 | geometryMain, GS, input vertices, limit mode 0 direct, 1 tess, 2 GPU indirect |
@@ -231,7 +253,7 @@ Scratch storage grows in powers of two starting at 256. Local numbers 1 and 2 ar
 and counters, 3..11 GS uniforms, arguments, limits, inputs, places, starts, counts,
 offsets and lists. 12..15 are separate unbound SO targets. 16..26 are tess uniforms,
 arguments, indirect block, inputs, control points, constants, patches, counts, offsets,
-domain and lists. 27 is ordinary indirect scratch.
+domain and lists. 27 is ordinary indirect scratch. 28 is a CPU draw's argument slot.
 
 ## Resident operations
 
@@ -245,10 +267,8 @@ named backing at that generation or a result from the corresponding GPU pass.
    take the kept count. Output is eight argument words, then 16 words per patch.
    Each job contains the original 12 words, two counts and two exclusive offsets.
    Over-capacity jobs have their first four factors zeroed. Words 4 and 5 of the
-   arguments count all demand. Words 6 and 7 are untouched. For each job call the
-   [existing tessellator](../tessellator-rust/README.md) with its first three words,
-   factors at word 4 and output bases advanced by 8 and 4 bytes per offset unit.
-   Skip the culled suffix or supply empty spans there. Indices stay local to a patch.
+   arguments count all demand. Words 6 and 7 are untouched. Pass this table and
+   the original hull grant to `cpu_batch`, or let it scan the hull grant itself.
 3. Assemble GS input. Supply the entire index buffer when indexed. For limited draws
    `a` and `b` are actual positions and instances. Ten words per invocation give
    active, primitive ID, draw instance, GS instance and six vertex numbers. A restart
@@ -263,6 +283,112 @@ named backing at that generation or a result from the corresponding GPU pass.
    stream), four prior filled byte counts and each bound target in slot order with
    size rounded down to whole words. Writes stop at the first whole primitive that
    cannot fit all bound targets for that stream. Gaps and unwritten bytes survive.
+
+## CPU patch completion on the engine
+
+`cpu_batch(word,generation,count,phase,hull,jobs,out)` takes three spans. Call
+on the single writer before handing the draw to any reader. The original record
+must still be pinned and unpublished. Its shader shape and scratch generations
+are authoritative, including after growth, eviction and frame changes.
+
+1. Supply the actual hull rows, 48 bytes each. Direct and host draws require
+   exactly snapshot word 10 rows. For GPU indirect supply the kept count from
+   the indirect block, at most word 10. Zero is legal there. A zero direct patch
+   draw returns EMPTY from `record` itself. The scheduler must supply matching
+   indirect arguments, hull factors, control points and constants for the draw.
+2. Jobs may be three zeros. Otherwise supply resolver 2's complete 32 + 64 × count
+   bytes. Rust compares every mode, factor and preserved word, job counts, offsets,
+   erased factors and the six argument words against the hull rows. Original factors
+   are necessary to verify the over-capacity suffix. The two unused argument words
+   remain immaterial. Invalid modes return E_INVALIDARG, stale jobs return -4.
+3. Phase 0 returns the exact positive byte count on success, without writes.
+   Check for 1 or 3 first. Phase 1 consumes the same grants with a separate
+   destination. Short jobs, output or hull return 1, 2 or 3. Retry the same
+   generation. A shortage consumes no pin, serial, room contents or output bytes.
+4. The engine probes each nonempty retained patch with insufficient XY then
+   insufficient index space. These two read-only answers verify both exact sizes
+   before any emission. The writing call uses the domain, partition and output in
+   words 0..2, factors at byte 16 for 8, 16 or 24 bytes, XY advanced by 8 bytes
+   per point and indices by 4 per entry. All addresses split **after** addition.
+   It checks status and both returned counts. A disagreement after both probes
+   under exclusive ownership is a broken module contract and traps. Culled and
+   over-capacity rows never invoke the emitter. Its private counts describe the
+   last nonempty emission, never the whole batch.
+5. On success the new sealed record replaces the pin, with the same generation.
+   Release the old span. A second completion returns -4. Submit only the new
+   record and ack its command count once. Header word 53 distinguishes an empty
+   completed batch (one) from an uncompleted record (zero). The payload between
+   IA and commands is eight draw words, two exclusive offsets per patch, packed
+   f32 UV pairs and patch-local u32 indices. Draw words are kept indices, one,
+   two zeros, total points and indices including overflow, then two zeros.
+   Ack the demand and, for indirect work, the original patch demand.
+
+The command list retains VS, hull, optional indirect setup, domain, GS, SO,
+rasterization and reads. It replaces the fixed count, scan and write dispatches.
+Makes survive because later cache hits may need them. Ordered uploads at the
+fixed stage populate the original offsets, domain and index generations. Empty
+copies are absent. The old argument buffer lacks COPY_DST. A separate 256-byte
+buffer 28 at this record's generation, usage 0x18c, receives the six draw words
+at offset zero. Domain/GS limits, draw and read use that pair. Stage uploads
+inside run through a transfer buffer, preserving command order. No later draw
+may overwrite the same scratch before the earlier commands consume it.
+
+## W10 bindings on the engine
+
+`record_bound(word,resourcesWord,request,source,out)` accepts draws and dispatches
+from [linked_request](../device-rust/README.md). Call after validating the current
+replay step and before committing its receipt or first counter change. Keep the
+same [resource owner](../resources-rust/README.md) alive through pass release.
+Its word is fixed by the first successful recording. Rust reads version 0x52310002,
+40 header words, 38 per object and 7 per lease, with address-dependent checksums.
+No device or resource pointer enters the graphics record. Keep the independent
+device, packet, shader storage and reader loans disjoint and live externally.
+
+With zero output length this entry returns a conservative positive reservation
+after validation. Check for input and lease waits first. Add 8 words and 56 per
+binding to the original reservation, at most **266208 bytes** total. This covers
+two 21-word syncs and one extra eight-word mirror entry per image, or a range
+or counter command and a repeated raster group. With capacity, success is zero.
+Complete all pieces before giving the device its single receipt. W10 replay owns
+resource mutations, including marking each counter as GPU-newer.
+
+- Buffer triples, view parents, CB windows, stage classes and auxiliary generations
+  must agree. As in the device, a writable buffer conflicts at backing granularity.
+  SO, vertex, index and indirect reads participate. Texture hazards intersect mip
+  ranges and slices, volumes by mip. Sampler identities are separately held.
+  The checked raster suffix includes the shader's own group for VS or DS when
+  binding rows exist. Pass-through GS owns no shader group.
+- Each auxiliary must name its primary slot and view. Supply dedicated, held
+  16-byte range uniforms at 160+SRV or 352+UAV and four-byte append/count
+  storage at 416+UAV. Use the actual backing extent and aligned offset. Run 27
+  stages the four view words. Run 28 stages an initial value only when flagged.
+  First use includes initial zero. A reset requires a different backing pair.
+  A GPU-newer value requires the prior pair and offset. A fresh pair cannot
+  overwrite any pinned record's resource. Each mapping stores view, pre-dispatch
+  revision, buffer ID and revision, offset and checksum. Keep that backing through
+  the last use of the count, including after pass ack.
+- `counter_binding(word,view,revision,out)` serves CopyStructureCount after device
+  replay. Use the current view revision. The four output words are ID, revision,
+  offset and length 4. A CPU-resident value returns EMPTY. A stale mapping returns
+  -4. The caller still owns the ordered copy and any readback grant to W10.
+- For image rows alone, word 6 selects ordinary view resolution (0), depth read
+  as floats (1) or packed/atomic texture UAV (2). The translator's consumer supplies
+  that numeric choice before recording. Leave word 7 zero. Keep the resolved
+  storage code in word 9 for UAVs. Group kinds 7, 8 and 9 select depth floats,
+  words and their generated uniform. The last two share the image pair and view.
+  Kind 9 at 352+slot is added automatically. Use the sealed image identities and
+  run 26 to resolve those GPU objects.
+
+Run 26 carries 18 payload words. Mode 1 reinterprets equal-size texels, 2 fills
+depth floats, 3 copies texels to padded words. Direction 0 precedes the operation,
+1 returns writable data afterwards. Next come the backing pair, view, twin format,
+mip, levels, first, count, first-level width and height, resource dimension and
+texel bytes. The last four are zero or the mirror uniform in texels (padded width,
+height, width, count). Copy all listed mips, shrinking each dimension to at least
+one, with 256-byte rows for mirrors. Volumes reinterpret whole levels. Identical
+uses coalesce by backing, format and range within an operation. Depth fills cover
+the full array and chain once per operation. The reference can skip a fill across
+operations when no write intervenes. This recorder has no such device write epoch.
 
 ## Refusals and differences
 
@@ -280,6 +406,8 @@ The owner must distinguish empty work, a reported loss and a retry.
 | -3 | Invalid owner or damaged record at retirement |
 | -4 | Stale generation, wrong command count or unusable resolver record |
 | -5 | Storage, grid, counter, row, serial or representation limit |
+| -6 | Checked binding hazard or unsafe counter rename |
+| 7, 8, 9 | Checked binding waits for readback, reader retirement or unmap |
 | E_INVALIDARG | Malformed request, stage, declaration or binding |
 
 A maximum of 32 records can be outstanding. Each trailing table has at most 512 rows.
@@ -313,17 +441,50 @@ corruption, cuts, restarts, multistream lists and counters. The fixture captures
 requests at the service boundary. The fixed compute results are word fixtures and
 CPU comparisons, without executing WGSL.
 
+### Independent CPU and binding gate
+
+[batch.itest.js](batch.itest.js) and [binding.fixture.js](binding.fixture.js) need
+current passes, tessellator, device10 and resources bytes. Register `PARTS.passes`
+with `asks: 'tessellate'` alongside its existing build options. The gate checks
+the precise function type, import set and absence of tables, elements and data.
+Run separately with Node memory64 support and workspace preload, from `modules/core`.
+
+```sh
+gate=src/layers/graphics/d3d10/passes-rust/batch.itest.js
+node --import ../cork/src/testing/workspace.preload.js --test --test-concurrency=1 "$gate"
+```
+
+Each width exercises actual JS tessellation in all 48 modes, seeded uneven
+factors, half steps, subnormals, infinities, NaNs, a capacity cutoff, growth,
+zero patches and linked JS draws with and without GS and SO. On memory64 the
+first factor crosses 4 GiB. Schedules, unaligned output and W10 packets lie
+above it. Refusals repeat with byte snapshots of both pass places, the arena
+and live W10 tables. The JS checked device supplies counter renames, initial
+values and mirror pitch/order. Image ranges, GPU fills and command encodings
+use numeric expectations. No GPU or shader execution is needed.
+
+Two independent negative controls for central verification, rebuilding each time.
+Change the index base in `cpu_batch` from `list + k` to `list`. Later patches
+overwrite the first patch and the index bytes differ. Separately change the
+initial count in `prepare_bindings` from `v.get(HIDDEN)` to zero. Run 28 then
+disagrees with the JS counter initialized to 37.
+
 ## НЕ НАПИСАНО
 
-- Runtime activation, engine device state, COM, guest or Cellar ring transport, doorbells,
+- Runtime activation, COM, guest or Cellar ring transport, doorbells,
   ownership of actual retained resources, eviction notifications and journal reporting.
-- Binding resolution from live device state, UAV counter renaming, texture twins, hazards,
-  materialization of placeholder views and the ordinary renderer's targets, state,
-  vertex pulls and indirect first-instance copies to pulled stream uniforms.
+- Automatic W10 scheduling, translator metadata and provenance of supplied hull
+  results. CPU completion assumes stable matching factors and the same indirect
+  count during playback. No GPU-to-CPU hull delivery, shader execution or rollback
+  of prior device receipts. GPU indirect patches followed by GS remain unsupported.
+- Allocation of actual counter backings, automatic reuse of mapping slots after
+  view destruction, placeholder views, sample-type and sampler adaptation, CB
+  growth, compressed or converted reinterpretation and optional adapter feature
+  checks. The ordinary renderer still owns targets, PS state, vertex pulls and
+  indirect first-instance copies to pulled stream uniforms.
 - Connection to the shader core, compilation of linked and fixed modules, GPU object
   creation and retirement, command encoding, readback delivery and frame loss reporting.
   Outer codes and the compute and indirect extensions need agreement with the GPU core.
-- A wasm-to-wasm caller for the existing tessellator. The gate consumes the jobs directly.
-  No imported emitter, embedded untracked Rust source or JS runtime loop is present.
-  GPU execution, device-specific resource counts, shader limits and pixel equality
+- GPU execution, device-specific resource counts, shader limits and pixel equality
   require the integrating graphics gate.
+- Central generation, builds, tests and mutation checks. Generated bytes unchanged here.
