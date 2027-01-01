@@ -1387,6 +1387,15 @@ export function scalars(layers){
 /** How long before a run's time is up its executors are asked for their regions. */
 const ASK_BEFORE_MS = 4000;
 
+/** What the report keeps of an executor's row (`executorRow` of the cpu layer). @param {any} one */
+export const executorKept = one=>({ index: one.index, retired: one.retired ?? null,
+    spent: one.spent ?? null, said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
+    // Why its last report was not answered, where it was not; and what it said of itself unasked.
+    answer: one.answer ?? null, unanswered: one.unanswered ?? null, brief: one.brief ?? null,
+    answeredMsAgo: one.answeredMsAgo ?? null, closed: one.closed === true,
+    // Its own translator's account, less the lists a profile run fills.
+    cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined } : null });
+
 /**
  * Asks the processes for their diagnostics until every executor has answered since this began:
  * they answer between slices, which on a busy game took longer than a moment, and one that had
@@ -2519,15 +2528,7 @@ export function createHarness(canvas, how = {}){
                 ? JSON.parse(metrics('kernel').sharedTime) : metrics('kernel').sharedTime ?? null,
             // Those closed by the end among them, each with why no newer report is here.
             remotes: [...metrics('cpu').executors ?? [], ...metrics('cpu').executorsGone ?? []]
-                .map((/** @type {any} */ one)=>({
-                    index: one.index, retired: one.retired ?? null, spent: one.spent ?? null,
-                    said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
-                    // Why its last report was not answered, where it was not.
-                    answer: one.answer ?? null, unanswered: one.unanswered ?? null,
-                    answeredMsAgo: one.answeredMsAgo ?? null, closed: one.closed === true,
-                    // Its own translator's account, less the lists a profile run fills.
-                    cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
-                        : null })),
+                .map(executorKept),
         };
         result.threads = {
             byState: metrics('kernel').byState ?? {},
