@@ -29,7 +29,7 @@ const WRONG_LAYOUT: u32 = u32::MAX;
 const NEED_BYTES: u32 = 0x4000_0000;
 
 // Word offsets in one placement. The header precedes the device rows and then the block rows.
-const LAYOUT: u32 = 0x4433_4405;
+const LAYOUT: u32 = 0x4433_4407;
 const DEVICES: u32 = 1;
 const BLOCKS: u32 = 2;
 const WORDS: u32 = 3;
@@ -108,7 +108,37 @@ const LIGHT_LIMIT: u32 = 256;
 const STATE: u32 = LIGHTS + 1 + LIGHT_ROW * LIGHT_LIMIT;
 const RECORD: u32 = MASK + STATE;
 const PENDING: u32 = LIVE + STATE;
-const DEVICE_WORDS: u32 = PENDING + RECORD;
+// Four targets and depth hold bindings. The cursor remembers a view without retaining it.
+const TARGETS: u32 = PENDING + RECORD;
+const Z_BUFFER: u32 = TARGETS + 12;
+const CURSOR: u32 = Z_BUFFER + 3;
+const HOT_X: u32 = CURSOR + 3;
+const HOT_Y: u32 = HOT_X + 1;
+const SHOWN: u32 = HOT_Y + 1;
+const SCENE: u32 = SHOWN + 1;
+const DIALOG: u32 = SCENE + 1;
+const OCCLUDED: u32 = DIALOG + 1;
+const CURSOR_WIDTH: u32 = OCCLUDED + 1;
+const CURSOR_HEIGHT: u32 = CURSOR_WIDTH + 1;
+const GPU_PRIORITY: u32 = CURSOR_HEIGHT + 1;
+const LATENCY: u32 = GPU_PRIORITY + 1;
+const BEHAVIOUR: u32 = LATENCY + 1;
+const DEVICE_TYPE: u32 = BEHAVIOUR + 1;
+const FOCUS: u32 = DEVICE_TYPE + 1;
+const SCREEN: u32 = FOCUS + 1;
+const FEATURES: u32 = SCREEN + 3;
+const BUDGET: u32 = FEATURES + 1;
+const CHAIN: u32 = BUDGET + 1;
+const BACK: u32 = CHAIN + 1;
+const AUTO_Z: u32 = BACK + 30;
+const PARAMETERS: u32 = AUTO_Z + 1;
+const GAMMA_SET: u32 = PARAMETERS + 14;
+const RAMP: u32 = GAMMA_SET + 1;
+const CURRENT_PALETTE: u32 = RAMP + 384;
+const PALETTE_COUNT: u32 = CURRENT_PALETTE + 1;
+const PALETTES: u32 = PALETTE_COUNT + 1;
+const PALETTE_LIMIT: u32 = 64;
+const DEVICE_WORDS: u32 = PALETTES + PALETTE_LIMIT * 257;
 const BLOCK_WORDS: u32 = SAVED + RECORD;
 
 // Object rows share NUMBER, REFS, ACTIVE and OWNER with blocks. Their payload pages
@@ -122,13 +152,37 @@ const IMPLICIT: u32 = 7;
 const FORMAT: u32 = 8;
 const PAGE: u32 = 9;
 const LENGTH: u32 = 10;
-const OBJECT_WORDS: u32 = 11;
+// Inline implicit surface shape or query measurement. Neither spends shader pages.
+const DETAIL: u32 = 11;
+const OBJECT_WORDS: u32 = DETAIL + 4;
+const QUERY: u32 = 118;
+const SWAP_CHAIN: u32 = 14;
+const NOT_FOUND: u32 = 0x8876_0866;
+const UNAVAILABLE: u32 = 0x8876_086a;
 const PAGES: u32 = 4096;
 const PAGE_WORDS: u32 = 32;
 const PAGE_MAP: u32 = OBJECTS * OBJECT_WORDS;
 const PAYLOAD: u32 = PAGE_MAP + PAGES;
 const RANGES: u32 = PAYLOAD + PAGES * PAGE_WORDS;
-const STORAGE: u32 = RANGES + 1 + OBJECTS * 4;
+const MODES: u32 = RANGES + 1 + OBJECTS * 4;
+const MODE_LIMIT: u32 = 256;
+const CARD: u32 = MODES + 1 + MODE_LIMIT * 3;
+const FORMATS: u32 = CARD + 6;
+const ROOT_VS: u32 = FORMATS + 1;
+const ROOT_PS: u32 = ROOT_VS + 1;
+const ROOT_PLANES: u32 = ROOT_PS + 1;
+const ROOT_POINT: u32 = ROOT_PLANES + 1;
+const ROOT_VOLUME: u32 = ROOT_POINT + 1;
+const ROOT_BUDGET: u32 = ROOT_VOLUME + 1;
+const DEVICE_WINDOW: u32 = ROOT_BUDGET + 1;
+const STORAGE: u32 = DEVICE_WINDOW + 1;
+const HAS_INTZ: u32 = 1;
+const HAS_NULL: u32 = 2;
+const DEPTH_2D: u32 = 4;
+const DEPTH_CUBE: u32 = 8;
+const DEPTH_PLAIN: u32 = 16;
+const FULLSCREEN_GAMMA: u32 = 32;
+const EXTENDED_FLOATS: u32 = 64;
 const DECLARATION: u32 = 86;
 const VERTEX_SHADER: u32 = 91;
 const PIXEL_SHADER: u32 = 106;
@@ -187,6 +241,15 @@ pub unsafe extern "C" fn open(head: u32, length: u32, devices: u32, blocks: u32)
     put(head + DEVICES, devices);
     put(head + BLOCKS, blocks);
     put(head + WORDS, length / 4);
+    let root = objects(head);
+    put(root + CARD + 1, 0x10000); // Browser card, driver 1.0.0.0.
+    put(root + FORMATS, HAS_INTZ | HAS_NULL | DEPTH_2D);
+    put(root + ROOT_VS, 0x300);
+    put(root + ROOT_PS, 0x300);
+    put(root + ROOT_PLANES, 6);
+    put(root + ROOT_POINT, 64f32.to_bits());
+    put(root + ROOT_VOLUME, 256);
+    put(root + ROOT_BUDGET, 256 << 20);
     OK
 }
 
@@ -196,7 +259,10 @@ unsafe fn valid(head: u32) -> bool {
     }
     let size = bytes(get(head + DEVICES), get(head + BLOCKS));
     size != 0 && get(head + WORDS) == size / 4 && fits(head, size / 4)
-        && get(objects(head) + RANGES) <= OBJECTS
+        && get(objects(head) + RANGES) <= OBJECTS && get(objects(head) + MODES) <= MODE_LIMIT
+        && get(objects(head) + FORMATS) < 128 && get(objects(head) + ROOT_PLANES) <= PLANE_LIMIT
+        && get(objects(head) + ROOT_VS) <= 0x300 && get(objects(head) + ROOT_PS) <= 0x300
+        && get(objects(head) + ROOT_VOLUME) != 0
 }
 
 #[no_mangle]
@@ -261,7 +327,7 @@ unsafe fn find(head: u32, id: u32, block: bool, releasing: bool) -> Option<u32> 
         || get(row + SOFTWARE) > 1 || get(row + MIXED) > 1 || get(row + EX) > 1
         || get(row + VS_VERSION) > 0x300 || get(row + PS_VERSION) > 0x300
         || !matches!(get(row + STATUS), OK | LOST | NOT_RESET)
-        || !valid_tables(row + LIVE)
+        || !valid_tables(row + LIVE) || !valid_device_state(row)
         || (get(row + RECORDING) != 0 && !valid_record(row + PENDING))) {
         return None;
     }
@@ -358,23 +424,33 @@ unsafe fn object_valid(head: u32, row: u32, number: u32, releasing: bool) -> boo
     let implicit = get(entry + IMPLICIT);
     let kind = get(entry + KIND);
     let shape = match kind {
+        SURFACE if len == 0 => implicit <= 1 && get(entry + POOL) == 0
+            && get(entry + DETAIL) != 0 && get(entry + DETAIL + 1) != 0
+            && matches!(get(entry + DETAIL + 2), 1 | 2) && get(entry + DETAIL + 3) <= 1,
+        SWAP_CHAIN => implicit == 1 && len == 0 && get(row + CHAIN) == number,
+        QUERY => implicit == 0 && len == 0 && matches!(get(entry + FORMAT), 8 | 9)
+            && get(entry + HELD) == 0 && get(entry + DETAIL) <= 4
+            && (get(entry + FORMAT) == 9 || matches!(get(entry + DETAIL), 0 | 2)),
         SURFACE | TEXTURE..=INDEX_BUFFER => ((len == 0 && kind != SURFACE)
             || (META..=MAX_META).contains(&len))
-            && implicit == 0 && valid_pool(kind, get(entry + POOL), get(row + EX)),
+            && (implicit == 0 || (implicit == 1 && kind == SURFACE))
+            && valid_pool(kind, get(entry + POOL), get(row + EX)),
         DECLARATION => (2..=130).contains(&len) && len % 2 == 0 && implicit <= 1,
         VERTEX_SHADER | PIXEL_SHADER => (2..=SHADER_LIMIT).contains(&len) && implicit == 0,
         _ => false,
     };
-    if !shape || (implicit == 1 && (get(entry + HELD) != 0 || get(entry + FORMAT) == 0)) {
+    if !shape || (implicit == 1 && (get(entry + HELD) != 0
+        || (kind == DECLARATION && get(entry + FORMAT) == 0))) {
         return false;
     }
     let page = get(entry + PAGE);
     let pages = len.div_ceil(PAGE_WORDS);
-    if page > PAGES - pages || get(entry + HELD) > (get(head + BLOCKS) + 2) * 21 {
+    if page > PAGES - pages || get(entry + HELD) > (get(head + BLOCKS) + 2) * 21 + 5 {
         return false;
     }
     if pages == 0 {
-        return page == 0 && get(entry + FORMAT) == 0 && get(objects(head) + PAGE_MAP) != number;
+        return page == 0 && (kind == SURFACE || kind >= SWAP_CHAIN || get(entry + FORMAT) == 0)
+            && get(objects(head) + PAGE_MAP) != number;
     }
     let table = objects(head);
     let map = table + PAGE_MAP;
@@ -434,6 +510,7 @@ unsafe fn reserve(
         put(entry + FORMAT, 0);
         put(entry + PAGE, page);
         put(entry + LENGTH, len);
+        clear(entry + DETAIL, 4);
         for index in 0..pages {
             put(map + page + index, number);
         }
@@ -581,6 +658,7 @@ unsafe fn unbind_saved(head: u32, record: u32) {
 
 unsafe fn device_release(head: u32, row: u32) -> u32 {
     if get(row + REFS) == 1 {
+        drop_views(head, row);
         unbind(head, row + LIVE, ALL_BINDINGS);
         if get(row + RECORDING) != 0 {
             unbind_saved(head, row + PENDING);
@@ -601,7 +679,7 @@ unsafe fn can_release(head: u32, row: u32, ending_block: u32) -> bool {
     if get(row + REFS) != 1 {
         return true;
     }
-    if !valid_live(head, row) || (get(row + RECORDING) != 0
+    if !valid_surfaces(head, row) || !valid_live(head, row) || (get(row + RECORDING) != 0
         && !valid_saved(head, row, row + PENDING)) {
         return false;
     }
@@ -1193,7 +1271,8 @@ unsafe fn set_fvf(head: u32, row: u32, fvf: u32) -> u32 {
     for i in 0..OBJECTS {
         let entry = objects(head) + i * OBJECT_WORDS;
         if get(entry + OWNER) == get(row + NUMBER) && get(entry + ACTIVE) != 0
-            && get(entry + IMPLICIT) != 0 && get(entry + FORMAT) == fvf {
+            && get(entry + KIND) == DECLARATION && get(entry + IMPLICIT) != 0
+            && get(entry + FORMAT) == fvf {
             return bind(head, row, DECL, get(entry + NUMBER));
         }
     }
@@ -1535,7 +1614,7 @@ unsafe fn reset9(
     let ex = get(row + EX) != 0;
     // The aligned HWND adds two words on memory64. Window measurement and mode selection
     // are the caller's. No reset writes the window back.
-    let tail = if cfg!(target_pointer_width = "64") { 10 } else { 8 };
+    let tail = PP_TAIL;
     let result = check(head, at, ready, tail + 6);
     if result != OK {
         return result;
@@ -1543,9 +1622,15 @@ unsafe fn reset9(
     if refused > 1 {
         return INVALID;
     }
+    let recording = get(row + RECORDING) != 0;
+    let live = row + LIVE;
+    if !valid_surfaces(head, row) || !valid_live(head, row)
+        || (recording && !valid_saved(head, row, row + PENDING)) {
+        return INVALID;
+    }
     // The seam rejects null and unmatched fullscreen modes before calling Device.Reset.
     let lost = get(row + STATUS) == LOST;
-    if refused == 1 {
+    if refused == 1 || unlisted(head, at) {
         if !ex && !lost {
             put(row + STATUS, NOT_RESET);
         }
@@ -1556,20 +1641,7 @@ unsafe fn reset9(
     }
     let w = if input(at, 0) == 0 { width } else { input(at, 0) };
     let h = if input(at, 1) == 0 { height } else { input(at, 1) };
-    let limit = match input(at, 6) {
-        3 => 1,
-        1 | 2 => if ex { 30 } else { 3 },
-        5 if ex => 30,
-        _ => return INVALID,
-    };
-    if w == 0 || h == 0 || input(at, 3) > limit
-        || (input(at, tail + 3) & 1 != 0 && input(at, 4) != 0)
-        || !matches!(input(at, tail + 5), 0 | 1 | 0x8000_0000) {
-        return INVALID;
-    }
-    let recording = get(row + RECORDING) != 0;
-    let live = row + LIVE;
-    if !valid_live(head, row) || (recording && !valid_saved(head, row, row + PENDING)) {
+    if !valid_parameters(at, ex, w, h) {
         return INVALID;
     }
     if !ex {
@@ -1582,18 +1654,20 @@ unsafe fn reset9(
             }
         }
     }
+    if !free_objects(head, surface_count(at)) {
+        put(row + STATUS, NOT_RESET);
+        return OUT_OF_MEMORY;
+    }
+    drop_views(head, row);
+    detach_surfaces(head, row);
     if recording {
         unbind_saved(head, row + PENDING);
         put(row + RECORDING, 0);
     }
     if ex {
-        clear(live + VIEWPORT, 4);
-        put(live + VIEWPORT + 2, w);
-        put(live + VIEWPORT + 3, h);
-        clear(live + SCISSOR, 2);
-        put(live + SCISSOR + 2, w);
-        put(live + SCISSOR + 3, h);
+        whole_target(row, w, h, true);
     } else {
+        put(row + SCENE, 0);
         unbind(head, live, ALL_BINDINGS);
         let union = get(live + CLIP_STATUS);
         let intersection = get(live + CLIP_STATUS + 1);
@@ -1602,14 +1676,7 @@ unsafe fn reset9(
         put(live + CLIP_STATUS + 1, intersection);
     }
     put(row + STATUS, OK);
-    write_unaligned(at as *mut u32, w);
-    write_unaligned((at as *mut u32).add(1), h);
-    if input(at, 2) == 0 {
-        write_unaligned((at as *mut u32).add(2), 22);
-    }
-    if input(at, 3) == 0 {
-        write_unaligned((at as *mut u32).add(3), 1);
-    }
+    adopt_surfaces(head, row, at, w, h, 0);
     OK
 }
 
@@ -1731,8 +1798,23 @@ pub unsafe extern "C" fn create_configured(
     if result != OK {
         return result;
     }
+    if !free_objects(head, 2 + u32::from(depth != 0)) {
+        return OUT_OF_MEMORY;
+    }
     let Some(row) = claim(head, false) else { return OUT_OF_MEMORY };
-    put(row + VERSION, version);
+    init_device(head, row, depth, max_point, width, height, planes, flags, ex, extended,
+        vertex, pixel);
+    adopt_surfaces(head, row, 0, width, height, depth);
+    output(at, 0, get(row + NUMBER));
+    OK
+}
+
+unsafe fn init_device(
+    head: u32, row: u32, depth: u32, max_point: f32, width: u32, height: u32,
+    planes: u32, flags: u32, ex: u32, extended: u32, vertex: u32, pixel: u32,
+) {
+    clear(row + TARGETS, PALETTES - TARGETS);
+    put(row + VERSION, 9);
     put(row + RECORDING, 0);
     put(row + MAX_PLANES, planes);
     put(row + POINT, max_point.to_bits());
@@ -1744,8 +1826,20 @@ pub unsafe extern "C" fn create_configured(
     put(row + PS_VERSION, pixel);
     put(row + VS_LIMIT, if extended != 0 && flags & 0xa0 != 0 { 2048 } else { 256 });
     defaults9(row + LIVE, depth, max_point, width, height);
-    write_unaligned(at as *mut u32, get(row + NUMBER));
-    OK
+    put(row + BEHAVIOUR, flags);
+    put(row + DEVICE_TYPE, 1);
+    put(row + SCREEN, width);
+    put(row + SCREEN + 1, height);
+    put(row + SCREEN + 2, 60);
+    put(row + FEATURES, 1 | ((get(objects(head) + FORMATS) & FULLSCREEN_GAMMA) >> 4));
+    put(row + BUDGET, get(objects(head) + ROOT_BUDGET));
+    put(row + LATENCY, 3);
+    let chain = reserve(head, row, SWAP_CHAIN, 1, 0, true);
+    put(row + CHAIN, get(chain));
+    for i in 0..384 {
+        let low = (i * 2 & 255) * 257;
+        put(row + RAMP + i, low | ((low + 257) << 16));
+    }
 }
 
 unsafe fn begin(row: u32) -> u32 {
@@ -1974,7 +2068,7 @@ pub unsafe extern "C" fn object(
             }
             result
         }
-        4 if get(entry + KIND) >= DECLARATION => {
+        4 if matches!(get(entry + KIND), DECLARATION | VERTEX_SHADER | PIXEL_SHADER) => {
             let data = address(data_lo, data_hi);
             let len = get(entry + LENGTH);
             let decl = get(entry + KIND) == DECLARATION;
@@ -2294,9 +2388,9 @@ fn resource_kind(slot: u32) -> u32 {
     if (23..=27).contains(&slot) { slot - 20 } else { SURFACE }
 }
 
-fn valid_spec(
-    slot: u32, w: u32, h: u32, d: u32, levels: u32, usage: u32, format: u32, pool: u32,
-    options: u32, ex: u32,
+unsafe fn valid_spec(
+    head: u32, slot: u32, w: u32, h: u32, d: u32, levels: u32, usage: u32, format: u32,
+    pool: u32, options: u32, ex: u32,
 ) -> bool {
     let kind = resource_kind(slot);
     if w == 0 || !valid_pool(kind, pool, ex) || !(1..=32).contains(&levels) {
@@ -2316,22 +2410,26 @@ fn valid_spec(
     let video = matches!(format, 0x3259_5559 | 0x5956_5955);
     let depth = depth_format(format);
     let dynamic = usage & DYNAMIC != 0;
+    let formats = get(objects(head) + FORMATS);
     if kind == SURFACE {
         if levels != 1 {
             return false;
         }
         return match slot {
             28 => pool == 0 && usage & 1 != 0 && !depth && !signed_format(format)
+                && (format != NULL_FORMAT || formats & HAS_NULL != 0)
                 && !compressed(format) && options & !LOCKABLE == 0,
             29 => pool == 0 && usage & 2 != 0 && depth && format != INTZ && options == 0,
-            36 => pool != 1 && !depth && format != NULL_FORMAT
+            36 => pool != 1 && (!depth || formats & DEPTH_PLAIN != 0)
+                && !matches!(format, INTZ | NULL_FORMAT)
                 && (!(video || ati(format)) || pool == 3)
                 && (options == 0 || (options == TIGHT && pool == 2)),
             _ => false,
         };
     }
     if kind == VOLUME {
-        return w.max(h).max(d) <= 256 && levels <= 32 - w.max(h).max(d).leading_zeros()
+        return w.max(h).max(d) <= get(objects(head) + ROOT_VOLUME)
+            && levels <= 32 - w.max(h).max(d).leading_zeros()
             && usage & (AUTOGEN | 11) == 0 && (!dynamic || matches!(pool, 0 | 2))
             && !depth && (!(video || compressed(format)) || pool == 3) && options == 0;
     }
@@ -2342,11 +2440,13 @@ fn valid_spec(
         return pool == 3 && usage == 0;
     }
     if matches!(format, INTZ | NULL_FORMAT)
-        && (kind == CUBE || usage & AUTOGEN != 0 || usage & (if depth { 2 } else { 1 }) == 0) {
+        && (kind == CUBE || usage & AUTOGEN != 0 || usage & (if depth { 2 } else { 1 }) == 0
+            || formats & (if depth { HAS_INTZ } else { HAS_NULL }) == 0) {
         return false;
     }
     let target_usage = if depth { 2 } else { 1 };
-    usage & 8 == 0 && (!depth || (pool == 0 && kind == TEXTURE))
+    let depth_bit = if kind == TEXTURE { DEPTH_2D } else { DEPTH_CUBE };
+    usage & 8 == 0 && (!depth || (pool == 0 && formats & depth_bit != 0))
         && (usage & 3 == 0 || (!dynamic && pool == 0 && !compressed(format)
             && !signed_format(format) && usage & 3 == target_usage))
         && (usage & AUTOGEN == 0 || (pool != 2 && levels == 1))
@@ -2444,7 +2544,13 @@ unsafe fn valid_payload(head: u32, row: u32, entry: u32) -> bool {
     let levels = get(meta + LEVELS);
     let options = get(meta + OPTIONS);
     let length = get(entry + LENGTH);
-    if resource_kind(slot) != kind || !valid_spec(slot, w, h, d, levels, get(meta + USAGE),
+    if kind == SURFACE && (get(entry + IMPLICIT) != 0 || get(entry + DETAIL) != 0)
+        && (get(entry + DETAIL) != w || get(entry + DETAIL + 1) != h
+            || get(entry + DETAIL + 2) != get(meta + USAGE)
+            || get(entry + DETAIL + 3) > 1 || get(entry + DETAIL + 3) * 2 != options) {
+        return false;
+    }
+    if resource_kind(slot) != kind || !valid_spec(head, slot, w, h, d, levels, get(meta + USAGE),
         format, pool, options, get(row + EX)) || length != meta_words(kind, levels)
         || get(meta + LOD) >= levels || get(meta + FILTER) == 0
         || (pool != 1 && (get(meta + PRIORITY) | get(meta + LOD)) != 0) {
@@ -2522,6 +2628,16 @@ pub unsafe extern "C" fn make_resource(
         return WRONG_LAYOUT;
     }
     let Some(row) = find(head, id, false, false) else { return INVALID };
+    let ex_surface = (129..=131).contains(&slot);
+    // Only the target and depth handlers pass usage to the seam's early check.
+    // The plain surface passes it to the device, whose refusal clears the output.
+    let bad_usage = ex_surface && usage & !0x3800 != 0;
+    let slot = if ex_surface {
+        if get(row + EX) == 0 || (bad_usage && slot != 130) {
+            return INVALID;
+        }
+        if slot == 129 { 28 } else if slot == 130 { 36 } else { 29 }
+    } else { slot };
     let kind = resource_kind(slot);
     let usage = usage | u32::from(slot == 28) | (u32::from(slot == 29) << 1);
     let levels = if asked != 0 { asked } else if usage & AUTOGEN != 0 {
@@ -2529,8 +2645,23 @@ pub unsafe extern "C" fn make_resource(
     } else {
         32 - w.max(h).max(d).leading_zeros()
     };
-    if (options == TIGHT && kind < VERTEX_BUFFER && asked != 1)
-        || !valid_spec(slot, w, h, d, levels, usage, format, pool, options, get(row + EX)) {
+    if bad_usage || (options == TIGHT && kind < VERTEX_BUFFER && asked != 1)
+        || !valid_spec(head, slot, w, h, d, levels, usage, format, pool, options, get(row + EX)) {
+        let surface_options = options == 0 || (options == LOCKABLE && slot == 28)
+            || (options == TIGHT && slot == 36 && pool == 2);
+        if ex_surface && d == 1 && asked == 1 && surface_options {
+            let out = address(out_lo, out_hi);
+            let base = address(lo, hi);
+            if (base == 0 && capacity != 0) || (base != 0
+                && (check_bytes(head, base, capacity, capacity) != OK
+                    || overlaps(base, capacity, out, 4))) {
+                return INVALID;
+            }
+            let status = scalar_out(head, out, ready, 0);
+            if status != OK {
+                return status;
+            }
+        }
         return INVALID;
     }
     let size = storage_size(kind, w, h, d, levels, format, options);
@@ -2556,9 +2687,20 @@ pub unsafe extern "C" fn make_resource(
     if entry == 0 {
         return OUT_OF_MEMORY;
     }
-    let meta = body(head, entry);
-    clear(meta, len);
     put(entry + FORMAT, format);
+    attach_payload(head, entry, lo, hi, size, slot, w, h, d, levels, usage, options);
+    output(out, 0, get(entry + NUMBER));
+    OK
+}
+
+// Both explicit creation and late implicit storage publish the same W4 descriptor.
+unsafe fn attach_payload(
+    head: u32, entry: u32, lo: u32, hi: u32, size: u32, slot: u32, w: u32, h: u32,
+    d: u32, levels: u32, usage: u32, options: u32,
+) {
+    let meta = body(head, entry);
+    let kind = get(entry + KIND);
+    clear(meta, get(entry + LENGTH));
     put(meta, lo);
     put(meta + 1, hi);
     put(meta + SPAN, size);
@@ -2579,12 +2721,9 @@ pub unsafe extern "C" fn make_resource(
         }
     }
     if options & TIGHT == 0 {
-        write_bytes(base as *mut u8, 0, size as usize);
+        write_bytes(address(lo, hi) as *mut u8, 0, size as usize);
     }
-    let number = get(entry + NUMBER);
-    insert_range(head, meta, number);
-    output(out, 0, number);
-    OK
+    insert_range(head, meta, get(entry + NUMBER));
 }
 
 unsafe fn resource_entry(head: u32, row: u32, number: u32) -> u32 {
@@ -2842,6 +2981,14 @@ pub unsafe extern "C" fn payload(
         return WRONG_LAYOUT;
     }
     let Some(row) = find(head, id, false, false) else { return INVALID };
+    let surface = object_row(head, number);
+    if get(surface + KIND) == SURFACE && (get(surface + LENGTH) == 0 || slot == 11) {
+        if !object_valid(head, row, number, false) || view != 0 || rename != 0
+            || a != 0 || b != 0 {
+            return INVALID;
+        }
+        return surface_call(head, row, surface, slot, address(lo, hi), ready);
+    }
     let entry = resource_entry(head, row, number);
     if entry == 0 || view > 1 {
         return INVALID;
@@ -3456,9 +3603,9 @@ pub unsafe extern "C" fn payload_result(
 
 // The charge is for logical levels, independent of cube alignment and dynamic spares.
 unsafe fn available_texture_mem(head: u32, row: u32) -> u32 {
-    let mut left = 256 << 20;
+    let mut left = get(row + BUDGET);
     if get(row + EX) != 0 {
-        return left;
+        return left & !0xfffff;
     }
     let index = objects(head) + RANGES;
     for i in 0..get(index) {
@@ -3473,6 +3620,9 @@ unsafe fn available_texture_mem(head: u32, row: u32) -> u32 {
         let meta = body(head, entry);
         let kind = get(entry + KIND);
         let format = get(entry + FORMAT);
+        if kind == SURFACE && get(entry + DETAIL) != 0 {
+            continue;
+        }
         if kind >= VERTEX_BUFFER {
             left = left.saturating_sub(get(meta + WIDTH));
         } else if format != NULL_FORMAT {
@@ -3552,4 +3702,1416 @@ pub unsafe extern "C" fn front_pixels(
         merge(meta, face, level, 0, false);
     }
     OK
+}
+
+// The implicit chain owns its surfaces independently of the current render bindings.
+// The presentation parameters here use one word for HWND even on a wide guest.
+const PP_TAIL: u32 = if POINTER == 8 { 10 } else { 8 };
+const PP_BYTES: u32 = 4 * (PP_TAIL + 6);
+
+unsafe fn valid_device_state(row: u32) -> bool {
+    let count = get(row + PARAMETERS + 3);
+    let effect = get(row + PARAMETERS + 6);
+    let limit = if effect == 3 { 1 } else if get(row + EX) == 0 { 3 } else { 30 };
+    (1..=limit).contains(&count)
+        && (matches!(effect, 1..=3) || (effect == 5 && get(row + EX) == 1))
+        && get(row + PARAMETERS) != 0 && get(row + PARAMETERS + 1) != 0
+        && matches!(get(row + PARAMETERS + 13), 0 | 1 | 0x8000_0000)
+        && get(row + PARAMETERS + 9) <= 1 && get(row + PARAMETERS + 8) <= 1
+        && get(row + SCENE) <= 1 && get(row + DIALOG) <= 1 && get(row + SHOWN) <= 1
+        && get(row + OCCLUDED) <= 1 && get(row + GAMMA_SET) <= 1
+        && get(row + PALETTE_COUNT) <= PALETTE_LIMIT && valid_features(get(row + FEATURES))
+        && (1..=30).contains(&get(row + LATENCY))
+        && (-7..=7).contains(&(get(row + GPU_PRIORITY) as i32))
+        && (1..=4).contains(&get(row + DEVICE_TYPE))
+        && get(row + SCREEN) != 0 && get(row + SCREEN + 1) != 0 && get(row + SCREEN + 2) != 0
+}
+
+unsafe fn valid_parameters(at: u64, ex: bool, w: u32, h: u32) -> bool {
+    let limit = match input(at, 6) {
+        3 => 1,
+        1 | 2 => if ex { 30 } else { 3 },
+        5 if ex => 30,
+        _ => return false,
+    };
+    w != 0 && h != 0 && input(at, 3) <= limit
+        && (input(at, PP_TAIL + 3) & 1 == 0 || input(at, 4) == 0)
+        && matches!(input(at, PP_TAIL + 5), 0 | 1 | 0x8000_0000)
+}
+
+unsafe fn surface_count(at: u64) -> u32 {
+    input(at, 3).max(1) + u32::from(input(at, PP_TAIL + 1) != 0)
+}
+
+// Exactly the zero-page rows reserve can use. Nothing claims them between check and commit.
+unsafe fn free_objects(head: u32, mut need: u32) -> bool {
+    for i in 0..OBJECTS {
+        let entry = objects(head) + i * OBJECT_WORDS;
+        let last = get(entry);
+        if get(entry + ACTIVE) == 0 && (last == 0 || (last >= OBJECT_BIT
+            && object_row(head, last) == entry && last <= u32::MAX - OBJECTS)) {
+            need -= 1;
+            if need == 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+unsafe fn adopt_surfaces(head: u32, row: u32, at: u64, w: u32, h: u32, depth: u32) {
+    let p = row + PARAMETERS;
+    put(p, w);
+    put(p + 1, h);
+    if at == 0 {
+        put(p + 2, 22);
+        put(p + 3, 1);
+        put(p + 6, 1);
+        put(p + 8, 1);
+        put(p + 9, u32::from(depth != 0));
+        put(p + 10, 75);
+    } else {
+        put(p + 2, if input(at, 2) == 0 { 22 } else { input(at, 2) });
+        put(p + 3, input(at, 3).max(1));
+        put(p + 6, input(at, 6));
+        let window = input(at, PP_TAIL - POINTER / 4);
+        // The seam remembers the window of the last creation for later Reset calls.
+        put(p + 7, if window == 0 { get(objects(head) + DEVICE_WINDOW) } else { window });
+        put(p + 8, u32::from(input(at, PP_TAIL) != 0));
+        put(p + 9, u32::from(input(at, PP_TAIL + 1) != 0));
+        put(p + 10, input(at, PP_TAIL + 2));
+        put(p + 11, input(at, PP_TAIL + 3));
+        put(p + 13, input(at, PP_TAIL + 5));
+        answer(at, p, 4);
+    }
+    let count = get(p + 3);
+    for i in 0..count + get(p + 9) {
+        let z = i == count;
+        let entry = reserve(head, row, SURFACE, 0, 0, true);
+        put(entry + FORMAT, get(p + if z { 10 } else { 2 }));
+        put(entry + DETAIL, w);
+        put(entry + DETAIL + 1, h);
+        put(entry + DETAIL + 2, if z { 2 } else { 1 });
+        put(entry + DETAIL + 3, if z { 0 } else { get(p + 11) & 1 });
+        put(row + if z { AUTO_Z } else { BACK + i }, get(entry));
+    }
+    put(row + TARGETS, get(row + BACK));
+    put(row + Z_BUFFER, get(row + AUTO_Z));
+}
+
+unsafe fn detach_surfaces(head: u32, row: u32) {
+    for i in BACK..=AUTO_Z {
+        let number = get(row + i);
+        if number == 0 {
+            continue;
+        }
+        let entry = object_row(head, number);
+        // An Ex caller may keep an old back buffer across Reset. It is now independent.
+        put(entry + IMPLICIT, 0);
+        if get(entry + REFS) == 0 {
+            retire(head, entry);
+        }
+        put(row + i, 0);
+    }
+}
+
+unsafe fn whole_target(row: u32, width: u32, height: u32, keep_depth: bool) {
+    let v = row + LIVE + VIEWPORT;
+    let s = row + LIVE + SCISSOR;
+    clear(v, 2);
+    put(v + 2, width);
+    put(v + 3, height);
+    if !keep_depth {
+        put(v + 4, 0);
+        put(v + 5, 1.0f32.to_bits());
+    }
+    clear(s, 2);
+    put(s + 2, width);
+    put(s + 3, height);
+}
+
+unsafe fn drop_views(head: u32, row: u32) {
+    for i in 0..5 {
+        let binding = row + TARGETS + i * 3;
+        rebind(head, get(binding), 0);
+        clear(binding, 3);
+    }
+}
+
+unsafe fn view_size(head: u32, entry: u32, level: u32, axis: u32) -> u32 {
+    if get(entry + LENGTH) == 0 {
+        get(entry + DETAIL + axis)
+    } else {
+        extent(get(body(head, entry) + WIDTH + axis), level)
+    }
+}
+
+unsafe fn view_fits(
+    head: u32, row: u32, role: u32, number: u32, face: u32, level: u32,
+) -> bool {
+    if number == 0 {
+        return role != 0 && face == 0 && level == 0;
+    }
+    if !object_valid(head, row, number, false) {
+        return false;
+    }
+    let entry = object_row(head, number);
+    let kind = get(entry + KIND);
+    if !matches!(kind, SURFACE | TEXTURE | CUBE) {
+        return false;
+    }
+    let usage = if get(entry + LENGTH) == 0 {
+        if kind != SURFACE || face != 0 || level != 0 {
+            return false;
+        }
+        get(entry + DETAIL + 2)
+    } else {
+        let meta = body(head, entry);
+        if !present(meta, kind, face, level) {
+            return false;
+        }
+        get(meta + USAGE)
+    };
+    if role < 5 {
+        return usage & (1 << u32::from(role == 4)) != 0;
+    }
+    let w = view_size(head, entry, level, 0);
+    let h = view_size(head, entry, level, 1);
+    get(entry + FORMAT) == 21 && w.is_power_of_two() && h.is_power_of_two()
+}
+
+unsafe fn valid_surfaces(head: u32, row: u32) -> bool {
+    let chain = get(row + CHAIN);
+    if !object_valid(head, row, chain, false) || get(object_row(head, chain) + KIND) != SWAP_CHAIN {
+        return false;
+    }
+    let p = row + PARAMETERS;
+    for i in BACK..=AUTO_Z {
+        let number = get(row + i);
+        let z = i == AUTO_Z;
+        let empty = if z { get(p + 9) == 0 } else { i - BACK >= get(p + 3) };
+        if empty {
+            if number != 0 {
+                return false;
+            }
+            continue;
+        }
+        let entry = object_row(head, number);
+        if !object_valid(head, row, number, false) || get(entry + KIND) != SURFACE
+            || get(entry + IMPLICIT) != 1 || get(entry + DETAIL) != get(p)
+            || get(entry + DETAIL + 1) != get(p + 1)
+            || get(entry + DETAIL + 2) != 1 + u32::from(z)
+            || get(entry + DETAIL + 3) != (if z { 0 } else { get(p + 11) & 1 })
+            || get(entry + FORMAT) != get(p + if z { 10 } else { 2 }) {
+            return false;
+        }
+        for earlier in BACK..i {
+            if get(row + earlier) == number {
+                return false;
+            }
+        }
+    }
+    for i in 0..5 {
+        let at = row + TARGETS + 3 * i;
+        let number = get(at);
+        if !view_fits(head, row, i, number, get(at + 1), get(at + 2)) {
+            return false;
+        }
+        if number == 0 {
+            continue;
+        }
+        let entry = object_row(head, number);
+        if get(entry + IMPLICIT) != 0 {
+            let mut k = BACK;
+            while k <= AUTO_Z && get(row + k) != number {
+                k += 1;
+            }
+            if k > AUTO_Z {
+                return false;
+            }
+        } else {
+            let mut used = 1;
+            for k in 0..i {
+                used += u32::from(get(row + TARGETS + 3 * k) == number);
+            }
+            if matches!(get(entry + KIND), TEXTURE | CUBE) {
+                for k in 0..21 {
+                    used += u32::from(get(row + LIVE + TEXTURES + k) == number);
+                }
+            }
+            if get(entry + HELD) < used {
+                return false;
+            }
+        }
+    }
+    // The object can be retired and its row reused. Validate the saved shape
+    // independently, without looking up storage or reevaluating today's display size.
+    let width = get(row + CURSOR_WIDTH);
+    let height = get(row + CURSOR_HEIGHT);
+    let cursor = get(row + CURSOR);
+    if cursor == 0 {
+        return width | height | get(row + CURSOR + 1) | get(row + CURSOR + 2)
+            | get(row + HOT_X) | get(row + HOT_Y) | get(row + SHOWN) == 0;
+    }
+    cursor >= OBJECT_BIT && get(row + CURSOR + 1) < 6 && get(row + CURSOR + 2) < 32
+        && width.is_power_of_two() && height.is_power_of_two()
+        && get(row + HOT_X) < width && get(row + HOT_Y) < height
+}
+
+unsafe fn set_view(
+    head: u32, row: u32, role: u32, number: u32, face: u32, level: u32, x: u32, y: u32,
+) -> u32 {
+    if role > 5 || !valid_surfaces(head, row)
+        || !view_fits(head, row, role, number, face, level) {
+        return INVALID;
+    }
+    let at = row + TARGETS + role * 3;
+    if role == 0 || role == 5 {
+        if number == 0 {
+            return INVALID;
+        }
+        let entry = object_row(head, number);
+        let w = view_size(head, entry, level, 0);
+        let h = view_size(head, entry, level, 1);
+        if role == 0 {
+            whole_target(row, w, h, false);
+        } else {
+            if get(row + FEATURES) & 1 == 0 || w > get(row + SCREEN)
+                || h > get(row + SCREEN + 1) || x >= w || y >= h {
+                return INVALID;
+            }
+            put(row + HOT_X, x);
+            put(row + HOT_Y, y);
+            put(row + CURSOR_WIDTH, w);
+            put(row + CURSOR_HEIGHT, h);
+        }
+    }
+    if role != 5 {
+        rebind(head, get(at), number);
+    }
+    put(at, number);
+    put(at + 1, face);
+    put(at + 2, level);
+    OK
+}
+
+// A view is an object number followed by face and level. Failed getters clear only
+// the number, just as the seam clears the pointer. An invalid target index writes nothing.
+unsafe fn get_view(
+    head: u32, row: u32, slot: u32, a: u32, b: u32, at: u64, ready: u32,
+) -> u32 {
+    if !valid_surfaces(head, row) || (slot == 38 && a >= 4) {
+        return INVALID;
+    }
+    let binding = row + if slot == 38 { TARGETS + a * 3 } else { Z_BUFFER };
+    let number = if slot == 18 {
+        if a == 0 && b < get(row + PARAMETERS + 3) { get(row + BACK + b) } else { 0 }
+    } else if slot == 14 {
+        if a == 0 { get(row + CHAIN) } else { 0 }
+    } else {
+        get(binding)
+    };
+    let words = if number != 0 && matches!(slot, 38 | 40) { 3 } else { 1 };
+    if at != 0 || slot != 18 {
+        let status = check(head, at, ready, words);
+        if status != OK {
+            return status;
+        }
+        if words == 3 {
+            answer(at, binding, 3);
+        } else {
+            output(at, 0, number);
+        }
+    }
+    if number == 0 {
+        return if matches!(slot, 14 | 18) { INVALID } else { NOT_FOUND };
+    }
+    take(row, object_row(head, number));
+    OK
+}
+
+// D3DCAPS9 in header order. Version limits are common to shader creation and both
+// capability getters. Write fields directly so the module needs no constant data segment.
+unsafe fn caps9(head: u32, row: u32, ty: u32, at: u64, ready: u32) -> u32 {
+    let status = check(head, at, ready, 76);
+    if status != OK {
+        return status;
+    }
+    let root = objects(head);
+    let vs = if row == 0 { get(root + ROOT_VS) } else { get(row + VS_VERSION) };
+    let ps = if row == 0 { get(root + ROOT_PS) } else { get(row + PS_VERSION) };
+    let gamma = if row == 0 { get(root + FORMATS) & FULLSCREEN_GAMMA != 0 }
+        else { get(row + FEATURES) & 2 != 0 };
+    let planes = if row == 0 { get(root + ROOT_PLANES) } else { get(row + MAX_PLANES) };
+    let point = if row == 0 { get(root + ROOT_POINT) } else { get(row + POINT) };
+    output(at, 0, ty);
+    output(at, 1, 0);
+    output(at, 2, 0x20000);
+    output(at, 3, 0x6000_0000 | (u32::from(gamma) << 17));
+    output(at, 4, 0x20);
+    output(at, 5, 0x8000_0001);
+    output(at, 6, 3);
+    output(at, 7, 0x001b_bff0);
+    output(at, 8, 0x000e_cef2);
+    output(at, 9, 0x0733_2191);
+    output(at, 10, 255);
+    output(at, 11, 0x3fff);
+    output(at, 12, 0x3fff);
+    output(at, 13, 255);
+    output(at, 14, 0x84208);
+    output(at, 15, 0x1e805);
+    for i in 16..=18 {
+        output(at, i, 0x0703_0700);
+    }
+    output(at, 19, 63);
+    output(at, 20, 63);
+    output(at, 21, 31);
+    output(at, 22, 4096);
+    output(at, 23, 4096);
+    output(at, 24, get(root + ROOT_VOLUME));
+    output(at, 25, 8192);
+    output(at, 26, 4096);
+    output(at, 27, 16);
+    output(at, 28, 1e10f32.to_bits());
+    output(at, 29, (-1e9f32).to_bits());
+    output(at, 30, (-1e9f32).to_bits());
+    output(at, 31, 1e9f32.to_bits());
+    output(at, 32, 1e9f32.to_bits());
+    output(at, 33, 0);
+    output(at, 34, 0x1ff);
+    output(at, 35, 0x10_0008);
+    output(at, 36, OP_CAPS);
+    output(at, 37, 8);
+    output(at, 38, 8);
+    output(at, 39, 0x3b);
+    output(at, 40, 8);
+    output(at, 41, planes);
+    output(at, 42, 0);
+    output(at, 43, 0);
+    output(at, 44, point);
+    output(at, 45, 0xffff);
+    output(at, 46, 0xff_ffff);
+    output(at, 47, 16);
+    output(at, 48, 256);
+    output(at, 49, 0xfffe_0000 | vs);
+    output(at, 50, u32::from(vs >= 0x100) * 256);
+    output(at, 51, 0xffff_0000 | ps);
+    output(at, 52, u32::from(ps >= 0x100) * 1f32.to_bits());
+    output(at, 53, 17);
+    for i in 54..=57 {
+        output(at, i, 0);
+    }
+    output(at, 58, 1);
+    output(at, 59, 0x33f);
+    output(at, 60, 4);
+    output(at, 61, 0x0300_0300);
+    let v2 = u32::from(vs >= 0x200);
+    let p2 = u32::from(ps >= 0x200);
+    let v3 = u32::from(vs >= 0x300);
+    let p3 = u32::from(ps >= 0x300);
+    output(at, 62, v3);
+    output(at, 63, v3 * 24);
+    output(at, 64, v2 * 12 + v3 * 20);
+    output(at, 65, v2 + v3 * 3);
+    output(at, 66, p3 * 31);
+    output(at, 67, p3 * 24);
+    output(at, 68, p2 * 12 + p3 * 20);
+    output(at, 69, p3 * 4);
+    output(at, 70, p2 * 96 + p3 * 416);
+    output(at, 71, v3 * 0x0300_0300);
+    output(at, 72, v2 * 65535);
+    output(at, 73, p2 * 65535);
+    output(at, 74, v3 * 512);
+    output(at, 75, p3 * 512);
+    OK
+}
+
+fn display_format(format: u32) -> bool {
+    matches!(format, 22..=24 | 35)
+}
+
+fn check_format(formats: u32, display: u32, usage: u32, kind: u32, format: u32) -> u32 {
+    if display == 0 {
+        return INVALID;
+    }
+    if !display_format(display) {
+        return UNAVAILABLE;
+    }
+    if matches!(kind, VERTEX_BUFFER | INDEX_BUFFER) {
+        return INVALID;
+    }
+    if unit(format) == 0 || matches!(format, 0x3259_5559 | 0x5956_5955) {
+        return UNAVAILABLE;
+    }
+    if matches!(format, INTZ | NULL_FORMAT) {
+        return if (format == INTZ && kind == TEXTURE && usage == 2 && formats & HAS_INTZ != 0)
+            || (format == NULL_FORMAT && matches!(kind, TEXTURE | SURFACE) && usage == 1
+                && formats & HAS_NULL != 0) {
+            OK
+        } else { UNAVAILABLE };
+    }
+    let z = depth_format(format);
+    let target = usage & 1 != 0;
+    let depth = usage & 2 != 0;
+    let blocks = compressed(format);
+    let signed = signed_format(format);
+    // ATI blocks are decoded to BGRA. Only DXT keeps a compressed GPU format.
+    // All non-depth formats here can be filtered, including signed normals.
+    if (usage & 0x50000 != 0 && (z || signed || wide(format)))
+        || (usage & 0x40000 != 0 && kind == SURFACE && !target)
+        || (usage & 0x80000 != 0 && (z || signed || (blocks && !ati(format))))
+        || (usage & AUTOGEN != 0 && (usage & DYNAMIC != 0 || !matches!(kind, TEXTURE | CUBE)))
+        || ((blocks || signed) && (target || depth)) {
+        return UNAVAILABLE;
+    }
+    let supported = match kind {
+        TEXTURE => if z { !target && formats & DEPTH_2D != 0 } else { !depth },
+        CUBE => if z { !target && formats & DEPTH_CUBE != 0 } else { !depth },
+        VOLUME => !z && !blocks && !target && !depth,
+        SURFACE if target => !z,
+        SURFACE if depth => z,
+        SURFACE => (!z || formats & DEPTH_PLAIN != 0) && !ati(format),
+        _ => false,
+    };
+    if !supported { UNAVAILABLE }
+    else if usage & AUTOGEN != 0 && (blocks || signed || z) { 0x0876_086f }
+    else { OK }
+}
+
+unsafe fn scalar_out(head: u32, at: u64, ready: u32, value: u32) -> u32 {
+    let result = check(head, at, ready, 1);
+    if result == OK {
+        output(at, 0, value);
+    }
+    result
+}
+
+// One adapter profile per placement. Live descriptors must keep their creation rules.
+#[no_mangle]
+pub unsafe extern "C" fn limits9(
+    head: u32, formats: u32, vs: u32, ps: u32, planes: u32, point: f32, volume: u32, budget: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    if formats >= 128 || vs > 0x300 || ps > 0x300 || planes > PLANE_LIMIT
+        || !point.is_finite() || point <= 0.0 || volume == 0 {
+        return INVALID;
+    }
+    for i in 0..capacity(head, false) {
+        if get(first(head, false) + i * DEVICE_WORDS + ACTIVE) != 0 {
+            return INVALID;
+        }
+    }
+    let root = objects(head);
+    put(root + FORMATS, formats);
+    put(root + ROOT_VS, vs);
+    put(root + ROOT_PS, ps);
+    put(root + ROOT_PLANES, planes);
+    put(root + ROOT_POINT, point.to_bits());
+    put(root + ROOT_VOLUME, volume);
+    put(root + ROOT_BUDGET, budget);
+    OK
+}
+
+// The display owner can supply the six card words of seam/adapter.js at setup.
+#[no_mangle]
+pub unsafe extern "C" fn card9(
+    head: u32, low: u32, high: u32, vendor: u32, device: u32, subsystem: u32, revision: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let card = objects(head) + CARD;
+    put(card, low);
+    put(card + 1, high);
+    put(card + 2, vendor);
+    put(card + 3, device);
+    put(card + 4, subsystem);
+    put(card + 5, revision);
+    OK
+}
+
+unsafe fn identifier9(head: u32, flags: u32, at: u64, ready: u32) -> u32 {
+    // The final four bytes of structure padding belong to the caller.
+    let status = check(head, at, ready, 275);
+    if status != OK {
+        return status;
+    }
+    write_bytes(at as *mut u8, 0, 0x420);
+    // Compile the names into immediates, without a string segment in shared memory.
+    output(at, 0, const { u32::from_le_bytes(*b"bott") });
+    output(at, 1, const { u32::from_le_bytes(*b"lify") });
+    output(at, 2, const { u32::from_le_bytes(*b"umd.") });
+    output(at, 3, const { u32::from_le_bytes(*b"dll\0") });
+    output(at, 128, const { u32::from_le_bytes(*b"Bott") });
+    output(at, 129, const { u32::from_le_bytes(*b"lify") });
+    output(at, 130, const { u32::from_le_bytes(*b" Web") });
+    output(at, 131, const { u32::from_le_bytes(*b"GPU ") });
+    output(at, 132, const { u32::from_le_bytes(*b"Vide") });
+    output(at, 133, const { u32::from_le_bytes(*b"o Ad") });
+    output(at, 134, const { u32::from_le_bytes(*b"apte") });
+    output(at, 135, b'r' as u32);
+    output(at, 256, 0x5c2e_5c5c);
+    output(at, 257, const { u32::from_le_bytes(*b"DISP") });
+    output(at, 258, const { u32::from_le_bytes(*b"LAY1") });
+    answer(at + 0x420, objects(head) + CARD, 6);
+    output(at, 270, 0x0d6c_1b7a);
+    output(at, 271, 0x1140_9f3e);
+    output(at, 272, 0x6d5c_2b8a);
+    output(at, 273, 0xa190_8f7e);
+    output(at, 274, u32::from(flags & 2 == 0));
+    OK
+}
+
+// id zero selects the root's default profile before any device exists.
+#[no_mangle]
+pub unsafe extern "C" fn adapter9(
+    head: u32, id: u32, slot: u32, adapter: u32, a: u32, b: u32, c: u32, d: u32,
+    lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let row = if id == 0 { 0 } else {
+        let Some(row) = find(head, id, false, false) else { return INVALID };
+        row
+    };
+    if adapter != 0 && matches!(slot, 6 | 17) {
+        return 0;
+    }
+    if adapter != 0 && slot != 15 {
+        return INVALID;
+    }
+    let formats = get(objects(head) + FORMATS);
+    let at = address(lo, hi);
+    match slot {
+        3 => OK,
+        4 => 1,
+        5 => identifier9(head, a, at, ready),
+        6 | 7 | 17 | 18 => {
+            let ex = slot >= 17;
+            let modes = objects(head) + MODES;
+            let count = if matches!(a, 22 | 23) && (!ex || c != 2) { get(modes) } else { 0 };
+            if matches!(slot, 6 | 17) {
+                return count;
+            }
+            if b >= count {
+                return INVALID;
+            }
+            let status = check(head, at, ready, if ex { 6 } else { 4 });
+            if status != OK {
+                return status;
+            }
+            let src = modes + 1 + b * 3;
+            if get(src) == 0 || get(src + 1) == 0 || get(src + 2) == 0 {
+                return INVALID;
+            }
+            if ex {
+                output(at, 0, 24);
+                output(at, 5, 1);
+            }
+            answer(at + if ex { 4 } else { 0 }, src, 3);
+            output(at, 3 + u32::from(ex), a);
+            OK
+        }
+        8 | 19 if row == 0 => INVALID,
+        8 => display9(head, row, false, at, ready, 0, 0),
+        19 => display9(head, row, true, at, ready, address(a, b), c),
+        9 => {
+            let back = if b == 0 { a } else { b };
+            let allowed = if c != 0 {
+                display_format(a) && a != 35 && check_format(formats, 22, 1, SURFACE, back) == OK
+                    && format_conversion(head, back, a) == OK
+            } else {
+                matches!(a, 22 | 23) && (a == b || (a == 22 && b == 21))
+            };
+            if allowed { OK } else { UNAVAILABLE }
+        }
+        10 => check_format(formats, a, b, c, d),
+        11 if a != 0 => UNAVAILABLE,
+        11 if at == 0 => OK,
+        11 => scalar_out(head, at, ready, 1),
+        12 => if unit(a) != 0 && !depth_format(a) && depth_format(b) { OK } else { UNAVAILABLE },
+        13 => format_conversion(head, a, b),
+        14 => caps9(head, row, a, at, ready),
+        15 => if adapter == 0 { 0x10001 } else { 0 },
+        21 => {
+            let status = check(head, at, ready, 2);
+            if status == OK {
+                output(at, 0, 1);
+                output(at, 1, 0);
+            }
+            status
+        }
+        _ => UNSUPPORTED,
+    }
+}
+
+// D3DTOP 1..26 except PREMODULATE. D3DTA's three low bits select the source.
+const OP_CAPS: u32 = ((1 << 26) - 1) ^ (1 << 16);
+
+unsafe fn validate9(head: u32, row: u32, at: u64, ready: u32) -> u32 {
+    let live = row + LIVE;
+    let shader = get(live + PS);
+    if !suitable(head, row, PS, shader, true) {
+        return INVALID;
+    }
+    if shader == 0 {
+        for stage in 0..8 {
+            let s = live + STAGES + stage * STAGE_WIDTH;
+            if get(s + 1) == 1 {
+                break;
+            }
+            for alpha in 0..2 {
+                let base = s + alpha * 3;
+                let op = get(base + 1);
+                let error = 0x8876_0819 + alpha * 2;
+                if !(1..=26).contains(&op) || OP_CAPS & (1 << (op - 1)) == 0
+                    || (alpha != 0 && matches!(op, 22 | 23)) {
+                    return error;
+                }
+                if op != 1 && ((op != 3 && get(base + 2) & 7 == 7)
+                    || (op != 2 && get(base + 3) & 7 == 7)
+                    || (op >= 25 && get(s + 26 + alpha) & 7 == 7)) {
+                    return error + 1;
+                }
+            }
+        }
+        // Filters are checked even on stages beyond the disabled colour operation.
+        for stage in 0..8 {
+            let sampler = live + SAMPLERS + stage * SAMPLER_WIDTH;
+            if !(1..=3).contains(&get(sampler + 5)) || !(1..=3).contains(&get(sampler + 6))
+                || get(sampler + 7) > 2 {
+                return 0x8876_0822;
+            }
+        }
+    }
+    if at == 0 { OK } else { scalar_out(head, at, ready, 1) }
+}
+
+unsafe fn palette9(
+    head: u32, row: u32, slot: u32, key: u32, at: u64, ready: u32,
+) -> u32 {
+    let count = get(row + PALETTE_COUNT);
+    let mut index = 0;
+    while index < count && get(row + PALETTES + index * 257) != key {
+        index += 1;
+    }
+    if index == count && slot == 72 {
+        return INVALID;
+    }
+    let status = check(head, at, ready, 256);
+    if status != OK {
+        return status;
+    }
+    let place = row + PALETTES + index * 257;
+    if slot == 72 {
+        answer(at, place + 1, 256);
+        return OK;
+    }
+    for i in 0..256 {
+        if input(at, i) >> 24 != 255 {
+            return INVALID;
+        }
+    }
+    if index == count {
+        if count == PALETTE_LIMIT {
+            return OUT_OF_MEMORY;
+        }
+        put(row + PALETTE_COUNT, count + 1);
+        put(place, key);
+    }
+    copy_nonoverlapping(at as *const u8, word(place + 1).cast::<u8>(), 1024);
+    OK
+}
+
+unsafe fn create_query(head: u32, row: u32, ty: u32, at: u64, ready: u32) -> u32 {
+    if !matches!(ty, 8 | 9) {
+        return UNAVAILABLE;
+    }
+    if at == 0 {
+        return OK;
+    }
+    let status = check(head, at, ready, 1);
+    if status != OK {
+        return status;
+    }
+    let entry = reserve(head, row, QUERY, 1, 0, false);
+    if entry == 0 {
+        return OUT_OF_MEMORY;
+    }
+    put(entry + FORMAT, ty);
+    output(at, 0, get(entry));
+    OK
+}
+
+const BUILDING: u32 = 1;
+const ENDED: u32 = 2;
+const WAITING: u32 = 3;
+const COUNTED: u32 = 4;
+const NEED_COUNT: u32 = 0x3000_0000;
+
+// Only the engine consumes a result. Both object generation and measurement must match.
+#[no_mangle]
+pub unsafe extern "C" fn counted9(
+    head: u32, id: u32, number: u32, measurement: u32, low: u32, high: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, false) else { return INVALID };
+    let entry = object_row(head, number);
+    if !object_valid(head, row, number, false) || get(entry + KIND) != QUERY
+        || get(entry + FORMAT) != 9 || get(entry + DETAIL) != WAITING
+        || get(entry + DETAIL + 1) != measurement {
+        return INVALID;
+    }
+    put(entry + DETAIL + 2, if high == 0 { low } else { u32::MAX });
+    put(entry + DETAIL, COUNTED);
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn query9(
+    head: u32, id: u32, number: u32, slot: u32, a: u32, flags: u32,
+    lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, slot == 2) else { return INVALID };
+    let entry = object_row(head, number);
+    if !object_valid(head, row, number, slot == 2) || get(entry + KIND) != QUERY {
+        return INVALID;
+    }
+    let ty = get(entry + FORMAT);
+    let at = address(lo, hi);
+    let state = get(entry + DETAIL);
+    let sequence = get(entry + DETAIL + 1);
+    match slot {
+        1..=3 => object(head, id, number, slot, lo, hi, ready, 0, 0, 0),
+        4 => ty,
+        5 => 4,
+        6 => {
+            let begin = a & 2 != 0;
+            if begin && ty == 8 {
+                return INVALID;
+            }
+            let next = if begin { BUILDING }
+                else if ty == 9 && get(row + FEATURES) & 8 != 0 { WAITING }
+                else { ENDED };
+            put(entry + DETAIL, next);
+            put(entry + DETAIL + 1, sequence.wrapping_add(1));
+            put(entry + DETAIL + 2, 0);
+            OK
+        }
+        7 => {
+            if ty == 8 && a != 0 && a < 4 {
+                return INVALID;
+            }
+            if state == BUILDING || (state == WAITING && flags & 1 == 0) {
+                return 1;
+            }
+            let bytes = if at == 0 { 0 } else { a.min(if ty == 9 { 8 } else { 4 }) };
+            if bytes != 0 {
+                let status = check_bytes(head, at, ready, bytes);
+                if status != OK {
+                    return status;
+                }
+            }
+            if state == WAITING {
+                return NEED_COUNT;
+            }
+            if bytes == 0 {
+                return OK;
+            }
+            let result = if ty == 8 { 1 }
+                else if state == 0 { 0xdddd_dddd }
+                else if state == COUNTED { get(entry + DETAIL + 2) }
+                else if get(row + FEATURES) & 4 == 0 { 0 }
+                else {
+                    if !valid_surfaces(head, row) {
+                        return INVALID;
+                    }
+                    let target = object_row(head, get(row + TARGETS));
+                    let level = get(row + TARGETS + 2);
+                    view_size(head, target, level, 0)
+                        .saturating_mul(view_size(head, target, level, 1))
+                };
+            // The seam zero-extends the saturated count, even for a partial high word.
+            for i in 0..bytes {
+                write((at + u64::from(i)) as *mut u8, (u64::from(result) >> (8 * i)) as u8);
+            }
+            OK
+        }
+        _ => UNSUPPORTED,
+    }
+}
+
+fn valid_features(features: u32) -> bool {
+    matches!(features, 0..=11 | 16..=23)
+}
+
+// A display observation and the services offered to this device. The two occlusion
+// policies are mutually exclusive. No callback or host object enters the device.
+#[no_mangle]
+pub unsafe extern "C" fn profile9(
+    head: u32, id: u32, w: u32, h: u32, rate: u32, features: u32, budget: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, false) else { return INVALID };
+    if w == 0 || h == 0 || rate == 0 || !valid_features(features) {
+        return INVALID;
+    }
+    put(row + SCREEN, w);
+    put(row + SCREEN + 1, h);
+    put(row + SCREEN + 2, rate);
+    put(row + FEATURES, features);
+    put(row + BUDGET, budget);
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn occlude9(head: u32, id: u32, covered: u32) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, false) else { return INVALID };
+    if covered > 1 {
+        return INVALID;
+    }
+    put(row + OCCLUDED, covered);
+    OK
+}
+
+// A snapshot for the engine, with no transfer of references. For queries return the
+// measurement, its phase and the completed count, to identify an asynchronous request.
+#[no_mangle]
+pub unsafe extern "C" fn inspect9(
+    head: u32, id: u32, number: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, false) else { return INVALID };
+    let at = address(lo, hi);
+    if number != 0 {
+        let entry = object_row(head, number);
+        if !object_valid(head, row, number, false) || get(entry + KIND) != QUERY {
+            return INVALID;
+        }
+        let status = check(head, at, ready, 3);
+        if status == OK {
+            output(at, 0, get(entry + DETAIL + 1));
+            output(at, 1, get(entry + DETAIL));
+            output(at, 2, get(entry + DETAIL + 2));
+        }
+        return status;
+    }
+    if !valid_surfaces(head, row) {
+        return INVALID;
+    }
+    let status = check(head, at, ready, 12);
+    if status == OK {
+        answer(at, row + CURSOR, 9);
+        output(at, 9, get(row + STATUS));
+        output(at, 10, get(row + REFS));
+        output(at, 11, u32::from(get(row + GAMMA_SET) != 0 && get(row + FEATURES) & 2 != 0
+            && get(row + PARAMETERS + 8) == 0));
+    }
+    status
+}
+
+unsafe fn creation_parameters(head: u32, row: u32, at: u64, ready: u32) -> u32 {
+    let status = check_bytes(head, at, ready, 8 + POINTER * 2);
+    if status == OK {
+        output(at, 0, 0);
+        output(at, 1, get(row + DEVICE_TYPE));
+        pointer(at + 8, get(row + FOCUS) as i32 as i64 as u64);
+        output(at, 2 + POINTER / 4, get(row + BEHAVIOUR));
+    }
+    status
+}
+
+unsafe fn display9(
+    head: u32, row: u32, ex: bool, at: u64, ready: u32, rotation: u64, available: u32,
+) -> u32 {
+    let status = check(head, at, ready, if ex { 6 } else { 4 });
+    let second = if rotation == 0 { OK } else { check(head, rotation, available, 1) };
+    if status == INVALID || second == INVALID || (rotation != 0 && overlaps(at, 24, rotation, 4)) {
+        return INVALID;
+    }
+    if status != OK {
+        return status;
+    }
+    if ex && input(at, 0) != 24 {
+        return INVALID;
+    }
+    if second != OK {
+        return second;
+    }
+    let first = u32::from(ex);
+    for i in 0..3 {
+        output(at, first + i, get(row + SCREEN + i));
+    }
+    output(at, first + 3, 22);
+    if ex {
+        output(at, 5, 1);
+        if rotation != 0 {
+            output(rotation, 0, 1);
+        }
+    }
+    OK
+}
+
+unsafe fn mode_fits(at: u64, mode: u64) -> bool {
+    if input(at, PP_TAIL) != 0 {
+        return mode == 0;
+    }
+    mode != 0 && input(mode, 1) != 0 && input(mode, 2) != 0
+        && input(mode, 1) == input(at, 0) && input(mode, 2) == input(at, 1)
+}
+
+unsafe fn check_present(
+    head: u32, at: u64, ready: u32, mode: u64, available: u32,
+) -> u32 {
+    let first = check_bytes(head, at, ready, PP_BYTES);
+    let second = if mode == 0 { OK } else { check(head, mode, available, 6) };
+    if first == INVALID || second == INVALID || (mode != 0 && overlaps(at, PP_BYTES, mode, 24)) {
+        return INVALID;
+    }
+    if first != OK { first } else { second }
+}
+
+// Root CreateDevice or CreateDeviceEx. The width and height are already measured by
+// the display owner. The mode refusal flag is the result of its fullscreen size lookup.
+#[no_mangle]
+pub unsafe extern "C" fn create9(
+    head: u32, slot: u32, ex: u32, adapter: u32, ty: u32, focus: u32, flags: u32,
+    width: u32, height: u32, refused: u32, lo: u32, hi: u32, ready: u32,
+    mode_lo: u32, mode_hi: u32, available: u32, out_lo: u32, out_hi: u32, writable: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let at = address(lo, hi);
+    let out = address(out_lo, out_hi);
+    let mode = address(mode_lo, mode_hi);
+    if ex > 1 || refused > 1 || !matches!(slot, 16 | 20) || (slot == 20 && ex == 0)
+        || (slot == 16 && mode != 0) {
+        return INVALID;
+    }
+    let dest = check(head, out, writable, 1);
+    let params = if at == 0 { OK } else { check_present(head, at, ready, mode, available) };
+    if dest == INVALID || params == INVALID || (at != 0 && overlaps(at, PP_BYTES, out, 4))
+        || (mode != 0 && overlaps(mode, 24, out, 4)) {
+        return INVALID;
+    }
+    if dest != OK {
+        return dest;
+    }
+    if params != OK {
+        return params;
+    }
+    if at == 0 || adapter != 0 || !(1..=4).contains(&ty) || !(flags & 0xe0).is_power_of_two()
+        || refused != 0 || (slot == 20 && !mode_fits(at, mode)) || unlisted(head, at) {
+        output(out, 0, 0);
+        return INVALID;
+    }
+    let w = if input(at, 0) == 0 { width } else { input(at, 0) };
+    let h = if input(at, 1) == 0 { height } else { input(at, 1) };
+    if !valid_parameters(at, ex != 0, w, h) {
+        output(out, 0, 0);
+        return INVALID;
+    }
+    if !free_objects(head, 1 + surface_count(at)) {
+        output(out, 0, 0);
+        return OUT_OF_MEMORY;
+    }
+    let Some(row) = claim(head, false) else {
+        output(out, 0, 0);
+        return OUT_OF_MEMORY;
+    };
+    let root = objects(head);
+    let extended = u32::from(get(root + FORMATS) & EXTENDED_FLOATS != 0);
+    init_device(head, row, input(at, PP_TAIL + 1), f32::from_bits(get(root + ROOT_POINT)),
+        w, h, get(root + ROOT_PLANES), flags, ex, extended, get(root + ROOT_VS),
+        get(root + ROOT_PS));
+    put(row + DEVICE_TYPE, ty);
+    put(row + FOCUS, focus);
+    put(root + DEVICE_WINDOW, focus);
+    adopt_surfaces(head, row, at, w, h, 0);
+    put(root + DEVICE_WINDOW, get(row + PARAMETERS + 7));
+    output(out, 0, get(row));
+    OK
+}
+
+// Only an explicitly headless chain can present without contacting a renderer.
+unsafe fn present9(head: u32, row: u32) -> u32 {
+    if get(row + STATUS) != OK {
+        return if get(row + EX) != 0 { REMOVED } else { LOST };
+    }
+    if get(row + FEATURES) & 16 == 0 {
+        return UNSUPPORTED;
+    }
+    if !valid_surfaces(head, row) {
+        return INVALID;
+    }
+    let count = object_row(head, get(row + CHAIN)) + DETAIL;
+    put(count, get(count).wrapping_add(1));
+    if get(row + EX) != 0 && get(row + OCCLUDED) != 0 { 0x0876_0878 } else { OK }
+}
+
+// Extended numeric entry. A second span is used only for the Ex mode or rotation,
+// or by an existing creation slot. Size and alias checks precede either write.
+#[no_mangle]
+pub unsafe extern "C" fn state9(
+    head: u32, id: u32, slot: u32, a: u32, b: u32, c: u32, d: u32, e: u32,
+    lo: u32, hi: u32, ready: u32, other_lo: u32, other_hi: u32, available: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, slot == 2) else { return INVALID };
+    if (119..=133).contains(&slot) && get(row + EX) == 0 {
+        return INVALID;
+    }
+    let at = address(lo, hi);
+    let other = address(other_lo, other_hi);
+    match slot {
+        5 => OK,
+        7 => caps9(head, row, get(row + DEVICE_TYPE), at, ready),
+        8 | 133 if a != 0 => INVALID,
+        8 => display9(head, row, false, at, ready, 0, 0),
+        9 => creation_parameters(head, row, at, ready),
+        10 => set_view(head, row, 5, c, d, e, a, b),
+        11 => {
+            // Emit a move only when the system cursor has to move. The optional
+            // observation is (known, x, y). The destination is a caller-owned POINT.
+            if c > 1 || !valid_surfaces(head, row) {
+                return INVALID;
+            }
+            if get(row + CURSOR) == 0 || (c != 0 && a == d && b == e) || at == 0 {
+                return OK;
+            }
+            let status = check(head, at, ready, 2);
+            if status == OK {
+                output(at, 0, a);
+                output(at, 1, b);
+            }
+            status
+        }
+        12 => {
+            if !valid_surfaces(head, row) {
+                return INVALID;
+            }
+            let old = get(row + SHOWN);
+            put(row + SHOWN, u32::from(a != 0 && get(row + CURSOR) != 0));
+            old
+        }
+        14 | 18 | 38 | 40 => get_view(head, row, slot, a, b, at, ready),
+        15 => 1,
+        17 | 121 => present9(head, row),
+        20 => {
+            put(row + DIALOG, u32::from(a != 0));
+            OK
+        }
+        21 | 22 => {
+            if at == 0 {
+                return OK;
+            }
+            let status = check(head, at, ready, 384);
+            if status != OK {
+                return status;
+            }
+            if slot == 21 {
+                copy_nonoverlapping(at as *const u8, word(row + RAMP).cast::<u8>(), 1536);
+                put(row + GAMMA_SET, 1);
+            } else {
+                answer(at, row + RAMP, 384);
+            }
+            OK
+        }
+        37 if a >= 4 => INVALID,
+        37 => set_view(head, row, a, b, c, d, 0, 0),
+        39 => set_view(head, row, 4, a, b, c, 0, 0),
+        41 | 42 => {
+            let enter = u32::from(slot == 41);
+            if get(row + SCENE) == enter {
+                return INVALID;
+            }
+            put(row + SCENE, enter);
+            OK
+        }
+        70 => validate9(head, row, at, ready),
+        71 | 72 => palette9(head, row, slot, a, at, ready),
+        73 => {
+            put(row + CURRENT_PALETTE, a);
+            OK
+        }
+        74 => scalar_out(head, at, ready, get(row + CURRENT_PALETTE)),
+        QUERY => create_query(head, row, a, at, ready),
+        122 => scalar_out(head, at, ready, get(row + GPU_PRIORITY)),
+        123 => {
+            if !(-7..=7).contains(&(a as i32)) {
+                return INVALID;
+            }
+            put(row + GPU_PRIORITY, a);
+            OK
+        }
+        124 => if a == 0 { OK } else { INVALID },
+        125 => if a <= 65535 { OK } else { INVALID },
+        126 => {
+            if a > 30 {
+                return INVALID;
+            }
+            put(row + LATENCY, if a == 0 { 3 } else { a });
+            OK
+        }
+        127 => scalar_out(head, at, ready, get(row + LATENCY)),
+        128 => if get(row + STATUS) != OK { REMOVED }
+            else if get(row + OCCLUDED) != 0 && a != 0 { 0x0876_0878 }
+            else { OK },
+        132 => {
+            let status = check_present(head, at, ready, other, available);
+            if status != OK {
+                return status;
+            }
+            if !mode_fits(at, other) {
+                return INVALID;
+            }
+            reset9(head, row, a, b, c, at, ready)
+        }
+        133 => display9(head, row, true, at, ready, other, available),
+        _ => device_args(head, id, slot, a, b, c, lo, hi, ready, available),
+    }
+}
+
+// Reduce by exact binary multiples of a period. A rounded quotient times the period
+// loses the low bits near a scan-line boundary. No host remainder function is needed.
+#[no_mangle]
+pub unsafe extern "C" fn raster9(
+    head: u32, id: u32, chain: u32, now: f64, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, false) else { return INVALID };
+    let rate = get(row + SCREEN + 2);
+    if chain != 0 || !now.is_finite() || rate == 0 {
+        return INVALID;
+    }
+    let period = 1000.0 / f64::from(rate);
+    if !period.is_finite() || period <= 0.0 {
+        return INVALID;
+    }
+    let at = address(lo, hi);
+    let status = check(head, at, ready, 2);
+    if status != OK {
+        return status;
+    }
+    let visible = f64::from(get(row + SCREEN + 1));
+    // Both conversions truncate nonnegative values bounded by the scan height.
+    let rounded = (visible / (480.0 / 525.0) + 0.5) as u64 as f64;
+    let total = rounded.max(visible + 1.0);
+    let mut time = now.abs();
+    let mut step = period;
+    while step <= time * 0.5 {
+        step *= 2.0;
+    }
+    while step >= period {
+        if time >= step {
+            time -= step;
+        }
+        step *= 0.5;
+    }
+    if now < 0.0 && time != 0.0 {
+        time = period - time;
+    }
+    let line = (time / period * total).min(total - 1.0) as u64 as f64;
+    output(at, 0, u32::from(line >= visible));
+    output(at, 1, if line >= visible { 0 } else { line as u32 });
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn chain9(
+    head: u32, id: u32, number: u32, slot: u32, index: u32, lo: u32, hi: u32, ready: u32,
+    other_lo: u32, other_hi: u32, available: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, false) else { return INVALID };
+    if number != get(row + CHAIN) || !valid_surfaces(head, row)
+        || (slot >= 10 && get(row + EX) == 0) {
+        return INVALID;
+    }
+    let at = address(lo, hi);
+    match slot {
+        1 | 2 | 8 => object(head, id, number, if slot == 8 { 3 } else { slot },
+            lo, hi, ready, 0, 0, 0),
+        3 => present9(head, row),
+        5 if index >= get(row + PARAMETERS + 3) || at == 0 => INVALID,
+        5 => get_view(head, row, 18, 0, index, at, ready),
+        7 => display9(head, row, false, at, ready, 0, 0),
+        9 => {
+            let status = check_bytes(head, at, ready, PP_BYTES);
+            if status == OK {
+                let p = row + PARAMETERS;
+                answer(at, p, 7);
+                pointer(at + u64::from(PP_TAIL * 4 - POINTER), get(p + 7) as i32 as i64 as u64);
+                answer(at + u64::from(PP_TAIL * 4), p + 8, 6);
+            }
+            status
+        }
+        10 => scalar_out(head, at, ready, get(object_row(head, number) + DETAIL)),
+        11 => INVALID,
+        12 => display9(head, row, true, at, ready, address(other_lo, other_hi), available),
+        _ => UNSUPPORTED,
+    }
+}
+
+// All standalone surfaces answer GetContainer. Only implicit surfaces can also
+// reach the descriptor path here before their storage is attached.
+unsafe fn surface_call(
+    head: u32, row: u32, entry: u32, slot: u32, at: u64, ready: u32,
+) -> u32 {
+    if !valid_surfaces(head, row) {
+        return INVALID;
+    }
+    match slot {
+        7..=9 => OK,
+        10 => SURFACE,
+        11 => {
+            let status = check(head, at, ready, 1);
+            if status != OK {
+                return status;
+            }
+            if get(entry + IMPLICIT) != 0 && get(entry + DETAIL + 2) == 1 {
+                let chain = get(row + CHAIN);
+                take(row, object_row(head, chain));
+                output(at, 0, chain);
+            } else {
+                add_ref(row);
+                output(at, 0, get(row));
+            }
+            OK
+        }
+        12 if at == 0 => OK,
+        12 => {
+            let status = check(head, at, ready, 8);
+            if status == OK {
+                output(at, 0, get(entry + FORMAT));
+                output(at, 1, SURFACE);
+                output(at, 2, get(entry + DETAIL + 2));
+                output(at, 3, 0);
+                output(at, 4, 0);
+                output(at, 5, 0);
+                output(at, 6, get(entry + DETAIL));
+                output(at, 7, get(entry + DETAIL + 1));
+            }
+            status
+        }
+        13 if get(entry + DETAIL + 3) == 0 => INVALID,
+        14 => INVALID,
+        _ => UNSUPPORTED,
+    }
+}
+
+// Storage for implicit surfaces can arrive after their identity has been published.
+// Attach it to that same number. The descriptor and one lock fit exactly one page.
+#[no_mangle]
+pub unsafe extern "C" fn backing9(
+    head: u32, id: u32, number: u32, lo: u32, hi: u32, capacity: u32, resident: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, false) else { return INVALID };
+    let entry = object_row(head, number);
+    if !object_valid(head, row, number, false) || get(entry + KIND) != SURFACE
+        || get(entry + LENGTH) != 0 || !valid_surfaces(head, row) {
+        return INVALID;
+    }
+    let w = get(entry + DETAIL);
+    let h = get(entry + DETAIL + 1);
+    let usage = get(entry + DETAIL + 2);
+    let options = get(entry + DETAIL + 3) * LOCKABLE;
+    let format = get(entry + FORMAT);
+    let slot = 27 + usage;
+    if !valid_spec(head, slot, w, h, 1, 1, usage, format, 0, options, get(row + EX)) {
+        return INVALID;
+    }
+    let size = storage_size(SURFACE, w, h, 1, 1, format, options);
+    if size == 0 || get(objects(head) + RANGES) == OBJECTS {
+        return OUT_OF_MEMORY;
+    }
+    let at = address(lo, hi);
+    if (at == 0 && capacity != 0) || (at != 0 && check_bytes(head, at, size, size) != OK) {
+        return INVALID;
+    }
+    if capacity < size || resident < size {
+        return NEED_BYTES | size;
+    }
+    let map = objects(head) + PAGE_MAP;
+    let mut page = 0;
+    while page < PAGES && get(map + page) != 0 {
+        page += 1;
+    }
+    if page == PAGES {
+        return OUT_OF_MEMORY;
+    }
+    put(map + page, number);
+    put(entry + PAGE, page);
+    put(entry + LENGTH, PAGE_WORDS);
+    attach_payload(head, entry, lo, hi, size, slot, w, h, 1, 1, usage, options);
+    OK
+}
+
+const _: () = assert!(META + REGION + LOCK_WORDS == PAGE_WORDS);
+
+// The display owner supplies its ordered (width, height, refresh) triples. The
+// empty initial table leaves fullscreen refusal to the original reset argument.
+#[no_mangle]
+pub unsafe extern "C" fn modes9(
+    head: u32, lo: u32, hi: u32, count: u32, ready: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    if count == 0 || count > MODE_LIMIT {
+        return INVALID;
+    }
+    let at = address(lo, hi);
+    let status = check(head, at, ready, count * 3);
+    if status != OK {
+        return status;
+    }
+    for i in 0..count * 3 {
+        if input(at, i) == 0 {
+            return INVALID;
+        }
+    }
+    let modes = objects(head) + MODES;
+    copy_nonoverlapping(at as *const u8, word(modes + 1).cast::<u8>(), count as usize * 12);
+    put(modes, count);
+    OK
+}
+
+unsafe fn unlisted(head: u32, at: u64) -> bool {
+    let modes = objects(head) + MODES;
+    if input(at, PP_TAIL) != 0 || get(modes) == 0 {
+        return false;
+    }
+    for i in 0..get(modes) {
+        let mode = modes + 1 + i * 3;
+        if input(at, 0) == get(mode) && input(at, 1) == get(mode + 1) {
+            return false;
+        }
+    }
+    true
 }

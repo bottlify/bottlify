@@ -8,13 +8,39 @@ import { rustModule } from '../../../system/rust-module.js';
 import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
 
 /** @typedef {(...words: number[]) => number} Entry */
+/** @typedef {[lo: number, hi: number, ready: number]} Span */
+/** @typedef {[head: number, id: number]} Owner */
+/** @typedef {[...Owner, number: number]} Owned */
+/** @typedef {{ state9: (...args: [...Owner, slot: number, a: number, b: number, c: number,
+ *     d: number, e: number, ...Span, ...Span]) => number,
+ *     adapter9: (...args: [...Owner, slot: number, adapter: number, a: number, b: number,
+ *     c: number, d: number, ...Span]) => number,
+ *     create9: (...args: [head: number, slot: number, ex: number, adapter: number,
+ *     type: number, focus: number, flags: number, width: number, height: number,
+ *     refused: number, ...Span, ...Span, ...Span]) => number }} Calls9 */
+/** @typedef {{ chain9: (...args: [...Owned, slot: number, index: number, ...Span,
+ *     ...Span]) => number, raster9: (...args: [...Owner, chain: number, ms: number,
+ *     ...Span]) => number, query9: (...args: [...Owned, slot: number, a: number,
+ *     flags: number, ...Span]) => number,
+ *     counted9: (...args: [...Owned, sequence: number, low: number, high: number]) => number,
+ *     inspect9: (...args: [...Owned, ...Span]) => number,
+ *     backing9: (...args: [...Owned, lo: number, hi: number, capacity: number,
+ *     resident: number]) => number }} Objects9 */
+/** @typedef {{ profile9: (...args: [...Owner, width: number, height: number, rate: number,
+ *     features: number, budget: number]) => number,
+ *     occlude9: (head: number, id: number, covered: number) => number,
+ *     modes9: (head: number, lo: number, hi: number, count: number, ready: number) => number,
+ *     limits9: (head: number, formats: number, vs: number, ps: number, planes: number,
+ *     point: number, volume: number, budget: number) => number,
+ *     card9: (head: number, low: number, high: number, vendor: number, device: number,
+ *     subsystem: number, revision: number) => number } & Calls9 & Objects9} State9 */
 /** @typedef {{ bytes: Entry, open: Entry, create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
  *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry,
  *     make_resource: Entry, payload: Entry, payload_result: Entry, resource_info: Entry,
  *     update_surface: Entry, target_data: Entry, format_conversion: Entry,
  *     update_texture: Entry, color_fill: Entry, write_pixels: Entry,
- *     front_pixels: Entry }} Kernel */
+ *     front_pixels: Entry } & State9} Kernel */
 
 // An implicit ToInt32 can turn an oversized address or object number into a valid one.
 /** @param {number} value */
@@ -79,6 +105,8 @@ export function createD3DDevices(run, { devices, blocks, divergence }){
 
     // cold: one set of bound entries for the lifetime of the engine thread's placement.
     return {
+        // cold: the original wasm exports, ready for direct imports by another module.
+        native: kernel,
         get head(){
             return head;
         },

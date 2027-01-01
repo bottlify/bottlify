@@ -5,7 +5,8 @@ Off by default. No runtime registration or change to the JavaScript device. Use 
 Both capacities must be positive. They reserve space up front for all live devices and their
 shared block pool. `dispose()` returns the placement once and sets the public head to zero.
 All numbers and views expire with it. Saved methods reject calls even if a new engine gets
-the same place and numbers.
+the same place and numbers. This guard applies to the bound methods. Raw imports require
+the current head and must be disconnected before disposal.
 
 The cold entry links the appropriate width through `system/rust-module.js`. Rust's `bytes` sizes
 the placement, `open` initializes its versioned header, and subsequent calls check that header.
@@ -15,7 +16,8 @@ The engine thread alone may access it. A future graphics record must carry its o
 
 ## Calls
 
-Pass i32 words except for the f32 point size. Results are unsigned HRESULTs at the JS entry,
+Pass i32 words except for the f32 point size and f64 raster time. Results are unsigned
+HRESULTs at the JS entry,
 reference counts for AddRef and Release, and 0 or 1 for `recording(id)`. The raw wasm result is
 the same bits in an i32. JS takes unsigned object numbers, slots and address halves, and
 accepts either signed or unsigned words for scalar state. Unused arguments default to zero.
@@ -80,8 +82,9 @@ counts that share bits with diagnostic codes through `count_result`.
 
 Numbers belong to one arena. Device and block numbers keep the low bits of `number - 1`
 as a row index, devices first. The generation step is the next power of two covering the
-combined capacity. With one of each the step is two. Layout 0x44334405 reserves bit 31
-for bindable objects. A row retires before its generation would leave its range.
+combined capacity. With one of each the step is two. Layout 0x44334407 reserves bit 31
+for bindable objects and includes two cursor dimension words per device. A row retires
+before its generation would leave its range.
 
 `lo, hi` name the low and high halves of a **byte** address in the run's linear memory.
 The caller supplies stable contiguous memory outside the placement, writable for outputs.
@@ -165,6 +168,9 @@ entries. The existing public JS and COM interfaces are unchanged.
 | 28 | Render target | depth and levels 1, default pool, option 2 for lockable |
 | 29 | Depth stencil | depth and levels 1, default pool, options 0 |
 | 36 | Offscreen plain surface | depth and levels 1, option 1 for tight user memory |
+| 129 | CreateRenderTargetEx | as 28, Ex usage bits only |
+| 130 | CreateOffscreenPlainSurfaceEx | as 36, Ex usage bits only |
+| 131 | CreateDepthStencilSurfaceEx | as 29, Ex usage bits only |
 
 Pass zero for unused options. Slots 28 and 29 add their usage bits. Pools 0..3 mean
 default, managed, system and scratch. Creation follows the reference default caps
@@ -211,7 +217,7 @@ Use `object` slots 1..3 on its number for AddRef, Release and GetDevice.
 | All textures | 17, 18 | D3D9 level descriptor, retained number for the requested level |
 | All textures | 19, 20 | LockRect or LockBox, UnlockRect or UnlockBox |
 | All textures | 21 | AddDirtyRect or AddDirtyBox at level zero |
-| Surface | 11, 12, 13, 14 | retained container for a level, GetDesc, LockRect, UnlockRect |
+| Surface | 11, 12, 13, 14 | retained container, GetDesc, LockRect, UnlockRect |
 | Volume level | 7, 8, 9, 10 | retained container, GetDesc, LockBox, UnlockBox |
 | Vertex or index buffer | 11, 12, 13 | Lock, Unlock, GetDesc |
 
@@ -367,8 +373,182 @@ reset attempt.
 Success fills in width, height, format and count, cancels recording and resets viewport
 and scissor. Plain Reset restores creation defaults with the new auto-depth choice, keeping
 clip status and software processing. Ex keeps state including viewport depth. Saved blocks
-survive either reset. This is the state transaction only. Surface creation and reservations
-must be integrated before activation.
+survive either reset. Plain Reset ends the scene. Ex preserves it. Both replace all
+targets with the first new back buffer and optional automatic depth surface. A public
+reference on either implicit surface blocks a plain Reset. The chain itself and queries
+can stay referenced. On Ex the old surfaces with public references keep their IDs and
+descriptors until released. The old back buffer loses the chain as its container.
+Reset reserves enough rows alongside the old surfaces before releasing anything. On
+exhaustion it sets DEVICENOTRESET and returns E_OUTOFMEMORY. Pixel storage is separate.
+
+## D3D9 and 9Ex state entries
+
+`engine.native` is the wasm export object. Supply `head` explicitly. There is no JS
+dispatcher for these entries. The old `device` entry keeps its original slot set, including
+its unsupported-slot diagnostics. The tables here follow `d3d9/interfaces.js` and the
+published handlers in `seam/d3d9.js`. An argument called a span below takes three i32
+words, byte address low then high and resident byte count. Use 0xffffffff for complete.
+Inspect unsigned results. A wrong layout gives -1 and an unimplemented call E_NOTIMPL.
+Use the count conventions above for reference methods. Raw callers own the diagnostics.
+
+`state9(head, id, slot, a, b, c, d, e, span, otherSpan)` also accepts the original
+`device_args` slots. For these keep the old argument positions, including the output
+address in b and c on shader and declaration creation. The last prefix is outReady.
+Unused words are zero. A surface view consists of the W4 number, face and level.
+Standalone surfaces use two zeros after the number.
+
+| Device slot | Method | Inputs and result |
+| --- | --- | --- |
+| 5 | EvictManagedResources | Headless success, no upload cache |
+| 7 | GetDeviceCaps | 304 bytes, including shader limits and device type |
+| 8 | GetDisplayMode | Chain 0, 16 bytes |
+| 9 | GetCreationParameters | 16 or 24 bytes, signed HWND extension, padding preserved |
+| 10 | SetCursorProperties | Hot x, y, view. A8R8G8B8, powers of two within display |
+| 11 | SetCursorPosition | x, y, observed, old x, old y. Optional POINT for a move |
+| 12 | ShowCursor | BOOL, returns previous visibility |
+| 14, 15 | GetSwapChain, GetNumberOfSwapChains | Chain 0 retained, count one |
+| 16, 132 | Reset, ResetEx | As above. Ex takes a second span for the mode |
+| 17, 121 | Present, PresentEx | Loss response or explicit headless present |
+| 18 | GetBackBuffer | Chain, index. Stereo type ignored. Retained number |
+| 19 | GetRasterStatus | Separate raster9 entry, below |
+| 20 | SetDialogBoxMode | BOOL |
+| 21, 22 | SetGammaRamp, GetGammaRamp | 1536 bytes, null skips, chain and flags ignored |
+| 37, 38 | SetRenderTarget, GetRenderTarget | Index 0..3, view on Set, 12 bytes on Get |
+| 39, 40 | SetDepthStencilSurface, GetDepthStencilSurface | View on Set, 12 bytes on Get |
+| 41, 42 | BeginScene, EndScene | Duplicate transition fails |
+| 70 | ValidateDevice | Optional pass DWORD written only on success |
+| 71, 72 | SetPaletteEntries, GetPaletteEntries | Key, 256 DWORDs, alpha must be 255 |
+| 73, 74 | SetCurrentTexturePalette, GetCurrentTexturePalette | Any DWORD key |
+| 118 | CreateQuery | Type 8 or 9. Null output probes, otherwise a retained number |
+| 122, 123 | GetGPUThreadPriority, SetGPUThreadPriority | Signed DWORD, -7 through 7 |
+| 124 | WaitForVBlank | Accepts chain 0, no timing service |
+| 125 | CheckResourceResidency | Count in a, through 65535. List ignored by seam |
+| 126, 127 | SetMaximumFrameLatency, GetMaximumFrameLatency | 0 restores 3, max 30 |
+| 128 | CheckDeviceState | Window. Occluded only with a window, removal takes priority |
+| 133 | GetDisplayModeEx | Chain 0, Size 24, optional rotation in second span |
+
+Slots 119..133 require Ex. Slots 129..131 use `make_resource`, as in the resource table.
+Slots 129 and 131 pass usage to the seam's initial check. Bits outside 0x3800
+return INVALIDCALL before output access, even with an invalid format. Slot 130
+passes usage only to the device. Bad usage there and format refusals after the
+initial check clear the result. Rust checks the four-byte result before clearing
+it, including an overlap check against any offered storage. A short valid span
+requests four bytes and can be retried. Prior W4 creation keeps its failure rules.
+The setters in this table operate outside state blocks. Target 0 requires a non-null
+render target and always resets both rectangles and depth range, even on a repeat.
+Targets 1..3 and depth accept null and leave both rectangles intact. A missing view
+clears just the number and returns NOTFOUND. An out-of-range target index preserves
+all bytes. Invalid chain and back buffer indices clear the number on the device.
+Device GetBackBuffer with null output still takes a reference on success.
+ValidateDevice follows the fixed-function cascade through the first disabled colour
+operation, checks only arguments in use, rejects bump operations for alpha and checks
+all eight filter triples. A pixel shader bypasses the cascade. Success is one pass.
+
+### Adapter and creation
+
+`adapter9(head, id, slot, adapter, a, b, c, d, span)` accepts adapter zero.
+ID zero selects the root caps before creation. Current display reads need a device.
+Root interface selection belongs to the publisher. Use only its published slots.
+
+| Root slot | Method | Inputs and result |
+| --- | --- | --- |
+| 3, 4 | RegisterSoftwareDevice, GetAdapterCount | Success, count one |
+| 5 | GetAdapterIdentifier | Flags, 1100 bytes through WHQLLevel, skip final padding |
+| 6, 7 | GetAdapterModeCount, EnumAdapterModes | Format, index for enum, 16 bytes |
+| 8 | GetAdapterDisplayMode | Current mode |
+| 9 | CheckDeviceType | Display format, back format, windowed |
+| 10 | CheckDeviceFormat | Display, usage, resource type, format |
+| 11 | CheckDeviceMultiSampleType | Sample type, optional quality count DWORD |
+| 12 | CheckDepthStencilMatch | Target format, depth format |
+| 13 | CheckDeviceFormatConversion | Source, destination format |
+| 14, 15 | GetDeviceCaps, GetAdapterMonitor | Type for caps, primary monitor or zero |
+| 16, 20 | CreateDevice, CreateDeviceEx | Separate create9 entry |
+| 17, 18 | GetAdapterModeCountEx, EnumAdapterModesEx | Format, index, scan order |
+| 19 | GetAdapterDisplayModeEx | Rotation span in a..c, mode span requires Size 24 |
+| 21 | GetAdapterLUID | Eight bytes |
+
+`modes9(head, lo, hi, count, ready)` installs 1..256 ordered triples of nonzero width,
+height and Hz for this arena. Enumeration starts empty. Once supplied, the table also
+checks fullscreen extents on Create and Reset. Use format 22 and order 0 for a null
+Ex filter. Ex enumeration writes 24 bytes including Size. `card9(head, low, high,
+vendor, device, subsystem, revision)` supplies the driver version halves and PCI words.
+The default card uses driver 1.0.0.0 with zero PCI fields.
+
+`limits9(head, formats, vs, ps, planes, maxPointSize, volumeExtent, budgetBytes)`
+configures the root before creation. A live device forbids changes. Format bits are
+1 INTZ, 2 NULL, 4 depth textures, 8 depth cubes and 16 depth plain surfaces. Bit 32
+enables fullscreen gamma and 64 enables extended software vertex registers. Default
+mask 7. Versions are major and minor bytes, point size is f32. Root creation inherits
+these settings. The old configured creator still uses its own explicit arguments.
+Adapter checks and W4 resource validation use the same format and volume limits.
+
+`create9(head, slot, ex, adapter, type, focus, flags, width, height, refused, paramsSpan,
+modeSpan, numberSpan)` uses the root's Ex bit even on slot 16. Select exactly one
+vertex processing flag. Width and height are measured defaults. Pass the same mode
+refusal bit as Reset. Ex requires no mode in a window and matching nonzero extents
+in fullscreen. API failure clears the number. Bad ranges, overlap and byte requests
+leave all spans and the arena intact. The original configured creator synthesizes
+one windowed X8R8G8B8 back buffer and D24S8 for requested auto depth.
+
+`profile9(head, id, width, height, Hz, features, budgetBytes)` supplies the display,
+services and video memory limit. Feature bits are 1 for a cursor service, 2 for
+fullscreen gamma, 4 for intentional no-draw occlusion counts, 8 for asynchronous
+counts and 16 for headless presents. Bit 8 excludes 4 and 16. With the default root
+only mask 1 is set, display size matches the initial back buffer, 60 Hz and 256 MiB.
+For seam parity supply its current screen width and height and clear mask 1 when
+there is no cursor callback. Slot 10 checks the callback and screen bounds as
+`seam/d3d9.js` does, including equality at the edge. The device checks the format,
+power-of-two dimensions and hot spot strictly inside the image. Only a successful
+set replaces the saved view, dimensions and hot spot. Visibility survives replacement.
+`occlude9(head, id, covered)` supplies a 0 or 1 observation.
+`inspect9(head, id, 0, span)` writes twelve DWORDs without taking references. Order
+is cursor view, hot x and y, shown, scene, dialog, occlusion, loss HRESULT, device
+count and whether fullscreen gamma applies to a supplied ramp. The cursor view
+identifies the last accepted image. It takes no reference or binding. Release may
+retire that generation and reclaim all its storage and video memory. Show, move,
+inspect and Reset use the saved state without reading through the number. Reusing
+it as input requires the same live generation as any other view.
+
+### Chain, implicit surfaces and queries
+
+The implicit chain and its surfaces use the same object rows, generations and public
+reference transitions as W4. They remain reachable at zero references. Replacing
+target 0 or depth does not retire them. Public getters retain the number, including
+for texture levels. The face and level distinguish views with the same parent ID.
+`backing9(head, id, number, lo, hi, capacity, resident)` attaches pixel storage to
+an implicit surface once. Query the required length with zero address and capacity.
+Before attachment, payload slots 7..12 already work, including GetContainer and
+GetDesc. Attach before a lock or transfer.
+
+Surface GetContainer uses `payload` slot 11. With view 0 and zero face and level,
+current back buffers return the chain before and after attachment. Automatic depth,
+detached implicit surfaces and ordinary surfaces from 28, 29, 36 and 129..131 return
+their device. With view 1 a valid texture face and level return the texture number.
+Each successful write of a DWORD takes one public reference on that owner. Release
+via device slot 2 or object slot 2 as appropriate. The numeric call assumes a
+supported IID. IID matching, clearing a guest pointer on E_NOINTERFACE and publishing
+the requested interface remain with the COM owner.
+
+`chain9(head, id, number, slot, index, span, otherSpan)` handles 1 and 2 AddRef and
+Release, 3 Present, 5 GetBackBuffer (invalid index preserves output), 7 GetDisplayMode,
+8 GetDevice, 9 GetPresentParameters, Ex 10 GetLastPresentCount, 11 GetPresentStats
+(INVALIDCALL) and 12 GetDisplayModeEx. Present parameters report zero samples, quality
+and fullscreen refresh. Use `raster9(head, id, chainIndex, nowMs, span)` for device 19
+or implicit chain 6. Time is finite f64 in milliseconds, including negative and
+fractional times. Frequency must be positive with a finite positive period. Scan
+height rounding and line truncation use bounded nonnegative scalar conversions.
+Output is InVBlank and ScanLine.
+
+`query9(head, id, number, slot, a, flags, span)` handles 1..3 AddRef, Release and
+GetDevice, 4 GetType, 5 GetDataSize (four), 6 Issue (flags in a) and 7 GetData
+(byte count in a). An event rejects BEGIN and nonempty short buffers. Occlusion
+starts at 0xdddddddd, returns S_FALSE during BEGIN and writes up to eight bytes of
+the saturated count with zero high word. With no renderer the count is zero or the
+current target area for feature 4. In asynchronous mode poll gives S_FALSE and flush
+requests a count with 0x30000000. `inspect9(head, id, number, span)` writes sequence,
+phase (0 new, 1 building, 2 ended, 3 waiting, 4 counted) and count. Each accepted
+Issue increments the sequence. Supply `counted9(head, id, number, sequence, low, high)`
+once for that END and repeat GetData. Stale and duplicate completions are refused.
 
 ## Gates
 
@@ -404,6 +584,39 @@ Two mutations to try independently in the central build are removing the front-s
 term in `lock_image` (the 8 by 4 by 3 box in `refusal`) and replacing NOOVERWRITE
 with DISCARD in the nested write union (the span [4, 35) in `buffers`).
 
+`state.itest.js` creates both interfaces through the real vtables and D3D9 seam.
+Each side has a guarded guest frame. COM pointers are paired by object identity
+with wasm numbers and view triples. Other calls compare unsigned results and full
+packed frames, including untouched padding. The adapter, validation, palette and
+query programs include seeded inputs. A second adapter profile changes the PCI and
+driver fields, budget, gamma, shader versions, point, plane and volume limits and
+depth formats. It exercises a refused fullscreen size, a successful mode change and
+restoring the window, including the display's gamma callback. Raster samples straddle
+scan line and frame boundaries. Targets compare all viewport and scissor words after
+slots 1..3, 0 and repeated 0, release and reacquire implicit surfaces, bind a texture
+mip and damage a target ID. Reset runs through loss, public implicit references,
+scene and recording transitions, GetContainer and Ex retention. Container tests
+check each owner and balance the returned reference. Ex creation checks early and
+late refusals with usage 1 and unknown formats. On memory64 a late refusal clears
+eight guest bytes and four engine bytes. Cursor checks moves, visibility, absent service, screen
+edges and reuse of a released 8 by 8 target whose charge falls to zero. The palette
+gate fills the table, refuses a new key and replaces an old one. Event and occlusion
+queries survive a reset between Issue and GetData.
+Shortages and invalid ranges are repeated against snapshots of the frame and arena.
+The wide gamma output crosses 4 GiB. Pending count completion uses synthetic engine
+observations after comparison with the two real headless query paths.
+
+Two independent mutations for this gate are changing the last argument of
+`whole_target` in `set_view` to true (the target 0 viewport retains the wrong depth
+words) and stopping the filter loop of `validate9` before sampler 7 (the disabled
+colour stage case would report success and overwrite the passes DWORD).
+
+For the lifetime regression, remove the `role != 5` guard around `rebind` in
+`set_view`. The 8 by 8 target would show one hold and leave only 255 MiB available
+after release. For the Ex output regression, replace `bad_usage && slot != 130`
+with `bad_usage` in the early check in `make_resource`. Slot 130 would skip its
+four-byte request and fail to clear the output on retry.
+
 Regenerate both widths centrally before the gates. The digest covers only `lib.rs`.
 Schedule one test at a time across both machines, outside measurement periods.
 Include Node 24 memory32 with `--no-liftoff` to exercise optimized Capture, Apply and
@@ -430,7 +643,7 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
 - The placement format changed. Reopen with matching bytes. Earlier exported signatures
   and identity-only objects remain available. No JS reference or activation path changed.
 - A body uses one contiguous external allocation, including all volume levels and any
-  spares. JS can allocate volume levels and spares separately. All images here have
+  spares. JS can allocate volume levels and spares separately. Explicit images have
   storage, including unexposed NULL targets and default textures normally sent straight
   from a source. ATI reserves through the farthest block end, which can exceed the
   JS allocation on narrow odd chains. The JS lock offsets remain the same.
@@ -440,33 +653,53 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
   only individual forbidden values. The engine entry
   requires lock outputs even where the JS seam can replay with no output. It refuses
   aliasing arguments and pointers into another level or outside the allocation.
-- The default-cap rules are local to resource creation. No custom adapter profile or
-  display state is applied. GetAvailableTextureMem charges only bodies created here.
+- Card words update the identifier only. Set driver formats through `limits9`.
+  Limits outside that entry, including texture dimensions, anisotropy, light and
+  stage counts, retain the reference defaults. The display owner supplies modes,
+  observed size, integer Hz and budget.
+  GetAvailableTextureMem charges explicit default-pool bodies, excluding implicit storage.
   Target reads assume the caller has supplied current guest bytes. A readback source
   is separate, never packed over itself as JS may do. GPU-only operations remain off.
 - Every resource number belongs to one device. Bindings, views and both endpoints
   of a transfer must belong to the calling device. The interval table covers every
   device in this arena. Separate engine placements cannot see one another's tables.
   Their caller must provide disjoint storage.
+- The cursor keeps a historical view number where JS keeps the surface object.
+  The engine requires an image owned by this device. The cursor seam has no explicit
+  foreign-device check. No bitmap notification, actual cursor or gamma service runs in Rust.
+  Capacity is 64 distinct palette keys per device. A further key gives E_OUTOFMEMORY.
+  The mode table holds 256 triples per arena. Object IDs are always DWORDs. Surface
+  outputs add face and mip when needed, even for memory64 callers.
+- Implicit surface creation reserves identities and shape. Storage is attached on
+  demand, so a failed pixel allocation is observed separately from Create or Reset.
+  W4 creation still preserves its output on invalid formats where the COM seam
+  clears a pointer. The Ex output clear requires structurally valid storage options,
+  depth and levels of one, and a valid range for any supplied capacity.
+- Detached implicit surfaces with surviving references keep attached bytes here.
+  The reference returns their storage on Reset and keeps the old JS objects.
 
 ## НЕ НАПИСАНО
 
 - Direct3D 7 and 8 method translation, defaults and recording rules, including D3D8
   strict cube faces. DirectDraw surfaces, palettes, blits, execution buffers and CPU
   vertex processing.
-- D3D9 caps and general validity for a separate wave. Adapter enumeration, CheckDeviceType,
-  CheckDeviceFormat, depth and multisample matching, capability-dependent creation,
-  configured budgets, ValidateDevice and remaining device methods outside the tables.
-  Render target and depth surface changes, palettes, scenes, cursor, gamma and Ex methods.
-- COM publication of level triples, IID lookup, private data, GetDC and ReleaseDC.
-  Implicit surfaces and chains, Reset allocation and memory pressure. Shared handles,
+- D3D9 and 9Ex root slots 0..2 and device 0 and 6 require COM identity, publication
+  and root lifetime. Slot 13 CreateAdditionalSwapChain is outstanding. Device 17 and
+  121 and chain 3 lack renderer presents, flip, pacing and window effects. Chain 4
+  GetFrontBufferData lacks a renderer. Device 5 lacks managed GPU eviction. Device
+  19 and chain 6 use the separate clock entry. Slot 124 has no display wait.
+- Device 34 StretchRect, 43 Clear, 81..85 draw calls and ProcessVertices, 115..117
+  DrawRectPatch, DrawTriPatch and DeletePatch, Ex 119 SetConvolutionMonoKernel
+  and 120 ComposeRects. Drawing, mixed-device draw guards and renderer version marks.
+- COM slot 0 on child interfaces, publication of view triples, IID lookup, private
+  data, GetDC and ReleaseDC. Eager Reset storage and memory pressure. Shared handles,
   cross-device resource access, copies, synchronization and shared lifetime tracking.
 - Renderer PreLoad uploads, hidden mip generation, surface stretching, GPU conversion,
   asynchronous readback and target writeback. Upload notifications for locks and dirt,
   including forgiven unlocks, buffer strip invalidation and divergence reporting.
   Storage in flight needs command records, completion fences, automatic rename
   scheduling and retirement callbacks. Display, windows and the presentation chain.
-- Growth beyond fixed table and payload capacities. Shader translation, mixed-device draw
-  guards, declaration layouts for drawing, renderer version marks, draws, queries and presents.
+- Growth beyond fixed table and payload capacities. Shader translation and declaration
+  layouts for drawing. Renderer query submission, polling and completion transport.
 - COM and guest address translation, device activation, command recording for the graphics
   thread and run report wiring.
