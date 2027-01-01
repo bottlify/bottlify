@@ -54,7 +54,7 @@ export const DEFAULT_MAX_FRAME_LATENCY = 3;
 export function createFrameLatency(options = {}){
     const { queue = null, device = null, now = ()=>performance.now() } = options;
     const wanted = options.limit ?? DEFAULT_MAX_FRAME_LATENCY;
-    const limit = Number.isFinite(wanted) && wanted > 0 ? Math.floor(wanted) : 0;
+    let limit = Number.isFinite(wanted) && wanted > 0 ? Math.floor(wanted) : 0;
     let open = typeof queue?.onSubmittedWorkDone === 'function';
     /** Frames counted, and how many of them the device has finished. */
     let queued = 0;
@@ -246,6 +246,11 @@ export function createFrameLatency(options = {}){
     };
 
     return {
+        /** One frame at the most from now on: as many as a program had that held the device back
+         * itself (`remote/given-locks.js`). */
+        near(){
+            limit = 1;
+        },
         /** @type {FrameQueued} */
         queued(replayed){
             const ticket = recorded();

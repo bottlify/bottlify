@@ -23,6 +23,7 @@
  *   root(data)                       the root described below, with the cache, guest RAM and
  *                                    lending named by place in the run's memory
  *   showing(at)                      where that thread says which frame it took last
+ *   near(id)                         a root has no more than one frame in flight from here on
  *                                    (`shown.js`), a place of the run's memory: the next
  *                                    goes once the one sent last was, read at each present
  *                                    and waited on while a frame is in flight
@@ -434,6 +435,9 @@ export function serveGraphics(scope, deps){
     const newest = new Map();
     /** When each slot began to wait, in presents: the one waiting longest goes next. */
     let presents = 0;
+    /** Each root's bound on its frames in flight, by its number.
+     * @type {Map<number, ReturnType<typeof createFrameLatency>>} */
+    const bounds = new Map();
     /** Each process's roots still open: its slot goes with its last. @type {Map<number, number>} */
     const rootsOf = new Map();
     /**
@@ -1010,6 +1014,7 @@ export function serveGraphics(scope, deps){
         const latency = createFrameLatency({ queue: device.queue, device,
             ends: ()=>shared.counted('the end of a frame'),
             limit: api === 'd3d7' ? 0 : frameLatency });
+        bounds.set(id, latency);
         // A process may end with its devices held: what they made goes with the root.
         const backend = (source === undefined ? shared : drawingFor(shared, source,
             ()=>receiver?.sentAt() ?? sharedNow())).scope();
@@ -1314,6 +1319,7 @@ export function serveGraphics(scope, deps){
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
             latency.close();
+            bounds.delete(id);
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {
@@ -1610,6 +1616,8 @@ export function serveGraphics(scope, deps){
             }
             return null;
         },
+        /** A root's frames are held to one in flight. @param {number} id */
+        near: id=>bounds.get(id)?.near(),
         /**
          * Where the showing thread says the frame it took last, a place of the run's
          * memory; a wait on the bell before goes on with this one.

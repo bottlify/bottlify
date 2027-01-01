@@ -48,6 +48,7 @@ export const DERIVED = [
 export const BASELINES = {
     'tools/checks/comment-length-baseline.json': 'tools/checks/check-comment-length.mjs',
     'tools/checks/copies-baseline.json': 'tools/checks/check-copies.mjs',
+    'tools/checks/core-glue-baseline.json': 'tools/checks/check-core-glue.mjs',
     'tools/checks/copy-inventory-baseline.json': 'tools/checks/copy-inventory.mjs',
     'tools/checks/crossings-baseline.json': 'tools/checks/check-crossings.mjs',
     'tools/checks/float-copies-baseline.json': 'tools/checks/check-float-copies.mjs',
