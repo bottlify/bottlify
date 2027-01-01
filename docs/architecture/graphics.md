@@ -585,8 +585,10 @@ flowchart TB
   `IMMEDIATE` (windowed Direct3D 8 only under `COPY_VSYNC`) the calling thread stops until the next
   blank of the guest's raster, or as many blanks on as the interval says, at the rate of the mode
   the device asked for when the display lists it and 60 Hz otherwise; how often the page shows a
-  frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
-  `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown.
+  frame does not pace the program. Of several frames between two refreshes of the page's display
+  the newest goes onto the canvas, at the refresh (decision A30). OpenGL's `SwapBuffers` waits the
+  same way, as many blanks on as `wglSwapIntervalEXT` set (one unless set, none for zero), once
+  three frames wait to be shown.
   A frame the graphics thread holds is counted for its blank as any other, and its call answers
   at the later of the two. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion

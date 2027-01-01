@@ -147,9 +147,11 @@
  * @property {GpuQueueLike} queue
  * @property {(frame: PresentedFrame)=>void} presentTo
  * @property {{ wrote: (texture: any) => void, submitting: (presents: boolean) => void,
+ *     finishing?: (encoder: any, surface: any, at: number) => void,
  *     overwriting: (texture?: any) => void }} [onScreen]  told of a texture a frame writes into,
  *     of its submit, and of a texture about to be written or destroyed at once (undefined: any):
- *     the screen shows a surface presented where it lies
+ *     the screen shows a surface presented where it lies, and may put one on the canvas by the
+ *     commands of the frame that drew it (`finishing`, before they are whole)
  * @property {()=>number} [now]            clock for the frame profiler
  * @property {(detail: string) => void} [late]  told once of an answer the device owes for long
  * @property {number} [answersLateAfter]   how long that is, in milliseconds

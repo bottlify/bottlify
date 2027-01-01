@@ -202,17 +202,16 @@ Every card's figure sits below a signed 32-bit boundary so a caller treating it 
 negative. Revisit if a program is found that checks the figure falls, or that refuses to run when
 it doesn't. *Recorded 2026-09-26; the choice predates this repository's history (`7a469c3`).*
 
-**A30. `Present` never waits for the display, whatever presentation interval was asked for.**
-The caps advertise `D3DPRESENT_INTERVAL_ONE` and `IMMEDIATE`, and the interval a program asks for
-is parsed and handed back, but no path reads it: two presents in a row both return at once, where
-the documented contract is at most one per refresh period. The pacer
-(`webgpu/internal/pacer.js`) takes the newest frame at each display tick instead, so a frame
-presented too soon is superseded rather than shown, and the guest thread is never held for a frame.
-A guest thread parked for a refresh period costs more than any number of frames drawn. What this
-gives up: a program that
-relies on `Present` to throttle its loop runs that loop faster than the display, and burns guest
-time on frames nobody sees. *Recorded 2026-09-26; the choice predates this repository's history
-(`7a469c3`).*
+**A30. A frame is shown at the display's refresh, and a program is paced by the blanks of its own
+raster.** `Present` reads the interval the program asked for (`seam/raster.js`): its frame is queued
+for a blank of the guest's display mode, and its thread stops only with three frames waiting, as
+behind a driver's flip chain; under `IMMEDIATE` it never stops. What the page shows does not pace
+the program. Of the frames presented between two refreshes of the page's display only the newest is
+copied to the canvas, as the display refreshes (`remote/screen-here.js`): the others would not be
+seen, and each cost a copy of the screen and a submit. A program no faster than the display has each
+frame put on the canvas by the frame's own commands. What this gives up: the count of frames a page
+reads is of those presented, not of those seen. *Recorded 2026-09-26, when no path read the
+interval; anew 2027-01-01.*
 
 **A31. The Windows a machine reports is a bottle's setting, one of four, and XP SP3 by default.**
 Some programs refuse a Windows older than they were written for and some one newer, so no single

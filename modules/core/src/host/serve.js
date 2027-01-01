@@ -29,6 +29,7 @@ import { placeLeaving, whenLeaving } from '../system/leaving.js';
 import { journalPlaces } from './journal-places.js';
 import { createFrameClock } from './frame-clock.js';
 import { giveCanvas } from '../layers/graphics/remote/screen-there.js';
+import { tellOpen } from '../system/link-tell.js';
 import { leaveRun, losesReadback, openGraphicsWorker } from './graphics-worker.js';
 import { exitVolume } from './exit-volume.js';
 import { lendingFile } from '../layers/loader/internal/pe.js';
@@ -281,6 +282,15 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     /** The relay transport opened for the run, closed with it. @type {any} */
     let transport = null;
     let hidden = false;
+    /** How long a refresh of the page's display is, 0 until it measured one. */
+    let refresh = 0;
+    /** The thread that has the canvas is told. */
+    const tellRefresh = ()=>{
+        if (refresh > 0 && canvasGiven && drawingLink)
+        {
+            tellOpen(/** @type {any} */ (drawingLink).link, 'graphics', 'refreshes', [refresh]);
+        }
+    };
     /** @type {import('./messages.js').Presented[]} */
     const presented = [];
     // Every frame on this worker's canvas, read by the page's fps meter
@@ -677,6 +687,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                         },
                         failed: message=>emit('present-failed', { index: -1, message }),
                     });
+                tellRefresh();
                 return canvasGiven ? { ...answer, shows: true,
                     instead: /** @type {any} */ (answer.link).instead }
                     : withOwn(answer);
@@ -1132,6 +1143,11 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             hidden = pageHidden;
             // It may be closing: what the next run is to have is written while there is time.
             pageHidden && drawingLink?.link.tell('graphics', 'keep', []);
+        },
+        /** How long a refresh of its display is. @param {number} ms */
+        refreshes: ms=>{
+            refresh = ms;
+            tellRefresh();
         },
     } };
     // Only start precedes the link. The run request itself always uses it.
