@@ -359,6 +359,28 @@ OMG is asked for after 50,000 counts of a function, an entry 15 and a turn of a 
 its queue held 0 to 11 functions through a load (4362 asked). From BBQ to OMG was 7 to 48 s at the median, and 3395 of
 8386 functions never came to it. Machine code made in 170 s: BBQ 79 MB, OMG 32, JavaScript's Baseline 23, DFG 12, FTL 5.
 
+So the last of the room goes to what runs most (`codeRoom`, cork's `hot_starts.rs`): from half of it on, a start is
+to be hot 4 times as often at three quarters, 25 at nine tenths. What the engine was given and has not collected is
+counted for all executors and processes of the run. In the room of 128 MB, two runs an arm by turns:
+
+| Doom 3's demo, 190 s, 512 MB, one executor | none | `codeRoom` 23 MB |
+| --- | --- | --- |
+| frames a second in play | 2.5 2.5 | 4.1 3.9 |
+| an instruction in slices translated | 8.59 9.22 ns | 2.78 2.93 ns |
+| wasm held at the end | 27.2 26.0 MB | 14.8 15.5 MB |
+| play from | 71 66 s | 68 67 s |
+
+That was decided in JavaScript. Decided by the interpreter, with a region made anew for its calls once and nothing
+made anew in the last fifth of the room: 4.4, 4.8 and 4.9 frames a second, play from 69, 71 and 68 s, where none gave 2.2.
+
+In the usual room, one run an arm: 20.8 frames a second with none, 19.8 with 80 MB; play from 67 and 70 s.
+
+How the default was reached, by estimate: the run above made 43.5 MB of wasm, and 113.6 MB of machine code of it, 2.6
+bytes a byte. The Sims 2 on a Mac stood at 354 MB with 104 MB of wasm alive, its frames fallen from 11 to 1 a second
+in three minutes: at 2.6 that is 271 MB, and 83 are left for JavaScript and for what was let go of and not collected.
+75 MB make 195, and some 278 with those 83. Neither the ratio on ARM64 nor the parts there are measured, nor was the
+rule run on a Mac.
+
 ## What lets go of code, and when Safari throws all of it away
 
 Read in WebKitGTK 2.52.6 and in WebKit's main of 2026-12-31, but for what is said to be measured.

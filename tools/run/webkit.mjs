@@ -46,7 +46,7 @@ import { workersOf } from '../lib/webkit-threads.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { diskScript, openDisk } from '../lib/webkit-disk.mjs';
 import { describeOpening, openingOf } from '../lib/run-opening.mjs';
-import { describeModuleFlow, describeRegionPace } from '../lib/run-report.mjs';
+import { describeCodeRoom, describeMade, describeModuleFlow, describeRegionPace } from '../lib/run-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -129,6 +129,8 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
             say({ wasm: { modules: sum('heldModules'), held: sum('heldBytes'),
                 regions: sum('regions'), alive: lives.bytes - lives.bytesCollected,
                 code: all.map(one=>({ moduleFlow: one?.moduleFlow,
+                    codeRoom: one?.codeRoom, moduleLives: one?.moduleLives,
+                    heldBytes: one?.heldBytes, regionsGone: one?.regionsGone, madeLog: one?.madeLog,
                     regionPace: one?.regionPace })),
                 rows: cork.regionRows ? (await app.debug.tables('cpu', true))
                     .find((/** @type {any} */ one)=>one.name === 'cpu')
@@ -554,7 +556,9 @@ if (isMain(import.meta.url))
             run.wasm.modules} modules, ${run.wasm.regions} regions; with what is let go of and not`
             + ` yet collected ${(run.wasm.alive / MB).toFixed(1)}` : 'wasm held: not measured');
         (run.wasm?.code ?? []).forEach((/** @type {any} */ one, /** @type {number} */ k)=>{
-            console.log([`e${k}: ${describeModuleFlow(one)}`, ...describeRegionPace(one)]
+            console.log([`e${k}: ${describeModuleFlow(one)}`, describeCodeRoom(one),
+                ...one.madeLog ? describeMade(one.madeLog) : [],
+                ...describeRegionPace(one)]
                 .join('\n  '));
         });
         for (const heap of argv.includes('--gc') ? collectionsOf(run.log) : [])

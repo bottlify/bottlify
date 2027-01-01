@@ -118,6 +118,12 @@ export const SETTINGS = {
         doc: 'The wasm bytes of the modules running regions are in, past which those gone'
             + ' longest without running are let go (0: no ceiling); the core sets a ceiling'
             + ' only where `crossTailCalls` is off, the iOS path below.' },
+    // JavaScriptCore reserves room for machine code once, and a function it had none for is
+    // interpreted for good, slower than the program's own code by this interpreter.
+    codeRoom: { kind: 'host', value: Infinity,
+        doc: 'The wasm bytes, held or let go of and not yet collected, that the engine has room'
+            + ' to compile. From half of them on code is to be the hotter before it is'
+            + ' translated the less is left: 4 times at three quarters, 25 at nine tenths.' },
     // A menu and a level's load reach code the level's frames never run again,
     // and outside the iOS ceiling nothing let it go: a module not entered over this
     // much of the runtime's work is let go to the store (`evictCold`).
@@ -139,6 +145,15 @@ export const SETTINGS = {
             + ' without running go until there is, and where none is left it is taken past the'
             + ' bound (`overdraw`, which the host counts and says; `overdrawnBytes` in the'
             + ' diagnostics).' },
+    // The engine's room for code is all runtimes' of the browser's process.
+    codeCount: { kind: 'host',
+        value: /** @type {{ take(bytes: number): void, give(bytes: number): void,
+            wanted(): number } | null} */ (null),
+        shown: 'none',
+        doc: 'Where a host counts what its runtimes had compiled together, for `codeRoom`:'
+            + ' `{ take(bytes), give(bytes), wanted() }`. A module is taken as it is made and given'
+            + ' back as it is collected; `wanted`: how many times as hot as usual code is to be'
+            + ' before it is translated. Without it, once.' },
     // The keeping's code is one whatever runtimes run it: paid once, by it.
     sharedCharge: { kind: 'host',
         value: /** @type {{ take(bytes: number): boolean, give(bytes: number): void } | null} */
@@ -442,8 +457,8 @@ export const SETTINGS = {
     hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },
-    // The slice sampler sees only where budgets run out, and a stub reached
-    // through such exits alone never appears there.
+    // A stub reached through such exits alone is no jump of the interpreter's, which counts it
+    // in no other way.
     missThreshold: { kind: 'test', value: 256,
         doc: 'Untranslated exits to one address before it is a candidate.' },
     maxQueued: { kind: 'test', value: 8192,
@@ -497,10 +512,10 @@ export const SETTINGS = {
             + ' followed).' },
     // Short at first: a call's first callees are the few seen by then, and until the rest came
     // in a loop of virtual calls ran at half its speed.
-    reformWait: { kind: 'test', value: 2 ** 16, shown: '2^16',
-        doc: 'Translated instructions from a region\'s first forming again for its calls to the'
-            + ' next, four times as many from each to the one after; its calls due meanwhile are'
-            + ' formed in together (0: each as it is due).' },
+    reformWait: { kind: 'test', value: 2 ** 24, shown: '2^24',
+        doc: 'Translated instructions from a region\'s publication to its one forming again for'
+            + ' its calls, those due meanwhile formed in together (0: each as it is due, however'
+            + ' often).' },
     // `PREDICT_AFTER` in relink.js.
     predictAfter: { kind: 'test', value: 48,
         doc: 'Samples of an indirect call before its callees are looked at.' },
@@ -617,10 +632,14 @@ export const DEFAULTS = valuesOf(SETTINGS);
 /* It interprets a function until it is hot: 800 of a translator's first called took 4.2 ms and 3.8
  * the second time (WebKitGTK 2.52.6), where V8 compiled them in 193 (node 24).
  */
+/* On ARM64 it takes 336 MB of machine code at the most, all of a process's. A byte of wasm made is
+ * 2.6 of them (Doom 3 on x64), so this leaves some 150 MB to our JavaScript and to what is not
+ * counted here (`roadmap/jsc-made.md`).
+ */
 /** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number,
- *     firstCallBytes?: number }>} */
+ *     firstCallBytes?: number, codeRoom?: number }>} */
 const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
-    firstCallBytes: Infinity } };
+    firstCallBytes: Infinity, codeRoom: 75 << 20 } };
 
 /** What only the emitter in JavaScript does, or the thread that runs the program with it: by
  * setting, the values that ask for it.

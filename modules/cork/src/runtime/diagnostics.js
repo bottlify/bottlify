@@ -305,6 +305,9 @@ export function createDiagnostics(state){
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
         evictedRegions: 0, crossingsGone: 0,
+        // Regions that left their module, by why (`made-log.js`'s `Death`).
+        /** @type {Record<string, number>} */
+        regionsGone: {},
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
         chargeRefused: 0, overdrawnBytes: 0,
@@ -1026,6 +1029,7 @@ export function createDiagnostics(state){
             // and when each one's module came to be held; and what modules came and went.
             regionPace: lookAtPace(),
             moduleFlow: rt.moduleFlow(),
+            regionsGone: { ...counts.regionsGone },
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && blocks && profiled
                 ? { blockCounts: blocks, topBlocks: topBlocks(blocks, profiled),
                     // Each region's guest bytes, blocks and whether it was batched as a

@@ -51,8 +51,8 @@ export const WasmExit = Object.freeze({
     TRAP: 5,
     /** A store into translated code retired: `exitValue` and `exitSize` are where. */
     CODE_WRITE: 6,
-    /** A jump's target reached the hot threshold or a power of two past it: eip is the
-     * target, `exitValue` its count. */
+    /** A jump's target was counted hot: eip is the target, `exitValue` its count where it is to be
+     * translated, 0 where it waits (`hot_starts.rs`). */
     HOT: 7,
     /** A jump's target has an entry in the hash: eip is the target. */
     ENTRY: 8,
@@ -80,8 +80,12 @@ export const Turn = Object.freeze({ TRANSLATED: 0, ALL: 8, LAST: 16, RETIRED: 24
     TURNS: 32 });
 /** Where an instruction asked about lies, and what it is (`instructionBy`). */
 const INSTRUCTION_AT = TURN_AT + 48;
+/** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
+ * eleven a place, 4,096 places). */
+const HOT_STARTS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
+const HOT_STARTS_BYTES = 11 * 4096;
 /** Where in the area an instance keeps what is its own. */
-export const TIER_OWN_AT = INSTRUCTION_AT + INSTRUCTION_BYTES;
+export const TIER_OWN_AT = HOT_STARTS_AT + HOT_STARTS_BYTES;
 /** Bytes the tier keeps past the tables. */
 export const WASM_INTERPRETER_AREA = TIER_OWN_AT + OWN_BYTES;
 /** The transcendentals the module imports: the host's, as the JavaScript
@@ -252,6 +256,8 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     let readInstruction;
     /** @type {((budget: number) => number) | null} */
     let enter = null;
+    /** The instance's answers of hot starts, null before it is made. @type {any} */
+    let hot = null;
     const shared = typeof SharedArrayBuffer === 'function'
         && memory.buffer instanceof SharedArrayBuffer;
     const build = buildOf(layout);
@@ -318,6 +324,9 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             exports.configureLowHash(place(lowHash));
             ({ exitHigh } = exports);
         }
+        // The one in C, the reference of the tests, decides nothing of starts.
+        exports.configureHot?.(place(area + HOT_STARTS_AT));
+        hot = exports;
         exports.configureFloat(place(layout.x87), place(layout.x87Top), place(layout.x87Empty),
             place(layout.x87Control), place(layout.x87Status), place(layout.xmm),
             place(layout.mxcsr));
@@ -392,6 +401,21 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
         },
         instructionsRead: ()=>view.getUint32(index + 8, true),
         hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
+        hotStarts: {
+            still(address){
+                hot ?? instantiate();
+                return hot.stillHot(address) !== 0;
+            },
+            // Before the first run nothing has waited.
+            entered: address=>void hot?.hotEntered(address),
+            next: ()=>void hot?.hotSlice(),
+            forget: ()=>void hot?.hotForget(),
+            heldBack: ()=>hot?.hotHeldBack() ?? 0,
+            room(used, room){
+                hot ?? instantiate();
+                return hot.hotRoom(used, room);
+            },
+        },
         starts,
         startIndex: ()=>view.getUint32(index, true),
         setStartIndex(value){

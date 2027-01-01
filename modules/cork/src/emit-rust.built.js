@@ -8,7 +8,7 @@
 // changing the sources, never edit this file.
 
 /** The SHA-256 of the sources these modules were built from. */
-export const SOURCE_SHA256 = '52e06210defa1ebadbcd610a135abad4b1f85f1a55befbbba0e93f595cc277ed';
+export const SOURCE_SHA256 = '01ad538211ab9ceaefae7624e1ebf275fa72f3231a984433ad955df6b55732aa';
 
 /** The compiler that built them. */
 export const COMPILER = 'rustc 1.100.1 (20ddd0171 2026-11-25)';
