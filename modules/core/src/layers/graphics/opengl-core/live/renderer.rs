@@ -9,7 +9,9 @@
 //! The sink consumes each packet synchronously and never retains a pointer across a call.
 #![no_std]
 #![allow(non_upper_case_globals, dead_code)]
+extern crate alloc;
 include!("slots.rs");
+mod heap;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }

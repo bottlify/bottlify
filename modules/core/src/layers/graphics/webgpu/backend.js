@@ -2064,10 +2064,15 @@ export function createBackend(options){
             profiler.phaseEnd('uploads');
 
             profiler.phaseBegin('submit');
+            const cutAt = typeof replaying === 'number' ? replayed.timeOf(replaying) : 0;
             if (!disposed)
             {
                 uploads.seal();
                 uploads.ask();
+                if (presenting !== null)
+                {
+                    onScreen?.finishing?.(encoder, presenting, cutAt);
+                }
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
                 const list = carried && carriedFirst ? twiceCarriedList
                     : carried || carriedFirst ? carriedList : oneList;
@@ -2113,7 +2118,6 @@ export function createBackend(options){
             // would otherwise count as a frame its recording has not
             // reached, and hand back a backing a later frame's draws
             // still read. Cuts are replayed in the order they are made.
-            const cutAt = typeof replaying === 'number' ? replayed.timeOf(replaying) : 0;
             if (typeof replaying === 'number')
             {
                 replayed.submitted(replaying, presenting !== null);

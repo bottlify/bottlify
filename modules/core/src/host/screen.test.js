@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canFullscreen, exitFullscreen, fullscreenElement, keepScreenAwake, requestFullscreen,
-    watchFullscreen } from './screen.js';
+import { canFullscreen, exitFullscreen, fullscreenElement, keepScreenAwake, measureRefresh,
+    requestFullscreen, watchFullscreen } from './screen.js';
 
 /** A page: its listeners, its visibility, and an element in fullscreen by some name. */
 function page(){
@@ -200,4 +200,37 @@ test('a grant that arrives after the run let go is handed straight back', async(
     await settle();
     assert.equal(lock.granted.every(sentinel=>sentinel.released), true);
     assert.equal(awake.held(), false);
+});
+
+test('a display\'s refresh is measured by the page\'s animation frames, some of them missed', ()=>{
+    for (const hz of [30, 60, 120, 144])
+    {
+        /** @type {((at: number) => void)[]} */
+        const asked = [];
+        /** @type {number[]} */
+        const told = [];
+        measureRefresh({ requestAnimationFrame: take=>asked.push(take) }, ms=>told.push(ms));
+        // Two of three are missed, as by a page busy with a start.
+        for (let k = 0; asked.length > 0; k += k % 3 === 0 ? 1 : 2)
+        {
+            /** @type {any} */ (asked.shift())(k * 1000 / hz);
+        }
+        assert.equal(told.length, 1);
+        assert.ok(Math.abs(told[0] - 1000 / hz) < 0.001, `${told[0]} at ${hz}`);
+    }
+});
+
+test('a page that is hidden meanwhile, or has no animation frames, tells of none', ()=>{
+    const told = ()=>assert.fail('told');
+    /** @type {((at: number) => void)[]} */
+    const asked = [];
+    /** @type {number[]} */
+    const gone = [];
+    const stop = measureRefresh({ requestAnimationFrame: take=>asked.push(take),
+        cancelAnimationFrame: id=>gone.push(id) }, told);
+    asked[0](0);
+    stop();
+    assert.deepEqual(gone, [2]);
+    measureRefresh({}, told)();
+    measureRefresh(null, told)();
 });

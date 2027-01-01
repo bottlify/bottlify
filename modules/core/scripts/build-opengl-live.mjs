@@ -7,9 +7,12 @@
 /** Build the independent graphics worker used by game.mjs --rust-gl. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, openSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ownLibrary } from '../../../tools/lib/rust-wasm.mjs';
 import { withSharedMemoryImport } from '../../cork/src/wasm/shared-import.js';
@@ -100,8 +103,14 @@ const objects = readFileSync(join(root, 'queries.rs'));
 const sampler = readFileSync(join(root, 'sampler.rs'));
 const texture = readFileSync(join(root, 'texture.rs'));
 const assembly = readFileSync(join(root, 'assembly.rs'));
-const glsl = ['glsl.rs', 'glsl_syntax.rs', 'glsl_wgsl.rs', 'glsl_compute.rs']
-    .map(name=>[name, readFileSync(join(root, name))]);
+/** The language of shaders, a folder of its own beside the renderer. */
+const LANGUAGE = 'shader-language';
+const beside = join(root, '..', LANGUAGE);
+const glsl = [...['heap.rs', 'glsl.rs', 'glsl_syntax.rs', 'glsl_wgsl.rs', 'glsl_compute.rs']
+    .map(name=>[name, readFileSync(join(root, name))]),
+...(existsSync(beside) ? readdirSync(beside, { recursive: true }) : []).map(String)
+    .filter(name=>name.endsWith('.rs')).sort()
+    .map(name=>[join(LANGUAGE, name), readFileSync(join(beside, name))])];
 const digest =
     createHash('sha256').update(buffer).update(instances).update(vao).update(client).update(
         matrices)
@@ -110,7 +119,7 @@ const digest =
         .update(polygon).update(framebuffer).update(sampler).update(sync).update(debug).update(
             objects)
         .update(texture).update(assembly).update(immediate).update(encoder).update(server)
-        .update(glsl[0][1]).update(glsl[1][1]).update(glsl[2][1]).update(glsl[3][1])
+        .update(Buffer.concat(glsl.map(([, text])=>/** @type {Buffer} */ (text))))
         .update(shader).update(source).update(table).update(indexed)
         .update(readFileSync(import.meta.filename)).digest('hex');
 try
@@ -163,7 +172,8 @@ try
         writeFileSync(join(dir, 'assembly.rs'), assembly);
         for (const [file, contents] of glsl)
         {
-            writeFileSync(join(dir, file), contents);
+            mkdirSync(dirname(join(dir, String(file))), { recursive: true });
+            writeFileSync(join(dir, String(file)), contents);
         }
         writeFileSync(join(dir, 'slots.rs'), table);
         writeFileSync(join(dir, 'indexed.rs'), indexed);
