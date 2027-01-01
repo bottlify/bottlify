@@ -347,8 +347,10 @@ export function createMessageQueue(options = {}){
      *
      * `known` is the keyboard as far as the thread has it: down as of its messages, the
      * toggle as last read. A key that is otherwise by now moved elsewhere (`catchUp`).
+     * `packet` is the lParam of the last VK_PACKET press it took.
      *
-     * @type {Map<any, { table: Uint8Array, known: Uint8Array }>}
+     * @type {Map<any, { table: Uint8Array, known: Uint8Array,
+     *     packet: number | undefined }>}
      */
     const synced = new Map();
     /** A key as it is now, in the table's bits. @param {number} vk */
@@ -390,7 +392,8 @@ export function createMessageQueue(options = {}){
         let state = synced.get(thread);
         if (!state)
         {
-            state = { table: keysBefore(thread), known: keysBefore(thread) };
+            state = { table: keysBefore(thread), known: keysBefore(thread),
+                packet: undefined };
             synced.set(thread, state);
         }
         return state;
@@ -447,7 +450,7 @@ export function createMessageQueue(options = {}){
         if ((entry.wParam & 0xffff) === VK_PACKET
             && (entry.message === WM_KEYDOWN || entry.message === WM_SYSKEYDOWN))
         {
-            packets.set(thread, (entry.lParam ?? 0) >>> 0);
+            syncedOf(thread).packet = (entry.lParam ?? 0) >>> 0;
         }
         const change = inputChange(entry.message, entry.wParam);
         if (change === 0)
@@ -604,8 +607,6 @@ export function createMessageQueue(options = {}){
      * @type {{ character: number, lParam: number }[]}
      */
     const composed = [];
-    /** The last VK_PACKET press each thread took, by the lParam it came with. @type {Map<any, number>} */
-    const packets = new Map();
     const COMPOSED_LIMIT = 16;
 
     /**
@@ -692,7 +693,6 @@ export function createMessageQueue(options = {}){
             return;
         }
         synced.delete(id);
-        packets.delete(id);
         looks.delete(id);
         quits.delete(id);
         for (let at = pending.length - 1; at >= 0; at--)
@@ -1332,7 +1332,7 @@ export function createMessageQueue(options = {}){
          * @returns {number | null}
          */
         takeComposed(lParam, vk = 0){
-            const press = vk === VK_PACKET ? packets.get(running()) ?? lParam : lParam;
+            const press = vk === VK_PACKET ? synced.get(running())?.packet ?? lParam : lParam;
             const at = composed.findIndex(entry=>entry.lParam === (press >>> 0));
             if (at === -1)
             {

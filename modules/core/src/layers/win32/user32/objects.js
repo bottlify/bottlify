@@ -1787,8 +1787,10 @@ export function createObjectFunctions(options){
         const system = menuOf(target.systemMenu ?? 0);
         const inSystem = system && findItem(system, command, 0);
         if (inSystem || (target.style & WS_SYSMENU) !== 0
+            // cold: once a key with an accelerator
             && SYSTEM_MENU_ITEMS.some(item=>item.id !== 0 && item.id === command))
         {
+            // cold: once a key with an accelerator
             await (inSystem && grayed(inSystem) ? 0
                 : tell(WM_SYSCOMMAND, command, FROM_ACCELERATOR));
             return 1;
@@ -1796,9 +1798,12 @@ export function createObjectFunctions(options){
         const bar = (target.style & WS_CHILD) === 0 ? menuOf(target.menu) : null;
         if (bar && findItem(bar, command, 0))
         {
+            // cold: once a key with an accelerator
             await tell(WM_INITMENU, bar.handle, 0);
+            // cold: once a key with an accelerator
             const at = bar.items.findIndex((/** @type {any} */ item)=>
                 menuOf(item.submenu) && findItem(menuOf(item.submenu), command, 0));
+            // cold: once a key with an accelerator
             await (at < 0 ? 0 : tell(WM_INITMENUPOPUP, bar.items[at].submenu, at));
             // Told that its menu is about to be used, the program may have changed it.
             const found = live(target.hwnd) ? findItem(bar, command, 0) : null;
@@ -1808,6 +1813,7 @@ export function createObjectFunctions(options){
                 return 1;
             }
         }
+        // cold: once a key with an accelerator
         await tell(WM_COMMAND, FROM_ACCELERATOR | command, 0);
         return 1;
     };

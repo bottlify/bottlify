@@ -134,6 +134,7 @@ export function createForming(state){
     let gathering = false;
     const gathered = ()=>{
         gathering = false;
+        // cold: once a batch that waited
         rt.workerClosed || runtimeApi?.translatePending().catch(()=>{});
     };
     /**
