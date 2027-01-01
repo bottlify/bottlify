@@ -14267,6 +14267,71 @@ test('direct and worker GL read an attached mip slice and clear selected or all 
     }
 });
 
+test('a rectangle is a texture of one level of its own target, in JS, direct and worker GL',
+    async t=>{
+        t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+        const answers = [];
+        for (const { call, bytes, fake } of await libraries(t))
+        {
+            const [rectangle, flat, from, to] = [0x84f5, GL.TEXTURE_2D, 0x2000, 0x3000];
+            const said = [];
+            const say = (...what)=>said.push([...what, call('glGetError')]);
+            const word = (name, ...args)=>{
+                call(name, ...args, 512);
+                return new Int32Array(bytes.buffer, bytes.byteOffset + 512, 1)[0];
+            };
+            bytes.set([3, 0, 0, 0], from);
+            call('glBindTexture', rectangle, 5);
+            call('glBindTexture', flat, 6);
+            say('bound', word('glGetIntegerv', 0x84f6), word('glGetIntegerv', 0x8069));
+            call('glBindTexture', flat, 5);
+            say('bound to another target');
+            for (const key of [GL.TEXTURE_MIN_FILTER, GL.TEXTURE_MAG_FILTER, GL.TEXTURE_WRAP_S])
+            {
+                say(key, word('glGetTexParameteriv', rectangle, key));
+            }
+            for (const [key, value] of [[GL.TEXTURE_MIN_FILTER, GL.LINEAR_MIPMAP_LINEAR],
+                [GL.TEXTURE_WRAP_T, GL.REPEAT], [GL.TEXTURE_MIN_FILTER, GL.NEAREST],
+                [0x813c, 1], [0x813c, 0]])
+            {
+                call('glTexParameteri', rectangle, key, value);
+                say('set', key, value);
+            }
+            bytes.fill(7, from, from + 7 * 5 * 4);
+            const give = (level, side)=>call('glTexImage2D', rectangle, level, GL.RGBA, side, 5,
+                0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            give(0, 7);
+            say('given');
+            give(1, 3);
+            say('a second level');
+            bytes.fill(9, from, from + 2 * 2 * 4);
+            call('glTexSubImage2D', rectangle, 0, 1, 1, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            say('in part');
+            say('size', word('glGetTexLevelParameteriv', rectangle, 0, 0x1000),
+                word('glGetTexLevelParameteriv', rectangle, 0, 0x1001),
+                word('glGetTexLevelParameteriv', flat, 0, 0x1000));
+            call('glGenFramebuffers', 1, 0x40);
+            call('glBindFramebuffer', GL.FRAMEBUFFER, 1);
+            call('glFramebufferTexture2D', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, flat, 5, 0);
+            say('attached as another');
+            call('glFramebufferTexture2D', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, rectangle, 5, 0);
+            say('attached', call('glCheckFramebufferStatus', GL.FRAMEBUFFER));
+            call('glBindFramebuffer', GL.FRAMEBUFFER, 0);
+            if (!fake || fake.of('writeTexture').length)
+            {
+                await call('glGetTexImage', rectangle, 0, GL.RGBA, GL.UNSIGNED_BYTE, to);
+                say('held', ...bytes.subarray(to + 28, to + 40));
+            }
+            answers.push(said);
+            fake && assert.deepEqual(fake.errors, []);
+            // And one level of it on the device.
+            fake && assert.equal(fake.of('createTexture').find(({ descriptor })=>
+                descriptor.size[0] === 7).descriptor.mipLevelCount, 1);
+        }
+        assert.deepEqual(answers[1], answers[0], 'direct');
+        assert.deepEqual(answers[2], answers[0], 'worker');
+    });
+
 test('levels given apart are one storage once a draw samples them, and hold what each was given',
     async t=>{
         t.mock.method(globalThis, 'fetch', async()=>new Response(''));

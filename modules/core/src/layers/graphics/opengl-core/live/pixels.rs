@@ -1316,7 +1316,7 @@ pub unsafe extern "C" fn read_blocks(
         let unit = unit_at(s[UNIT] as usize);
         match object {
             0x8c1a | 0x9009 => (texture::volume_id(s, object).unwrap(), 0, 1),
-            0xde1 => (s[unit] as usize, 0, 1),
+            0xde1 | 0x84f5 => (texture::flat(s, object).unwrap(), 0, 1),
             0x8515..=0x851a => (s[unit + 1] as usize, object - 0x8515, 1),
             _ => {
                 fail(s, 0x502);
@@ -1429,7 +1429,7 @@ pub unsafe extern "C" fn read_texture(
         match object {
             0x806f | 0x8c1a | 0x9009 => (texture::volume_id(s, object).unwrap(), 0, false),
             0xde0 => (texture::bound_line(s), 0, false),
-            0xde1 => (s[unit] as usize, 0, false),
+            0xde1 | 0x84f5 => (texture::flat(s, object).unwrap(), 0, false),
             0x8515..=0x851a => (s[unit + 1] as usize, object - 0x8515, false),
             _ => {
                 fail(s, 0x500);

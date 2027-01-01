@@ -37,8 +37,8 @@ const UNBOUND: [u32; 6] = [0, 0, 0, 0, 0x88b8, 0x8229];
 const BUFFERS: usize = IMAGES + IMAGE_UNITS * UNBOUND.len();
 const BUFFER_FLAGS: usize = BUFFERS + 16;
 const MS_BINDINGS: usize = BUFFER_FLAGS + 2;
-const MS_FLAGS: usize = MS_BINDINGS + 2 * 16;
-pub const END: usize = MS_FLAGS + 4;
+const MS_FLAGS: usize = MS_BINDINGS + 3 * 16; // rectangles go last
+pub const END: usize = MS_FLAGS + 6;
 pub fn orphan(s: &State, id: usize) -> bool {
     word(s, SAMPLERS + id) & HELD != 0
 }
@@ -61,8 +61,11 @@ pub const BUFFER_SLOT: usize = 6;
 pub const BUFFER_ALIGNMENT: i32 = 4;
 const MS: u32 = 10 << 28;
 const MS_ARRAY: u32 = 11 << 28;
+const RECTANGLE: u32 = 12 << 28;
 pub const MS_SLOT: usize = 7;
-const KINDS: [u32; 9] = [TWO, SIX, ONE, THREE, ARRAY, CUBE_ARRAY, BUFFER, MS, MS_ARRAY];
+pub const RECTANGLE_SLOT: usize = 9;
+const KINDS: [u32; 10] =
+    [TWO, SIX, ONE, THREE, ARRAY, CUBE_ARRAY, BUFFER, MS, MS_ARRAY, RECTANGLE];
 
 pub const TARGET_COUNT: usize = KINDS.len();
 
@@ -307,7 +310,23 @@ fn page(i: usize) -> usize {
 
 fn initial_flags(kind: u32) -> u32 {
     // Buffer and multisample textures report NEAREST for both filters.
-    if matches!(kind, BUFFER | MS | MS_ARRAY) { kind } else { kind | DEFAULT }
+    match kind {
+        BUFFER | MS | MS_ARRAY => kind,
+        // One level, held to its edge: linear both ways.
+        RECTANGLE => kind | 1 | 2 | (2 << 4) | (2 << 7) | (2 << 10),
+        _ => kind | DEFAULT,
+    }
+}
+
+/// A texture read by its texels' own coordinates, of one level (ARB_texture_rectangle).
+pub fn rectangle(s: &State, id: usize) -> bool {
+    kind(s, id) == RECTANGLE
+}
+
+/// The texture of one flat image the unit made active has at a target, cube maps apart.
+pub(super) fn flat(s: &State, t: u32) -> Option<usize> {
+    let k = target(t).filter(|&k| k == 0 || k == RECTANGLE_SLOT)?;
+    Some(s[binding(s[UNIT] as usize, k)] as usize)
 }
 
 pub fn is_buffer(s: &State, id: usize) -> bool {
@@ -342,6 +361,7 @@ pub fn slot(s: &State, id: usize) -> usize {
         BUFFER => BUFFER_SLOT,
         MS => MS_SLOT,
         MS_ARRAY => MS_SLOT + 1,
+        RECTANGLE => RECTANGLE_SLOT,
         _ => 0,
     }
 }
@@ -416,6 +436,7 @@ fn target(t: u32) -> Option<usize> {
         0x8c2a => Some(BUFFER_SLOT),
         0x9100 => Some(MS_SLOT),
         0x9102 => Some(MS_SLOT + 1),
+        0x84f5 => Some(RECTANGLE_SLOT),
         0xde1 => Some(0),
         0x8513 => Some(1),
         _ => None,
@@ -423,7 +444,7 @@ fn target(t: u32) -> Option<usize> {
 }
 pub fn default_id(k: usize) -> u32 {
     [0, CUBE, LINE, VOLUME, VOLUME + 1, VOLUME + 2, BUFFER_DEFAULT,
-        BUFFER_DEFAULT + 1, BUFFER_DEFAULT + 2][k] as u32
+        BUFFER_DEFAULT + 1, BUFFER_DEFAULT + 2, BUFFER_DEFAULT + 3][k] as u32
 }
 
 fn find(s: &State, n: u32) -> Option<usize> {
@@ -1030,6 +1051,14 @@ unsafe fn apply_parameter(
     if matches!(kind(s, id), BUFFER | MS | MS_ARRAY) { return fail(s, 0x500); }
     let x = values[0];
     let v = x as u32;
+    if rectangle(s, id) {
+        let level = key == 0x813c && x != 0.;
+        if level || match key {
+            0x2801 => !matches!(v, 0x2600 | 0x2601),
+            0x2802 | 0x2803 | 0x8072 => matches!(v, 0x2901 | 0x8370),
+            _ => false,
+        } { return fail(s, if level { 0x502 } else { 0x500 }); }
+    }
     let old = word(s, flags(id));
     let new = match key {
         0x2800..=0x2803 | 0x8072 => match sampling(old, key, x) {
@@ -1186,7 +1215,7 @@ fn query_target(s: &mut State, target_id: u32, named: bool, level: bool) -> Opti
             Some((s[at] as usize, 0))
         }
         0xde0 => Some((bound_line(s), 0)),
-        0xde1 => Some((s[unit] as usize, 0)),
+        0xde1 | 0x84f5 => Some((flat(s, target_id).unwrap(), 0)),
         0x8513 if !level => Some((s[unit + 1] as usize, 0)),
         0x8515..=0x851a if level => Some((s[unit + 1] as usize, (target_id - 0x8515) as usize)),
         _ => {
@@ -1615,7 +1644,7 @@ pub(super) unsafe fn define_cube(s: &mut State, id: usize, mask: u16) -> bool {
 // Layered targets share the name table but have independent bindings, default
 // objects and proxy levels. The last page already includes the default objects.
 pub fn layered(s: &State, id: usize) -> bool {
-    if id >= VOLUME { return id != BUFFER_DEFAULT; }
+    if id >= VOLUME { return !matches!(kind(s, id), BUFFER | RECTANGLE); }
     matches!(kind(s, id), THREE | ARRAY | CUBE_ARRAY | MS | MS_ARRAY)
 }
 

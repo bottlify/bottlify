@@ -1283,17 +1283,18 @@ mod lists {
         let update = matches!(op, 1008 | 1021);
         let n = if op == 1001 { 8 } else { 9 };
         let target = p[0];
-        if !update && matches!(target, 0x8064 | 0x851b) {
+        if !update && matches!(target, 0x8064 | 0x851b | 0x84f7) {
             // Proxy queries execute now, without reading any image.
             return Ok(false);
         }
         let face = match target {
-            0xde1 => 0,
+            0xde1 | 0x84f5 => 0,
             0x8515..=0x851a => (target - 0x8515) as usize,
             _ => return Err(0x500),
         };
         if texture::missing(s, target) { return Err(0x500); }
-        let id = s[unit_at(s[UNIT] as usize) + (target != 0xde1) as usize] as usize;
+        let id = texture::flat(s, target)
+            .unwrap_or_else(|| s[unit_at(s[UNIT] as usize) + 1] as usize);
         let (w, h) = if update { (p[4], p[5]) } else { (p[3], p[4]) };
         if p[1] >= 14 || w > 8192 || h > 8192 || (!update && p[5] != 0) {
             return Err(0x501);
@@ -2049,12 +2050,12 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         }
         1000 | 1001 => {
             if matches!(a, 0xde0 | 0x8063) { return fail(s, 0x500); }
-            s[UNIT_TEX] = s[t + (a != 0xde1) as usize];
+            s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
             send!(if op == 1000 { 8 } else { 9 });
         }
         1008 | 1021 => {
             if a == 0xde0 { return fail(s, 0x500); }
-            s[UNIT_TEX] = s[t + (a != 0xde1) as usize];
+            s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
             if !encoder::validate_update(s, s[UNIT_TEX] as usize, p, op == 1021) { return true; }
             send!(if op==1021 {49} else {19});
         }
@@ -2267,8 +2268,8 @@ pub unsafe extern "C" fn mirror(state: *mut State) {
         s[BOUND + 4 + stack + 4 * (stack > 1) as usize] = matrix::depth(s, stack) as u32;
     }
     // Dense Rust texture slots -> seam/block.js GL_TEXTURE_SLOTS.
-    // The block reserves slots 4 and 6 for rectangle and 1D array.
-    const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10];
+    // The block reserves slot 6 for 1D arrays.
+    const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10, 4];
     for unit in 0..16 {
         for (slot, &word) in SLOTS.iter().enumerate() {
             s[BOUND + 26 + 16 * unit + word] = texture::bound_name(s, unit, slot);

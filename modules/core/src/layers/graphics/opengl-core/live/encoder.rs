@@ -77,7 +77,7 @@ pub struct Encoder {
     // Only the extended packets reference these native draw arguments.
     pub(super) extra: [[u32; 2]; 512],
     // PROXY_TEXTURE_2D and PROXY_TEXTURE_CUBE_MAP only describe levels.
-    proxies: [[[u32; 4]; 14]; 3],
+    proxies: [[[u32; 4]; 14]; 4],
 }
 
 // A standalone encoder uses its inline table without any allocation.
@@ -451,7 +451,7 @@ pub unsafe extern "C" fn drawable_image(
     let unit = unit_at(s[UNIT] as usize);
     let id = match target {
         0xde0 => texture::bound_line(s),
-        0xde1 => s[unit] as usize,
+        0xde1 | 0x84f5 => texture::flat(s, target).unwrap(),
         0x8515..=0x851a => s[unit+1] as usize,
         _ => { fail(s, 0x500); return; }
     };
@@ -522,13 +522,14 @@ pub unsafe extern "C" fn image(
     } else {
         (d[2], d[3], d[4], 0, 0)
     };
-    let proxy = !update && matches!(target, 0x8063 | 0x8064 | 0x851b);
+    let proxy = !update && matches!(target, 0x8063 | 0x8064 | 0x851b | 0x84f7);
     let line = matches!(target, 0xde0 | 0x8063);
-    let cube = !line && target != 0xde1;
+    let cube = !line && !matches!(target, 0xde1 | 0x84f5 | 0x84f7);
     if !proxy && cube && !(0x8515..=0x851a).contains(&target) {
         return fail(s, 0x500);
     }
-    if level >= 14 || (w | h) > i32::MAX as u32 || (!update && d[5] > u32::from(!compressed)) {
+    let single = texture::rectangle(s, id) || target == 0x84f7;
+    if level >= 14 || (single && level != 0) || (w | h) > i32::MAX as u32 || (!update && d[5] > u32::from(!compressed)) {
         return fail(s, 0x501);
     }
     if (line || proxy) && !update && !compressed && LEGACY_LEVELS.binary_search(&fmt).is_err()
@@ -676,7 +677,7 @@ pub unsafe extern "C" fn image(
             defined: 0,
             format,
             internal: fmt,
-            levels: if separate { 1 } else { 1 + w.max(h).ilog2() },
+            levels: if separate || single { 1 } else { 1 + w.max(h).ilog2() },
             grown: false,
         };
         if !separate { (*image_slot(s, plan, id)) = t; }
@@ -796,7 +797,7 @@ pub unsafe extern "C" fn copy_named(
 
 pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: bool) {
     let (id, face) = match p[0] {
-        0xde1 => (s[unit] as usize, 0),
+        0xde1 | 0x84f5 => (texture::flat(s, p[0]).unwrap(), 0),
         0x8515..=0x851a => (s[unit + 1] as usize, p[0] - 0x8515),
         _ => { fail(s, 0x500); return; }
     };
@@ -946,7 +947,7 @@ unsafe fn blit(
 }
 
 fn proxy_slot(target: u32) -> usize {
-    match target { 0x8063 => 2, 0x851b => 1, _ => 0 }
+    match target { 0x8063 => 2, 0x851b => 1, 0x84f7 => 3, _ => 0 }
 }
 
 pub(super) unsafe fn proxy_level(s: &State, target: u32, level: u32) -> [u32; 4] {
@@ -1156,7 +1157,7 @@ unsafe fn texture_storage(s: &mut State, named: bool, dimensions: u32, target: u
     if !texture::checked(s) { return; }
     let plan = s[buffer::PLAN] as *mut Encoder;
     if plan.is_null() { fail(s, 0x505); return; }
-    let proxy = !named && matches!(target, 0x8063 | 0x8064 | 0x851b);
+    let proxy = !named && matches!(target, 0x8063 | 0x8064 | 0x851b | 0x84f7);
     let (id, cube) = if named {
         let Some(id) = texture::live(s, target) else { fail(s, 0x502); return; };
         if texture::is_buffer(s, id) || texture::layered(s, id)
@@ -1169,13 +1170,15 @@ unsafe fn texture_storage(s: &mut State, named: bool, dimensions: u32, target: u
         match (dimensions, target) {
             (1, 0xde0 | 0x8063) => (texture::bound_line(s), false),
             (2, 0xde1 | 0x8064) => (s[unit] as usize, false),
+            (2, 0x84f5 | 0x84f7) => (texture::flat(s, 0x84f5).unwrap(), false),
             (2, 0x8513 | 0x851b) => (s[unit + 1] as usize, true),
             _ => { fail(s, 0x500); return; }
         }
     };
     if STORAGE_FORMATS.binary_search(&internal).is_err() { fail(s, 0x500); return; }
     if levels as i32 <= 0 || w as i32 <= 0 || h as i32 <= 0 { fail(s, 0x501); return; }
-    if levels > w.max(h).ilog2() + 1 { fail(s, 0x502); return; }
+    let single = texture::rectangle(s, id);
+    if levels > if single { 1 } else { w.max(h).ilog2() + 1 } { fail(s, 0x502); return; }
     let fits = w <= 8192 && h <= 8192 && (!cube || w == h);
     if proxy {
         let images = &mut (*plan).proxies[proxy_slot(target)];
@@ -1264,7 +1267,7 @@ pub unsafe extern "C" fn named_sub_image(
 pub(super) unsafe fn validate_update(s: &mut State, id: usize, p: &[u32], compressed: bool) -> bool {
     if s[buffer::PLAN] == 0 { return true; }
     let face = match p[0] {
-        0xde0 | 0xde1 => 0,
+        0xde0 | 0xde1 | 0x84f5 => 0,
         0x8515..=0x851a => (p[0] - 0x8515) as usize,
         _ => { fail(s, 0x500); return false; }
     };
