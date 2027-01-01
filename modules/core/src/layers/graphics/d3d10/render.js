@@ -2240,6 +2240,8 @@ export function createRenderer(services){
         return data ? { data, bytesPerRow } : null;
     };
 
+    /** A box of a level as a level of its own, for `texelsForGpu`. @type {LevelGeometry} */
+    const PART = { offset: 0, rowPitch: 0, depthPitch: 0, width: 0, height: 0, depth: 0, rows: 0 };
     /**
      * Sends a subresource's host bytes to the GPU: all of them, or the box a
      * program wrote -- the rest of a level the GPU drew into is newer on the
@@ -2317,7 +2319,9 @@ export function createRenderer(services){
         let texels;
         let area = { x: 0, y: 0, z: 0, width: geometry.width, height: geometry.height,
             depth: geometry.depth };
-        if (box && !whole && (!layout.storage.conversion || layout.storage.blocks))
+        const conversion = layout.storage.blocks ? null : layout.storage.conversion;
+        // Blocks made into texels go up by the level: a box of theirs is no box of blocks.
+        if (box && !whole && (!conversion || programTexelBytes(conversion) > 0))
         {
             const region = blocksOf(layout, geometry, box);
             const edge = layout.blockEdge;
@@ -2340,8 +2344,14 @@ export function createRenderer(services){
                         (z * region.rows + row) * region.rowBytes);
                 }
             }
-            texels = { data: layout.opaque ? withoutAlpha(data) : data,
-                bytesPerRow: region.rowBytes };
+            PART.width = area.width;
+            PART.height = area.height;
+            PART.depth = area.depth;
+            PART.rowPitch = region.rowBytes;
+            PART.depthPitch = region.rowBytes * region.rows;
+            texels = conversion ? texelsForGpu(layout, PART, data)
+                : { data: layout.opaque ? withoutAlpha(data) : data,
+                    bytesPerRow: region.rowBytes };
         }
         else
         {

@@ -13,14 +13,18 @@
  * is in its row, and told to the allocator before anyone asks it of the block.
  */
 
-import { BLOCK, BUSY, GIVEN, HEAP_OF, KINDS, LEAST, LIVE, MOST, PLACE_BYTES, ROOM, ROW_BYTES,
-    SETS, SET_BYTES, SHELF_BYTES, SHELVES, SIZE_SHIFT, STATE, WAYS, placesOf, rowOf }
-    from './long-blocks-guest.js';
+import { BLOCK, BUSY, GIVEN, HEAP_OF, KINDS, KINDS_OF_SIXTEEN, LEAST, LIVE, MOST, PLACE_BYTES,
+    ROOM, ROW_BYTES, SETS, SET_BYTES, SHELF_BYTES, SHELVES, SIZE_SHIFT, STATE, WAYS, kindOf,
+    placesOf, rowOf } from './long-blocks-guest.js';
 
-/** What the rows take: a thousand blocks, four to a set. */
+/** What the rows take: four thousand blocks, four to a set. */
 export const ROWS_BYTES = SETS * SET_BYTES;
 /** A block no call took off its shelf for so long is the arena's again. */
 const UNTOUCHED_MS = 10_000;
+/** A kind asked of the host so many times since a rest is asked for on, and so many more blocks of
+ * the size are laid on its shelf with the one it gets. */
+const ASKED_ON = 4;
+const LAID_WITH = 8;
 /** Every place of a heap's shelves, from its control block. */
 const PLACES = placesOfShelves();
 
@@ -31,7 +35,8 @@ const PLACES = placesOfShelves();
 
 /**
  * @param {{ allocator: { block: (address: number) => Block | null,
- *     free: (address: number) => boolean },
+ *     free: (address: number) => boolean,
+ *     allocate: (bytes: number, heap: number) => number },
  *     memory: { readU32: (address: number) => number,
  *     writeU32: (address: number, value: number) => void,
  *     compareExchangeU32?: (address: number, expected: number, value: number) => number },
@@ -47,7 +52,9 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
      * @type {Map<number, Uint32Array>} */
     const stood = new Map();
     let looked = now();
-    const counts = { placed: 0, forgotten: 0, takenDown: 0 };
+    const counts = { placed: 0, forgotten: 0, takenDown: 0, laidAhead: 0 };
+    /** How many times the host was asked for each kind since a rest. */
+    const asked = new Uint32Array(KINDS);
     const reader = { u32: memory.readU32 };
 
     /** Changes a word no other thread changed meanwhile. @param {number} at
@@ -145,6 +152,26 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
         return true;
     };
 
+    /** A new block laid on a free place of a shelf: false where there is no room for it.
+     * @param {number} heap @param {number} at @param {number} bytes */
+    const lay = (heap, at, bytes)=>{
+        const address = allocator.allocate(bytes, heap);
+        const row = address === 0 ? 0 : rowFor(address);
+        if (row === 0 || !change(at, 0, BUSY))
+        {
+            address !== 0 && allocator.free(address);
+            return false;
+        }
+        const room = allocator.block(address)?.capacity ?? 0;
+        memory.writeU32(row + ROOM, room);
+        memory.writeU32(row + HEAP_OF, heap);
+        change(row + BLOCK, 0, address);
+        memory.writeU32(at + 4, room);
+        change(at, BUSY, row);
+        counts.laidAhead++;
+        return true;
+    };
+
     /** Where the rows end, and where the next with a block is from one on, or there. */
     const end = ()=>(rows === 0 ? 0 : rows + ROWS_BYTES);
     /** @param {number} from */
@@ -208,6 +235,25 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
             counts.placed++;
         },
 
+        /** A heap's program asked the host for so many bytes: where it does so over and over, the
+         * next of the kind wait on the shelf. @param {number} heap @param {number} bytes */
+        layAhead(heap, bytes){
+            const kind = rows === 0 || bytes <= LEAST ? KINDS : kindOf(bytes);
+            if (kind >= KINDS_OF_SIXTEEN || ++asked[kind] < ASKED_ON)
+            {
+                return;
+            }
+            const shelf = heap + SHELVES + kind * SHELF_BYTES;
+            for (let place = 0; place < LAID_WITH; place++)
+            {
+                const at = shelf + place * PLACE_BYTES;
+                if (memory.readU32(at) === 0 && !lay(heap, at, bytes))
+                {
+                    return;
+                }
+            }
+        },
+
         /** A block as the allocator has it, by what the guest made of it: null for one it freed,
          * undefined for one with no row. @param {number} address */
         block(address){
@@ -259,6 +305,7 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
                 return;
             }
             looked = at;
+            asked.fill(0);
             for (const heap of heaps()) // cold: once in ten seconds
             {
                 // cold: once a heap

@@ -813,6 +813,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
                     if (address !== 0 && ready && heaps.has(owner))
                     {
                         long.placed(owner, address, bytes);
+                        long.layAhead(owner, bytes);
                     }
                     return address;
                 },

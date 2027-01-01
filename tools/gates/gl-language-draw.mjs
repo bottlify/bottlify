@@ -486,8 +486,8 @@ function bindRows({ gl, texels }, { sampler, internal, mips, made, tall }){
     }
     tall || gl.glTexSubImage2D(TEX.TEXTURE_1D_ARRAY, 0, 1, 2, 3, 1, GL.RGBA, GL.UNSIGNED_BYTE,
         given(3, 61));
-    // A row of the window a layer. Into sRGB the JavaScript writes it encoded once more.
-    tall || made || internal === GL.RGBA8 && gl.glCopyTexSubImage2D(target, 0, 4, 1, 2, 2, 3, 2);
+    // A row of the window a layer.
+    tall || gl.glCopyTexSubImage2D(target, 0, 4, 1, 2, 2, 3, 2);
     made && gl.glGenerateMipmap(target);
     gl.glActiveTextureARB(GL.TEXTURE0);
     return ()=>gl.glDeleteTextures([own]);

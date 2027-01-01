@@ -344,6 +344,8 @@ export function inJavaScript(can){
             await device.idle();
             return { shown, drawn: drawn() };
         },
+        /** What was called so far to the GPU, not waited for. */
+        flush: ()=>device.Flush(),
         /** The frame handed to the GPU, and what it drew. */
         async frame(){
             device.Flush();
@@ -502,6 +504,9 @@ export function inRust(can){
         async present(number){
             await drawing.present(number);
             return { shown, drawn: drawn() };
+        },
+        flush(){
+            drawing.finish();
         },
         async frame(){
             await drawing.finish();

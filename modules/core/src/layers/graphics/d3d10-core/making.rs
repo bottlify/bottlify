@@ -101,7 +101,6 @@ pub struct Pipelines {
     made: BTreeMap<Vec<u32>, Result<Pipeline, String>>,
     /// Those not ready: most never are here for long.
     stands: BTreeMap<Number, Stand>,
-    waiting: usize,
     key: Vec<u32>,
 }
 
@@ -246,17 +245,16 @@ impl Pipelines {
         let number = frame.numbers.take();
         compile_pipeline(number, words);
         self.stands.insert(number, Stand::Asked(false));
-        self.waiting += 1;
         number
     }
-    pub fn waits(&self) -> bool {
-        self.waiting > 0
+    /// Whether one is not there yet.
+    pub fn asked(&self, number: Number) -> bool {
+        matches!(self.stands.get(&number), Some(Stand::Asked(_)))
     }
     pub fn refused(&self, number: Number) -> bool {
         matches!(self.stands.get(&number), Some(Stand::Refused))
     }
     pub fn compiled(&mut self, number: Number, made: bool, frame: &mut Frame) {
-        self.waiting -= 1;
         match self.stands.remove(&number) {
             Some(Stand::Asked(true)) => frame.leave(Kind::Pipeline, number),
             _ if !made => {

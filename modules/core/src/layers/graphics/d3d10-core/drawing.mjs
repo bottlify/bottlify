@@ -142,9 +142,6 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
     };
     /** @param {number} number */
     const landed = number=>until(()=>core.lands(number));
-    /** A call the core made, or makes once what it reads has landed: nothing is called till then.
-     * @param {number} from @param {() => boolean} call @returns {Promise<void> | undefined} */
-    const once = (from, call)=>(call() ? undefined : landed(from).then(()=>void call()));
     return {
         /**
          * An object by the program's number, of its description: words, and a text or a program
@@ -220,14 +217,12 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * @param {readonly number[]} at @param {number} from @param {number} of
          * @param {Box | null} box */
         copy(to, into, at, from, of, box){
-            return once(from, ()=>{
-                const room = core.room(10) >>> 2;
-                new Uint32Array(core.memory.buffer).set([...at, ...boxWords(box)], room);
-                return core.copy(to, into, from, of);
-            });
+            const room = core.room(10) >>> 2;
+            new Uint32Array(core.memory.buffer).set([...at, ...boxWords(box)], room);
+            core.copy(to, into, from, of);
         },
         /** @param {number} to @param {number} from */
-        copyAll: (to, from)=>once(from, ()=>core.copy_all(to, from)),
+        copyAll: (to, from)=>core.copy_all(to, from),
         /** @param {number} view */
         mips: view=>core.make_levels(view),
         /** @param {number} to @param {number} into @param {number} from @param {number} of
@@ -253,8 +248,8 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             }
         },
         /**
-         * The frame is whole. Nothing is played before it has gone, which a pipeline still being
-         * made delays.
+         * The frame is whole: what is called from here on is of the next. Until all that are have
+         * gone, which a pipeline still being made delays.
          *
          * @returns {Promise<void> | undefined}
          */

@@ -454,11 +454,14 @@ export function createDevice(services, s, f, wasm, holder){
     function layerView(image, level, face, deep = false){
         ({ image, level, layer: face } = stored(image, level, face));
         const one = deep && image.format === depthFormat;
-        return image.attachments[(one ? 4096 : 0)+face*16+level] ??= image.gpu.createView({
-            dimension: '2d', aspect: one ? 'depth-only' : 'all', baseMipLevel: level,
+        // Of a volume a pass takes the level, and the slice beside it (`spot`).
+        const at = image.solid ? level : (one ? 4096 : 0)+face*16+level;
+        return image.attachments[at] ??= image.gpu.createView({
+            dimension: image.solid ? '3d' : '2d', aspect: one ? 'depth-only' : 'all',
+            baseMipLevel: level,
             mipLevelCount: 1, format: image.format && image.format !== depthFormat
                 ? drawnAs(image.format) : undefined,
-            baseArrayLayer: face, arrayLayerCount: 1 });
+            baseArrayLayer: image.solid ? 0 : face, arrayLayerCount: 1 });
     }
     /** @param {any} width @param {any} height */
     function resize(width, height){
@@ -1219,8 +1222,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     let frameGroup = null;
     /** @param {any} w @param {number} i @param {any} face @param {any} readSource */
     function copy(w, i, face, readSource){
-        let t = imageOf(w[i]);
-        let level = w[i+1];
+        let t = imageOf(w[i]), level = w[i+1];
         ({ image: t, level, layer: face } = stored(t, level, face));
         note(t);
         if (readSource)
@@ -1232,9 +1234,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             [w[i+4], w[i+5]]);
             return;
         }
-        // A 3D attachment selects its slice on the pass, arrays on the view.
-        const view = t.solid ? (t.attachments[level] ??= t.gpu.createView({ dimension: '3d',
-            baseMipLevel: level, mipLevelCount: 1 })) : layerView(t, level, face);
+        const view = layerView(t, level, face);
         const slice = t.solid ? face : undefined;
         if (copyTarget !== view || destination.depthSlice !== slice)
         {
@@ -1266,9 +1266,11 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             buffer: { hasDynamicOffset: true, minBindingSize: 16 } };
         const loads = { ...reads, texture: { sampleType: 'unfilterable-float' } };
         const colours = [reads, { binding: 1, visibility: 2, sampler: {} }, where];
-        // By how it reads, as `framebuffer.rs` has it, and last of texels one to one.
+        // By how it reads, as `framebuffer.rs` has it: the last are of texels one to one and of a
+        // volume.
         transfers = { module, ways: new Map(), layouts: [colours, colours, [loads, where],
-            [loads, where], [loads, where], [reads]].map(entries=>
+            [loads, where], [loads, where], [reads], [{ ...loads, texture: { viewDimension: '3d',
+                sampleType: 'unfilterable-float' } }, where]].map(entries=>
             gpu.createBindGroupLayout({ entries })),
         samplers: [gpu.createSampler(), gpu.createSampler({
             minFilter: 'linear', magFilter: 'linear' })],
@@ -1285,7 +1287,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             pipeline = gpu.createRenderPipeline({
                 layout: gpu.createPipelineLayout({ bindGroupLayouts: [layouts[how]] }),
                 vertex: { module, entryPoint: how === 5 ? 'rectangle' : 'v' },
-                fragment: { module, entryPoint: 'ppdumc'[how], constants: { solid },
+                fragment: { module, entryPoint: 'ppdumcx'[how], constants: { solid },
                     targets: how === 2 ? [] : [{ format }] },
                 depthStencil: how === 2 ? { format, depthWriteEnabled: true,
                     depthCompare: 'always' } : undefined });
@@ -1299,7 +1301,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         depthLoadOp: 'load', depthStoreOp: 'store', stencilLoadOp: 'load',
         stencilStoreOp: 'store' } };
     /** @param {any} w @param {number} i @param {number} how  0 nearest, 1 linear, 2 a depth,
-     *     3 texel by texel, 4 the mean of four */
+     *     3 texel by texel, 4 the mean of four, 6 of eight in a volume */
     function transfer(w, i, how){
         const deep = how === 2;
         end('a copy');
@@ -1308,13 +1310,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const src = w[i] ? imageView(w[i], ends, deep)
             : deep ? deepen(reader).depthRead : reader.surface.view;
         const dst = w[i+1] ? imageView(w[i+1], ends) : deep ? depthView : surface.view;
+        destination.depthSlice = w[i+1] && spot.image.solid ? spot.layer : undefined;
         ends.forEach(note);
         let entries = transferGroups.get(src);
-        if (!entries)
-        {
-            entries = [];
-            transferGroups.set(src, entries);
-        }
+        entries || transferGroups.set(src, entries = []);
         const group = entries[how] ??= gpu.createBindGroup({ layout: transfers.layouts[how],
             entries: [
                 { binding: 0, resource: src },
@@ -1322,7 +1321,6 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 { binding: 2, resource: { buffer: transfers.params, size: 16 } },
             ] });
         queue.writeBuffer(transfers.params, transferOffset, w.buffer, (i+6)*4, 16);
-        destination.depthSlice = undefined;
         /** @type {any} */ (deep ? deepPass.depthStencilAttachment : destination).view = dst;
         const into = commands().beginRenderPass(deep ? deepPass : blitPass);
         const word = w[i+10];

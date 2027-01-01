@@ -34,16 +34,17 @@ export const SIZE_SHIFT = 2;
 /** A block's row is one of this many together, which its page says. */
 export const WAYS = 4;
 export const SET_BYTES = 64;
-export const SETS = 256;
+export const SETS = 1024;
 
 /** A heap's shelves, a kind of size after another from here in its control block: a quarter of a
  * doubling each, of so many places, a place a row and the room of its block. */
 export const SHELVES = 0x8040;
-export const SHELF_BYTES = 32;
+export const SHELF_BYTES = 128;
 export const PLACE_BYTES = 8;
 export const KINDS = 33;
-/** The kinds to 64 KB have four places, those to 256 KB two and the rest one: what a heap's
- * shelves hold at most is some ten megabytes. */
+/** The kinds to 16 KB have sixteen places, those to 64 KB four, to 256 KB two and the rest one:
+ * what a heap's shelves hold at most is some eleven megabytes. */
+export const KINDS_OF_SIXTEEN = 8;
 const KINDS_OF_FOUR = 16;
 const KINDS_OF_TWO = 24;
 /** A place being filled or emptied: no row's address. */
@@ -108,7 +109,7 @@ export function kindOf(bytes){
  * @returns {u32}
  */
 export function placesOf(kind){
-    return kind < KINDS_OF_FOUR ? 4 : kind < KINDS_OF_TWO ? 2 : 1;
+    return kind < KINDS_OF_SIXTEEN ? 16 : kind < KINDS_OF_FOUR ? 4 : kind < KINDS_OF_TWO ? 2 : 1;
 }
 
 /**

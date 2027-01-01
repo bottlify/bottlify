@@ -2192,7 +2192,8 @@ pub unsafe fn rows_image(s: &mut State, p: &[u32], update: bool) -> bool {
     true
 }
 
-/// glGenerateMipmap of an array: each layer's levels from the one before.
+/// glGenerateMipmap of an array or a volume: each layer's levels from the one before, and a
+/// volume's slices from two of its.
 pub unsafe fn array_mipmap(s: &mut State, id: usize) -> bool {
     let mut d = read(s, id);
     let [_, _, base, max] = d.levels;
@@ -2200,35 +2201,38 @@ pub unsafe fn array_mipmap(s: &mut State, id: usize) -> bool {
     if first as f64 != base || first >= d.volumes.len() { return true; }
     let [w, h, layers, fmt] = d.volumes[first].map(u32::from);
     if w == 0 { return true; }
-    if is_solid(s, id) {
-        glsl::lose("the levels of a 3D texture are not made (glGenerateMipmap)");
-        return true;
-    }
+    let solid = is_solid(s, id);
     let kept = texels::stored(fmt);
     if block_bytes(fmt) != 0 || depth_or_stencil(fmt) || texels::whole_numbers(kept) || !texels::drawn(kept) {
         return fail(s, 0x502);
     }
     let most = if d.immutable != 0 { d.immutable as u32 - 1 } else { d.volumes.len() as u32 - 1 };
-    let last = (max as u32).min(first as u32 + w.max(h).ilog2()).min(most);
-    let size = |level: u32| [(w >> (level - first as u32)).max(1), (h >> (level - first as u32)).max(1)];
+    let most_side = w.max(h).max(if solid { layers } else { 1 });
+    let last = (max as u32).min(first as u32 + most_side.ilog2()).min(most);
+    let size = |level: u32| {
+        let by = level - first as u32;
+        [(w >> by).max(1), (h >> by).max(1), if solid { (layers >> by).max(1) } else { layers }]
+    };
     if d.immutable == 0 && last > first as u32 {
         for level in first as u32 + 1..=last {
-            let [w, h] = size(level);
+            let [w, h, layers] = size(level);
             d.volumes[level as usize] = [w, h, layers, fmt].map(|v| v as u16);
             release_blocks(core::mem::take(&mut d.blocks[level as usize]));
-            allocate_volume(volume_key(id, level), fmt, w, h, layers, false);
+            allocate_volume(volume_key(id, level), fmt, w, h, layers, solid);
         }
         d.gathered = 0;
         if !save(s, id, d) { return true; }
         *field(s, revision(id)) = serial(s);
     }
     framebuffer::invalidate(s);
-    let how = if texels::filtered(kept) { 1 } else { framebuffer::AVERAGED };
+    let how = if solid { framebuffer::AVERAGED_DEEP } else if texels::filtered(kept) { 1 }
+        else { framebuffer::AVERAGED };
     for level in first as u32 + 1..=last {
-        let [w, h] = size(level);
+        let [w, h, layers] = size(level);
         for layer in 0..layers {
-            framebuffer::transfer(s, volume_key(id, level - 1) | layer << 20, volume_key(id, level) | layer << 20,
-                [0, 0, w, h], [1. / w as f32, 1. / h as f32, 0., 0.], how);
+            let (from, z) = if solid { (0, 2. * layer as f32) } else { (layer, 0.) };
+            framebuffer::transfer(s, volume_key(id, level - 1) | from << 20, volume_key(id, level) | layer << 20,
+                [0, 0, w, h], [1. / w as f32, 1. / h as f32, z, 0.], how);
         }
     }
     true

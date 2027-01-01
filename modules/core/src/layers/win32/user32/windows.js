@@ -1048,6 +1048,8 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           Where the pointer is. Absent in a build with no input, and then
  *           the answer is the origin.
  * @property {(listener: (x: number, y: number) => void) => void} [whenCursorMoves]
+ * @property {(listener: () => void) => void} [whenTurns]  Called as each turn of the run
+ *           begins.
  *           Tells the listener where the pointer is, now and at every move, for the
  *           guest's own GetCursorPos (`user-words.js`).
  * @property {boolean | string[]} [userWords]  Which calls answer from words in the guest.
