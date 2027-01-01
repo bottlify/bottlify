@@ -256,6 +256,7 @@ export function rolesOf(list, name = ''){
         const role = roleOf(param);
         roles.push(role === 'narrow' && /[a-z]\w*W$/.test(name) ? 'wide' : role, ...Array(wordsOf(param) - 1).fill('number'));
     }
+    /** @type {number[]} */
     const outs = wideOuts(list);
     outs.forEach(at=>{
         roles[at] = 'out';
