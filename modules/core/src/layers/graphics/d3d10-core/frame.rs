@@ -21,6 +21,7 @@ const INDEX: u32 = 0x10;
 const VERTEX: u32 = 0x20;
 const UNIFORM: u32 = 0x40;
 const STORAGE: u32 = 0x80;
+const INDIRECT: u32 = 0x100;
 
 /// D3D10_CLEAR_FLAG.
 const CLEAR_DEPTH: u32 = 1;
@@ -82,7 +83,7 @@ struct Open {
 #[derive(Default)]
 struct Told {
     pipeline: Number,
-    groups: [(Number, Vec<u32>); 2],
+    groups: [(Number, Vec<u32>); 3],
     vertices: [(Number, u32); 8],
     indices: Option<(Number, IndexFormat, u32)>,
     viewport: Option<[u32; 6]>,
@@ -278,12 +279,15 @@ impl Frame {
         self.now.commands.image_to_buffer(from, buffer, rows, size);
     }
     /// A compute stage run over so many groups, after what was drawn.
-    pub fn compute(&mut self, pipeline: Number, group: Number, groups: u32) {
+    /// `bound`: each of its groups, and the offsets in it.
+    pub fn compute(&mut self, pipeline: Number, bound: &[(Number, &[u32])], groups: u32) {
         self.close();
         self.of_pipeline(pipeline, |commands| {
             commands.compute_pass();
             commands.pipeline(pipeline);
-            commands.group(0, group, &[]);
+            for (slot, (group, offsets)) in bound.iter().enumerate() {
+                commands.group(slot as u32, *group, offsets);
+            }
             commands.dispatch([groups, 1, 1]);
             commands.end();
         });
@@ -652,4 +656,8 @@ impl Whole {
 /// What every buffer but a constant one may be: a draw reads a stream as storage too.
 pub fn any_usage() -> u32 {
     VERTEX | INDEX | UNIFORM | STORAGE | COPY_SRC | COPY_DST
+}
+/// The same, and the counts of a draw the GPU makes itself.
+pub fn counts_usage() -> u32 {
+    any_usage() | INDIRECT
 }

@@ -1036,6 +1036,8 @@ pub(super) const PIXELS: u32 = 512;
 pub(super) const COPY_PIXELS: u32 = 1024;
 /// No draw at all: a compute program's.
 pub(super) const COMPUTES: u32 = 2048;
+/// Of them, the vertices of a draw transform feedback captures.
+pub(super) const CAPTURES: u32 = 4096;
 
 pub(super) fn pixel_plan(s: &mut State) {
     prepare_fragment(s);

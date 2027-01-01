@@ -7,6 +7,7 @@
 //! What a program has bound and set, as one value: a command list begins from a fresh one, and the
 //! one before is put back whole.
 use crate::bindings::Bound;
+use crate::objects::SLOTS_OUT;
 use alloc::vec::Vec;
 
 pub const SLOTS: usize = 32;
@@ -29,7 +30,7 @@ pub struct Viewport {
 pub struct Setting {
     pub vertex: Bound,
     pub pixel: Bound,
-    pub geometry: u32,
+    pub geometry: Bound,
     pub layout: u32,
     pub blending: u32,
     pub depth: u32,
@@ -45,6 +46,8 @@ pub struct Setting {
     pub factor: [f32; 4],
     pub sample_mask: u32,
     pub stencil: u32,
+    /// The buffers vertices are streamed out into.
+    pub outs: [u32; SLOTS_OUT],
     pub viewports: Vec<Viewport>,
     pub scissors: Vec<[i32; 4]>,
 }
@@ -53,7 +56,7 @@ impl Default for Setting {
         Self {
             vertex: Bound::default(),
             pixel: Bound::default(),
-            geometry: 0,
+            geometry: Bound::default(),
             layout: 0,
             blending: 0,
             depth: 0,
@@ -69,22 +72,28 @@ impl Default for Setting {
             factor: [1.0; 4],
             sample_mask: u32::MAX,
             stencil: 0,
+            outs: [0; SLOTS_OUT],
             viewports: Vec::new(),
             scissors: Vec::new(),
         }
     }
 }
 impl Setting {
+    /// What the vertex, the pixel or the geometry stage is bound.
+    pub fn stage(&mut self, at: usize) -> &mut Bound {
+        [&mut self.vertex, &mut self.pixel, &mut self.geometry].into_iter().nth(at).unwrap()
+    }
     /// Every place an object is bound at.
     fn places(&mut self) -> impl Iterator<Item = &mut u32> {
         fn stage(bound: &mut Bound) -> impl Iterator<Item = &mut u32> {
             bound.constants.iter_mut().chain(&mut bound.views).chain(&mut bound.samplers)
                 .chain([&mut bound.program])
         }
-        stage(&mut self.vertex).chain(stage(&mut self.pixel))
+        stage(&mut self.vertex).chain(stage(&mut self.pixel)).chain(stage(&mut self.geometry))
             .chain(self.streams.iter_mut().map(|one| &mut one.buffer))
             .chain(&mut self.targets)
-            .chain([&mut self.geometry, &mut self.layout, &mut self.blending, &mut self.depth,
+            .chain(&mut self.outs)
+            .chain([&mut self.layout, &mut self.blending, &mut self.depth,
                 &mut self.raster, &mut self.indices, &mut self.depth_target])
     }
     pub fn binds(&mut self, number: u32) -> bool {

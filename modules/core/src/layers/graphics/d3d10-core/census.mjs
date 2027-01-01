@@ -156,5 +156,7 @@ export function createCensus(module, options, eleven, drawn){
             methods: both(state.methods, one=>one.state.methods) },
         /** @param {any} object @param {any} what */
         made: (object, what)=>void beside(one=>one.made(object, what)),
+        /** @param {any} shader */
+        streamed: shader=>void beside(one=>one.streamed(shader)),
     };
 }

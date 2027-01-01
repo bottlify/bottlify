@@ -6842,8 +6842,7 @@ test('a shader stores into an image its unit has, and what WebGPU does not show 
             gl.glRectf(-1, -1, 1, 1);
             gl.glFinish();
             assert.equal(gl.glGetError(), 0);
-            const { groups } = fake.of('drawIndexed').at(-1) ?? {};
-            return { lost: lost.slice(), view: groups?.[1]?.descriptor.entries[0].resource };
+            return lost.slice();
         };
         const textures = gl.glGenTextures(2);
         for (const name of textures)
@@ -6859,30 +6858,55 @@ test('a shader stores into an image its unit has, and what WebGPU does not show 
             gl.glBindImageTexture(2, name, level, false, 0, GL.READ_WRITE, format);
         const store = 'imageStore(own, ivec2(0), c);';
         use(store);
-        assert.match(draws().lost.join(), /its unit has no texture/);
+        assert.match(draws().join(), /its unit has no texture/);
         // Its storage is made for sampling: made anew for a store, once.
         bind(textures[1], 1);
         const made = ()=>fake.of('createTexture').length;
         const before = made();
-        assert.deepEqual(draws().lost, []);
+        assert.deepEqual(draws(), []);
         assert.equal(made(), before + 1);
         assert.ok(fake.of('createTexture').at(-1).descriptor.usage & 8);
         assert.equal(fake.of('copyTextureToTexture').length, 2, 'every level is carried');
-        assert.deepEqual(draws().lost, []);
+        assert.deepEqual(draws(), []);
         assert.equal(made(), before + 1);
         bind(textures[1], 5);
-        assert.match(draws().lost.join(), /lacks that level/);
+        assert.match(draws().join(), /lacks that level/);
         bind(textures[1], 0, R32F);
-        assert.match(draws().lost.join(), /kept in another format/);
+        assert.match(draws().join(), /kept in another format/);
         bind(textures[1]);
         use(`${store} c = texture(of, vec2(0.5));`);
         gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
-        assert.match(draws().lost.join(), /drawn into or sampled by the same draw/);
+        assert.match(draws().join(), /drawn into or sampled by the same draw/);
         bind(textures[0]);
-        assert.deepEqual(draws().lost, []);
+        assert.deepEqual(draws(), []);
         use('imageStore(own, ivec2(0), imageLoad(own, ivec2(1)));');
-        assert.match(draws().lost.join(), /rgba8 is both read and written/);
+        assert.match(draws().join(), /rgba8 is both read and written/);
     });
+
+test('a storage block only read is bound to be read, so that two of one buffer may be', async t=>{
+    const { gl, lost, fake } = await glslPair(t);
+    const [buffer] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(0x90d2, buffer);
+    gl.glBufferDataARB(0x90d2, 1024, null, GL.STATIC_DRAW);
+    gl.glBindBufferBase(0x90d2, 0, buffer);
+    gl.glBindBufferBase(0x90d2, 1, buffer);
+    const draws = (/** @type {string} */ body)=>{
+        lost.length = 0;
+        gl.glUseProgram(glslProgram(gl, 'void main(){ gl_Position = gl_Vertex; }', `#version 430
+            layout(std430, binding = 0) buffer Kept { vec4 word[]; };
+            layout(std430, binding = 1) buffer Made { vec4 made[]; }; out vec4 c;
+            void main(){ c = made[1] + word[2]; ${body} }`));
+        gl.glRectf(-1, -1, 1, 1);
+        gl.glFinish();
+        assert.equal(gl.glGetError(), 0);
+        return fake.of('createBindGroupLayout').at(-1).descriptor.entries
+            .sort((a, b)=>a.binding - b.binding).map(one=>one.buffer.type);
+    };
+    assert.deepEqual(draws(''), ['read-only-storage', 'read-only-storage']);
+    assert.deepEqual(lost, []);
+    assert.deepEqual(draws('made[0] = c;'), ['read-only-storage', 'storage']);
+    assert.match(lost.join(), /the same part of a buffer or an image through two bindings/);
+});
 
 test('a sampler has the unit of its layout till it is given another, each of an array the next',
     async t=>{
@@ -7046,6 +7070,47 @@ test('a blend takes the shader\'s second output on a device that has it, and is 
             assert.match(lost.join(), /second output \(GL_SRC1_\*\)/);
         }
     });
+
+test('a query has what transform feedback had room for, and what it was given', async t=>{
+    const { gl, lost, fake } = await glslPair(t);
+    const program = gl.glCreateProgram();
+    const shader = gl.glCreateShader(GL.VERTEX_SHADER);
+    gl.glShaderSource(shader, ['void main(){gl_Position=vec4(1.0);}']);
+    gl.glCompileShader(shader);
+    gl.glAttachShader(program, shader);
+    gl.glTransformFeedbackVaryings(program, ['gl_Position'], GL.INTERLEAVED_ATTRIBS);
+    gl.glLinkProgram(program);
+    gl.glUseProgram(program);
+    const [into] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, into);
+    // Of two triangles and a half.
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 120, 0, GL.STATIC_DRAW);
+    gl.glBindBufferBase(GL.TRANSFORM_FEEDBACK_BUFFER, 0, into);
+    const asked = [0x8c87, 0x8c88];
+    const queries = [...gl.glGenQueries(2)];
+    asked.forEach((target, k)=>gl.glBeginQuery(target, queries[k]));
+    gl.glBeginTransformFeedback(GL.TRIANGLES);
+    gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+    gl.glDrawArrays(GL.TRIANGLE_STRIP, 0, 5);
+    gl.glPauseTransformFeedback();
+    gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+    gl.glResumeTransformFeedback();
+    gl.glEndTransformFeedback();
+    asked.forEach(target=>gl.glEndQuery(target));
+    gl.glFinish();
+    assert.equal(gl.glGetError(), 0);
+    assert.deepEqual(await Promise.all(queries.map(async one=>
+        Number(await gl.glGetQueryObject(one, 0x8866)))), [5, 2]);
+    assert.deepEqual(lost, []);
+    // Each of the two draws there was room in ran once, into the one buffer of its second group.
+    const passes = fake.of('createComputePipeline').map(({ descriptor })=>
+        descriptor.compute.module.descriptor.code).filter(code=>/vmain/.test(code));
+    assert.equal(passes.length, 1);
+    assert.match(passes[0], /var<storage,read_write> words/);
+    assert.equal(fake.of('dispatchWorkgroups').filter(({ pipeline })=>
+        /vmain/.test(pipeline.descriptor.compute.module.descriptor.code)).length, 2);
+    assert.deepEqual(fake.errors, []);
+});
 
 test('a shader reads a 1D texture with its smaller levels, and from another base', async t=>{
     const { gl, lost, fake } = await glslPair(t);

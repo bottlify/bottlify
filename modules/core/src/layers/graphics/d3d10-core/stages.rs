@@ -75,6 +75,7 @@ pub fn compute<'a>(shader: &Shader<'a>) -> Module<'a> {
 }
 
 /// What a geometry shader takes and makes.
+#[derive(Clone)]
 pub struct Geometry {
     /// The vertices of a primitive it takes, and of one it makes: a strip is made a list.
     pub taken: u32,
@@ -504,6 +505,35 @@ fn hand_on(shader: &Shader, inputs: &[Element], registers: u32, name: &str, out:
         {out}[id.x * {count}u + reg] = {name}[reg];
     }}
 ");
+}
+
+/// The vertex stage of a draw of a geometry shader's vertices: each is read whole at its place, in
+/// the third group.
+pub fn drawn<'a>(shader: &Shader<'a>, stream: u32, registers: u32) -> (Shader<'a>, Load) {
+    let mut drawn = Shader::empty();
+    drawn.outputs = shader.outputs.iter().copied().filter(|one| one.stream == stream).collect();
+    drawn.output_registers = registers;
+    declare::read_made(&drawn.ir, registers);
+    let mut text = Text::default();
+    text.add("@group(2) @binding(0) var<storage, read> gsVertices: array<vec4<u32>>;\n");
+    (drawn, Load { text, params: "@builtin(vertex_index) gsVertex: u32", load: Text::default() })
+}
+
+/// The shader a vertex or a domain shader's program is as a geometry shader, to stream out what it
+/// wrote: it passes each primitive on.
+pub fn passed<'a>(shader: Shader<'a>, taken: u32) -> (Shader<'a>, Geometry) {
+    let registers = shader.output_registers.max(1);
+    let mut passes = Shader::empty();
+    passes.inputs = shader.outputs.clone();
+    passes.outputs = shader.outputs;
+    (passes.input_registers, passes.output_registers) = (registers, registers);
+    declare::pass_through(&passes.ir, taken, registers);
+    (passes, passing(taken, registers))
+}
+/// The stage that is.
+pub fn passing(taken: u32, registers: u32) -> Geometry {
+    Geometry { taken, made: taken, most: taken, instances: 1, streams: [0].into(),
+        inputs: registers, outputs: registers }
 }
 
 pub struct Layout<'a> {

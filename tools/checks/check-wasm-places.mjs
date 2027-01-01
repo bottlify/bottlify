@@ -41,7 +41,7 @@ export function modulesOf(name, read){
         return [];
     }
     const text = read().toString('latin1');
-    const found = [...text.matchAll(/MODULE_BASE64 = \[([^\]]*)\]/g)].map(([, list])=>
+    const found = [...text.matchAll(/(?:MODULE_BASE64 = |fromBase64\()\[([^\]]*)\]/g)].map(([, list])=>
         Buffer.from(list.replace(/[^A-Za-z0-9+/=]/g, ''), 'base64'))
         .concat([...text.matchAll(/new Uint8Array\(\[([^\]]*)\]/g)].map(([, list])=>
             Buffer.from(list.split(',').map(Number))));
