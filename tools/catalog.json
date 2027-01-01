@@ -1819,6 +1819,20 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-core-glue.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "The JavaScript about a drawing core in Rust only shrinks: what it decides at each draw is the core's to decide",
+   "command": "node tools/checks/check-core-glue.mjs",
+   "tests": [
+    "tools/checks/check-core-glue.test.js"
+   ],
+   "parts": [
+    "tools/checks/core-glue-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-thread-loads.mjs",
    "category": "checks",
    "kind": "check",

@@ -5078,6 +5078,156 @@ test('Rust consumes refused D3D9 texture writes before the next unreported store
     }
 });
 
+/**
+ * Pictures shown one after another, each in a texture made for it and released once it was drawn
+ * with, and a state block made meanwhile, which holds what is bound. Then the first one's block is
+ * applied and drawn with. Answers what its texture held then.
+ *
+ * @param {string} way @param {number} pool @param {object} [caps]
+ */
+async function heldByBlocks(way, pool, caps = {}){
+    const EDGE = 64, PICTURES = 3;
+    const run = runner(await rig(9, way, { takesSources: true, ...caps }));
+    const stop = serveWhileWaiting(run.on.meanwhile);
+    /** @type {string[]} */
+    let first;
+    try
+    {
+        const { device, vertices, indices } = await device9(run);
+        await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+        await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+        await run.call('SetIndices', ()=>device.SetIndices(indices));
+        const draw = async(/** @type {string} */ name, /** @type {any} */ texture)=>{
+            await run.call('BeginScene', ()=>device.BeginScene());
+            await drawQuad9(run, device, name, texture, 0);
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+        };
+        /** @type {any[]} */
+        const blocks = [], pictures = [];
+        for (let picture = 0; picture < PICTURES; picture++)
+        {
+            const /** @type {any} */ made = {}, /** @type {any} */ kept = {};
+            await run.call('CreateTexture', ()=>device.CreateTexture(EDGE, EDGE, 1,
+                pool === D3DPOOL.DEFAULT ? D3DUSAGE.DYNAMIC : 0, D3DFMT.A8R8G8B8, pool,
+                made), [made]);
+            await fillLevel(run, made.texture, 'picture', 0, picture + 1);
+            await draw('shown', made.texture);
+            await run.call('CreateStateBlock', ()=>device.CreateStateBlock(1, kept), [kept]);
+            await run.call('SetTexture', ()=>device.SetTexture(0, null));
+            await run.call('Release', ()=>made.texture.release());
+            blocks.push(kept.block);
+            pictures.push(made.texture);
+            for (let frame = 0; frame < 3; frame++)
+            {
+                await run.call('Present', ()=>device.Present());
+            }
+        }
+        await run.call('Apply', ()=>blocks[0].Apply());
+        await draw('again', pictures[0]);
+        await run.look('end');
+        await turns(12);
+        const alive = run.on.textures.filter(texture=>!texture.destroyed
+            && (texture.descriptor.size.width ?? texture.descriptor.size[0]) === EDGE);
+        assert.equal(alive.length, PICTURES, 'each block keeps its own');
+        first = heldBy(alive[0]);
+        for (const block of blocks)
+        {
+            await run.call('Release', ()=>block.release());
+        }
+    }
+    finally
+    {
+        stop();
+    }
+    run.on.close();
+    assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+    return first;
+}
+
+test('a texture the program let go of is drawn with again by the state block that holds it',
+    async()=>{
+        for (const pool of [D3DPOOL.MANAGED, D3DPOOL.DEFAULT])
+        {
+            const direct = await heldByBlocks('direct', pool);
+            assert.ok(direct.length > 0, 'the picture was drawn with');
+            for (const inRust of [false, true])
+            {
+                for (const [way, refuses] of /** @type {[string, number][]} */ ([['held', 0],
+                    ['held', 1], ['ring', 0], ['ring', 1]]))
+                {
+                    const drawn = await heldByBlocks(way, pool, { rustTwin: inRust, refuses });
+                    assert.deepEqual(drawn, direct,
+                        `pool ${pool}, ${way}, refuses ${refuses}, Rust ${inRust}`);
+                }
+            }
+        }
+    });
+
+test('a texture of the system\'s memory, which nothing samples, has none of the GPU\'s', async()=>{
+    const EDGE = 64, FRAMES = 6;
+    /** @param {string} way @param {number} pool @param {number} usage @param {object} caps */
+    const played = async(way, pool, usage, caps)=>{
+        const run = runner(await rig(9, way, { takesSources: true, ...caps }));
+        const stop = serveWhileWaiting(run.on.meanwhile);
+        try
+        {
+            const { device, vertices, indices } = await device9(run);
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            const make = async(/** @type {number} */ where, /** @type {number} */ how)=>{
+                /** @type {any} */
+                const made = {};
+                await run.call('CreateTexture', ()=>device.CreateTexture(EDGE, EDGE, 1, how,
+                    D3DFMT.L8, where, made), [made]);
+                return made.texture;
+            };
+            // A movie's: two pictures filled by turns, each copied into the one drawn with.
+            const shown = await make(D3DPOOL.DEFAULT, usage);
+            const filled = [await make(pool, 0), await make(pool, 0)];
+            for (let frame = 0; frame < FRAMES; frame++)
+            {
+                await fillLevel(run, filled[frame % 2], 'picture', 0, frame + 1);
+                // By the ring, as a program's goes: the command names the texture.
+                await run.call('AddDirtyRect', ()=>device.commands(new Uint8Array(Uint32Array.of(
+                    commandSlot('Texture.AddDirtyRect'), 32, 0, 1, 0, 0, EDGE, EDGE).buffer),
+                [filled[frame % 2]]));
+                await run.call('UpdateTexture', ()=>device.UpdateTexture(filled[frame % 2], shown));
+                await run.call('BeginScene', ()=>device.BeginScene());
+                await drawQuad9(run, device, 'shown', shown, 0);
+                await run.call('EndScene', ()=>device.EndScene());
+                await run.call('Present', ()=>device.Present());
+            }
+            await run.look('end');
+        }
+        finally
+        {
+            stop();
+        }
+        await turns(12);
+        const made = run.on.textures.filter(texture=>
+            (texture.descriptor.size.width ?? texture.descriptor.size[0]) === EDGE);
+        const held = made.map(texture=>heldBy(texture).join(' ')).filter(Boolean);
+        run.on.close();
+        assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+        return { made: made.length, held };
+    };
+    for (const usage of [0, D3DUSAGE.DYNAMIC])
+    {
+        const expected = await played('direct', D3DPOOL.SYSTEMMEM, usage, {});
+        assert.deepEqual([expected.made, expected.held.length], [1, 1]);
+        for (const way of ['held', 'ring'])
+        {
+            for (const refuses of [0, 1])
+            {
+                assert.deepEqual(await played(way, D3DPOOL.SYSTEMMEM, usage,
+                    { rustTwin: true, refuses }), expected, `usage ${usage} ${way} ${refuses}`);
+            }
+        }
+    }
+});
+
 test('a refused lend whose page is out on the disk is said to be lost', async()=>{
     for (const way of ['held', 'ring'])
     {

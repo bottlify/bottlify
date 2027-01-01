@@ -20,7 +20,7 @@ import { after } from './resources.mjs';
 /** @param {any} services @param {any} create */
 export function sevenServices(services, create){
     // playedDirect3D7 supplies the memory port after opening its transport.
-    const devices = new Set();
+    const devices = new Set(), open = new Set();
     const bufferWriter = {
         /** @param {any} vb @param {number} at @param {number} n @param {number} flags */
         lockBuffer(vb, at, n, flags){
@@ -38,6 +38,7 @@ export function sevenServices(services, create){
         },
     };
     return { ...services, backend: undefined, bufferWriter,
+        close: ()=>open.forEach(close=>close()),
         /** @param {any} options @param {any} device @param {any} target
          * @param {any} depthOf @param {any} draw */
         attachRust(options, device, target, depthOf, draw, legacy = false){
@@ -45,7 +46,7 @@ export function sevenServices(services, create){
             const settings = { backBufferWidth: target.width, backBufferHeight: target.height,
                 enableAutoDepthStencil: !!depth,
                 autoDepthStencilFormat: depth && (d3dFormatOf(depth.pixelFormat) ?? D3DFMT.D16) };
-            const on = { ...options, backend: services.backend, devices, legacy };
+            const on = { ...options, backend: services.backend, devices, legacy, open };
             attach(on, create, device, settings,
                 (/** @type {any} */ probe, /** @type {any} */ memory)=>
                     surfaces(on, device, target, depthOf, draw, probe, memory));
@@ -259,8 +260,9 @@ function surfaces(on, device, initial, depthOf, draw, probe, memory){
         {
             return null;
         }
-        return probe.readTarget(id, backend, s.width, s.height)
-            .then((/** @type {any} */ image)=>probe.writeTarget(image.data, guest, s.buffer,
+        // cold: a whole picture read back, for which the program waits.
+        return probe.readTarget(id, backend, s.width, s.height, null,
+            (/** @type {Uint8Array} */ pixels)=>probe.writeTarget(pixels, guest, s.buffer,
                 { Width: s.width, Height: s.height, Format: d3dFormatOf(s.pixelFormat) }));
     }
     /** @param {any} s */

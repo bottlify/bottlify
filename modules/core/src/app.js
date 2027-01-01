@@ -4144,9 +4144,10 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
-            if (options.graphics?.rust && drawing?.link)
+            if (options.graphics?.rust !== undefined && drawing?.link)
             {
-                // On the link every process's comes after: said before anything is brought.
+                // On the link every process's comes after: said before anything is brought. `false`
+                // as well, as a worker told nothing draws Direct3D in Rust.
                 drawing.link.link.tell('graphics', 'rust', [options.graphics.rust]);
             }
             // `shows`: the worker has the canvas; else its context, and a device, where the

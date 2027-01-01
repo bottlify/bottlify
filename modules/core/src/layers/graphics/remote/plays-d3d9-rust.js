@@ -44,7 +44,11 @@ export { spentLine };
 
 /** The played device of a root, by its API. @type {Record<string, (services: any) => any>} */
 export const PLAY = {
-    d3d7: services=>playedDirect3D7(sevenServices(services, create)),
+    d3d7: services=>{
+        const own = sevenServices(services, create), played = playedDirect3D7(own);
+        played.root.close = own.close;
+        return played;
+    },
     // cold: one factory per played root.
     d3d8: services=>playedDirect3D(options=>eightRoot(options, create), services),
     // cold: once a root

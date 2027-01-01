@@ -9,7 +9,7 @@ import { D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DUSAGE,
     SIMULTANEOUS_TARGETS } from '../../d3d9/constants.js';
 import { createDirect3D9 } from '../../d3d9/device.js';
 import { playedDirect3D } from '../../remote/direct3d.js';
-import { after, resources } from './resources.mjs';
+import { after, endsWithRoot, resources } from './resources.mjs';
 import { storageReads } from './memory.mjs';
 import { processOnCpu } from './process-vertices.mjs';
 import { stateBlocks } from './state-blocks.mjs';
@@ -99,12 +99,10 @@ export function rustFactory(services, create, notify, replayed = false){
                         return D3DERR_INVALIDCALL;
                     }
                     const { Width, Height } = from.desc;
-                    const capture =
-                        probe.readTarget(store.identify(target), backend, Width, Height);
-                    return capture.then((/** @type {any} */ image)=>{
-                        probe.writeTarget(image.data, guest, into.base, to.desc);
-                        return 0;
-                    });
+                    // cold: a whole picture read back, for which the program waits.
+                    return probe.readTarget(store.identify(target), backend, Width, Height, null,
+                        (/** @type {Uint8Array} */ pixels)=>
+                            probe.writeTarget(pixels, guest, into.base, to.desc)).then(()=>0);
                 };
                 const status = ()=>({ ...counts, ...probe.stats });
                 let screens = new WeakMap();
@@ -144,26 +142,10 @@ export function rustFactory(services, create, notify, replayed = false){
                 device.GetFrontBufferData =
                 (/** @type {number} */ index, /** @type {any} */ into)=>index === 0
                     ? readFront(into, null) : D3DERR_INVALIDCALL;
-                let closed = false;
-                const close = ()=>{
-                    if (!closed)
-                    {
-                        closed = true;
-                        open.delete(close);
-                        store.close();
-                        probe.destroy();
-                    }
-                };
-                open.add(close);
-                const release = device.release;
-                device.release = function(){
-                    const n = release.call(this);
-                    if (this.destroyed)
-                    {
-                        close();
-                    }
-                    return n;
-                };
+                endsWithRoot(device, open, ()=>device.destroyed, ()=>{
+                    store.close();
+                    probe.destroy();
+                });
                 /**
              * @param {number} table @param {number} index @param {any} state @param {any} result
              */
@@ -474,7 +456,7 @@ export function rustFactory(services, create, notify, replayed = false){
                     probe.flush();
                     return gpu.queue.onSubmittedWorkDone();
                 };
-                device.diagnostics = ()=>({ rustD3D9: status() });
+                device.diagnostics = ()=>({ frames: counts.presents, rustD3D9: status() });
             });
         return root;
     }

@@ -99,15 +99,30 @@ What is unlocked of a texture or a surface stays with the host.
 | `shipPending` in `remote/replay.js`, by `boundTextures` | which unlocked textures are lent before a run. Left with old bindings it breaks silently: the worker reads bytes nobody guarded |
 | `drawsFrom`, by `drawnStreams` | which bytes of dynamic buffers a draw reads |
 | `pictures.drew`, at draws, copies and fills | that a lock of a target has to read it back |
+| a lock given before its picture is there (`remote/given-locks.js`, to come), by that same count (`surface.pixelsAsked`) | whether the lock would have waited. Too low, and the program is given old pixels as the new |
+| the same lock, in `make()` of the recording | any call of Direct3D under it asks the GPU sooner: a record the worker reads past `make()` has to ask as well |
 | `noteUndrawable`, `streamBias` | what a draw left out is said of |
 | the references what is bound holds | Release, and a Reset refused while something of the default pool is held |
 
-Direct3D 8's own readers have not been gone through.
+**Direct3D 8 has the same and none of its own** (gone through 2027-01-01, by reading). Its `ringState`
+writes what 9's does but for what 8 has not: samplers of the vertex stage, a declaration and shaders as
+objects, a stream's offset, the scissor; it adds `BaseVertexIndex`, and its shaders are handles. The
+guest's routines keep those words of the block already (`seam/routines/bound.js`, for both). Its
+getters of what is bound (`GetTexture`, `GetStreamSource`, `GetIndices`, `GetVertexShader`,
+`GetPixelShader`) are guest code with the host's behind them, and `shipPending` and `drawsFrom` are one
+code for both. So 8 takes each step with 9.
 
 ## Steps
 
 Each stands alone, is measured by the pair in Call of Duty 4 and Warcraft 3, and can be the last.
 None may lengthen the engine's list of files (`tools/checks/thread-loads-baseline.json`).
+
+**An address is 64 bits wide from the first step**, decided 2027-01-01: the core reads the ring and the
+program's memory itself, so a 64-bit program goes the same way as a 32-bit one and not by a work of
+its own later. What the core takes as an address, in a record it adds and at every read of memory, is
+a `u64` or a place in a window of it; each gate runs at both widths from its first commit. Today the
+core takes 32 bits and a 64-bit program is drawn in JavaScript (`drawnInRust`, `remote/apis.js`). If
+the width costs the 32-bit road anything, the number is shown before the step lands.
 
 0. **What the playing costs** (measured 2026-12-31 on 13b5700, Call of Duty 4 in a fight, 20 s, an
    NVIDIA L4, one run each, JavaScript and Rust): 277 and 299 ms of each second of an engine's thread
@@ -117,7 +132,12 @@ None may lengthen the engine's list of files (`tools/checks/thread-loads-baselin
    in the middle of a frame are still to be counted**, by name.
 1. **The guest's block is the one home of the bindings.** `ringState` writes them no more, and a gate
    holds the block to the engine's device at every draw, `boundTextures` first. Nothing is faster
-   for it; without it nothing after is safe.
+   for it; without it nothing after is safe. **The gate comes first, alone, and changes nothing**: the
+   two agree only as a run has been played to the block's own end. Before it the block is ahead, as the
+   routines have recorded more; after it the crossing call moves the device, and `ringState` writes the
+   difference and would hide a routine that forgot its word. So it compares there, at the end of a whole
+   run, over the seeded programs of both versions and both widths. What it finds is mended in the
+   routines, and then the host's entries that bind write their own words and no others.
 2. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
    goes, and the work of making it.
 3. **Draws over buffers nobody has written since the last draw from them** are not made on the

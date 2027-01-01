@@ -14,7 +14,7 @@ import { D3DERR_INVALIDCALL } from '../d3d9/constants.js';
 import { legacyBlocks } from './live/legacy-blocks.mjs';
 import { bindings } from './live/bindings.mjs';
 import { packets, individual } from './live/packets.mjs';
-import { after, declaration, resources } from './live/resources.mjs';
+import { after, declaration, endsWithRoot, resources } from './live/resources.mjs';
 import { storageReads } from './live/memory.mjs';
 
 /** @type {readonly never[]} */
@@ -23,11 +23,14 @@ const empty = Object.freeze([]);
 /** @param {any} services @param {any} create */
 export function eightRoot(services, create){
     // The COM object keeps the program's handles, never a second GPU backend.
+    /** @type {any} */
     const root = createDirect3D8({ ...services, backend: undefined,
         createSampler: undefined, renderedElsewhere: true });
+    const open = new Set();
     after(root, 'CreateDevice', (/** @type {any} */ p, /** @type {any} */ out)=>{
-        attach(services, create, out.device, p);
+        attach({ ...services, open }, create, out.device, p);
     });
+    root.close = ()=>open.forEach(close=>close());
     return root;
 }
 
@@ -69,7 +72,7 @@ export function attach(services, create, device, p, seven){
     const finishBlocks = legacyBlocks(device, probe, store.identify, set);
     const counts = { records: 0, batches: 0, direct: 0, comUpdates: 0, presents: 0 };
     const status = ()=>({ ...counts, ...probe.stats });
-    device.diagnostics = ()=>({ ['rustD3D' + api]: status() });
+    device.diagnostics = ()=>({ frames: counts.presents, ['rustD3D' + api]: status() });
     device.commands = (/** @type {any} */ bytes, /** @type {readonly any[]} */ refs = empty,
         from = 0, to = bytes.byteLength)=>
     {
@@ -266,18 +269,10 @@ export function attach(services, create, device, p, seven){
         probe.flush();
         return gpu.queue.onSubmittedWorkDone();
     };
-    const release = device.release;
-    let closed = false;
-    device.release = ()=>{
-        const n = release.call(device);
-        if (!closed && (seven ? n === 0 : device.destroyed))
-        {
-            closed = true;
-            store.close();
-            probe.destroy();
-        }
-        return n;
-    };
+    endsWithRoot(device, services.open, left=>(seven ? left === 0 : device.destroyed), ()=>{
+        store.close();
+        probe.destroy();
+    });
 }
 
 /** @param {any} device @param {any} probe @param {any} pipe */

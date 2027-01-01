@@ -5,6 +5,7 @@
  */
 
 import { HANDED } from '../internal/handed.js';
+import { textureBytes } from '../webgpu/ledger.js';
 
 // Hardware-facing part only. Wasm owns format, conversion, sampler and target decisions.
 const formats = [null, 'bgra8unorm', 'rgba8unorm', 'depth24plus-stencil8', 'rg16float',
@@ -104,12 +105,15 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
         const image = { id, width, height, d, gpu: null, view: null, kind, levels, faces,
             gpuLevels, autoGen, mipFilter,
-            usage, pool, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
+            usage, pool, fmt, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
             none: fmt === 1280070990,
             gpuFormat: meta[8], outputUnit: meta[12] ? core.converted_unit(meta[12]) : 0,
             unit: meta[10], block: meta[9], convert: meta[12], refs: 1, lod: 0,
             keys: null, dirty: false, read: 0, pending: new Uint8Array(levels * faces) };
-        if (pool !== 1 || kind === 1 || usage & 3)
+        // One of the system's memory or the scratch pool fills others, from where it lies in the
+        // program's: a command that only names it gives it none of the GPU's. A managed one has
+        // it from its first draw.
+        if (pool === 0 || kind === 1 || usage & 3)
         {
             allocate(image, 0);
         }
@@ -1151,11 +1155,13 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
     }
     /**
-     * A device's images on the GPU by their kind, for a report: how many, how many a command read
-     * in the last sixty submits, and how many have a surface of theirs held.
+     * A device's images on the GPU by their kind, for a report, the heaviest first: how many and
+     * how much, how many a command read in the last sixty submits, how long ago the last of them
+     * was read, and how many have a surface of theirs held.
      */
     function held(){
-        /** @type {Map<string, number[]>} */
+        /** @type {Map<string, { count: number, bytes: number, lately: number, idle: number,
+         *     surfaced: number }>} */
         const kinds = new Map();
         for (const t of [...images.values(), ...surfaces.values()])
         {
@@ -1163,17 +1169,24 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 continue;
             }
-            const kind = `${t.format} ${t.gpu.width}x${t.gpu.height}m${t.gpuLevels - t.base}`
-                + ` pool ${t.pool} usage ${t.usage}`;
-            const counts = kinds.get(kind) ?? [0, 0, 0];
-            counts[0]++;
-            counts[1] += Number(kept - t.read <= 60);
-            counts[2] += Number(t.refs > 1);
-            kinds.set(kind, counts);
+            const { width, height } = t.gpu, levels = t.gpuLevels - t.base;
+            const kind = `${t.format} ${width}x${height}m${levels} of D3DFORMAT ${t.fmt}, pool ${
+                t.pool}, usage ${t.usage}`;
+            const one = kinds.get(kind)
+                ?? { count: 0, bytes: 0, lately: 0, idle: Infinity, surfaced: 0 };
+            const idle = kept - t.read;
+            one.count++;
+            one.bytes += textureBytes({ format: t.format, mipLevelCount: levels,
+                size: extent(t, t.base, 1), dimension: t.kind === 4 ? '3d' : '2d' });
+            one.lately += Number(idle <= 60);
+            one.idle = Math.min(one.idle, idle);
+            one.surfaced += Number(t.refs > 1);
+            kinds.set(kind, one);
         }
-        const most = [...kinds].sort((a, b)=>b[1][0] - a[1][0]).slice(0, 12);
-        return `a device holds ${most.map(([kind, [count, lately, surfaced]])=>
-            `${kind}: ${count}, read lately ${lately}, by a surface ${surfaced}`).join(', ')
+        const heaviest = [...kinds].sort((a, b)=>b[1].bytes - a[1].bytes).slice(0, 16);
+        return `a device holds ${heaviest.map(([kind, one])=>`${kind}: ${one.count} ${
+            (one.bytes / 2 ** 20).toFixed(1)} MB, read lately ${one.lately}, the last ${one.idle
+        } submits ago, by a surface ${one.surfaced}`).join('; ')
             || 'no image'}`;
     }
     function dispose(){
