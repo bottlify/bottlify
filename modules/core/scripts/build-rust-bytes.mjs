@@ -62,6 +62,10 @@ export const PARTS = Object.freeze({
     player: { source: 'layers/audio/dmusic/player-rust/lib.rs',
         target: 'layers/audio/dmusic/player-rust/player.bytes.js', name: 'PLAYER',
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    // Keep stage field offsets distinct and selectors out of static data.
+    glStages: { source: 'layers/graphics/opengl-core/shader-language/stages-rust/lib.rs',
+        target: 'layers/graphics/opengl-core/shader-language/stages-rust/stages.bytes.js', name: 'GL_STAGES',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
