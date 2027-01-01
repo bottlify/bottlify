@@ -7,6 +7,7 @@
 /** Test-only numerical encoding of public compiler data. No context getter builds the input. */
 
 import assert from 'node:assert/strict';
+import { utf8 } from '../../../../system/text.js';
 import { activeAttributes, activeUniforms, counterBuffersOf, glTypeOf } from '../context-glsl.js';
 import { INTERFACE as I } from '../context-interface.js';
 import { TESS, tessellationProgramAnswer } from '../context-tessellation.js';
@@ -220,7 +221,7 @@ export function metadata(api, linked, revision){
         row.fields[1] = cursor;
         row.fields[2] = row.name.length;
         row.fields.forEach((v, k)=>data.setUint32((header + stride * i + k) * 4, v, true));
-        bytes.set(new TextEncoder().encode(row.name), cursor);
+        bytes.set(utf8.encode(row.name), cursor);
         cursor += row.name.length;
     }
     for (const [kind, pairs] of Object.entries(linked.defaults))
