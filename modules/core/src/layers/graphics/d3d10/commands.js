@@ -17,11 +17,15 @@
  */
 
 import { sizedList } from '../internal/sized-list.js';
+import { atRunsEnd } from '../../../system/run-scratch.js';
 import { commandSet } from '../d3d8/commands.js';
 import { ID3D10DEVICE_SLOTS } from './slots.js';
 
 /** The lists `objectsOf` hands on: the device copies one into its slots before it returns. */
 const OBJECTS = /** @type {any[][]} */ ([]);
+atRunsEnd(()=>{
+    OBJECTS.length = 0;
+});
 /**
  * The next `count` objects the record names.
  *
