@@ -61,11 +61,10 @@ export function readsWrapped(context){
 }
 
 /**
- * Pushes whether `width` bytes at the address in `addr` are not all in what the space's run
- * (`flatLayout`) holds now (`runTop`) past its first 64 KiB, which no program has: one compare,
- * a sum past either end being larger than all between. The word is read at the function's
- * entry: it only rises, and one gone stale leaves the access to the interpreter. In long mode
- * the whole address is compared (`windowAddress`), or `addr` where that is all of it.
+ * Pushes whether `width` bytes at `addr` are not all in what the space's run (`flatLayout`) holds
+ * now (`runTop`) past its first 64 KiB, which no program has: a sum past either end is larger than
+ * all between. The word only rises: one gone stale leaves the access to the interpreter. A width
+ * the run cannot hold is asked for apart: what it holds less that had gone below 0.
  *
  * @param {E} e @param {number} width @param {number} [at]  the address's local, one of rsp's
  *     type or `addr`
@@ -86,6 +85,11 @@ export function pastRun(e, width, at = e.width.bits === 64 ? windowLocal(e) : Lo
             b.i64const(width - WIDEST).op(I64.sub);
         }
         b.op(I64.geU);
+        if (width > NULL_RANGE)
+        {
+            b.localGet(e.lazyLocal(ValType.i64, 'runTop')).i64const(width - WIDEST).op(I64.ltU)
+                .op(I32.or);
+        }
         return;
     }
     b.localGet(at).i32const(NULL_RANGE).op(I32.sub);
@@ -95,6 +99,11 @@ export function pastRun(e, width, at = e.width.bits === 64 ? windowLocal(e) : Lo
         b.i32const(width - WIDEST).op(I32.sub);
     }
     b.op(I32.geU);
+    if (width > NULL_RANGE)
+    {
+        b.localGet(e.lazyLocal(ValType.i32, 'runTop')).i32const(width - WIDEST).op(I32.ltU)
+            .op(I32.or);
+    }
 }
 
 /**

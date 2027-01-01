@@ -6366,8 +6366,10 @@ export class RegionEmitter extends Reused {
             reach = Math.max(reach, hi - lo);
         }
         // Through a frame table, within a frame: its first
-        // frame's entry says only whether the next one follows (`streamFrame`).
-        const room = this.frames !== null ? FRAME_REACH : this.layout.ramSize / 4;
+        // frame's entry says only whether the next one follows (`streamFrame`). Flat, a megabyte:
+        // little enough that it is seldom wider than what the run holds, or past its end.
+        const room = this.frames !== null ? FRAME_REACH
+            : Math.min(1 << 20, this.layout.ramSize / 4);
         const many = ranged ? Math.max(streams.turns, Math.min(1 << 16, Math.floor(
             (room - reach) / Math.max(1, widest)))) : streams.turns;
         this.loops++;
