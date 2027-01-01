@@ -22,6 +22,7 @@ use shader_language::shader::Shader;
 use shader_language::versions::Stage;
 use shader_language::wgsl::{self, Memory, Options};
 use shader_language::wgsl_blocks::STORAGE_BINDING;
+use shader_language::wgsl_passes::{vertex_registers, GeometryPass};
 use shader_language::{compile, preprocess::VERSIONS};
 
 #[panic_handler]
@@ -232,11 +233,10 @@ fn told(program: &Program, out: &mut String) -> core::fmt::Result {
 }
 
 fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core::fmt::Result {
-    // The stages of a program with others between them are not written yet.
-    if program.geometry.is_some() || program.tessellated.layout.is_some() {
-        return Ok(());
-    }
-    for stage in [Stage::Vertex, Stage::Fragment, Stage::Compute] {
+    let fields = wgsl::passed(program, flat, sides);
+    let has = |stage| program.stage(stage).is_some();
+    let between = has(Stage::Geometry) || has(Stage::TessEvaluation);
+    for stage in Stage::ALL {
         if program.stage(stage).is_none() {
             continue;
         }
@@ -245,6 +245,8 @@ fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core
             blocks: "glb",
             storage: Memory::Bound(STORAGE_BINDING),
             swizzle: &|_| None,
+            geometry: (stage == Stage::Geometry)
+                .then_some(GeometryPass { fields: &fields, limited: has(Stage::TessEvaluation) }),
             subroutine: &|_| None,
         };
         let made = match wgsl::write(program, stage, &options) {
@@ -254,14 +256,25 @@ fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core
                 continue;
             }
         };
+        if stage == Stage::Vertex && between {
+            for (k, one) in vertex_registers(program).iter().enumerate() {
+                writeln!(out, "register {k} {one}")?;
+            }
+        }
         if stage == Stage::Vertex {
-            for (k, one) in wgsl::passed(program, flat, sides).iter().enumerate() {
+            for (k, one) in fields.iter().enumerate() {
                 writeln!(out, "passed {}i{k}: {} = {}", one.interpolate, one.ty, one.from)?;
             }
         }
-        writeln!(out, "== {}\n{}\n==", stage.name(), made.code)?;
-        for line in &made.initial {
-            writeln!(out, "initial {line}")?;
+        writeln!(out, "== {}\n{}", stage.name(), made.code)?;
+        match &made.entry {
+            Some(entry) => writeln!(out, "\n{entry}\n==")?,
+            None => {
+                writeln!(out, "==")?;
+                for line in &made.initial {
+                    writeln!(out, "initial {line}")?;
+                }
+            }
         }
         if let Some(plan) = &made.plan {
             writeln!(out, "plan {} {:?}", plan.words, plan.draw)?;

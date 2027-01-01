@@ -748,6 +748,11 @@ pub fn active(s: &State) -> Option<&Executable> {
     runs(s).map(|exe| &*exe)
 }
 
+/// Whether the colours of a draw are a program's.
+pub fn gives_colours(s: &State) -> bool {
+    running(s) && active(s).is_none_or(|exe| exe.has(Stage::Fragment))
+}
+
 pub fn running(s: &State) -> bool {
     s[CURRENT] != 0 || bound(s).is_some_and(|one| one.stages.iter().any(Option::is_some))
 }

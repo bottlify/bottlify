@@ -35,6 +35,7 @@ impl Kernel {
             blocks: "glb",
             storage: Memory::Bound(0),
             swizzle: &|_| None,
+            geometry: None,
             subroutine: &|name| exe.implementation(Stage::Compute, name),
         })?;
         if !text.samplers.is_empty() || !text.images.is_empty() {

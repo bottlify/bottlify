@@ -18,8 +18,9 @@ stage of the program written as WGSL. It knows no OpenGL state, no WebGPU and no
 | `gate.rs`, `gate.*.js`, `random.fixture.js`, `corpus.json.gz` | the gate |
 
 `mod.rs` has the entry, `compile`, then `link::link` and `wgsl::write`. A program of any
-stages links. One of a vertex and a fragment stage, of either, or of a compute stage is written; the
-writer does not take the geometry and tessellation stages yet, nor a program that has them.
+stages links, and each stage is written. WGSL has none of those between the vertex and the fragment
+one: a geometry stage is a compute pass, its entry point written too (`wgsl_passes.rs`); those of
+the tessellation stages are not written yet.
 
 **The caller gives the stack.** What walks a shader recurses: `mod.rs` refuses one nested deeper
 than `DEPTH`, and that deep it takes up to 1 MB (`STACK`).

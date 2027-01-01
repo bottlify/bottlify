@@ -44,7 +44,9 @@ const active = new WeakMap();
 const DEPTH_KEY = 1 << 21;
 /** And this: it is compared as it is read. */
 const COMPARE_KEY = 1 << 22;
-/** What a texture is seen as, by its target's number (`texture.rs` binding). */
+/** The numbers a shader reads of one (`texels.rs` numbers), and what it is seen as by its
+ * target's (`texture.rs` binding). */
+const NUMBERS = ['float', 'uint', 'sint'];
 const VIEWS = ['2d', 'cube', '2d', '3d', '2d-array', 'cube-array', '2d', '2d', '2d-array', '2d'];
 /** The frame of commands being made, any context's: an image that is in it has its number
  * (`inFrame`). */
@@ -785,22 +787,24 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         showWhole(t, levels);
         note(t);
     }
-    /** What is sampled where there is no whole texture. @param {string} dimension  a view's */
-    function missing(dimension){
-        if (!incomplete.has(dimension))
+    /** What is sampled where there is no whole texture. @param {string} dimension  a view's
+     * @param {number} [numbers]  by their place in `NUMBERS` */
+    function missing(dimension, numbers = 0){
+        let made = incomplete.get(dimension + numbers);
+        if (!made)
         {
-            // Fragment programs and GLSL sample opaque black on missing images.
+            // Opaque black, of whole numbers nought: what is sampled of a missing image.
             const n = dimension.startsWith('cube') ? 6 : 1;
-            const size = [1, 1, n];
-            const image = gpu.createTexture({ format: colourFormat, size, usage: 6,
+            const image = gpu.createTexture({ size: [1, 1, n], usage: 6,
+                format: [colourFormat, 'rgba8uint', 'rgba8sint'][numbers],
                 dimension: dimension === '3d' ? '3d' : '2d' });
-            const pixels = new Uint32Array(n).fill(0xff000000);
-            const layout = { bytesPerRow: 4, rowsPerImage: 1 };
-            queue.writeTexture({ texture: image }, pixels, layout, size);
-            incomplete.set(dimension, { texture: image, view: image.createView({ dimension }),
-                sampler: gpu.createSampler({}) });
+            const pixels = new Uint32Array(n).fill(numbers ? 0 : 0xff000000);
+            const rows = { bytesPerRow: 4, rowsPerImage: 1 };
+            queue.writeTexture({ texture: image }, pixels, rows, [1, 1, n]);
+            made = { texture: image, view: image.createView({ dimension }) };
+            incomplete.set(dimension + numbers, made);
         }
-        return incomplete.get(dimension);
+        return made;
     }
     /** @type {any} */
     let noDepth = null;
@@ -1010,14 +1014,12 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             hasDynamicOffset: true, minBindingSize: linked.bytes } }];
         for (const { unit, encoded, target: targetHere } of linked.textures)
         {
-            const deep = encoded & DEPTH_KEY;
-            const compared = encoded & COMPARE_KEY;
+            const [sampleType, type] = encoded & COMPARE_KEY ? ['depth', 'comparison']
+                : encoded & DEPTH_KEY ? ['unfilterable-float', 'non-filtering']
+                    : [NUMBERS[encoded >>> 26 & 3], 'filtering'];
             entries.push({ binding: 1+2*unit, visibility: 3,
-                texture: { viewDimension: targetHere,
-                    sampleType: compared ? 'depth' : deep ? 'unfilterable-float' : 'float' } },
-            { binding: 2+2*unit, visibility: 3,
-                sampler: { type: compared ? 'comparison'
-                    : deep ? 'non-filtering' : 'filtering' } });
+                texture: { viewDimension: targetHere, sampleType } },
+            { binding: 2+2*unit, visibility: 3, sampler: { type } });
         }
         const group = gpu.createBindGroupLayout({ entries });
         /** @param {any} at */
@@ -1095,10 +1097,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             if (name === 0xffffffff)
             {
                 const deep = encoded & COMPARE_KEY;
-                const black = deep ? null : missing(into);
+                const black = deep ? null : missing(into, encoded >>> 26 & 3);
                 entries.push({ binding: 1+unit*2, resource: black?.view ?? missingDepth() },
-                    { binding: 2+unit*2, resource: deep ? sampler(sampledState + unit*4, 8)
-                        : encoded & DEPTH_KEY ? nearest() : black.sampler });
+                    { binding: 2+unit*2,
+                        resource: deep ? sampler(sampledState + unit*4, 8) : nearest() });
                 continue;
             }
             const t = imageOf(name);

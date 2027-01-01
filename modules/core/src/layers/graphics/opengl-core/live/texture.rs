@@ -994,10 +994,12 @@ pub(super) fn sampling(old: u32, key: u32, x: f64) -> Option<u32> {
     })
 }
 
-// Whether a texture holds whole numbers, which no shader here reads yet.
-pub(super) unsafe fn counts(s: &State, id: usize) -> bool {
-    let base = read(s, id).levels[2] as u32;
-    texels::whole_numbers(texels::stored(extent(s, id, base)[3]))
+/// What numbers a texture holds (`texels::numbers`).
+pub(super) fn numbers(s: &State, id: usize) -> u32 {
+    unsafe {
+        let base = read(s, id).levels[2] as u32;
+        texels::numbers(texels::stored(extent(s, id, base)[3]))
+    }
 }
 
 // Resolve the sampled channels, independently of the sampler object. WebGPU
@@ -1018,13 +1020,14 @@ pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) ->
     let blocks = internal == 0x83f0;
     let opaque = blocks || unsafe { encoder::drawn_opaque(s, id, internal) };
     let depth = depth_format(internal);
-    let unfiltered = !texels::filtered(texels::stored(internal)) && !blocks && !depth
+    let kept = texels::stored(internal);
+    // Whole numbers no filter takes either, and are read as what they are.
+    let unfiltered = !texels::filtered(kept) && !texels::whole_numbers(kept) && !blocks && !depth
         && SIZED_LEVELS.binary_search_by_key(&internal, |row| row[0] as u32).is_ok()
         && block_bytes(internal) == 0;
     if !opaque && !depth && !unfiltered && channels == INITIAL.swizzle { return 0; }
     // An incomplete programmable texture uses the unmodified black fallback.
     if s[PROGRAM_F] != 0 && !unsafe { encoder::complete(s, id, cube) } { return 0; }
-    if unsafe { counts(s, id) } { return 0; }
     let mut key = 0;
     for (i, source) in channels.into_iter().enumerate() {
         let code = match source {
@@ -1050,7 +1053,7 @@ pub(super) const DEPTH_KEY: u32 = 1 << 13;
 /// Of one more: the depth is compared with the coordinate as it is read.
 pub(super) const COMPARE_KEY: u32 = 1 << 14;
 /// All a key may have: a slot's word has its target above (`shader::TARGET`).
-pub(super) const KEY_BITS: u32 = (1 << 20) - 1;
+pub(super) const KEY_BITS: u32 = (1 << 18) - 1;
 
 fn swizzle_source(x: f64) -> bool {
     let v = x as u16;
