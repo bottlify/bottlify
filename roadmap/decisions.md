@@ -3872,3 +3872,10 @@ is 11 to 26 MB, and is ended after a minute without a program.
 What stays as it was: an engine that shows the frames itself has the canvas, and plays the next
 program too, `codeCount`'s registry (`cork/src/runtime/modules.js`) holding the run before. That is
 said in the console. An engine that hangs answers no `dispose()`, as before. *2027-01-01.*
+
+**A379. A Direct3D 10 or 11 shader whose bytecode is damaged is refused whole by the core in Rust.** A
+stream that ends within an instruction, an instruction without an operand it needs, a block left open,
+or more than 4,096 registers of a kind: `d3d10-core` translates none of it. The translator in
+JavaScript writes down what it can, "undefined" among it, and the GPU refuses the module later. Either
+way what the shader was for is not drawn; refused at once, it is said by the one that read it.
+*2027-01-01.*

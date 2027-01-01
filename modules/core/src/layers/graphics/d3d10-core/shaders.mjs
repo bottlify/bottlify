@@ -73,6 +73,11 @@ const floatOf = bits=>{
 
 /** D3D10_INPUT_PER_INSTANCE_DATA. */
 const PER_INSTANCE = 1;
+/** The memory the core keeps between two requests: a module's never shrinks, so after a shader that
+ * took more the next is asked of a new instance. */
+const MOST_BYTES = 4 << 20;
+/** The core's instance, which holds nothing between two requests.
+ * @typedef {{ core: any, fresh: () => any }} Held */
 /** SHADER_KIND's. */
 const GEOMETRY = 2;
 /** A stage that binds and keeps nothing. @type {Omit<Translated, 'source' | 'body'>} */
@@ -234,8 +239,9 @@ class Request {
                 device.unclips ? 1 : 0);
     }
 
-    /** Sent, and its reply. @param {any} core @param {string} name */
-    ask(core, name){
+    /** Sent, and its reply. @param {Held} held @param {string} name */
+    ask(held, name){
+        const { core } = held;
         const at = core.reserve(this.#size) >>> 0;
         const { buffer } = core.memory;
         const words = new Uint32Array(buffer, at, this.#size);
@@ -255,7 +261,12 @@ class Request {
         {
             throw new Error('a shader whose program is damaged');
         }
-        return new Reply(core.memory.buffer, answer);
+        const { buffer: after } = core.memory;
+        if (after.byteLength > MOST_BYTES)
+        {
+            held.core = held.fresh();
+        }
+        return new Reply(after, answer);
     }
 }
 
@@ -478,13 +489,15 @@ function translated(container, source, reply, bodyOf){
 /** The functions of `d3d10/wgsl.js` a renderer asks. @param {WebAssembly.Module} module
  * @returns {Shaders} */
 export function createShaders(module){
-    const core = /** @type {any} */ (new WebAssembly.Instance(module, {}).exports);
+    const fresh = ()=>/** @type {any} */ (new WebAssembly.Instance(module, {}).exports);
+    /** @type {Held} */
+    const held = { core: fresh(), fresh };
     const ask = ()=>new Request();
     /** @param {TranslatedShader} shader */
     const sourceOf = shader=>/** @type {Translated} */ (shader).source ?? null;
 
     /** @param {Source} source */
-    const bodyOf = source=>ask().shader(source).ask(core, 'shader_body').text();
+    const bodyOf = source=>ask().shader(source).ask(held, 'shader_body').text();
 
     /**
      * @param {(request: Request) => Request} first  how the vertices come, and the two shaders
@@ -492,7 +505,7 @@ export function createShaders(module){
      * @returns {LinkedProgram}
      */
     const program = (first, linking, rest = request=>request)=>{
-        const reply = rest(first(ask()).linking(linking)).ask(core, 'link_program');
+        const reply = rest(first(ask()).linking(linking)).ask(held, 'link_program');
         return {
             vertex: reply.text(),
             fragment: reply.text(),
@@ -512,7 +525,7 @@ export function createShaders(module){
         translateShader(container, options = {}, later = ()=>container){
             const source = { container: later, options };
             return translated(container, source, ask().shader(source)
-                .ask(core, 'translate_shader'), bodyOf);
+                .ask(held, 'translate_shader'), bodyOf);
         },
 
         ownEntries: (shader, visibility)=>(/** @type {Translated} */ (shader).own ?? [])
@@ -523,7 +536,7 @@ export function createShaders(module){
 
         describePipeline(asked){
             const reply = ask().shader(sourceOf(asked.vs)).shader(sourceOf(asked.ps))
-                .pipeline(asked).ask(core, 'describe_pipeline');
+                .pipeline(asked).ask(held, 'describe_pipeline');
             const said = reply.texts();
             const refused = reply.word();
             return refused === 0 ? reply.pipeline(asked, said)
@@ -538,11 +551,11 @@ export function createShaders(module){
             .shader(sourceOf(gs)).shader(sourceOf(ps)), linking,
         request=>request.words(stream, stage.outputRegisters)),
 
-        linkCompute: cs=>ask().shader(sourceOf(cs)).ask(core, 'link_compute').module(),
+        linkCompute: cs=>ask().shader(sourceOf(cs)).ask(held, 'link_compute').module(),
 
         geometryStage(container, gs){
             const reply = ask().container(container).words(gs.inputRegisters, gs.outputRegisters)
-                .ask(core, 'geometry_stage');
+                .ask(held, 'geometry_stage');
             const [inputVertices, outputVertices, maxOut, instances] = reply.some(4);
             const streams = reply.words();
             const [inputRegisters, outputRegisters] = reply.some(2);
@@ -568,10 +581,10 @@ export function createShaders(module){
 
         linkGeometry: (gs, stage, { limited, instanced } = {})=>ask().shader(sourceOf(gs))
             .geometry(stage).words(limited ? 1 : 0, instanced ? 1 : 0)
-            .ask(core, 'link_geometry').module(),
+            .ask(held, 'link_geometry').module(),
 
         linkHull(container){
-            const reply = ask().container(container).ask(core, 'link_hull');
+            const reply = ask().container(container).ask(held, 'link_hull');
             return { ...reply.module(), stage: reply.patch() };
         },
 
@@ -580,11 +593,11 @@ export function createShaders(module){
             return request.list(streams, ({ stepMode, attributes })=>request
                 .words(stepMode === 'instance' ? 1 : 0)
                 .list(attributes, one=>request.words(one.shaderLocation, one.offset)
-                    .text(one.format))).ask(core, 'link_vertex_patches').module();
+                    .text(one.format))).ask(held, 'link_vertex_patches').module();
         },
 
         linkDomainPositions: (ds, _, hull, stage, inputs, registers)=>ask().shader(sourceOf(ds))
             .container(hull).patch(stage).elements(inputs).words(registers)
-            .ask(core, 'link_domain_positions').module(),
+            .ask(held, 'link_domain_positions').module(),
     };
 }

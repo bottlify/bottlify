@@ -15,11 +15,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SHADER_KIND, parseDxbc } from '../d3d10/dxbc.js';
 import { VERTEX_FORMAT } from '../d3d10/gpuformats.js';
-import { solidPixelShader } from '../d3d10/shader-fixtures.js';
+import { assemble, dclTemps, mad, r, ret, solidPixelShader } from '../d3d10/shader-fixtures.js';
 import { OPCODE } from '../d3d10/sm4.js';
 import * as reference from '../d3d10/wgsl.js';
 import { diceOf, randomShader } from './random-shaders.fixture.js';
-import { rustShaders as rust } from './rust-shaders.fixture.js';
+import { freshShaders, rustShaders as rust } from './rust-shaders.fixture.js';
 import { same } from './same.fixture.js';
 
 /** @typedef {import('./random-shaders.fixture.js').Dice} Dice */
@@ -174,6 +174,32 @@ test('a hull shader is alike, and a domain shader over what it made', ()=>{
             linked.stage, gs.parsed.inputs, 9), rust.linkDomainPositions(ds.rust, ds.parsed,
             hull.parsed, linked.stage, gs.parsed.inputs, 9));
     });
+});
+
+test('what one long shader took is not kept', ()=>{
+    /** @type {any[]} */
+    const instances = [];
+    const { Instance } = WebAssembly;
+    WebAssembly.Instance = /** @type {any} */ (function(/** @type {any[]} */ ...how){
+        const one = new Instance(.../** @type {[WebAssembly.Module]} */ (how));
+        instances.push(one.exports);
+        return one;
+    });
+    try
+    {
+        const shaders = freshShaders();
+        const long = /** @type {Asked[0]} */ (parseDxbc(assemble({ kind: SHADER_KIND.COMPUTE,
+            instructions: [dclTemps(8), ...Array.from({ length: 4000 }, (_, at)=>
+                mad(r(at % 8), r((at + 1) % 8), r((at + 2) % 8), r((at + 3) % 8))), ret()] })));
+        same('long', reference.linkCompute(reference.translateShader(long)),
+            shaders.linkCompute(shaders.translateShader(long)));
+        assert.ok(instances[0].memory.buffer.byteLength > 4 << 20, 'it took more than is kept');
+        assert.ok(instances.at(-1).memory.buffer.byteLength < 2 << 20, 'and the next begins anew');
+    }
+    finally
+    {
+        WebAssembly.Instance = Instance;
+    }
 });
 
 test('a program cut short is refused, and the next one is translated', ()=>{

@@ -9,6 +9,7 @@
  * reads itself, how the two stages are linked, and every field of the pipeline beside its modules
  * and its layout. It makes nothing on a GPU, so that the core in Rust that answers the same
  * (`d3d10-core/pipeline.rs`) can be held to it.
+ * cold: once a pipeline.
  */
 
 import { blendPart } from '../webgpu/internal/blend-part.js';
@@ -173,6 +174,19 @@ export const vertexPullOf = (inputLayout, strides, indirect, inputs)=>{
     return { pull: { streams, attributes, ...(vertexBase ? { vertexBase } : {}) }, slots };
 };
 
+/** @param {number} a @param {number} b */
+const ascending = (a, b)=>a - b;
+/** The attribute an element feeds. @param {readonly any[]} attributes @param {any} element */
+const attributeOf = (attributes, element)=>attributes.find(one=>
+    one.semantic.toUpperCase() === element.SemanticName.toUpperCase()
+    && one.index === (element.SemanticIndex ?? 0));
+/** An attribute no buffer feeds. @param {readonly any[]} attributes
+ * @param {readonly { attributes: any[] }[]} buffers */
+const unfedOf = (attributes, buffers)=>attributes.find(attribute=>!buffers.some(buffer=>
+    buffer.attributes.some(one=>one.shaderLocation === attribute.location)));
+/** @param {Map<number, any>} bySlot @param {number[]} slots */
+const inOrder = (bySlot, slots)=>slots.map(slot=>bySlot.get(slot));
+
 /**
  * The vertex buffers of an input layout at a draw's strides, matched by semantic to the shader's
  * attributes, or why there are none. `pulled`: the slots the vertex stage reads itself.
@@ -204,9 +218,7 @@ export const vertexLayouts = (inputLayout, program, strides, pulled, diverge)=>{
         {
             continue;
         }
-        const attribute = program.attributes.find(candidate=>
-            candidate.semantic.toUpperCase() === element.SemanticName.toUpperCase()
-            && candidate.index === (element.SemanticIndex ?? 0));
+        const attribute = attributeOf(program.attributes, element);
         if (!attribute)
         {
             // The shader never reads it; a vertex format is still consumed
@@ -235,19 +247,15 @@ export const vertexLayouts = (inputLayout, program, strides, pulled, diverge)=>{
         }
         buffer.attributes.push({ shaderLocation: attribute.location, offset, format });
     }
-    for (const attribute of program.attributes)
+    const buffers = [...bySlot.values()];
+    const unfed = unfedOf(program.attributes, buffers);
+    if (unfed)
     {
-        const bound = [...bySlot.values()].some(buffer=>buffer.attributes.some(
-            (/** @type {any} */ entry)=>entry.shaderLocation === attribute.location));
-        if (!bound)
-        {
-            return 'the input layout has no element for'
-                + ` ${attribute.semantic}${attribute.index}`;
-        }
+        return `the input layout has no element for ${unfed.semantic}${unfed.index}`;
     }
-    const slots = [...bySlot.keys()].sort((a, b)=>a - b);
+    const slots = [...bySlot.keys()].sort(ascending);
     return {
-        buffers: slots.map(slot=>bySlot.get(slot) ?? { attributes: [] }),
+        buffers: inOrder(bySlot, slots),
         slots,
     };
 };
@@ -260,6 +268,25 @@ const passOf = pass=>{
 
 /** Why a pipeline is not made. */
 class Refusal extends Error {}
+
+/** A factor as WebGPU calls it. @param {number} factor @param {boolean} dualSource */
+function factorOf(factor, dualSource){
+    if (!BLEND_FACTOR[factor] || (DUAL_SOURCE.has(factor) && !dualSource))
+    {
+        throw new Refusal(`blend factor ${factor} has no counterpart`
+            + `${DUAL_SOURCE.has(factor) ? ' without dual-source-blending' : ''}`);
+    }
+    return BLEND_FACTOR[factor];
+}
+/** @param {number} operation @param {number} from @param {number} to
+ * @param {boolean} dualSource */
+const partOf = (operation, from, to, dualSource)=>blendPart(BLEND_OP[operation],
+    ()=>factorOf(from, dualSource), ()=>factorOf(to, dualSource));
+/** A target's blend, null where it has none. @param {any} target @param {boolean} dualSource */
+const blendOf = (target, dualSource)=>(target.BlendEnable
+    ? { color: partOf(target.BlendOp, target.SrcBlend, target.DestBlend, dualSource),
+        alpha: partOf(target.BlendOpAlpha, target.SrcBlendAlpha, target.DestBlendAlpha,
+            dualSource) } : null);
 
 /**
  * A target of the pipeline.
@@ -275,22 +302,7 @@ function colourTarget(asked, index, written, dualSource, diverge){
         return null;
     }
     const target = blend.targets[index];
-    /** @param {number} factor */
-    const factorOf = factor=>{
-        if (!BLEND_FACTOR[factor] || (DUAL_SOURCE.has(factor) && !dualSource))
-        {
-            throw new Refusal(`blend factor ${factor} has no counterpart`
-                + `${DUAL_SOURCE.has(factor) ? ' without dual-source-blending' : ''}`);
-        }
-        return BLEND_FACTOR[factor];
-    };
-    /** @param {number} operation @param {number} from @param {number} to */
-    const part = (operation, from, to)=>blendPart(BLEND_OP[operation],
-        ()=>factorOf(from), ()=>factorOf(to));
-    const blended = target.BlendEnable
-        ? { color: part(target.BlendOp, target.SrcBlend, target.DestBlend),
-            alpha: part(target.BlendOpAlpha, target.SrcBlendAlpha, target.DestBlendAlpha) }
-        : null;
+    const blended = blendOf(target, dualSource);
     const blends = blendable(format, device.float32Blending);
     if (blended && !blends && !/int$/.test(format))
     {
@@ -305,19 +317,16 @@ function colourTarget(asked, index, written, dualSource, diverge){
     };
 }
 
+/** @param {any} face */
+const faceOf = face=>({ compare: COMPARE[face.StencilFunc], failOp: STENCIL_OP[face.StencilFailOp],
+    depthFailOp: STENCIL_OP[face.StencilDepthFailOp], passOp: STENCIL_OP[face.StencilPassOp] });
+
 /** @param {PipelineAsked} asked @param {boolean} biased  the fragment stage adds the bias */
 function depthStencilOf({ depthFormat, depthReadOnly, depthStencil, rasterizer }, biased){
     if (!depthFormat)
     {
         return null;
     }
-    /** @param {string} which */
-    const face = which=>({
-        compare: COMPARE[depthStencil[which].StencilFunc],
-        failOp: STENCIL_OP[depthStencil[which].StencilFailOp],
-        depthFailOp: STENCIL_OP[depthStencil[which].StencilDepthFailOp],
-        passOp: STENCIL_OP[depthStencil[which].StencilPassOp],
-    });
     const depthEnabled = depthStencil.DepthEnable;
     return {
         format: depthFormat,
@@ -331,8 +340,8 @@ function depthStencilOf({ depthFormat, depthReadOnly, depthStencil, rasterizer }
         // no-op in Direct3D; WebGPU refuses the pipeline instead.
         ...(depthStencil.StencilEnable && depthFormat.includes('stencil')
             ? {
-                stencilFront: face('FrontFace'),
-                stencilBack: face('BackFace'),
+                stencilFront: faceOf(depthStencil.FrontFace),
+                stencilBack: faceOf(depthStencil.BackFace),
                 stencilReadMask: depthStencil.StencilReadMask,
                 stencilWriteMask: (depthReadOnly & D3D11_DSV_FLAG.READ_ONLY_STENCIL) !== 0
                     ? 0 : depthStencil.StencilWriteMask,
