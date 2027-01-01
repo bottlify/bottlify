@@ -73,6 +73,7 @@ const flagged = flag=>({ configurable: true, enumerable: true, // cold: once a f
 const SEATED = { rejoined: flagged(FLAG.REJOINED), hostContinues: flagged(FLAG.CONTINUES),
     away: flagged(FLAG.AWAY), gaveTurn: flagged(FLAG.GAVE_TURN),
     takesTurn: flagged(FLAG.TAKES_TURN), boosted: flagged(FLAG.BOOSTED),
+    ranHere: flagged(FLAG.RAN_HERE), crossSeen: flagged(FLAG.CROSS_SEEN),
     boosts: { configurable: true, enumerable: true,
         /** @this {any} */
         get(){ return this.seat.get(PLACE.BOOSTS); } } };
@@ -321,6 +322,12 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
         state: thread=>STATE_OF[thread.seat.get(PLACE.STATE)],
         /** Whether a host call holds it. @param {any} thread */
         isHeld: thread=>thread.seat.has(FLAG.HELD),
+        /** The other executor its slice is out on, 0 for none. @param {any} thread */
+        on: thread=>thread.seat.get(PLACE.ON),
+        /** @param {any} thread @param {number} index */
+        puts(thread, index){
+            thread.seat.words[thread.seat.at + PLACE.ON] = index;
+        },
         /** The processors it may run on; undefined, every one. @param {any} thread
          * @returns {number | undefined} */
         mask: thread=>(thread.seat.live && thread.seat.has(FLAG.MASKED)

@@ -13,7 +13,7 @@ import { SCHED_32, SCHED_64 } from './sched-kernel.bytes.js';
 
 /** A place's words that whoever makes one fills, and how many it has (`lib.rs`). */
 export const PLACE = Object.freeze({ STATE: 4, FLAGS: 5, LEVEL: 7, MASK: 8, ROW: 9, BOOSTS: 16,
-    ID: 17, BUSY: 18, WORDS: 40 });
+    ID: 17, BUSY: 18, ON: 40, WORDS: 42 });
 /** The queue's head: where its lists begin, its counts, its processors, and its words. */
 export const HEAD = Object.freeze({ TAKING: 2, HELD: 4, PASSED: 6, READY: 8, STANDING: 9,
     NAMED: 80, PINNED: 112, RAISED: 144, WORDS: 2294 });
@@ -39,7 +39,7 @@ export const NEXT = Object.freeze({ TAKING: 11, HELD: 13, PASSED: 15 });
 /** A place's flags. */
 export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32, RESUMED: 64,
     REJOINED: 128, CONTINUES: 256, AWAY: 512, GAVE_TURN: 1024, TAKES_TURN: 2048,
-    BOOSTED: 4096, OFFERED: 8192, ON_SLICE: 16384 });
+    BOOSTED: 4096, OFFERED: 8192, ON_SLICE: 16384, RAN_HERE: 32768, CROSS_SEEN: 65536 });
 
 /** @typedef {(head: number, place: number) => void} OfPlace */
 /** @typedef {(head: number, place: number, ms: number) => number} OfPlaceAndTime */

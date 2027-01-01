@@ -91,7 +91,8 @@ const threadFields = slotLayout({
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
     'cpuMs', 'crossRate', 'instructions', 'elsewhere', 'hostTotal', 'blockedAt',
     'wokenAt', 'publishedAt', 'had', 'readyMs', 'windowCpu', 'windowCrossed',
-    'wokeHereAt', 'besideAt', ...STOPPED, 'timeoutResult'],
+    'wokeHereAt', 'besideAt', ...STOPPED, 'timeoutResult', 'home', 'patience', 'coupled',
+    'coupledAt'],
 { ...toldQueue('state', 'suspendCount', 'priority', 'affinityMask'),
     awaitingHost(thread, value){
         thread.queue.changed(thread, 'awaitingHost', value);
@@ -100,7 +101,7 @@ const threadFields = slotLayout({
         {
             thread.waits.remove(thread.waitId);
         }
-    } }, STOPPED);
+    } }, [...STOPPED, 'home']);
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, sinceWait: SINCE_WAIT, betweenWaits:
     BETWEEN_WAITS, perMs: RATE, cpuMs: CPU, crossRate: CROSS, instructions: RETIRED, hostTotal:
     HOST_TOTAL, blockedAt: BLOCKED_AT, wokenAt: WOKEN_AT, publishedAt: PUBLISHED_AT, readyMs:
@@ -1248,16 +1249,7 @@ export function createScheduler(options){
     /** The most threads the other executors ran at once (`ranOnExecutors`). */
     let mostPlaced = 0;
     /** Whether `thread` runs on one of the other executors now. @param {any} thread */
-    const placedElsewhere = thread=>{
-        for (let at = 0; at < placed.length; at++)
-        {
-            if (placed[at].thread === thread)
-            {
-                return true;
-            }
-        }
-        return false;
-    };
+    const placedElsewhere = thread=>queue.on(thread) !== 0;
     /** Slices run on the other executors, and the most threads running at once, this one's included. */
     let executorSlices = 0;
     let mostAtOnce = 0;
@@ -1843,7 +1835,7 @@ export function createScheduler(options){
                 return 0;
             }
         }
-        if (thread.home !== undefined && allowedOn(thread, thread.home)
+        if (thread.home !== null && allowedOn(thread, thread.home)
             && (thread.home === 0 || isOpen(remotes, thread.home)))
         {
             return thread.home;
@@ -1876,7 +1868,7 @@ export function createScheduler(options){
         let any = false;
         for (const other of threads)
         {
-            if (other !== thread && other.home !== undefined
+            if (other !== thread && other.home !== null
                 && other.state !== ThreadState.TERMINATED && homed.has(other.home))
             {
                 homed.set(other.home, /** @type {number} */ (homed.get(other.home)) + 1);
@@ -2027,6 +2019,7 @@ export function createScheduler(options){
         on.began = began;
         on.hereFrom = sharedTime.hereRetired;
         on.recalled = false;
+        queue.puts(next, remote.index);
         // Where it is placed already, it keeps its place in the order.
         if (!placed.includes(on))
         {
@@ -2309,6 +2302,7 @@ export function createScheduler(options){
                     continue;
                 }
                 removeAt(placed, next);
+                queue.puts(on.thread, 0);
                 readWall();
                 on.takenAt = wallMs[0];
                 handovers.ends();
@@ -3390,7 +3384,7 @@ export function createScheduler(options){
                 // host calls crossing back -- an effect's renderer took 5223
                 // turns for 31 while the thread spinning beside it waiting for
                 // it ran 520 M instructions for 1.9 M.
-                home: threads.length === 0 ? 0 : undefined,
+                home: threads.length === 0 ? 0 : null,
                 /**
                  * Its calls into the host, wherever it ran, and how many an
                  * instruction it made over its last million or so instructions
