@@ -149,6 +149,7 @@ function splitCommandLineWords(line){
  * @property {import('./globals.js').Globals} [globals]
  *           The runtime's variables, shared with the functions that set them:
  *           errno is set by whichever call fails. Absent, these are private.
+ * @property {() => string} [doserrnoName]  `errnoName` of _doserrno
  * @property {() => string} [errnoName]
  *           Which of them is the calling thread's errno. Absent, one for all.
  * @property {() => void} [closeStreams]
@@ -556,7 +557,7 @@ export function createStartupFunctions(host){
         __doserrno: {
             sig: 'unsigned long *__doserrno(void)',
             convention: 'cdecl',
-            handler: ()=>cell('doserrno', 0),
+            handler: ()=>cell(host.doserrnoName?.() ?? 'doserrno', 0),
         },
 
         __p___argc: {

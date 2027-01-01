@@ -26,6 +26,7 @@
 
 import { EILSEQ, EINVAL, ERANGE } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
+import { ownedByAll } from './thread-own.js';
 
 /** The `_mbctype` bits, at the values msvcrt's `<mbctype.h>` gives them. */
 const MB_SYMBOL = 0x01;
@@ -245,6 +246,7 @@ export function createMultiBytePage(){
 
 /**
  * @typedef {Object} MultiByteHost
+ * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} [errno]
  */
@@ -393,11 +395,9 @@ export function createMultiByteHandlers(host, page){
         return answer;
     };
 
-    /**
-     * `_mbstok`'s saved position: its own, apart from strtok's, as the
-     * runtime keeps them.
-     */
-    let tokenAt = 0;
+    /** Where the calling thread's last _mbstok left off, apart from strtok's; 0 for nowhere. */
+    // cold: once a thread.
+    const token = (host.ofThread ?? ownedByAll)(()=>({ at: 0 }));
 
     /**
      * _mbscpy_s's and _mbscat_s's body.
@@ -969,29 +969,30 @@ export function createMultiByteHandlers(host, page){
          * @param {number[]} args
          */
         _mbstok: ([string, delimiters])=>{
+            const left = token();
             if (wholeAddress(string) !== 0)
             {
-                tokenAt = wholeAddress(string);
+                left.at = wholeAddress(string);
             }
-            if (tokenAt === 0)
+            if (left.at === 0)
             {
                 return 0;
             }
-            const start = span(tokenAt, delimiters, true);
+            const start = span(left.at, delimiters, true);
             if (u8(start) === 0)
             {
-                tokenAt = 0;
+                left.at = 0;
                 return 0;
             }
             const end = span(start, delimiters, false);
             if (u8(end) === 0)
             {
-                tokenAt = 0;
+                left.at = 0;
                 return start;
             }
             const w = width(end);
             guest.fill(end, 0, w);
-            tokenAt = end + w;
+            left.at = end + w;
             return start;
         },
 
