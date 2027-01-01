@@ -12,6 +12,8 @@
  *
  * Every lock comes to the host while it is on, so that draws and locks are seen as the program
  * made them, and what draws read is copied: counts only, never beside a time. Direct3D 8 and 9.
+ *
+ * cold: works only while the switch is on, for a report.
  */
 
 /** A frame's draws are kept for this many after it. */
@@ -28,6 +30,10 @@ const READONLY = 0x10, NOOVERWRITE = 0x1000, DISCARD = 0x2000;
  *     locks: number, guest: any,
  *     watch: { take: (address: number, length: number) => number[] } }} Kept
  */
+
+/** The one of them that holds all of `[from, to)`. @param {Drawn[]} drawn @param {number} from
+ * @param {number} to */
+const drawnWithin = (drawn, from, to)=>drawn.find(one=>one.from <= from && one.to >= to);
 
 export class BufferRules {
     on = false;
@@ -60,19 +66,28 @@ export class BufferRules {
         this.frame++;
     }
 
+    /** The buffer `#taken` reads for, and where in it. @type {Uint8Array} */
+    #copy = new Uint8Array(0);
+    #at = 0;
     /**
-     * Compares one piece of the program's memory with the copy, which then has what is there.
+     * One piece of the program's memory taken into the copy, and what of it was other there.
      *
-     * @param {Uint8Array} copy @param {number} done @param {Uint8Array} now @param {number} at
+     * @param {number} base @param {number} done @param {Uint8Array} now
      */
-    #compare(copy, done, now, at){
+    #taken = (base, done, now)=>{
+        const at = this.#at + done;
         for (let k = 0; k < now.length; k++)
         {
-            const place = at + done + k;
-            this.#other += copy[place] === now[k] ? 0 : 1;
-            copy[place] = now[k];
+            this.#other += this.#copy[at + k] === now[k] ? 0 : 1;
+            this.#copy[at + k] = now[k];
         }
-        return copy;
+        return base;
+    };
+    /** @param {Kept} kept @param {number} from @param {number} length  of the buffer's bytes */
+    #take({ guest, base, copy }, from, length){
+        this.#copy = copy;
+        this.#at = from;
+        guest.foldBytes(base + from, length, this.#taken, base);
     }
 
     /**
@@ -81,7 +96,7 @@ export class BufferRules {
      * @param {Kept} kept @param {Under} under
      */
     #look(kept, under){
-        const { base, drawn, copy, rules, guest } = kept;
+        const { base, drawn, copy, rules } = kept;
         kept.drawn = drawn.filter(one=>this.frame - one.frame <= FRAMES_KEPT);
         const pages = [...kept.watch.take(base, copy.length)];
         this.#other = 0;
@@ -92,9 +107,7 @@ export class BufferRules {
             {
                 const at = Math.max(from, low);
                 const length = Math.min(to, low + 4096) - at;
-                length > 0 && guest.foldBytes(base + at, length,
-                    (/** @type {Uint8Array} */ into, /** @type {number} */ done,
-                        /** @type {Uint8Array} */ now)=>this.#compare(into, done, now, at), copy);
+                length > 0 && this.#take(kept, at, length);
             }
         }
         if (this.#other > 0)
@@ -102,6 +115,24 @@ export class BufferRules {
             rules.times[under]++;
             rules.bytes[under] += this.#other;
         }
+    }
+
+    /** The counts of a buffer first drawn from. @param {any} buffer @returns {Rules} */
+    #counted({ format, length, usage = 0 }){
+        const rules = { name: `${format === undefined ? 'vertices' : 'indices'} of ${length} bytes,`
+            + ` usage 0x${usage.toString(16)}`, draws: 0, discards: 0,
+        times: { noLock: 0, noOverwrite: 0, plain: 0, discard: 0 },
+        bytes: { noLock: 0, noOverwrite: 0, plain: 0, discard: 0 } };
+        this.buffers.push(rules);
+        return rules;
+    }
+
+    /** What is kept of a buffer on the memory it is on. @param {any} buffer @param {Rules} rules
+     * @param {Kept['watch']} watch @param {any} guest @returns {Kept} */
+    #begun(buffer, rules, watch, guest){
+        const { held, locks } = this.#lockOf(buffer);
+        return { rules, base: buffer.base, copy: new Uint8Array(buffer.length), drawn: [], watch,
+            guest, held, locks };
     }
 
     /**
@@ -120,20 +151,14 @@ export class BufferRules {
             {
                 return;
             }
-            const none = ()=>({ noLock: 0, noOverwrite: 0, plain: 0, discard: 0 });
-            const rules = kept?.rules ?? { name: `${buffer.format === undefined ? 'vertices'
-                : 'indices'} of ${length} bytes, usage 0x${(buffer.usage ?? 0).toString(16)}`,
-            draws: 0, discards: 0, times: none(), bytes: none() };
-            kept === undefined && this.buffers.push(rules);
-            kept = { rules, base, copy: new Uint8Array(length), drawn: [], watch,
-                guest, ...this.#lockOf(buffer) };
+            kept = this.#begun(buffer, kept?.rules ?? this.#counted(buffer), watch, guest);
             this.#kept.set(buffer, kept);
             watch.take(base, length);
         }
         this.#look(kept, kept.held ?? 'noLock');
         kept.rules.draws++;
         const end = Math.min(to, length);
-        const same = kept.drawn.find(one=>one.from <= from && one.to >= end);
+        const same = drawnWithin(kept.drawn, from, end);
         if (same)
         {
             same.frame = this.frame;
@@ -141,12 +166,7 @@ export class BufferRules {
         else if (end > from)
         {
             kept.drawn.push({ from, to: end, frame: this.frame });
-            /** @param {Uint8Array} into @param {number} done @param {Uint8Array} now */
-            const copied = (into, done, now)=>{
-                into.set(now, from + done);
-                return into;
-            };
-            guest.foldBytes(base + from, end - from, copied, kept.copy);
+            this.#take(kept, from, end - from);
         }
     }
 
@@ -217,25 +237,32 @@ export function bufferRulesPlay(on, rules = bufferRules){
 /** @param {Rules} one */
 const broken = one=>one.times.noLock + one.times.noOverwrite > 0;
 
+/** @param {Rules[]} buffers @param {Under} under */
+const writtenUnder = (buffers, under)=>buffers.filter(one=>one.times[under] > 0).length;
+/** @param {Rules[]} buffers @param {'draws' | 'discards'} what */
+const total = (buffers, what)=>buffers.reduce((sum, one)=>sum + one[what], 0);
+/** @param {Rules} one */
+const said = ({ name, draws, times, bytes })=>`  ${name}: ${draws} reads, no lock ${times.noLock}`
+    + ` times (${bytes.noLock} bytes), NOOVERWRITE ${times.noOverwrite} (${bytes.noOverwrite}),`
+    + ` neither ${times.plain} (${bytes.plain})`;
+
+/** The most buffers that break a rule said one by one. */
+const SAID = 12;
+
 /** @param {{ buffers: Rules[], frame: number }} rules */
 export function rulesLines({ buffers, frame }){
     if (buffers.length === 0)
     {
-        return [`buffers written after they were drawn from: not measured (no draw from a dynamic`
+        return ['buffers written after they were drawn from: not measured (no draw from a dynamic'
             + ` buffer in ${frame} frames)`];
     }
-    const draws = buffers.reduce((sum, one)=>sum + one.draws, 0);
-    const count = (/** @type {Under} */ under)=>buffers.filter(one=>one.times[under] > 0).length;
     const bad = buffers.filter(broken);
-    const share = 100 * bad.reduce((sum, one)=>sum + one.draws, 0) / draws;
-    return [`buffers written after they were drawn from, ${frame} frames: of ${buffers.length}`
-        + ` the program may write as it draws ${count('noLock')} with no lock,`
-        + ` ${count('noOverwrite')} under`
-        + ` NOOVERWRITE, ${count('plain')} under a lock with neither flag; the first two have`
-        + ` ${share.toFixed(1)} % of ${draws} reads by draws; DISCARD over what was drawn`
-        + ` ${buffers.reduce((sum, one)=>sum + one.discards, 0)} times`,
-    ...[...bad].sort((a, b)=>b.draws - a.draws).slice(0, 12).map(one=>`  ${one.name}: ${one.draws}`
-        + ` reads, no lock ${one.times.noLock} times (${one.bytes.noLock} bytes), NOOVERWRITE`
-        + ` ${one.times.noOverwrite} (${one.bytes.noOverwrite}), neither ${one.times.plain}`
-        + ` (${one.bytes.plain})`)];
+    const draws = total(buffers, 'draws');
+    return [`buffers written after they were drawn from, ${frame} frames: of ${buffers.length} the`
+        + ` program may write as it draws ${writtenUnder(buffers, 'noLock')} with no lock,`
+        + ` ${writtenUnder(buffers, 'noOverwrite')} under NOOVERWRITE,`
+        + ` ${writtenUnder(buffers, 'plain')} under a lock with neither flag; the first two have`
+        + ` ${(100 * total(bad, 'draws') / draws).toFixed(1)} % of ${draws} reads by draws; DISCARD`
+        + ` over what was drawn ${total(buffers, 'discards')} times`,
+    ...bad.sort((a, b)=>b.draws - a.draws).slice(0, SAID).map(said)];
 }

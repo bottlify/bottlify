@@ -2026,6 +2026,7 @@ export function createShadow(deps){
         // The ring full, which a routine on another thread looks at as it takes its place there.
         guest.set32(address + SHADOW.COMMAND_BYTES, on ? 0 : ringBytes);
         let left = false;
+        // cold: as a debugging switch is turned.
         for (const block of blocks.keys())
         {
             const held = guest.u32(block + BUFFER.LOCKED) !== 0;
