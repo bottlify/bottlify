@@ -7,6 +7,7 @@
 import { BufferUsage, ShaderStage, TextureUsage } from '../webgpu/gpu-flags.js';
 import { utf8 } from '../../../system/text.js';
 import { ownedBuffer } from '../../../system/buffers.js';
+import { relayed } from '../internal/relayed.js';
 import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
@@ -82,11 +83,10 @@ const LANE = 1 << 18;
 export function createProbeSync(device, compiledModule, width, height,
     /** @type {any} */ options = {})
 {
-    const instance = new WebAssembly.Instance(compiledModule, { gpu: {
+    const { core, letGo } = relayed(compiledModule, { gpu: {
         upload, clear, draw, submit, stretch, clear_rect: clearRect,
         make_buffer: makeBuffer, write_buffer: writeBuffer,
         read_buffer: readBuffer, drop_buffer: dropBuffer, idle_buffer: idleBuffer } });
-    const core = /** @type {any} */ (instance.exports);
     if (core.reset(width, height) !== 0)
     {
         throw new RangeError('Bad D3D9 probe extent');
@@ -145,22 +145,13 @@ export function createProbeSync(device, compiledModule, width, height,
     const objectStart = core.objects();
     const objectCapacity = core.object_capacity();
     let list = new Uint32Array(core.memory.buffer, objectStart, objectCapacity);
-    // Keep the variable-length combiner loop out of ordinary shader modules.
-    // Software drivers can spend seconds compiling even a never-taken branch.
-    const manyFixed = { code: utf8.decode(
-        new Uint8Array(core.memory.buffer, core.shader(), core.shader_size())) };
-    // Additional texture reads introduce extra varyings and uniforms. Compile
-    // them only for the 3..8-read pipeline, even on long register-only chains.
-    const chainedFixed =
-        { code: manyFixed.code.replaceAll(/^\/\/ @many\n.*?^\/\/ @end-many\n/gms, '') };
-    const fixedCode =
-        chainedFixed.code.replaceAll(/^\/\/ @long-chain\n.*?^\/\/ @end-chain\n/gms, '');
-    const module = device.createShaderModule({ code: fixedCode });
-    let flatModule;
+    /** The fixed stages among the shaders a draw's pipelines are kept by. */
+    const ownStages = {};
     core.lazy_buffers(Number(Boolean(options.readBuffer)));
     const newColor = ()=>device.createTexture({ label: 'target', format: 'bgra8unorm',
         size: [width, height], usage: DRAWN_AND_COPIED | TextureUsage.TEXTURE_BINDING });
-    let defaultZ = depthFormatOf(core, options.autoDepthFormat || 75);
+    const depthOf = (kind = 75)=>depthFormatOf(core.default_depth_format(kind), kind);
+    let defaultZ = depthOf(options.autoDepthFormat || 75);
     const newDepth = ()=>device.createTexture({ format: defaultZ, size: [width, height],
         usage: DRAWN_AND_COPIED | (options.readDepth ? TextureUsage.TEXTURE_BINDING : 0) });
     /** @param {any} z */
@@ -186,7 +177,7 @@ export function createProbeSync(device, compiledModule, width, height,
     };
     // Registers past the hardware's are a block of their own, which draws share.
     const vertex = registers(ShaderStage.VERTEX, vsBytes, ...highBytes ? [highBytes] : []);
-    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2) * 16);
+    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2 + 4) * 16);
     /** @type {any} */
     let mixedLayout;
     const programLayout = device.createPipelineLayout({
@@ -297,12 +288,19 @@ export function createProbeSync(device, compiledModule, width, height,
         }
     }
     const drawState = passState(stats);
+    /**
+     * Draws by what shades a pixel of them: the program's shader or an entry of the fixed
+     * stages', and what has the GPU test depth after it.
+     *
+     * @type {Record<string, number[]>}
+     */
+    const shades = {};
     const held = ()=>{
-        const [draws, software, own, past] =
-            new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
-        return `${images.held()}; vertex shaders: ${draws} draws, ${software} in software, ${
-            Math.round(own / draws)} B of constants each and ${Math.round(past / draws)} past c255,`
-            + ` written up to c${core.highest_written()}`;
+        const [draws, soft, own, far] = new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
+        return `${images.held()}; ${stats.liveShaders} shader modules; vertex shaders: ${
+            draws} draws, ${soft} in software, ${Math.round(own / draws)} B of constants each and ${Math.round(far / draws)} past c255,`
+            + ` written up to c${core.highest_written()}; pixel stages: ${
+                Object.entries(shades).join('; ')}`;
     };
     HELD.add(held);
     const queries = queryAdapter(device, options);
@@ -670,7 +668,7 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {any} variantInfo @param {any} sampled @param {any} targets @param {number} at
      */
     function pipeline(key, stride, vs, ps, variantInfo, sampled, targets, at){
-        const cache = vs || ps ? cacheFor(vs ?? module, ps ?? module) : pipelines;
+        const cache = vs || ps ? cacheFor(vs ?? ownStages, ps ?? ownStages) : pipelines;
         const stencil = state[at + 56] && hasStencil(targets.z) ? state[at + 50] : 0;
         const stencilReadMask = stencil ? state[at + 51] : 0;
         const stencilWriteMask = stencil ? state[at + 52] : 0;
@@ -698,7 +696,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 || item.stencil !== stencil || item.readMask !== stencilReadMask
                 || item.writeMask !== stencilWriteMask || item.slope !== slope
                 || item.bias !== bias || item.clamp !== clamp || item.separate !== separate
-                || item.tested !== tested
+                || item.tested !== tested || item.shape !== state[at + 112]
                 || item.ccw !== ccw || item.masks !== masks
                 || item.operation !== operation || item.layout !== sampled?.layout)
             {
@@ -848,28 +846,26 @@ export function createProbeSync(device, compiledModule, width, height,
         const outputs = ps?.outputs ?? 1;
         const flat = (key & 0x10000000) !== 0;
         const clip = (key & 0x20000000) !== 0;
-        const extended = many ? manyProgram(state[at + 110])
-            : key & 0x40000000 ? chainedFixed : null;
-        // Do not touch ordinary or slope-only draws. An explicit oDepth
-        // has no bias marker and already overrides rasterized depth.
-        const applyBias = bias !== 0 && (!ps || ps.code.includes('/*bias '));
-        const shaderBias = applyBias && !clamp;
-        // Caller-supplied raw WGSL lacks the generated specialization hooks.
-        // Leave its native depth behavior unchanged.
-        const nativeBias = bias && !applyBias
-            ? Math.round(bias * (targets.z.gpu.format === 'depth16unorm' ? 65536 : 16777216)) : 0;
+        const level = many ? 2 : Number((key & 0x40000000) !== 0);
+        const entry = which || (ps ? 'ps_main' : !vs ? 'shade'
+            : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
+        // In the pipeline, never by the shader: one that writes depth has the GPU test it late. A
+        // bias of less than a step of the format is one step, not none.
+        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
+        const steps = clamp ? clampSteps : Math.max(1, Math.round(Math.abs(bias) * all));
+        const counted = bias && Math.sign(bias) * steps;
         const began = performance.now();
+        const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
+            state[at + 112]), flat, clip, tested);
         const built = device.createRenderPipeline({
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
-            vertex: { module: nativeShader(vs ?? extended, flat, clip), entryPoint, buffers,
-                constants: variantInfo?.order },
+            vertex: { module: nativeShader(vs ?? fixedText(entryPoint, level), flat, clip),
+                entryPoint, buffers, constants: variantInfo?.order },
             primitive: { topology: (key >> 2 & 3) === 3 ? 'point-list' : topology[key & 3],
                 stripIndexFormat: format[key >> 2 & 3],
                 cullMode: face[key >> 5 & 3] },
-            fragment: { module: nativeShader(ps ?? extended, flat, clip, shaderBias, tested),
-                constants: shaderBias ? { biasUnits: bias, biasSlope: slope } : undefined,
-                entryPoint: which || (ps ? 'ps_main' : !vs ? 'shade'
-                    : variantInfo?.fog ? 'diffuseFog' : 'diffuse'),
+            fragment: { module: pixels,
+                entryPoint: entry,
                 targets: targets.colors.map(
                     (/** @type {any} */ t, /** @type {number} */ i)=>t && ({ format: t.gpu.format,
                         writeMask: !(outputs & (1 << i)) ? 0
@@ -878,17 +874,19 @@ export function createProbeSync(device, compiledModule, width, height,
                             ? { color: factors, alpha } : undefined })) },
             depthStencil: targets.z ? { format: targets.z.gpu.format,
                 depthWriteEnabled: Boolean(key & 2048),
-                depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: shaderBias ? 0 : slope,
-                depthBias: applyBias && clamp ? Math.sign(bias) * clampSteps : nativeBias,
-                depthBiasClamp: applyBias && clamp ? Math.max(-1, Math.min(1, bias)) : 0,
+                depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: slope,
+                depthBias: counted,
+                depthBiasClamp: clamp ? Math.max(-1, Math.min(1, bias)) : 0,
                 stencilFront: stencilFace(ccw),
                 stencilBack: stencilFace(stencil), stencilReadMask,
                 stencilWriteMask } : undefined,
         });
         spend(PIPELINES, began);
+        const shade = [entry, key & 0x40000000 && 'chain', pixels.late].filter(Boolean).join(' ');
+        built.shade = shades[shade] ??= [0];
         cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
             targets: targets.signature,
-            stencil, bias, clamp, separate, ccw, masks, tested,
+            stencil, bias, clamp, separate, ccw, masks, tested, shape: state[at + 112],
             readMask: stencilReadMask, writeMask: stencilWriteMask, slope, operation,
             streams: variantInfo?.streams.map(
                 (/** @type {any} */ stream)=>state[at + 60 + (stream - 1) * 3]),
@@ -1485,29 +1483,6 @@ export function createProbeSync(device, compiledModule, width, height,
         drawState.begin(pass);
     }
     const manyStages = new Map();
-    const manyPrograms = new Map();
-    /** @param {number} flags */
-    function manyProgram(flags){
-        // The same WGSL serves fixed and programmable vertex processing.
-        const key = flags & ~16;
-        if (key < 32)
-        {
-            return manyFixed;
-        }
-        let program = manyPrograms.get(key);
-        if (!program)
-        {
-            const size = checked(core.compile_chain(key));
-            const extra = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), size));
-            program = { code: manyFixed.code + extra };
-            if (manyPrograms.size === capacityLimit)
-            {
-                manyPrograms.delete(manyPrograms.keys().next().value);
-            }
-            manyPrograms.set(key, program);
-        }
-        return program;
-    }
     /** @param {any} flags */
     function manyStage(flags){
         let which = manyStages.get(flags);
@@ -1652,8 +1627,10 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         const fragment = pixelModule && (fog || sampled?.style)
             ? pixelVariant(pixelModule, sampled, fog) : pixelModule?.shared;
-        drawState.setPipeline(pipeline(key, stride, specialized?.shared ?? vertexModule?.shared,
-            fragment, specialized, sampled, targets, at));
+        const drawn = pipeline(key, stride, specialized?.shared ?? vertexModule?.shared,
+            fragment, specialized, sampled, targets, at);
+        drawState.setPipeline(drawn);
+        drawn.shade[0]++;
         const alphaBlend = state[at + 105];
         if ((key >> 16 & 255) && ((key >> 16 & 15) >= 14 || (key >> 20 & 15) >= 14
             || (alphaBlend & 65536 && ((alphaBlend & 15) >= 14 || (alphaBlend >> 4 & 15) >= 14))))
@@ -1854,6 +1831,8 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     // What waited for the submit: counts to read, objects its draws read.
     function settled(){
+        // Half a megabyte each in the GPU's process, and of no use once its pipelines are made.
+        performance.now() - modulesAsked > (options.modulesMs ?? 10_000) && letModulesGo();
         queries.submitted();
         images.submitted();
         renames.submitted();
@@ -1931,6 +1910,13 @@ export function createProbeSync(device, compiledModule, width, height,
     const modules = new Map();
     const native = new Map();
     const capacityLimit = 64;
+    /** When a pipeline last asked for one. */
+    let modulesAsked = 0;
+    const letModulesGo = ()=>{
+        stats.moduleEvictions += native.size;
+        native.clear();
+        stats.liveShaders = 0;
+    };
     stats.moduleEvictions = 0;
     stats.sourceCount = 0;
     /**
@@ -1943,60 +1929,62 @@ export function createProbeSync(device, compiledModule, width, height,
     const flatCode = code=>code.replaceAll('/*flat*/', '@interpolate(flat) ');
     // Resolve the portable user-plane path only on clipped pipeline misses.
     // A disabled draw keeps the compact constant ABI and no extra varyings.
-    const clippedFixed = { code: fixedCode };
     let clipLibrary;
-    let biasLibrary;
+    const fixedTexts = new Map();
+    /**
+     * What an entry of the fixed stages reaches of their text.
+     *
+     * @param {string} entry @param {number} level  0, a chain of them 1, more than two reads 2
+     * @param {number} [reads]  their kinds @param {number} [shape]  what the stages do
+     */
+    function fixedText(entry, level, reads = 0, shape = 0){
+        const key = [entry, level, reads, shape].join();
+        if (!fixedTexts.has(key))
+        {
+            new Uint8Array(core.memory.buffer, core.token_input(), 64)
+                .set(Uint8Array.from(entry, one=>one.charCodeAt(0)));
+            const size = checked(core.compile_fixed(level, reads, shape, entry.length));
+            fixedTexts.set(key, { code: utf8.decode(
+                new Uint8Array(core.memory.buffer, core.wgsl(), size)) });
+        }
+        return fixedTexts.get(key);
+    }
     /**
      * A source with the lines marked for a use it has, kept beside it.
      *
      * @param {any} shared @param {string} use @param {string} [library]
      */
-    const marked = (shared = clippedFixed, use, library = '')=>shared[use] ??= { code:
+    const marked = (shared, use, library = '')=>shared[use] ??= { code:
         shared.code.replaceAll(new RegExp(`/\\*${use}\\s(.*?)\\*/`, 'gs'), '$1') + library };
     /** @param {any} shared @param {boolean} flat @param {boolean} clip */
-    function nativeShader(shared, flat, clip, biased = false, tested = false){
+    function nativeShader(shared, flat, clip, tested = false){
         if (tested)
         {
-            shared = marked(shared ?? undefined, 'tested');
-        }
-        if (biased)
-        {
-            biasLibrary ??= utf8.decode(
-                new Uint8Array(core.memory.buffer, core.bias_shader(), core.bias_shader_size()));
-            shared = marked(shared ?? undefined, 'bias', biasLibrary);
+            shared = marked(shared, 'tested');
         }
         if (clip)
         {
             clipLibrary ??= utf8.decode(
                 new Uint8Array(core.memory.buffer, core.clip_shader(), core.clip_shader_size()));
-            shared = marked(shared ?? undefined, 'clip', clipLibrary);
-        }
-        if (!shared)
-        {
-            return flat ? (flatModule ??= device.createShaderModule({ code: flatCode(fixedCode) }))
-                : module;
+            shared = marked(shared, 'clip', clipLibrary);
         }
         if (flat && shared.code.includes('/*flat*/'))
         {
             shared = shared.flat ??= { code: flatCode(shared.code) };
         }
+        modulesAsked = performance.now();
         let shader = native.get(shared);
-        if (shader)
+        if (!shader)
         {
-            native.delete(shared);
-        }
-        else
-        {
+            native.size === (options.modules ?? 1024) && letModulesGo();
             shader = device.createShaderModule({ code: shared.code });
+            // Either has the GPU test depth after it.
+            const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
+            shader.late = ['discard', 'frag_depth'].filter(word=>said.includes(word)).join(' ');
             stats.shaderCreates++;
-            if (native.size === capacityLimit)
-            {
-                native.delete(native.keys().next().value);
-                stats.moduleEvictions++;
-            }
+            native.set(shared, shader);
+            stats.liveShaders = native.size;
         }
-        native.set(shared, shader);
-        stats.liveShaders = native.size;
         return shader;
     }
     /** @param {string} code */
@@ -2023,7 +2011,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             native.delete(shared.flat);
         }
-        for (const use of ['tested', 'bias', 'clip'])
+        for (const use of ['tested', 'clip'])
         {
             shared[use] && dropNative(shared[use]);
         }
@@ -2155,7 +2143,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const bits = refs[first + 2*i+1], boundHere = refs[first + 2*i];
             const dimension = boundHere.kind === entry.reads[i] >> 8 ? 0 : boundHere.kind;
             styles[slot] = bits >>> 17 & 127 | (bits & 3 ? 0 : 4) | (bits & 12 ? 0 : 8)
-                | (bits & 48 ? 0 : 16) | boundHere.lod << 7 | dimension << 24;
+                | (bits & 48 ? 0 : 16) | bits >>> 30 << 12 | boundHere.lod << 7 | dimension << 24;
         }
     }
     /** @param {any} entry @param {any} sampled @param {any} fog */
@@ -2378,7 +2366,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 core.auto_depth(Number(autoDepth));
             }
             front.reset();
-            const nextZ = depthFormatOf(core, autoDepthFormat || 75);
+            const nextZ = depthOf(autoDepthFormat || 75);
             if (width !== w || height !== h || nextZ !== defaultZ)
             {
                 defaultZ = nextZ;
@@ -2762,21 +2750,16 @@ export function createProbeSync(device, compiledModule, width, height,
             renames.dispose();
             HELD.delete(held);
             images.dispose();
-            declarations.clear();
-            shapes.clear();
             onScreen?.overwriting(texture);
             texture.destroy();
             depth.destroy();
             zeroPoint?.destroy();
             zeroStream?.destroy();
             arenas.forEach(one=>one.buffer.destroy());
-            partials.clear();
-            pipelines.clear();
-            modules.clear();
-            native.clear();
+            for (const kept of [declarations, shapes, partials, pipelines, modules, native,
+                vertex.modules, pixel.modules]) kept.clear();
             stats.liveShaders = 0;
-            vertex.modules.clear();
-            pixel.modules.clear();
+            letGo();
         },
     };
 }

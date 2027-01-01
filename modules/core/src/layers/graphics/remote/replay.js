@@ -220,6 +220,10 @@ const LOCK_READ_ONLY = 0x10;
 /** D3DLOCK_NO_DIRTY_UPDATE. */
 const LOCK_UNMARKED = 0x8000;
 /** Has every managed texture taken up again from the program's memory. */
+/** What goes to the GPU before a draw asks (`sendQuiet`): a texture not written for as many
+ * presents, and as many bytes a frame, past which the next waits. */
+const QUIET_PRESENTS = 2;
+const QUIET_BYTES = 4 << 20;
 const EVICTS = new Set(['EvictManagedResources', 'ResourceManagerDiscardBytes']);
 
 /** D3DLOCK_NOOVERWRITE and DISCARD, the same in both versions too. */
@@ -558,6 +562,9 @@ function visit(value, bind){
  *     makes `done` so; false where it stopped first
  * @property {() => void} [lockGiven]  a target's lock was given with its pixels not asked for
  * @property {() => void} [lockTouched]  and then asked for after all
+ * @property {() => number} [behind]  how many presents the played side still owes
+ * @property {(figures: { textures: number, bytes: number }) => void} [quietly]  given what goes
+ *     to the GPU before a draw asks, counted on
  * @property {() => void} fence  returns once the played side has played every record so
  *     far: a call that could not lend what it hands over waits on it before the program
  *     goes on, as GL's calls take their data at the call
@@ -1295,8 +1302,11 @@ export function createRecording(options){
      *
      * An object unlocked bytes may wait on (`keyOf`, none for `UNNAMED`), whether it is a
      * state block, and the ranges that wait on it.
-     * @typedef {{ key: object | null, applies: boolean, ranges: Pending | null }} Named
      */
+    /** What ranges wait on: `touched`, the present it was last written before; `queued`, it is in
+     * `pending.quiet`.
+     * @typedef {{ key: object | null, applies: boolean, ranges: Pending | null, touched: number,
+     *     queued: boolean }} Named */
 
     /**
      * Textures' and surfaces' bytes unlocked and not yet sent, by where they
@@ -1318,6 +1328,9 @@ export function createRecording(options){
         offsets: new Map(),
         /** The surfaces among them: every call that may read reads them. @type {Set<Named>} */
         surfaces: new Set(),
+        /** The managed textures written since and maybe still waiting (`sendQuiet`).
+         * @type {Named[]} */
+        quiet: [],
     };
 
     /**
@@ -1409,7 +1422,7 @@ export function createRecording(options){
      */
     const named = new WeakMap();
     /** What waits on nothing: a value that is no object of the device's. @type {Named} */
-    const UNNAMED = { key: null, applies: false, ranges: null };
+    const UNNAMED = { key: null, applies: false, ranges: null, touched: 0, queued: false };
 
     /** @param {object} key  `keyOf` an object @returns {Named} */
     const namedKey = key=>{
@@ -1417,7 +1430,7 @@ export function createRecording(options){
         if (found === undefined)
         {
             found = { key, applies: typeof (/** @type {any} */ (key).Apply) === 'function',
-                ranges: null };
+                ranges: null, touched: 0, queued: false };
             named.set(key, found);
         }
         return found;
@@ -1488,6 +1501,12 @@ export function createRecording(options){
             {
                 pending.surfaces.add(on);
             }
+            else if (/** @type {any} */ (on.key).pool === D3DPOOL_MANAGED
+                && typeof (/** @type {any} */ (on.key).PreLoad) === 'function')
+            {
+                on.queued || pending.quiet.push(on);
+                on.queued = true;
+            }
         }
         else if (ranges instanceof Map)
         {
@@ -1504,6 +1523,7 @@ export function createRecording(options){
             many.set(address, range.length);
             on.ranges = many;
         }
+        on.touched = presents;
         pending.owners.set(address, on);
     };
 
@@ -1721,6 +1741,56 @@ export function createRecording(options){
             selecting = null;
         }
         writeLent(shippedLent);
+    };
+
+    /** Presents recorded, and what `sendQuiet` sent so far. */
+    let presents = 0;
+    const quietly = { textures: 0, bytes: 0 };
+    transport.quietly?.(quietly);
+    /** @param {Named} on  one that waits */
+    const waitingBytes = ({ ranges })=>{
+        if (!(ranges instanceof Map))
+        {
+            return ranges === null ? 0 : extentOf(ranges.address, ranges.length);
+        }
+        let bytes = 0;
+        for (const [address, length] of ranges) // cold: a texture of levels, sent once
+        {
+            bytes += extentOf(address, length);
+        }
+        return bytes;
+    };
+    /**
+     * After a frame: a managed texture the program wrote and let be goes to the GPU, some a
+     * frame, while the played side is not behind. Else all that a level of a game loaded goes up
+     * in the frame that first draws it, which waits for it.
+     */
+    const sendQuiet = ()=>{
+        presents++;
+        let room = QUIET_BYTES;
+        const { quiet } = pending;
+        const behind = (transport.behind?.() ?? 0) > 1;
+        let left = 0;
+        for (let k = 0; k < quiet.length; k++)
+        {
+            const on = quiet[k];
+            if (on.ranges !== null && (behind || room <= 0
+                || presents - on.touched <= QUIET_PRESENTS))
+            {
+                quiet[left++] = on;
+                continue;
+            }
+            on.queued = false;
+            const bytes = waitingBytes(on);
+            if (bytes > 0)
+            {
+                room -= bytes;
+                quietly.textures++;
+                quietly.bytes += bytes;
+                proxyOf(/** @type {object} */ (on.key)).PreLoad();
+            }
+        }
+        quiet.length = left;
     };
 
     /** @param {number} address @param {number} length @param {() => void} give */
@@ -3139,6 +3209,7 @@ export function createRecording(options){
                 {
                     sendMade();
                 }
+                name === 'Present' && depth === 0 && sendQuiet();
                 return result;
             }
             finally

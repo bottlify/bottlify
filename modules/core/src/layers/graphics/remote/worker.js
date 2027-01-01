@@ -27,6 +27,8 @@
  *                                    (`shown.js`), a place of the run's memory: the next
  *                                    goes once the one sent last was, read at each present
  *                                    and waited on while a frame is in flight
+ *   keep()                           the page is hidden, and may be closing: what the next run is
+ *                                    to have is written now
  *   leaving(at)                      where the page says that it goes for good: the devices
  *                                    are destroyed then
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
@@ -97,6 +99,8 @@ import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { deviceLoss } from '../webgpu/loss.js';
 import { trackDevice } from '../webgpu/ledger.js';
 import { countWork } from '../webgpu/internal/gpu-work.js';
+import { divideDraws } from './divide-draws.js';
+import { readyPipelines } from '../webgpu/ready-pipelines.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
@@ -121,6 +125,32 @@ import { fittedShot } from './shot.js';
 import { bitmapMaker } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
+
+/** How long each step of a run's end is waited for: all of them within the run's own patience with
+ * this worker (`LEAVE_MS` in `host/graphics-worker.js`). */
+const STEP_MS = 1000;
+/** What `inTime` answers for a wait that was given up. */
+const LATE = Symbol('late');
+/**
+ * What `work` comes to, or `LATE` once it took too long or failed, which is said.
+ *
+ * @template T @param {string} what @param {Promise<T>} work @returns {Promise<T | typeof LATE>}
+ */
+const inTime = (what, work)=>new Promise(done=>{ // cold: as a run ends
+    const late = (/** @type {string} */ why)=>{ // cold: so too
+        console.error(`the graphics worker, as its run ends: waiting for ${what} ${why}`);
+        done(LATE);
+    };
+    // cold: so too
+    const timer = setTimeout(()=>late(`was given up after ${STEP_MS} ms`), STEP_MS);
+    // cold: so too
+    work.then(done, e=>late(`failed: ${errorText(e)}`)).finally(()=>clearTimeout(timer));
+});
+
+/** What of the cache is the next run's too. */
+const KEPT = Object.freeze({ disk: /** @type {const} */ ('kept') });
+/** A body of the cache that went cold is waited for. */
+const WAITED = Object.freeze({ wait: true });
 
 /** What a worker that opened no device lets go of. */
 const NOTHING_OPENED = Object.freeze({ device: /** @type {any} */ (null) });
@@ -226,6 +256,28 @@ export function serveGraphics(scope, deps){
     /** What plays each API's roots, loaded as one is first asked for. */
     const apis = createParts('graphics worker: the API', PLAYED_APIS);
     const inRust = createParts('graphics worker: the API in Rust', rustParts);
+    /** The pipelines of the bottle's last run, made while this one loads
+     * (`webgpu/ready-pipelines.js`). @type {ReturnType<typeof readyPipelines> | null} */
+    let ready = null;
+    /** Where they are kept, and under what: a device of other features is asked for others.
+     * @type {import('../../cache/module.js').CacheSpace | null} */
+    let pipelinesKept = null;
+    let pipelinesIn = '';
+    /** Nothing in the run's cache is the next run's: there is no disk. */
+    let noStore = false;
+    let featuresOf = '';
+    /** Once there are both the device and the cache. */
+    const beginReady = ()=>{
+        noStore && ready?.close('no store');
+        if (ready && pipelinesKept)
+        {
+            // cold: once a run. Read before it answers: the body is on loan till then.
+            pipelinesKept.with(featuresOf, body=>void ready?.begin(body), WAITED);
+        }
+    };
+    /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
+     * @type {ReturnType<typeof divideDraws> | null} */
+    let divide = null;
     /** What the run asked to have drawn in Rust, if it said.
      * @type {import('./apis.js').RustAsked | undefined} */
     let rust;
@@ -254,11 +306,11 @@ export function serveGraphics(scope, deps){
      * is not or where the Rust did not load.
      *
      * @param {any} api  one of `PLAYED_APIS`, else refused
-     * @param {number} [pointerSize]  the process's
+     * @param {number} [pointerSize]  the process's @param {boolean} [shaders]  GLSL was asked for
      * @returns {Promise<import('./apis.js').PlayedPart>}
      */
-    const bringPart = async(api, pointerSize = 4)=>{
-        if (!unloadable[api] && drawnInRust(rust, api, pointerSize))
+    const bringPart = async(api, pointerSize = 4, shaders = false)=>{
+        if (!unloadable[api] && drawnInRust(rust, api, pointerSize, shaders))
         {
             try
             {
@@ -277,9 +329,9 @@ export function serveGraphics(scope, deps){
         setSwitches();
         return apis.get(api);
     };
-    /** @param {any} api @param {number} [pointerSize] */
-    const bring = async(api, pointerSize)=>{
-        await bringPart(api, pointerSize);
+    /** @param {any} api @param {number} [pointerSize] @param {boolean} [shaders] */
+    const bring = async(api, pointerSize, shaders)=>{
+        await bringPart(api, pointerSize, shaders);
     };
     /** What one process opened here, to end with it. @returns {Family} */
     const family = ()=>({ ends: new Set(), pending: new Set(), shares: createShares(),
@@ -856,6 +908,17 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
+        ready = readyPipelines(device, { keep: async bytes=>{
+            // cold: once the asking for pipelines is over.
+            const put = await backendCache?.putLater(pipelinesIn, featuresOf, bytes, KEPT);
+            // A page is closed with no end of its run: the index naming them is written now.
+            put && tellDisplay('kept', [], 'cache');
+            return put === true;
+        } });
+        // cold: once a device.
+        featuresOf = `of ${[...device.features ?? []].sort().join()}`;
+        beginReady();
+        divide = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? divideDraws(device) : null;
         const unwatched = watchDevice(device, name=>{
             for (let k = 0; k < watches.length; k++)
             {
@@ -969,9 +1032,9 @@ export function serveGraphics(scope, deps){
         const [{ device, backend: shared }, part] = await Promise.all([
             /** @type {Promise<any>} */ (opened),
             // A memory64's addresses are past what the Rust holds too.
-            bringPart(api, lending?.entryBytes === 8 ? 8 : options.pointerSize)]);
+            bringPart(api, lending?.entryBytes === 8 ? 8 : options.pointerSize, options.shaders)]);
         const useRust = !unloadable[api] && drawnInRust(rust, api,
-            lending?.entryBytes === 8 ? 8 : options.pointerSize ?? 4);
+            lending?.entryBytes === 8 ? 8 : options.pointerSize ?? 4, options.shaders);
         let play = part.PLAY[api];
         /** @type {any} */
         let declined;
@@ -1226,7 +1289,8 @@ export function serveGraphics(scope, deps){
             setSwitches();
             played = apis.get(api).PLAY[api](declined);
         }
-        const by = `${api} in ${useRust && !declined ? 'Rust' : 'JavaScript'}`;
+        const by = `${api} in ${useRust && !declined ? 'Rust' : 'JavaScript'}${
+            rust === undefined && options.shaders ? ', as it asked for GLSL' : ''}`;
         drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
@@ -1245,6 +1309,7 @@ export function serveGraphics(scope, deps){
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 // cold: for a report.
                 drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
+                readyPipelines: ready?.figures() ?? null,
                 rustSpent: (inRust.has(api) ? inRust.get(api).spentLine?.() : null) ?? null,
                 work: workDone && `${screenOn.figures()?.shown ?? 0} frames shown, ${workDone()}`,
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
@@ -1292,6 +1357,7 @@ export function serveGraphics(scope, deps){
             }
             ended = true;
             rootsOpen--;
+            rootsOpen === 0 && ready?.keep();
             // cold: as a root ends, every key taken off below.
             receivers.delete(receiver);
             // cold: with it.
@@ -1400,7 +1466,8 @@ export function serveGraphics(scope, deps){
     const rangeAt = ({ at, length })=>new Uint8Array(
         bufferReaching(/** @type {WebAssembly.Memory} */ (runMemory), at + length), at, length);
 
-    /** @param {{ at: number, length: number, prefix: string, root: number }} cache */
+    /** @param {{ at: number, length: number, prefix: string, root: number,
+     *     bottle?: string | null }} cache */
     const cacheAt = cache=>({
         shared: { memory: /** @type {WebAssembly.Memory} */ (runMemory), root: cache.root },
         channel: rangeAt(cache), prefix: cache.prefix,
@@ -1420,6 +1487,18 @@ export function serveGraphics(scope, deps){
                 cache: data.cache && cacheAt(data.cache) }, group);
         },
     });
+
+    /** Every root of a family gone, one whose renderer is still coming once it has come: it can
+     * be ended only then. @param {Family} group */
+    const ended = async group=>{
+        // cold: as a run or a process of it ends, all three.
+        await Promise.all(group.pending);
+        for (const end of group.ends) // cold: so too
+        {
+            end();
+        }
+        await Promise.all(group.pending); // cold: so too
+    };
 
     /** What this side answers on the run's link (`handlers.graphics`). */
     const answers = {
@@ -1463,9 +1542,16 @@ export function serveGraphics(scope, deps){
             letGoHeld();
             backendCache?.close();
             backendCache = channelSpace(space, space, { pages: runPages });
+            noStore = cache.bottle === null;
+            pipelinesIn = `pipelines/${cache.bottle}`;
+            pipelinesKept = noStore ? null : backendCache.named(pipelinesIn, KEPT);
+            beginReady();
         },
         ...controls(own),
         ...screenOn.answers,
+        keep(){
+            ready?.keep();
+        },
         /**
          * Where the page says that it goes for good. Its GPU objects are destroyed then, which
          * some browsers keep past the page otherwise; the rest of the run ends with its threads.
@@ -1496,12 +1582,7 @@ export function serveGraphics(scope, deps){
                 link.close();
                 await serving;
                 await link.whenReleased();
-                await Promise.all(group.pending);
-                for (const end of group.ends)
-                {
-                    end();
-                }
-                await Promise.all(group.pending);
+                await ended(group);
             } });
             if (lostWith)
             {
@@ -1559,6 +1640,15 @@ export function serveGraphics(scope, deps){
             {
                 switched.srgb = data.srgb !== false;
                 setSwitches();
+            }
+            if ('divide' in data)
+            {
+                if (divide === null)
+                {
+                    throw new Error('divide: a build for diagnostics alone divides the GPU\'s work,'
+                        + ' once its device is open');
+                }
+                divide(String(data.divide ?? ''));
             }
             if ('skipShader' in data)
             {
@@ -1682,6 +1772,8 @@ export function serveGraphics(scope, deps){
         newest.clear();
         readBack?.buffer.destroy();
         readBack = null;
+        // It waits to write its pipelines down, and holds the run's cache by it.
+        ready?.close();
         backendRooms.releaseAll();
         const before = shownBy;
         shownBy = null;
@@ -1700,18 +1792,31 @@ export function serveGraphics(scope, deps){
          * anew (`joinGraphics`), so nothing here is reached from it but the canvas, answered.
          */
         async leave(){
-            await Promise.all([...clients.keys()].map(id=>answers.forget(id)));
-            [...own.ends].forEach(end=>end());
-            await Promise.all(own.pending);
-            const canvasHere = await screenOn.leave();
-            const { device } = await (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
-            close();
-            letGoHeld();
-            backendCache?.close();
-            backendCache = null;
-            deaf();
-            letGoOf(device);
-            runOver();
+            // cold: as a run ends. The GPU's memory is given back whichever of these never ends.
+            await inTime('its processes to go', Promise.all([...clients.keys()].map(id=>
+                answers.forget(id))));
+            await inTime('its roots to end', ended(own));
+            const canvasHere = await inTime('the picture to be shown', screenOn.leave());
+            const opening = (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
+            const here = await inTime('its GPU device to open', opening);
+            try
+            {
+                close();
+                letGoHeld();
+                pipelinesKept = null;
+                backendCache?.close();
+                backendCache = null;
+                deaf();
+            }
+            finally
+            {
+                here === LATE ? opening.then(({ device })=>letGoOf(device)) : letGoOf(here.device);
+                runOver();
+            }
+            if (canvasHere === LATE)
+            {
+                throw new Error('the graphics worker\'s canvas did not come back from its run');
+            }
             return canvasHere;
         },
         /** A replay must let a deferred user release the batch before writing again. */
@@ -1728,6 +1833,8 @@ export function serveGraphics(scope, deps){
         },
         /** The roots open now, over every way in. */
         roots: ()=>rootsOpen,
+        /** The last run's pipelines made and handed over (`readyPipelines`). */
+        ready: ()=>ready?.figures() ?? null,
         /** What the backend's scratches hold in the run's cache. */
         scratch: ()=>backendRooms.figures(),
         /**

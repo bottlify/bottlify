@@ -17,7 +17,10 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import {
     deviceOn, emptied, openedWorker, programMemory, rootOn, settle,
 } from './played-root.fixture.js';
+import { DIVISIONS } from './divide-draws.js';
 
+/** ps_2_0: oC0 = c0. */
+const PLAIN_PIXEL = Uint32Array.of(0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0xffff);
 const [WARM, FRAMES] = [14, 6];
 const DEPTH = { enableAutoDepthStencil: true, autoDepthStencilFormat: D3DFMT.D24S8 };
 const [DYNAMIC, DISCARD, NOOVERWRITE] = [0x208, 0x2000, 0x1000];
@@ -66,6 +69,7 @@ function toolsOf(d){
         depth: made('CreateDepthStencilSurface', SIDE, SIDE, D3DFMT.D24S8),
         queries: [0, 1, 2, 3].map(()=>made('CreateQuery', 9)),
         shader: (/** @type {Uint32Array} */ tokens)=>made('CreateVertexShader', tokens),
+        pixels: (/** @type {Uint32Array} */ tokens)=>made('CreatePixelShader', tokens),
         bytes: (/** @type {number} */ length)=>new Uint8Array(length).fill(++written & 63),
         /** @param {any} buffer @param {number} at @param {number} length */
         write(buffer, at, length, flags = 0){
@@ -86,6 +90,13 @@ function toolsOf(d){
                 guest.setBytes(out.pBits + y * out.Pitch, row);
             }
             into.UnlockRect(0);
+        },
+        level(/** @type {any} */ into, /** @type {number} */ level){
+            /** @type {any} */
+            const out = {};
+            assert.equal(into.LockRect(level, out, null, 0), D3D_OK);
+            guest.setBytes(out.pBits, r.bytes(out.Pitch * Math.max(1, SIDE >> level)));
+            into.UnlockRect(level);
         },
         draw: (/** @type {any} */ buffer = r.buffer, first = 0)=>{
             d.SetStreamSource(0, buffer, 0, STRIDE);
@@ -260,7 +271,7 @@ function passWork(passes){
  *
  * @param {(r: Tools) => void} scene @param {boolean} rust @param {number} [flags]  the device's
  */
-async function askedBy(scene, rust, flags){
+async function askedBy(scene, rust, flags, divided = ''){
     const gpu = createFakeDevice();
     Object.assign(gpu.device, { createSampler: ()=>({}) });
     const { scope, linking, served } = await openedWorker(gpu);
@@ -268,6 +279,7 @@ async function askedBy(scene, rust, flags){
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     try
     {
+        await linking.handlers.graphics.debug({ divide: divided });
         const { device } = deviceOn(sender, {}, flags, DEPTH);
         const r = toolsOf(device);
         device.SetFVF(XYZ_TEX1);
@@ -314,6 +326,25 @@ async function askedBy(scene, rust, flags){
         emptied();
     }
 }
+
+test('either renderer has its draws divided, and asks the GPU for nothing it refuses', async()=>{
+    for (const rust of [false, true])
+    {
+        for (const how of Object.keys(DIVISIONS))
+        {
+            const { draws, passes } = await askedBy(r=>{
+                r.d.SetPixelShader(r.plain ??= r.pixels(PLAIN_PIXEL));
+                r.draw();
+                r.d.SetPixelShader(null);
+                r.textured(r.texture);
+                r.d.SetTexture(0, null);
+            }, rust, DEVICES.hardware, how);
+            // The whole target is a small one here.
+            assert.equal(draws, { 'no fixed': 1, 'no small': 0 }[how] ?? 2, `${how}, ${rust}`);
+            assert.equal(passes, 1, how);
+        }
+    }
+});
 
 /** D3DCREATE's: who processes vertices decides how many constants a shader has. */
 const DEVICES = { hardware: 0x40, software: 0x20, mixed: 0x80 };
@@ -376,6 +407,7 @@ test('parts of a texture written in any order are on the GPU as the program wrot
                             (y * SIDE + rect.right) * 4);
                     }
                     next(3) || r.textured(r.texture);
+                    next(3) || r.texture.PreLoad();
                 });
                 r.textured(r.texture);
                 await device.Present();
@@ -391,6 +423,107 @@ test('parts of a texture written in any order are on the GPU as the program wrot
                     Buffer.from(one.bytes), Buffer.from(mirror)) === 0),
                 `frame ${frame}, in ${rust ? 'Rust' : 'JavaScript'}`);
             }
+            assert.deepEqual(gpu.errors, []);
+        }
+        finally
+        {
+            sender.close();
+            served.close();
+            await linking.close();
+            emptied();
+        }
+    }
+});
+
+test('a texture preloaded is on the GPU before a draw, and its first draw sends nothing', async()=>{
+    for (const rust of [false, true])
+    {
+        const gpu = createFakeDevice();
+        Object.assign(gpu.device, { createSampler: ()=>({}) });
+        const { scope, linking, served } = await openedWorker(gpu);
+        linking.handlers.graphics.rust(rust);
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+        const sent = ()=>gpu.count('writeTexture') + gpu.count('copyBufferToTexture');
+        const shown = async(/** @type {any} */ device)=>{
+            await device.Present();
+            sender.flush();
+            for (let turn = 0; turn < 500 && (turn < 3 || sender.behind() > 0); turn++)
+            {
+                await settle();
+            }
+            return sent();
+        };
+        try
+        {
+            const { device } = deviceOn(sender, {}, 0, DEPTH);
+            const r = toolsOf(device);
+            device.SetFVF(XYZ_TEX1);
+            r.draw();
+            const before = await shown(device);
+            r.texels(r.texture, null);
+            times(8, level=>r.level(r.chain, level));
+            r.texels(r.system, null);
+            assert.equal(await shown(device), before, 'kept till a draw or a PreLoad');
+            r.texture.PreLoad();
+            r.chain.PreLoad();
+            r.system.PreLoad();
+            const loaded = await shown(device);
+            // A level each; a texture of the system's memory is drawn from by nothing.
+            assert.equal(loaded - before, 9, `${rust}`);
+            r.textured(r.texture);
+            r.textured(r.chain);
+            r.texture.PreLoad();
+            assert.equal(await shown(device), loaded, 'nothing is left to send');
+            assert.deepEqual(gpu.errors, []);
+        }
+        finally
+        {
+            sender.close();
+            served.close();
+            await linking.close();
+            emptied();
+        }
+    }
+});
+
+test('a managed texture let be goes up by itself, and one written each frame does not', async()=>{
+    for (const rust of [false, true])
+    {
+        const gpu = createFakeDevice();
+        Object.assign(gpu.device, { createSampler: ()=>({}) });
+        const { scope, linking, served } = await openedWorker(gpu);
+        linking.handlers.graphics.rust(rust);
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+        try
+        {
+            const { device } = deviceOn(sender, {}, 0, DEPTH);
+            const r = toolsOf(device);
+            device.SetFVF(XYZ_TEX1);
+            r.draw();
+            /** @type {number[]} */
+            const sent = [];
+            for (let frame = 0; frame < 8; frame++)
+            {
+                frame === 1 && r.texels(r.texture, null);
+                frame === 1 && r.texels(r.system, null);
+                // Written again at each frame, its texels would go up for nothing.
+                r.texels(r.one, null, 1);
+                await device.Present();
+                sender.flush();
+                for (let turn = 0; turn < 500 && (turn < 3 || sender.behind() > 0); turn++)
+                {
+                    await settle();
+                }
+                sent.push(gpu.count('writeTexture') + gpu.count('copyBufferToTexture'));
+            }
+            assert.deepEqual(sent.map(count=>count - sent[0]), [0, 0, 0, 1, 1, 1, 1, 1], `${rust}`);
+            const { aheadTextures, aheadBytes } = sender.sent();
+            assert.deepEqual([aheadTextures, aheadBytes], [1, SIDE * SIDE * 4]);
+            r.textured(r.texture);
+            r.textured(r.one);
+            await device.Present();
+            sender.flush();
+            await settle(60);
             assert.deepEqual(gpu.errors, []);
         }
         finally

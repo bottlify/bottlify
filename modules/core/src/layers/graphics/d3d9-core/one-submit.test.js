@@ -892,7 +892,54 @@ test('a draw has a shader that discards only while the alpha test is on and can 
             call.op === 'draw' && seen.push(bound);
         }
         assert.deepEqual(seen, [false, false, true, false, true, false]);
+        const stage = shaded ? 'ps_main' : 'shade';
+        assert.ok(spentLine().includes(`${stage},4; ${stage} discard,2`),
+            spentLine());
         assert.deepEqual(gpu.errors, []);
         probe.destroy();
+    }
+});
+
+test('a depth bias is the pipeline\'s, a step at least, and no shader writes depth for it', ()=>{
+    const [ZENABLE, SLOPE, BIAS] = [7, 175, 195];
+    const bits = (/** @type {number} */ value)=>new Uint32Array(Float32Array.of(value).buffer)[0];
+    /** The constant part, its slope, the steps of each format. @type {number[][]} */
+    const cases = [[0, 0, 0, 0], [-0.001, 0, -16777, -66], [-0.001, -1.5, -16777, -66],
+        [0.000005, 2, 84, 1], [0, 1, 0, 0]];
+    for (const [format, column] of [[75, 2], [80, 3]])
+    {
+        for (const shaded of [false, true])
+        {
+            const gpu = createFakeDevice();
+            const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+                { recordedPackets: true });
+            probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
+            probe.lock(BUFFER, 0, 96, 0).fill(0);
+            probe.unlock(BUFFER);
+            probe.createPixelShader(32, PLAIN_PIXEL);
+            probe.createDepthStencilSurface(33, 64, 64, format);
+            const calls = [record('SetDepthStencilSurface', 2), record('SetFVF', POSITION_COLOUR),
+                record('SetStreamSource', 0, 0, 0, 16), record('SetRenderState', ZENABLE, 1),
+                ...shaded ? [record('SetPixelShader', 1)] : [],
+                ...cases.flatMap(([bias, slope])=>[record('SetRenderState', BIAS, bits(bias)),
+                    record('SetRenderState', SLOPE, bits(slope)),
+                    record('DrawPrimitive', TRIANGLES, 0, 1)])];
+            const words = Uint32Array.from(calls.flat());
+            probe.input.set(new Uint8Array(words.buffer));
+            assert.equal(probe.replay(words.byteLength, [33, BUFFER, ...shaded ? [32] : []]),
+                calls.length);
+            probe.flush();
+            const made = gpu.calls.filter(one=>one.op === 'setPipeline')
+                .map(one=>(one.pipeline ?? one.args[0]).descriptor)
+                // Not those that ask whether the device clamps a bias.
+                .filter(one=>one.fragment.entryPoint !== 'pixel');
+            assert.deepEqual(made.map(one=>[one.depthStencil.depthBias,
+                one.depthStencil.depthBiasSlopeScale]), cases.map(one=>[one[column], one[1]]));
+            assert.ok(made.every(one=>!one.fragment.module.descriptor.code.includes('frag_depth')));
+            assert.ok(spentLine().includes(`pixel stages: ${
+                shaded ? 'ps_main' : 'shade'},${cases.length}`), spentLine());
+            assert.deepEqual(gpu.errors, []);
+            probe.destroy();
+        }
     }
 });

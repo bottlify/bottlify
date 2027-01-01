@@ -9,6 +9,7 @@
  * device's (`SHADOW`), a buffer's, a texture's, a surface's, a level's and a
  * query's, word by word, and the flags and constants both sides read them
  * with. The routines are in `routines/`, the host's side in `shadow.js`.
+ * A place added here is added to the list of whose each is (`tools/checks/check-block-words.mjs`).
  */
 
 import { D3DFMT } from '../d3d8/constants.js';
@@ -309,7 +310,7 @@ export const DRAW = Object.freeze({
     SCENE: 1,
     /** A vertex format or declaration a draw can read. */
     DECLARED: 2,
-    /** Stream zero holds a buffer a draw can read from. */
+    /** A draw has what it reads of stream zero: a buffer it can read from, or reads nothing. */
     STREAM: 4,
     /** An index buffer is set. */
     INDEXED: 8,
@@ -317,6 +318,9 @@ export const DRAW = Object.freeze({
     DEPTH: 16,
     /** And it holds a stencil. */
     STENCIL: 32,
+    /** Direct3D 9's stream zero is one a draw can read from, whatever the declaration reads:
+     * what STREAM is again once another format or declaration is set. */
+    STREAM_ZERO: 64,
 });
 
 /**
@@ -405,10 +409,16 @@ export const GL_BOUND = Object.freeze({
     PROJECTION_DEPTH: 148,
     /** Whether the arrays are locked (glLockArraysEXT). */
     LOCKED: 152,
-    TEXTURE_DEPTHS: 156,
+    /** How the program's pixels lie, as glPixelStorei says: each row's alignment and length in
+     * pixels, 0 for the image's own; and whether anything else is said, a buffer bound to unpack
+     * from among it. */
+    UNPACK_ALIGNMENT: 156,
+    UNPACK_ROW: 160,
+    UNPACK_OTHER: 164,
+    TEXTURE_DEPTHS: 168,
     /** Each unit's texture of each of `GL_TEXTURE_SLOTS`. */
-    TEXTURES: 156 + GL_UNITS * 4,
-    END: 156 + GL_UNITS * 4 + GL_UNITS * GL_UNIT_WORDS * 4,
+    TEXTURES: 168 + GL_UNITS * 4,
+    END: 168 + GL_UNITS * 4 + GL_UNITS * GL_UNIT_WORDS * 4,
 });
 
 /**

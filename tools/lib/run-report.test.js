@@ -14,7 +14,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
-    describeModuleFlow, describeModuleLives, describeRegionPace,
+    describeCodeRoom, describeModuleFlow, describeModuleLives, describeRegionPace,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces,
     describeStanding, describeBottle, describeEntryHash,
@@ -483,6 +483,14 @@ test('the module lives line says what is alive past what is held, and an engine 
         heldBytes: 3 << 19 }] }), 'modules by the half minute, MB (how many): 0 s made 3.0 (3), let'
         + ' go 0.0 (0), held 3.0 (3); 30 s made 0.5 (1), let go 2.0 (2), held 1.5 (2)');
     assert.equal(describeModuleFlow({}), 'modules by the half minute: not measured');
+    assert.equal(describeCodeRoom({ codeRoom: { room: 72 * 2 ** 20, used: 54 * 2 ** 20, wanted: 4,
+        heldBack: 9 }, moduleLives: { bytes: 60 * 2 ** 20, compiled: 700 }, heldBytes: 2 ** 20,
+    regionsGone: { moved: 2, cold: 30 } }), 'room for code: the run has 54.0 MB of machine'
+        + ' code by what its wasm is reckoned to make, of 72.0 MB,'
+        + ' so a start is to be 4 times as hot, for which 9 wait;'
+        + ' this executor made 60.0 MB in 700 modules and holds 1.0 MB; its regions left:'
+        + ' cold 30, moved 2');
+    assert.equal(describeCodeRoom({}), 'room for code: not measured');
     assert.deepEqual(describeRegionPace({ regionPace: { slices: 3, instructions: 4e6, ms: 8,
         lost: 0, regions: [
             { entry: 0x401000, instructions: 1e6, ms: 5, nsAnInstruction: 5, madeMs: 31_000 },

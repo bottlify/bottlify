@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NEED_RULE, createExecutorNeed } from './executor-need.js';
 
-const { windowMs, openAfter, closeAfter, share } = NEED_RULE;
+const { windowMs, openAfter, closeAfter, share, atOnceMs, atOnceShare } = NEED_RULE;
 /** Host ms a step of the loads below lasts: two threads' work meets by chance within a window. */
 const STEP = 5;
 
@@ -49,7 +49,8 @@ function over(ready, windows, most = 6){
             comes = Infinity;
             open++;
         }
-        if (!need.look(ms, past(), comes !== Infinity))
+        need.glance(ms, comes !== Infinity);
+        if (!need.look(ms, past(), comes !== Infinity) && !need.wantsMore())
         {
             continue;
         }
@@ -76,16 +77,50 @@ test('threads that all compute get an executor each, one after the other, and ke
         const changes = over(()=>threads, 1000);
         assert.equal(changes.length, threads - 1, JSON.stringify(changes));
         assert.ok(changes.every(one=>one.opened));
-        assert.equal(changes[0].window, openAfter, 'as soon as it has lasted');
+        assert.ok(changes[0].window * windowMs <= 2 * atOnceMs, 'at once');
         assert.ok(changes[threads - 2].window <= (threads - 1) * (openAfter + 2));
     }
 });
 
 test('a burst opens none, however often it comes, nor does one thread', ()=>{
     assert.deepEqual(over(()=>1, 1000), []);
-    // Two compute for one window less than it takes, then one rests as long.
-    const burst = (openAfter - 1) * windowMs;
-    assert.deepEqual(over(ms=>ms % (2 * burst) < burst ? 4 : 1, 1000), []);
+    // Four compute for a part of a second, as at a level's small loads, and one goes on alone.
+    for (const burst of [STEP, atOnceMs / 4, atOnceMs * (atOnceShare - 0.05)])
+    {
+        assert.deepEqual(over(ms=>ms % (5 * windowMs) < burst ? 4 : 1, 1000), [], `${burst}`);
+    }
+});
+
+test('a thread that stands beside a busy one has an executor in half a second', ()=>{
+    for (let began = 0; began < atOnceMs; began += STEP)
+    {
+        // Of a real run's time a fifth and more is the turns' own, in which nobody stands.
+        const next = random(began + 1);
+        const [first] = over(ms=>(ms > 10 * windowMs + began && next() < 0.77 ? 2 : 1), 20);
+        const after = first.window * windowMs - 10 * windowMs - began;
+        assert.ok(after >= atOnceMs * atOnceShare - 2 * STEP && after <= 500,
+            `${after} ms, begun ${began} into a window`);
+    }
+});
+
+test('the most a short window came to is told, where it opens one and where it does not', ()=>{
+    const need = createExecutorNeed();
+    need.glance(0, false);
+    /** Each window's share, and whether one is on its way in it. @type {[number, boolean][]} */
+    const windows = [[0.1, false], [0.4, false], [0.2, false], [1, true], [0.8, false]];
+    const most = windows.map(([part, opening], window)=>{
+        need.waited(part * atOnceMs);
+        need.glance((window + 1) * atOnceMs, opening);
+        return [need.shortMost(), need.wantsMore()];
+    });
+    // What waits while one is on its way is none of it.
+    assert.deepEqual(most, [[0.1, false], [0.4, false], [0.4, false], [0.4, false], [0.8, true]]);
+});
+
+test('need that has gaps waits for its several windows', ()=>{
+    // Half of each tenth of a second: never nine tenths of a quarter of one.
+    const [first] = over(ms=>(ms % 100 < 50 ? 2 : 1), 20);
+    assert.equal(first.window, openAfter);
 });
 
 test('an executor whose work is over goes after a long rest and no sooner, and one that rests'

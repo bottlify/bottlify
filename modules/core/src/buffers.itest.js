@@ -26,9 +26,11 @@ import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
  * The program run to its end with its buffers watched, and the report's list.
  *
  * @param {Uint8Array} executable
+ * @param {'direct3d' | undefined} rust  OpenGL in JavaScript: in Rust the worker has no buffer
+ *     of its own for it
  * @returns {Promise<{ code: number, buffers: any }>}
  */
-async function watchedRun(executable){
+async function watchedRun(executable, rust){
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
@@ -39,6 +41,7 @@ async function watchedRun(executable){
     {
         const app = await createApp({
             executable,
+            ...rust ? { graphics: { rust } } : {},
             watchBuffers: true,
             device: {
                 device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
@@ -73,14 +76,14 @@ async function watchedRun(executable){
 const listedIn = (buffers, realm, purpose)=>buffers.metrics.listed.filter(
     (/** @type {any} */ one)=>one.realm.startsWith(realm) && one.purpose === purpose);
 
-for (const [api, executable] of /** @type {[string, () => Uint8Array][]} */ ([
-    ['Direct3D 8', ()=>d3d8FramesProgram({ frames: 3, draws: 2 })],
-    ['OpenGL', ()=>glFramesProgram({ frames: 3, draws: 2 })],
+for (const [api, executable, rust] of /** @type {[string, () => Uint8Array, any][]} */ ([
+    ['Direct3D 8', ()=>d3d8FramesProgram({ frames: 3, draws: 2 }), undefined],
+    ['OpenGL', ()=>glFramesProgram({ frames: 3, draws: 2 }), 'direct3d'],
 ]))
 {
     test(`${api}: the report lists the engine's and the graphics worker's buffers by owner`,
         { timeout: 60000 }, async()=>{
-            const { code, buffers } = await watchedRun(executable());
+            const { code, buffers } = await watchedRun(executable(), rust);
             assert.equal(code, 0);
             assert.equal(buffers?.status, 'ready');
             const [guest] = listedIn(buffers, 'thread of process', 'guest memory');

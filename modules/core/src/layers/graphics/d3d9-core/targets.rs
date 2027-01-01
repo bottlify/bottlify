@@ -37,8 +37,16 @@ pub struct Bindings {
     pub fvf: u32,
     pub second_stage: u32,
     pub fog: u32,
+    // What the fixed stages' pixels are shaded by (`combiner::number`), 0 for none.
+    pub shape: u32,
 }
+// Of a sampler's word: a level bias (`sampler`).
+pub const BIASED: u32 = 1 << 30;
 impl Bindings {
+    // Whether the pixel shader may read a texture with a bias to its level.
+    pub fn biased(&self) -> bool {
+        self.samplers[..16].iter().any(|s| s & BIASED != 0)
+    }
     pub const NEW: Self = Self {
         colors: [0; 4],
         depth: 0,
@@ -67,6 +75,7 @@ impl Bindings {
         fvf: 0,
         second_stage: 0,
         fog: 0,
+        shape: 0,
     };
     pub fn texture(&mut self, stage: u32, texture: u32) -> Checked<()> {
         let slot = sampler_slot(stage)?;
@@ -106,7 +115,9 @@ impl Bindings {
             5 | 6 if !(1..=3).contains(&value) => 1,
             7 if value > 2 => 1,
             10 => (value as i32).clamp(1, 16) as u32,
-            4 | 8 | 12 | 13 => return Ok(()),
+            // Whether there is a level bias: how much goes with the pixel's constants.
+            8 => (f32::from_bits(value).is_finite() && f32::from_bits(value) != 0.) as u32,
+            4 | 12 | 13 => return Ok(()),
             11 => (value != 0) as u32,
             9 => value.min(31),
             _ => value,
@@ -116,6 +127,7 @@ impl Bindings {
             5 | 6 if (1..=3).contains(&value) => ((kind - 2) * 2, 3),
             7 if value <= 2 => (10, 3),
             9 => (24, 31),
+            8 => (30, 1),
             11 => (29, 1), // D3DSAMP_SRGBTEXTURE, independent of MAXMIPLEVEL
             10 if (1..=16).contains(&value) => (12, 31),
             _ => return Err(UNSUPPORTED),

@@ -109,6 +109,8 @@ const WAYS = /** @type {Record<string, Call[][]>} */ ({
     glPointSize: each('glPointSize', [f(3)], [f(1)]),
     glClear: each('glClear', [GL.COLOR_BUFFER_BIT], [GL.DEPTH_BUFFER_BIT]),
     // Texture 1 alone has a level: a copy into another bound by mistake is an error.
+    glTexSubImage2D: [0, 2].map(at=>[['glBindTexture', GL.TEXTURE_2D, 1],
+        ['glTexSubImage2D', GL.TEXTURE_2D, 0, at, 0, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, AT + at]]),
     glCopyTexSubImage2D: [0, 2].map(at=>[['glBindTexture', GL.TEXTURE_2D, 1],
         ['glCopyTexSubImage2D', GL.TEXTURE_2D, 0, at, 0, 0, 0, 4, 4]]),
     glVertexPointer: each('glVertexPointer', [2, GL.FLOAT, 16, 0], [3, GL.SHORT, 32, 8]),

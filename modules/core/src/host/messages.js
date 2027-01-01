@@ -134,7 +134,15 @@
  * @property {unknown[]} args
  */
 
-/** @typedef {RequestMessage} ToEngine */
+/**
+ * The page's graphics worker, before the first start (`page-graphics.js`), and the size of the
+ * canvas it has from the program before.
+ *
+ * @typedef {{ type: 'graphics', port: MessagePort, said: MessagePort,
+ *     canvas: { width: number, height: number } | null }} GraphicsMessage
+ */
+
+/** @typedef {RequestMessage | GraphicsMessage} ToEngine */
 
 /**
  * A failure as it travels: an Error does not carry its own properties across

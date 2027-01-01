@@ -14,10 +14,12 @@ mod block;
 mod buffers;
 mod bytecode;
 mod com;
+mod combiner;
 mod declarations;
 mod fixed;
 mod legacy;
 mod process;
+mod reached;
 mod regions;
 mod stages;
 mod targets;
@@ -108,15 +110,6 @@ pub extern "C" fn blit() -> *const u8 {
 pub extern "C" fn blit_size() -> usize {
     BLIT.len()
 }
-const BIAS_SHADER: &[u8] = include_bytes!("bias.wgsl");
-#[no_mangle]
-pub extern "C" fn bias_shader() -> *const u8 {
-    BIAS_SHADER.as_ptr()
-}
-#[no_mangle]
-pub extern "C" fn bias_shader_size() -> usize {
-    BIAS_SHADER.len()
-}
 const CLIP_SHADER: &[u8] = include_bytes!("clip.wgsl");
 #[no_mangle]
 pub extern "C" fn clip_shader() -> *const u8 {
@@ -132,16 +125,14 @@ macro_rules! fixed_pair {
     ($a:literal, $b:literal, $first:literal, $second:literal) => {
         concat!(
             "\n@fragment fn shade", $a, $b, "(input: TexturedOut) -> PixelResult {\n",
-            "    let z = fixedDepth(input.position.z);\n",
-            "    return fixedResult(z, ", $second, "(input, ", $first, "(input)));\n}\n",
+            "    return fixedResult(", $second, "(input, ", $first, "(input)));\n}\n",
             "@fragment fn post_shade", $a, $b, "(data: ProgramOut) -> PixelResult {\n",
             "    let input = postInput(data);\n",
-            "    let z = fixedDepth(input.position.z);\n",
-            "    return fixedResult(z, ", $second, "(input, ", $first, "(input)));\n}\n",
+            "    return fixedResult(", $second, "(input, ", $first, "(input)));\n}\n",
         )
     };
 }
-const SHADER: &[u8] = concat!(
+pub const SHADER: &str = concat!(
     include_str!("srgb.wgsl"),
     include_str!("fog.wgsl"),
     include_str!("fixed.wgsl"),
@@ -157,8 +148,7 @@ const SHADER: &[u8] = concat!(
     fixed_pair!("Volume", "Shadow", "volumeFirst", "shadowSecond"),
     fixed_pair!("Volume", "Cube", "volumeFirst", "cubeSecond"),
     fixed_pair!("Volume", "Volume", "volumeFirst", "volumeSecond"),
-)
-.as_bytes();
+);
 const WORDS: usize = 512 * 1024;
 const MAX_INPUT: usize = WORDS / 2;
 const MAX_OPS: usize = 4096;
@@ -649,6 +639,8 @@ struct Batch<'a> {
     state: State,
     uniform: Option<usize>,
     uniform_points: bool,
+    // How the fixed stages shade by that block (`combiner::number`).
+    shape: u32,
     /// The last uniform blocks of each kind (globals, VS, PS): where, and their words.
     last: [[(usize, usize); KEPT_BLOCKS]; 3],
     has_draw: bool,
@@ -814,7 +806,7 @@ pub extern "C" fn vertex_sent() -> *const f64 {
 impl Batch<'_> {
     // At most two aligned blocks per draw (globals, VS, PS). The largest
     // pair is a fully lit fixed fragment and a VS with all aux registers.
-    const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80)
+    const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80 + 16)
         + 2 * fixed::CLIP_WORDS + 2 * 63;
 
     unsafe fn emit_part(&self) {
@@ -934,7 +926,9 @@ impl Batch<'_> {
             self.uniform_points = points;
         }
         if let Some(at) = self.uniform {
-            return Ok(at);
+            if self.shape == 0 || unsafe { combiner::live(self.shape) } {
+                return Ok(at);
+            }
         }
         // A beta field can contain bit 2 without being XYZRHW. Keep the
         // full layout for vertex fetch, but tell fixed transforms, lighting,
@@ -960,6 +954,7 @@ impl Batch<'_> {
         let second = active && self.state.bindings.second_stage != 0;
         let constant = self.constant_stage(color, alpha);
         let textured = bound || self.stages.ps.id != 0 || constant;
+        let short = if active && textured { 1 + second as usize } else { 0 };
         let clip = self.clip_mask();
         let fixed_end = if chain.many() {
             fixed::LIGHTS + CombinerChain::READ_WORDS
@@ -1129,7 +1124,7 @@ impl Batch<'_> {
                     let bump = if j > 0 && chain.sources[j - 1] + 1 == i { prev[1] } else { 0 };
                     let at = at + fixed::LIGHTS + planes + j * 12;
                     self.tail[at..at + 12].copy_from_slice(&[
-                        b.samplers[i] & !(1 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
+                        b.samplers[i] & !(3 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
                         if bias.is_finite() { bias.to_bits() } else { 0 },
                         mirror | key(i)?, bump, prev[22], prev[23],
                         prev[7], prev[8], prev[9], prev[10],
@@ -1151,7 +1146,7 @@ impl Batch<'_> {
                 self.numeric.render[60],
                 t[32],
                 sampler[4],
-                b.samplers[first] & !(1 << 29),
+                b.samplers[first] & !(3 << 29),
                 t[11],
                 if b.textures[first] == 0 { 0 } else { textures::lookup(b.textures[first])?.lod },
                 if bias.is_finite() { bias.to_bits() } else { 0 },
@@ -1179,7 +1174,7 @@ impl Batch<'_> {
                     v[32],
                     v[11],
                     sampler[4],
-                    b.samplers[next] & !(1 << 29),
+                    b.samplers[next] & !(3 << 29),
                     v[28],
                     0,
                     if b.textures[next] == 0 { 0 } else { textures::lookup(b.textures[next])?.lod },
@@ -1209,9 +1204,65 @@ impl Batch<'_> {
             // Coordinate generation observes this even when lighting is off.
             self.tail[at + 23] |= ((self.numeric.render[NORMALIZENORMALS as usize] != 0) as u32) << 4;
         }
+        self.shape = if self.stages.ps.id != 0 {
+            0
+        } else {
+            self.shape_of(at, chain, short)?
+        };
         let start = self.settled(0, before, start);
         self.uniform = Some(start * 4);
         Ok(start * 4)
+    }
+    // `short`: the stages in use where there is no chain of them.
+    fn shape_of(&self, at: usize, chain: CombinerChain, short: usize) -> Checked<u32> {
+        let (b, block) = (&self.state.bindings, &self.tail[at..]);
+        let mut shape = combiner::Shape::NONE;
+        shape.output = block[20] >> 1 & 3;
+        shape.flags = block[23] & (2 | 64 | 128);
+        if shape.flags & 64 != 0 {
+            shape.fog = block[59] & 7;
+        }
+        shape.alpha_func = block[21];
+        shape.chain = chain.count != 0;
+        shape.count = if shape.chain { chain.count } else { short };
+        let reads = if shape.chain { chain.reads } else { shape.count };
+        for j in 0..reads {
+            let i = chain.source(j);
+            if b.textures[i] == 0 {
+                continue;
+            }
+            let (stage, sampler) = (&self.numeric.stages[i], &self.numeric.samplers[i]);
+            let keyed = self.numeric.render[41] != 0 && textures::lookup(b.textures[i])?.key != 0;
+            let before = if i == 0 || j > 0 && chain.source(j - 1) + 1 != i {
+                0
+            } else {
+                self.numeric.stages[i - 1][1]
+            };
+            shape.reads[j] = combiner::Read {
+                bits: b.samplers[i] & 0x00fe_0fff,
+                mirror: (sampler[1] == 5) as u32 | ((sampler[2] == 5) as u32) << 1
+                    | ((sampler[3] == 5) as u32) << 2 | (keyed as u32) << 3,
+                bump: if j > 0 && matches!(before, 22 | 23) { before } else { 0 },
+                coordinate: (stage[24] & 256 != 0) as u32 | if chain.post { i as u32 * 2 } else { 0 },
+            };
+        }
+        for i in 0..shape.count {
+            let stage = &self.numeric.stages[i];
+            let read = if shape.chain {
+                chain.sources[..chain.reads].iter().position(|&slot| slot == i).map_or(0, |j| j + 1)
+            } else if b.textures[i] != 0 {
+                i + 1
+            } else {
+                0
+            };
+            shape.stages[i] = combiner::Stage {
+                color: combiner::used(stage_op(stage, 1, 26, read != 0)),
+                alpha: combiner::used(stage_op(stage, 4, 27, read != 0)),
+                read: read as u32,
+                temp: stage[28] & 15 == 5,
+            };
+        }
+        Ok(unsafe { combiner::number(&shape) })
     }
     fn vertex_constants(&mut self) -> Checked<usize> {
         let vs = if let Some(at) = self.stages.vs.offset {
@@ -1277,7 +1328,9 @@ impl Batch<'_> {
             let aux = self.stages.ps.aux;
             let bumps = stages::bump_count(aux);
             let registers = words + 4 + stages::aux_words(aux) + 8 * bumps;
-            let size = registers + 8 * self.state.bindings.fog as usize;
+            let biased = self.state.bindings.biased();
+            let fogged = registers + 8 * self.state.bindings.fog as usize;
+            let size = fogged + 16 * biased as usize;
             let before = self.cursor;
             let at = self.reserve(size, 64)?;
             let pos = at - self.base;
@@ -1330,7 +1383,7 @@ impl Batch<'_> {
                     && projection[11] == 0.
                     && projection[15] == 1.;
                 let mode = (rs(FOGTABLEMODE) & 3) | ((affine as u32) << 2);
-                let fog = &mut self.tail[pos + registers..pos + size];
+                let fog = &mut self.tail[pos + registers..pos + fogged];
                 fog[..4].copy_from_slice(&[
                     rs(FOGSTART), rs(FOGEND), rs(FOGDENSITY), (mode as f32).to_bits(),
                 ]);
@@ -1338,6 +1391,11 @@ impl Batch<'_> {
                 fog[4..].copy_from_slice(
                     &[16, 8, 0, 24].map(|i| (((rgb >> i) & 255u32) as f32 / 255.0).to_bits()),
                 );
+            }
+            if biased {
+                for (to, sampler) in self.tail[pos + fogged..pos + size].iter_mut().zip(&self.numeric.samplers) {
+                    *to = if f32::from_bits(sampler[8]).is_finite() { sampler[8] } else { 0 };
+                }
             }
             let at = self.settled(2, before, at);
             self.stages.ps.offset = Some(at * 4);
@@ -1846,6 +1904,8 @@ impl Batch<'_> {
         // uses its own binding layout and entry points, selected by the
         // read count in the snapshot. Keep the two selectors independent.
         let key = key | (((chain.count != 0 && !chain.many()) as u32) << 30);
+        // Else the pixels are the program's shader's, or a vertex shader's colour alone.
+        let mut shaped = vs == 0 && ps == 0;
         let (uniform, pixel_uniform) = match (vs, ps) {
             (0, 0) => (self.globals(topology == 4, chain)?, 0),
             (_, 0) if stages::typed_vertex(vs) => {
@@ -1861,6 +1921,7 @@ impl Batch<'_> {
                 {
                     // The fixed fragment reads its ordinary global block and texture
                     // group. Only the vertex register file moves to a third group.
+                    shaped = true;
                     (self.globals(false, chain)?, self.vertex_constants()?)
                 } else {
                     (self.vertex_constants()?, self.pixel_constants()?)
@@ -1887,7 +1948,7 @@ impl Batch<'_> {
             uniform,
             vs,
             ps,
-            bindings: chain.bind(s.bindings),
+            bindings: chain.bind(Bindings { shape: if shaped { self.shape } else { 0 }, ..s.bindings }),
             pixel_uniform,
             vb,
             ib,
@@ -2057,6 +2118,9 @@ impl Batch<'_> {
                 let i = targets::sampler_slot(*stage)?;
                 if i <= 1 || (i < 8 && self.stages.ps.id == 0) {
                     self.uniform = None;
+                }
+                if *kind == 8 {
+                    self.stages.ps.offset = None;
                 }
                 self.numeric.samplers[i][*kind as usize] = *value;
                 s.bindings.sampler(*stage, *kind, *value)?
@@ -2484,14 +2548,6 @@ static mut WORD_ARENA: [u32; WORDS] = [0; WORDS];
 static mut COMMANDS: MaybeUninit<[Op; MAX_OPS]> = MaybeUninit::zeroed();
 static mut DEVICE: State = State::new(0, 0);
 #[no_mangle]
-pub extern "C" fn shader() -> *const u8 {
-    SHADER.as_ptr()
-}
-#[no_mangle]
-pub extern "C" fn shader_size() -> usize {
-    SHADER.len()
-}
-#[no_mangle]
 pub extern "C" fn input() -> *mut u32 {
     addr_of_mut!(WORD_ARENA).cast()
 }
@@ -2608,6 +2664,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         state: DEVICE,
         uniform: None,
         uniform_points: false,
+        shape: 0,
         last: [[(0, 0); KEPT_BLOCKS]; 3],
         has_draw: false,
         upload_from: WORDS,

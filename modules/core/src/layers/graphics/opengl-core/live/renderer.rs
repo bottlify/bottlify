@@ -906,6 +906,7 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
         if n<3 {return Some(());}
         n
     } else {count};
+    immediate::rewind(s);
     if s[instances::MASK]!=0 {client::instance_inputs(s)?;}
     if clients {client::stage(s,&mut first,count,source)?;}
     if rings {
@@ -1559,6 +1560,17 @@ mod lists {
 }
 
 unsafe fn apply(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
+    if op == glTexSubImage2D {
+        // A small image with its bytes in the record, which are read there.
+        if p.len() < 9 || (p.len() - 9) * 4 < p[8] as usize { return false; }
+        let mut args = [0; 9];
+        args[..8].copy_from_slice(&p[..8]);
+        args[8] = p[9..].as_ptr() as u32;
+        s[framebuffer::IMAGE_HERE] = 1;
+        let done = apply_call(s, 1008, &args, 0);
+        s[framebuffer::IMAGE_HERE] = 0;
+        return done;
+    }
     if op == glDrawElementsCopied {
         // Its indices, as a draw has them in its record, then the runs of memory.
         let Some(list) = p.get(3).map(|bytes| 4 + *bytes as usize / 4) else { return false; };
@@ -2088,6 +2100,16 @@ fn a_ref(b: u32) -> u32 { (b as i32).clamp(0,255) as u32 }
 
 // A kept piece names indices by address. Its length on the wire excludes the
 // copy that the original GL header still accounts for.
+/// A command this cannot do is left out, and what it was for is not drawn: the host
+/// says so, and the program is drawn on.
+fn left_out(s: &mut State, op: u32) {
+    s[framebuffer::LEFT_OUT] = op + 1;
+}
+#[no_mangle]
+pub extern "C" fn take_left_out(s: &mut State) -> u32 {
+    core::mem::take(&mut s[framebuffer::LEFT_OUT])
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn play(state: *mut State, data: *const u32, words: u32, mode: u32) -> i32 {
     let input = core::slice::from_raw_parts(data, words as usize);
@@ -2099,7 +2121,7 @@ pub unsafe extern "C" fn play(state: *mut State, data: *const u32, words: u32, m
         let next = if mode == 1 { input.len() } else { at+length/4 };
         if length < 8 || length & 3 != 0 || next > input.len() { return -1; }
         let op = input[at];
-        if !apply(&mut *state,op,&input[at+2..next],mode) { return -(op as i32)-2; }
+        if !apply(&mut *state,op,&input[at+2..next],mode) { left_out(&mut *state, op); }
         at = next; calls += 1;
     }
     if (*state)[DEFER]==0 { drain(&mut *state); }
@@ -2225,15 +2247,18 @@ pub unsafe extern "C" fn mirror(state: *mut State) {
     // GL_BOUND counts saved matrices, unlike the one-based GL queries.
     // The word after the modelview's and the projection's: whether arrays are locked.
     s[BOUND + 6] = vao::locked(s) as u32;
+    // And how pixels are unpacked: the rows' alignment and length, and whether there is more.
+    let unpack = buffer::pixels::unpacking(s);
+    s[BOUND + 7..BOUND + 10].copy_from_slice(&unpack);
     for stack in 0..18 {
-        s[BOUND + 4 + stack + (stack > 1) as usize] = matrix::depth(s, stack) as u32;
+        s[BOUND + 4 + stack + 4 * (stack > 1) as usize] = matrix::depth(s, stack) as u32;
     }
     // Dense Rust texture slots -> seam/block.js GL_TEXTURE_SLOTS.
     // The block reserves slots 4 and 6 for rectangle and 1D array.
     const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10];
     for unit in 0..16 {
         for (slot, &word) in SLOTS.iter().enumerate() {
-            s[BOUND + 23 + 16 * unit + word] = texture::bound_name(s, unit, slot);
+            s[BOUND + 26 + 16 * unit + word] = texture::bound_name(s, unit, slot);
         }
     }
 }

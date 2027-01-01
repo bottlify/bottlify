@@ -36,8 +36,8 @@ const placesOf = pages=>pages.map(words=>(words.length !== PAGE_WORDS ? -2
  * @returns {HeldTables}
  */
 export function heldTables(entries, facts, buffer){
-    const { keyMask, keys, rows } = entries.tables();
-    return { buffer, keyMask, keys: placesOf(keys), rows: placesOf(rows),
+    const { keyMask, keys, rows } = entries.places();
+    return { buffer, keyMask, keys, rows,
         facts: placesOf(facts.wordPages) };
 }
 
@@ -46,9 +46,9 @@ export function heldTables(entries, facts, buffer){
  * @param {ReturnType<typeof import('./entries.js').createEntries>} entries
  * @param {ReturnType<typeof import('./region-facts.js').createRegionFacts>} facts */
 export function sameTables(held, entries, facts){
-    const { keyMask, keys, rows } = entries.tables();
-    return held.keyMask === keyMask && held.keys.length === keys.length
-        && held.rows.length === rows.length && held.facts.length === facts.wordPages.length;
+    const { keyMask, keys, rows } = entries.sizes();
+    return held.keyMask === keyMask && held.keys.length === keys
+        && held.rows.length === rows && held.facts.length === facts.wordPages.length;
 }
 
 /** A page a reader cannot see: it holds nothing. */

@@ -6036,7 +6036,6 @@
   "fencedLine: spread": 1,
   "join: spread": 1,
   "latencyOf: spread": 1,
-  "lendBackend: awaited": 1,
   "lendBackend: object answered": 1,
   "listener: spread": 1,
   "lost: spread": 1,
@@ -6383,28 +6382,19 @@
   "all: spread": 1,
   "pending: arrow handed over": 1
  },
- "modules/core/src/layers/kernel/internal/run-queue.js": {
-  "clear: cleared": 1,
-  "leave: key taken off": 1
- },
  "modules/core/src/layers/kernel/internal/threads.js": {
-  "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 2,
-  "(anonymous): object answered": 4,
-  "account: arrow handed over": 1,
+  "(anonymous): object answered": 3,
   "all: list answered": 1,
   "all: spread": 1,
   "busyReport: arrow handed over": 6,
   "busyReport: object answered": 1,
   "busyReport: spread": 1,
-  "busySlot: set or map walked": 1,
   "closedJustBefore: arrow handed over": 1,
   "heldByMask: arrow handed over": 1,
   "homeOf: entries walked": 1,
   "lookAtNeed: arrow handed over": 1,
   "noteEscape: arrow handed over": 1,
-  "noteGap: arrow handed over": 1,
-  "noteGap: spread": 1,
   "runnable: empty default": 1,
   "stackUse: object answered": 1,
   "toldQueue: arrow handed over": 1,
@@ -9593,6 +9583,12 @@
   "taken: key taken off": 1,
   "veil: arrow handed over": 1
  },
+ "modules/core/src/layers/graphics/remote/divide-draws.js": {
+  "(anonymous): list answered": 1,
+  "copied: arrow handed over": 1,
+  "flatOf: arrow handed over": 2,
+  "flatOf: spread": 1
+ },
  "modules/core/src/layers/graphics/remote/screen-watch.js": {
   "read: arrow handed over": 2
  },
@@ -9666,9 +9662,8 @@
   "client: arrow handed over": 1,
   "client: awaited": 1,
   "close: arrow handed over": 3,
-  "close: awaited": 4,
+  "close: awaited": 3,
   "close: cleared": 1,
-  "close: set or map walked": 1,
   "controls: object answered": 1,
   "debug: arrow handed over": 2,
   "debug: awaited": 1,
@@ -9683,9 +9678,8 @@
   "gpuMemory: object answered": 1,
   "gpuMemory: spread": 2,
   "late: set or map walked": 1,
-  "leave: arrow handed over": 3,
-  "leave: awaited": 4,
-  "leave: spread": 2,
+  "leave: arrow handed over": 2,
+  "leave: awaited": 3,
   "leaving: arrow handed over": 1,
   "ofBackend: arrow handed over": 1,
   "ofBackend: spread": 1,
@@ -11080,9 +11074,6 @@
  "modules/cork/src/runtime/entries.js": {
   "at: object answered": 1,
   "looks: object answered": 1,
-  "release: cleared": 1,
-  "removeRow: key taken off": 1,
-  "tables: object answered": 1,
   "view: shared length": 1
  },
  "modules/cork/src/emit/calls.js": {

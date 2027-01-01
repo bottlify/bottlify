@@ -22,7 +22,9 @@
  */
 
 import { GL } from './constants.js';
-import { GuestSpan, noteRead, putBytes, putRows } from '../internal/guest-span.js';
+import {
+    ByteWindow, GuestSpan, noteRead, putBytes, putRows, viewOf,
+} from '../internal/guest-span.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { Mark } from '../internal/mark.js';
 import { BytesElsewhere } from '../internal/spill.js';
@@ -1246,7 +1248,7 @@ export function installTextureCalls(context, kernel){
     /**
      * Reads a program's pixels into RGBA, or reports why they cannot be.
      *
-     * @param {number | Uint8Array | null} pixels
+     * @param {number | ByteSource | null} pixels
      * @param {number} width
      * @param {number} height
      * @param {number} format
@@ -1283,16 +1285,25 @@ export function installTextureCalls(context, kernel){
         if (!kernel.keepTexels)
         {
             // A model keeps no texels: nothing is made, and its recording is told of the
-            // rows the played side is to be handed.
-            for (let y = 0; y < rows.count; y++)
+            // rows the played side is to be handed, but those its record has.
+            const lent = source === pixels ? 0 : rows.count;
+            try
             {
-                noteRead(rows.rowOf(y));
+                for (let y = 0; y < lent; y++)
+                {
+                    noteRead(rows.rowOf(y));
+                }
+            }
+            finally
+            {
+                rows.done();
             }
             return null;
         }
         const into = keptTexels('glTexImage', width * height * 4);
         if (into === null)
         {
+            rows.done();
             return 'no room';
         }
         const texels = unpackImage(source, width, height, format, type, unpacked, into);
@@ -1310,11 +1321,12 @@ export function installTextureCalls(context, kernel){
      * the whole image is not where the played side was lent part of it. Read
      * before the next is asked for, which fills the same span again.
      *
-     * @param {number | Uint8Array | null} data @param {number} length
-     * @returns {import('../internal/guest-span.js').ByteSource | null}
+     * @param {number | ByteSource | null} data  an address, or the bytes: a record's own
+     * @param {number} length
+     * @returns {ByteSource | null}
      */
     function guestSource(data, length){
-        if (data instanceof Uint8Array || data === null)
+        if (data instanceof Uint8Array || data instanceof GuestSpan || data === null)
         {
             return data;
         }
@@ -1397,7 +1409,7 @@ export function installTextureCalls(context, kernel){
     /**
      * A compressed subimage is a whole run of blocks. Validate before
      * changing a level and lend it even on a model that keeps no texels.
-     * @param {number | Uint8Array | null} data @param {number} length
+     * @param {number | ByteSource | null} data @param {number} length
      */
     function blockSource(data, length){
         const bytes = guestSource(data, length);
@@ -1457,7 +1469,7 @@ export function installTextureCalls(context, kernel){
      * A client image as the bytes of the format a level keeps, or null where
      * there is none to read.
      *
-     * @param {number | Uint8Array | StoredPixels | null} pixels
+     * @param {number | ByteSource | StoredPixels | null} pixels
      * @param {number} width @param {number} height @param {number} depth
      * @param {number} format @param {number} type
      * @param {import('./formats.js').SizedFormat} kept
@@ -1546,7 +1558,7 @@ export function installTextureCalls(context, kernel){
      * @param {number} border
      * @param {number} format
      * @param {number} type
-     * @param {number | Uint8Array | StoredPixels | null} pixels
+     * @param {number | ByteSource | StoredPixels | null} pixels
      */
     function texImage(name, target, level, internal, width, height, depth, border, format, type,
         pixels)
@@ -1672,7 +1684,7 @@ export function installTextureCalls(context, kernel){
      * A client layout the legacy reader does not know -- RG, a half float,
      * a packed float -- read into RGBA bytes for a legacy level.
      *
-     * @param {number | Uint8Array | null} pixels
+     * @param {number | ByteSource | null} pixels
      * @param {number} width @param {number} height
      * @param {number} format @param {number} type
      * @returns {Uint8Array | null}
@@ -1700,7 +1712,7 @@ export function installTextureCalls(context, kernel){
      * @param {number | null} legacyBase
      * @param {number} width @param {number} height @param {number} depth
      * @param {number} border @param {number} format @param {number} type
-     * @param {number | Uint8Array | StoredPixels | null} pixels
+     * @param {number | ByteSource | StoredPixels | null} pixels
      */
     function sizedImage(name, target, level, internal, kept, legacyBase, width, height, depth,
         border, format, type, pixels)
@@ -1899,7 +1911,7 @@ export function installTextureCalls(context, kernel){
      * @param {number} depth
      * @param {number} format
      * @param {number} type
-     * @param {number | Uint8Array | StoredPixels | null} pixels
+     * @param {number | ByteSource | StoredPixels | null} pixels
      */
     function texSubImage(name, target, level, x0, y0, z0, width, height, depth, format, type,
         pixels)
@@ -1975,7 +1987,7 @@ export function installTextureCalls(context, kernel){
      * @param {import('./objects.js').TextureLevel} existing
      * @param {import('./texture-levels.js').Box} box
      * @param {number} format @param {number} type
-     * @param {number | Uint8Array | StoredPixels | null} pixels
+     * @param {number | ByteSource | StoredPixels | null} pixels
      */
     function sizedSubImage(name, target, level, image, existing, box, format, type, pixels){
         const sized = /** @type {import('./formats.js').SizedFormat} */ (existing.sized);
@@ -4862,7 +4874,7 @@ export function installTextureCalls(context, kernel){
          * @param {number} border
          * @param {number} format
          * @param {number} type
-         * @param {number | Uint8Array | StoredPixels | null} [pixels]
+         * @param {number | ByteSource | StoredPixels | null} [pixels]
          */
         glTexImage3D(target, level, internal, width, height, depth, border, format, type,
             pixels)
@@ -4882,7 +4894,7 @@ export function installTextureCalls(context, kernel){
          * @param {number} x0 @param {number} y0 @param {number} z0
          * @param {number} width @param {number} height @param {number} depth
          * @param {number} format @param {number} type
-         * @param {number | Uint8Array | StoredPixels | null} [pixels]
+         * @param {number | ByteSource | StoredPixels | null} [pixels]
          */
         glTexSubImage3D(target, level, x0, y0, z0, width, height, depth, format, type, pixels){
             if (!IMAGE_TARGETS[3].has(target) || PROXIES.has(target))
@@ -4952,8 +4964,9 @@ export function installTextureCalls(context, kernel){
             {
                 return;
             }
+            // One the command ring has the bytes of comes as their window.
             texSubImage('glTexSubImage2D', target, level, x0, y0, 0, width, height, 1, format,
-                type, pixels ?? null);
+                type, pixels instanceof ByteWindow ? viewOf(pixels) : pixels ?? null);
         },
 
         /**

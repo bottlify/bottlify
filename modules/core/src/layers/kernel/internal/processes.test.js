@@ -120,7 +120,7 @@ test('the run keeps a child through disposal and replacement of its parent', asy
     const other = next.create({ imagePath: 'b', commandLine: 'b' });
     assert.notEqual(other.id, child.id);
     // Any thread of the run opens the rows where they lie.
-    const slots = openTable(directory.rows.pages[0].table.memory);
+    const slots = openTable(directory.rows.pages[0].memory);
     const row = slots.slot(slots.owned(child.id)[0]);
     assert.equal(slots.get(row, 3), 1);
     assert.equal(slots.get(row, 5), 1);

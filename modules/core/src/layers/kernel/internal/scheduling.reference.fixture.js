@@ -10,6 +10,7 @@
  */
 
 import { ROW } from './sched-kernel.js';
+import { createDeadlines } from '../../../system/deadlines.js';
 import { createRunQueue } from './run-queue.reference.fixture.js';
 import { createSliceAccount } from './slice-account.reference.fixture.js';
 import { createTurnChoice } from './turn-choice.reference.fixture.js';
@@ -25,6 +26,6 @@ export const referenceOver = makeQueue=>how=>{
         sinceWait: ROW.sinceWait, betweenWaits: ROW.betweenWaits, rate: ROW.perMs, cpu: ROW.cpuMs,
         crossed: ROW.crossRate, retired: ROW.instructions, elsewhere: ROW.elsewhere, had: ROW.had,
         lastRan: ROW.lastRanAt } });
-    return { queue, choice, slices };
+    return { queue, choice, slices, waits: createDeadlines(), timers: createDeadlines() };
 };
 export const referenceScheduling = referenceOver(createRunQueue);

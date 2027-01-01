@@ -313,11 +313,9 @@ export function createPublish(state, onPublished){
             {
                 record.reforms.set(site, (record.reforms.get(site) ?? 0) + 1);
             }
-            // Each time it waits four times as long: calls come due one by one for as long as the
-            // program runs, and a region with many was formed again for each.
-            record.reformed = (one.replaces.reformed ?? 0) + (one.copying === true ? 0 : 1);
-            record.reformAfter = one.copying === true ? one.replaces.reformAfter
-                : rt.corkRetired + settings.reformWait * 4 ** (record.reformed - 1);
+            // For its calls it was formed again, or as it was before: what it is made of anew
+            // is room the engine gives no more.
+            record.reformed = one.copying !== true || one.replaces.reformed === true;
             // The same code for the merges' bounds: formed again, it would
             // otherwise start over at none.
             record.merged = one.replaces.merged;
@@ -364,6 +362,12 @@ export function createPublish(state, onPublished){
             const empty = settings.emptyCalls !== false ? emptyAt(summary, start) : 0;
             noteWay(start, 'published');
             let slot = entries.add(start, fn, label, top, record.table, empty);
+            if (slot < 0)
+            {
+                // The run has no page for it: the interpreter runs it.
+                counts.entriesUnkept++;
+                continue;
+            }
             const holder = recordOf.get(slot);
             if (entries.fnOf(slot) !== fn && holder !== undefined && entries.topOf(slot) === top
                 && entries.labelOf(slot) >= 2 * (holder.blocks ?? Infinity)

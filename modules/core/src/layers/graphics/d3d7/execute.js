@@ -191,7 +191,7 @@ export function executeBuffer({ guest, run = guest.run, device, buffer, viewport
         const kernel = processorFor(guest);
         if (kernel)
         {
-            return kernel.execute(buffer.data, at, stop, end, {
+            return kernel.execute(guest, buffer.data, at, stop, end, {
                 status: ()=>data.status.status,
                 /** @param {number} op @param {number} size @param {number} repeat
                  * @param {number} address */

@@ -973,8 +973,10 @@ format's smallest steps, counted as 2^-24 for a 24-bit format.** WebGPU keeps de
 the step is a power of two by the polygon's largest depth: from 0.5 to 1 it is 2^-24 as counted,
 and a polygon that reaches 1.0 gets twice the bias asked for (Wine's d3d9 test_depthbias draws
 a quad from depth 0 to 1). The bias a program puts on a decal over a wall, at depths below 1, is
-the one asked for. It stands until the constant part of the bias is added in the vertex stage,
-in depth units, whatever the format. *2026-11-06.*
+the one asked for. In Rust it is exact where the device clamps a bias and the program gives no
+slope, and a bias of less than a step is one step; its shader does not add it, since one that
+writes depth has the GPU test depth after it. It stands until the constant part of the bias is added in the vertex stage,
+in depth units, whatever the format. *2026-11-06, 2027-01-01.*
 
 **A91. The screen a program is told it has is the resolution of the Direct3D device it shows.**
 The page is one window: a full-screen device's mode is the screen from its creation or reset, and a
@@ -3526,8 +3528,12 @@ second keeps it, a millisecond does not. It went at first when all were seldom b
 game's main thread that filled one lost it every half minute, a second of slow frames each time,
 while the process's own played the graphics between turns. A thread an affinity mask binds gets its
 own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
-may have one opened for nothing, and the report names it. The share and the count of windows
-(`NEED_RULE`) are chosen and not measured yet. *2026-12-24.*
+may have one opened for nothing, and the report names it. Since 2027-01-01
+a thread that stood so for six tenths of a quarter of a second has one asked for at once: with two
+executors from the start Call of Duty 4's load showed no stop of 4.5 s but two of 1.3 (three runs),
+and several seconds of need were nearly all of it. Nine
+tenths were asked for at first, which no load comes to: of two threads that only compute, one stands
+for 0.77 to 0.82 of the time, the rest being the turns' own. *2026-12-24.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
@@ -3830,3 +3836,37 @@ call, by a word in memory, sees what the memory held before. So does a pointer k
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
+**A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
+renderer in Rust compiles 60 of the 134 shaders of our tests that JavaScript does
+(roadmap/opengl-rust-default.md), and a program of the fixed pipeline or ARB programs wants none of
+them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
+with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
+present, an answer, 64 KB of calls. Until then the worker is not told of the root
+(`graphics/remote/channel.js` `opens`), so nothing waits on the choice.
+
+What is left: a program that looks up every name there is, as GLEW does, is drawn in JavaScript
+whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
+shader the Rust refuses is a loss in the journal. Stands in for the front end of GLSL in Rust, and
+goes when that compiles all JavaScript does. *2027-01-01.*
+
+**A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
+the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
+pixel shader, and the renderer in JavaScript does. The pixel's constants carry the bias in Rust; the
+vertex's have no place for one yet, and no program met so far sets one on the samplers of a vertex
+shader (257 to 260). It stands until the vertex constants carry it. *2027-01-01.*
+
+**A378. Each program has an engine's thread of its own; the canvas is with the page's graphics
+worker.** One that played program after program kept the memory of those before by whatever its heap or
+its compiled code held: V8 inlines a call of an instance into a function that outlives the run, and a
+registry of finalizers holds what it is told. A holder let go of at a time changed nothing while one
+was left, and a tab had two or three games' memory. So the worker ends at `dispose()` and the next
+program gets another (`host/create.js`), once the thread of the one before is known to be over by a
+lock it held (`host/engine-life.js`), as it has the origin's files open until then. The graphics
+worker, which has the canvas for good, is opened by the page and handed to each engine by a port
+(`host/page-graphics.js`); an engine that fails leaves the canvas whole. It costs a second program
+its warm code: 1.7 s to start in WebKit and 1.0 in Chrome where the same engine took 0.4, 1.2 and 0.8
+with the next one opened ahead (the Doom 3 demo, a stand with no GPU, one run each). Opened ahead it
+is 11 to 26 MB, and is ended after a minute without a program.
+What stays as it was: an engine that shows the frames itself has the canvas, and plays the next
+program too, `codeCount`'s registry (`cork/src/runtime/modules.js`) holding the run before. That is
+said in the console. An engine that hangs answers no `dispose()`, as before. *2027-01-01.*

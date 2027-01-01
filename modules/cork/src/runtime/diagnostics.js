@@ -305,6 +305,11 @@ export function createDiagnostics(state){
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
         evictedRegions: 0, crossingsGone: 0,
+        // Regions that left their module, by why (`made-log.js`'s `Death`).
+        /** @type {Record<string, number>} */
+        regionsGone: {},
+        // Block starts with no entry, the run having no page for it.
+        entriesUnkept: 0,
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
         chargeRefused: 0, overdrawnBytes: 0,
@@ -620,6 +625,7 @@ export function createDiagnostics(state){
     /** Instructions interpreted from `at` on (`interpretedFrom`), with `timings`.
      * @param {number} at @param {number} instructions */
     const interpretedAt = (at, instructions)=>{
+        rt.madeLog?.interpreted(at, instructions);
         if (settings.timings !== true || instructions === 0)
         {
             return;
@@ -813,6 +819,7 @@ export function createDiagnostics(state){
             // Every entry, hashed or not: past the hash's room the rest are
             // reached from translated code only through the host.
             entriesAll: entries.count(),
+            entriesKept: entries.kept,
             // What the hash has room for, three quarters of it live at the most.
             hashSlots: table ? hashSlotsOf(layout) : 0,
             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs
@@ -1026,6 +1033,8 @@ export function createDiagnostics(state){
             // and when each one's module came to be held; and what modules came and went.
             regionPace: lookAtPace(),
             moduleFlow: rt.moduleFlow(),
+            regionsGone: { ...counts.regionsGone },
+            entriesUnkept: counts.entriesUnkept,
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && blocks && profiled
                 ? { blockCounts: blocks, topBlocks: topBlocks(blocks, profiled),
                     // Each region's guest bytes, blocks and whether it was batched as a

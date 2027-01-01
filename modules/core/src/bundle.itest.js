@@ -24,7 +24,8 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { packFile } from '@bottlify/cellar/advanced';
 import { STORE_FOLDER } from './layers/cache/store.js';
-import { createApp } from './app.js';
+import { createApp, pagePacing } from './app.js';
+import { createArrivals } from './host/arrivals.js';
 import { createLogReader } from './layers/log/reader.js';
 import {
     BOTTLE_REGISTRY_PATH, BOTTLE_SYSTEM_PATH, READ_AHEAD_BYTES,
@@ -270,11 +271,21 @@ test('what the program never read is fetched anyway, in the gaps', { timeout: 12
     // looks at it, which would leave the filler nothing to show for itself.
     const source = await bundleWith(PLANTED, 2 * READ_AHEAD_BYTES);
     const exe = await readFile(FIXTURE);
+    // A download nobody waits for is told to the run loop, which else goes to its event loop
+    // once a frame: a request's answers come there one after another.
+    const arrivals = createArrivals();
+    let inRow = 0;
 
     const app = await createApp({
         executable: new Uint8Array(exe),
         pageFile: { root: fakeStore() },
-        bundle: { fetch: source.fetch, store: 'local', id: 'filled' },
+        pacing: { ...pagePacing({ hidden: ()=>false,
+            macrotask: ()=>new Promise(resolve=>void setImmediate(resolve)) }), arrivals },
+        bundle: { fetch: async(/** @type {any} */ ...range)=>{
+            const got = await source.fetch(.../** @type {[any, any]} */ (range));
+            inRow += arrivals.inRow() ? 1 : 0;
+            return got;
+        }, store: 'local', id: 'filled' },
     });
 
     // The machine is one per process and the filler runs until this app is
@@ -328,6 +339,7 @@ test('what the program never read is fetched anyway, in the gaps', { timeout: 12
     assert.ok(filled, 'the filler reported progress');
     assert.ok(filled.resident > 1, `only ${filled.resident} block(s) ever arrived`);
     assert.ok(filled.resident <= filled.blocks);
+    assert.ok(inRow > 0, 'its request was told of');
 });
 
 test('the registry a bottle carries is the machine\'s from the start, under what the session saved',

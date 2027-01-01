@@ -5,7 +5,7 @@
  */
 
 import { bufferReaching, openTable, tableBytes } from '@bottlify/cellar';
-import { SlotRows, slotLayout } from './slot-rows.js';
+import { SlotRows, localTable, slotLayout } from './slot-rows.js';
 
 /** @typedef {import('@bottlify/cellar').MemoryHandle} Run */
 
@@ -29,39 +29,87 @@ export const processRows = run=>new SlotRows(run, fields.columns, ROWS);
 
 export const { bind: bindProcess, release: releaseProcess } = fields;
 
+/** The shape of a page of the directory's rows, which more threads than one read. */
+const LISTED = { slots: true, columns: fields.columns, rows: ROWS };
+
+/** A process's row there: each number is stored whole, and in the order they are written. */
+class ListedRow {
+    #table;
+    #lease;
+
+    /** @param {import('@bottlify/cellar').Table} table @param {number} type
+     * @param {number} owner */
+    constructor(table, type, owner){
+        this.#table = table;
+        this.#lease = table.claim(type, owner);
+    }
+
+    get fractions(){
+        return null;
+    }
+
+    #row(){
+        const row = this.#table.slot(this.#lease);
+        if (row < 0)
+        {
+            throw new Error('Record already released');
+        }
+        return row;
+    }
+
+    /** @param {number} column */
+    read(column){
+        return this.#table.get(this.#row(), column);
+    }
+
+    /** @param {number} column @param {number} value */
+    write(column, value){
+        this.#table.set(this.#row(), column, value);
+    }
+
+    releaseRow(){
+        this.#table.release(this.#lease);
+    }
+}
+
 /** The directory's rows: any thread of the run reads them, so a page once shown stays. */
-class ListedRows extends SlotRows {
+class ListedRows {
     /** @param {Run} run */
     constructor(run){
-        super(run, fields.columns, ROWS);
-        this.shape.local = false;
+        this.run = run;
+        /** @type {import('@bottlify/cellar').Table[]} */
+        this.pages = [];
         const at = run.place(4 * PAGES, { name: 'kernel' });
         this.at = at;
         this.places = new Uint32Array(bufferReaching(run.memory, at + 4 * PAGES), at, PAGES);
         this.places.fill(0);
     }
 
-    room(){
-        const page = super.room();
-        const at = this.pages.indexOf(page);
-        if (at >= PAGES)
+    /** @param {number} type @param {number} owner */
+    claim(type, owner){
+        let page = this.pages.find(one=>one.used() < ROWS); // cold: a process starts.
+        if (page === undefined)
         {
-            throw new RangeError(`a run lists ${PAGES * ROWS} processes at most`);
+            if (this.pages.length >= PAGES)
+            {
+                throw new RangeError(`a run lists ${PAGES * ROWS} processes at most`);
+            }
+            page = localTable(this.run, { ...LISTED, local: false }); // cold: a page of them.
+            Atomics.store(this.places, this.pages.length, page.memory.at ?? 0);
+            this.pages.push(page);
         }
-        if (this.places[at] === 0)
-        {
-            Atomics.store(this.places, at, page.table.memory.at ?? 0);
-        }
-        return page;
+        return new ListedRow(page, type, owner);
     }
 
-    freed(){}
-
     dispose(){
-        super.dispose();
+        if (this.pages.some(page=>page.used() !== 0))
+        {
+            throw new Error('Rows still in use');
+        }
+        this.pages.splice(0).forEach(page=>this.run.give(page.memory.at ?? 0));
         if (this.at !== 0)
         {
-            /** @type {Run} */ (this.run).give(this.at);
+            this.run.give(this.at);
             this.at = 0;
         }
     }
@@ -85,10 +133,9 @@ export class ListedProcesses {
     /** @param {number} at */
     #page(at){
         const place = at < PAGES ? Atomics.load(this.places, at) : 0;
-        const shape = { slots: true, columns: fields.columns, rows: ROWS };
-        return place === 0 ? null : this.pages[at] ??= openTable({ ...shape, at: place,
+        return place === 0 ? null : this.pages[at] ??= openTable({ ...LISTED, at: place,
             buffer: /** @type {SharedArrayBuffer} */ (
-                bufferReaching(this.run.memory, place + tableBytes(shape))) });
+                bufferReaching(this.run.memory, place + tableBytes(LISTED))) });
     }
 
     /**

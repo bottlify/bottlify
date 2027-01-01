@@ -18,6 +18,7 @@ import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { SAID_STRINGS, sharedNow } from './channel.js';
 import { FRAME, KIND, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
+import { createArrivals } from '../../../host/arrivals.js';
 import { leaveRun, openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -55,6 +56,9 @@ function testConnection(options){
     const link = options.link ?? { handlers: {},
         link: /** @type {any} */ ({
             figures: ()=>({ calls: 0, promiseCalls: 0 }),
+            call: async(/** @type {string} */ _, /** @type {string} */ method,
+                /** @type {any[]} */ args)=>void /** @type {any} */ (
+                options.worker).posted.push({ type: method, args }),
             /** @param {string} target @param {string} method @param {any[]} args */
             tell(target, method, args){
                 assert.equal(target, 'graphics');
@@ -202,6 +206,11 @@ function fakeDevice(){
         },
     };
 }
+
+/** @param {{ measurements: () => any }} end @returns {any[]} */
+const sendersOf = end=>end.measurements();
+/** Tells the worker of OpenGL's roots, as the first batch of each does. @param {any} end */
+const opened = end=>sendersOf(end).forEach(sender=>sender.opened());
 
 test('a frame the worker found no room for in the run\'s cache is a loss here', async()=>{
     const worker = fakeWorker();
@@ -807,6 +816,29 @@ test('the worker\'s phase totals are summed over the roots that said them', asyn
     });
 });
 
+test('what the worker answers a root is read by a turn that asks, with no trip to the event loop,'
+    + ' until the root ends', async t=>{
+    const worker = fakeWorker();
+    const arrivals = createArrivals();
+    const end = connectIn({ worker, arrivals });
+    t.after(()=>end.dispose());
+    const services = { guest: portOver(new Uint8Array(0x10000)),
+        gamma: { applies: ()=>true, set(){} } };
+    end.root('d3d9', (/** @type {any} */ given)=>({ given }), services, null);
+    end.root('d3d9', (/** @type {any} */ given)=>({ given }), services, null);
+    const roots = worker.posted.filter(posted=>posted.type === 'root');
+    const count = ()=>end.diagnostics().phases?.['batch-read'].count;
+    for (const [at, root] of roots.entries())
+    {
+        tell(root, { type: 'diagnostics', diagnostics: {},
+            phases: { 'batch-read': { count: 1, ms: 1, selfMs: 1 },
+                'batch-sweep': { count: 1, ms: 1 } } });
+        assert.notEqual(count(), at + 1, 'nothing reads it by itself before the thread is let go');
+        arrivals.hear();
+        assert.equal(count(), at + 1);
+    }
+});
+
 test('each root goes with the run\'s frame bound, and the roots\' holds are summed', async()=>{
     const worker = fakeWorker();
     const end = connectIn({ worker, maxFrameLatency: 6 });
@@ -877,6 +909,7 @@ test('the guest\'s RAM goes only to a root that lends from it, and a root lends 
                 continue;
             }
             end.root(api, ()=>({}), services, null);
+            opened(end);
         }
         for (const root of worker.posted.filter(posted=>posted.type === 'root'))
         {
@@ -1019,6 +1052,52 @@ test('a lost device is said as a loss with WebGPU\'s reason and message', async(
     await end.dispose();
 });
 
+test('an OpenGL root is told of with the first that has to go, and with whether GLSL was asked for',
+    async()=>{
+        for (const [names, draws] of /** @type {[string[], boolean][]} */ ([
+            [['wglChoosePixelFormatARB', 'glActiveTextureARB'], false],
+            [['glActiveTextureARB', 'glCreateShaderObjectARB'], false],
+            [['glShaderSource'], true], [[], true]]))
+        {
+            const worker = fakeWorker();
+            const end = connectIn({ worker });
+            /** @type {any} */
+            let given;
+            const root = end.root('opengl', (/** @type {any} */ services)=>{
+                given = services;
+                return { Enable: ()=>0 };
+            }, { guest: portOver(new Uint8Array(0x10000)),
+                keepsVertices: (/** @type {boolean} */ shaders)=>shaders }, null);
+            const told = ()=>worker.posted.filter(posted=>posted.type === 'root');
+            root.Enable();
+            const coming = names.map(name=>root.procAsked(name)).filter(Boolean);
+            assert.equal(coming.length, names.some(name=>/Shader/.test(name)) ? 1 : 0,
+                'what draws GLSL is waited for, once');
+            assert.deepEqual(worker.posted.filter(({ type })=>type === 'bring')
+                .map(({ args })=>args), coming.length === 0 ? [] : [['opengl', 4, true]]);
+            // Turns and a timer pass, and what was set waits for the one who is to draw it.
+            await new Promise(done=>setTimeout(done, 20));
+            assert.equal(told().length, 0);
+            const shaders = names.some(name=>/Shader/.test(name));
+            if (draws)
+            {
+                assert.equal(given.keepsVertices(), shaders, 'a draw asks who keeps its vertices');
+            }
+            else
+            {
+                sendersOf(end)[0].flush();
+            }
+            assert.deepEqual(told().map(one=>one.options.shaders), [shaders]);
+            sendersOf(end)[0].flush();
+            assert.equal(told().length, 1, 'once');
+            // No worker is here to end the root: both its ends are closed by hand.
+            const { calls, replies } = ringsAt(testRun.run.memory, told()[0].places);
+            openRingOut(replies).close();
+            sendersOf(end)[0].close();
+            openRingIn(calls, ()=>true).close();
+        }
+    });
+
 test('a root that keeps something in the run\'s cache owns names of its own there and lets go of '
     + 'its join with its process; each root its own', async()=>{
     const run = await openRunCache();
@@ -1031,6 +1110,7 @@ test('a root that keeps something in the run\'s cache owns names of its own ther
         const factory = (/** @type {any} */ given)=>({ services: given });
         end.root('opengl', factory, services, run);
         end.root('opengl', factory, services, run);
+        opened(end);
         end.root('d3d9', factory,
             { ...services, vertexShaderVersion: { major: 2, minor: 0 } }, run);
         end.root('d3d10', factory,
@@ -1066,6 +1146,7 @@ test('the root of every API a worker plays is joined to the run\'s cache: it hol
                 { guest: api === 'd3d10' ? { memory: guest, allocate: ()=>0 } : guest,
                     ddraw: createDirectDraw({}), vertexShaderVersion: { major: 2, minor: 0 },
                     gamma: { applies: ()=>true, set(){} } }, run);
+            opened(end);
             const root = worker.posted.filter(posted=>posted.type === 'root').at(-1);
             assert.equal(root.api, api);
             assert.match(root.cache?.prefix ?? 'no cache', /^(texels|resources)\/\d+\/$/, api);
@@ -1098,6 +1179,7 @@ test('a lending root is told of the guest\'s memory grown among its batches; the
     const factory = ()=>({ Draw: ()=>0 });
     const made = [end.root('d3d9', factory, services, null),
         end.root('opengl', factory, services, null)];
+    opened(end);
     const roots = worker.posted.filter(posted=>posted.type === 'root');
     assert.notEqual(roots[0].id, roots[1].id, 'each root its own number');
     ram = ram.subarray(0);
@@ -1154,6 +1236,7 @@ test('a root\'s waits for the worker are made as the connection is told, what it
     const root = end.root('opengl', (/** @type {any} */ given)=>({
         TexImage: ()=>void given.guest.view(0x50000, LENGTH) }),
     { guest: portOver(over.ram) }, null);
+    opened(end);
     assert.throws(()=>root.TexImage(), /no worker reads here/);
     assert.deepEqual(seen, [`kept ${0x50000} ${LENGTH}`, 'outside', 'let go']);
     waits = false;
@@ -1173,14 +1256,15 @@ test('the backend joins the cache by place on the graphics link', async t=>{
     t.after(()=>run.give(at));
     const prefix = 'scratch/1/';
     const channel = new Uint8Array(run.memory.buffer, at, 4096);
-    const opened = lendBackend(linked.link, {
+    const answer = lendBackend(linked.link, {
         join: ()=>({ shared: { memory: run.memory, root: 1234 } }),
         serve: ()=>({ channel, prefix }),
-    });
+    }, 'a bottle');
     linked.worker.pump();
     linked.link.link.pump();
-    assert.deepEqual(await opened, { prefix });
-    assert.deepEqual(linked.said, [['backend', { root: 1234, at, length: 4096, prefix }]]);
+    assert.deepEqual(await answer, { prefix });
+    assert.deepEqual(linked.said, [['backend', { root: 1234, at, length: 4096, prefix,
+        bottle: 'a bottle' }]]);
 });
 
 // A frame a time: what a copy into the frame texture is handed is made with the texture, and

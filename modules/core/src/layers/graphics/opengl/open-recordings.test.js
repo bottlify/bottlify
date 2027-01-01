@@ -13,8 +13,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PLACES, floatBits, runOn } from '../gpu-programs.fixture.js';
+import { GL_PLACES, floatBits, runOn } from '../gpu-programs.fixture.js';
 import { GL } from './constants.js';
+
+/** Whether a frame shown, and one cleared, is a draw there: in Rust neither is.
+ * @param {typeof GL_PLACES[number]} where */
+const alsoDraws = where=>where !== 'graphics worker';
 
 const HDC = 0x900d;
 
@@ -38,7 +42,7 @@ function compilesFor({ device }, ms){
     };
 }
 
-for (const where of PLACES)
+for (const where of GL_PLACES)
 {
     for (const what of ['texture', 'buffer'])
     {
@@ -110,7 +114,7 @@ for (const where of PLACES)
                     if (swaps)
                     {
                         assert.equal(await gl('wglSwapBuffers', HDC), 1);
-                        shows++;
+                        shows += Number(alsoDraws(where));
                     }
                     await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
                 };
@@ -142,7 +146,7 @@ for (const where of PLACES)
                     if (how.startsWith('deleted'))
                     {
                         gl('glClear', GL.COLOR_BUFFER_BIT);
-                        draws++;
+                        draws += Number(alsoDraws(where));
                     }
                     else
                     {
@@ -164,7 +168,7 @@ for (const where of PLACES)
     }
 }
 
-for (const where of PLACES)
+for (const where of GL_PLACES)
 {
     test(`drawn on the ${where}: a flush that ends late submits no frame but its own`,
         { timeout: 30_000 }, async t=>{
@@ -202,13 +206,14 @@ for (const where of PLACES)
             await Promise.all(waits);
             await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
             assert.deepEqual(gpu.errors, []);
-            assert.equal(gpu.count('draw'), 10 + 5, 'every draw, and one for each frame shown');
+            assert.equal(gpu.count('draw'), 10 + (alsoDraws(where) ? 5 : 0),
+                'every draw, and one for each frame shown');
             await end();
             assert.deepEqual(held.named(), []);
         });
 }
 
-for (const where of PLACES)
+for (const where of GL_PLACES)
 {
     test(`drawn on the ${where}: a context that never swaps is sent as another shows its frames,`
         + ' and holds nothing of them for good', { timeout: 30_000 }, async t=>{
@@ -247,13 +252,14 @@ for (const where of PLACES)
         await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
         // Each frame draws one, shows it, and has one of the other context's beside it.
         const sent = gpu.count('draw');
-        assert.ok(sent > 3 * FRAMES - 12, `${sent} draws sent of ${3 * FRAMES}`);
+        const all = (alsoDraws(where) ? 3 : 2) * FRAMES;
+        assert.ok(sent > all - 12, `${sent} draws sent of ${all}`);
         const named = gpu.calls.filter(call=>call.createBuffer?.descriptor.label
             ?.startsWith('gl-buffer') && !call.createBuffer.destroyed);
         assert.ok(named.length < 2 * 12, `${named.length} deleted buffers held of ${2 * FRAMES}`);
     });
 
-    for (const from of ['a buffer', 'the calls'])
+    for (const from of ['a buffer', 'the calls', 'arrays of the program'])
     {
         test(`drawn on the ${where}: vertices from ${from} rewritten for each draw are each draw's`
             + ' own, over the frames another context shows', { timeout: 30_000 }, async t=>{
@@ -264,10 +270,13 @@ for (const where of PLACES)
             const gl = (name, ...args)=>table[name].handler(args);
             const at = guest.allocate(0x1000);
             const buffered = from === 'a buffer';
-            const data = guest.allocate(24);
+            const arrays = from === 'arrays of the program';
             const DRAWS = 24;
-            // A few such draws fill the ring that vertices given by calls go through.
-            const given = buffered ? 3 : 3 << 13;
+            // A few such draws fill the ring that vertices given by calls go through, and more
+            // than fill the room the renderer in Rust has for what no buffer holds.
+            const given = buffered ? 3 : arrays ? 1 << 18 : 3 << 13;
+            const data = guest.allocate(arrays ? given * 8 : 24);
+            const indices = guest.allocate(12);
             onThread(1);
             gl('wglSetPixelFormat', HDC, 1, 0);
             const [drawing, other] = [gl('wglCreateContext', HDC), gl('wglCreateContext', HDC)];
@@ -283,6 +292,11 @@ for (const where of PLACES)
             /** What each draw reads first, as the queue has it when it is submitted.
              * @type {number[]} */
             const read = [];
+            /** How far apart the first and the last vertex of each indexed draw are.
+             * @type {number[]} */
+            const apart = [];
+            /** @type {any} */
+            let indexed = null;
             let seen = gpu.calls.length;
             const { submit } = gpu.queue;
             gpu.queue.submit = (/** @type {any[]} */ buffers)=>{
@@ -293,9 +307,28 @@ for (const where of PLACES)
                     {
                         read.push(buffer.bytes?.[offset]);
                     }
+                    if (op === 'setIndexBuffer')
+                    {
+                        indexed = gpu.calls[seen];
+                    }
+                    if (op === 'drawIndexed')
+                    {
+                        const wide = indexed.format === 'uint32';
+                        const index = (/** @type {number} */ k)=>{
+                            const bytes = indexed.buffer.bytes;
+                            const view = new DataView(bytes.buffer, bytes.byteOffset);
+                            const place = (indexed.offset ?? 0)
+                                + (gpu.calls[seen].args[2] + k) * (wide ? 4 : 2);
+                            return wide ? view.getUint32(place, true)
+                                : view.getUint16(place, true);
+                        };
+                        apart.push(index(2) - index(0));
+                    }
                 }
                 submit(buffers);
             };
+            new DataView(guest.whole.buffer).setUint32(indices + 4, 1, true);
+            new DataView(guest.whole.buffer).setUint32(indices + 8, given - 1, true);
             for (let draw = 1; draw <= DRAWS; draw++)
             {
                 onThread(1);
@@ -306,6 +339,13 @@ for (const where of PLACES)
                     gl('glEnableClientState', GL.VERTEX_ARRAY);
                     gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
                     gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+                }
+                else if (arrays)
+                {
+                    guest.whole.fill(draw, data, data + given * 8);
+                    gl('glEnableClientState', GL.VERTEX_ARRAY);
+                    gl('glVertexPointer', 2, GL.FLOAT, 0, data);
+                    gl('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_INT, indices);
                 }
                 else
                 {
@@ -325,6 +365,7 @@ for (const where of PLACES)
             assert.equal(await gl('wglSwapBuffers', HDC), 1);
             await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
             assert.deepEqual(read, Array.from({ length: DRAWS }, (_, k)=>k + 1));
+            assert.deepEqual(apart, Array(arrays ? DRAWS : 0).fill(given - 1));
             assert.deepEqual(gpu.errors, []);
             await end();
             assert.deepEqual(held.named(), []);
@@ -339,7 +380,7 @@ const NEVER_SHOWN = {
     'a texture written again for each': { rounds: 400, draws: 1, size: 0, texels: 512 },
 };
 
-for (const where of PLACES)
+for (const where of GL_PLACES)
 {
     for (const [what, { rounds, draws, size, texels }] of Object.entries(NEVER_SHOWN))
     {
@@ -444,7 +485,7 @@ test('one turn of the program holds no more than a recording may: the call that 
         assert.equal(gpu.stats.draws, DRAWS, 'every draw is sent, once');
     });
 
-for (const where of PLACES)
+for (const where of GL_PLACES)
 {
     test(`drawn on the ${where}: what waits for a shader to compile holds no more than a recording`
         + ' may', { timeout: 60_000 }, async t=>{

@@ -17,7 +17,7 @@ import { readFile } from 'node:fs/promises';
 import { COMPILED } from './gl-inguest.calls.js';
 import * as sources from './gl-inguest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
-import { COMMAND, GL_BLOCK, GL_DOUBT, GL_NO_ERROR_KEPT, GL_POINTERS,
+import { COMMAND, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_NO_ERROR_KEPT, GL_POINTERS,
     GL_RECORD_BYTES, SHADOW } from './block.js';
 import { TEB64_GL_CONTEXT, TEB_GL_CONTEXT } from './routines/assemble.js';
 import { GL_COMMANDS } from '../opengl/commands.js';
@@ -43,6 +43,10 @@ test('the offsets the guest code reads are the block\'s', async()=>{
         SLOT: GL_COMMANDS.commandSlot('glDrawArrays'),
         HEADER: COMMAND.ARGS + 4 * GL_COMMANDS.COMMANDS.glDrawArrays.args,
         ELEMENT_BUFFER: GL_BLOCK.ELEMENT_BUFFER,
+        IMAGE_SLOT: GL_COMMANDS.commandSlot('glTexSubImage2D'),
+        IMAGE_HEADER: COMMAND.ARGS + 4 * GL_COMMANDS.COMMANDS.glTexSubImage2D.args,
+        UNPACK_ALIGNMENT: GL_BOUND.UNPACK_ALIGNMENT, UNPACK_ROW: GL_BOUND.UNPACK_ROW,
+        UNPACK_OTHER: GL_BOUND.UNPACK_OTHER,
         COPIED_SLOT: GL_COMMANDS.commandSlot('glDrawElementsCopied'),
         LIST: COMMAND.ARGS + 4 * GL_COMMANDS.COMMANDS.glDrawElementsCopied.args,
         MOST_BYTES: GL_RECORD_BYTES,
@@ -149,6 +153,35 @@ test('glDrawElements in the guest writes its JavaScript\'s record, or leaves the
     }
     assert.ok(taken.near > 200 && taken.near < 700, `${taken.near} of 750 taken`);
     assert.ok(taken.any > 20 && taken.any < 600, `${taken.any} of 750 taken`);
+});
+
+test('glTexSubImage2D in the guest writes its JavaScript\'s record, or leaves the image', ()=>{
+    const next = random(71);
+    const PIXELS = DATA + 0x10000;
+    const pick = (/** @type {any[]} */ list)=>list[next() % list.length];
+    let taken = 0;
+    for (let round = 0; round < 800; round++)
+    {
+        const memory = memoryOf(next, true);
+        const view = new DataView(memory[1][1].buffer);
+        const often = (/** @type {number} */ usual, /** @type {number[]} */ others)=>
+            (next() % 12 === 0 ? pick(others) : usual);
+        view.setUint32(GL_BOUND.UNPACK_ALIGNMENT, often(pick([1, 2, 4, 8]), [0, 3, 16]), true);
+        view.setUint32(GL_BOUND.UNPACK_ROW, often(0, [20, 64, 5000]), true);
+        view.setUint32(GL_BOUND.UNPACK_OTHER, often(0, [1]), true);
+        const pixels = Uint8Array.from({ length: 0x8000 }, ()=>next() & 255);
+        const [format, type] = pick([[GL.RGBA, GL.UNSIGNED_BYTE],
+            [0x80e1, GL.UNSIGNED_BYTE], [GL.RGB, GL.UNSIGNED_BYTE], [GL.ALPHA, GL.UNSIGNED_BYTE],
+            [GL.LUMINANCE_ALPHA, GL.UNSIGNED_BYTE], [GL.RGB, 0x8363], [0x80e1, 0x8367],
+            [GL.RGBA, 0x8033], [GL.RGBA, GL.FLOAT]]);
+        const input = { teb: TEB, stack: [often(GL.TEXTURE_2D, [GL.TEXTURE_3D]), next() % 3,
+            next() % 8, next() % 8, often(1 + next() % 40, [0, 0xffffffff, 2000]),
+            often(1 + next() % 40, [0, 0xffffffff]), format, type, often(PIXELS, [0])],
+        memory: /** @type {[number, Uint8Array][]} */ ([...memory, [PIXELS, pixels]]) };
+        same('glTexSubImage2D', input, HANDED);
+        taken += sameAt64('glTexSubImage2D', input, HANDED).handedOver ? 0 : 1;
+    }
+    assert.ok(taken > 200 && taken < 700, `${taken} of 800 taken`);
 });
 
 /** A count at an edge. @param {() => number} next */

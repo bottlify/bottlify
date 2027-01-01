@@ -14,7 +14,7 @@ import { createRemoteApp } from './remote.js';
 import {
     postAsItIs, serveEngine, watchFrom,
 } from './serve.js';
-import { WORKER_YIELD_MS } from './engine-pacing.js';
+import { RUNG_YIELD_MS } from './engine-pacing.js';
 import { serveKeeper } from './keeper.js';
 import { journalPlaces } from './journal-places.js';
 import { openFrameClock } from './frame-clock.js';
@@ -1693,7 +1693,7 @@ test('what the page tells on its link the worker sees between two turns', async(
     clock = PAGE_YIELD_MS;
     assert.equal(looks.built().pacing.yield(nothing), null,
         "a worker holds its thread past the page's interval");
-    clock = WORKER_YIELD_MS;
+    clock = RUNG_YIELD_MS;
     assert.ok(looks.built().pacing.yield(nothing), 'and yields on its own');
     await looks.remote.dispose();
 

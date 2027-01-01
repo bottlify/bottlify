@@ -7,14 +7,13 @@
 /**
  * The runtime: what the core's cpu layer composes into its host.
  *
- * Candidates arrive from the layer's sampler (`noteHot`); `translatePending`
+ * Candidates arrive from the host's interpreter (`noteHot`); `translatePending`
  * forms a region at each, emits them into one wasm module of up to
  * `batchRegions` functions sharing the memory import and the helpers,
  * instantiates it asynchronously and publishes every block start as an
  * entry. The host asks `entryOf(eip)` before each turn and `run`s the entry
  * with the slice's remaining budget; the region adds what it retired to the
- * layout's counter word, so the layer's instruction count and sampler need
- * nothing new.
+ * layout's counter word, so the layer's instruction count needs nothing new.
  *
  * A store into a page holding translated code leaves `stale`; the page's
  * regions are dropped, and a page dropped too often is marked volatile and
@@ -429,14 +428,14 @@ export function createRuntimeBy(emitter, env){
                 stackCodeSeen('stackFar', 'a stack past 4 GiB');
             }
             const entry = entries.entryOf(eip, top);
-            if (entry < 0 && (entries.isSpecialised(eip) || entries.isBlocked(eip)))
+            if (entry < 0 && entries.elsewhere(eip))
             {
                 // A region exists here for another top, or holds a block here
                 // it cannot enter itself (an x87 block with no known state, or
                 // one cut for a second top): one for this top is a candidate, as hot
                 // as the machine keeps standing here (`arrivalsAt`).
                 const heat = met.add(eip, top & 7, HEATS);
-                if (heat >= arrivalsAt(eip))
+                if (heat >= arrivalsAt(eip) * rt.heatWanted())
                 {
                     note(eip, top, heat);
                 }
@@ -666,7 +665,7 @@ export function createRuntimeBy(emitter, env){
                 return;
             }
             const seen = met.add(address, at, MISSES);
-            if (seen >= settings.missThreshold && seen >= arrivalsAt(address))
+            if (seen >= settings.missThreshold * rt.heatWanted() && seen >= arrivalsAt(address))
             {
                 met.forget(address, at, MISSES);
                 if (closedIn.has(address))
@@ -882,10 +881,12 @@ export function createRuntimeBy(emitter, env){
             view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
         noteSlice: stretches?.slice,
+        codeRoom: ()=>settings.codeRoom,
+        workMs: ()=>rt.workMs(),
         slicePaced: ()=>rt.regionPace?.wanted() === true,
         paceOver: ()=>rt.regionPace?.over() ?? null,
-        notePace(ms, ran, interpreted, crossings, hostMs, inCall){
-            rt.regionPace?.slice(endedIn, ms, ran, interpreted, crossings, hostMs, inCall);
+        notePace(took, ran, interpreted, crossings, inCall){
+            rt.regionPace?.slice(endedIn, took, ran, interpreted, crossings, inCall);
             // Not the next slice's too, where that one ends in another block's runtime.
             endedIn = null;
         },

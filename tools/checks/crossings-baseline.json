@@ -55,6 +55,13 @@
     "reason": "per traced OPFS call (tracing on): error-site label"
    }
   },
+  "core/src/host/page-graphics.js": {
+   "postMessage": {
+    "count": 8,
+    "repeating": 0,
+    "reason": "once a program: an engine's ports to the page's graphics worker, its failure and its end; by them go the run's attach, before there is memory to share, and the canvas, which only a message carries"
+   }
+  },
   "core/src/host/process-worker.js": {
    "postMessage": {
     "count": 2,
@@ -194,6 +201,13 @@
     "reason": "behind the strings cache: once per string asked"
    }
   },
+  "core/src/layers/graphics/opengl-core/live/direct.mjs": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the test server's page told how the run stands, once in 4 s; no product loads it"
+   }
+  },
   "core/src/layers/graphics/opengl/arb-wgsl.js": {
    "JSON.stringify": {
     "count": 1,
@@ -291,6 +305,18 @@
     "count": 4,
     "repeating": 2,
     "reason": "in Safari each frame goes to the page as an ImageBitmap, which only a message carries, and the page says it took it, which wakes no thread of its own: a frame each, 110 MB of surfaces a tab less; the other two once a start, where no picture can be taken: the canvas asked for and given, which only a message moves"
+   }
+  },
+  "core/src/layers/graphics/webgpu/ready-pipelines.js": {
+   "JSON.stringify": {
+    "count": 3,
+    "repeating": 0,
+    "reason": "a pipeline or a layout written down once, as it is made; the file of them, a while after the last"
+   },
+   "JSON.parse": {
+    "count": 4,
+    "repeating": 0,
+    "reason": "the last run's file read once, as the run begins, and its recipes as each is made or kept"
    }
   },
   "core/src/layers/kernel/internal/sync.js": {
@@ -557,18 +583,18 @@
     "reason": "a setting's value held to its kind and said, once a run"
    }
   },
-  "cork/src/runtime/translator.js": {
-   "postMessage": {
-    "count": 2,
-    "repeating": 2,
-    "reason": "the worker's post (a browser's or node's, one per run): per translate request; its answer is a compiled WebAssembly.Module, which only a message carries"
-   }
-  },
   "cork/src/runtime/translating.js": {
    "postMessage": {
     "count": 3,
     "repeating": 3,
     "reason": "per translate answer: a compiled WebAssembly.Module, which only a message carries (three posts: a port's, a browser's, node's)"
+   }
+  },
+  "cork/src/runtime/translator.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "the worker's post (a browser's or node's, one per run): per translate request; its answer is a compiled WebAssembly.Module, which only a message carries"
    }
   },
   "cork/src/testing/x64-corpus.js": {
@@ -709,13 +735,6 @@
     "count": 1,
     "repeating": 1,
     "reason": "per guest name resolve request: decoder made each call"
-   }
-  },
-  "core/src/layers/graphics/opengl-core/live/direct.mjs": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "the test server's page told how the run stands, once in 4 s; no product loads it"
    }
   }
  }

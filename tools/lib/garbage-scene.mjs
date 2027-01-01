@@ -69,6 +69,7 @@ export async function startScene({ executable, step, options = {}, openWorker, l
     const app = await createApp({ executable, imagePath: 'C:\\step.exe', cork: CORK, ...options,
         onRunMemory: (run, turn)=>{
             const paced = enginePacing({ run, turn, threaded: true, hidden: ()=>false,
+                cork: options.cork ?? CORK,
                 link: openEngineEnd(placePageLink(run).a, {}, undefined, run).link });
             const pacing = /** @type {any} */ (paced.pacing);
             const wait = pacing.wait;

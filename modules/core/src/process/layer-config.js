@@ -123,7 +123,7 @@ export async function layerConfig(deps){
             }
             markWorkerFrame(journal());
         }
-        // Run in every build: the frame's samplers feed the translator.
+        // Run in every build: what is asked of each frame's end forms the translator's candidates.
         journal().endFrame(false);
     };
     const openFrame = ()=>{
@@ -490,6 +490,7 @@ export async function layerConfig(deps){
             // The run's memory: a root's rings lie there, and where the RAM lies in it (as
             // the cpu's above) a root lends from it, its lending placed there.
             run: options.run,
+            arrivals: options.pacing?.arrivals,
             // Whose frames this machine's devices present: the run's screen
             // is composed of every process's picture by its windows.
             processId: options.processId ?? FIRST_PROCESS_ID,

@@ -318,6 +318,12 @@ export function createDevice(services, s, f, wasm, holder){
             }
         }
     }
+    /** A texture goes once no frame has it: this context's with it, another's sent first.
+     * @param {any} gone */
+    function letGo(gone){
+        frame || active.get(gpu)?.();
+        frame ? retired.push(gone) : gone.destroy();
+    }
     function submitQueries(){
         if (resolves.length)
         {
@@ -657,10 +663,7 @@ export function createDevice(services, s, f, wasm, holder){
      * @param {string} format
      */
     function allocate(t, w, h, cube, levels, format){
-        if (t.gpu)
-        {
-            retired.push(t.gpu);
-        }
+        t.gpu && retired.push(t.gpu);
         t.gpu = gpu.createTexture({ format, size: [w, h, cube ? 6 : 1], mipLevelCount: levels,
             usage: format === colourFormat || format === depthFormat ? 23 : 7, label: labelOf(t) });
         t.size = [w, h, cube ? 6 : 1];
@@ -1888,11 +1891,15 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 35: {
                     // Grow only on demand. Old draws keep their original native
                     // buffer through submit. The unfinished primitive moves too.
-                    if (immediateAt)
+                    immediateAt && early('immediate vertices grew');
+                    let address;
+                    try
                     {
-                        early('immediate vertices grew');
+                        address = run.place(length, { name: 'gl' });
                     }
-                    const address = run.place(length, { name: 'gl' });
+                    catch {
+                        return 0;
+                    }
                     if (immediateAt)
                     {
                         heap = new Uint8Array(run.memory.buffer);
@@ -1911,21 +1918,18 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 30: {
                     const named = storesFor(w[i]);
                     const old = named.get(w[i]);
-                    if (old)
-                    {
-                        recycling.push(old);
-                    }
+                    old && recycling.push(old);
                     named.set(w[i], bufferOf(w[i+1], w[i+2]));
                     break;
                 }
                 case 31:
-                    if (w[i+2]+w[i+3] > heap.byteLength)
-                    {
-                        heap = new Uint8Array(run.memory.buffer);
-                    }
+                    w[i+2]+w[i+3] > heap.byteLength && (heap = new Uint8Array(run.memory.buffer));
                     queue.writeBuffer(storesFor(w[i]).get(w[i]), w[i+1], heap, w[i+2], w[i+3]);
                     break;
-                case 45: early('buffer updated under draws (list)'); break;
+                case 45:
+                    early(mode ? 'as much waits as may' : 'buffer updated under draws (list)');
+                    length && (immediateSent = immediateEnd = 0);
+                    break;
                 case 44:
                     recycling.push(storesFor(length).get(length));
                     storesFor(length).delete(length);
@@ -1946,14 +1950,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     const image = imageOf(length);
                     if (image?.gpu)
                     {
-                        if (frame)
-                        {
-                            retired.push(image.gpu);
-                        }
-                        else
-                        {
-                            image.gpu.destroy();
-                        }
+                        letGo(image.gpu);
                     }
                     imagesFor(length).delete(length);
                     if (op === 53 && w[i] && w[i+1])

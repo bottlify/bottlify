@@ -270,6 +270,10 @@ const PIXEL_STORE_PARAMETERS = new Set([
     0x806b, 0x806c, 0x806d, 0x806e,
 ]);
 
+/** What else than a row's alignment and length says where a program's pixels lie. */
+const UNPACK_OTHERS = [GL.UNPACK_SWAP_BYTES, GL.UNPACK_LSB_FIRST, GL.UNPACK_SKIP_ROWS,
+    GL.UNPACK_SKIP_PIXELS, GL.PIXEL_UNPACK_BUFFER_BINDING];
+
 /** How many pushes the attribute stacks take. */
 const ATTRIB_STACK_LIMIT = 16;
 
@@ -880,6 +884,16 @@ export function createGlContext(options = {}){
         bound[BOUND.MODELVIEW_DEPTH] = matrices.modelview.depth;
         bound[BOUND.PROJECTION_DEPTH] = matrices.projection.depth;
         bound[BOUND.LOCKED] = side.arraysLocked() ? 1 : 0;
+        bound[BOUND.UNPACK_ALIGNMENT] = record(GL.UNPACK_ALIGNMENT).values[0];
+        bound[BOUND.UNPACK_ROW] = record(GL.UNPACK_ROW_LENGTH).values[0];
+        bound[BOUND.UNPACK_OTHER] = 0;
+        for (let k = 0; k < UNPACK_OTHERS.length; k++)
+        {
+            if (record(UNPACK_OTHERS[k]).values[0])
+            {
+                bound[BOUND.UNPACK_OTHER] = 1;
+            }
+        }
         for (let unit = 0; unit < GL_UNITS; unit++)
         {
             bound[BOUND.TEXTURE_DEPTHS + unit] = matrices.texture[unit]?.depth ?? 0;

@@ -51,6 +51,7 @@
  * flag every routine checks first, and leaves to the trap.
  */
 
+import { LateAnswer } from '../../../system/late-answer.js';
 import { NumberList } from '../internal/number-list.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
@@ -332,9 +333,11 @@ export function wordsInPlace(memory, address, length){
  * @param {(address: number, length: number) => number} [deps.placedRun]  where a span lies
  *     whole until `unpinRun`, or -1 for a split range or one that cannot be held
  * @param {(address: number, length: number) => void} [deps.unpinRun]
+ * @param {number} [deps.plays]  a word of the block that counts the plays with draws in them
+ *     (`SHADOW.PLAYS`): other APIs' blocks have words of their own there
  */
 export function createCommandReader(deps){
-    const { block, ring, guest, take, refuse,
+    const { block, ring, guest, take, refuse, plays,
         bytes = COMMAND_RING_BYTES, slack = COMMAND_SLACK } = deps;
     /**
      * Where the block and the ring lie in shared memory, each whole and held there, or both are
@@ -460,7 +463,10 @@ export function createCommandReader(deps){
                 // Lowered before the head is read: a draw written after this
                 // raises it again, and one before it is read now.
                 guest.set32(block + SHADOW.DRAWS_PENDING, 0);
-                guest.set32(block + SHADOW.PLAYS, blockWord(SHADOW.PLAYS) + 1);
+                if (plays !== undefined)
+                {
+                    guest.set32(block + plays, blockWord(plays) + 1);
+                }
             }
             const head = blockWord(SHADOW.COMMAND_HEAD);
             if (head === tail)
@@ -683,7 +689,7 @@ const settledLater = (answer, shadow, args, report)=>{
     one.shadow = shadow;
     one.args = args;
     one.report = report;
-    return answer.then(one.met);
+    return answer instanceof LateAnswer ? answer.ahead(one.met) : answer.then(one.met);
 };
 
 /**
@@ -2095,6 +2101,7 @@ export function createShadow(deps){
                 {
                     placeCommandRing(address, commands, guest, ringBytes);
                     commandReader = createCommandReader({ block: address, ring: commands,
+                        plays: SHADOW.PLAYS,
                         guest, shared: deps.shared, placedRun: deps.placedRun,
                         unpinRun: deps.unpinRun,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
@@ -2895,6 +2902,11 @@ const bitAt = (m, at, index)=>((m.u32(at + 4 * (index >>> 5)) >>> (index & 31)) 
 const drawable = (m, block, clear, set)=>m.set32(block + SHADOW.DRAWABLE,
     ((m.u32(block + SHADOW.DRAWABLE) & ~clear) | set) >>> 0);
 
+/** STREAM as stream zero alone has it, as the routine of that name. @param {GuestPort} m
+ * @param {number} block */
+const streamByItself = (m, block)=>
+    ((m.u32(block + SHADOW.DRAWABLE) & DRAW.STREAM_ZERO) !== 0 ? DRAW.STREAM : 0);
+
 /**
  * `rectWithin` as the host checks it: no rectangle, or one within the
  * surface whose block is `owner` and not empty, its words unsigned.
@@ -3164,13 +3176,15 @@ export const HOST_MIRRORS = Object.freeze({
             m.set32(block + SHADOW.VERTEX_FORMAT, fvf);
             m.set8(block + SHADOW.BOUND_VALID + BOUND.FORMAT, 1);
             m.set8(block + SHADOW.BOUND_VALID + BOUND.DECLARATION, 0);
-            drawable(m, block, DRAW.DECLARED, (fvf & 0x0e) !== 0 ? DRAW.DECLARED : 0);
+            drawable(m, block, DRAW.DECLARED | DRAW.STREAM,
+                ((fvf & 0x0e) !== 0 ? DRAW.DECLARED : 0) | streamByItself(m, block));
         }
         return true;
     },
     /** @type {HostMirror} */
     declaration: (m, block, [declaration])=>{
-        drawable(m, block, DRAW.DECLARED, declaration !== 0 ? DRAW.DECLARED : 0);
+        drawable(m, block, DRAW.DECLARED | DRAW.STREAM,
+            (declaration !== 0 ? DRAW.DECLARED : 0) | streamByItself(m, block));
         m.set8(block + SHADOW.BOUND_VALID + BOUND.FORMAT, 0);
         return boundWord(m, block, BOUND.DECLARATION, declaration);
     },
@@ -3178,8 +3192,8 @@ export const HOST_MIRRORS = Object.freeze({
     streamSource9: (m, block, [stream, buffer, offset, stride])=>{
         if (stream === 0)
         {
-            drawable(m, block, DRAW.STREAM, buffer !== 0 && stride !== 0
-                && ((offset % stride) & 3) === 0 ? DRAW.STREAM : 0);
+            drawable(m, block, DRAW.STREAM | DRAW.STREAM_ZERO, buffer !== 0 && stride !== 0
+                && ((offset % stride) & 3) === 0 ? DRAW.STREAM | DRAW.STREAM_ZERO : 0);
         }
         return boundStream(m, block, stream, buffer, offset, stride);
     },

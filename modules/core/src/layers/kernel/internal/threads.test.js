@@ -865,21 +865,21 @@ test('one executor more is asked for by need, once it has lasted, or at once by 
     };
     made('a');
     const b = made('b');
-    run(2900);
+    run(200);
     assert.equal(asked.length, 0, 'two compute, for less than it takes');
     sched.block(b, 'an event');
     run(3000);
     sched.wake(b);
-    run(2900);
+    run(200);
     assert.equal(asked.length, 0, 'counted afresh after a rest');
-    run(1200);
-    assert.equal(asked.at(0), 1);
+    run(300);
+    assert.equal(asked.at(0), 1, 'within half a second');
     run(10_000);
     assert.ok(asked.every(index=>index === 1), 'no other while that one is on its way');
     const { changes, spun } = sched.diagnostics().executorNeed;
     assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened, one.share]),
         [[1, true, 1]]);
-    assert.ok(changes[0].atMs > 8000 && changes[0].atMs < 10_100, `${changes[0].atMs}`);
+    assert.ok(changes[0].atMs > 3400 && changes[0].atMs < 3750, `${changes[0].atMs}`);
     assert.deepEqual(Object.keys(spun), ['a'], 'alone for whole windows, and never a call');
     // Bound to a processor whose executor is not open.
     const before = asked.length;
@@ -3863,11 +3863,14 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     const first = sched.create({ entry: 0x100000300, stackTop: 0x8000, tebAddress: 0x2000 });
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
     const tables = ()=>place.mock.calls.filter(call=>call.arguments[1]?.name === 'rows');
-    const slots = openTable({ buffer, at: tables()[0].result,
-        slots: true, local: true, rows: 32, columns: ['state', 'entry', 'tebAddress', 'stackTop',
-            'stackBase', 'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
-            'awaitingHost', 'answeredElsewhere', 'affinityMask'] });
-    const row = slots.slot(slots.owned(first.id)[0]);
+    // The first row: its type, its thread's id, and then the fields as they are declared.
+    const cells = new Float64Array(buffer, tables()[0].result, 16);
+    assert.equal(cells[1], first.id);
+    const row = 0;
+    const slots = { get: (/** @type {number} */ _, /** @type {number} */ column)=>cells[column],
+        set: (/** @type {number} */ _, /** @type {number} */ column, /** @type {number} */ value)=>{
+            cells[column] = value;
+        } };
     assert.equal(first.stackLimit, undefined);
     assert.equal(first.exitCode, null);
     assert.equal(first.suspendCount, 0);
@@ -3988,3 +3991,52 @@ test('a thread asleep here wakes as its time comes, though the other executor wa
     assert.ok(host <= 103 + 0.75, `${host - 103} ms late: no more than the last call answered`);
 });
 
+
+test('a long slice here is told of from where it began, one elsewhere counted within it', ()=>{
+    let wall = 0;
+    let rung = 0;
+    /** @type {any} */
+    let beside = null;
+    let crossing = ()=>{};
+    let counted = 0;
+    const remote = { index: 1, busy: ()=>beside !== null, ending: ()=>false, retiredSoFar: ()=>0,
+        start(){ beside = { ends: wall + 1 }; },
+        step(){
+            if (beside === null || wall < beside.ends)
+            {
+                return null;
+            }
+            beside = null;
+            counted++;
+            return { instructions: 100, fault: null };
+        } };
+    /** @type {[string, number][]} */
+    const told = [];
+    const FROM = 0x12340;
+    const cpu = { ...fakeCpu(Infinity), executors: ()=>[remote], processors: ()=>2,
+        executorBell: ()=>({ rung: ()=>rung, goOn(){}, hold(){}, wait(){} }),
+        onExecutor: (/** @type {number} */ _, /** @type {() => void} */ run)=>run(),
+        eip: ()=>(sched.current() === main && wall === 0 ? FROM : 0x999),
+        beforeTrap: (/** @type {() => void} */ asked, /** @type {() => void} */ after)=>{
+            crossing = ()=>{
+                asked();
+                after();
+            };
+        },
+        runSlice: ()=>{
+            wall += 4;
+            rung++;
+            crossing();
+            assert.ok(counted > 0, 'the slice elsewhere ended within this one');
+            wall += 4;
+            return 1000;
+        } };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
+        wall: ()=>wall, now: ()=>wall,
+        heldLong: (/** @type {any} */ thread, /** @type {number} */ _, /** @type {number} */ __,
+            /** @type {number} */ from)=>told.push([thread.name, from]) });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'other' });
+    sched.runOnce();
+    assert.deepEqual(told, [['main', FROM]]);
+});
