@@ -1285,25 +1285,32 @@ fn is_solid(s: &State, id: usize) -> bool {
     id == VOLUME || kind(s, id) == THREE
 }
 
-// The image a draw binds for a texture of volumes: one storage of every level it samples, seen
-// whole by one view. A program gives each level a size of its own, and only a draw asks that they
-// fit together: they are moved into one storage then, and each level is a place in it since. None
-// where the texture is incomplete, or the device holds nothing of it.
+// The image a draw binds for a texture whose levels are images apart: one storage of every level it
+// samples, seen whole by one view. A program gives each level a size of its own, and only a draw
+// asks that they fit together: they are moved into one storage then, and each level is a place in
+// it since. None where the texture is incomplete, or the device holds nothing of it.
 pub unsafe fn whole(s: &mut State, id: usize, mips: bool) -> Option<u32> {
     let mut d = read(s, id);
-    if d.root != 0 || d.unheld || !layered(s, id) { return None; }
+    if d.root != 0 || d.unheld || !apart(s, id) { return None; }
     let last = last_level(s, id, mips)?;
-    if last == 0 && d.whole == 0 { return Some(volume_key(id, 0)); }
+    if last == 0 && d.whole == 0 { return Some(level_image(s, id, 0)); }
     if last < d.gathered as usize { return Some(volume_key(id, d.whole as u32)); }
     let base = d.levels[2] as usize;
     let solid = is_solid(s, id);
-    let [w, h, layers, fmt] = d.volumes[base].map(u32::from);
-    let size = [w << base, h << base, if solid { layers << base } else { layers }];
+    let [w, h, layers, fmt] = level_size(s, id, &d, base)?;
+    let first = |v: u32| if v > 1 { v << base } else { v };
+    let size = [first(w), first(h), if solid { first(layers) } else { layers }];
     let (old, next) = (d.whole as u32, if d.whole == 14 { 15 } else { 14 });
     drain(s);
     allocate_storage(volume_key(id, next), fmt, size, last as u32 + 1, solid);
     for level in 0..=last {
-        move_level(id, level as u32, next, d.volumes[level]);
+        let Some(one) = level_size(s, id, &d, level) else { continue; };
+        // One before the base may be of any size, and is read by itself.
+        let fits = (0..3).all(|k| one[k] == if k == 2 && !solid { layers }
+            else { (size[k] >> level).max(1) });
+        if fits {
+            move_level(level_image(s, id, level as u32), volume_key(id, next), level as u32, one);
+        }
     }
     if old != 0 { emit(50, core::ptr::null(), volume_key(id, old), 0); }
     d.whole = next as u16;
@@ -1313,19 +1320,35 @@ pub unsafe fn whole(s: &mut State, id: usize, mips: bool) -> Option<u32> {
     made.then_some(volume_key(id, next))
 }
 
-// An inspection, not a GL command: what a draw would bind for a target of the unit made active.
-#[no_mangle]
-pub unsafe extern "C" fn whole_texture(s: &mut State, t: u32) -> u32 {
-    let Some(id) = volume_id(s, t) else { return u32::MAX; };
-    let mips = sampler_flags(s, id) & 4 != 0;
-    whole(s, id, mips).unwrap_or(u32::MAX)
+unsafe fn level_image(s: &State, id: usize, level: u32) -> u32 {
+    if layered(s, id) { volume_key(id, level) } else { physical(s, id, level).0 }
+}
+
+// A level's width, height, depth and format; none for one not given, or a line with a border.
+unsafe fn level_size(s: &State, id: usize, d: &Detail, level: usize) -> Option<[u32; 4]> {
+    let size = if layered(s, id) {
+        d.volumes[level].map(u32::from)
+    } else {
+        let [width, fmt] = d.lines[level].map(u32::from);
+        if width >> 15 != 0 { return None; }
+        [width, 1, 1, fmt]
+    };
+    (!size.contains(&0)).then_some(size)
 }
 
 // A level is a place in one storage from here on, what it held carried there.
-unsafe fn move_level(id: usize, level: u32, whole: u32, dims: [u16; 4]) {
-    let [w, h, d, fmt] = dims.map(u32::from);
+unsafe fn move_level(image: u32, whole: u32, level: u32, [w, h, d, fmt]: [u32; 4]) {
     let fit = |v: u32| if block_bytes(fmt) != 0 { v.next_multiple_of(4) } else { v };
-    emit(65, [volume_key(id, level), volume_key(id, whole), level, fit(w), fit(h), d].as_ptr(), 6, 0);
+    emit(65, [image, whole, level, fit(w), fit(h), d].as_ptr(), 6, 0);
+}
+
+// An inspection, not a GL command: what a draw would bind for a target of the unit made active.
+#[no_mangle]
+pub unsafe extern "C" fn whole_texture(s: &mut State, t: u32) -> u32 {
+    let Some(k) = target(t) else { return u32::MAX; };
+    let id = s[binding(s[UNIT] as usize, k)] as usize;
+    let mips = sampler_flags(s, id) & 4 != 0;
+    whole(s, id, mips).unwrap_or(u32::MAX)
 }
 
 #[no_mangle]
@@ -1548,6 +1571,7 @@ pub unsafe fn define_line(s: &mut State, id: usize, level: u32, w: u32, fmt: u32
         emit(50, s.as_ptr(), line_key(id, level), 0);
     }
     *at = [(w | border << 15) as u16, fmt as u16];
+    d.gathered = 0;
     save(s, id, d)
 }
 
@@ -1581,6 +1605,9 @@ pub unsafe fn release_lines(s: &State, id: usize) {
         }
     }
     levels.fill([0; 2]);
+    let (chain, gathered) = (&mut (*detail(s, id)).whole, &mut (*detail(s, id)).gathered);
+    if *chain != 0 { emit(50, s.as_ptr(), volume_key(id, *chain as u32), 0); }
+    (*chain, *gathered) = (0, 0);
 }
 
 pub unsafe fn define_image(s: &mut State, id: usize, face: usize, level: u32,
@@ -1864,7 +1891,10 @@ pub unsafe extern "C" fn storage_3d(s: &mut State, target_or_name: u32, levels: 
     release_layers(id, &old);
     if together {
         allocate_storage(volume_key(id, 14), fmt, [w, h, d], levels, solid);
-        for l in 0..levels { move_level(id, l, 14, next.volumes[l as usize]); }
+        for l in 0..levels {
+            move_level(volume_key(id, l), volume_key(id, 14), l,
+                next.volumes[l as usize].map(u32::from));
+        }
         return;
     }
     for l in 0..levels {

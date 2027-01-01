@@ -78,8 +78,8 @@ export function createDevice(services, s, f, wasm, holder){
     const pipelines = new Map();
     const samplers = new Map();
     const sampledState = wasm.sampled_state();
-    /** @type {any[]} */
-    const incomplete = [];
+    /** By a view's dimension (`missing`). @type {Map<string, any>} */
+    const incomplete = new Map();
     /** @type {any} */
     const ringIndices = { copy: null, from: 0 };
     /** @type {any[]} */
@@ -747,7 +747,7 @@ export function createDevice(services, s, f, wasm, holder){
     function showWhole(t, levels){
         t.attachments = [];
         t.inFrame = 0;
-        t.views = null;
+        t.views = t.alias = null;
         t.levels = levels;
         t.aspect = t.format === depthFormat ? 'depth-only' : 'all';
         t.view = t.gpu.createView({ dimension: t.size[2] === 6 ? 'cube' : '2d',
@@ -772,22 +772,22 @@ export function createDevice(services, s, f, wasm, holder){
         showWhole(t, levels);
         note(t);
     }
-    /** @param {boolean} cube */
-    function missing(cube){
-        const n = cube ? 6 : 1;
-        if (!incomplete[n])
+    /** What is sampled where there is no whole texture. @param {string} dimension  a view's */
+    function missing(dimension){
+        if (!incomplete.has(dimension))
         {
             // Fragment programs and GLSL sample opaque black on missing images.
+            const n = dimension.startsWith('cube') ? 6 : 1;
             const size = [1, 1, n];
-            const image = gpu.createTexture({ format: colourFormat, size, usage: 6 });
+            const image = gpu.createTexture({ format: colourFormat, size, usage: 6,
+                dimension: dimension === '3d' ? '3d' : '2d' });
             const pixels = new Uint32Array(n).fill(0xff000000);
             const layout = { bytesPerRow: 4, rowsPerImage: 1 };
             queue.writeTexture({ texture: image }, pixels, layout, size);
-            incomplete[n] = { texture: image,
-                view: image.createView({ dimension: cube ? 'cube' : '2d' }),
-                sampler: gpu.createSampler({}) };
+            incomplete.set(dimension, { texture: image, view: image.createView({ dimension }),
+                sampler: gpu.createSampler({}) });
         }
-        return incomplete[n];
+        return incomplete.get(dimension);
     }
     /** @type {any} */
     let noDepth = null;
@@ -1082,7 +1082,7 @@ export function createDevice(services, s, f, wasm, holder){
             if (name === 0xffffffff)
             {
                 const deep = encoded & COMPARE_KEY;
-                const black = deep ? null : missing(into === 'cube');
+                const black = deep ? null : missing(into);
                 entries.push({ binding: 1+unit*2, resource: black?.view ?? missingDepth() },
                     { binding: 2+unit*2, resource: deep ? sampler(sampledState + unit*4, 8)
                         : encoded & DEPTH_KEY ? nearest() : black.sampler });
@@ -1731,7 +1731,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             {
                 t.gpu?.destroy();
             }
-            for (const black of incomplete)
+            for (const black of incomplete.values())
             {
                 black?.texture.destroy();
             }
