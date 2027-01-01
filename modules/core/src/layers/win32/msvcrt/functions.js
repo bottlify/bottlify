@@ -60,7 +60,7 @@ import { createThreadFunctions } from './threads.js';
 import { createConsoleFunctions } from './console.js';
 import { createSortFunctions } from './sort.js';
 import { createRestartableFunctions } from './mbstate.js';
-import { createGlobals, EINVAL, ERANGE } from './globals.js';
+import { createGlobals, EINVAL } from './globals.js';
 import { IOINFO_EXPORT, O_BINARY, createDescriptors, createIoFunctions, ioinfoExport }
     from './io.js';
 import { withPipes } from './pipes.js';
@@ -72,11 +72,11 @@ import { createProcessFunctions } from './process.js';
 import { MAX_WIDE, O_UNICODE } from './widetext.js';
 import { carriedPages, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { CT_CTYPE1, stringTypes } from '../kernel32/string-types.js';
-import { blockLayouts } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf, signed } from '../../../system/signature.js';
 import { threadOwned } from './thread-own.js';
-import { createThreadWords, threadFunctions } from './thread-words.js';
+import { whyPrinted } from './print-handed.js';
+import { createThreadWords, roomAt, threadFunctions, wordsFor } from './thread-words.js';
 
 /** How many argument slots a `va_list` is read for, since it carries no count. */
 const VA_LIST_SLOTS = 64;
@@ -243,9 +243,37 @@ export function createMsvcrtFunctions(host){
 
     /** Where %Z reads and %n writes. */
     const memoryAccess = guestAccess(guest);
+    const allocate = host.allocate ?? (()=>0);
+
+    // Where a runtime with an invalid-parameter handler hears what its
+    // functions refuse: every refusal sets errno through here.
+    const invalidParameters = createInvalidParameterWatch();
+    /**
+     * errno is the calling thread's own, as the runtime keeps it: the
+     * scheduler may switch threads between a failing call and the line that
+     * reads errno after it. Without a thread to ask, there is the one. And it
+     * is the runtime's own: a call through ucrtbase's or MSVCR80's export
+     * sets that runtime's errno, never msvcrt.dll's - a C++ library on the
+     * universal runtime failing a call leaves a program's msvcrt errno as it
+     * was, as on Windows.
+     */
+    const ofThread = threadOwned(host.currentThread);
+    const words = createThreadWords({ guest: host.guest, allocate,
+        currentThread: host.currentThread, runtime: invalidParameters.runtime });
+
 
     /** What `_set_output_format` was given: `_TWO_DIGIT_EXPONENT` or nothing. */
     let outputFormat = 0;
+    /** Where the printers in the guest read it, once one is placed; 0 before. */
+    let outputCell = 0;
+    const placedFormat = ()=>{
+        if (outputCell === 0)
+        {
+            outputCell = allocate(8);
+            outputCell !== 0 && guest.set32(outputCell, outputFormat);
+        }
+        return outputCell;
+    };
 
     /**
      * The style a universal runtime's call asked for, while that call runs
@@ -379,30 +407,30 @@ export function createMsvcrtFunctions(host){
     const scanList = guestEntry(inGuestScan.scanList, SCAN_CODE.scanList, host,
         { handler: vsscanf.handler });
 
-    /** The thread's word where the guest's code says what it cut short (`CUT_SHORT`). */
-    const CUT_WORD = blockLayouts(guest.pointerSize).teb.USER_RESERVED;
-    /** A form of 2013's, which has only errno to set where the code has written the text. */
-    const cutShort = (/** @type {any} */ form)=>({ ...form,
-        tables: ()=>({ CUT_SHORT: CUT_WORD }),
-        handler: (/** @type {number[]} */ args)=>{
-            const list = args[args.length - 1] >>> 0;
-            const block = host.currentThread?.()?.tebAddress ?? 0;
-            const cut = block === 0 ? 0 : wholeAddress(block) + CUT_WORD;
-            const told = cut === 0 ? 0 : guest.u32(cut);
-            if (list === 0 || (list & 1) !== 0 || (told & ~1) >>> 0 !== list)
-            {
-                return form.handler(args);
-            }
-            guest.set32(cut, 0);
-            errno(ERANGE);
-            // The room is what a text that only lacks its terminator is as long as.
-            return (told & 1) !== 0 ? -1 : args[1];
-        } });
+    /** What the printers' code is placed with: 2013's sets errno for a text cut short. */
+    const printTables = (/** @type {boolean} */ counted, /** @type {boolean} */ setsErrno)=>
+        (/** @type {any} */ builder, /** @type {32 | 64} */ bits)=>({ // cold: as it is placed
+            PRINT_ROOM: roomAt(bits / 8), OUTPUT_FORMAT: placedFormat(),
+            // cold: as it is placed.
+            ...counted ? { ERRNO: setsErrno ? wordsFor(builder, bits).THREAD_WORDS : 0 } : {} });
+    /**
+     * A printer's handler, told of each call its code handed over.
+     *
+     * @param {string} name  whose format is wide where it has a w
+     * @param {(args: number[]) => number} handler @param {number} at  the format among its
+     *     arguments @param {number} buffer  or -1 for none
+     */
+    const told = (name, handler, at, buffer)=>(/** @type {number[]} */ args)=>{
+        host.handed?.note(name, whyPrinted(wholeAddress(args[at]) === 0 ? null
+            : (name.includes('w') ? utf16 : ansi).read(wholeAddress(args[at])),
+        buffer >= 0 && wholeAddress(args[buffer]) === 0));
+        return handler(args);
+    };
 
     /**
      * A printer with code in the guest (`inguest-print.js`) and its `...` form, that code after
-     * the instructions that make its arguments a list. What the code does not take, a double or
-     * a refusal, is the form's own.
+     * the instructions that make its arguments a list. What the code does not take, a number that
+     * is none or a refusal, is the form's own.
      *
      * @template {keyof typeof inGuestPrint & keyof typeof PRINT_CODE} L
      * @template {string} N
@@ -410,10 +438,16 @@ export function createMsvcrtFunctions(host){
      * @returns {{ [K in L | N]: any }}
      */
     const printers = (listed, name, year)=>{
+        // cold: once a process, and so is what follows.
         const forms = /** @type {any} */ (textForms([listed, name], year));
         const entry = signed(forms[listed].sig, guestEntry(/** @type {any} */ (inGuestPrint[listed]),
-            PRINT_CODE[listed], host,
-            year === 2013 ? cutShort(forms[listed]) : forms[listed]));
+            PRINT_CODE[listed], { ...host, teb: words.room }, // cold: once a process
+            // cold: once a process.
+            { ...forms[listed], handler: told(listed, forms[listed].handler,
+                partsOf(forms[listed].sig).params.split(',').length - 2,
+                /** @type {string} */ (listed).startsWith('_vsc') ? -1 : 0),
+            tables: printTables(listed === '_vsnprintf' || listed === '_vsnwprintf',
+                year === 2013) }));
         const fixed = partsOf(forms[name].sig).params.split(',').length - 1;
         // The code that makes a list is there for two and three fixed arguments.
         return /** @type {any} */ ({ [listed]: entry,
@@ -639,8 +673,6 @@ export function createMsvcrtFunctions(host){
         },
     };
 
-    const allocate = host.allocate ?? (()=>0);
-
     // One set of the runtime's variables for the whole table: errno is set by
     // whichever function fails and read through the address `_errno` hands out.
     const globals = createGlobals({
@@ -650,21 +682,6 @@ export function createMsvcrtFunctions(host){
             ? host.addressOf?.(`_${name}`) ?? 0 : 0),
     });
 
-    // Where a runtime with an invalid-parameter handler hears what its
-    // functions refuse: every refusal sets errno through here.
-    const invalidParameters = createInvalidParameterWatch();
-    /**
-     * errno is the calling thread's own, as the runtime keeps it: the
-     * scheduler may switch threads between a failing call and the line that
-     * reads errno after it. Without a thread to ask, there is the one. And it
-     * is the runtime's own: a call through ucrtbase's or MSVCR80's export
-     * sets that runtime's errno, never msvcrt.dll's - a C++ library on the
-     * universal runtime failing a call leaves a program's msvcrt errno as it
-     * was, as on Windows.
-     */
-    const ofThread = threadOwned(host.currentThread);
-    const words = createThreadWords({ guest: host.guest, allocate,
-        currentThread: host.currentThread, runtime: invalidParameters.runtime });
     /** @param {number} code @param {boolean} [refused]  As the watch's `note` takes it. */
     const errno = (code, refused)=>{
         words.setErrno(code);
@@ -788,6 +805,8 @@ export function createMsvcrtFunctions(host){
         // the same channel as this table's divergences.
         [INVALID_PARAMETERS]: {
             watch: invalidParameters,
+            words,
+            told,
             exitProcess: host.exitProcess,
             report: host.divergence,
         },
@@ -902,6 +921,7 @@ export function createMsvcrtFunctions(host){
             handler: ([format])=>{
                 const previous = outputFormat;
                 outputFormat = format & TWO_DIGIT_EXPONENT;
+                outputCell !== 0 && guest.set32(outputCell, outputFormat);
                 return previous;
             },
         },

@@ -9,7 +9,8 @@
  * input, on cork's test machine; and its JavaScript renders what the host's
  * printer (`format.js`) renders, for random formats of every flag, width,
  * precision, modifier and conversion it takes -- the gate -- the text, its
- * length and what %n wrote, byte for byte. Its x86-64 answers as its
+ * length and what %n wrote, byte for byte, in every style a runtime writes
+ * numbers in. Its x86-64 answers as its
  * JavaScript run with pointers of eight bytes, the same cases laid out as a
  * 64-bit `va_list` is: slots of eight bytes, an integer's upper half
  * whatever the caller left there.
@@ -17,14 +18,31 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { compiledAt } from '../../../system/guest-code.js';
 import { COMPILED } from './inguest-print.calls.js';
 import * as sources from './inguest-print.js';
-import { MSVCRT_STYLE, formatToString } from './format.js';
-import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
+import { MSVCRT_STYLE, formatToString, wideSlots } from './format.js';
+import { DATA, DATA_END, equivalence, random }
+    from '../../../../scripts/guest-code/equivalence.mjs';
 
+/** `_set_output_format`'s word, which the code is placed with the address of. */
+const FORMAT_WORD = DATA + 0x6f0;
+const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
+    Object.entries(COMPILED).flatMap(([name, fn])=>{
+        const record = /** @type {any} */ (fn.at(bits));
+        return record === undefined ? [] : [[name, record.tables?.OUTPUT_FORMAT === undefined
+            ? record : { ...record,
+                code: compiledAt(record, 0, 0, { OUTPUT_FORMAT: FORMAT_WORD }) }]];
+    }));
+sources.OUTPUT_FORMAT[0] = FORMAT_WORD;
 // The i386 alone, on 4-byte slots; the x86-64 apart, on its own layout.
-const { same } = equivalence(COMPILED, sources, undefined, {});
-const { sameAt64 } = equivalence(COMPILED, sources);
+const narrow = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined, {});
+const wide64 = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
+    /** @type {any} */ (placedOf(64)));
+/** @type {typeof narrow.same} */
+const same = (name, input, double)=>narrow.same(name, { teb: BLOCK, ...input }, double);
+/** @type {typeof wide64.sameAt64} */
+const sameAt64 = (name, input, double)=>wide64.sameAt64(name, { teb: BLOCK, ...input }, double);
 /** The host's printer, as a stand-in: an answer of its own, nothing written. */
 const HANDED = { host: ()=>0x7ffffff0 };
 
@@ -34,6 +52,14 @@ const STRINGS = DATA + 0x400;
 const COUNTS = DATA + 0x600;
 const BUFFER = DATA + 0x800;
 const SIZE = 0xa00;
+/** The room a number's text is made in: the thread's, none of the program's memory. */
+const ROOM = DATA + SIZE;
+/** A thread's block past what a case compares. */
+const BLOCK = DATA_END + 0x1000;
+/** The styles, as the code has them and as the host's printer does. */
+const STYLES = [[0, MSVCRT_STYLE], [2, { ...MSVCRT_STYLE, exponentDigits: 2 }],
+    [1 | 2, { ...MSVCRT_STYLE, exactDigits: true, exponentDigits: 2 }],
+    [1 | 4, { ...MSVCRT_STYLE, exactDigits: true, evenTies: true }]];
 
 const TEXTS = ['', 'a', 'Hello', 'path\\to\\file.dds', '\xe9t\xe9', 'x'.repeat(40)];
 
@@ -62,12 +88,19 @@ const doubleOf = next=>{
     const some = next() / 2 ** 32;
     return sign * [0, 1, 0.5, 0.125, 9.995, 99.9999999, 59.94, 2 ** 31, 2 ** 31 - 0.5, 1e300,
         Infinity, NaN, 5e-324, next() / places, some, some * 1e-9, next() % 1000 / 8,
-        next() % 100000 / 100, next() + some][next() % 19];
+        next() % 100000 / 100, next() + some, 999999.5, 0.00099995, 2 ** 62 * (1 + some),
+        next() * places * 1e4, some * 2 ** -44, 1e15 + next() / 8, 2 ** -76, 9.5 * places
+    ][next() % 27];
 };
 
-/** The slots as the host's printer takes them. @param {Slot[]} slots */
-const dwordsOf = slots=>slots.flatMap(slot=>(typeof slot === 'number' ? [slot | 0]
-    : [slot.low | 0, slot.high | 0]));
+/** The list as the host's printer takes it: its dwords, the slots a 64-bit caller's or not.
+ * @param {Uint8Array} memory @param {number} slotBytes */
+const listOf = (memory, slotBytes)=>{
+    const view = new DataView(memory.buffer);
+    const dwords = Array.from({ length: 16 * slotBytes }, (_, k)=>
+        view.getInt32(LIST - DATA + k * 4, true));
+    return slotBytes === 8 ? wideSlots(dwords) : dwords;
+};
 
 /**
  * A random format, its pieces each from what msvcrt takes, and the va_list's
@@ -109,9 +142,9 @@ function caseOf(next){
         format += precision === 0 ? '' : precision === 1 ? '.' : precision === 2 ? '.*'
             : `.${next() % 12}`;
         const modifier = ['', '', 'h', 'l', 'hh', 'I32', 'I', 'z', 't', 'F', 'N', 'hl', 'll',
-            'I64', 'w'][next() % 15];
+            'I64', 'w', 'L', 'j'][next() % 17];
         format += modifier;
-        let conversion = 'diouxXcspn%diouxXsCSaIyqfff'[next() % 27];
+        let conversion = 'diouxXcspn%diouxXsCSaIyqfffeEgGg'[next() % 32];
         if (['I', 'z', 't'].includes(modifier) && !'diouxX'.includes(conversion))
         {
             // Before anything but an integer the letter is itself the conversion, one msvcrt
@@ -123,9 +156,9 @@ function caseOf(next){
         {
             // No argument.
         }
-        else if (['ll', 'I64'].includes(modifier) && 'diouxX'.includes(conversion))
+        else if (['ll', 'I64', 'L', 'j'].includes(modifier) && 'diouxX'.includes(conversion))
         {
-            slots.push(integerOf(next), integerOf(next));
+            slots.push({ low: integerOf(next), high: [0, 0, -1, 1, next()][next() % 5] >>> 0 });
         }
         else if ('sS'.includes(conversion))
         {
@@ -135,7 +168,7 @@ function caseOf(next){
         {
             slots.push(next() % 5 === 0 ? 0 : COUNTS + 4 * (next() % 8));
         }
-        else if (conversion === 'f')
+        else if ('feEgG'.includes(conversion))
         {
             slots.push(slotOf(doubleOf(next)));
         }
@@ -155,11 +188,12 @@ function caseOf(next){
  * @param {string} format @param {Slot[]} slots @param {number} [slotBytes]
  */
 function memoryOf(format, slots, slotBytes = 4){
-    const bytes = new Uint8Array(SIZE);
+    const bytes = new Uint8Array(SIZE + 0x80);
     const view = new DataView(bytes.buffer);
     [...format, '\0'].forEach((c, i)=>{
         bytes[FORMAT - DATA + i] = c.charCodeAt(0);
     });
+    view.setUint32(FORMAT_WORD - DATA, slots.length & 1, true);
     let at = LIST - DATA;
     slots.forEach((slot, i)=>{
         if (typeof slot !== 'number')
@@ -216,7 +250,8 @@ test('the UCRT\'s printers take their options quadword as two slots at 32 bits a
         const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, memoryOf(format, slots)]]);
         const wide = /** @type {[number, Uint8Array][]} */ ([[DATA, memoryOf(format, slots, 8)]]);
         // The upper half of the options, and a locale, are whatever the caller left.
-        const options = [0, 1, 2, 3][next() % 4];
+        // And whether a tie goes to the even digit, and an exponent has three.
+        const options = [0, 1, 2, 3][next() % 4] | [0, 0x10, 0x20, 0x30][next() % 4];
         const high = next();
         const buffer = next() % 6 === 0 ? 0 : BUFFER;
         const count = [0, 1, 5, 16, 200, 0xffffffff][next() % 6];
@@ -241,11 +276,13 @@ test('printInto renders what the host\'s printer renders: the text, its length a
         {
             const { format, slots } = caseOf(next);
             const guestMemory = memoryOf(format, slots, slotBytes);
+            const [style, written] = /** @type {[number, any]} */ (STYLES[round % 4]);
             const hostMemory = guestMemory.slice();
             const view = new DataView(guestMemory.buffer);
             const at = (/** @type {number} */ address)=>address - DATA;
             const helpers = {
                 u8: (/** @type {number} */ a)=>guestMemory[at(a)],
+                u16: (/** @type {number} */ a)=>view.getUint16(at(a), true),
                 u32: (/** @type {number} */ a)=>view.getUint32(at(a), true),
                 ptr: (/** @type {number} */ a)=>view.getUint32(at(a), true)
                     + (slotBytes === 8 ? view.getUint32(at(a) + 4, true) * 2 ** 32 : 0),
@@ -256,14 +293,15 @@ test('printInto renders what the host\'s printer renders: the text, its length a
                     view.setUint32(at(a), v >>> 0, true),
                 pointerBytes: slotBytes,
             };
-            if (sources.formatInGuest(helpers, FORMAT, LIST) === 0)
+            if (sources.formatInGuest(helpers, FORMAT, LIST, style) === 0)
             {
                 continue;
             }
             rendered++;
-            const total = sources.printInto(helpers, BUFFER, 0x180, FORMAT, LIST, 1);
+            const total = sources.printInto(helpers, BUFFER, 0x180, FORMAT, LIST, 1,
+                ROOM, style);
             const hostView = new DataView(hostMemory.buffer);
-            const text = formatToString(format, dwordsOf(slots), pointer=>{
+            const text = formatToString(format, listOf(hostMemory, slotBytes), pointer=>{
                 let end = at(pointer);
                 while (hostMemory[end] !== 0)
                 {
@@ -272,6 +310,15 @@ test('printInto renders what the host\'s printer renders: the text, its length a
                 return String.fromCharCode(...hostMemory.subarray(at(pointer), end));
             }, {
                 cLocale: true,
+                style: written,
+                readWideString: pointer=>{
+                    let read = '';
+                    for (let a = at(pointer); hostView.getUint16(a, true) !== 0; a += 2)
+                    {
+                        read += String.fromCharCode(hostView.getUint16(a, true));
+                    }
+                    return read;
+                },
                 writeCount: (pointer, value)=>{
                     if (pointer !== 0)
                     {
@@ -317,26 +364,32 @@ test('printIntoWide renders what the host\'s wide printer renders: the text in u
         {
             const { format, slots } = caseOf(next);
             const guestMemory = wideMemoryOf(format, slots, slotBytes);
+            const [style, written] = /** @type {[number, any]} */ (STYLES[round % 4]);
             const hostMemory = guestMemory.slice();
             const view = new DataView(guestMemory.buffer);
             const at = (/** @type {number} */ address)=>address - DATA;
             const helpers = {
+                u8: (/** @type {number} */ a)=>guestMemory[at(a)],
                 u16: (/** @type {number} */ a)=>view.getUint16(at(a), true),
                 u32: (/** @type {number} */ a)=>view.getUint32(at(a), true),
                 ptr: (/** @type {number} */ a)=>view.getUint32(at(a), true)
                     + (slotBytes === 8 ? view.getUint32(at(a) + 4, true) * 2 ** 32 : 0),
+                setU8: (/** @type {number} */ a, /** @type {number} */ v)=>{
+                    guestMemory[at(a)] = v;
+                },
                 setU16: (/** @type {number} */ a, /** @type {number} */ v)=>
                     view.setUint16(at(a), v, true),
                 setU32: (/** @type {number} */ a, /** @type {number} */ v)=>
                     view.setUint32(at(a), v >>> 0, true),
                 pointerBytes: slotBytes,
             };
-            if (sources.formatInGuestWide(helpers, FORMAT) === 0)
+            if (sources.formatInGuestWide(helpers, FORMAT, LIST, style) === 0)
             {
                 continue;
             }
             rendered++;
-            const total = sources.printIntoWide(helpers, BUFFER, 0x100, FORMAT, LIST, 1);
+            const total = sources.printIntoWide(helpers, BUFFER, 0x100, FORMAT, LIST, 1,
+                ROOM, style);
             const hostView = new DataView(hostMemory.buffer);
             const readWide = (/** @type {number} */ pointer)=>{
                 let text = '';
@@ -346,11 +399,14 @@ test('printIntoWide renders what the host\'s wide printer renders: the text in u
                 }
                 return text;
             };
-            const text = formatToString(format, dwordsOf(slots), ()=>{
-                throw new Error('a narrow string reached the host in a format the guest took');
+            const text = formatToString(format, listOf(hostMemory, slotBytes), pointer=>{
+                const from = at(pointer);
+                return String.fromCharCode(...hostMemory.subarray(from,
+                    hostMemory.indexOf(0, from)));
             }, {
                 cLocale: true,
                 wide: true,
+                style: written,
                 readWideString: readWide,
                 writeCount: (pointer, value)=>{
                     if (pointer !== 0)
@@ -387,7 +443,8 @@ test('the wide printers in the guest answer, write and count as their JavaScript
         const buffer = next() % 6 === 0 ? 0 : BUFFER;
         const count = [0, 1, 5, 16, 200, 0xffffffff][next() % 6];
         const size = [1, 8, 64, 200][next() % 4];
-        const options = [0, 1, 2, 3][next() % 4];
+        // And whether a tie goes to the even digit, and an exponent has three.
+        const options = [0, 1, 2, 3][next() % 4] | [0, 0x10, 0x20, 0x30][next() % 4];
         const high = next();
         const format_ = next() % 30 === 0 ? 0 : FORMAT;
         same('_vsnwprintf', { stack: [buffer, count, format_, LIST], memory }, HANDED);
@@ -427,9 +484,10 @@ test('a text that fits is rendered once, narrow and wide', ()=>{
         };
         const stored = (/** @type {number} */ at)=>{ read.written += Number(at >= OUT); };
         const answer = /** @type {any} */ (sources)[name]({ pointerBytes: 4,
+            teb: ()=>0x300,
+            u32: (/** @type {number} */ at)=>(at === FORMAT_WORD ? 0 : view.getUint32(at, true)),
             u8: (/** @type {number} */ at)=>(counted(at), bytes[at]),
             u16: (/** @type {number} */ at)=>(counted(at), view.getUint16(at, true)),
-            u32: (/** @type {number} */ at)=>view.getUint32(at, true),
             ptr: (/** @type {number} */ at)=>view.getUint32(at, true),
             setU8: (/** @type {number} */ at, /** @type {number} */ x)=>{
                 stored(at);
@@ -448,47 +506,38 @@ test('a text that fits is rendered once, narrow and wide', ()=>{
     }
 });
 
-test('a %f is written in the guest as both runtimes write it, or handed over: a frame rate is'
-    + ' not, a tie is', ()=>{
-    const bytes = new DataView(new ArrayBuffer(8));
-    const u32 = (/** @type {number} */ at)=>bytes.getUint32(at, true);
-    const UCRT = { ...MSVCRT_STYLE, exactDigits: true, evenTies: true };
-    /** @param {number} value @param {number} places  The text, or null for the host's. */
-    const written = (value, places)=>{
-        bytes.setFloat64(0, value, true);
-        const tail = sources.fixedTail({ u32 }, 0, places);
-        if (tail === 0xffffffff)
-        {
-            return null;
-        }
-        const carried = tail === 10 ** places ? 1 : 0;
-        const whole = String(sources.wholePart({ u32 }, 0) + carried);
-        return (bytes.getUint32(4, true) >>> 31 === 1 ? '-' : '') + whole + (places === 0 ? ''
-            : `.${String(carried ? 0 : tail).padStart(places, '0')}`);
-    };
+test('every double the guest takes is written as the host writes it, whatever the precision', ()=>{
+    const room = new Uint8Array(0x80);
+    const view = new DataView(new ArrayBuffer(8));
+    const helpers = { u8: (/** @type {number} */ at)=>room[at],
+        setU8: (/** @type {number} */ at, /** @type {number} */ value)=>{ room[at] = value; },
+        u32: (/** @type {number} */ at)=>view.getUint32(at, true) };
     const next = random(47);
     let here = 0;
-    const rounds = 60000;
+    const rounds = 60_000;
     for (let round = 0; round < rounds; round++)
     {
-        const value = doubleOf(next);
-        const places = next() % 10;
-        const text = written(value, places);
-        if (text === null)
+        const value = Math.abs(doubleOf(next));
+        const places = [-1, next() % 10, next() % 33][next() % 3];
+        const conversion = 'fegEG'[next() % 5];
+        const alt = next() % 4 === 0 ? 1 : 0;
+        view.setFloat64(0, value, true);
+        const { low, high } = slotOf(value);
+        if (sources.realInGuest(helpers, 0, places) === 0)
         {
+            assert.ok(!Number.isFinite(value) || value >= 2 ** 63 || value < 2 ** -76, `${value}`);
             continue;
         }
         here++;
-        const { low, high } = slotOf(value);
-        for (const style of [MSVCRT_STYLE, UCRT])
+        for (const [style, written] of /** @type {[number, any][]} */ (STYLES))
         {
-            assert.equal(text, formatToString(`%.${places}f`, [low | 0, high | 0], ()=>'',
-                { style }), `${value} to ${places}`);
+            const length = sources.realText(helpers, 0, low, high, conversion.charCodeAt(0),
+                places, alt, style);
+            const format = `%${alt ? '#' : ''}${places < 0 ? '' : `.${places}`}${conversion}`;
+            assert.equal(String.fromCharCode(...room.subarray(0, length)), formatToString(format,
+                [low | 0, high | 0], ()=>'', { style: written }),
+            `${format} of ${value}, ${style}`);
         }
     }
-    assert.ok(here > rounds / 3, `${here} of ${rounds} here`);
-    assert.deepEqual([59.94, 144.123456, 16.6667].map(value=>written(value, 2)),
-        ['59.94', '144.12', '16.67']);
-    assert.equal(written(0.125, 2), null);
-    assert.equal(written(Infinity, 2), null);
+    assert.ok(here > rounds / 2, `${here} of ${rounds} here`);
 });
