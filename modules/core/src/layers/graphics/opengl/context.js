@@ -1733,7 +1733,7 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_VALUE);
                 return;
             }
-            states.list(entry, [entry.kind === 'bool' ? (value ? 1 : 0) : value]);
+            states.one(entry, entry.kind === 'bool' ? (value ? 1 : 0) : value);
         },
 
         /**
