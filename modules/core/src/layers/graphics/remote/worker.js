@@ -124,6 +124,25 @@ import { bitmapMaker } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
 
+/** How long each step of a run's end is waited for: all of them within the run's own patience with
+ * this worker (`LEAVE_MS` in `host/graphics-worker.js`). */
+const STEP_MS = 1000;
+/** What `inTime` answers for a wait that was given up. */
+const LATE = Symbol('late');
+/**
+ * What `work` comes to, or `LATE` once it took too long or failed, which is said.
+ *
+ * @template T @param {string} what @param {Promise<T>} work @returns {Promise<T | typeof LATE>}
+ */
+const inTime = (what, work)=>new Promise(done=>{
+    const late = (/** @type {string} */ why)=>{
+        console.error(`the graphics worker, as its run ends: waiting for ${what} ${why}`);
+        done(LATE);
+    };
+    const timer = setTimeout(()=>late(`was given up after ${STEP_MS} ms`), STEP_MS);
+    work.then(done, e=>late(`failed: ${errorText(e)}`)).finally(()=>clearTimeout(timer));
+});
+
 /** What of the cache is the next run's too. */
 const KEPT = Object.freeze({ disk: /** @type {const} */ ('kept') });
 /** A body of the cache that went cold is waited for. */
@@ -1755,19 +1774,32 @@ export function serveGraphics(scope, deps){
          * anew (`joinGraphics`), so nothing here is reached from it but the canvas, answered.
          */
         async leave(){
-            await Promise.all([...clients.keys()].map(id=>answers.forget(id)));
-            await ended(own);
-            const canvasHere = await screenOn.leave();
-            const { device } = await (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
-            close();
-            letGoHeld();
-            ready?.close();
-            pipelinesKept = null;
-            backendCache?.close();
-            backendCache = null;
-            deaf();
-            letGoOf(device);
-            runOver();
+            // cold: as a run ends. The GPU's memory is given back whichever of these never ends.
+            await inTime('its processes to go', Promise.all([...clients.keys()].map(id=>
+                answers.forget(id))));
+            await inTime('its roots to end', ended(own));
+            const canvasHere = await inTime('the picture to be shown', screenOn.leave());
+            const opening = (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
+            const here = await inTime('its GPU device to open', opening);
+            try
+            {
+                close();
+                letGoHeld();
+                ready?.close();
+                pipelinesKept = null;
+                backendCache?.close();
+                backendCache = null;
+                deaf();
+            }
+            finally
+            {
+                here === LATE ? opening.then(({ device })=>letGoOf(device)) : letGoOf(here.device);
+                runOver();
+            }
+            if (canvasHere === LATE)
+            {
+                throw new Error('the graphics worker\'s canvas did not come back from its run');
+            }
             return canvasHere;
         },
         /** A replay must let a deferred user release the batch before writing again. */

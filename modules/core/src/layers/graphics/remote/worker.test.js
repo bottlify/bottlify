@@ -1887,6 +1887,26 @@ test('a bottle\'s pipelines are made as its next run loads, and its draws ask fo
         }
     });
 
+test('a run\'s GPU device goes though something of it never ends', async t=>{
+    const said = t.mock.method(console, 'error', ()=>{});
+    // A renderer that never comes: its root can be neither made nor ended.
+    const never = { d3d9: ()=>new Promise(()=>{}) };
+    const { gpu, scope, served, linking } = await openedWorker(undefined, undefined, undefined,
+        undefined, /** @type {any} */ (never));
+    const gone = { times: 0 };
+    Object.assign(gpu.device, { destroy: ()=>{
+        gone.times++;
+    } });
+    const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+    await settle();
+    await served.leave();
+    assert.equal(gone.times, 1);
+    assert.match(said.mock.calls.map(({ arguments: [line] })=>line).join(),
+        /waiting for its roots to end was given up/);
+    sender.close();
+    await linking.close();
+});
+
 for (const how of /** @type {const} */ (['close', 'busy']))
 {
     test(`a run lets its GPU device go at once where its cache is ${how === 'close' ? 'closed'
