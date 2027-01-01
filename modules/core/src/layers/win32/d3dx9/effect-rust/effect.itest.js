@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import '../../../../../scripts/guest-code/loaded.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bufferReaching, createMemory } from '@bottlify/cellar';
@@ -13,6 +14,7 @@ import { readPreshader } from '../preshader.js';
 import { EFFECT9_32, EFFECT9_64, SOURCE_SHA256 } from './effect.bytes.js';
 import { bits, expression, fixture } from './effect.fixture.js';
 import { createEffects, placeEffects } from './effect.js';
+import { processAt } from '../../../graphics/seam/wide.fixture.js';
 import { reference } from './reference.fixture.js';
 
 const HIGH = 2 ** 32;
@@ -41,7 +43,7 @@ test('effect9 uses the registered source and imports only run memory and placeme
 /** @param {Run} run @param {4 | 8} width @param {number} base @param {number} low */
 function harness(run, width, base, low){
     const api = createEffects(run);
-    const js = reference(width);
+    const js = reference(width, processAt);
     const { word: w, bytes: size } = placeEffects(run, api, width, 192 << 10);
     const input = base;
     const out = base + 16384;
