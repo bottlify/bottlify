@@ -55,6 +55,13 @@
     "reason": "per traced OPFS call (tracing on): error-site label"
    }
   },
+  "core/src/host/page-graphics.js": {
+   "postMessage": {
+    "count": 8,
+    "repeating": 0,
+    "reason": "once a program: an engine's ports to the page's graphics worker, its failure and its end; by them go the run's attach, before there is memory to share, and the canvas, which only a message carries"
+   }
+  },
   "core/src/host/process-worker.js": {
    "postMessage": {
     "count": 2,

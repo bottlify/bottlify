@@ -3832,3 +3832,18 @@ call, by a word in memory, sees what the memory held before. So does a pointer k
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
+**A376. Each program has an engine's thread of its own; the canvas is with the page's graphics
+worker.** One that played program after program kept the memory of those before by whatever its heap or
+its compiled code held: V8 inlines a call of an instance into a function that outlives the run, and a
+registry of finalizers holds what it is told. A holder let go of at a time changed nothing while one
+was left, and a tab had two or three games' memory. So the worker ends at `dispose()` and the next
+program gets another (`host/create.js`), once the thread of the one before is known to be over by a
+lock it held (`host/engine-life.js`), as it has the origin's files open until then. The graphics
+worker, which has the canvas for good, is opened by the page and handed to each engine by a port
+(`host/page-graphics.js`); an engine that fails leaves the canvas whole. It costs a second program
+its warm code: 1.7 s to start in WebKit and 1.0 in Chrome where the same engine took 0.4, 1.2 and 0.8
+with the next one opened ahead (the Doom 3 demo, a stand with no GPU, one run each). Opened ahead it
+is 11 to 26 MB, and is ended after a minute without a program.
+What stays as it was: an engine that shows the frames itself has the canvas, and plays the next
+program too, `codeCount`'s registry (`cork/src/runtime/modules.js`) holding the run before. That is
+said in the console. An engine that hangs answers no `dispose()`, as before. *2027-01-01.*

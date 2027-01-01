@@ -268,6 +268,22 @@ test('closing settles every ready call even when the worklet never loads', async
     assert.equal(speaker.context.count(), 0);
 });
 
+test('a speaker is closed once the app it plays is disposed of, its memory not the page\'s to keep',
+    async()=>{
+        const { world, scope } = phone();
+        const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });
+        let over = ()=>{};
+        const disposed = new Promise(resolve=>{
+            over = /** @type {() => void} */ (resolve);
+        });
+        speaker.connect({ audio: { format: ()=>({ channels: 2 }) }, disposed,
+            soundOutput: ()=>soundDirectory(soundRun).memory });
+        over();
+        await new Promise(resolve=>setTimeout(resolve, 0));
+        assert.equal(world.contexts[0].state, 'closed');
+        assert.equal(world.nodes[0].disconnected, 1);
+    });
+
 test('closing a context retires a stranded block only after rendering ends', async()=>{
     const { scope, world } = phone();
     const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });

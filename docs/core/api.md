@@ -32,7 +32,7 @@ beside `core.js` by default). It answers a speaker:
 | `connect(app)` | Plays the built app: the worklet node reads all active tables through the run's shared list. One connected speaker per run. Pass `audioOptions()` when creating a remote app. |
 | `volume(level)` | What is heard, 0 silent; the program's cursors move as they would. |
 | `suspend()`, `resume()` | Holds it with a paused run; nothing else starts it again. A stop the browser made on its own (`interrupted` on a phone, a device change) is resumed when the context says so and at the next gesture. |
-| `close()` | Stops the worklet and closes the context. |
+| `close()` | Stops the worklet and closes the context. Done by itself once the app it plays is disposed of. |
 | `context`, `state()` | The `AudioContext` and its state. |
 
 ## Options
@@ -72,7 +72,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `canvas` | `HTMLCanvasElement` | none | The viewport. Its control is transferred once; a second program in the same canvas reuses the workers, and needs the graphics worker if the first had it. |
+| `canvas` | `HTMLCanvasElement` | none | The viewport. Its control is transferred once; a second program in the same canvas has the graphics worker of the first, which has the canvas, and an engine of its own; it needs the graphics worker if the first had it. |
 | `container` | `Element` | none | Instead of `canvas`: a canvas is made inside it. With neither, the run has no display. |
 | `host` | `'worker'` \| `'thread'` | `'worker'` where `Worker` exists | Where the engine runs. `thread` runs it on the calling thread over the same protocol. |
 | `workerUrl` | string \| `URL` | beside the module | Where `engine.worker.js` is loaded from, for a bundler that moves it; its `core-*.js` chunks go with it. |
@@ -225,7 +225,7 @@ counts the frames that went so.
 | `run({ maxTurns?, timeoutMs? })` | Runs the program until it ends or is stopped; resolves with its exit code. There is no limit unless one is named: `maxTurns`, scheduler turns in which the program ran something, or `timeoutMs`, milliseconds by the wall clock whatever it did, both for ending a program that would not end. A program that exits or falls leaves what it started running, and the run goes on until the last of it ends; `timeoutMs` is the run's, and stops that too. Rejects with an error whose `reason` is `stopped` when `stop()` ended it, `disposed` when the run is disposed under it, `runaway` at `maxTurns` or `timeoutMs`, `guest-fault` at a fault nothing in the program handles - whatever `concurrency` is. A program that fell is told at once by the `error` event, though what it left may run on. A child ended so ends alone, with the code -1. |
 | `pause()`, `resume()` | Hold the run, and go on from the same place. |
 | `stop()` | Ends the run - the program, paused or not, and every process it started: `run()` rejects once they are gone. No `error` event is told, and the engine still answers (its report, its files) until `dispose()`. Nothing when no run is under way. |
-| `dispose({ canvas? })` | Ends the run - the program and every process it started - and frees the engine; the workers stay with the canvas for the next program in it, and with them what the browser's graphics process has of them, until the canvas has been off the page for a second. `canvas: 'over'` ends them at once: no program can be started in that canvas again, so a player that closes says it. What needs the engine is then refused, the error's `reason` `disposed`; a controller still held keeps none of the run's memory. A page that closes need not call it: the GPU devices are destroyed as it goes. One that does awaits it first, as Chrome may crash a tab closed while it is under way. |
+| `dispose({ canvas? })` | Ends the run - the program and every process it started - and frees the engine: its worker ends, and another is opened for the next program and ended after a minute without one. The graphics worker stays with the canvas for the next program in it, and with it what the browser's graphics process has of it, until the canvas has been off the page for a second. `canvas: 'over'` ends them at once: no program can be started in that canvas again, so a player that closes says it. What needs the engine is then refused, the error's `reason` `disposed`; a controller still held keeps none of the run's memory. A page that closes need not call it: the GPU devices are destroyed as it goes. One that does awaits it first, as Chrome may crash a tab closed while it is under way. |
 | `on(name, handler)` | Subscribes to an event (below); returns the function that unsubscribes. |
 | `answerMessageBox(id, button)` | Answers a `message-box` event with the id of the button pressed. |
 | `input.attach(canvas, { pointerLock? })`, `input.detach()` | Capture keyboard, mouse and gamepads from the canvas, or stop. |
