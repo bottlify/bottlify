@@ -69,6 +69,16 @@ macro_rules! record {
         #[no_mangle]
         pub extern "C" fn $field() -> u32 { (offset_of!(Path, $field) / 4) as u32 }
     };
+    (@field Gdi $field:ident) => {
+        #[no_mangle]
+        pub extern "C" fn $field() -> u32 {
+            VECTOR_WORDS as u32 + (offset_of!(Gdi, $field) / 4) as u32
+        }
+    };
+    (@field $name:ident $field:ident) => {
+        #[no_mangle]
+        pub extern "C" fn $field() -> u32 { (offset_of!($name, $field) / 4) as u32 }
+    };
 }
 
 record!(Surface {
@@ -117,6 +127,36 @@ record!(Vector {
 record!(Path {
     path_version: u32, path_state: u32, path_count: u32, phase: u32, start_index: u32,
     position_x: i32, position_y: i32,
+});
+
+record!(Mapping {
+    mapped_dc: u32, rtl: u32, window_x: i32, window_y: i32, window_cx: i32, window_cy: i32,
+    viewport_x: i32, viewport_y: i32, viewport_cx: i32, viewport_cy: i32,
+    world: u32, m11: f32, m12: f32, m21: f32, m22: f32, translate_x: f32, translate_y: f32,
+});
+
+record!(Masks {
+    custom: u32, red: u32, green: u32, blue: u32,
+});
+
+record!(Glyph {
+    coverage_lo: u32, coverage_hi: u32, coverage_bytes: u32, coverage_ready: u32,
+    glyph_width: i32, glyph_height: i32, glyph_pitch: u32, glyph_left: i32, glyph_top: i32,
+    advance: i32,
+});
+
+record!(Gdi {
+    dc: Mapping, source_dc: Mapping, dest_masks: Masks, src_masks: Masks, tile_masks: Masks,
+    mask_bitmap: Surface, mask_x: i32, mask_y: i32,
+    logical_lo: u32, logical_hi: u32, logical_bytes: u32, logical_ready: u32,
+    source_pal_lo: u32, source_pal_hi: u32, source_pal_bytes: u32, source_pal_ready: u32,
+    info_lo: u32, info_hi: u32, info_bytes: u32, info_ready: u32,
+    logical_count: u32, source_pal_count: u32, stock: u32, usage: u32,
+    dib_mode: i32, dib_red: u32, dib_green: u32, dib_blue: u32, dib_offset: u32,
+    dib_size: u32, tile_indices: u32, cosmetic: u32, same_dc: u32, blend_function: u32,
+    text_align: u32, text_flags: u32, has_rect: u32, cell_height: i32, ascent: i32,
+    tile_bytes: u32, tile_ready: u32, pen_tile_bytes: u32, pen_tile_ready: u32,
+    text_width: i32, value: i32,
 });
 
 #[repr(C)]
@@ -188,6 +228,19 @@ numbers! {
     RGN_AND = 1, RGN_OR = 2, RGN_XOR = 3, RGN_DIFF = 4, RGN_COPY = 5,
     PT_MOVE = 6, PT_LINE = 2, PT_CURVE = 4, PT_CLOSE = 1,
     ALTERNATE = 1, WINDING = 2,
+    GDI_VERSION = 0x4744_4901, GDI_WORDS = VECTOR_WORDS + (size_of::<Gdi>() / 4) as i32,
+    GLYPH_BYTES = size_of::<Glyph>() as i32, MAP_WORDS = (size_of::<Mapping>() / 4) as i32,
+    MASK_BLT = 78, PLG_BLT = 79, STRETCH_DIBITS = 81, GLYPHS = 84, SET_PIXEL = 15,
+    GET_PIXEL = 0x240, NEAREST_COLOR = 0x241, DRAW_PICTURE = 0x242, PARSE_DIB = 0x243,
+    SET_TABLE = 0x244, GET_TABLE = 0x245, GET_PALETTE = 0x246, SET_PALETTE = 0x247,
+    RESIZE_PALETTE = 0x248, ANIMATE_PALETTE = 0x249, NEAREST_INDEX = 0x24a,
+    REALIZE_PALETTE = 0x24b, REFRESH_TABLE = 0x24c, TEXT_EXTENT = 0x24d,
+    CLIP_BOX = 0x24e, PT_VISIBLE = 0x24f, RECT_VISIBLE = 0x250,
+    CHECKER_BRUSH = 4, NEED_MASK = -11, NEED_PALETTE = -12, NEED_INFO = -13,
+    NEED_GLYPH = -14,
+    HALFTONE_PALETTE = 0x251, SYSTEM_PALETTE = 0x252, DEFAULT_TABLE = 0x253,
+    SET_DIBITS = 0x254, GET_DIBITS = 0x255, LINE_DDA = 0x256, SECTION_TABLE = 0x257,
+    LOAD_PALETTE = 0x258,
 }
 
 // The per-surface map of exact hits in surface.js clears on a miss after 4096 entries.
@@ -350,7 +403,11 @@ impl Surface {
     }
 
     unsafe fn put_at(&self, base: usize, x: usize, value: u32) {
-        match self.depth() {
+        Self::write_at(self.depth(), base, x, value);
+    }
+
+    unsafe fn write_at(depth: u32, base: usize, x: usize, value: u32) {
+        match depth {
             bits @ (1 | 4) => {
                 let n: usize = if bits == 1 { 8 } else { 2 };
                 let shift = (n - 1 - x % n) * bits as usize;
@@ -577,7 +634,8 @@ impl Axis {
 // A packed index and the unused high bit of a 555 word both survive.
 #[derive(Clone, Copy)]
 struct Source<'a> {
-    surface: &'a Surface,
+    call: &'a Call,
+    bits: u64,
     saved: usize,
     left: i64,
     top: i64,
@@ -593,7 +651,14 @@ impl Source<'_> {
     #[inline(always)]
     unsafe fn raw(self, x: i64, y: i64) -> u32 {
         if self.saved == 0 {
-            self.surface.raw(x, y)
+            let s = &self.call.src;
+            if self.call.operation == STRETCH_DIBITS {
+                let pitch = (s.columns as u64 * s.format as u64).div_ceil(32) * 4;
+                let scan = if s.rows < 0 { y } else { s.rows as i64 - 1 - y };
+                let at = self.bits + self.call.device().dib_offset as u64 + scan as u64 * pitch;
+                return s.raw_at(at as usize, x as usize);
+            }
+            s.raw(x, y)
         } else {
             *(self.offset(x, y) as *const u32)
         }
@@ -601,7 +666,19 @@ impl Source<'_> {
 
     #[inline(always)]
     unsafe fn pixel(self, i: i64, j: i64) -> u32 {
-        self.surface.pixel(self.raw(i, j))
+        let word = self.raw(i, j);
+        if self.call.operation == STRETCH_DIBITS {
+            let g = self.call.device();
+            if self.saved != 0 {
+                return if word == 0 { 0 } else { self.call.src.pixel(word - 1) };
+            }
+            if g.dib_mode == BI_BITFIELDS {
+                return Channels(Channel::new(g.dib_red), Channel::new(g.dib_green),
+                    Channel::new(g.dib_blue)).unpack(word);
+            }
+            return self.call.src.pixel(word);
+        }
+        self.call.source_pixel(word)
     }
 
     #[inline(always)]
@@ -649,29 +726,44 @@ fn dither(pixel: u32, x: u32, y: u32) -> u32 {
 
 impl Call {
     #[inline(always)]
-    unsafe fn pattern(&self, x: i64, y: i64, solid: &mut Option<u32>) -> Option<u32> {
+    unsafe fn pattern(&self, x: i64, y: i64, solid: &mut Option<u32>, rgb: bool) -> Option<u32> {
         let col = ((x - self.origin_x as i64) & 7) as u32;
         let row = ((y - self.origin_y as i64) & 7) as u32;
         if self.brush == 1 {
             return None;
         }
+        if self.brush == BITMAP_BRUSH as u32 {
+            return Some(self.tile_word(self.color, x as i32, y as i32, rgb));
+        }
+        if self.brush == CHECKER_BRUSH as u32 {
+            let pixel = 0u32.wrapping_sub((col ^ row) & 1);
+            return Some(if rgb { pixel } else { self.packed(pixel) });
+        }
         if self.brush == 2 {
             if !covers_hatch(self.hatch, col, row) {
+                if self.gdi() {
+                    return (self.opaque != 0).then(|| self.pattern_ink(self.background, rgb));
+                }
                 return (self.opaque != 0).then(|| self.dest.pack(color_ref(self.background)));
             }
         } else if self.dest.format == MONO {
-            return Some(dither(color_ref(self.color), col, row));
+            let pixel = if self.gdi() { self.resolve(self.color, false) }
+                else { color_ref(self.color) };
+            let bit = dither(pixel, col, row);
+            return Some(if rgb { bit * 0xffffff } else { bit });
         }
         // A transparent gap must not seed a preferred index for a later palette update.
         if solid.is_none() {
-            *solid = Some(self.dest.pack(color_ref(self.color)));
+            *solid = Some(if self.gdi() { self.pattern_ink(self.color, rgb) }
+                else { self.dest.pack(color_ref(self.color)) });
         }
         *solid
     }
 
-    fn converted(&self, pixel: u32, background: u32) -> u32 {
+    unsafe fn converted(&self, pixel: u32, background: u32) -> u32 {
         if self.src.format == MONO && self.dest.format != MONO {
-            color_ref(if pixel & 0xffffff == 0 { self.text } else { self.background })
+            let value = if pixel & 0xffffff == 0 { self.text } else { self.background };
+            if self.gdi() { self.resolve(value, false) } else { color_ref(value) }
         } else if self.src.format != MONO && self.dest.format == MONO {
             if pixel == background { 0xffffff } else { 0 }
         } else {
@@ -681,23 +773,38 @@ impl Call {
 
     unsafe fn source_word(&self, pixel: u32) -> u32 {
         let cut = self.dest.format == 8 && self.src.picture_depth() > 8;
-        self.dest.pack(if cut { five_bits(pixel) } else { pixel })
+        self.packed(if cut { five_bits(pixel) } else { pixel })
+    }
+
+    unsafe fn converted_word(&self, pixel: u32, background: u32, cut: bool) -> u32 {
+        if self.gdi() && self.src.format == MONO && self.dest.format != MONO {
+            return self.exact_word(if pixel & 0xffffff == 0 { self.text } else { self.background });
+        }
+        let shown = self.converted(pixel, background);
+        if cut { self.source_word(shown) } else { self.packed(shown) }
     }
 
     #[inline(always)]
-    unsafe fn transfer(&self, horizontal: Axis, vertical: Axis, source: Source, bit: bool,
-        backward: bool, use_src: bool, use_pattern: bool, table: u32)
+    unsafe fn transfer(&self, horizontal: Axis, vertical: Axis, mut source: Source, bit: bool,
+        backward: bool, use_src: bool, use_pattern: bool, table: u32, rows: bool)
     {
         let dst = &self.dest;
         let src = &self.src;
-        let shift_x = self.src_x as i64 - self.x as i64;
-        let shift_y = self.src_y as i64 - self.y as i64;
-        let same = bit && use_src && src.same_words(dst);
+        let shift_x = horizontal.src_start - horizontal.dest_start;
+        let shift_y = vertical.src_start - vertical.dest_start;
+        let same = bit && use_src && src.same_words(dst)
+            && (!self.gdi() || self.device().dest_masks.same(&self.device().src_masks));
+        let masked = self.operation == MASK_BLT && self.device().mask_bitmap.id != 0;
+        let transparent = if self.gdi() && self.operation == TRANSPARENT_BLT {
+            self.source_pixel(self.source_match(self.key))
+        } else { self.key };
         let mut solid = None;
         let mono = use_src && dst.format == MONO && src.format != MONO;
-        let match_word = if mono { src.pack(color_ref(self.src_background)) } else { 0 };
-        let background = if mono { src.pixel(match_word) } else { 0 };
+        let match_word = if mono { self.source_match(self.src_background) } else { 0 };
+        let background = if mono { self.source_pixel(match_word) } else { 0 };
         let mode = if self.operation == STRETCH_BLT { self.mode } else { COLOR_ON_COLOR };
+        let mut loaded = -1;
+        let mut past = -1;
         for j in vertical.from..vertical.to {
             let y = if backward && shift_y < 0 { vertical.to - 1 - (j - vertical.from) } else { j };
             let (t, b) = if bit { (y + shift_y, y + shift_y + 1) } else { vertical.sample(y) };
@@ -705,7 +812,17 @@ impl Call {
                 continue;
             }
             // An unconverted byte-aligned copy is one memory.copy per row, including self moves.
-            if same && table == 0xcc && src.depth() >= 8 && source.saved == 0 {
+            if rows && (t != loaded || b != past) {
+                loaded = t;
+                past = b;
+                source.top = t;
+                for sy in t..b {
+                    for sx in horizontal.first..horizontal.past {
+                        *(source.offset(sx, sy) as *mut u32) = src.raw(sx, sy);
+                    }
+                }
+            }
+            if same && !masked && table == 0xcc && src.depth() >= 8 && source.saved == 0 {
                 let size = (src.depth() / 8) as usize;
                 let to = dst.row(y) + horizontal.from as usize * size;
                 let from = src.row(t) + (horizontal.from + shift_x) as usize * size;
@@ -714,7 +831,7 @@ impl Call {
                 continue;
             }
             for i in horizontal.from..horizontal.to {
-                let x = if backward && shift_x < 0 {
+                let x = if backward && !rows && shift_x < 0 {
                     horizontal.to - 1 - (i - horizontal.from)
                 } else {
                     i
@@ -728,7 +845,7 @@ impl Call {
                     continue;
                 }
                 let p = if use_pattern {
-                    let Some(word) = self.pattern(x, y, &mut solid) else { continue };
+                    let Some(word) = self.pattern(x, y, &mut solid, false) else { continue };
                     word
                 } else {
                     0
@@ -744,27 +861,31 @@ impl Call {
                         } else if mono {
                             (word == match_word) as u32
                         } else {
-                            self.source_word(self.converted(src.pixel(word), background))
+                            self.converted_word(self.source_pixel(word), background, true)
                         }
                     };
-                    ternary(table, p, s, d)
+                    let op = if masked && !self.mask_set(x - horizontal.dest_start,
+                        y - vertical.dest_start) { self.rop >> 24 } else { table };
+                    ternary(op, p, s, d)
                 } else if !use_src {
                     ternary(table, p, 0, d)
                 } else {
                     let read = source.fold(l, t, r, b, mode);
-                    let shown = self.converted(read, background);
                     if self.operation == ALPHA_BLEND {
                         let spare = if src.depth() < 32 { 0xff000000 } else { 0 };
-                        let mixed = blend(shown | spare, dst.pixel(d), self.constant_alpha & 255,
-                            self.per_pixel != 0);
-                        dst.pack(if matches!(dst.format, 4 | 8) { five_bits(mixed) } else { mixed })
+                        let shown = self.converted(read, background);
+                        let alpha = if self.gdi() { self.device().blend_function >> 16 }
+                            else { self.constant_alpha & 255 | self.per_pixel << 8 };
+                        let mixed = blend(shown | spare, self.shown(d), alpha & 255, alpha > 255);
+                        self.packed(if matches!(dst.format, 4 | 8) { five_bits(mixed) }
+                            else { mixed })
                     } else if self.operation == TRANSPARENT_BLT {
-                        if (read ^ self.key) & 0xffffff == 0 {
+                        if (read ^ transparent) & 0xffffff == 0 {
                             continue;
                         }
-                        dst.pack(shown)
+                        self.converted_word(read, background, false)
                     } else {
-                        ternary(table, p, self.source_word(shown), d)
+                        ternary(table, p, self.converted_word(read, background, true), d)
                     }
                 };
                 dst.put(x, y, out);
@@ -794,7 +915,9 @@ impl Call {
         {
             return self.draw_shape(command, room, capacity, measure);
         }
-        if matches!(self.operation, DECODE_DIB | ENCODE_DIB | SET_DIBITS_TO_DEVICE) {
+        if matches!(self.operation, DECODE_DIB | ENCODE_DIB | SET_DIBITS_TO_DEVICE)
+            || self.gdi() && self.operation == SET_DIBITS
+        {
             let at = core::ptr::from_ref(self).byte_add(offset_of!(Call, rop));
             let dib = &*at.cast::<Dib>();
             let result = dib.execute(self, command, room, capacity, measure);
@@ -805,7 +928,10 @@ impl Call {
             }
             return result;
         }
-        let bit_blt = self.operation == BIT_BLT;
+        if self.gdi() && self.operation == STRETCH_DIBITS {
+            return self.stretch_dib(command, room, capacity, measure);
+        }
+        let bit_blt = self.operation == BIT_BLT || self.gdi() && self.operation == MASK_BLT;
         let stretch = self.operation == STRETCH_BLT;
         let boolean = bit_blt || stretch;
         if !boolean && !matches!(self.operation, ALPHA_BLEND | TRANSPARENT_BLT)
@@ -817,17 +943,24 @@ impl Call {
         }
 
         let table = self.rop >> 16 & 255;
-        let use_pattern = boolean && table & 15 != table >> 4;
-        let use_src = !boolean || (table ^ (table >> 2)) & 0x33 != 0;
-        if use_pattern && (self.brush > 2 || self.brush == 2 && self.hatch > 5) {
-            return UNSUPPORTED;
+        let masked = self.operation == MASK_BLT && self.device().mask_bitmap.id != 0;
+        let other = if masked { self.rop >> 24 } else { table };
+        let use_pattern = boolean && (table & 15 != table >> 4 || other & 15 != other >> 4);
+        let use_src = !boolean || ((table ^ (table >> 2)) | (other ^ (other >> 2))) & 0x33 != 0;
+        if use_pattern {
+            let ok = self.pattern_check(command, room, capacity);
+            if ok != 1 {
+                return ok;
+            }
         }
         let dst = &self.dest;
         let src = &self.src;
         let present = src.id != 0;
-        if dst.id == 0 || !present && (!bit_blt || use_src)
-            || bit_blt && (self.width < 0 || self.height < 0)
-        {
+        if dst.id == 0 || !present && (!bit_blt || use_src) {
+            return 0;
+        }
+        let (mut x, mut y, w, height) = self.destination_box(bit_blt && !present);
+        if bit_blt && (w < 0 || height < 0) {
             return 0;
         }
         let ok = dst.check(command, false);
@@ -845,15 +978,50 @@ impl Call {
         }
 
         let nothing = if measure { 0 } else { 1 };
-        let sw = if bit_blt { self.width } else { self.src_width };
-        let sh = if bit_blt { self.height } else { self.src_height };
-        if self.width == 0 || self.height == 0 || sw == 0 || sh == 0 {
+        let (mut sx, mut sy, mut sw, mut sh) = self.source_box();
+        if self.gdi() && !boolean {
+            let alpha = self.operation == ALPHA_BLEND;
+            let g = self.device();
+            let blend = g.blend_function;
+            let x2 = x as i64 + w as i64;
+            let y2 = y as i64 + height as i64;
+            let sx2 = sx as i64 + sw as i64;
+            let sy2 = sy as i64 + sh as i64;
+            let left = sx2.min(sx as i64);
+            let top = sy2.min(sy as i64);
+            let right = sx2.max(sx as i64);
+            let bottom = sy2.max(sy as i64);
+            let shared = g.same_dc == 1
+                && left.max(x2.min(x as i64)) < right.min(x2.max(x as i64))
+                && top.max(y2.min(y as i64)) < bottom.min(y2.max(y as i64));
+            if self.width < 0 || self.height < 0 || self.src_width < 0 || self.src_height < 0
+                || left < 0 || top < 0 || right > src.columns as i64 || bottom > src.rows as i64
+                || alpha && (shared || blend & 0xfe00ffff != 0 || blend >> 24 != 0
+                    && (src.storage() != 32 || g.src_masks.custom != 0))
+            {
+                return if alpha { self.failure(measure as u32, 87) } else { 0 };
+            }
+        }
+        if bit_blt {
+            sw = w;
+            sh = height;
+        } else if stretch && self.gdi() {
+            x = x.wrapping_add((w < 0) as i32);
+            y = y.wrapping_add((height < 0) as i32);
+            sx = sx.wrapping_add((sw < 0) as i32);
+            sy = sy.wrapping_add((sh < 0) as i32);
+            if matches!(self.mode, BLACK_ON_WHITE | WHITE_ON_BLACK) {
+                sw -= (w.unsigned_abs() == 1 && sw > 1) as i32;
+                sh -= (height.unsigned_abs() == 1 && sh > 1) as i32;
+            }
+        }
+        if w == 0 || height == 0 || sw == 0 || sh == 0 {
             return nothing;
         }
         let same_view = present && src.view_id() == dst.view_id();
         let alias = present && overlap(dst.start(), dst.bytes, src.start(), src.bytes);
-        let mut h = Axis::new(self.x, self.width, self.src_x, sw, dst.columns, src.columns);
-        let mut v = Axis::new(self.y, self.height, self.src_y, sh, dst.rows, src.rows);
+        let mut h = Axis::new(x, w, sx, sw, dst.columns, src.columns);
+        let mut v = Axis::new(y, height, sy, sh, dst.rows, src.rows);
         if self.clipped != 0 {
             h.clip(self.left as i64, self.right as i64);
             v.clip(self.top as i64, self.bottom as i64);
@@ -861,9 +1029,10 @@ impl Call {
 
         // stretchBlt's equal-size pixel path uses BitBlt's raw words. It checks the source
         // before the destination clip, unlike the path that folds rows into aligned words.
-        let aligned = dst.storage() == 32 && (dst.lo | dst.pitch) & 3 == 0;
+        let aligned = dst.storage() == 32 && (dst.lo | dst.pitch) & 3 == 0
+            && (!self.gdi() || self.device().dest_masks.custom == 0);
         let converts = (dst.format == MONO) != (src.format == MONO);
-        let direct = stretch && self.width == sw && self.height == sh && sw > 0 && sh > 0
+        let direct = stretch && w == sw && height == sh && sw > 0 && sh > 0
             && self.mode != HALFTONE && (!aligned || same_view || converts || use_pattern);
         let missed = h.first >= h.past || v.first >= v.past;
         if direct && missed {
@@ -871,8 +1040,8 @@ impl Call {
         }
         let bit = bit_blt || direct;
         if bit && present {
-            let dx = self.x as i64 - self.src_x as i64;
-            let dy = self.y as i64 - self.src_y as i64;
+            let dx = x as i64 - sx as i64;
+            let dy = y as i64 - sy as i64;
             h.clip(h.first + dx, h.past + dx);
             v.clip(v.first + dy, v.past + dy);
         }
@@ -906,19 +1075,29 @@ impl Call {
         if !bit && missed {
             return 0;
         }
-        if boolean && table == 0xaa || use_pattern && self.brush == 1 {
+        if boolean && table == 0xaa && other == 0xaa || use_pattern && self.brush == 1 {
             return nothing;
         }
 
-        // Distinct views can feed newly written pixels back into a later read in blit.js.
-        // Never repeat such a write or silently substitute snapshot semantics for it.
-        if alias && use_src && (!same_view || bit && !src.shares_rows(dst)) {
+        if !self.gdi() && alias && use_src && (!same_view || bit && !src.shares_rows(dst)) {
             return UNSUPPORTED;
         }
-        let movable = alias && bit && src.start() == dst.start() && src.depth() == dst.depth();
-        let save = alias && !movable && use_src;
-        let required = if save {
-            let count = (h.past - h.first) * (v.past - v.first);
+        let movable = alias && bit && same_view && src.start() == dst.start()
+            && src.depth() == dst.depth() && src.shares_rows(dst);
+        // A distinct view can see earlier writes. readRow into aligned destination words
+        // streams in place except when the source itself has a Uint32Array.
+        let row_path = aligned && !same_view && !converts && !use_pattern && !masked;
+        let stream = bit && table == 0xcc && row_path && (src.storage() != 32
+            || (src.lo | src.pitch) & 3 != 0 || self.gdi() && self.device().src_masks.custom != 0);
+        let rows = self.gdi() && alias && use_src && !movable
+            && (bit && !stream || stretch && row_path);
+        let save = alias && !movable && use_src && (!self.gdi() || !bit && same_view);
+        let required = if save || rows {
+            let lines = if !rows { v.past - v.first } else if bit { 1 } else {
+                // Allow one extra row when Number rounding moves a sample boundary.
+                (v.past - v.first).min(2 + v.source_extent / v.extent.max(1))
+            };
+            let count = (h.past - h.first) * lines;
             if count > i32::MAX as i64 / 4 {
                 return UNSUPPORTED;
             }
@@ -940,16 +1119,17 @@ impl Call {
         }
 
         let source = Source {
-            surface: src,
-            saved: if save { room as usize } else { 0 },
+            call: self,
+            bits: src.start(),
+            saved: if save || rows { room as usize } else { 0 },
             left: h.first,
             top: v.first,
             width: h.past - h.first,
         };
         // context.js orders a moving copy by band and then by span. A stretch
         // snapshots the current source for each piece, including earlier writes.
-        let up = boolean && self.y > self.src_y;
-        let back = boolean && self.x > self.src_x;
+        let up = boolean && y > sy;
+        let back = boolean && x > sx;
         let mut i = 0;
         while i < pieces {
             let mut end = i + 1;
@@ -983,7 +1163,8 @@ impl Call {
                         }
                     }
                 }
-                self.transfer(across, down, source, bit, movable, use_src, use_pattern, table);
+                self.transfer(across, down, source, bit, movable || rows && bit && same_view,
+                    use_src, use_pattern, table, rows);
             }
             i = end;
         }
@@ -1000,8 +1181,8 @@ unsafe fn run(word: u32, scratch: u32, bytes: u32, query: u32) -> i32 {
     if call.clipped > 1 {
         return BAD_RECORD;
     }
-    if call.version == VECTOR_VERSION as u32 {
-        if !valid(at, VECTOR_WORDS as u32 * 4) {
+    if call.version == VECTOR_VERSION as u32 || call.gdi() {
+        if !valid(at, call.command_bytes()) {
             return BAD_RECORD;
         }
         return call.vector_call(at, scratch as u64 * 4, bytes, query);
@@ -1128,11 +1309,18 @@ impl Dib {
         measure: bool) -> i32
     {
         let encode = call.operation == ENCODE_DIB;
-        let set = call.operation == SET_DIBITS_TO_DEVICE;
+        let set = matches!(call.operation, SET_DIBITS_TO_DEVICE | SET_DIBITS);
         let (image, surface) = if encode { (&call.dest, &call.src) } else {
             (&call.src, &call.dest)
         };
         let depth = image.format;
+        if call.operation == SET_DIBITS && (call.device().usage > 2
+            || call.device().usage == 2 && surface.format != MONO
+            || self.compression == BI_BITFIELDS
+                && (self.red_mask == 0 || self.green_mask == 0 || self.blue_mask == 0))
+        {
+            return 0;
+        }
         let rle = matches!((self.compression, depth), (BI_RLE4, 4) | (BI_RLE8, 8))
             && image.rows > 0;
         // A nonconvertible header is a defined failure in dib.js, as is exporting RLE.
@@ -1158,13 +1346,13 @@ impl Dib {
         if call.operation == DECODE_DIB && (surface.storage() != 32 || self.surface_masked != 0
             || surface.columns < image.columns || (surface.rows as u32) < height)
             || call.conflict(command, room, capacity, true)
-            || overlap(image.start(), image.bytes, surface.start(), surface.bytes)
+            || !call.gdi() && overlap(image.start(), image.bytes, surface.start(), surface.bytes)
             || call.dest.hits_palette(call.src.start(), call.src.bytes)
             || call.src.hits_palette(call.src.start(), call.src.bytes)
         {
             return BAD_RECORD;
         }
-        if encode && call.clipped != 0 || set && self.scan_lines > i32::MAX as u32 {
+        if encode && call.clipped != 0 && !call.gdi() || set && self.scan_lines > i32::MAX as u32 {
             return UNSUPPORTED;
         }
 
@@ -1200,20 +1388,33 @@ impl Dib {
             0
         };
         let end = if first < past { self.extent(pitch, past, width, depth) } else { 0 };
-        if let Some(result) = Self::preflight(call, end, slots as u64 * 4, capacity, measure) {
+        let alias = end != 0 && overlap(image.start(), image.bytes, surface.start(), surface.bytes);
+        let snapshot = if alias { surface.bytes as u64 } else { 0 };
+        let cache_bytes = slots as u64 * 4;
+        if let Some(result) = Self::preflight(call, end, cache_bytes + snapshot, capacity, measure)
+        {
             return result;
         }
-        self.encode(surface, image, pitch, first, past, width, room as *mut u32, slots)
+        let base = if alias {
+            let saved = room + cache_bytes;
+            copy(surface.start() as *const u8, saved as *mut u8, surface.bytes as usize);
+            saved
+        } else { surface.start() };
+        self.encode(call, pitch, first, past, width, room as *mut u32, slots, base as usize)
     }
 
     // Only the low 24 bits participate in a palette lookup. The top byte holds the index.
-    unsafe fn encode(&self, src: &Surface, image: &Surface, pitch: u32, first: u32, past: u32,
-        width: u32, cache: *mut u32, slots: u32) -> i32
+    unsafe fn encode(&self, call: &Call, pitch: u32, first: u32, past: u32,
+        width: u32, cache: *mut u32, slots: u32, base: usize) -> i32
     {
+        let src = &call.src;
+        let image = &call.dest;
+        let clipped = call.clipped != 0 || call.masked();
         let channels = self.channels();
         let source = self.surface_channels();
         let whole = image.format == 32 && self.compression == BI_RGB
-            && src.storage() == 32 && self.no_alpha == 0 && self.surface_masked == 0;
+            && src.storage() == 32 && self.no_alpha == 0 && self.surface_masked == 0
+            && (!call.gdi() || call.device().src_masks.custom == 0);
         if slots != 0 {
             write_bytes(cache, 0, slots as usize);
             *cache = 1; // An empty slot must miss on black too.
@@ -1223,19 +1424,25 @@ impl Dib {
             let y = if image.rows < 0 { scan } else { image.rows as u32 - 1 - scan };
             let offset = self.bits_offset + i * pitch;
             let row = image.start() as usize + offset as usize;
-            let from = src.row(y as i64);
-            if whole {
+            let from = base + (src.row(y as i64) - src.start() as usize);
+            if whole && !clipped {
                 copy(from as *const u8, row as *mut u8, width as usize * 4);
                 continue;
             }
-            if image.format < 8 {
+            if image.format < 8 && !clipped {
                 // Uint8Array.fill stops at the buffer's end, even in the final row's padding.
                 write_bytes(row as *mut u8, 0, pitch.min(image.bytes - offset) as usize);
             }
             for x in 0..width as usize {
+                if clipped && (!call.admits(x as i32, y as i32)
+                    || call.clipped != 0 && ((x as i32) < call.left || x as i32 >= call.right
+                        || (y as i32) < call.top || y as i32 >= call.bottom))
+                {
+                    continue;
+                }
                 let raw = src.raw_at(from, x);
                 let pixel = if self.surface_masked != 0 { source.unpack(raw) } else {
-                    src.pixel(raw)
+                    call.source_pixel(raw)
                 };
                 let word = if slots != 0 {
                     let rgb = pixel & 0xffffff;
@@ -1244,6 +1451,8 @@ impl Dib {
                         *slot = image.nearest(rgb).0 << 24 | rgb;
                     }
                     *slot >> 24
+                } else if whole {
+                    pixel
                 } else if self.compression == BI_BITFIELDS {
                     channels.pack(pixel)
                 } else {
@@ -1260,7 +1469,8 @@ impl Dib {
     {
         let image = &call.src;
         let dst = &call.dest;
-        let set = call.operation == SET_DIBITS_TO_DEVICE;
+        let bitmap = call.operation == SET_DIBITS;
+        let set = call.operation == SET_DIBITS_TO_DEVICE || bitmap;
         let height = (image.rows as i64).abs();
         let first = self.start_scan as i64;
         let count = lines as i64;
@@ -1270,7 +1480,7 @@ impl Dib {
             0
         } else if rle {
             height as i32
-        } else if image.rows < 0 {
+        } else if bitmap || image.rows < 0 {
             lines as i32
         } else {
             (call.src_y as i64 + call.height as i64 - first).clamp(0, count) as i32
@@ -1282,14 +1492,20 @@ impl Dib {
         let mut bottom = height;
         let mut dx = 0;
         let mut dy = 0;
-        if set {
+        if bitmap {
+            top = if rle { 0 } else { height - first - count };
+            bottom = if rle { height } else { height - first };
+        } else if set {
             let origin = height - call.src_y as i64 - call.height as i64;
             top = if rle { 0 } else { height - first - count }.max(origin);
             bottom = if rle { height } else { height - first }.min(height - call.src_y as i64);
             left = left.max(call.src_x as i64);
             right = right.min(call.src_x as i64 + call.width as i64);
-            dx = call.x as i64 - call.src_x as i64;
-            let y = call.y as i64 + top - origin;
+            let p = call.at_device(call.x, call.y);
+            let shift = if call.gdi() && call.device().dc.rtl == 1 { call.width as f64 - 1.0 }
+                else { 0.0 };
+            dx = mapped_word(p.x - shift) as i64 - call.src_x as i64;
+            let y = mapped_word(p.y) as i64 + top - origin;
             // bitBlt takes the adjusted destination origin as a signed DWORD.
             dy = (if rle { y } else { y as i32 as i64 }) - top;
         }
@@ -1320,31 +1536,45 @@ impl Dib {
             }
         };
         let ordered = !empty && rle && dst.format <= 8 && bottom - top > 1;
-        let scratch = if ordered { (bottom - top) as u64 * 8 } else { 0 };
+        let save = !empty && overlap(image.start(), image.bytes, dst.start(), dst.bytes);
+        let snapshot = if save { (image.bytes as u64 + 3) & !3 } else { 0 };
+        let index_size = if ordered { (bottom - top) as u64 * 8 } else { 0 };
+        let scratch = snapshot + index_size;
         if let Some(result) = Self::preflight(call, end, scratch, capacity, measure) {
             return result;
         }
         if empty {
             return answer;
         }
+        let bits = if save {
+            copy(image.start() as *const u8, room as *mut u8, image.bytes as usize);
+            room
+        } else { image.start() };
 
         let channels = self.channels();
         let target = self.surface_channels();
         let direct = image.format == 32 && self.compression == BI_RGB
-            && dst.storage() == 32 && self.surface_masked == 0;
+            && dst.storage() == 32 && self.surface_masked == 0
+            && (!call.gdi() || call.device().dest_masks.custom == 0);
         if !rle || !set {
             for y in top..bottom {
                 let scan = if image.rows < 0 { y } else { height - 1 - y };
                 let i = scan - start;
                 let to = dst.row(y + dy);
                 if rle || i < 0 || i >= count {
-                    if !set {
+                    if !set && call.masked() {
+                        for x in left..right {
+                            if call.admits(x as i32, y as i32) {
+                                dst.put_at(to, x as usize, 0);
+                            }
+                        }
+                    } else if !set {
                         let dest = to + left as usize * 4;
                         write_bytes(dest as *mut u8, 0, (right - left) as usize * 4);
                     }
                     continue;
                 }
-                let row = image.start() as usize + (self.bits_offset + i as u32 * pitch) as usize;
+                let row = bits as usize + (self.bits_offset + i as u32 * pitch) as usize;
                 if direct && !call.masked() {
                     let from = row + left as usize * 4;
                     let dest = to + (left + dx) as usize * 4;
@@ -1356,9 +1586,8 @@ impl Dib {
                         continue;
                     }
                     let raw = image.raw_at(row, x as usize);
-                    let pixel = if self.compression == BI_BITFIELDS { channels.unpack(raw) } else {
-                        image.pixel(raw)
-                    };
+                    let pixel = if self.compression == BI_BITFIELDS { channels.unpack(raw) }
+                        else { call.dib_pixel(raw) };
                     let word = if self.surface_masked != 0 { target.pack(pixel) } else {
                         call.source_word(pixel)
                     };
@@ -1371,64 +1600,70 @@ impl Dib {
             if ordered {
                 // copyWritten visits the top row first. A palette miss there can clear
                 // the match table before a duplicate colour on a lower row is looked up.
-                let rows = room as *mut u32;
-                write_bytes(rows, 0xff, scratch as usize / 4);
-                self.runs(call, at, 0, height - 1, top, bottom, left, right, dx, dy, rows);
+                let rows = (room + snapshot) as *mut u32;
+                write_bytes(rows, 0xff, index_size as usize / 4);
+                Self::runs(call, bits, self.compression, at, 0, height - 1, top, bottom,
+                    left, right, dx, dy, rows);
                 for y in top..bottom {
                     let entry = rows.add((y - top) as usize * 2);
                     if *entry != u32::MAX {
                         let x = *entry.add(1) as i64;
-                        self.runs(call, *entry as u64, x, y, y, bottom, left, right, dx, dy,
-                            core::ptr::null_mut());
+                        Self::runs(call, bits, self.compression, *entry as u64, x, y, y,
+                            bottom, left, right, dx, dy, core::ptr::null_mut());
                     }
                 }
             } else {
-                self.runs(call, at, 0, height - 1, top, bottom, left, right, dx, dy,
-                    core::ptr::null_mut());
+                Self::runs(call, bits, self.compression, at, 0, height - 1, top, bottom,
+                    left, right, dx, dy, core::ptr::null_mut());
             }
         }
         answer
     }
 
     // Keep the run arguments scalar so neither pass needs a closure on a linear stack.
-    unsafe fn paint_run(&self, call: &Call, left: i64, right: i64,
-        dx: i64, dy: i64, x: i64, y: i64, at: u64, count: u64, value: u64)
+    unsafe fn paint_run(call: &Call, bits: u64, four: bool, left: i64, right: i64,
+        dx: i64, dy: i64, x: i64, y: i64, at: u64, count: u64, value: u64,
+        decoded: *mut u32)
     {
         let image = &call.src;
         let dst = &call.dest;
-        let four = self.compression == BI_RLE4;
-        let target = self.surface_channels();
         let literal = count == 0;
         let n = if literal { value } else { count };
         for i in (left - x).max(0) as u64..n.min((right - x) as u64) {
-            if !call.admits((x + i as i64 + dx) as i32, (y + dy) as i32) {
+            if decoded.is_null() && !call.admits((x + i as i64 + dx) as i32, (y + dy) as i32) {
                 continue;
             }
             let p = at + if four { i / 2 } else { i };
             if literal && p >= image.bytes as u64 {
                 break;
             }
-            let v = if literal { *((image.start() + p) as *const u8) as u64 } else {
+            let v = if literal { *((bits + p) as *const u8) as u64 } else {
                 value
             };
             let index = if !four { v } else if i & 1 == 0 { v >> 4 } else { v & 15 };
-            let pixel = image.pixel(index as u32);
-            let word = if self.surface_masked != 0 { target.pack(pixel) } else {
-                dst.pack(pixel)
-            };
+            if !decoded.is_null() {
+                let offset = y * image.columns as i64 + x + i as i64;
+                *decoded.add(offset as usize) = index as u32 + 1;
+                continue;
+            }
+            let pixel = call.dib_pixel(index as u32);
+            let dib = &*core::ptr::addr_of!(call.rop).cast::<Dib>();
+            let word = if dib.surface_masked != 0 { dib.surface_channels().pack(pixel) }
+                else { call.packed(pixel) };
             dst.put(x + i as i64 + dx, y + dy, word);
         }
     }
 
     // Both the row index and the painter follow the same escapes and WORD-aligned literals.
     #[inline(always)]
-    unsafe fn runs(&self, call: &Call, mut at: u64, mut x: i64, mut y: i64, top: i64,
+    unsafe fn runs(call: &Call, bits: u64, compression: i32, mut at: u64, mut x: i64,
+        mut y: i64, top: i64,
         bottom: i64, left: i64, right: i64, dx: i64, dy: i64, rows: *mut u32)
     {
         let image = &call.src;
-        let four = self.compression == BI_RLE4;
+        let four = compression == BI_RLE4;
         let end = image.bytes as u64;
-        let byte = |i: u64| *((image.start() + i) as *const u8) as u64;
+        let byte = |i: u64| *((bits + i) as *const u8) as u64;
         while at + 2 <= end && y >= top {
             let count = byte(at);
             let value = byte(at + 1);
@@ -1449,8 +1684,9 @@ impl Dib {
                 }
                 _ => {
                     if y < bottom && x < right {
-                        if rows.is_null() {
-                            self.paint_run(call, left, right, dx, dy, x, y, at, count, value);
+                        if rows.is_null() || call.operation == STRETCH_DIBITS {
+                            Self::paint_run(call, bits, four, left, right, dx, dy, x, y, at,
+                                count, value, rows);
                         } else {
                             let entry = rows.add((y - top) as usize * 2);
                             if *entry == u32::MAX {
@@ -1593,7 +1829,8 @@ impl Call {
     fn input_clear(&self, command: u64, room: u64, capacity: u32, at: u64, bytes: u32) -> bool {
         bytes == 0 || valid(at, bytes)
             && !overlap(at, bytes, command, self.command_bytes())
-            && (self.version != VECTOR_VERSION as u32 || !self.extra().hits(at, bytes))
+            && (self.version == VERSION as u32 || !self.extra().hits(at, bytes))
+            && (!self.gdi() || !self.device().hits(at, bytes))
             && !self.dest.hits_data(at, bytes) && !self.dest.hits_cache(at, bytes)
             && (capacity == 0 || !overlap(at, bytes, room, capacity))
     }
@@ -1611,11 +1848,16 @@ impl Call {
     }
 
     fn wide(&self) -> bool {
-        self.style() != NULL_PEN && (self.per_pixel > 1 || self.geometric()
+        self.style() != NULL_PEN && (self.nib_width() > 1 || self.geometric()
             && (self.text > 0 || matches!(self.style(), 1..=4 | USER_STYLE)))
     }
 
     fn nib_width(&self) -> i64 {
+        if self.gdi() {
+            if self.device().cosmetic != 0 { return 1; }
+            return (rounded(self.per_pixel as f64 * self.device().dc.unit()) as i64)
+                .clamp(1, i32::MAX as i64);
+        }
         self.per_pixel.max(1) as i64
     }
 
@@ -1657,6 +1899,22 @@ impl Call {
 
     #[inline(always)]
     fn corners(&self) -> (i64, i64, i64, i64) {
+        if self.gdi() && (matches!(self.operation, FILL_RECT | FRAME_RECT | RECTANGLE | ELLIPSE
+            | INTERSECT_CLIP | EXCLUDE_CLIP)
+            || self.operation == ROUND_RECT && self.round_steps() == 0)
+        {
+            let a = self.at_device(self.x, self.y);
+            let b = self.at_device(self.width, self.height);
+            if matches!(self.operation, INTERSECT_CLIP | EXCLUDE_CLIP) {
+                // Every input span is inside the signed RGNDATA domain. An edge
+                // beyond either end of that domain can only cover or miss it.
+                return (a.x.min(b.x) as i32 as i64, a.y.min(b.y) as i32 as i64,
+                    a.x.max(b.x) as i32 as i64, a.y.max(b.y) as i32 as i64);
+            }
+            let edge = self.device().dc.rtl as f64;
+            return ((a.x.min(b.x) + edge) as i64, a.y.min(b.y) as i64,
+                (a.x.max(b.x) + edge) as i64, a.y.max(b.y) as i64);
+        }
         (self.x.min(self.width) as i64, self.y.min(self.height) as i64,
             self.x.max(self.width) as i64, self.y.max(self.height) as i64)
     }
@@ -1678,6 +1936,12 @@ impl Call {
     }
 
     unsafe fn check_ink(&self, command: u64, room: u64, capacity: u32, pixels: bool) -> i32 {
+        if self.gdi() && (self.device().cosmetic != 0 && self.geometric()
+            || self.geometric() && self.style() == USER_STYLE && self.device().dc.unit() < 0.001
+            || self.per_pixel as f64 * self.device().dc.unit() > i32::MAX as f64)
+        {
+            return UNSUPPORTED;
+        }
         if pixels {
             if self.dest.id == 0 {
                 return 0;
@@ -1696,7 +1960,8 @@ impl Call {
         {
             return BAD_RECORD;
         }
-        if self.brush > BITMAP_BRUSH as u32 || self.brush == 2 && self.hatch > 5
+        if self.brush > BITMAP_BRUSH as u32 && !(self.gdi() && self.brush == CHECKER_BRUSH as u32)
+            || self.brush == 2 && self.hatch > 5
             || self.text > 6 && self.text != BITMAP_INK as u32
             || self.text != 0 && !self.geometric() || self.style() > 8
             || self.constant_alpha & !0x1330f != 0 || self.cap() > FLAT || self.join() > MITER
@@ -1709,13 +1974,13 @@ impl Call {
             return ok;
         }
         if self.brush == BITMAP_BRUSH as u32 {
-            let ok = self.check_tile(command, room, capacity, self.color);
+            let ok = self.check_tile(command, room, capacity, self.color, false);
             if ok != 1 {
                 return ok;
             }
         }
         if self.text == BITMAP_INK as u32 {
-            let ok = self.check_tile(command, room, capacity, self.key);
+            let ok = self.check_tile(command, room, capacity, self.key, true);
             if ok != 1 {
                 return ok;
             }
@@ -1738,6 +2003,12 @@ impl Call {
             && (l == r || t == b);
         if empty {
             return if measure { 0 } else { 1 };
+        }
+        if self.gdi() && self.device().dc.mapped_dc != 0
+            && !matches!(self.operation, FILL_RECT | FRAME_RECT)
+            && !self.shape_range(l, t, r, b)
+        {
+            return UNSUPPORTED;
         }
         let generated = self.curve(0);
         if generated < 0 || generated == 0 && self.operation == ANGLE_ARC {
@@ -1782,12 +2053,52 @@ impl Call {
             self.figure(points, points + generated as usize * 16, n);
         }
         if self.moving() {
-            let last = self.vertex(points, n - 1);
+            let last = self.stroke_vertex(points, 0, n - 1);
+            let before = self.current();
+            let origin = self.device_point(before);
             let shape = &mut *core::ptr::from_mut(&mut self.src).cast::<Shape>();
-            shape.current_x = last.x as i64 as i32;
-            shape.current_y = last.y as i64 as i32;
+            shape.current_x = mapped_word(before.x + (last.x - origin.x));
+            shape.current_y = mapped_word(before.y + (last.y - origin.y));
         }
         1
+    }
+
+    // At 2^52 a half pixel no longer fits in a Number. Check mapped stroke
+    // centres before generating curves or adding pen offsets to device edges.
+    unsafe fn shape_range(&self, l: i64, t: i64, r: i64, b: i64) -> bool {
+        const LIMIT: i64 = 1 << 52;
+        let dc = &self.device().dc;
+        if dc.world == 0 && dc.viewport_cx.unsigned_abs() < 1 << 19
+            && dc.viewport_cy.unsigned_abs() < 1 << 19
+        {
+            return true;
+        }
+        if self.moving() && !self.device_point(self.current()).in_range() {
+            return false;
+        }
+        if matches!(self.operation, RECTANGLE | ELLIPSE)
+            || self.operation == ROUND_RECT && self.round_steps() == 0
+        {
+            return l > -LIMIT && t > -LIMIT && r < LIMIT && b < LIMIT;
+        }
+        if self.style() == NULL_PEN || matches!(self.operation, LINE_TO | POLYLINE_TO
+            | ANGLE_ARC | ARC_TO)
+        {
+            return true;
+        }
+        if self.shape().point_count != 0 {
+            let points = self.shape().points() as usize;
+            for i in 0..self.shape().point_count {
+                if !self.device_point(point(points + i as usize * 8)).in_range() {
+                    return false;
+                }
+            }
+            return true;
+        }
+        self.at_device(l as i32, t as i32).in_range()
+            && self.at_device(l as i32, b as i32).in_range()
+            && self.at_device(r as i32, t as i32).in_range()
+            && self.at_device(r as i32, b as i32).in_range()
     }
 }
 
@@ -1798,6 +2109,18 @@ struct Point {
 }
 
 impl Point {
+    #[inline(always)]
+    fn in_range(self) -> bool {
+        self.x.abs() < 4503599627370496.0 && self.y.abs() < 4503599627370496.0
+    }
+
+    // Use only where the reference takes a signed word, e.g. strokeTo's
+    // endpoints and the POINT records written back to guest memory.
+    #[inline(always)]
+    fn signed(self) -> Self {
+        Self { x: mapped_word(self.x) as f64, y: mapped_word(self.y) as f64 }
+    }
+
     #[inline(always)]
     fn centre(self) -> Self {
         Self { x: self.x + 0.5, y: self.y + 0.5 }
@@ -1811,6 +2134,9 @@ impl Point {
 
 // Math.round breaks ties upwards, including for negative coordinates.
 fn rounded(value: f64) -> f64 {
+    if value.abs() >= 4503599627370496.0 {
+        return value;
+    }
     let whole = value as i64;
     let floor = whole - (whole as f64 > value) as i64;
     (floor + (value - floor as f64 >= 0.5) as i64) as f64
@@ -1886,11 +2212,11 @@ impl Call {
         }
         let shape = self.shape();
         if self.moving() && index == 0 {
-            return self.current();
+            return self.device_point(self.current());
         }
         let i = index - self.moving() as u32;
         if self.operation == LINE_TO {
-            return Point { x: self.x as f64, y: self.y as f64 };
+            return self.at_device(self.x, self.y);
         }
         if self.operation == RECTANGLE || self.operation == ROUND_RECT && self.round_steps() == 0 {
             let (l, t, r, b) = self.stroke_box();
@@ -1901,22 +2227,33 @@ impl Call {
         }
         if shape.point_count != 0 {
             let at = shape.points() as usize + i as usize * 8;
-            return Point {
-                x: read_unaligned(at as *const i32) as f64,
-                y: read_unaligned((at + 4) as *const i32) as f64,
-            };
+            return self.device_point(point(at));
         }
         let at = base + i as usize * 16;
-        Point {
+        let p = Point {
             x: read_unaligned(at as *const f64),
             y: read_unaligned((at + 8) as *const f64),
-        }
+        };
+        if self.operation == ELLIPSE { p } else { self.device_point(p) }
+    }
+
+    // strokeTo prepends the mapped current position unchanged. It takes only
+    // the following points as signed words. Polygon has no such coercion.
+    #[inline(always)]
+    unsafe fn stroke_vertex(&self, base: usize, first: u32, i: u32) -> Point {
+        let p = self.vertex(base, i);
+        if self.gdi() && i != first && (self.moving()
+            || matches!(self.operation, ARC | POLYLINE | POLY_POLYLINE))
+        {
+            p.signed()
+        } else { p }
     }
 
     #[inline(always)]
     fn round_radii(&self) -> (i64, i64) {
-        let (l, t, r, b) = self.corners();
-        ((self.src_x as i64).abs().min(r - l), (self.src_y as i64).abs().min(b - t))
+        let w = self.x.abs_diff(self.width) as i64;
+        let h = self.y.abs_diff(self.height) as i64;
+        ((self.src_x as i64).abs().min(w), (self.src_y as i64).abs().min(h))
     }
 
     fn round_steps(&self) -> u32 {
@@ -2068,6 +2405,16 @@ impl Surface {
 }
 
 impl Call {
+    // RLE combines on an RGB surface. Resolve explicit indices and one-bit
+    // contrast there, deferring all other quantization to the final write.
+    unsafe fn pattern_ink(&self, value: u32, rgb: bool) -> u32 {
+        if !rgb { return self.ink_word(value); }
+        if self.dest.depth() == 1 || value >> 16 == 0x10ff {
+            return self.shown(self.ink_word(value));
+        }
+        self.resolve(value, false)
+    }
+
     unsafe fn ink_word(&self, value: u32) -> u32 {
         let dst = &self.dest;
         // exactColor keeps the index itself for a DIB, even past a short palette.
@@ -2075,13 +2422,13 @@ impl Call {
             let index = value & 65535;
             return if index < 1 << dst.format { index } else { 0 };
         }
-        let pixel = dst.shape_pixel(value);
+        let pixel = self.resolve(value, false);
         if dst.depth() != 1 {
-            return dst.pack(pixel);
+            return self.packed(pixel);
         }
         // On one bit an inexact colour contrasts with the background. The background
         // itself takes the nearer bit, including between dashes and in opaque hatches.
-        let bg = dst.shape_pixel(self.background);
+        let bg = self.resolve(self.background, false);
         if dst.format == MONO {
             return if pixel == 0 || pixel == 0xffffff { pixel & 1 }
                 else { dst.pack(bg) ^ (value != self.background) as u32 };
@@ -2116,9 +2463,11 @@ impl Call {
         } else if gap {
             self.ink_word(self.background)
         } else if bitmap {
-            self.tile_word(if brush { self.color } else { self.key }, x, y)
+            self.tile_word(if brush { self.color } else { self.key }, x, y, false)
+        } else if brush && self.brush == CHECKER_BRUSH as u32 {
+            self.packed(0u32.wrapping_sub((col ^ row) & 1))
         } else if brush && !hatched && dst.format == MONO {
-            dither(dst.shape_pixel(self.color), col, row)
+            dither(self.resolve(self.color, false), col, row)
         } else {
             self.ink_word(if brush { self.color } else { self.key })
         };
@@ -2183,10 +2532,29 @@ impl Call {
         let first = start.max(0) as u64;
         let past = (end.max(0) as u64).min(major);
         if first < past {
+            let major = major.max(1);
             let bias = (major - (db >= 0) as u64) / 2;
-            let initial = first * minor + bias;
-            let mut err = initial % major;
-            let mut small = b + db.signum() * (initial / major) as i64;
+            let mut err;
+            let mut skipped;
+            if major <= u32::MAX as u64 {
+                let initial = first * minor + bias;
+                err = initial % major;
+                skipped = initial / major;
+            } else {
+                // A mapped segment can span more than a DWORD. Divide each
+                // prefix of first * minor without materializing the full product.
+                err = 0;
+                skipped = 0;
+                for bit in (0..64 - first.leading_zeros()).rev() {
+                    err = err * 2 + ((first >> bit) & 1) * minor;
+                    skipped = skipped * 2 + err / major;
+                    err %= major;
+                }
+                err += bias;
+                skipped += err / major;
+                err %= major;
+            }
+            let mut small = b + db.signum() * skipped as i64;
             let mut large = a + da.signum() * first as i64;
             let mut at = ((phase as u64 + first) % 24) as u32;
             for _ in first..past {
@@ -2249,7 +2617,9 @@ impl Call {
         let closed = polygon || matches!(self.operation, RECTANGLE | ELLIPSE | ROUND_RECT);
         match self.operation {
             FILL_RECT | FRAME_RECT => {
-                if self.x >= self.width || self.y >= self.height {
+                if l >= r || t >= b || (!self.gdi() || self.device().dc.mapped_dc == 0)
+                    && (self.x >= self.width || self.y >= self.height)
+                {
                     return;
                 }
                 if self.operation == FILL_RECT {
@@ -2291,7 +2661,8 @@ impl Call {
                 let mut a = self.vertex(base, first);
                 let mut phase = 0;
                 for j in 1..count + closed as u32 {
-                    let z = self.vertex(base, first + if j == count { 0 } else { j });
+                    let index = first + if j == count { 0 } else { j };
+                    let z = self.stroke_vertex(base, first, index);
                     phase = self.hairline(a.x as i64, a.y as i64, z.x as i64, z.y as i64, phase);
                     a = z;
                 }
@@ -2345,7 +2716,7 @@ impl Call {
         let mut low = f64::INFINITY;
         let mut high = f64::NEG_INFINITY;
         for i in start..start + n {
-            let point = self.vertex(base, i);
+            let point = self.stroke_vertex(base, start, i);
             low = low.min(point.y);
             high = high.max(point.y);
         }
@@ -2489,7 +2860,8 @@ impl Call {
     unsafe fn run_length(&self, i: u32) -> f64 {
         if self.style() == USER_STYLE {
             let n = self.shape().dash_count;
-            self.shape().dash(if i >= n { i - n } else { i }) as f64
+            let unit = if self.gdi() { self.device().dc.unit() } else { 1.0 };
+            self.shape().dash(if i >= n { i - n } else { i }) as f64 * unit
         } else {
             let widths = if i == 0 && self.style() != 2 { 3.0 } else { 1.0 };
             widths * self.nib_width() as f64
@@ -2533,7 +2905,8 @@ impl Call {
         let mut a = begin;
         let past = n + closed as u32;
         for i in 1..past {
-            let z = if i == n { begin } else { self.vertex(base, first + i).centre() };
+            let z = if i == n { begin }
+                else { self.stroke_vertex(base, first, first + i).centre() };
             if a.same(z) {
                 continue;
             }
@@ -2643,10 +3016,19 @@ fn interval(at: f64, by: f64, low: f64, high: f64) -> (f64, f64) {
 
 impl Call {
     // Brush and pen can share a read-only tile. No borrowed part can be written by this draw.
-    unsafe fn check_tile(&self, command: u64, room: u64, capacity: u32, word: u32) -> i32 {
+    unsafe fn check_tile(&self, command: u64, room: u64, capacity: u32, word: u32,
+        pen: bool) -> i32
+    {
         let at = word as u64 * 4;
-        let size = TILE_BYTES as u32;
-        if !self.input_clear(command, room, capacity, at, size) || self.shape().overlaps(at, size) {
+        let mut size = TILE_BYTES as u32;
+        if self.gdi() {
+            let g = self.device();
+            let ready = if pen { g.pen_tile_ready } else { g.tile_ready };
+            size = if pen { g.pen_tile_bytes } else { g.tile_bytes };
+            if ready > 1 { return BAD_RECORD; }
+            if ready == 0 || size < TILE_BYTES as u32 { return NEED_SRC; }
+        }
+        if !self.tile_clear(command, room, capacity, at, size) {
             return BAD_RECORD;
         }
         let tile = &(*(at as *const Tile)).bitmap;
@@ -2656,17 +3038,16 @@ impl Call {
         }
         if tile.id == 0 || tile.matches != 0 || tile.format <= 8 && tile.entries == 0
             || tile.hits_data(at, size) || tile.hits_palette(tile.start(), tile.bytes)
-            || !self.input_clear(command, room, capacity, tile.start(), tile.bytes)
-            || !self.input_clear(command, room, capacity, tile.palette(), tile.entries * 4)
-            || self.shape().overlaps(tile.start(), tile.bytes)
-            || tile.entries != 0 && self.shape().overlaps(tile.palette(), tile.entries * 4)
+            || !self.tile_clear(command, room, capacity, tile.start(), tile.bytes)
+            || !self.tile_clear(command, room, capacity, tile.palette(), tile.entries * 4)
+            || self.gdi() && !self.device().tile_masks.valid_for(tile.format)
         {
             return BAD_RECORD;
         }
         if tile.ready == 0 { NEED_SRC } else { 1 }
     }
 
-    unsafe fn tile_word(&self, word: u32, x: i32, y: i32) -> u32 {
+    unsafe fn tile_word(&self, word: u32, x: i32, y: i32, rgb: bool) -> u32 {
         let tile = &*((word as usize * 4) as *const Tile);
         let bitmap = &tile.bitmap;
         // check_tile rejects nonpositive dimensions before drawing. Keep the divisors
@@ -2678,19 +3059,30 @@ impl Call {
         let raw = bitmap.raw(col, row);
         let dst = &self.dest;
         if bitmap.format == MONO {
-            return if dst.format == MONO { raw }
-                else { self.ink_word(if raw == 0 { tile.foreground } else { self.background }) };
+            if dst.format == MONO { return if rgb { raw * 0xffffff } else { raw }; }
+            let value = if raw == 0 { tile.foreground } else { self.background };
+            return self.pattern_ink(value, rgb);
         }
-        if dst.depth() == 16 && dst.format == bitmap.format {
-            return raw;
+        if dst.depth() == 16 && dst.format == bitmap.format
+            && (!self.gdi() || self.device().dest_masks.same(&self.device().tile_masks))
+        {
+            return if rgb { self.shown(raw) } else { raw };
         }
-        let pixel = bitmap.pixel(raw);
+        let pixel = if self.gdi() && self.device().tile_masks.custom != 0 {
+            self.device().tile_masks.channels().unpack(raw)
+        } else if self.gdi() && self.device().tile_indices != 0 && bitmap.format <= 8 {
+            if raw < bitmap.entries { self.device().entry(false, bitmap.pixel(raw), true) }
+            else { 0 }
+        } else { bitmap.pixel(raw) };
         if dst.depth() == 1 && bitmap.depth() > 8 {
             let bit = 1 - dither(!pixel & 0xffffff, col as u32, row as u32);
-            return if dst.format == MONO { bit }
-                else { self.ink_word(if bit == 0 { tile.foreground } else { self.background }) };
+            if dst.format == MONO { return if rgb { bit * 0xffffff } else { bit }; }
+            let value = if bit == 0 { tile.foreground } else { self.background };
+            return self.pattern_ink(value, rgb);
         }
-        dst.pack(if dst.format == 8 && bitmap.depth() > 8 { five_bits(pixel) } else { pixel })
+        let cut = dst.format == 8 && bitmap.depth() > 8;
+        let shown = if cut { five_bits(pixel) } else { pixel };
+        if rgb { shown } else { self.packed(shown) }
     }
 }
 
@@ -2842,7 +3234,8 @@ impl Vector {
 
 impl Call {
     fn command_bytes(&self) -> u32 {
-        if self.version == VECTOR_VERSION as u32 { VECTOR_WORDS as u32 * 4 }
+        if self.gdi() { GDI_WORDS as u32 * 4 }
+        else if self.version == VECTOR_VERSION as u32 { VECTOR_WORDS as u32 * 4 }
         else { WORDS as u32 * 4 }
     }
 
@@ -2852,7 +3245,7 @@ impl Call {
     }
 
     fn masked(&self) -> bool {
-        self.version == VECTOR_VERSION as u32 && self.extra().clip() != 0
+        self.version != VERSION as u32 && self.extra().clip() != 0
     }
 
     unsafe fn admits(&self, x: i32, y: i32) -> bool {
@@ -2862,6 +3255,8 @@ impl Call {
     fn transfer_call(&self) -> bool {
         matches!(self.operation, BIT_BLT | STRETCH_BLT | TRANSPARENT_BLT | ALPHA_BLEND
             | DECODE_DIB | ENCODE_DIB | SET_DIBITS_TO_DEVICE)
+            || self.gdi() && matches!(self.operation, MASK_BLT | PLG_BLT | STRETCH_DIBITS
+                | DRAW_PICTURE | PARSE_DIB | SET_DIBITS | GET_DIBITS | SECTION_TABLE)
     }
 
     fn recordable(&self) -> bool {
@@ -2890,6 +3285,7 @@ impl Call {
                 continue;
             }
             if ready > 1 || !valid(base, n) || base + n as u64 > usize::MAX as u64
+                || self.gdi() && n != 0 && self.device().hits(base, n)
                 || i == 0 && base & 3 != 0
                 || overlap(base, n, at, size) || capacity != 0 && overlap(base, n, room, capacity)
             {
@@ -2919,9 +3315,18 @@ impl Call {
                 continue;
             }
             if !s.storage_valid(at) || s.hits_data(at, size) || s.hits_cache(at, size)
+                || self.gdi() && (self.device().hits(s.start(), s.bytes)
+                    || s.entries != 0 && self.device().hits(s.palette(), s.entries * 4)
+                    || s.matches != 0 && self.device().hits(s.cache(), MATCH_BYTES as u32))
                 || capacity != 0 && (s.hits_data(room, capacity) || s.hits_cache(room, capacity))
-                || v.hits(s.start(), s.bytes) || s.entries != 0 && v.hits(s.palette(), s.entries * 4)
+                || v.hits(s.start(), s.bytes)
+                || s.entries != 0 && v.hits(s.palette(), s.entries * 4)
                 || s.matches != 0 && v.hits(s.cache(), MATCH_BYTES as u32)
+            {
+                return BAD_RECORD;
+            }
+            if self.gdi() && s.matches != 0 && s.ready != 0
+                && *(s.cache() as *const u32) > SLOTS as u32
             {
                 return BAD_RECORD;
             }
@@ -2987,7 +3392,7 @@ impl Call {
             if ok != 1 {
                 return ok;
             }
-            if matches!(self.operation, DECODE_DIB | ENCODE_DIB) {
+            if matches!(self.operation, DECODE_DIB | ENCODE_DIB) && !self.gdi() {
                 return UNSUPPORTED;
             }
         }
@@ -2998,6 +3403,12 @@ impl Call {
     }
 
     unsafe fn vector_call(&mut self, at: u64, room: u64, capacity: u32, query: u32) -> i32 {
+        if self.gdi() {
+            let ok = self.device_bindings(at, room, capacity);
+            if ok != 1 {
+                return ok;
+            }
+        }
         let ok = self.bindings(at, room, capacity, query);
         if ok != 1 {
             return ok;
@@ -3005,6 +3416,21 @@ impl Call {
         let op = self.operation;
         let state = self.extra().path() as *mut Path;
         let open = !state.is_null() && op != INIT_PATH && (*state).path_state == 1;
+        if self.gdi() {
+            match op {
+                GLYPHS | TEXT_EXTENT => return self.glyphs(at, room, capacity, query, open),
+                SET_PIXEL | GET_PIXEL | NEAREST_COLOR =>
+                    return self.single(at, room, capacity, query),
+                SET_TABLE..=REFRESH_TABLE | HALFTONE_PALETTE..=DEFAULT_TABLE | LOAD_PALETTE =>
+                    return self.palette_call(at, room, capacity, query),
+                PARSE_DIB | GET_DIBITS | SECTION_TABLE =>
+                    return self.parse_dib(at, room, capacity, query),
+                CLIP_BOX..=RECT_VISIBLE => return self.visible_call(query),
+                LINE_DDA => return self.line_dda(query),
+                PLG_BLT | DRAW_PICTURE => return self.picture(at, room, capacity, query),
+                _ => {}
+            }
+        }
         if matches!(op, INIT_PATH | COPY_PATH | GET_PATH | BEGIN_PATH..=ABORT_PATH
             | PATH_TO_REGION | MOVE_TO) || open && self.recordable()
         {
@@ -3230,7 +3656,7 @@ unsafe fn walk_cubic(out: usize, n: u32, a: Point, b: Point, c: Point, d: Point,
 impl Call {
     #[inline(always)]
     unsafe fn current(&self) -> Point {
-        if self.version == VECTOR_VERSION as u32 && self.extra().path() != 0 {
+        if self.version != VERSION as u32 && self.extra().path() != 0 {
             let path = &*(self.extra().path() as *const Path);
             Point { x: path.position_x as f64, y: path.position_y as f64 }
         } else {
@@ -3360,7 +3786,10 @@ impl Call {
             }
             for i in 0..n {
                 let p = node(path.nodes(), i);
-                copy(p as *const u8, (s.points() + i as u64 * 8) as *mut u8, 8);
+                let q = self.logical_point(point(p));
+                let to = s.points() as usize + i as usize * 8;
+                store(to, 0, mapped_word(q.x));
+                store(to, 1, mapped_word(q.y));
             }
             // GetPath writes the types last even when the guest buffers overlap.
             for i in 0..n {
@@ -3590,6 +4019,23 @@ impl Call {
         if out == 0 {
             return n as i32;
         }
+        if self.gdi() && self.device().dc.mapped_dc != 0
+            && !matches!(op, RECTANGLE | ELLIPSE | ROUND_RECT)
+        {
+            let first = if direct { 0 } else { (*state).path_count };
+            for i in first..n {
+                let p = node(out, i);
+                if !direct && i == first && (*state).phase == 2 && load(p, 2) == PT_MOVE
+                    && matches!(op, LINE_TO | POLYLINE_TO | POLY_BEZIER_TO | ARC_TO | ANGLE_ARC
+                        | POLY_DRAW) && (op != POLY_DRAW || *(s.counts() as *const u8) != 6)
+                {
+                    continue;
+                }
+                let placed = self.device_point(point(p));
+                store(p, 0, mapped_word(placed.x));
+                store(p, 1, mapped_word(placed.y));
+            }
+        }
         if !direct {
             (*state).phase = phase;
             (*state).start_index = if phase == 0 { 0 } else { start };
@@ -3606,7 +4052,10 @@ impl Call {
     }
 
     unsafe fn record_box(&self, out: usize, n: u32) -> u32 {
-        let (l, t, mut r, mut b) = self.corners();
+        let a = self.at_device(self.x, self.y).signed();
+        let z = self.at_device(self.width, self.height).signed();
+        let (l, t) = (a.x.min(z.x) as i64, a.y.min(z.y) as i64);
+        let (mut r, mut b) = (a.x.max(z.x) as i64, a.y.max(z.y) as i64);
         if self.extra().advanced == 0 {
             if l == r || t == b {
                 return 0;
@@ -3615,15 +4064,19 @@ impl Call {
             b -= 1;
         }
         let ellipse = self.operation == ELLIPSE;
-        let round = self.operation == ROUND_RECT && self.src_x != 0 && self.src_y != 0;
+        let corner = self.at_device(self.x.wrapping_add(self.src_x),
+            self.y.wrapping_add(self.src_y)).signed();
+        let dx = if self.gdi() { (corner.x - a.x).abs() as i64 } else { (self.src_x as i64).abs() };
+        let dy = if self.gdi() { (corner.y - a.y).abs() as i64 } else { (self.src_y as i64).abs() };
+        let round = self.operation == ROUND_RECT && dx != 0 && dy != 0;
         let count = if ellipse { 13 } else if round { 16 } else { 4 };
         if out == 0 {
             return count;
         }
         let rx = if ellipse { (r - l) as f64 / 2.0 }
-            else { ((self.src_x as i64).abs().min(r - l) / 2) as f64 };
+            else { (dx.min(r - l) / 2) as f64 };
         let ry = if ellipse { (b - t) as f64 / 2.0 }
-            else { ((self.src_y as i64).abs().min(b - t) / 2) as f64 };
+            else { (dy.min(b - t) / 2) as f64 };
         let quarter = 4.0 * (core::f64::consts::SQRT_2 - 1.0) / 3.0;
         for i in 0..count {
             let j = if self.mode == 2 { count - i - 1 } else { i };
@@ -4556,6 +5009,21 @@ impl Call {
 }
 
 impl Call {
+    // A logical frame is cut before mapping. Locate the cell whose mapped
+    // half-open interval contains the device pixel, including a reversed axis.
+    fn frame_cell(&self, from: i32, to: i32, pixel: i32, across: bool, reversed: bool) -> i32 {
+        if !self.gdi() || self.device().dc.mapped_dc == 0 { return pixel; }
+        let mut lo = from as i64;
+        let mut hi = to as i64;
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            let edge = if across { self.at_device(mid as i32, 0).x }
+                else { self.at_device(0, mid as i32).y };
+            if (mapped_word(edge) <= pixel) != reversed { lo = mid; } else { hi = mid; }
+        }
+        lo as i32
+    }
+
     unsafe fn paint_area(&self, at: u64, room: u64, capacity: u32, query: u32) -> i32 {
         if self.operation == GRADIENT_FILL {
             return self.gradient(at, room, capacity, query);
@@ -4572,32 +5040,52 @@ impl Call {
         if !flood && a == 0 {
             return NEED_AREA;
         }
+        if self.gdi() && self.operation == FRAME_RGN {
+            let dc = &self.device().dc;
+            if dc.world != 0 && (dc.m12 != 0.0 || dc.m21 != 0.0) {
+                return UNSUPPORTED;
+            }
+        }
         let w = self.clip_r().saturating_sub(self.clip_l()).max(0);
         let h = self.clip_b().saturating_sub(self.clip_t()).max(0);
-        let size = if flood { w as u64 * h as u64 * 4 } else { 0 };
-        if size > i32::MAX as u64 {
-            return UNSUPPORTED;
-        }
+        let size = if flood {
+            // A word per queue entry, or two seed words and a visited byte
+            // per pixel plus the initial seed. Bound the product before scaling.
+            let cells = w as u64 * h as u64;
+            if self.gdi() {
+                if cells > ((i32::MAX - 4) / 9) as u64 { return UNSUPPORTED; }
+                cells as u32 * 9 + 4
+            } else {
+                if cells > (i32::MAX / 4) as u64 { return UNSUPPORTED; }
+                cells as u32 * 4
+            }
+        } else { 0 };
         if query != 0 {
             return if query == 1 { size as i32 } else { 0 };
         }
         if self.dest.ready == 0 {
             return NEED_DEST;
         }
-        if size > capacity as u64 {
+        if size > capacity {
             return NEED_ROOM;
         }
         if flood {
+            if self.gdi() {
+                return self.flood_runs(room as *mut u32, w as u32, h as u32);
+            }
             return self.flood(room as *mut u32, w as u32, h as u32);
         }
         let dx = self.width.wrapping_abs();
         let dy = self.height.wrapping_abs();
         let mut p = a + 32;
         while p < region_end(a) {
-            let l = load(p, 0).max(self.clip_l());
-            let t = load(p, 1).max(self.clip_t());
-            let r = load(p, 2).min(self.clip_r());
-            let b = load(p, 3).min(self.clip_b());
+            // regionPieces explicitly calls orderedRect, which coerces both corners.
+            let first = self.device_point(point(p)).signed();
+            let last = self.device_point(point(p + 8)).signed();
+            let l = (first.x.min(last.x) as i32).max(self.clip_l());
+            let t = (first.y.min(last.y) as i32).max(self.clip_t());
+            let r = (first.x.max(last.x) as i32).min(self.clip_r());
+            let b = (first.y.max(last.y) as i32).min(self.clip_b());
             if self.operation == INVERT_RGN {
                 for y in t..b {
                     for x in l..r {
@@ -4609,9 +5097,11 @@ impl Call {
                 }
             } else if self.operation == FRAME_RGN && self.brush != 1 {
                 for y in t..b {
+                    let v = self.frame_cell(load(p, 1), load(p, 3), y, false, first.y > last.y);
                     for x in l..r {
-                        if !shifted(a, x, y, dx, 0) || !shifted(a, x, y, dx.wrapping_neg(), 0)
-                            || !shifted(a, x, y, 0, dy) || !shifted(a, x, y, 0, dy.wrapping_neg())
+                        let u = self.frame_cell(load(p, 0), load(p, 2), x, true, first.x > last.x);
+                        if !shifted(a, u, v, dx, 0) || !shifted(a, u, v, dx.wrapping_neg(), 0)
+                            || !shifted(a, u, v, 0, dy) || !shifted(a, u, v, 0, dy.wrapping_neg())
                         {
                             self.plot(x, y, BRUSH_INK);
                         }
@@ -4626,7 +5116,7 @@ impl Call {
     }
 
     unsafe fn covered(&self, x: i32, y: i32, target: u32) -> bool {
-        let pixel = self.dest.pixel(self.dest.raw(x as i64, y as i64));
+        let pixel = self.read_dest(x, y);
         ((pixel ^ target) & 0xffffff == 0) == (self.mode == 1)
     }
 
@@ -4641,9 +5131,9 @@ impl Call {
             return 0;
         }
         let dst = &self.dest;
-        let color = dst.shape_pixel(self.key);
+        let color = self.resolve(self.key, false);
         let target = if dst.format <= 8 { dst.pixel(dst.nearest(color).0) }
-            else { dst.pixel(dst.pack(color)) };
+            else { self.shown(self.packed(color)) };
         if !self.covered(self.x, self.y, target) {
             return 0;
         }
@@ -4733,9 +5223,9 @@ impl Call {
         }
         if corners == 3 {
             for i in 0..s.ring_count {
-                let a = point(s.vertex_at(3 * i));
-                let b = point(s.vertex_at(3 * i + 1));
-                let c = point(s.vertex_at(3 * i + 2));
+                let a = self.device_point(point(s.vertex_at(3 * i)));
+                let b = self.device_point(point(s.vertex_at(3 * i + 1)));
+                let c = self.device_point(point(s.vertex_at(3 * i + 2)));
                 if (b.x - a.x) * (c.y - a.y) == (c.x - a.x) * (b.y - a.y)
                     && !(a.same(b) && a.same(c))
                 {
@@ -4749,13 +5239,16 @@ impl Call {
         if self.dest.ready == 0 {
             return NEED_DEST;
         }
-        if self.dest.format != MONO {
+        if self.dest.format == MONO {
+            return 1;
+        }
+        for k in 0..self.piece_count() {
             for i in 0..s.ring_count {
                 if self.mode == 2 {
                     self.triangle(s.vertex_at(i * 3), s.vertex_at(i * 3 + 1),
-                        s.vertex_at(i * 3 + 2));
+                        s.vertex_at(i * 3 + 2), k);
                 } else {
-                    self.shade_box(s.vertex_at(i * 2), s.vertex_at(i * 2 + 1));
+                    self.shade_box(s.vertex_at(i * 2), s.vertex_at(i * 2 + 1), k);
                 }
             }
         }
@@ -4783,33 +5276,35 @@ impl Call {
             let byte = if dithered { (five << 3) | (five >> 2) } else { raw >> 8 & 255 };
             pixel |= byte << (i * 8);
         }
-        self.dest.put(x as i64, y as i64, self.dest.pack(pixel));
+        self.dest.put(x as i64, y as i64, self.packed(pixel));
     }
 
-    unsafe fn shade_box(&self, first: usize, second: usize) {
-        let a = point(first);
-        let b = point(second);
+    unsafe fn shade_box(&self, first: usize, second: usize, k: usize) {
+        let a = self.device_point(point(first));
+        let b = self.device_point(point(second));
+        let (l, t, r, end) = self.clip_piece(k);
         let vertical = self.mode == 1;
         let from = if vertical { a.y } else { a.x };
         let to = if vertical { b.y } else { b.x };
-        for y in self.clip_t().max(a.y.min(b.y) as i32)..self.clip_b().min(a.y.max(b.y) as i32) {
-            for x in self.clip_l().max(a.x.min(b.x) as i32)..self.clip_r().min(a.x.max(b.x) as i32) {
+        for y in (t as i32).max(a.y.min(b.y) as i32)..(end as i32).min(a.y.max(b.y) as i32) {
+            for x in (l as i32).max(a.x.min(b.x) as i32)..(r as i32).min(a.x.max(b.x) as i32) {
                 let at = if vertical { y } else { x } as f64;
                 self.shade(x, y, first, second, first, to - at, at - from, 0.0, to - from);
             }
         }
     }
 
-    unsafe fn triangle(&self, first: usize, second: usize, third: usize) {
-        let a = point(first);
-        let b = point(second);
-        let c = point(third);
+    unsafe fn triangle(&self, first: usize, second: usize, third: usize, k: usize) {
+        let a = self.device_point(point(first));
+        let b = self.device_point(point(second));
+        let c = self.device_point(point(third));
+        let (left, top, right, bottom) = self.clip_piece(k);
         let det = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
         if det == 0.0 {
             return;
         }
-        let t = self.clip_t().max(a.y.min(b.y).min(c.y) as i32);
-        let end = self.clip_b().min(a.y.max(b.y).max(c.y) as i32);
+        let t = (top as i32).max(a.y.min(b.y).min(c.y) as i32);
+        let end = (bottom as i32).min(a.y.max(b.y).max(c.y) as i32);
         for y in t..end {
             let mut l = i32::MAX;
             let mut r = i32::MIN;
@@ -4823,7 +5318,7 @@ impl Call {
                 }
                 p = q;
             }
-            for x in self.clip_l().max(l)..self.clip_r().min(r) {
+            for x in (left as i32).max(l)..(right as i32).min(r) {
                 let dx = x as f64 - c.x;
                 let dy = y as f64 - c.y;
                 let u = (b.y - c.y) * dx + (c.x - b.x) * dy;
@@ -4838,4 +5333,1376 @@ impl Shape {
     unsafe fn vertex_at(&self, i: u32) -> usize {
         self.points() as usize + self.ring_size(i) as usize * 16
     }
+}
+
+// GDI commands add the resolved DC bindings. Neither handles nor callbacks enter the raster.
+impl Masks {
+    fn valid_for(&self, format: u32) -> bool {
+        self.custom == 0 || self.custom == 1 && matches!(format, 16 | 32)
+    }
+
+    #[inline(always)]
+    fn channels(&self) -> Channels {
+        Channels(Channel::new(self.red), Channel::new(self.green), Channel::new(self.blue))
+    }
+
+    fn same(&self, b: &Self) -> bool {
+        self.custom == b.custom && (self.custom == 0
+            || self.red == b.red && self.green == b.green && self.blue == b.blue)
+    }
+}
+
+impl Mapping {
+    fn valid(&self) -> bool {
+        self.mapped_dc <= 1 && self.rtl <= self.mapped_dc && self.world <= self.mapped_dc
+            && (self.mapped_dc == 0 || self.window_cx != 0 && self.window_cy != 0
+                && self.viewport_cx != 0 && self.viewport_cy != 0)
+            && (self.world == 0 || self.m11.is_finite() && self.m12.is_finite()
+                && self.m21.is_finite() && self.m22.is_finite() && self.translate_x.is_finite()
+                && self.translate_y.is_finite() && self.determinant() != 0.0)
+    }
+
+    fn determinant(&self) -> f64 {
+        self.m11 as f64 * self.m22 as f64 - self.m12 as f64 * self.m21 as f64
+    }
+
+    fn unit(&self) -> f64 {
+        if self.mapped_dc == 0 {
+            return 1.0;
+        }
+        let x = (self.viewport_cx as f64 / self.window_cx as f64).abs();
+        if self.world == 0 {
+            return x;
+        }
+        let y = self.viewport_cy as f64 / self.window_cy as f64;
+        hypotenuse(self.m11 as f64 * x, self.m12 as f64 * y)
+    }
+
+    // Preserve Number-sized edges for intersection. Page mapping rounds separately
+    // from the world transform. RTL is last on the way out.
+    #[inline(always)]
+    fn map(&self, p: Point, columns: i32, inverse: bool) -> Point {
+        if self.mapped_dc == 0 {
+            return p;
+        }
+        let (mut x, mut y) = (p.x, p.y);
+        if inverse {
+            if self.rtl != 0 { x = columns as f64 - 1.0 - x; }
+        } else if self.world != 0 {
+            x = rounded(self.m11 as f64 * p.x + self.m21 as f64 * p.y + self.translate_x as f64);
+            y = rounded(self.m12 as f64 * p.x + self.m22 as f64 * p.y + self.translate_y as f64);
+        }
+        if inverse {
+            x = Self::page(x, self.viewport_x, self.window_x, self.viewport_cx, self.window_cx);
+            y = Self::page(y, self.viewport_y, self.window_y, self.viewport_cy, self.window_cy);
+        } else {
+            x = Self::page(x, self.window_x, self.viewport_x, self.window_cx, self.viewport_cx);
+            y = Self::page(y, self.window_y, self.viewport_y, self.window_cy, self.viewport_cy);
+            if self.rtl != 0 { x = columns as f64 - 1.0 - x; }
+        }
+        if inverse && self.world != 0 {
+            let a = x - self.translate_x as f64;
+            let b = y - self.translate_y as f64;
+            let det = self.determinant();
+            x = rounded((self.m22 as f64 * a - self.m21 as f64 * b) / det);
+            y = rounded((self.m11 as f64 * b - self.m12 as f64 * a) / det);
+        }
+        Point { x, y }
+    }
+
+    #[inline(always)]
+    fn page(value: f64, from: i32, to: i32, src: i32, dst: i32) -> f64 {
+        rounded((value - from as f64) * dst as f64 / src as f64) + to as f64
+    }
+}
+
+impl Gdi {
+    fn logical(&self) -> usize { address(self.logical_lo, self.logical_hi) as usize }
+    fn info(&self) -> usize { address(self.info_lo, self.info_hi) as usize }
+
+    fn binding(&self, i: usize) -> usize {
+        core::ptr::addr_of!(self.logical_lo) as usize + i * 16
+    }
+
+    fn hits(&self, at: u64, n: u32) -> bool {
+        unsafe {
+            for i in 0..3 {
+                let p = self.binding(i);
+                let len = load(p, 2) as u32;
+                if len != 0 && overlap(at, n, read_unaligned(p as *const u64), len) {
+                    return true;
+                }
+            }
+        }
+        self.mask_bitmap.id != 0 && self.mask_bitmap.hits_data(at, n)
+    }
+
+    unsafe fn entry(&self, source: bool, index: u32, wrap: bool) -> u32 {
+        let n = if source { self.source_pal_count } else { self.logical_count };
+        if n == 0 {
+            return 0;
+        }
+        let at = if source { address(self.source_pal_lo, self.source_pal_hi) as usize }
+            else { self.logical() };
+        let i = if wrap { index % n } else if index < n { index } else { 0 };
+        color_ref(load(at, i as usize) as u32)
+    }
+}
+
+impl Call {
+    fn gdi(&self) -> bool { self.version == GDI_VERSION as u32 }
+
+    fn device(&self) -> &Gdi {
+        unsafe { &*((self as *const Self as usize + VECTOR_WORDS as usize * 4) as *const Gdi) }
+    }
+
+    unsafe fn device_mut(&mut self) -> &mut Gdi {
+        &mut *((self as *mut Self as usize + VECTOR_WORDS as usize * 4) as *mut Gdi)
+    }
+
+    unsafe fn device_bindings(&self, at: u64, room: u64, capacity: u32) -> i32 {
+        let g = self.device();
+        let mask = &g.mask_bitmap;
+        if !g.dc.valid() || !g.source_dc.valid() || g.stock > 1 || g.same_dc > 1
+            || g.cosmetic > 1 || g.tile_indices > 1 || g.tile_masks.custom > 1
+            || !g.dest_masks.valid_for(self.dest.format) || !g.src_masks.valid_for(self.src.format)
+            || g.logical_count > 65535 || g.source_pal_count > 65535
+            || capacity != 0 && !valid(room, capacity)
+        {
+            return BAD_RECORD;
+        }
+        if mask.id == 0 && (mask.bytes != 0 || mask.entries != 0 || mask.matches != 0
+            || mask.ready != 0)
+        {
+            return BAD_RECORD;
+        }
+        if mask.id != 0 {
+            if !matches!(self.operation, MASK_BLT | PLG_BLT) || mask.matches != 0 {
+                return BAD_RECORD;
+            }
+            if mask.depth() != 1 {
+                return 0;
+            }
+            let ok = mask.check(at, true);
+            if ok != 1 {
+                return ok;
+            }
+            if mask.hits_palette(mask.start(), mask.bytes) {
+                return BAD_RECORD;
+            }
+        }
+        for i in 0..5 {
+            let base;
+            let n;
+            if i < 3 {
+                let p = g.binding(i);
+                base = read_unaligned(p as *const u64);
+                n = load(p, 2) as u32;
+                let ready = load(p, 3) as u32;
+                if ready > 1 || base == 0 && (n != 0 || ready != 0) {
+                    return BAD_RECORD;
+                }
+                if base != 0 && ready == 0 {
+                    return if i == 2 { NEED_INFO } else { NEED_PALETTE };
+                }
+            } else if mask.id == 0 {
+                break;
+            } else if i == 3 {
+                base = mask.start();
+                n = mask.bytes;
+            } else {
+                base = mask.palette();
+                n = mask.entries * 4;
+            }
+            if n == 0 {
+                continue;
+            }
+            if !valid(base, n) || overlap(base, n, at, self.command_bytes())
+                || capacity != 0 && overlap(base, n, room, capacity)
+            {
+                return BAD_RECORD;
+            }
+            for j in 0..i.min(3) {
+                let q = g.binding(j);
+                let before = read_unaligned(q as *const u64);
+                let len = load(q, 2) as u32;
+                if len != 0 && overlap(base, n, before, len)
+                    && !(i == 1 && base == before && len == n && !self.palette_op())
+                {
+                    return BAD_RECORD;
+                }
+            }
+        }
+        if g.logical_bytes < g.logical_count * 4 || g.source_pal_bytes < g.source_pal_count * 4 {
+            return NEED_PALETTE;
+        }
+        if mask.id != 0 && mask.ready == 0 { NEED_MASK } else { 1 }
+    }
+
+    fn palette_op(&self) -> bool {
+        matches!(self.operation, SET_TABLE..=REFRESH_TABLE | HALFTONE_PALETTE | LOAD_PALETTE)
+    }
+
+    #[inline(always)]
+    fn device_point(&self, p: Point) -> Point {
+        if self.gdi() { self.device().dc.map(p, self.dest.columns, false) } else { p }
+    }
+
+    #[inline(always)]
+    fn logical_point(&self, p: Point) -> Point {
+        if self.gdi() { self.device().dc.map(p, self.dest.columns, true) } else { p }
+    }
+
+    #[inline(always)]
+    fn at_device(&self, x: i32, y: i32) -> Point {
+        self.device_point(Point { x: x as f64, y: y as f64 })
+    }
+
+    unsafe fn resolve(&self, value: u32, source: bool) -> u32 {
+        let surface = if source { &self.src } else { &self.dest };
+        if self.gdi() && value & 0x01000000 != 0 {
+            self.device().entry(source, value & 65535, false)
+        } else {
+            surface.shape_pixel(value)
+        }
+    }
+
+    unsafe fn packed(&self, pixel: u32) -> u32 {
+        if self.gdi() && self.device().dest_masks.custom != 0 {
+            self.device().dest_masks.channels().pack(pixel)
+        } else {
+            self.dest.pack(pixel)
+        }
+    }
+
+    unsafe fn shown(&self, word: u32) -> u32 {
+        if self.gdi() && self.device().dest_masks.custom != 0 {
+            self.device().dest_masks.channels().unpack(word)
+        } else {
+            self.dest.pixel(word)
+        }
+    }
+
+    unsafe fn read_dest(&self, x: i32, y: i32) -> u32 {
+        self.shown(self.dest.raw(x as i64, y as i64))
+    }
+
+    unsafe fn source_pixel(&self, word: u32) -> u32 {
+        if self.gdi() && self.device().src_masks.custom != 0 {
+            self.device().src_masks.channels().unpack(word)
+        } else {
+            self.src.pixel(word)
+        }
+    }
+
+    unsafe fn source_match(&self, value: u32) -> u32 {
+        let pixel = if self.gdi() { self.resolve(value, true) } else { color_ref(value) };
+        if self.gdi() && self.device().src_masks.custom != 0 {
+            self.device().src_masks.channels().pack(pixel)
+        } else {
+            self.src.pack(pixel)
+        }
+    }
+}
+
+impl Call {
+    unsafe fn destination(&self, at: u64, room: u64, capacity: u32, query: u32) -> i32 {
+        if self.dest.id == 0 {
+            return 0;
+        }
+        let ok = self.dest.check(at, false);
+        if ok != 1 {
+            return ok;
+        }
+        if self.conflict(at, room, capacity, false) {
+            return BAD_RECORD;
+        }
+        if query == 0 && self.dest.ready == 0 { NEED_DEST } else { 1 }
+    }
+
+    // COLORREF and signed scan counts have no spare values for delivery failures.
+    unsafe fn answer(&mut self, value: i32) -> i32 {
+        self.device_mut().value = value;
+        1
+    }
+
+    unsafe fn single(&mut self, at: u64, room: u64, capacity: u32, query: u32) -> i32 {
+        let ok = self.destination(at, room, capacity, query);
+        if ok != 1 {
+            return ok;
+        }
+        if self.operation == SET_PIXEL && !(1..=16).contains(&self.rop) {
+            return BAD_RECORD;
+        }
+        if query != 0 {
+            return 0;
+        }
+        let p = self.at_device(self.x, self.y);
+        // SetPixel coerces before checking the clip. GetPixel tests the mapped
+        // location against the bounds before it takes its integer coordinates.
+        let (x, y) = if self.operation == SET_PIXEL {
+            (mapped_word(p.x), mapped_word(p.y))
+        } else { (p.x as i32, p.y as i32) };
+        let found = if self.operation == NEAREST_COLOR {
+            self.shown(self.packed(self.resolve(self.color, false)))
+        } else if x < 0 || y < 0 || x >= self.dest.columns || y >= self.dest.rows {
+            return self.answer(-1);
+        } else if self.operation == GET_PIXEL {
+            self.read_dest(x, y)
+        } else {
+            if x < self.clip_l() || y < self.clip_t() || x >= self.clip_r()
+                || y >= self.clip_b() || !self.admits(x, y)
+            {
+                return self.answer(-1);
+            }
+            let word = self.exact_word(self.color);
+            if self.rop != 11 {
+                self.mark(x, y, word);
+            }
+            self.shown(word)
+        };
+        self.answer(color_ref(found) as i32)
+    }
+
+    unsafe fn exact_word(&self, value: u32) -> u32 {
+        if self.dest.format <= 8 && value >> 16 == 0x10ff {
+            let index = value & 65535;
+            if index < 1 << self.dest.format { index } else { 0 }
+        } else {
+            self.packed(self.resolve(value, false))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn glyph(&self, index: u32) -> usize {
+        self.shape().points() as usize + index as usize * size_of::<Glyph>()
+    }
+
+    unsafe fn glyphs(&mut self, at: u64, room: u64, capacity: u32, query: u32, open: bool) -> i32 {
+        let g = self.device();
+        let s = self.shape();
+        let paint = self.operation == GLYPHS;
+        if paint && open {
+            // The recording DC acknowledges text without adding outlines.
+            return (query == 0) as i32;
+        }
+        if paint {
+            let ok = self.destination(at, room, capacity, query);
+            if ok != 1 {
+                return ok;
+            }
+        }
+        if g.has_rect > 1 || self.opaque > 1 || g.cell_height < 0 || s.inputs_ready > 1
+            || paint && !(1..=16).contains(&self.rop) || s.ring_count > s.point_count
+            || s.point_count > u32::MAX / GLYPH_BYTES as u32
+        {
+            return BAD_RECORD;
+        }
+        if s.point_count != 0 && (s.inputs_ready == 0
+            || s.points_bytes < s.point_count * GLYPH_BYTES as u32
+            || s.counts_bytes < s.ring_count * 4)
+        {
+            return NEED_SRC;
+        }
+        let mut width = 0i64;
+        for i in 0..s.point_count {
+            let glyph = self.glyph(i);
+            width += if i < s.ring_count { s.ring_size(i) as i32 }
+                else { load(glyph, advance() as usize) } as i64;
+            if !paint {
+                continue;
+            }
+            let base = read_unaligned(glyph as *const u64);
+            let len = load(glyph, coverage_bytes() as usize) as u32;
+            let w = load(glyph, glyph_width() as usize);
+            let h = load(glyph, glyph_height() as usize);
+            let pitch = load(glyph, glyph_pitch() as usize) as u32;
+            let ready = load(glyph, coverage_ready() as usize) as u32;
+            if w < 0 || h < 0 || ready > 1
+                || !self.input_clear(at, room, capacity, base, len)
+                || len != 0 && s.overlaps(base, len)
+            {
+                return BAD_RECORD;
+            }
+            if w == 0 || h == 0 {
+                continue;
+            }
+            let needed = (h - 1) as u64 * pitch as u64 + w as u64;
+            if pitch < w as u32 || needed > u32::MAX as u64 {
+                return BAD_RECORD;
+            }
+            if ready == 0 || needed > len as u64 {
+                return NEED_GLYPH;
+            }
+        }
+        if query != 0 {
+            return 0;
+        }
+        if paint {
+            let update = g.text_align & 1 != 0;
+            let start = if update { self.current() }
+                else { Point { x: self.x as f64, y: self.y as f64 } };
+            let origin = self.device_point(start).signed();
+            let left = origin.x as i64 - match g.text_align & 6 {
+                2 => width, 6 => width >> 1, _ => 0,
+            };
+            let top = origin.y as i64 - match g.text_align & 24 {
+                8 => g.cell_height as i64, 24 => g.ascent as i64, _ => 0,
+            };
+            let a = self.at_device(self.src_x, self.src_y);
+            let b = self.at_device(self.src_width, self.src_height);
+            let flip = g.dc.rtl as f64;
+            let ordered = g.dc.mapped_dc != 0;
+            let l = if ordered { a.x.min(b.x) + flip } else { a.x };
+            let r = if ordered { a.x.max(b.x) + flip } else { b.x };
+            let t = if ordered { a.y.min(b.y) } else { a.y };
+            let bottom = if ordered { a.y.max(b.y) } else { b.y };
+            let narrow = g.has_rect != 0 && g.text_flags & 4 != 0;
+            let boxed = g.has_rect != 0 && g.text_flags & 2 != 0;
+            let ink = self.resolve(self.text, false);
+            let bg = self.resolve(self.background, false);
+            for k in 0..self.piece_count() {
+                let (mut x0, mut y0, mut x1, mut y1) = self.clip_piece(k);
+                // ExtTextOut takes x and y as signed words, but compares the
+                // mapped rectangle with the painter's clip at full precision.
+                if narrow || boxed {
+                    let from_x = l.max(x0 as f64);
+                    let to_x = r.min(x1 as f64);
+                    let from_y = t.max(y0 as f64);
+                    let to_y = bottom.min(y1 as f64);
+                    if from_x < to_x && from_y < to_y {
+                        if boxed {
+                            for y in from_y as i32..to_y as i32 {
+                                for x in from_x as i32..to_x as i32 {
+                                    self.text_pixel(x, y, bg);
+                                }
+                            }
+                        }
+                        if narrow {
+                            x0 = from_x as i64;
+                            x1 = to_x as i64;
+                            y0 = from_y as i64;
+                            y1 = to_y as i64;
+                        }
+                    } else if narrow {
+                        continue;
+                    }
+                }
+                if !boxed && self.opaque != 0 {
+                    for y in y0.max(top)..y1.min(top + g.cell_height as i64) {
+                        for x in x0.max(left)..x1.min(left + width) {
+                            self.text_pixel(x as i32, y as i32, bg);
+                        }
+                    }
+                }
+                let mut pen = left;
+                for i in 0..s.point_count {
+                    let glyph = self.glyph(i);
+                    let x = pen + load(glyph, glyph_left() as usize) as i64;
+                    let y = top + load(glyph, glyph_top() as usize) as i64;
+                    pen += if i < s.ring_count { s.ring_size(i) as i32 }
+                        else { load(glyph, advance() as usize) } as i64;
+                    let w = load(glyph, glyph_width() as usize) as i64;
+                    if w == 0 { continue; }
+                    let h = load(glyph, glyph_height() as usize) as i64;
+                    let pitch = load(glyph, glyph_pitch() as usize) as u32;
+                    let base = read_unaligned(glyph as *const u64) as usize;
+                    for py in y0.max(y)..y1.min(y + h) {
+                        let row = base + (py - y) as usize * pitch as usize;
+                        for px in x0.max(x)..x1.min(x + w) {
+                            let alpha = *((row + (px - x) as usize) as *const u8) as u32;
+                            if alpha != 0 {
+                                let under = self.read_dest(px as i32, py as i32);
+                                let pixel = blend(ink, under, alpha, false) & 0xffffff;
+                                self.text_pixel(px as i32, py as i32, pixel);
+                            }
+                        }
+                    }
+                }
+            }
+            if update {
+                let x = (start.x as i64 + width) as i32;
+                let path = self.extra().path() as *mut Path;
+                if !path.is_null() {
+                    (*path).position_x = x;
+                }
+                self.position(x, start.y as i32);
+            }
+        }
+        self.device_mut().text_width = width as i32;
+        1
+    }
+
+    unsafe fn text_pixel(&self, x: i32, y: i32, pixel: u32) {
+        if self.rop != 11 {
+            let code = self.rop - 1;
+            let p = if code & 3 == code >> 2 { 0 } else { self.packed(pixel) };
+            self.mark(x, y, p);
+        }
+    }
+
+    unsafe fn piece_count(&self) -> usize {
+        if self.masked() { load(self.extra().clip(), 2) as usize } else { 1 }
+    }
+
+    #[inline(always)]
+    unsafe fn clip_piece(&self, i: usize) -> (i64, i64, i64, i64) {
+        let (mut l, mut t, mut r, mut b) =
+            (self.clip_l(), self.clip_t(), self.clip_r(), self.clip_b());
+        if self.masked() {
+            let at = self.extra().clip() + 32 + i * 16;
+            l = l.max(load(at, 0));
+            t = t.max(load(at, 1));
+            r = r.min(load(at, 2));
+            b = b.min(load(at, 3));
+        }
+        (l as i64, t as i64, r as i64, b as i64)
+    }
+}
+
+fn fixed_entry(i: u32) -> u32 {
+    // Keep the six exceptional PALETTEENTRYs in immediates. A switch on
+    // consecutive colours can put a lookup table in the run's linear memory.
+    if (7..=12).contains(&i) {
+        let shift = (i - 7) * 8;
+        let r = (0x80a0_ffa6_c0c0u64 >> shift) as u32 & 255;
+        let g = (0x80a0_fbca_dcc0u64 >> shift) as u32 & 255;
+        let b = (0x80a4_f0f0_c0c0u64 >> shift) as u32 & 255;
+        return r | g << 8 | b << 16;
+    }
+    let bits = if i < 7 { i } else { i - 12 };
+    let level = if i < 7 { 128 } else { 255 };
+    ((bits & 1) | ((bits & 2) << 7) | ((bits & 4) << 14)) * level
+}
+
+fn halftone_entry(i: u32) -> u32 {
+    if i < 8 || i >= 248 {
+        fixed_entry(if i < 8 { i } else { i - 236 })
+    } else if i < 224 {
+        let n = i - 8;
+        ((n / 36) | (n / 6 % 6) << 8 | (n % 6) << 16) * 51
+    } else {
+        ((i - 223) * 255 + 12) / 25 * 0x10101
+    }
+}
+
+fn default_pixel(depth: u32, i: u32) -> u32 {
+    if depth == 1 {
+        i * 0xffffff
+    } else if depth == 4 {
+        color_ref(fixed_entry(if i < 7 { i } else if i == 7 { 12 }
+            else if i == 8 { 7 } else { i + 4 }))
+    } else if i < 10 || i >= 246 {
+        color_ref(fixed_entry(if i < 10 { i } else { i - 236 }))
+    } else {
+        (i & 7) << 21 | (i & 56) << 10 | (i & 192)
+    }
+}
+
+impl Call {
+    unsafe fn palette_call(&mut self, at: u64, room: u64, capacity: u32, query: u32) -> i32 {
+        let op = self.operation;
+        let g = self.device();
+        let v = self.extra();
+        let first = self.x as u32;
+        let wanted = self.width as u32;
+        let table = matches!(op, SET_TABLE | GET_TABLE | REFRESH_TABLE);
+        if table {
+            let ok = self.destination(at, room, capacity, query);
+            if ok != 1 || self.dest.format > 8 {
+                return if ok < 0 { ok } else { 0 };
+            }
+        }
+        let total = if table { self.dest.entries } else if op == SYSTEM_PALETTE { 256 }
+            else { g.logical_count };
+        let n = wanted.min(total.saturating_sub(first));
+        if op == REALIZE_PALETTE {
+            return 0;
+        }
+        if op == LOAD_PALETTE {
+            if g.info() == 0 || g.stock != 0 { return 0; }
+            if g.info_bytes < 4 { return NEED_INFO; }
+            let header = load(g.info(), 0) as u32;
+            let count = header >> 16;
+            let size = count * 4;
+            if count == 0 { return 0; }
+            if g.info_bytes < size + 4 { return NEED_INFO; }
+            if query != 0 { return if query == 2 { size as i32 } else { 0 }; }
+            if g.logical_bytes < size { return NEED_PALETTE; }
+            copy((g.info() + 4) as *const u8, g.logical() as *mut u8, size as usize);
+            self.device_mut().logical_count = count;
+            return self.answer((header & 65535) as i32);
+        }
+        if op == NEAREST_INDEX {
+            if query != 0 {
+                return 0;
+            }
+            let mut best = -1;
+            let mut nearest = i32::MAX;
+            for i in 0..total {
+                let score = distance(load(g.logical(), i as usize) as u32, self.color);
+                if score < nearest {
+                    best = i as i32;
+                    nearest = score;
+                }
+            }
+            return self.answer(best);
+        }
+        if op == RESIZE_PALETTE || op == HALFTONE_PALETTE {
+            let count = if op == HALFTONE_PALETTE { 256 } else { wanted };
+            if g.stock != 0 || count == 0 || count > 1024 {
+                return 0;
+            }
+            if query != 0 {
+                return if query == 2 { count as i32 * 4 } else { 0 };
+            }
+            if g.logical_bytes < count * 4 {
+                return NEED_PALETTE;
+            }
+            if op == HALFTONE_PALETTE {
+                for i in 0..256 {
+                    store(g.logical(), i, halftone_entry(i as u32) as i32);
+                }
+            } else {
+                for i in total..count {
+                    store(g.logical(), i as usize, 0);
+                }
+            }
+            self.device_mut().logical_count = count;
+            return 1;
+        }
+        if matches!(op, GET_TABLE | GET_PALETTE | SYSTEM_PALETTE | DEFAULT_TABLE) {
+            let count = if op == DEFAULT_TABLE {
+                if !matches!(self.width, 1 | 4 | 8) { return 0; }
+                1 << self.width
+            } else { n };
+            if query != 0 {
+                return if query == 2 { count as i32 * 4 } else { 0 };
+            }
+            if v.result() == 0 {
+                return if op == GET_PALETTE { total as i32 } else { 0 };
+            }
+            if v.needs(count * 4) {
+                return NEED_RESULT;
+            }
+            for i in 0..count {
+                let j = first.wrapping_add(i);
+                let value = if op == SYSTEM_PALETTE {
+                    if j < 10 { fixed_entry(j) } else if j >= 246 { fixed_entry(j - 236) }
+                    else { 0 }
+                } else if op == DEFAULT_TABLE {
+                    default_pixel(wanted, i)
+                } else if table {
+                    self.dest.pixel(j) & 0xffffff
+                } else {
+                    load(g.logical(), j as usize) as u32
+                };
+                store(v.result(), i as usize, value as i32);
+            }
+            return if op == SYSTEM_PALETTE { 0 } else { count as i32 };
+        }
+        if g.info() == 0 || !table && g.stock != 0 || op == ANIMATE_PALETTE && first >= total {
+            return 0;
+        }
+        let refresh = op == REFRESH_TABLE;
+        if g.info_bytes < n * if refresh { 2 } else { 4 } {
+            return NEED_INFO;
+        }
+        if query != 0 {
+            return 0;
+        }
+        let target = if table { self.dest.palette() as usize } else { g.logical() };
+        for i in 0..n as usize {
+            let j = first as usize + i;
+            if op == ANIMATE_PALETTE && load(target, j) & 0x01000000 == 0 {
+                continue;
+            }
+            let entry = if refresh {
+                let index = read_unaligned((g.info() + i * 2) as *const u16) as u32;
+                if index < g.logical_count { g.entry(false, index, false) } else { 0 }
+            } else {
+                let word = load(g.info(), i) as u32;
+                if table { word & 0xffffff } else { word }
+            };
+            store(target, j, entry as i32);
+        }
+        if op == ANIMATE_PALETTE { 1 } else { n as i32 }
+    }
+
+    // Parse once on binding. The same palette is usable for stretch, decode and device copy.
+    unsafe fn parse_dib(&mut self, command: u64, room: u64, capacity: u32, query: u32) -> i32 {
+        let g = self.device();
+        let v = self.extra();
+        let at = g.info();
+        if at == 0 || g.usage > 2 {
+            return 0;
+        }
+        if g.info_bytes < 4 {
+            return NEED_INFO;
+        }
+        let size = load(at, 0) as u32;
+        let small = size == 12;
+        if !small && size < 40 {
+            return 0;
+        }
+        if g.info_bytes < size {
+            return NEED_INFO;
+        }
+        let short = |i: usize| read_unaligned((at + i) as *const u16) as u32;
+        let w = if small { short(4) as i32 } else { load(at, 1) };
+        let h = if small { short(6) as i32 } else { load(at, 2) };
+        let planes = short(if small { 8 } else { 12 });
+        let depth = short(if small { 10 } else { 14 });
+        let mode = if small { BI_RGB } else { load(at, 4) };
+        let bytes = if small { 0 } else { load(at, 5) as u32 };
+        let used = if small { 0 } else { load(at, 8) as u32 };
+        let masked = mode == BI_BITFIELDS && matches!(depth, 16 | 32);
+        let rle = matches!((mode, depth), (BI_RLE4, 4) | (BI_RLE8, 8));
+        if self.operation == GET_DIBITS {
+            return self.get_dibits(command, room, capacity, query, size, w, h, depth, planes,
+                mode, masked, rle);
+        }
+        let section = self.operation == SECTION_TABLE;
+        if section && (rle || g.usage == 2 || planes > 1 && planes * depth > 16
+            || masked && g.usage != 0)
+        {
+            return 0;
+        }
+        if rle && h < 0 {
+            return self.failure(query, 87);
+        }
+        if w <= 0 || h == 0 || h == i32::MIN || !matches!(depth, 1 | 4 | 8 | 16 | 24 | 32)
+            || rle && bytes == 0 || !rle && planes == 0 || mode != BI_RGB && !rle && !masked
+        {
+            return 0;
+        }
+        let limit = if depth <= 8 { 1 << depth } else { 0 };
+        let n = if used == 0 || g.usage == 2 { limit } else { used.min(limit) };
+        let stride = if g.usage == 2 { 0 } else if g.usage == 1 { 2 }
+            else if small { 3 } else { 4 };
+        if size as u64 + (n * stride) as u64 > g.info_bytes as u64 || masked && g.info_bytes < 52 {
+            return NEED_INFO;
+        }
+        if section && masked && (load(at, 10) == 0 || load(at, 11) == 0 || load(at, 12) == 0) {
+            return 0;
+        }
+        let entries = if section { limit } else { n };
+        let linked = section && g.usage == 1;
+        let result = entries * 4 + if linked { n * 2 } else { 0 };
+        if query != 0 {
+            return if query == 2 { result as i32 } else { 0 };
+        }
+        if result != 0 && v.needs(result) {
+            return NEED_RESULT;
+        }
+        for i in 0..n {
+            let pos = at + size as usize + (i * stride) as usize;
+            let pixel = if g.usage != 0 {
+                let index = if g.usage == 2 { i } else { read_unaligned(pos as *const u16) as u32 };
+                if linked {
+                    let slot = (entries * 4 + i * 2) as usize;
+                    write_unaligned((v.result() + slot) as *mut u16,
+                        (index % g.logical_count.max(1)) as u16);
+                }
+                g.entry(false, index, true)
+            } else {
+                read_unaligned(pos as *const u16) as u32 | (*((pos + 2) as *const u8) as u32) << 16
+            };
+            store(v.result(), i as usize, pixel as i32);
+        }
+        for i in n..entries {
+            store(v.result(), i as usize, 0);
+        }
+        self.src.columns = w;
+        self.src.rows = h;
+        self.src.format = depth;
+        self.src.entries = entries;
+        let tail = self.device_mut();
+        if section { tail.value = if linked { n as i32 } else { 0 }; }
+        tail.dib_mode = mode;
+        tail.dib_size = bytes;
+        tail.dib_red = if masked { load(at, 10) as u32 } else { 0 };
+        tail.dib_green = if masked { load(at, 11) as u32 } else { 0 };
+        tail.dib_blue = if masked { load(at, 12) as u32 } else { 0 };
+        1
+    }
+
+    // Enumerate the callback arguments in order. The endpoint is excluded and
+    // the initial bias rounds a half-step towards the starting point.
+    unsafe fn line_dda(&self, query: u32) -> i32 {
+        let dx = self.width as i64 - self.x as i64;
+        let dy = self.height as i64 - self.y as i64;
+        let major = dx.abs().max(dy.abs());
+        let minor = dx.abs().min(dy.abs());
+        let bytes = major * 8;
+        if bytes > i32::MAX as i64 { return UNSUPPORTED; }
+        if query != 0 { return if query == 2 { bytes as i32 } else { 0 }; }
+        let v = self.extra();
+        if major != 0 && v.needs(bytes as u32) { return NEED_RESULT; }
+        let mut offset = 0;
+        let mut rem = (major - 1) / 2;
+        for i in 0..major {
+            let x = if dx.abs() >= dy.abs() { i } else { offset };
+            let y = if dx.abs() >= dy.abs() { offset } else { i };
+            store(v.result(), i as usize * 2, (self.x as i64 + x * dx.signum()) as i32);
+            store(v.result(), i as usize * 2 + 1, (self.y as i64 + y * dy.signum()) as i32);
+            rem += minor;
+            if rem >= major {
+                rem -= major;
+                offset += 1;
+            }
+        }
+        1
+    }
+
+    unsafe fn visible_call(&self, query: u32) -> i32 {
+        let v = self.extra();
+        let region = v.area();
+        if region == 0 {
+            return NEED_AREA;
+        }
+        let n = load(region, 2);
+        if self.operation == CLIP_BOX {
+            if query != 0 {
+                return if query == 2 { 16 } else { 0 };
+            }
+            if v.needs(16) {
+                return NEED_RESULT;
+            }
+            let a = self.logical_point(point(region + 16));
+            let b = self.logical_point(point(region + 24));
+            rect(v.result(), mapped_word(a.x.min(b.x)), mapped_word(a.y.min(b.y)),
+                mapped_word(a.x.max(b.x)), mapped_word(a.y.max(b.y)));
+            return n.min(2) + 1;
+        }
+        if query != 0 {
+            return 0;
+        }
+        let a = self.at_device(self.x, self.y);
+        if self.operation == PT_VISIBLE {
+            if a.x < i32::MIN as f64 || a.x >= i32::MAX as f64
+                || a.y < i32::MIN as f64 || a.y >= i32::MAX as f64
+            {
+                return 0;
+            }
+            return contains(region, a.x as i32, a.y as i32) as i32;
+        }
+        let b = self.at_device(self.width, self.height);
+        if a.x != b.x && a.y != b.y {
+            for i in 0..n as usize {
+                let p = region + 32 + i * 16;
+                if (load(p, 0) as f64) < a.x.max(b.x) && load(p, 2) as f64 > a.x.min(b.x)
+                    && (load(p, 1) as f64) < a.y.max(b.y) && load(p, 3) as f64 > a.y.min(b.y)
+                {
+                    return 1;
+                }
+            }
+        }
+        0
+    }
+}
+
+impl Call {
+    fn tile_clear(&self, at: u64, room: u64, capacity: u32, base: u64, n: u32) -> bool {
+        if n == 0 { return true; }
+        self.input_clear(at, room, capacity, base, n) && if self.transfer_call() {
+            self.src.id == 0 || !self.src.hits_data(base, n) && !self.src.hits_cache(base, n)
+        } else { !self.shape().overlaps(base, n) }
+    }
+
+    unsafe fn pattern_check(&self, at: u64, room: u64, capacity: u32) -> i32 {
+        if self.gdi() && self.brush == BITMAP_BRUSH as u32 {
+            return self.check_tile(at, room, capacity, self.color, false);
+        }
+        if self.brush > 2 && !(self.gdi() && self.brush == CHECKER_BRUSH as u32)
+            || self.brush == 2 && self.hatch > 5
+        {
+            return UNSUPPORTED;
+        }
+        if self.gdi() && self.opaque > 1 { BAD_RECORD } else { 1 }
+    }
+
+    #[inline(always)]
+    fn destination_box(&self, ordered: bool) -> (i32, i32, i32, i32) {
+        if !self.gdi() || self.device().dc.mapped_dc == 0 {
+            return (self.x, self.y, self.width, self.height);
+        }
+        let a = self.at_device(self.x, self.y);
+        let b = self.at_device(self.x.wrapping_add(self.width), self.y.wrapping_add(self.height));
+        if ordered {
+            let flip = self.device().dc.rtl as f64;
+            return (mapped_word(a.x.min(b.x) + flip), mapped_word(a.y.min(b.y)),
+                mapped_word((a.x - b.x).abs()), mapped_word((a.y - b.y).abs()));
+        }
+        (mapped_word(a.x), mapped_word(a.y), mapped_word(b.x - a.x), mapped_word(b.y - a.y))
+    }
+
+    #[inline(always)]
+    fn source_box(&self) -> (i32, i32, i32, i32) {
+        if !self.gdi() || self.device().source_dc.mapped_dc == 0 {
+            return (self.src_x, self.src_y, self.src_width, self.src_height);
+        }
+        let dc = &self.device().source_dc;
+        let p = Point { x: self.src_x as f64, y: self.src_y as f64 };
+        let a = dc.map(p, self.src.columns, false);
+        let b = dc.map(Point { x: p.x + self.src_width as f64, y: p.y + self.src_height as f64 },
+            self.src.columns, false);
+        (mapped_word(a.x), mapped_word(a.y), mapped_word(b.x - a.x), mapped_word(b.y - a.y))
+    }
+
+    unsafe fn mask_set(&self, u: i64, v: i64) -> bool {
+        let g = self.device();
+        let mask = &g.mask_bitmap;
+        if mask.id == 0 { return true; }
+        let x = u + g.mask_x as i64;
+        let y = v + g.mask_y as i64;
+        let one = if mask.entries > 1 { mask.pixel(1) } else { 0xffffff };
+        x >= 0 && y >= 0 && x < mask.columns as i64 && y < mask.rows as i64
+            && (mask.pixel(mask.raw(x, y)) ^ one) & 0xffffff == 0
+    }
+
+    unsafe fn picture(&self, at: u64, room: u64, capacity: u32, query: u32) -> i32 {
+        let g = self.device();
+        let src = &self.src;
+        let plg = self.operation == PLG_BLT;
+        if src.id == 0 || plg && g.info() == 0 {
+            return 0;
+        }
+        let ok = self.destination(at, room, capacity, query);
+        if ok != 1 { return ok; }
+        let ok = src.check(at, false);
+        if ok != 1 { return ok; }
+        if self.conflict(at, room, capacity, true) || !plg && src.storage() != 32 {
+            return BAD_RECORD;
+        }
+        if plg && g.info_bytes < 24 {
+            return NEED_INFO;
+        }
+        let (x, y, w, h) = self.destination_box(false);
+        let (sx, sy, sw, sh) = self.source_box();
+        let a = if plg { self.device_point(point(g.info())) }
+            else { Point { x: x as f64, y: y as f64 } };
+        let b = if plg { self.device_point(point(g.info() + 8)) }
+            else { Point { x: a.x + w as f64, y: a.y } };
+        let c = if plg { self.device_point(point(g.info() + 16)) }
+            else { Point { x: a.x, y: a.y + h as f64 } };
+        let ax = b.x - a.x;
+        let ay = b.y - a.y;
+        let bx = c.x - a.x;
+        let by = c.y - a.y;
+        let det = ax * by - ay * bx;
+        if det == 0.0 || plg && (sw == 0 || sh == 0) || !plg && (w <= 0 || h <= 0) {
+            return 0;
+        }
+        if query != 0 { return 0; }
+        if src.ready == 0 { return NEED_SRC; }
+        let bg = if self.dest.format == MONO && src.format != MONO && plg {
+            self.source_pixel(self.source_match(self.src_background))
+        } else { 0 };
+        for k in 0..self.piece_count() {
+            let (l, t, r, bottom) = self.clip_piece(k);
+            let first = t.max(a.y.min(b.y).min(c.y).min(b.y + by) as i64);
+            let last = bottom.min(a.y.max(b.y).max(c.y).max(b.y + by) as i64);
+            let left = l.max(a.x.min(b.x).min(c.x).min(b.x + bx) as i64);
+            let right = r.min(a.x.max(b.x).max(c.x).max(b.x + bx) as i64);
+            for j in first..last {
+                for i in left..right {
+                    let word = if plg {
+                        let dx = i as f64 + 0.5 - a.x;
+                        let dy = j as f64 + 0.5 - a.y;
+                        let across = (dx * by - dy * bx) / det;
+                        let down = (ax * dy - ay * dx) / det;
+                        if across < 0.0 || across >= 1.0 || down < 0.0 || down >= 1.0 {
+                            continue;
+                        }
+                        let u = (across * sw.unsigned_abs() as f64) as i64;
+                        let v = (down * sh.unsigned_abs() as f64) as i64;
+                        let px = sx as i64 + if sw < 0 { -1 - u } else { u };
+                        let py = sy as i64 + if sh < 0 { -1 - v } else { v };
+                        if px < 0 || py < 0 || px >= src.columns as i64 || py >= src.rows as i64
+                            || !self.mask_set(u, v)
+                        {
+                            continue;
+                        }
+                        self.converted_word(self.source_pixel(src.raw(px, py)), bg, false)
+                    } else {
+                        let px = ((i - x as i64) as f64 * src.columns as f64 / w as f64) as i64;
+                        let py = ((j - y as i64) as f64 * src.rows as f64 / h as f64) as i64;
+                        let over = self.source_pixel(src.raw(px, py));
+                        if over >> 24 == 0 { continue; }
+                        let under = self.read_dest(i as i32, j as i32);
+                        self.packed(blend(over, under, over >> 24, false) & 0xffffff)
+                    };
+                    self.dest.put(i, j, word);
+                }
+            }
+        }
+        1
+    }
+}
+
+impl Call {
+    unsafe fn stretch_dib(&mut self, at: u64, room: u64, capacity: u32, measure: bool) -> i32 {
+        const COPY: u32 = 0x00cc0020;
+        let g = self.device();
+        let image = &self.src;
+        let dst = &self.dest;
+        let depth = image.format;
+        let rle = matches!((g.dib_mode, depth), (BI_RLE4, 4) | (BI_RLE8, 8)) && image.rows > 0;
+        if image.id == 0 || image.columns <= 0 || image.rows == 0
+            || !matches!(depth, 1 | 4 | 8 | 16 | 24 | 32)
+            || !(g.dib_mode == BI_RGB || g.dib_mode == BI_BITFIELDS && matches!(depth, 16 | 32)
+                || rle)
+            || self.src_x as i64 + (self.src_width as i64).min(0) < 0
+            || self.src_y as i64 + (self.src_height as i64).min(0) < 0
+        {
+            return 0;
+        }
+        let ok = self.destination(at, room, capacity, measure as u32);
+        if ok != 1 { return ok; }
+        let pitch = if rle { 0 } else { (image.columns as u64 * depth as u64).div_ceil(32) * 4 };
+        if image.rows == i32::MIN || image.bottom_up != 0 || image.matches != 0
+            || pitch > u32::MAX as u64 || image.pitch != 0 && image.pitch as u64 != pitch
+            || self.conflict(at, room, capacity, true)
+            || dst.hits_palette(image.start(), image.bytes)
+            || image.hits_palette(image.start(), image.bytes)
+        {
+            return BAD_RECORD;
+        }
+        if !(1..=4).contains(&self.mode) { return UNSUPPORTED; }
+        let table = self.rop >> 16 & 255;
+        let pattern = table & 15 != table >> 4;
+        if pattern {
+            let ok = self.pattern_check(at, room, capacity);
+            if ok != 1 { return ok; }
+        }
+        let (x, y, w, h) = self.destination_box(false);
+        let height = image.rows.abs();
+        let sw = self.src_width;
+        let sh = self.src_height;
+        let unscaled_copy = self.rop == COPY && sw > 0 && sh > 0 && w == sw && h == sh;
+        let top = if unscaled_copy && image.rows < 0 { self.src_y }
+            else { height.wrapping_sub(self.src_y).wrapping_sub(sh) };
+        let horizontal = Axis::new(x, w, self.src_x, sw, dst.columns, image.columns);
+        let vertical = Axis::new(y, h, top, sh, dst.rows, height);
+        let answer = if unscaled_copy {
+            (self.src_y as i64 + sh as i64).min(height as i64) as i32
+        } else if self.rop == COPY { height } else { image.rows };
+        let mut hidden = false;
+        let mut visible = false;
+        for i in 0..self.piece_count() {
+            let (l, t, r, b) = self.clip_piece(i);
+            if l >= r || t >= b { continue; }
+            if horizontal.from.max(l) < horizontal.to.min(r)
+                && vertical.from.max(t) < vertical.to.min(b)
+            {
+                visible = true;
+            } else {
+                hidden = true;
+            }
+        }
+        if !visible || sw == 0 || sh == 0 {
+            return if measure { 0 } else { self.answer(answer) };
+        }
+        if horizontal.first >= horizontal.past || vertical.first >= vertical.past {
+            return if !measure && hidden && answer > 0 { self.answer(answer) } else { 0 };
+        }
+        let count = image.columns as u64 * height as u64;
+        let alias = overlap(image.start(), image.bytes, dst.start(), dst.bytes);
+        let size = if rle { count * 4 } else if alias { image.bytes as u64 } else { 0 };
+        if size > i32::MAX as u64 { return UNSUPPORTED; }
+        let end = g.dib_offset as u64 + if rle { g.dib_size as u64 } else {
+            (height - 1) as u64 * pitch + (image.columns as u64 * depth as u64).div_ceil(8)
+        };
+        if end > u32::MAX as u64 || rle && g.dib_size != 0 && end < image.bytes as u64 {
+            return BAD_RECORD;
+        }
+        if measure { return size as i32; }
+        if image.ready == 0 || end > image.bytes as u64 { return NEED_SRC; }
+        if size > capacity as u64 { return NEED_ROOM; }
+        if rle {
+            let indices = room as *mut u32;
+            write_bytes(indices, 0, count as usize);
+            Dib::runs(self, image.start(), g.dib_mode, g.dib_offset as u64, 0, height as i64 - 1,
+                0, height as i64, 0, image.columns as i64, 0, 0, indices);
+        }
+        let bits = if alias && !rle {
+            copy(image.start() as *const u8, room as *mut u8, image.bytes as usize);
+            room
+        } else { image.start() };
+        let source = Source { call: self, bits, saved: if rle { room as usize } else { 0 },
+            left: 0, top: 0, width: image.columns as i64 };
+        let mono = dst.format == MONO;
+        let raw_white = if depth <= 8 { image.nearest(0xffffff).0 }
+            else if g.dib_mode == BI_BITFIELDS { g.dib_red | g.dib_green | g.dib_blue }
+            else if depth == 16 { 0x7fff } else { 0xffffff };
+        let own = sw == w && sh == h && sw > 0 && sh > 0 && self.mode != HALFTONE;
+        for k in 0..self.piece_count() {
+            let (l, t, r, b) = self.clip_piece(k);
+            let mut solid = None;
+            for j in vertical.from.max(t)..vertical.to.min(b) {
+                let (y0, y1) = vertical.sample(j);
+                if y0 >= y1 { continue; }
+                for i in horizontal.from.max(l)..horizontal.to.min(r) {
+                    let (x0, x1) = horizontal.sample(i);
+                    if x0 >= x1 || rle && source.raw(x0, y0) == 0 { continue; }
+                    let p = if pattern { self.pattern(i, j, &mut solid, rle) } else { Some(0) };
+                    let d = dst.raw(i, j);
+                    let pixel = source.fold(x0, y0, x1, y1, self.mode);
+                    let word = if rle {
+                        // The RLE reference combines RGB on a temporary 32-bit surface.
+                        let under = self.shown(d);
+                        let rgb = if let Some(ink) = p {
+                            ternary(table, ink, pixel, under)
+                        } else { under };
+                        self.packed(rgb)
+                    } else {
+                        let Some(pat) = p else { continue };
+                        let s = if mono {
+                            if own { (source.raw(x0, y0) == raw_white) as u32 }
+                            else { (pixel == 0xffffff) as u32 }
+                        } else if (table ^ (table >> 2)) & 0x33 != 0 {
+                            self.source_word(pixel)
+                        } else { 0 };
+                        ternary(table, pat, s, d)
+                    };
+                    dst.put(i, j, word);
+                }
+            }
+        }
+        self.answer(answer)
+    }
+}
+
+impl Call {
+    #[inline(always)]
+    fn flood_index(x: i32, y: i32, l: i32, t: i32, stride: u32) -> u32 {
+        (y - t) as u32 * stride + (x - l) as u32
+    }
+
+    #[inline(always)]
+    unsafe fn flood_open(&self, x: i32, y: i32, l: i32, t: i32, stride: u32,
+        seen: *const u8, target: u32) -> bool
+    {
+        x >= l && y >= t && x < self.clip_r() && y < self.clip_b()
+            && *seen.add(Self::flood_index(x, y, l, t, stride) as usize) == 0
+            && self.admits(x, y) && self.covered(x, y, target)
+    }
+
+    // Each newly visited pixel can push at most two seeds. Once a run is marked,
+    // none of its pixels is read again, so it can be painted immediately in JS order.
+    unsafe fn flood_runs(&self, stack: *mut u32, width: u32, height: u32) -> i32 {
+        let start = self.at_device(self.x, self.y).signed();
+        let x = start.x as i32;
+        let y = start.y as i32;
+        let l = self.clip_l();
+        let t = self.clip_t();
+        if x < l || y < t || x >= self.clip_r() || y >= self.clip_b() || !self.admits(x, y) {
+            return 0;
+        }
+        let color = self.resolve(self.key, false);
+        let target = if self.dest.format <= 8 { self.shown(self.dest.nearest(color).0) }
+            else { self.shown(self.packed(color)) };
+        if !self.covered(x, y, target) {
+            return 0;
+        }
+        self.packed(color);
+        let n = (width * height) as usize;
+        let seen = stack.add(2 * n + 1) as *mut u8;
+        write_bytes(seen, 0, n);
+        let stride = width.max(1);
+        *stack = Self::flood_index(x, y, l, t, stride);
+        let mut count = 1;
+        while count != 0 {
+            count -= 1;
+            let seed = *stack.add(count);
+            let col = l + (seed % stride) as i32;
+            let row = t + (seed / stride) as i32;
+            if !self.flood_open(col, row, l, t, stride, seen, target) { continue; }
+            let mut first = col;
+            let mut past = col + 1;
+            while self.flood_open(first - 1, row, l, t, stride, seen, target) { first -= 1; }
+            while self.flood_open(past, row, l, t, stride, seen, target) { past += 1; }
+            let start = Self::flood_index(first, row, l, t, stride);
+            write_bytes(seen.add(start as usize), 1, (past - first) as usize);
+            for side in 0..2 {
+                let next = row - 1 + side * 2;
+                let mut inside = false;
+                for px in first..past {
+                    let now = self.flood_open(px, next, l, t, stride, seen, target);
+                    if now && !inside {
+                        *stack.add(count) = Self::flood_index(px, next, l, t, stride);
+                        count += 1;
+                    }
+                    inside = now;
+                }
+            }
+            if self.brush != 1 {
+                self.span(first, past, row, BRUSH_INK);
+            }
+        }
+        1
+    }
+}
+
+impl Call {
+    unsafe fn dib_pixel(&self, raw: u32) -> u32 {
+        if self.operation == SET_DIBITS && self.device().usage == 2 && self.src.format <= 8 {
+            (raw & 1) * 0xffffff
+        } else {
+            self.src.pixel(raw)
+        }
+    }
+
+    unsafe fn export_color(&self, depth: u32, i: u32) -> u32 {
+        if self.src.format == depth { self.src.pixel(i) } else { default_pixel(depth, i) }
+    }
+
+    // GetDIBits publishes the description even when the requested scans miss the image.
+    // In-place output stages complete rows so no scan can overwrite a later input row.
+    unsafe fn get_dibits(&self, command: u64, room: u64, capacity: u32, query: u32,
+        size: u32, w: i32, h: i32, depth: u32, planes: u32, mode: i32, masked: bool,
+        rle: bool) -> i32
+    {
+        let g = self.device();
+        let s = &self.src;
+        let d = &self.dest;
+        let at = g.info();
+        let small = size == 12;
+        let count = self.height as u32;
+        let start = self.y as u32;
+        let describe = d.id == 0 || count == 0;
+        if s.id == 0 || g.usage > 1 || depth == 0 && !describe {
+            return 0;
+        }
+        let ok = s.check(command, true);
+        if ok != 1 { return ok; }
+        if self.conflict(command, room, capacity, true) || d.entries != 0 || d.matches != 0
+            || self.clipped != 0 || self.masked() || self.no_alpha_flag() > 1
+        {
+            return BAD_RECORD;
+        }
+        if depth == 0 {
+            if query != 0 { return 0; }
+            let bits = s.depth();
+            if small {
+                store(at, 1, (s.columns & 65535) | s.rows << 16);
+                store(at, 2, 1 | (bits << 16) as i32);
+            } else {
+                let pitch = (s.columns as u64 * bits as u64).div_ceil(32) * 4;
+                store(at, 1, s.columns);
+                store(at, 2, s.rows);
+                store(at, 3, 1 | (bits << 16) as i32);
+                store(at, 4, if matches!(bits, 16 | 32) { BI_BITFIELDS } else { BI_RGB });
+                store(at, 5, (pitch * s.rows as u64) as i32);
+                write_bytes((at + 24) as *mut u8, 0, 16);
+            }
+            return 1;
+        }
+        if !matches!(depth, 1 | 4 | 8 | 16 | 24 | 32) || w <= 0 || h == 0 || h == i32::MIN
+            || mode != BI_RGB && !masked && !(rle && describe) || planes == 0 && count != 0
+        {
+            return 0;
+        }
+        let entries = if depth > 8 { 0 } else if s.format == depth { s.entries }
+            else { 1 << depth };
+        let step = if g.usage == 1 { 2 } else if small { 3 } else { 4 };
+        if size as u64 + (entries * step) as u64 > g.info_bytes as u64
+            || masked && g.info_bytes < 52
+        {
+            return NEED_INFO;
+        }
+        let height = h.unsigned_abs();
+        let pitch = (w as u64 * depth as u64).div_ceil(32) * 4;
+        let rows = if describe { 0 } else { count.min(height.saturating_sub(start)) };
+        let bytes = pitch * rows as u64;
+        if bytes > u32::MAX as u64 { return BAD_RECORD; }
+        let alias = rows != 0 && overlap(s.start(), s.bytes, d.start(), d.bytes);
+        let stage = if alias { bytes } else { 0 };
+        let width = w.min(s.columns) as u32;
+        let slots = if depth <= 8 && rows > 0 { width.saturating_mul(rows).clamp(2, 4093) }
+            else { 0 };
+        let required = stage + slots as u64 * 4;
+        if required.max(bytes) > i32::MAX as u64 { return UNSUPPORTED; }
+        if query != 0 {
+            return if query == 2 { bytes as i32 } else { required as i32 };
+        }
+        if (entries != 0 || rows != 0) && s.ready == 0 { return NEED_SRC; }
+        if rows != 0 && (d.ready == 0 || bytes > d.bytes as u64) { return NEED_DEST; }
+        if required > capacity as u64 { return NEED_ROOM; }
+
+        if !small && !rle {
+            store(at, 5, (pitch * height as u64) as i32);
+            store(at, 8, 0);
+        }
+        let own = s.depth() == depth && g.src_masks.custom == 1;
+        let five = s.format == 16 && self.mode == 0;
+        let red = if own { g.src_masks.red } else if depth == 32 { 0xff0000 }
+            else if five { 0x7c00 } else { 0xf800 };
+        let green = if own { g.src_masks.green } else if depth == 32 { 0xff00 }
+            else if five { 0x3e0 } else { 0x7e0 };
+        let blue = if own { g.src_masks.blue } else if depth == 32 { 255 } else { 31 };
+        if masked {
+            store(at, 10, red as i32);
+            store(at, 11, green as i32);
+            store(at, 12, blue as i32);
+        }
+        for i in 0..entries {
+            let dst = at + size as usize + (i * step) as usize;
+            if step == 2 {
+                write_unaligned(dst as *mut u16, i as u16);
+            } else {
+                let p = self.export_color(depth, i);
+                write_unaligned(dst as *mut u16, p as u16);
+                *((dst + 2) as *mut u8) = (p >> 16) as u8;
+                if step == 4 { *((dst + 3) as *mut u8) = (p >> 24) as u8; }
+            }
+        }
+        if rows == 0 { return 1; }
+        let target = if alias { room } else { d.start() } as usize;
+        write_bytes(target as *mut u8, 0, bytes as usize);
+        let cache = (room + stage) as *mut u32;
+        if slots != 0 {
+            write_bytes(cache, 0, slots as usize);
+            *cache = 1;
+        }
+        let channels = Channels(Channel::new(red), Channel::new(green), Channel::new(blue));
+        let whole = depth == 32 && s.storage() == 32 && self.no_alpha_flag() == 0;
+        let mut written = 0;
+        for i in 0..rows {
+            let y = if h < 0 { height - start - rows + i } else { height - start - 1 - i };
+            if y >= s.rows as u32 { continue; }
+            let row = target + i as usize * pitch as usize;
+            for x in 0..width {
+                let pixel = self.source_pixel(s.raw(x as i64, y as i64));
+                let word = if slots != 0 {
+                    let rgb = pixel & 0xffffff;
+                    let slot = cache.add((rgb % slots) as usize);
+                    if *slot & 0xffffff != rgb {
+                        let mut best = 0;
+                        let mut score = i32::MAX;
+                        for j in 0..entries {
+                            let delta = distance(rgb, self.export_color(depth, j));
+                            if delta < score {
+                                best = j;
+                                score = delta;
+                                if score == 0 { break; }
+                            }
+                        }
+                        *slot = best << 24 | rgb;
+                    }
+                    *slot >> 24
+                } else if masked { channels.pack(pixel) }
+                else if depth == 16 {
+                    ((pixel >> 9) & 0x7c00) | ((pixel >> 6) & 0x3e0) | ((pixel >> 3) & 31)
+                } else if whole { pixel } else { pixel & 0xffffff };
+                Surface::write_at(depth, row, x as usize, word);
+            }
+            written += 1;
+        }
+        if alias { copy(target as *const u8, d.start() as *mut u8, bytes as usize); }
+        written
+    }
+
+    fn no_alpha_flag(&self) -> u32 { self.hatch }
 }

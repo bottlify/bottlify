@@ -6,7 +6,8 @@ is the gate's reference.
 
 ## Call boundary
 
-The entry takes device coordinates after DC lookup and mapping. Its references are
+Use [the GDI entry](#resolved-gdi-commands) for logical coordinates and resolved DC
+bindings. The two older owners below take device coordinates. Their references include
 [blit.js](../blit.js), [dib.js](../dib.js), [shapes.js](../shapes.js),
 [regions.js](../../../win32/gdi32/regions.js), [paths.js](../../../win32/gdi32/paths.js)
 and the handlers in [drawing.js](../../../win32/gdi32/drawing.js).
@@ -200,8 +201,8 @@ requested index even past a short table, or takes index zero if it exceeds the d
 For an RGB lookup, a missing entry or absent table means black. A monochrome DDB uses
 its implicit black and white table. An inexact one-bit pen contrasts with the nearest
 bit of the resolved background unless the original COLORREFs match, flags included.
-The DC owner must resolve PALETTEINDEX before submission because the command carries
-the bitmap table only. The raster never reads a logical palette or a DC object.
+For VERSION and VECTOR_VERSION resolve PALETTEINDEX before submission. Only GDI_VERSION
+also binds a logical palette.
 
 The scratch query includes 16 bytes per generated curve vertex and four bytes per
 clipped column for up to 32 scanlines when filling polygons or widening strokes.
@@ -258,7 +259,7 @@ corners in either order. Modes `RGN_AND OR XOR DIFF COPY` have values 1 through 
 | `EQUAL_RGN` | BOOL comparing `area` and `other` |
 | `PT_IN_RGN`, `RECT_IN_RGN` | BOOL for point `x y` or any overlap with the box in `area` |
 | `RGN_BOX` | Kind of `area` and 16 bytes at `result` |
-| `REGION_DATA` | Required size of `area`. Copy only with `result` and sufficient guest `width` bytes |
+| `REGION_DATA` | Size of `area`. Copy only if `result` is set and guest `width` covers that size |
 | `FILL_RGN`, `PAINT_RGN` | Paint `area` with the supplied brush under ROP2 |
 | `FRAME_RGN` | Paint the inner border using absolute `width height` |
 | `INVERT_RGN` | Invert native words in `area` once each |
@@ -433,27 +434,166 @@ outputs, disconnected flood areas, clipped DIB copies and both gradient mesh siz
 The memory64 run puts the arrays, path, regions and pixels above 4 GiB. Keep the raster
 builder's per-part `-Zmerge-functions=disabled` setting when regenerating aliases.
 
+## Resolved GDI commands
+
+Call `createGdiRaster(run)` once. It returns frozen layout numbers in `layout` and the
+wasm functions `draw(word, room, capacity)`, `roomBytes(word)` and `outputBytes(word)`.
+The owner supplies and releases both places. Use aligned u32 word numbers for the
+command and scratch and a byte count for capacity. A zero room is valid with zero
+capacity. Clear `GDI_WORDS` words, set `version = GDI_VERSION` and populate the operation.
+The first `VECTOR_WORDS` words preserve the earlier layouts. The two older versions keep
+their earlier overlap refusals, device coordinates, flood queue and clip restrictions.
+
+The new tail follows [context.js](../context.js), [text.js](../text.js) and gdi32.
+Offsets in Mapping, Masks, Surface and Glyph are relative to each record. Other command
+offsets are absolute. Give `logical`, `source_pal` and `info` the same four suffixes as
+`area`. Supply every address low word first, including unaligned byte addresses. Leave
+unused bindings zero. Keep them disjoint from scratch, command, other arrays and surfaces.
+The same read-only logical palette can serve both DCs. The `ready` flag includes all
+palette words named by a surface. `NEED_MASK`, `NEED_PALETTE`, `NEED_INFO` and
+`NEED_GLYPH` identify additional missing inputs. Supply the bytes and repeat the same
+call. Delivery refusals leave all memory intact. GET_PATH can also return the guest
+error -1 with a last-error update as described above. Report `UNSUPPORTED` at the owner.
+Size queries are read-only. A completed guest failure can publish `last_error`, a header
+or a valid path prefix. Preserve the incoming error word on submission.
+
+### Mapping and drawing
+
+- `dc` and `source_dc` are `MAP_WORDS` each. Zero selects identity. With `mapped_dc=1`,
+  set signed `window_x/y`, `viewport_x/y` and nonzero `window_cx/cy`, `viewport_cx/cy`.
+  `world=1` adds finite, invertible FLOAT `m11 m12 m21 m22 translate_x translate_y`.
+  `rtl=1` mirrors against the bound surface width. Pen width and geometric dashes
+  use horizontal device scale. `cosmetic=1` fixes the width at one device pixel.
+  Supply the brush origin in device units. Current position stays logical. Immediate
+  strokes add their device displacement, paths store device nodes and GET_PATH maps back.
+- `clip` holds normalized effective device RGNDATA. INTERSECT_CLIP and EXCLUDE_CLIP
+  map the logical box. CLIP_BOX, PT_VISIBLE and RECT_VISIBLE read that effective
+  region in `area`. CLIP_BOX writes a logical RECT to `result` and returns complexity.
+  Region painting takes logical RGNDATA. Frame widths are logical. GRADIENT_FILL walks
+  each clip piece in mesh order. FLOOD_FILL uses scanline seeds and a visited byte per
+  cell, reserving 9 times the rectangular clip area plus 4 bytes. An empty clip
+  still reserves the initial word. Areas above floor((INT_MAX - 4) / 9) cells
+  return UNSUPPORTED before multiplying by the per-cell size.
+- LINE_DDA takes `x y end_x end_y` with no DC. It writes consecutive POINTs to
+  `result`, excluding the end, and returns BOOL. Divide outputBytes by eight for count.
+- SET_PIXEL, GET_PIXEL, NEAREST_COLOR, NEAREST_INDEX and STRETCH_DIBITS return 1
+  with their signed or unsigned guest answer in `value`. A rejected operation returning
+  zero leaves `value` alone. SET_PIXEL takes `rop2` and `color`. GET_PIXEL reads through
+  the clip. DIBINDEX preserves a representable index for direct ink. PALETTEINDEX
+  looks up the selected logical palette and falls back to its first entry.
+
+### Transfers
+
+- Set `custom=1` and `red green blue` in `dest_masks`, `src_masks` or `tile_masks`
+  for non-native 16- or 32-bit channel masks. As in masksOf, use ordinary 32, 16 or
+  RGB_565 for native layouts. The tile format applies to both ink bindings.
+  BITMAP_BRUSH and BITMAP_INK also need `tile_bytes tile_ready` and
+  `pen_tile_bytes pen_tile_ready` respectively. The size covers the descriptor.
+  `tile_indices=1` interprets its indexed table as u32 logical palette indices.
+  CHECKER_BRUSH alternates black and white from the origin for the gray invert brush.
+- BIT_BLT and MASK_BLT take a source origin. For a mask bind a one-bit surface at
+  `mask_bitmap` with no match table and set `mask_x mask_y`. Its second color selects
+  the foreground ROP3. Clear or missing pixels use the high byte of ROP4. An absent
+  mask selects the foreground throughout. PLG_BLT takes three POINTs in `info`,
+  signed source extents and an optional mask. DRAW_PICTURE takes straight BGRA in `src`.
+- Use view identity independently of physical overlap. Matching views move rows away
+  from the displacement, saving a row when layouts cross. Matching-view stretches
+  snapshot their source per clip piece. Distinct views can observe earlier writes,
+  including the aligned row reader's reuse of a sampled band. STRETCH_BLT adjusts
+  negative origins and shortens forward AND/OR folds onto one pixel.
+- ALPHA_BLEND takes a packed `blend_function` and `same_dc` for overlap checks.
+  Invalid arguments can set error 87. TRANSPARENT_BLT takes a COLORREF in `key`.
+
+### Ready text
+
+GLYPHS and TEXT_EXTENT bind `point_count` descriptors in `points` with `inputs_ready=1`.
+Each GLYPH_BYTES record has `coverage_lo hi bytes ready` (all prefixed `coverage_`),
+`glyph_width glyph_height glyph_pitch glyph_left glyph_top advance`. Coverage is A8,
+top down. Pitch is bytes. The last row needs only its active bytes. Empty glyphs can
+omit coverage. Supply an optional prefix of signed device advances in `counts`,
+length `ring_count`. TEXT_EXTENT reads descriptors and advances only. Both return 1
+and publish `text_width`. GLYPHS uses `x y text background opaque rop2 cell_height
+ascent text_align text_flags`. With `has_rect=1`, `src_x src_y src_width src_height`
+are the logical RECT endpoints for ETO_OPAQUE and ETO_CLIPPED. Text takes the mapped
+origin as signed words. Transformed edges keep Number precision through ordering,
+the RTL column adjustment and intersection with each device clip piece. Only visible
+spans become pixel indices. An empty run can still fill the requested rectangle.
+Glyph metrics and coverage are already at device scale.
+TA_UPDATECP uses and updates the current position. An open path acknowledges text
+without recording an outline or publishing an advance.
+
+### Palette and DIB calls
+
+Bind raw PALETTEENTRY words in `logical` and `source_pal`, with live counts in
+`logical_count` and `source_pal_count`. Capacity is in bytes. Use `stock=1` for
+read-only stock entries. LOAD_PALETTE reads LOGPALETTE from `info` into `logical`
+and publishes the version in `value` and the count in `logical_count`. The handle
+owner assigns the object number. For ranges, `x` is the first slot and `width` the requested
+count. SET_PALETTE and ANIMATE_PALETTE read `info`. GET_PALETTE and SYSTEM_PALETTE
+write `result`. SYSTEM_PALETTE returns zero even after writing. RESIZE_PALETTE takes
+the new count in `width`. It and HALFTONE_PALETTE publish `logical_count` on success.
+REALIZE_PALETTE returns zero on the true-color display. DEFAULT_TABLE writes the
+default pixel table for depth `width`. SET_TABLE and GET_TABLE use RGBQUADs at
+`info` and `result` respectively against the indexed `dest` palette. REFRESH_TABLE
+takes normalized WORD indices in `info` and updates that same live table.
+
+- PARSE_DIB reads CORE or INFO headers from `info`. Set `usage` to 0 for RGBTRIPLE
+  or RGBQUAD, 1 for WORD indices or 2 for implicit indices. It returns 1, publishing
+  `src.columns rows format entries`, `dib_mode dib_red dib_green dib_blue dib_size`
+  and pixel words in `result`. SECTION_TABLE enforces section rules and pads to full
+  depth. For usage 1 it appends the normalized WORD indices and sets `value` to their
+  count. Use a fresh command for the transfer, binding the table as the source palette.
+- STRETCH_DIBITS uses the tail DIB fields and `dib_offset`, keeping ROP and brush
+  available. Give RLE its exact stream length after the prefix. RLE scratch holds
+  one u32 per image pixel. A top-down positive one-to-one SRCCOPY uses ySrc directly.
+  Other requests count the source box from the bottom. The answer can be negative.
+  A visible uncompressed transfer overlapping its destination snapshots all
+  `src.bytes` in scratch, including any DIB prefix, before its first write.
+- SET_DIBITS uses the earlier DIB fields including `compression`, masks, `start_scan`
+  and `scan_lines`, plus `usage`. Supply only the given scans. Decode, encode, device
+  copy and SET_DIBITS snapshot aliased input. DECODE_DIB and ENCODE_DIB also accept a
+  region clip in surface coordinates. Clipped export preserves the unselected bits.
+- GET_DIBITS takes the bitmap in `src`, the mutable header and table in `info`,
+  first scan in `y`, count in `height` and raw output binding in `dest`. Zero count or
+  absent destination describes the bitmap. Set `no_alpha` to drop the high byte and
+  `mode=1` for a 16-bit DDB. outputBytes gives the bits length. Full strides include
+  zero padding and out-of-bitmap rows. Only rows within the bitmap count. Overlapping
+  output uses scratch for all supplied rows before publishing the bits.
+
+[gdi.itest.js](gdi.itest.js) is a separate differential gate. Regenerate both byte
+images centrally before running it. It compares seeded transfers, ready glyphs,
+mapped geometry, scan exchange, tables, errors and retries with the graphics and
+gdi32 implementations. The memory64 case addresses the command, scratch and bindings
+above 4 GiB and guards the corresponding low bytes. Directed cases include mapped
+ExtTextOutA edges beyond signed LONG, negative viewport extents, RTL, padded rows,
+empty and single-column floods and an overlapping top-down StretchDIBits. The
+long diagonal uses only its visible segment in JS to avoid billions of hidden steps.
+
 ## НЕ НАПИСАНО
 
-- Source-dependent transfers between distinct views with overlapping allocations. BitBlt and
-  equal-size stretches using its row path also reject same-view overlaps without common rows.
-  These return `UNSUPPORTED` before writes. Some JS traversals read overwritten pixels.
-- Integration, HDC and object tables, DC mapping and StretchBlt origin and single-pixel fold
-  adjustments from [context.js](../context.js), Win32 argument checks and error reporting.
-- Discontiguous guest frames and out-of-bounds parent views. Region and path arguments
-  are device coordinates. GetPath inverse mapping, SaveDC stack,
-  meta and system clip ownership, window visibility and handle creation remain outside.
-- Raw DIB header and color-table parsing, StretchDIBits, palette realization, MaskBlt and
-  custom conversion callbacks. Blits still lack DIBINDEX and bitmap brushes. Blits and
-  figures lack custom surface masks. Tile palettes must already contain pixels.
-- Figure DC transforms, logical pen scaling, bounds accumulation, glyph outlines, text
-  and presentation. Curves requiring over 1048576 generated vertices or cubic steps,
-  paths over 1048576 nodes, wider WidenPath reservations and AngleArc with absolute
-  start plus absolute sweep over 1000000 radians return `UNSUPPORTED`. Widen also
-  refuses expanded hulls reaching absolute coordinate 2^27. Trigonometric ties can
-  differ by one pixel from the JS engine. Dashes and miter limits use device units.
-- No region clip on whole-image decode or export. A device copy preflights the
-  rectangular source extent even where the region hides pixels. DIB and shape palette
-  lookups under a multi-piece clip follow raster order. Flood visits in queue order.
-  Exact-match cache eviction order can differ from per-piece or scanline JS traversal.
-  Gradients at eight bits and below share the reference's undithered approximation.
+- Runtime activation, run loss reporting and presentation. HDC, HBITMAP, HPEN,
+  HBRUSH, HRGN, HFONT and HPALETTE ownership, object selection, DC defaults,
+  SaveDC/RestoreDC, bounds accumulation and guest last-error publication belong
+  to the handle adapter. It must retain the selected, meta, visible and system
+  regions, combine them into the effective clip and visit live palette links.
+  LINE_DDA supplies arguments only. Guest callback invocation stays outside.
+- Text decoding, font selection, spacing policy, shaping, rasterizing glyphs, the
+  built-in five-by-seven face and outline construction. Only ready runs enter here.
+- Discontiguous pages, borrowed mappings aliasing at distinct addresses, parent
+  views outside their allocation, file-backed sections, overlapping mask or tile
+  storage and custom callbacks. Brush and pen tiles share channel masks and index
+  interpretation. FrameRgn rejects rotation or shear. Mapped frames assume monotonic
+  axes without signed coordinate wrap.
+- Immediate mapped shapes that need stroke centres or ellipse arithmetic can
+  return UNSUPPORTED at absolute device coordinates of 2^52 or above. The check
+  includes curve bounds and input vertices. It does not apply to GLYPHS, FILL_RECT
+  or FRAME_RECT. The gate checks this refusal before a retry with a smaller scale.
+- Scratch and reported output must fit a positive i32. Curves over 1048576 vertices
+  or cubic steps, paths over 1048576 nodes, wider WidenPath reservations, widened
+  hulls reaching absolute coordinate 2^27 and AngleArc absolute start plus sweep
+  over 1000000 radians are unsupported. Trigonometric ties can differ by one pixel.
+- A device copy preflights the source rectangle even behind region holes. A visible
+  DIB stretch requires the complete image through its last active byte. Shape and DIB
+  palette lookups can follow raster order across multiple clip pieces. Cache eviction
+  can differ at rollover. Indexed gradients share the reference's undithered
+  approximation.

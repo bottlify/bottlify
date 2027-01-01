@@ -56,14 +56,8 @@ export function createVectorRaster(run, capacity = 0, report){
     return openRaster(run, capacity, report, true);
 }
 
-/**
- * @param {Run} run
- * @param {number} capacity
- * @param {((operation: number) => void) | undefined} report
- * @param {boolean} vector
- */
-function openRaster(run, capacity, report, vector){
-    checkSize(capacity);
+/** @param {Run} run */
+function loadRaster(run){
     const kernel = /** @type {Kernel} */ (rustModule(run.memory, RASTER_32, RASTER_64));
     /** @type {Record<string, number>} */
     const layout = {};
@@ -75,6 +69,34 @@ function openRaster(run, capacity, report, vector){
         }
     }
     Object.freeze(layout);
+    // cold: one lookup of the Rust layout for this instance.
+    return { kernel, layout };
+}
+
+/**
+ * Link once per thread. The caller owns the command and scratch places.
+ * @param {Run} run
+ */
+export function createGdiRaster(run){
+    const { kernel, layout } = loadRaster(run);
+    if (!layout.GDI_VERSION)
+    {
+        throw new Error('GDI raster bytes need regeneration');
+    }
+    // cold: hand the owner the actual wasm functions for direct linking.
+    return { layout, draw: kernel.draw, roomBytes: kernel.room_bytes,
+        outputBytes: kernel.output_bytes };
+}
+
+/**
+ * @param {Run} run
+ * @param {number} capacity
+ * @param {((operation: number) => void) | undefined} report
+ * @param {boolean} vector
+ */
+function openRaster(run, capacity, report, vector){
+    checkSize(capacity);
+    const { kernel, layout } = loadRaster(run);
     const size = (vector ? layout.VECTOR_WORDS : layout.WORDS) * 4;
     let at = place(run, size);
     let scratch = 0;

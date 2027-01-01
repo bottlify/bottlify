@@ -63,10 +63,10 @@ export const PARTS = Object.freeze({
         target: 'layers/filesystem/files-rust/files.bytes.js', name: 'FILES' },
     sched: { source: 'layers/kernel/internal/sched-rust/lib.rs',
         target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED' },
-    // Folding equal word offsets into aliases would import a function table.
+    // Keep word offsets distinct and the palette lookup out of shared memory.
     raster: { source: 'layers/graphics/gdi/raster-rust/lib.rs',
         target: 'layers/graphics/gdi/raster-rust/raster.bytes.js', name: 'RASTER',
-        own: ['-Zmerge-functions=disabled'] },
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
 });
 /**
  * `own`: what the compiler is told of it beside; `asks`: the function it imports beside.
