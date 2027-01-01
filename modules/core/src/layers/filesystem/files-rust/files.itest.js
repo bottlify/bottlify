@@ -56,7 +56,7 @@ function handlers(width, dirs){
             stat: ()=>({ exists: exists || (parent && asked++ > 0), isDirectory: true }),
         } };
     const files = createFileFunctions(/** @type {Parameters<typeof createFileFunctions>[0]} */
-        (host));
+        (/** @type {unknown} */ (host)));
     const shell = /** @type {Record<string, { handler: (args: number[]) => number }>} */
         (/** @type {unknown} */ (createShlwapiFunctions(host)));
     const native = createPathFunctions({ guest, kernel32: {
@@ -625,6 +625,7 @@ function shellBuffers({ files, units, js, base, state, k }, combine, a, b, attrs
     const hi = Math.floor(base / FOUR_GIB);
     for (const dest of [OUT, A, B, A + 2])
     {
+        /** @type {string} */
         const label = JSON.stringify([name, a, b, attrs, dest]);
         for (const at of [A, B, OUT])
         {
