@@ -199,6 +199,14 @@ export function createForming(state){
         leftElsewhere.clear();
         rt.translateSoon();
     };
+    /**
+     * Whether something of the translator's comes by a turn of this thread's event loop: a batch
+     * from a translator, a module compiled, a record of the store, the time of a credit spent. A
+     * thread that runs slices on end turns only for it.
+     */
+    const awaitsTurn = ()=>batchesOut() || toPublish.length > 0 || forming !== null || storePending
+        || resumeArmed || resumeWanted || leftElsewhere.size > 0
+        || owed > 0 && candidates.queued > 0 || rt.relinkPending();
     const armResume = ()=>{
         if (!resumeWanted || resumeArmed)
         {
@@ -1008,6 +1016,7 @@ export function createForming(state){
         holding,
         creditNow,
         sendNext,
+        awaitsTurn,
         get resumeWanted(){ return resumeWanted; },
         set resumeWanted(value){ resumeWanted = value; },
         translateNow,

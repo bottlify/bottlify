@@ -3920,3 +3920,14 @@ writable from the start, and StackLimit is its lowest. A program that finds a st
 down while pages are writable (Boehm's collector) finds the right one; one that looks for the guard
 page, or counts what of a stack is given, does not. It stands until a push that touches a guard page
 can be told (A285), and goes with that. *2027-01-01.*
+
+**A384. Temporary: `VirtualAlloc` with no address places a block where it fits best, not lowest.** Windows
+gives the lowest free address that holds it. Here the heap's spans are kept by size and the smallest
+class that has one is taken (`heap.js` `fit`; the lowest only from 256 MiB on), so a small block goes
+into a hole between two reservations, 0x50240000 in a test, while all below is free. What it risks: a
+program that gives an address back and asks for it again is refused (`ERROR_INVALID_ADDRESS`) where
+another thread's block went there meanwhile, as `pages-given-zero.itest.js` met it twice in 21
+runs of one seed; and a protection or a loader that counts on low addresses finds others. To be
+settled: the lowest fit for what `VirtualAlloc` places, the heap's own blocks staying by size, held
+against Wine's kernel32:virtual and against what a take costs once there are thousands of holes.
+*2027-01-01.*

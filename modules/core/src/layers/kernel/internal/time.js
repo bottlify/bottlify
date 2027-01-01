@@ -19,7 +19,7 @@
  */
 
 import { UPTIME_MS, SYSTEM_MS, MACHINE_MS } from '../../../system/guest-time.js';
-import { HOST_MS, readHost } from '../../../system/host-clock.js';
+import { HOST_MS, hostWhole, readHost } from '../../../system/host-clock.js';
 
 /** @typedef {import('../../../system/guest-time.js').ClockReading} ClockReading */
 
@@ -52,6 +52,8 @@ export function createHostClock(virtualNow){
         /** The machine's date, which a sleep and its owner move; null on the virtual clock. */
         date: virtual ? null : ()=>Date.now(),
         now: virtual ? ()=>/** @type {number} */ (virtualNow()) + leapt : machineNow,
+        /** Whole milliseconds of the same clock from some moment, for a wait to be told by. */
+        whole: virtual ? ()=>/** @type {number} */ (virtualNow()) + leapt : hostWhole,
         /** Passes a wait on the virtual clock. @param {number} ms */
         leap(ms){
             leapt += ms;

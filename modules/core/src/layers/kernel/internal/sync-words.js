@@ -638,13 +638,11 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
                     table.occupied = null;
                 }
                 table.first = table.used = table.slots = 0;
-                // One another process still holds keeps the state it had: the host's from
-                // here on, and no word of this process's written again.
+                // The host's from here on, and no word written or read: a process that ends has
+                // made its objects plain (`settle` in `sync.js`), and they have none.
                 for (let at = table.kept; at < table.placed.length; at++)
                 {
-                    const object = table.placed[at];
-                    KINDS[object.kind].take?.(memory.readU32(object.word), object);
-                    object.hostKeeps = true;
+                    table.placed[at].hostKeeps = true;
                 }
                 detached = true;
                 table.placed.length = 0;

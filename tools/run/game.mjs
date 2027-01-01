@@ -106,7 +106,8 @@ import {
     describeOnHomes, describeFootprint,
     describeMappings, describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeAccounts, describeAwaitedAnswers, describeReadSwitches, liveWriteWatch,
+    describeAccounts, describeAwaitedAnswers, describePageWaits, describeReadSwitches,
+    liveWriteWatch,
     parseWriteWatches,
 } from '../lib/run-report.mjs';
 import { describeMadeTwice } from '../lib/made-twice.mjs';
@@ -1129,6 +1130,7 @@ function describeHeld({ held, heldOver }){
 function describeCork(cork, say){
     say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
     say(`  ${describeReadSwitches(cork)}`);
+    say(`  ${describePageWaits(cork)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries`
         + (cork.entryLooks ? ` (${cork.entryLooks.mean.toFixed(2)} slots looked at for one,`
             + ` ${cork.entryLooks.most} at the most)` : '') + `, ${cork.modules} modules`
@@ -1701,6 +1703,10 @@ function describe(result, context, calls, symbols){
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
     say(`  ${describeMachine(result.machine ?? { readings: [], stolen: null })}`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
+    if (result.teardown)
+    {
+        say(`!!! ITS TEARDOWN FAILED, the report is from before it: ${result.teardown} !!!`);
+    }
     say(`  origin storage: ${typeof result.storage === 'object'
         ? `${(result.storage.usage / 1048576).toFixed(1)} MB used of a quota of ${
             (result.storage.quota / 1048576).toFixed(0)} MB` : result.storage ?? 'not measured'}`);

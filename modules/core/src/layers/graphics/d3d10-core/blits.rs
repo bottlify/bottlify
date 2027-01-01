@@ -153,7 +153,7 @@ impl Blits {
             let target = Target { image, from: 0, format: to.1.format, width: side(0),
                 height: side(1), samples: 1, mask: 15, read_only: 0,
                 slice: to.0.volume.then_some(slice),
-                of: Range { texture: to.0.serial, volume: to.0.volume, levels: (to.1.level, 1),
+                of: Range { texture: to.0.serial, memory: to.0.serial, volume: to.0.volume, levels: (to.1.level, 1),
                     layers: (if to.0.volume { slice } else { to.1.layer }, 1) } };
             // A pass of its own: one going on has a viewport that is not this one's.
             frame.close();

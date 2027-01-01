@@ -7,6 +7,7 @@
 //! Textures and what is seen of them: what a GPU keeps a format of Direct3D's in, and the image a
 //! view of either kind is. One a GPU has as it is, and no other yet (`README.md`).
 use crate::frame::Numbers;
+use crate::kin::Kin;
 use crate::making::Can;
 use crate::objects::{Range, Target, View};
 use crate::said::{lacks, Said};
@@ -25,6 +26,8 @@ const DRAWN: u32 = 16;
 /// D3D10_BIND_FLAG.
 const BIND_TARGET: u32 = 0x20;
 const BIND_DEPTH: u32 = 0x40;
+/// What sets the serial of a program's texture apart from the numbers the core's own have.
+pub const OF_PROGRAM: u32 = 1 << 31;
 /// D3D10_RESOURCE_DIMENSION_BUFFER and TEXTURE3D.
 const BUFFER: u32 = 1;
 const VOLUME: u32 = 4;
@@ -35,7 +38,8 @@ const BLOCK: u32 = 4;
 #[derive(Clone, Copy)]
 pub struct Kept {
     pub format: Format,
-    /// The one other format a view of it may be: a typeless one's twin in sRGB.
+    /// The one other format a view of it may be: its twin in sRGB, as of a typeless one and of a
+    /// back buffer.
     pub twin: Format,
     /// The bytes of a texel, or of a block of `edge` a side: the program's, and as they are `held`.
     pub bytes: u32,
@@ -53,6 +57,7 @@ impl Kept {
 }
 
 /// What a texture is, wherever its texels lie.
+#[derive(Clone, Copy)]
 pub struct Shape {
     pub kept: Kept,
     pub size: Size,
@@ -84,6 +89,10 @@ impl Shape {
     pub fn depth(&self, level: u32) -> u32 {
         if self.volume { self.side(level, 2) } else { 1 }
     }
+    /// Whether its texels are the program's bytes, which a GPU copies by way of a buffer.
+    pub fn carried(&self) -> bool {
+        self.samples == 1 && self.kept.made == Made::AsTheyAre && !self.kept.depth()
+    }
     pub fn subresources(&self) -> u32 {
         if self.volume { self.levels } else { self.levels * self.size[2] }
     }
@@ -110,6 +119,7 @@ pub struct Image {
     pub drawn: bool,
     /// The last frame whose commands read it or wrote into it.
     pub touched: u32,
+    pub kin: Kin,
 }
 impl core::ops::Deref for Image {
     type Target = Shape;
@@ -206,7 +216,7 @@ fn of_gpu(format: u32) -> Option<(Format, u32)> {
     })
 }
 
-/// A format in sRGB, or none that has no such twin.
+/// A format's twin: the same in sRGB, or not in it. None where there is no such.
 fn twin(format: Format) -> Format {
     match format {
         Format::Rgba8Unorm => Format::Rgba8UnormSrgb,
@@ -215,6 +225,12 @@ fn twin(format: Format) -> Format {
         Format::Bc2 => Format::Bc2Srgb,
         Format::Bc3 => Format::Bc3Srgb,
         Format::Bc7 => Format::Bc7Srgb,
+        Format::Rgba8UnormSrgb => Format::Rgba8Unorm,
+        Format::Bgra8UnormSrgb => Format::Bgra8Unorm,
+        Format::Bc1Srgb => Format::Bc1,
+        Format::Bc2Srgb => Format::Bc2,
+        Format::Bc3Srgb => Format::Bc3,
+        Format::Bc7Srgb => Format::Bc7,
         _ => Format::None,
     }
 }
@@ -266,7 +282,6 @@ fn wider(format: u32, can: &Can) -> Option<(Format, u32, u32, Made)> {
 /// What a texture is kept in, or none where its blocks would have to be made into texels.
 fn kept(asked: u32, bind: u32, can: &Can) -> Option<Kept> {
     let own = typed(asked, bind & BIND_DEPTH != 0);
-    let twin = |format| if own == asked { Format::None } else { twin(format) };
     if let Some((format, bytes, held, made)) = wider(own, can) {
         return Some(Kept { format, twin: twin(format), bytes, held, edge: 1, made });
     }
@@ -321,13 +336,14 @@ pub fn staged(request: &mut Request, can: &Can) -> Staged {
 pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Numbers,
     said: &mut Said) -> Image
 {
-    let mut bind = 0;
-    let shape = shape(request, |request| {
-        let samples = request.word();
-        bind = request.word();
-        (samples, bind)
-    }, can);
-    let Shape { kept, size, volume, levels, samples, .. } = shape;
+    let shape = shape(request, |request| (request.word(), request.word()), can);
+    let (gpu, drawn) = made(&shape, can, numbers, said);
+    Image { gpu, serial, shape, drawn, touched: 0, kin: Kin::of(serial) }
+}
+
+/// A texture of a shape on the GPU, and whether it can be drawn into.
+pub fn made(shape: &Shape, can: &Can, numbers: &mut Numbers, said: &mut Said) -> (Number, bool) {
+    let Shape { kept, size, volume, levels, samples, bind, .. } = *shape;
     let bound = bind & BIND_TARGET != 0;
     if let (true, Made::Sixteen { signed }) = (bound, kept.made) {
         said.diverge(&format!("a {}16{}norm target is kept in {}, which this GPU filters: what is drawn \
@@ -346,7 +362,7 @@ pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Number
         usage: COPY_SRC | COPY_DST | SAMPLED | if drawn { DRAWN } else { 0 },
         views: if kept.twin == Format::None { &[] } else { core::slice::from_ref(&kept.twin) },
     }));
-    Image { gpu, serial, shape, drawn, touched: 0 }
+    (gpu, drawn)
 }
 
 /// A texture of one sample and one level as large as another, in a format of its own.
@@ -361,7 +377,26 @@ pub fn stand_in(of: &Image, format: Format, numbers: &mut Numbers) -> Image {
     // No number a program's texture has: the GPU's own, below them all.
     Image { gpu, serial: gpu,
         shape: Shape { kept, size, volume: false, levels: 1, samples: 1, ..of.shape },
-        drawn: true, touched: 0 }
+        drawn: true, touched: 0, kin: Kin::default() }
+}
+
+/// Whether a view of a texture as a format is of the texture as it is kept.
+pub fn is_seen(image: &Shape, format: u32, can: &Can) -> bool {
+    let Kept { format: own, twin, .. } = image.kept;
+    image.kept.depth()
+        || kept(format, 0, can).is_some_and(|one| one.format == own || one.format == twin)
+}
+/// A texture's shape kept as another format of its family, or none of texels of that size.
+pub fn recast(image: &Shape, format: u32, can: &Can) -> Option<Shape> {
+    let other = kept(format, image.bind, can)?;
+    // Of two in one the linear is its own, as of any that is typeless: levels are made in that.
+    let (format, twin) = if Format::NAMES[other.format as usize].ends_with("srgb") {
+        (other.twin, other.format)
+    } else {
+        (other.format, other.twin)
+    };
+    (other.bytes == image.kept.bytes && other.edge == image.kept.edge)
+        .then_some(Shape { kept: Kept { format, twin, ..other }, ..*image })
 }
 
 /// What a view's format is of a texture, or the half of a depth it reads.
@@ -440,7 +475,7 @@ pub fn view(number: u32, image: &Image, request: &mut Request, can: &Can, number
         shape,
         multisampled: image.samples > 1,
         stencil: aspect == Aspect::Stencil,
-        of: Range { texture: image.serial, volume: image.volume, levels, layers },
+        of: Range { texture: image.serial, memory: image.kin.memory, volume: image.volume, levels, layers },
     }
 }
 
@@ -473,7 +508,7 @@ pub fn target(number: u32, image: &Image, request: &mut Request, can: &Can, numb
         slice: image.volume.then_some(layer),
         // The byte of B8G8R8X8 no one uses stays as it is.
         mask: if matches!(asked, 88 | 92 | 93) { 7 } else { 15 },
-        of: Range { texture: image.serial, volume: image.volume, levels: (level, 1),
+        of: Range { texture: image.serial, memory: image.kin.memory, volume: image.volume, levels: (level, 1),
             layers: (layer, layers) },
         read_only: flags & 3,
     }, rest))
@@ -512,7 +547,7 @@ pub fn part(image: &Shape, subresource: u32, area: Option<[u32; 6]>) -> Option<P
 
 /// Whether a GPU copies texels of one format as those of another: the same, or its twin.
 pub fn alike(one: Format, other: Format) -> bool {
-    one == other || twin(one) == other || twin(other) == one
+    one == other || twin(one) == other
 }
 
 /// Two parts of one size, a copy's.

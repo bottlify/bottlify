@@ -701,10 +701,12 @@ const SHIPPED = ['--import', new URL('../lib/shipped-form.mjs', import.meta.url)
 /**
  * V8's flags of the pass that names an object's function: nothing inlined into another, and
  * a function optimised after a few hundred calls, not thousands, so that one called once a
- * frame settles in seconds, and in the same tier every run.
+ * frame settles in seconds, and in the same tier every run. An export of a wasm module is compiled
+ * its entry at once: V8's common one makes 60 bytes a call for the first thousand calls.
  */
 const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-count-for-maglev=100',
-    '--invocation-count-for-turbofan=400', '--invocation-count-for-osr=100'];
+    '--invocation-count-for-turbofan=400', '--invocation-count-for-osr=100',
+    '--no-wasm-generic-wrapper'];
 
 /**
  * One pass of a scenario, in a node of its own: each thread's windows.

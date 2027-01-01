@@ -54,6 +54,7 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
+| `kin.rs` | a typeless texture seen in several formats: a texture each, and which has what was last written |
 | `depths.rs` | a program's bytes into a depth texture, drawn into it, and out of one by a compute stage |
 | `objects.rs` | each object read from its description |
 | `textures.rs` | what a GPU keeps a format in, a texture's part that is written, and the image a view is |
@@ -83,8 +84,8 @@ or wholly the other way:
 - a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
   between two textures whose texels are kept in other ways;
-- a typeless texture seen as another format than it is kept in, but for its twin in sRGB; a
-  volume of blocks;
+- a typeless texture of many samples, or kept as wider texels, seen in a second format; a volume of
+  blocks;
 - a copy between textures of other samples, or between a depth texture and another; of a buffer's
   constants out of what only the GPU has, and one that begins or ends inside a word;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.
@@ -119,6 +120,7 @@ GPU that does nothing. What it has not is left out and counted: a line in the jo
 first met, and all of them in the report's `d3d10Lacks`, with how many times, in which frames and
 the numbers of the first. Frames are slower by it. It reads zeros for what the program maps, so
 what hangs on those bytes alone it does not see.
+A new word the core stops with needs a program in `census-words.itest.js`, which is red without it.
 
 ## The gate
 

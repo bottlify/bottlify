@@ -895,10 +895,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [volatileNow]     The pages left to the interpreter now.
  * @property {number} [storesKept]      Stores into code that changed no byte a region on the page
  *     was formed from, and dropped none.
- * @property {number} [codePageCopies]  Pages whose bytes are kept to judge a later store into
- *     none of their regions by: pages code was on when a store came.
  * @property {{ regions: number, sources: number, summaries: number, entries: number,
- *     queue: number, codePages: number, total: number }} [stateBytes]
+ *     queue: number, total: number }} [stateBytes]
  *     Estimated live translation state by kind, where the engine measures it.
  * @property {number} [dropped]        Regions dropped at publication because a page moved.
  * @property {number} [queued]         Candidates noted and not yet formed.
@@ -1112,6 +1110,8 @@ export function engineContractProblem(engineModule, url){
  *     `interpretedBy`, what the interpreter runs is counted by why it is not translated, and told
  *     every so often.
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
+ * @property {() => boolean} [awaitsTurn]  Whether something it waits for comes by a turn of this
+ *     thread's event loop. Without it every turn may bring something.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
  * @property {(took: Float64Array, ran: number, interpreted: number, crossings: number,

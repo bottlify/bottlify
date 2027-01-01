@@ -199,16 +199,27 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
         return any;
     };
 
+    /** What waits on shelves, in bytes: asked as room is, so nothing is made. */
+    const freeBytes = ()=>{
+        let bytes = 0;
+        for (let row = nextRow(rows); row < end(); row = nextRow(row + ROW_BYTES))
+        {
+            bytes += (memory.readU32(row + STATE) & LIVE) !== 0 ? 0 : memory.readU32(row + ROOM);
+        }
+        return bytes;
+    };
+    /** The rows by what the guest has of them. */
     const held = ()=>{
-        const sums = { live: 0, onShelves: 0, bytesOnShelves: 0 };
+        let live = 0;
+        let onShelves = 0;
         for (let row = nextRow(rows); row < end(); row = nextRow(row + ROW_BYTES))
         {
             const isLive = (memory.readU32(row + STATE) & LIVE) !== 0;
-            sums.live += isLive ? 1 : 0;
-            sums.onShelves += isLive ? 0 : 1;
-            sums.bytesOnShelves += isLive ? 0 : memory.readU32(row + ROOM);
+            live += isLive ? 1 : 0;
+            onShelves += isLive ? 0 : 1;
         }
-        return sums;
+        // cold: for a report
+        return { live, onShelves, bytesOnShelves: freeBytes() };
     };
 
     return {
@@ -328,7 +339,7 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
         },
 
         /** What waits on shelves, in bytes: no less the program's to have than the arena's room. */
-        freeBytes: ()=>held().bytesOnShelves,
+        freeBytes,
 
         diagnostics: ()=>({ ...held(), ...counts }),
     };

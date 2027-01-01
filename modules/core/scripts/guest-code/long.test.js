@@ -410,6 +410,8 @@ const HELD_ELSEWHERE = Object.freeze({
     'layers/win32/kernel32/sync-guest.js': 'the handle table laid out: '
         + 'kernel32/sync-guest.test.js',
     // And a file's row it names.
+    'layers/win32/kernel32/port-guest.js': 'the table and a row laid out: '
+        + 'kernel32/port-guest.itest.js',
     'layers/win32/kernel32/file-guest.js': 'the table and its rows laid out: '
         + 'kernel32/file-guest.test.js',
     // The rows of blocks and a heap's shelves, and the slabs of its cells.
