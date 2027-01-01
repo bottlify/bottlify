@@ -42,7 +42,9 @@ impl From<crate::bytecode::Error> for Error {
     }
 }
 
-struct Text<'a> {
+const LOW: usize = crate::stages::LOW;
+
+pub struct Text<'a> {
     data: &'a mut [u8],
     len: usize,
 }
@@ -192,6 +194,8 @@ struct Info {
     bumps: usize,
     highest: usize,
     dynamic: bool,
+    // Whether it reads registers past the hardware's: they are a block of their own (`high`).
+    beyond: bool,
     links: [Link; 16],
     linked: usize,
     opcodes: [u32; 4],
@@ -231,6 +235,7 @@ impl Info {
             bumps: 0,
             highest: 0,
             dynamic: false,
+            beyond: false,
             links: [Link::default(); 16],
             linked: 0,
             opcodes: [0; 4],
@@ -460,9 +465,10 @@ impl Info {
                     return Err(Error::Operand);
                 }
                 self.dynamic = true;
-                // Relative reads are legal in either mode and see zeros
-                // beyond the hardware bank until SWVP is enabled.
-                self.highest = if p { self.registers() } else { crate::stages::vertex_limit() };
+                // Relative reads are legal in either mode and see zeros beyond the hardware bank
+                // until SWVP is enabled, and there past what was ever written (`loadC`).
+                self.highest = self.highest.max(if p { self.registers() } else { LOW });
+                self.beyond |= !p && crate::stages::vertex_limit() > LOW;
             }
             match kind(s) {
                 0 if index < 32 => self.temp |= 1 << index,
@@ -474,8 +480,10 @@ impl Info {
                     }
                     self.software_only |= index >= 256 && !relative(s);
                     for k in index..end {
-                        if !self.definitions[k] {
+                        if !self.definitions[k] && k < LOW {
                             self.highest = self.highest.max(k + 1);
+                        } else if !self.definitions[k] && !p {
+                            self.beyond = true;
                         }
                     }
                 }
@@ -599,6 +607,7 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
             }
         }
         2 if info.definitions[n] => write!(text, "def{n}()")?,
+        2 if n >= LOW => write!(text, "highC({n})")?,
         2 => write!(text, "bank.c[{n}]")?,
         3 => write!(text, "arg.t{n}")?,
         17 if n == 0 => text.write_str("vec4f(arg.pos.xy-vec2f(0.5),0.0,1.0)")?,
@@ -734,6 +743,14 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             binding + 1
         )?;
     }
+    if info.beyond {
+        // Zero past what the program ever wrote, and wherever the hardware processes vertices:
+        // the draw says where they end (`vertex_constants`).
+        writeln!(t, "struct High {{ c:array<vec4f,{}>, }}", crate::stages::vertex_limit() - LOW)?;
+        writeln!(t, "@group({}) @binding(1) var<uniform> high:High;", if post { 2 } else { 0 })?;
+        writeln!(t, "fn highC(n:i32)->vec4f{{if(n<i32(bank.c[{}].w)){{return high.c[n-{LOW}];}}\nreturn vec4f(0.0);}}",
+            info.highest + 1)?;
+    }
     if info.dynamic {
         t.write_str("fn loadC(n:i32)->vec4f{\n")?;
         for (i, &defined) in info.definitions[..info.registers()].iter().enumerate() {
@@ -741,11 +758,10 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
                 writeln!(t, "if(n=={i}){{return def{i}();}}")?;
             }
         }
-        writeln!(
-            t,
-            "if(n<0||n>={}){{return vec4f(0.0);}}return bank.c[n];}}",
-            info.highest
-        )?;
+        let highest = info.highest;
+        // Past them the hardware reads zero, and a bank of its own has the rest.
+        let past = if info.beyond { "highC(n)" } else { "vec4f(0.0)" };
+        writeln!(t, "if(n>={highest}){{return {past};}}if(n<0){{return vec4f(0.0);}}return bank.c[n];}}")?;
     }
     t.write_str("struct Inputs {\n")?;
     if p {
@@ -817,11 +833,6 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     if !p {
         t.write_str("/*clip @location(12) clip0:vec4f, @location(13) clip1:vec2f, */\n")?;
     }
-    // An explicit oDepth supersedes the rasterizer's depth and its bias.
-    let can_bias = p && !info.links[..info.linked].iter().any(|l| l.location == DEPTH);
-    if can_bias {
-        t.write_str("/*bias @builtin(frag_depth) depth:f32, */\n")?;
-    }
     for l in &info.links[..info.linked] {
         let (k, n) = (l.kind, l.index);
         match l.location {
@@ -842,9 +853,6 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
         t.write_str("@vertex fn vs_main")?;
     }
     t.write_str("(arg:Inputs)->ResultData{\nvar result:ResultData;\n")?;
-    if can_bias {
-        t.write_str("/*bias result.depth=biasedDepth(arg.pos.z); */\n")?;
-    }
     for n in 0..32 {
         if info.temp & (1 << n) != 0 {
             writeln!(t, "var r{n}:vec4f;")?;
@@ -958,12 +966,14 @@ fn footer(t: &mut Text, info: &Info) -> Result {
         t.write_str("/*clip clipFragment(arg.clip0, arg.clip1); */\n")?;
     }
     if info.version.pixel && info.color_out & 1 != 0 {
+        // Only in the pipelines of a draw that tests it: a shader that may discard has a tiled GPU
+        // shade what is hidden too, and any GPU test depth after it.
         writeln!(
             t,
-            "let alpha=bank.c[{}];let opacity=saturate(o8_0.a);",
+            "/*tested let alpha=bank.c[{}];let opacity=saturate(o8_0.a);",
             info.highest
         )?;
-        t.write_str("if(alpha.x!=8.0){let a=opacity;let b=alpha.y;let ok=array<bool,8>(false,(a < b),(a == b),(a <= b),(a > b),(a != b),(a >= b),true);if(!ok[u32(alpha.x)-1u]){discard;}}\n")?;
+        t.write_str("if(alpha.x!=8.0){let a=opacity;let b=alpha.y;let ok=array<bool,8>(false,(a < b),(a == b),(a <= b),(a > b),(a != b),(a >= b),true);if(!ok[u32(alpha.x)-1u]){discard;}} */\n")?;
     }
     if info.version.pixel {
         if info.fog && info.color_out & 1 != 0 {
@@ -1801,7 +1811,8 @@ fn translate(
     }
     footer(t, &info)?;
     if decl.is_none() {
-        meta[42] = info.ints as u32 | ((info.bools as u32) << 8) | ((info.bumps as u32) << 12);
+        meta[42] = info.ints as u32 | ((info.bools as u32) << 8) | ((info.bumps as u32) << 12)
+            | if info.beyond { crate::stages::HIGH_READ as u32 } else { 0 };
     }
     meta[0] = info.highest as u32;
     meta[1] = info.samples as u32;
@@ -1952,30 +1963,43 @@ fn typed_chain(t: &mut Text, count: u32, kinds: u32, raw: u32) -> fmt::Result {
     t.write_str("    return tex;
 }
 @fragment fn shadeTyped(v: MixedOut) -> PixelResult {
-    let z = fixedDepth(v.position.z);
-    return fixedResult(z,combineMany(v,typedSamples(v)));
+    return fixedResult(combineMany(v,typedSamples(v)));
 }
 @fragment fn post_shadeTyped(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,typedSamples(v)));
+    return fixedResult(combineMany(v,typedSamples(v)));
 }
 ")
 }
 
+// The fixed stages' text an entry of theirs reaches, its name in `token_input` and `bytes` long:
+// with a chain of them for `level` 1, and with more than two reads for 2, which `reads` types as
+// the draw's `second_stage` does where they are not all of two dimensions. In `wgsl`: how long.
 #[no_mangle]
-pub unsafe extern "C" fn compile_chain(flags: u32) -> i32 {
-    let count = flags & 15;
-    let kinds = (flags >> 5) & 0xffff;
-    let raw = flags >> 21;
-    if !(1..=8).contains(&count) || kinds == 0 || kinds >> (2 * count) != 0 || raw >> count != 0
-        || (0..count).any(|i| raw & (1 << i) != 0 && (kinds >> (2 * i)) & 3 != 3)
+pub unsafe extern "C" fn compile_fixed(level: u32, reads: u32, shape: u32, bytes: usize) -> i32 {
+    let (count, kinds, raw) = (reads & 15, reads >> 5 & 0xffff, reads >> 21);
+    let name = core::slice::from_raw_parts(addr_of!(INPUT).cast::<u8>(), bytes.min(64));
+    let (Ok(entry), Some(shape)) = (core::str::from_utf8(name), crate::combiner::shape(shape)) else {
+        return crate::INVALID;
+    };
+    if kinds | raw != 0 && (!(1..=8).contains(&count) || kinds >> (2 * count) != 0 || raw >> count != 0
+        || (0..count).any(|i| raw & (1 << i) != 0 && (kinds >> (2 * i)) & 3 != 3))
     {
         return crate::INVALID;
     }
-    let mut t = Text { data: &mut *addr_of_mut!(OUTPUT), len: 0 };
-    match typed_chain(&mut t, count, kinds, raw) {
-        Ok(()) => t.len as i32,
+    // All of it is put together in one half, and what is reached goes to the other.
+    let (data, whole) = (*addr_of_mut!(OUTPUT)).split_at_mut(BYTES / 2);
+    let mut all = Text { data: whole, len: 0 };
+    let mut out = Text { data, len: 0 };
+    let made = crate::reached::sections(&mut all, crate::SHADER, level)
+        .and_then(|()| if kinds == 0 { Ok(()) } else { typed_chain(&mut all, count, kinds, raw) })
+        .and_then(|()| crate::combiner::text(&mut all, &shape))
+        .and_then(|()| {
+            let whole = core::str::from_utf8(&all.data[..all.len]).map_err(|_| fmt::Error)?;
+            crate::reached::write(&mut out, whole, entry)
+        });
+    match made {
+        Ok(()) => out.len as i32,
         Err(_) => crate::FULL,
     }
 }

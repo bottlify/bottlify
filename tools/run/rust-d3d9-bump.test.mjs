@@ -71,8 +71,9 @@ for (const layout of ['FVF', 'declaration'])
             tss(1, 1, 1), tss(0, 1, 4), uv);
         assert.equal(p.stats.draws, 4);
         assert.equal(p.stats.textureGroups, 2);
-        assert.equal(p.stats.pipelineCreates, 2);
-        assert.deepEqual(descriptors.map(d=>d.fragment.entryPoint), ['shade2d', 'shadePair']);
+        // One for each way the stages shade a pixel.
+        assert.deepEqual(descriptors.map(d=>d.fragment.entryPoint),
+            ['shade2d', 'shadePair', 'shadePair']);
         const attrs = descriptors[1].vertex.buffers[0].attributes;
         assert.equal(attrs.find((/** @type {any} */ a)=>a.shaderLocation === 4).offset, 12);
         assert.equal(attrs.find((/** @type {any} */ a)=>a.shaderLocation === 5).offset, 20);

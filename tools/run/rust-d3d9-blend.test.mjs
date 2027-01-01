@@ -31,7 +31,7 @@ function run(...calls){
     gpu.draw = (/** @type {any[]} */ ...args)=>{
         const buffer = core.memory.buffer;
         const values = new Uint32Array(buffer, core.input() + args[6], start+56);
-        const bindings = new Uint32Array(buffer, args[19], 112);
+        const bindings = new Uint32Array(buffer, args[20], 112);
         draws.push(
             { bank: values.slice(), ids: bindings.slice(5, 13), bits: bindings.slice(25, 33) });
     };

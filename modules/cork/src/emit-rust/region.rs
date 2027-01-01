@@ -3876,7 +3876,9 @@ impl<'a> Emitter<'a> {
             reach = reach.max(stream.high - stream.low);
         }
         let own = self.streams.turns;
-        let room = if self.cfg.flat { self.cfg.ram_size as i64 / 4 } else { 0x10000 };
+        // Flat, a megabyte: as many turns as a window ever clears at strides to 16 bytes, and
+        // little enough that it is seldom wider than what the run holds, or past its end.
+        let room = if self.cfg.flat { (self.cfg.ram_size as i64 / 4).min(1 << 20) } else { 0x10000 };
         let many = if ranged { own.max((1 << 16).min((room - reach) / widest.max(1))) }
             else { own };
         self.loops += 1;

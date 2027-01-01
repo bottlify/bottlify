@@ -37,6 +37,8 @@ pub struct Bindings {
     pub fvf: u32,
     pub second_stage: u32,
     pub fog: u32,
+    // What the fixed stages' pixels are shaded by (`combiner::number`), 0 for none.
+    pub shape: u32,
 }
 impl Bindings {
     pub const NEW: Self = Self {
@@ -67,6 +69,7 @@ impl Bindings {
         fvf: 0,
         second_stage: 0,
         fog: 0,
+        shape: 0,
     };
     pub fn texture(&mut self, stage: u32, texture: u32) -> Checked<()> {
         let slot = sampler_slot(stage)?;

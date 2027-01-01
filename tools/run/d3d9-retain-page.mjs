@@ -16,8 +16,7 @@ import { recordedDirect3D, playedAtOnce,
     playedDirect3D } from '../../modules/core/src/layers/graphics/remote/direct3d.js';
 import { playRust } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 import { retained } from './d3d9-retain-scenes.mjs';
-/** @param {any} batchSubmits */
-export async function run(batchSubmits){
+export async function run(){
     const adapter = await navigator.gpu.requestAdapter();
     const gpu = await adapter.requestDevice({ requiredLimits: gpuLimitsOf(adapter) });
     const module = await WebAssembly.compile(await (await fetch('/d3d9.wasm')).arrayBuffer());
@@ -40,7 +39,7 @@ export async function run(batchSubmits){
     /** @param {any} d @param {number} w @param {number} h @param {any} settings */
     const make =
         (d, w, h, settings)=>
-            (probe = createProbeSync(d, module, w, h, { ...settings, batchSubmits }));
+            (probe = createProbeSync(d, module, w, h, settings));
     const stats = [];
     for (const remote of [false, true])
     {
@@ -95,7 +94,7 @@ export async function run(batchSubmits){
             stats.push({ remote, rust, waits, ...rust?{ ...probe.stats }:{} });
             if (rust)
             {
-                remote ? played.root.closeRust() : direct.closeAll();
+                remote ? played.root.close() : direct.closeAll();
             }
         }
     }

@@ -45,7 +45,7 @@ function setup(t){
         createRenderPipeline(desc){
             pipelines.push(desc);
             return gpu.device.createRenderPipeline(desc);
-        } }, wasm, edge, edge);
+        } }, wasm, edge, edge, { modules: 64 });
     t.after(()=>rust.destroy());
     /** @param {any} bytes @param {any} ids @param {any} calls */
     const replay = (bytes, ids, calls)=>{
@@ -59,14 +59,17 @@ function setup(t){
 test('INTZ flags require a real depth slot and distinguish all eight reads', ()=>{
     const imports = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>{}]));
     const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu: imports }).exports);
+    const compile = (/** @type {number} */ flags)=>core.compile_fixed(2, flags, 0,
+        new TextEncoder().encodeInto('shadeTyped',
+            new Uint8Array(core.memory.buffer, core.token_input(), 64)).written);
     for (const flags of [1 | (1 << 21), 1 | (1 << 21) | 32, 1 | (1 << 21) | 64,
         1 | (2 << 21) | 96, 8 | (0xffff << 5) | (1 << 29), -1])
     {
-        assert.ok(core.compile_chain(flags) < 0);
+        assert.ok(compile(flags) < 0);
     }
     for (let mask = 0; mask <= 255; ++mask)
     {
-        const length = core.compile_chain(8 | (0xffff<<5) | (mask<<21));
+        const length = compile(8 | (0xffff<<5) | (mask<<21));
         assert.ok(length > 0);
         const code =
             new TextDecoder().decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));

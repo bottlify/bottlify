@@ -4,18 +4,15 @@
  * See LICENSE for details
  */
 
-/** node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] */
-import { build } from 'esbuild';
+/** node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] */
+import { bundlePage } from '../lib/bundle-page.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 
-const batchSubmits = process.argv.includes('--batch-submits');
-const run = "import('/compare.js').then(m=>m.run(" + batchSubmits + '))';
-const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
-    entryPoints: [fileURLToPath(new URL('./d3d9-clip-page.mjs', import.meta.url))] });
+const run = "import('/compare.js').then(m=>m.run())";
+const bundle = await bundlePage(new URL('./d3d9-clip-page.mjs', import.meta.url));
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
 /** @type {Map<string, any[]>} */
@@ -83,7 +80,7 @@ let browser, /** @type {any} */ cdp;
 async function chrome(url){
     browser =
         await launchWithGpu(
-            { headed: false, hardware: true,
+            { headed: false, hardware: !process.argv.includes('--software'),
                 extraFlags: ['--mute-audio', '--disable-background-networking'] });
     cdp = new CdpEndpoint(browser.browserWs);
     await cdp.open();
@@ -106,7 +103,7 @@ async function chrome(url){
     {
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     }
-    return { adapter: browser.adapter, batchSubmits, ...result.value };
+    return { adapter: browser.adapter, ...result.value };
 }
 try
 {

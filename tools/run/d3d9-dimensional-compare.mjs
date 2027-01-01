@@ -4,21 +4,18 @@
  * See LICENSE for details
  */
 
-/** node tools/run/d3d9-dimensional-compare.mjs [--safari=PORT] [--batch-submits] */
-import { build } from 'esbuild';
+/** node tools/run/d3d9-dimensional-compare.mjs [--safari=PORT] */
+import { bundlePage } from '../lib/bundle-page.mjs';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 
-const batchSubmits = process.argv.includes('--batch-submits');
 const run =
     "import('/compare.js').then(m=>m.run("
-        + [batchSubmits, process.argv.includes('--js'), process.argv.includes('--extra'),
+        + [process.argv.includes('--js'), process.argv.includes('--extra'),
             process.argv.includes('--linear')].join(',') + '))';
-const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
-    entryPoints: [fileURLToPath(new URL('./d3d9-dimensional-page.mjs', import.meta.url))] });
+const bundle = await bundlePage(new URL('./d3d9-dimensional-page.mjs', import.meta.url));
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
 const mini =
@@ -120,7 +117,7 @@ async function chrome(url){
     {
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     }
-    return { adapter: browser.adapter, batchSubmits, ...result.value };
+    return { adapter: browser.adapter, ...result.value };
 }
 try
 {

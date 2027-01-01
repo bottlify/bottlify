@@ -45,7 +45,7 @@ function setup(t){
         createRenderPipeline(desc){
             pipelines.push(desc);
             return gpu.device.createRenderPipeline(desc);
-        } }, wasm, edge, edge);
+        } }, wasm, edge, edge, { modules: 64 });
     t.after(()=>rust.destroy());
     /** @param {any} bytes @param {any} ids @param {any} calls */
     const replay = (bytes, ids, calls)=>{
@@ -59,14 +59,17 @@ function setup(t){
 test('mixed chain WGSL rejects invalid read counts and stray dimension bits', ()=>{
     const imports = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>{}]));
     const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu: imports }).exports);
-    for (const flags of [0, 3, 32, 32+9, 32+15, (4<<5)+1, (1<<21)+8, -1])
+    const compile = (/** @type {number} */ flags)=>core.compile_fixed(2, flags, 0,
+        new TextEncoder().encodeInto('shadeTyped',
+            new Uint8Array(core.memory.buffer, core.token_input(), 64)).written);
+    for (const flags of [32, 32+9, 32+15, (4<<5)+1, (1<<21)+8, -1])
     {
-        assert.ok(core.compile_chain(flags) < 0);
+        assert.ok(compile(flags) < 0);
     }
-    const length = core.compile_chain(8 | (0xffff<<5));
+    const length = compile(8 | (0xffff<<5));
     assert.ok(length > 0);
     const code = new TextDecoder().decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
-    assert.equal((code.match(/: sampler_comparison/g)??[]).length, 8);
+    assert.equal((code.match(/var typedSampler\d: sampler_comparison/g)??[]).length, 8);
     assert.ok(code.includes('@binding(16) var typedSampler7'));
     assert.ok(code.includes('compareAt(typedImage7,typedSampler7,7u,v.uv7,tex[7])'));
 });

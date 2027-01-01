@@ -33,7 +33,7 @@ function every(encoder){
     depthStencilAttachment: { view: 'z', depthLoadOp: 'clear', depthStoreOp: 'store',
         depthClearValue: 0.25, depthReadOnly: false, stencilLoadOp: 'load',
         stencilStoreOp: 'store', stencilClearValue: 7, stencilReadOnly: false } };
-    const offsets = Uint32Array.of(256);
+    const offsets = Uint32Array.of(256, 512);
     encoder.copyTextureToTexture({ texture: 'a' }, { texture: 'b' }, [4, 4]);
     encoder.copyBufferToTexture({ buffer: 'c', offset: 256 }, { texture: 'b' }, [4, 4, 1]);
     const pass = encoder.beginRenderPass(descriptor);
@@ -45,6 +45,7 @@ function every(encoder){
     pass.setScissorRect(4, 5, 6, 7);
     pass.setBindGroup(1, 'g');
     pass.setBindGroup(0, 'h', offsets, 0, 1);
+    pass.setBindGroup(2, 'two', offsets, 0, 2);
     pass.setVertexBuffer(2, 'v', 64);
     pass.setIndexBuffer('i', 'uint16', 32);
     pass.draw(3, 1, 5, 0);
@@ -131,7 +132,7 @@ function renaming(){
 test('a renamed buffer keeps what the write leaves alone, and the old one is given out again', ()=>{
     const { renames, stats, copies, gone, buffer } = renaming();
     const old = buffer({ size: 100, usage: 1 });
-    const next = renames.rename(old, 20, 30);
+    const next = renames.rename(old, 20, 50);
     assert.deepEqual(copies, ['b0+0 b1+0 20', 'b0+50 b1+50 50']);
     // Not in the submit whose draws read it.
     const third = renames.rename(next, 0, 100);

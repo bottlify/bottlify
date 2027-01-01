@@ -4,21 +4,19 @@
  * See LICENSE for details
  */
 
-/** node tools/run/d3d9-retain-compare.mjs [--safari=PORT] [--batch-submits] */
+/** node tools/run/d3d9-retain-compare.mjs [--safari=PORT] */
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
+import { bundlePage } from '../lib/bundle-page.mjs';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 
-const batchSubmits = process.argv.includes('--batch-submits');
-const run = "import('/compare.js').then(m=>m.run(" + batchSubmits + '))';
+const run = "import('/compare.js').then(m=>m.run())";
 const baseline = process.argv.find(arg=>arg.startsWith('--baseline='));
 const page = baseline ? './d3d9-retain-perf.mjs' : './d3d9-retain-page.mjs';
-const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
-    entryPoints: [fileURLToPath(new URL(page, import.meta.url))] });
+const bundle = await bundlePage(new URL(page, import.meta.url));
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
 const csp =
@@ -104,7 +102,8 @@ async function safari(url, port){
 let browser, /** @type {any} */ cdp;
 /** @param {string} url */
 async function chrome(url){
-    browser = await launchWithGpu({ headed: false, hardware: true });
+    browser = await launchWithGpu({ headed: false,
+        hardware: !process.argv.includes('--software') });
     cdp = new CdpEndpoint(browser.browserWs);
     await cdp.open();
     const { sessionId } = await openPage(cdp, url);
@@ -126,7 +125,7 @@ async function chrome(url){
     {
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     }
-    return { adapter: browser.adapter, batchSubmits, ...result.value };
+    return { adapter: browser.adapter, ...result.value };
 }
 try
 {

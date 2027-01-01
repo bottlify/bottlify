@@ -5,31 +5,25 @@
  */
 
 import { bytesHeldOf } from '../module.js';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RESERVE_BYTES } from '../../cache/scratch.js';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { deviceRooms, freshSpace, roomy, testScratch } from '../../cache/testing.fixture.js';
+import { freshSpace, testScratch } from '../../cache/testing.fixture.js';
 import { lastingSpanWords } from '../internal/span-words.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { reportedBufferTotals } from '../buffer-totals.js';
 import { createBackend } from '../webgpu/backend.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-
-/** Where a root served here holds its memory: a real cache of this thread's. */
-const roomyHold = roomy.api.space('worker-rooms').hold;
 import { joinGraphicsClient, placeGraphicsClient } from './client-link.js';
 import { lendBackend } from './connect.js';
 import { placeLeaving, sayLeaving } from '../../../system/leaving.js';
-import { serveGraphics as serve } from './worker.js';
 import { createSender, sharedNow } from './channel.js';
 import { connectGraphicsWorker } from './connect.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { liveDumpOf } from '../../../process/live-dump.js';
-import { linkedGraphics } from './worker.fixture.js';
-import { bringDrawingApis } from '../api-code.fixture.js';
-import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRings } from './ring.js';
+import { placeRings } from './ring.js';
 import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
@@ -38,165 +32,11 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { lendingOver } from './lending.fixture.js';
 import { createBorrower, placeLending } from './lending.js';
 import { SHOWN_BYTES } from './shown.js';
-import { createLendingMemory, lendingBytes } from '@bottlify/cellar';
 import { portOver } from '../../memory/pointers.fixture.js';
-
-await bringDrawingApis();
-
-/** Room asked for and not waited for: -1 where there is none. */
-const NO_WAIT = Object.freeze({ wait: false });
-
-/**
- * The run's memory the roots here lend from, the program's RAM in it: a guest
- * address is a place of the run's memory, as through a frame table of no moves.
- */
-const lent = await lendingOver(1 << 20, -1, 3);
-/**
- * Standalone test roots use the replay entry points. The real worker
- * tests in process-worker.itest.js run the full attach and open sequence.
- * @param {any} scope @param {Parameters<typeof serve>[1]} deps
- */
-function serveGraphics(scope, deps){
-    const served = serve(scope, deps);
-    scope.onmessage = (/** @type {{ data: any }} */ { data })=>data.type === 'open'
-        ? served.open(data) : served.root(data);
-    return served;
-}
-
-/** The run's memory as a root is handed it, from its first byte. */
-const runBytes = new Uint8Array(lent.run.memory.buffer);
-/** The program's memory, a guest address the place of the run's memory it names. */
-const programMemory = ()=>portOver(runBytes);
-let heap = lent.ram.byteOffset;
-/** What a recorded root is given: the rooms, the program's memory in the run and its holds. */
-const recording = ()=>({ ...deviceRooms(), guest: programMemory(), holdPages: ()=>({ lend: -1 }),
-    watchWrites: null,
-    allocate: (/** @type {number} */ bytes)=>{
-        const at = heap;
-        heap += (bytes + 0xff) & ~0xff;
-        return at;
-    } });
-/** The run's part this thread joined, for the worker's borrowers. */
-const joined = Promise.resolve(lent.borrowing);
-/** A small lending of a root's own in the run (`placeLending`'s, with less stash). */
-const rootLending = ()=>createLendingMemory({ memory: lent.run.memory,
-    at: lent.run.place(lendingBytes({ slots: 256, stash: 1 << 20 })), slots: 256,
-    stash: 1 << 20 });
-
-/**
- * Every link `linked` made and every root `rootOn` made: closed when the file's tests end,
- * whatever a test that failed left open, as a link's serve and a ring's wait keep the
- * process alive.
- *
- * @type {Set<{ close: () => void | Promise<void> }>}
- */
-const open = new Set();
-after(()=>Promise.all([...open].map(async one=>{
-    try
-    {
-        await one.close();
-    }
-    catch (e){
-        // A root whose thread a test said gone is its repair's, not its own, to close.
-        if (/** @type {any} */ (e)?.name !== 'Fenced')
-        {
-            throw e;
-        }
-    }
-})));
-
-const linked = (over = lent)=>{
-    const linking = linkedGraphics(over);
-    open.add(linking);
-    return linking;
-};
-
-/** The roots made here, numbered as the program's thread numbers them. */
-let rootsMade = 0;
-
-/**
- * A root made through a way in -- the worker's own messages, or a client's
- * port -- over rings of its own, and the sender that records for it.
- *
- * @param {(data: any) => void} send @param {Record<string, any>} data
- */
-function rootOn(send, data){
-    const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
-        replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
-    // Every root lends what it hands over: from the run here, unless the test names its own.
-    const lending = data.lending ?? { lending: rootLending(), frames: -1 };
-    const memory = data.memory ?? runBytes;
-    send({ ...data, type: 'root', id: ++rootsMade, rings, memory, lending });
-    const sender = createSender({ rings, framesAhead: 100,
-        lending: { lending: lending.lending, identity: lent.run.identity,
-            ramAt: data.lending ? memory.byteOffset : 0, ramBytes: memory.length,
-            frames: lending.frames } });
-    open.add(sender);
-    return sender;
-}
-
-/**
- * A worker over the fake GPU, opened, counting its frames: every message it posted kept,
- * and every frame it told on the run's link (`told`).
- *
- * @param {ReturnType<typeof createFakeDevice>} [gpu]
- * @param {import('../../cache/scratch.js').Hold} [hold]
- * @param {typeof lent} [over]  the run it serves
- */
-async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = lent,
-    frames = 'count', rustParts = undefined)
-{
-    Object.assign(gpu.device, { queue: gpu.queue });
-    /** @type {any[]} */
-    const posted = [];
-    /** @type {any} */
-    const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
-        onmessage: null };
-    const linking = linked(over);
-    const served = serveGraphics(scope, { hold, run: linking.run, rustParts,
-        handlers: linking.handlers,
-        gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
-            requestDevice: async()=>gpu.device }) },
-        canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
-            transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
-    });
-    scope.onmessage({ data: { type: 'open', frames } });
-    await settle();
-    return { gpu, scope, posted, told: linking.told, served, linking };
-}
-
-/**
- * A device of a recorded root, and a frame of it: cleared and presented.
- *
- * @param {ReturnType<typeof createSender>} sender @param {any} [services]
- */
-const deviceOn = (sender, services = {})=>{
-    /** @type {{ device?: any }} */
-    const out = {};
-    assert.equal(recordedDirect3D(createDirect3D9, { ...recording(), ...services },
-        sender).CreateDevice({
-        swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 8,
-        backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out), D3D_OK);
-    const device = out.device;
-    return {
-        device,
-        frame(){
-            device.BeginScene();
-            device.Clear(0, null, D3DCLEAR.TARGET, 0xff000000, 1, 0);
-            device.EndScene();
-            return device.Present();
-        },
-    };
-};
-
-/** Turns of the event loop, for what crosses ports and settles in promises. */
-const settle = async(turns = 20)=>{
-    for (let turn = 0; turn < turns; turn++)
-    {
-        await new Promise(resolve=>setImmediate(resolve));
-    }
-};
-
+import {
+    NO_WAIT, deviceOn, joined, lent, linked, nextRoot, open, openedWorker, recording, roomyHold,
+    rootLending, rootOn, serveGraphics, settle,
+} from './played-root.fixture.js';
 
 test('a root whose rings were placed in the run\'s memory gives them back when it ends', async()=>{
     const { run, borrowing } = await lendingOver();
@@ -210,7 +50,7 @@ test('a root whose rings were placed in the run\'s memory gives them back when i
     const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
     const before = used();
     const { places, ...rings } = placeRings(run);
-    scope.onmessage({ data: { type: 'root', id: ++rootsMade, api: 'd3d9', options: {},
+    scope.onmessage({ data: { type: 'root', id: nextRoot(), api: 'd3d9', options: {},
         places,
         memory: new Uint8Array(run.memory.buffer),
         lending: { lending: placeLending(run), frames: -1 } } });
@@ -234,7 +74,7 @@ function linkedSender(link, source){
     const { places, ...rings } = placeRings(run, { calls: 65536, replies: 65536 });
     const lending = rootLending();
     const { at, slots, stash } = lending;
-    link.tell('graphics', 'root', [{ id: ++rootsMade, api: 'd3d9',
+    link.tell('graphics', 'root', [{ id: nextRoot(), api: 'd3d9',
         options: {}, places, source,
         memory: { at: 0, length: run.memory.buffer.byteLength },
         lending: { at, slots, stash, frames: -1 } }]);

@@ -39,28 +39,27 @@ export class RenamedBuffers {
     }
 
     /**
-     * Another buffer holding what this one does but for `bytes` at `offset`, which the caller
-     * writes; null past what a submit may copy.
+     * Another buffer holding what this one does below the one place and above the other: what is
+     * between them the caller writes, now or before it is read; null past what a submit may copy.
      *
-     * @param {any} buffer @param {number} offset @param {number} bytes
+     * @param {any} buffer @param {number} below @param {number} above
      */
-    rename(buffer, offset, bytes){
+    rename(buffer, below, above){
         const { size, usage } = buffer;
-        const rest = size - bytes;
+        const rest = below + size - above;
         if (this.copied + rest > COPIED_A_SUBMIT)
         {
             this.stats.renamedPast++;
             return null;
         }
         const next = this.taken(size, usage) ?? this.device.createBuffer({ size, usage });
-        const end = offset + bytes;
-        if (offset > 0)
+        if (below > 0)
         {
-            this.before.copyBufferToBuffer(buffer, 0, next, 0, offset);
+            this.before.copyBufferToBuffer(buffer, 0, next, 0, below);
         }
-        if (end < size)
+        if (above < size)
         {
-            this.before.copyBufferToBuffer(buffer, end, next, end, size - end);
+            this.before.copyBufferToBuffer(buffer, above, next, above, size - above);
         }
         this.copied += rest;
         this.stats.renamed++;

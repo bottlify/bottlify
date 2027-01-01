@@ -44,12 +44,12 @@ function setup(t){
 }
 
 /** @param {import('node:test').TestContext} t */
-function fixture(t, batchSubmits = false){
+function fixture(t){
     const { gpu, services, gpuDevice } = setup(t);
     const factory = rustFactory(services,
         (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
             /** @type {any} */ settings)=>
-            createProbeSync(device, wasm, w, h, { ...settings, batchSubmits }), ()=>{});
+            createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
     /** @type {any} */
     const out = {};
@@ -64,28 +64,25 @@ function fixture(t, batchSubmits = false){
 
 import { test } from 'node:test';
 import { frontCases } from './d3d9-front-scenes.mjs';
-for (const batch of [false, true])
-{
-    test('GetFrontBufferData keeps the shown image and each swap chain, batch='+batch, async t=>{
-        const { js, rust, services, gpu }=fixture(t, batch);
-        const expected=await frontCases(js, services.guest, PARAMETERS);
-        const actual=await frontCases(rust, services.guest, PARAMETERS);
-        for (const [index, row] of expected.entries())
-        {
-            assert.equal(row.hr, index<4?D3DERR_INVALIDCALL>>>0:0, row.name);
-            assert.deepEqual(actual[index], row, row.name);
-        }
-        /** @param {any} name */
-        const data=name=>actual.find(v=>v.name===name).bytes;
-        assert.deepEqual(data('empty').slice(0, 4), [0, 0, 0, 255]);
-        assert.deepEqual(data('shown').slice(0, 4), [68, 0, 153, 255]);
-        assert.deepEqual(data('clip'), data('shown').slice(0, 24));
-        assert.deepEqual(data('pad').slice(-4), [0, 0, 0, 255]);
-        assert.deepEqual(data('extra-hidden').slice(0, 4), [136, 170, 0, 255]);
-        assert.deepEqual(data('display-after-hidden-extra'), data('shown'));
-        assert.deepEqual(gpu.errors, []);
-    });
-}
+test('GetFrontBufferData keeps the shown image and each swap chain', async t=>{
+    const { js, rust, services, gpu }=fixture(t);
+    const expected=await frontCases(js, services.guest, PARAMETERS);
+    const actual=await frontCases(rust, services.guest, PARAMETERS);
+    for (const [index, row] of expected.entries())
+    {
+        assert.equal(row.hr, index<4?D3DERR_INVALIDCALL>>>0:0, row.name);
+        assert.deepEqual(actual[index], row, row.name);
+    }
+    /** @param {any} name */
+    const data=name=>actual.find(v=>v.name===name).bytes;
+    assert.deepEqual(data('empty').slice(0, 4), [0, 0, 0, 255]);
+    assert.deepEqual(data('shown').slice(0, 4), [68, 0, 153, 255]);
+    assert.deepEqual(data('clip'), data('shown').slice(0, 24));
+    assert.deepEqual(data('pad').slice(-4), [0, 0, 0, 255]);
+    assert.deepEqual(data('extra-hidden').slice(0, 4), [136, 170, 0, 255]);
+    assert.deepEqual(data('display-after-hidden-extra'), data('shown'));
+    assert.deepEqual(gpu.errors, []);
+});
 test('front conversion handles rows longer than the existing texel scratch', t=>{
     const { rust }=fixture(t);
     const width=65540, source=65537;

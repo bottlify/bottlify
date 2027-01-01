@@ -57,7 +57,6 @@ export function rustFactory(services, create, notify, replayed = false){
                     autoDepth: parameters.enableAutoDepthStencil === true,
                     autoDepthFormat: parameters.enableAutoDepthStencil
                         ? parameters.autoDepthStencilFormat : undefined,
-                    batchSubmits: true,
                     storeCount: options.storeCount,
                     occlusionCounted: options.occlusionCounted,
                     readBuffer: memory.readBuffer,

@@ -21,8 +21,7 @@ const ok = hr=>{ if (hr !== 0)
 /** @param {number} left @param {number} top @param {number} right @param {number} bottom */
 const /** @type {any} */ rect = (left, top, right, bottom)=>({ left, top, right, bottom });
 
-/** @param {any} batchSubmits */
-export async function run(batchSubmits){
+export async function run(){
     const adapter = await navigator.gpu.requestAdapter();
     const gpu = await adapter.requestDevice({ requiredLimits: gpuLimitsOf(adapter) });
     const module = await WebAssembly.compile(await (await fetch('/d3d9.wasm')).arrayBuffer());
@@ -51,7 +50,7 @@ export async function run(batchSubmits){
         rustFactory(services,
             (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
                 /** @type {any} */ settings)=>
-                createProbeSync(device, module, w, h, { ...settings, batchSubmits }), ()=>{});
+                createProbeSync(device, module, w, h, settings), ()=>{});
     /** @type {any} */
     const made = {};
     ok(factory.make(services).CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD,

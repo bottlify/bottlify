@@ -67,6 +67,10 @@ In this order, each by itself, each with the same calls given to the device as b
 
 1. **Buffers**: storages, renames, what of a write goes where (`renamed-buffers.mjs`, `writeBuffer`,
    the gathered lanes). `buffers.rs` decides half of it today.
+   **Owed by this step**: on 2027-01-01 the JavaScript about the core went up, from 7,476 lines to
+   7,554, for what Safari could not wait for (a frame of many megabytes in one submit, queries in the
+   pass of their draws). The first parcel of this step takes it below 7,476, and it goes up no more.
+   Which arena a write goes to, and when the next is taken, is the core's to decide here.
 2. **Images**: when one has memory, its levels to upload, views, the ones drawn into and read at once
    (`image-adapter.mjs`).
 3. **Passes and targets**: `bindings`, `clear`, `submit`, the copies for targets of unequal sizes.
