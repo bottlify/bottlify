@@ -201,6 +201,26 @@ fn told(program: &Program, out: &mut String) -> core::fmt::Result {
     if let Some([x, y, z]) = program.local_size {
         writeln!(out, "group {x} {y} {z}")?;
     }
+    if let Some(one) = &program.geometry {
+        let (from, to) = ((one.input, one.input_vertices), (one.output, one.output_vertices));
+        let (most, times) = (one.max_vertices, one.invocations);
+        writeln!(out, "geometry {} {} {} {} {most} {times}", from.0, from.1, to.0, to.1)?;
+    }
+    let tessellated = &program.tessellated;
+    if let Some(one) = &tessellated.layout {
+        let (spacing, order) = (one.spacing, one.order);
+        writeln!(out, "patch {} {spacing} {order} {} {}", one.mode, one.points, one.vertices)?;
+    }
+    for (stage, all) in [
+        ("geometry", &program.geometry_inputs),
+        ("control", &tessellated.control),
+        ("evaluation", &tessellated.evaluation),
+        ("patch", &tessellated.patch),
+    ] {
+        for one in all {
+            writeln!(out, "fed {stage} {} {} {} {}", one.name, one.ty, one.from, one.to)?;
+        }
+    }
     if let Some(feedback) = &program.feedback {
         writeln!(out, "feedback {} {:?}", feedback.separate, feedback.strides)?;
         for one in &feedback.captured {
@@ -212,6 +232,10 @@ fn told(program: &Program, out: &mut String) -> core::fmt::Result {
 }
 
 fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core::fmt::Result {
+    // The stages of a program with others between them are not written yet.
+    if program.geometry.is_some() || program.tessellated.layout.is_some() {
+        return Ok(());
+    }
     for stage in [Stage::Vertex, Stage::Fragment, Stage::Compute] {
         if program.stage(stage).is_none() {
             continue;
