@@ -4,7 +4,10 @@
  * See LICENSE for details
  */
 
-/** relayed - a core's instance that holds nothing of its run once the run is over. */
+/**
+ * relayed - a core's instance that holds nothing of its run once the run is over.
+ * cold: a core is made once a device.
+ */
 
 /** What a core asks once its run is over: there is nothing left to do it to. */
 const gone = ()=>0;
@@ -24,25 +27,31 @@ const throughLong = to=>(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s
 const MOST = 26;
 
 /**
- * An instance of a core with a memory of its own, its imports let go of by `letGo`. V8 compiles a
- * call of an export into whoever makes it, a method every run shares, and that code keeps the
- * instance for as long as the page lives: what its imports see would be kept too, the last
- * run's memory by them.
+ * An instance of a core, the functions it imports let go of by `letGo`. V8 compiles a call of an
+ * export into whoever makes it, a method every run shares, and that code keeps the instance for
+ * as long as the page lives: what its imports see would be kept too, the last run's memory by
+ * them. What is imported as itself, a memory or a table, the instance keeps all the same: code
+ * every run shares calls no export of such a core (`check-wasm-callers.mjs`).
  *
  * @param {WebAssembly.Module} module
- * @param {Record<string, Record<string, (...args: any[]) => any>>} asked  by module and name
+ * @param {Record<string, Record<string, any>>} asked  by module and name
  * @returns {{ core: any, letGo: () => void }}
  */
 export function relayed(module, asked){
     /** @type {{ ask: (...args: any[]) => any }[]} */
     const cells = [];
-    /** @type {Record<string, Record<string, (...args: any[]) => any>>} */
+    /** @type {Record<string, Record<string, any>>} */
     const imports = {};
-    for (const [space, functions] of Object.entries(asked)) // cold: once a device
+    for (const [space, functions] of Object.entries(asked))
     {
         imports[space] = {};
-        for (const [name, ask] of Object.entries(functions)) // cold: so too
+        for (const [name, ask] of Object.entries(functions))
         {
+            if (typeof ask !== 'function')
+            {
+                imports[space][name] = ask;
+                continue;
+            }
             if (ask.length > MOST)
             {
                 throw new RangeError(`${name} takes more than ${MOST} arguments`);

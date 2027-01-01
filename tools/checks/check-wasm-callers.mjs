@@ -12,9 +12,9 @@
  *
  *     node tools/checks/check-wasm-callers.mjs
  *
- * Seen are calls of `wasm.name(...)` and `exports.name(...)` in OpenGL's glue, each by the
- * function it is written in; one that makes a run's functions (`create...`, `...Root`) is called
- * once a run and is never compiled.
+ * Seen are calls of `wasm.name(...)`, `exports.name(...)` and `core.name(...)` in the glue of the
+ * cores in Rust, each by the function it is written in; one that makes a run's functions
+ * (`create...`, `...Root`, `...Adapter`) is called once a run and is never compiled.
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
@@ -23,10 +23,14 @@ import { fileURLToPath } from 'node:url';
 import * as espree from 'espree';
 import { isMain } from '../lib/common.mjs';
 
-const LIVE = fileURLToPath(new URL(
-    '../../modules/core/src/layers/graphics/opengl-core/live/', import.meta.url));
-const INSTANCE = /^(?:wasm|exports)$/;
-const MAKES = /^create|Root$/;
+const GRAPHICS = fileURLToPath(new URL('../../modules/core/src/layers/graphics/', import.meta.url));
+/** Each core's glue, by its name in a report. */
+const CORES = Object.freeze({ OpenGL: ['opengl-core/live'],
+    'Direct3D 9': ['d3d9-core', 'd3d9-core/live'] });
+/** Shared, and of an instance that imports nothing: there is no run to keep by it. */
+const OF_NO_RUN = new Set(['d3d9-core/live/record-vertices.mjs']);
+const INSTANCE = /^(?:wasm|exports|core)$/;
+const MAKES = /^(?:create|make[A-Z])|(?:Root|Adapter|Calls)$/;
 
 /**
  * The calls of a run's wasm in a module, and those of them a shared function makes.
@@ -70,15 +74,20 @@ export function wasmCallers(text){
 
 if (isMain(import.meta.url))
 {
-    let seen = 0;
-    const found = readdirSync(LIVE).filter(name=>name.endsWith('.mjs')).flatMap(file=>{
-        const { calls, shared } = wasmCallers(readFileSync(join(LIVE, file), 'utf8'));
-        seen += calls;
-        return shared.map(({ name, line })=>`  ${file}:${line} ${name}`);
-    });
-    if (seen === 0)
+    /** @type {Record<string, number>} */
+    const seen = {};
+    const found = Object.entries(CORES).flatMap(([core, folders])=>folders.flatMap(folder=>
+        readdirSync(join(GRAPHICS, folder)).filter(name=>/(?<!fixture)\.mjs$/.test(name))
+            .flatMap(file=>{
+                const { calls, shared } = wasmCallers(
+                    readFileSync(join(GRAPHICS, folder, file), 'utf8'));
+                seen[core] = (seen[core] ?? 0) + calls;
+                return OF_NO_RUN.has(`${folder}/${file}`) ? [] : shared.map(({ name, line })=>`  ${folder}/${file}:${line} ${name}`);
+            })));
+    const unseen = Object.keys(CORES).filter(core=>!seen[core]);
+    if (unseen.length > 0)
     {
-        throw new Error('check-wasm-callers: no call of the wasm was seen');
+        throw new Error(`check-wasm-callers: no call of the wasm was seen of ${unseen.join()}`);
     }
     if (found.length > 0)
     {
@@ -89,7 +98,7 @@ if (isMain(import.meta.url))
     }
     else
     {
-        console.log(`check-wasm-callers: ${seen} calls of OpenGL's wasm, each in a run's own`
-            + ' function');
+        console.log(`check-wasm-callers: ${Object.entries(seen).map(([core, calls])=>
+            `${calls} calls of ${core}'s wasm`).join(', ')}, each in a run's own function`);
     }
 }

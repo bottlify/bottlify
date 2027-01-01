@@ -450,6 +450,13 @@
     "sometimes": {
      "longNow cellar/src/pages.js": 0.815
     },
+    "debts": {
+     "recordOf modules/core/src/layers/memory/internal/page-holds.js": {
+      "bytes": 56,
+      "was": 0,
+      "owner": "the ring for Direct3D 9 (roadmap/one-ring-d3d9.md): the core reads the program's memory itself"
+     }
+    },
     "numbers": 357,
     "waits": 0.993,
     "numbersWaits": 0.994
@@ -460,8 +467,19 @@
      "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1.99,
      "(no JS caller)": 275,
      "lookAsync cellar/src/bell.js": 4.64,
-     "present modules/core/src/layers/graphics/d3d8/render.js": 121,
      "sleptAsync cellar/src/bell.js": 3.53
+    },
+    "debts": {
+     "putBytes modules/core/src/system/byte-source.js": {
+      "bytes": 230,
+      "was": 0,
+      "owner": "the ring for Direct3D 9 (roadmap/one-ring-d3d9.md): the core reads the program's memory itself"
+     },
+     "lock modules/core/src/layers/graphics/d3d9-core/adapter.mjs": {
+      "bytes": 120,
+      "was": 0,
+      "owner": "the ring for Direct3D 9 (roadmap/one-ring-d3d9.md): the core reads the program's memory itself"
+     }
     },
     "numbers": 227
    },
@@ -499,6 +517,13 @@
      "lookAsync cellar/src/bell.js": 15.1,
      "sleptAsync cellar/src/bell.js": 10.6,
      "woken cellar/src/bell.js": 3.24
+    },
+    "debts": {
+     "putBytes modules/core/src/system/byte-source.js": {
+      "bytes": 117,
+      "was": 0,
+      "owner": "the ring for Direct3D 9 (roadmap/one-ring-d3d9.md): the core reads the program's memory itself"
+     }
     },
     "numbers": 163
    },

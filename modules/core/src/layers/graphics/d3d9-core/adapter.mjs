@@ -150,7 +150,8 @@ export function createProbeSync(device, compiledModule, width, height,
     core.lazy_buffers(Number(Boolean(options.readBuffer)));
     const newColor = ()=>device.createTexture({ label: 'target', format: 'bgra8unorm',
         size: [width, height], usage: DRAWN_AND_COPIED | TextureUsage.TEXTURE_BINDING });
-    let defaultZ = depthFormatOf(core, options.autoDepthFormat || 75);
+    const depthOf = (kind = 75)=>depthFormatOf(core.default_depth_format(kind), kind);
+    let defaultZ = depthOf(options.autoDepthFormat || 75);
     const newDepth = ()=>device.createTexture({ format: defaultZ, size: [width, height],
         usage: DRAWN_AND_COPIED | (options.readDepth ? TextureUsage.TEXTURE_BINDING : 0) });
     /** @param {any} z */
@@ -2365,7 +2366,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 core.auto_depth(Number(autoDepth));
             }
             front.reset();
-            const nextZ = depthFormatOf(core, autoDepthFormat || 75);
+            const nextZ = depthOf(autoDepthFormat || 75);
             if (width !== w || height !== h || nextZ !== defaultZ)
             {
                 defaultZ = nextZ;
