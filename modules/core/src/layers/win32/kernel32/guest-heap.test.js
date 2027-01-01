@@ -60,7 +60,8 @@ test('slabs are taken of the arena four at a time, and given back when all four 
         ()=>new DataView(bytes.buffer)));
     const FOUR = SLAB * 4;
     /** Where the arena's blocks as long as four slabs are. */
-    const fours = ()=>backend.owned(GUEST_HEAP).filter(at=>backend.block(at)?.size === FOUR);
+    const fours = ()=>backend.owned(GUEST_HEAP).filter(at=>backend.block(at)?.size === FOUR
+        && at !== guest.placement()?.longRows);
     const slabs = ()=>guest.diagnostics().slabs;
     /** Blocks of 4000 bytes, four to a slab, until so many slabs hold them.
      * @param {number} owner @param {number} until */

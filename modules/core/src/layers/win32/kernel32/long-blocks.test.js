@@ -99,6 +99,7 @@ both('seeded programs: no block is two\'s, its size and bytes are its own, and z
             }
             // Given back once: neither side takes it again.
             assert.equal(call('free', [at]), null);
+            assert.equal(call('_msize', [at]), null);
             assert.equal(w.allocator.block(at), null);
             assert.equal(w.allocator.free(at), false);
         };
@@ -187,6 +188,26 @@ both('seeded programs: no block is two\'s, its size and bytes are its own, and z
         const { live: rows, onShelves } = /** @type {any} */ (w.allocator.diagnostics()).long;
         assert.deepEqual([rows, onShelves], [0, 0]);
     });
+
+both('blocks of one size asked for over and over are laid down several at a time', w=>{
+    const COUNT = 64;
+    /** @type {number[]} */
+    const blocks = [];
+    let came = 0;
+    for (let one = 0; one < COUNT; one++)
+    {
+        const { eax, handed } = w.call('malloc', [6000]);
+        came += handed ? 1 : 0;
+        const at = handed ? w.allocator.allocate(6000, { owner: w.heap }) : eax;
+        assert.ok(blocks.every(other=>Math.abs(other - at) >= 6000), 'each its own');
+        blocks.push(at);
+    }
+    assert.ok(came < COUNT / 4, `${came} of ${COUNT} came to the host`);
+    // All of them were the program's, and each free finds its block.
+    const frees = blocks.filter(at=>w.call('free', [at]).handed && !w.allocator.free(at));
+    assert.deepEqual(frees, []);
+    assert.deepEqual(w.allocator.owned(w.heap), []);
+});
 
 both('room the shelves hold is the arena\'s where no other is left', w=>{
     const size = 0x90000;
