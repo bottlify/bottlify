@@ -16,7 +16,14 @@ import * as engine from '../../../../../cork/src/index.js';
 import { testAccount } from '../testing.fixture.js';
 import { createCorkHost } from './cork-host.js';
 
-test('a long run folds the counter across wraps without allocating per slice', async()=>{
+for (const timed of [false, true])
+{
+    test(`a long run folds the counter across wraps without allocating per slice${
+        timed ? ', each timed for who looks' : ''}`, ()=>slices(timed));
+}
+
+/** @param {boolean} timed  as after a stop: what a look at the pace turns on for a while */
+async function slices(timed){
     const h = createCorkHost({ engine, memoryBudget: testAccount(), memorySize: 0x400000,
         trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x300000, cork: { hotDecay: 0,
             sliceMs: Infinity } });
@@ -27,6 +34,7 @@ test('a long run folds the counter across wraps without allocating per slice', a
     const step = 2 ** 30;
     const exit = { kind: 'budget', retired: step, vector: 0 };
     const runtime = h.cork();
+    timed && assert.equal(h.paceOver(), null);
     runtime.entryOf = ()=>0;
     runtime.run = ()=>{
         view.setUint32(at, view.getUint32(at, true) + step, true);
@@ -59,6 +67,7 @@ test('a long run folds the counter across wraps without allocating per slice', a
             node.children.forEach(count);
         };
         count(profile.head);
+        assert.equal(runtime.slicePaced(), timed);
         assert.equal(h.instructionCount(), 2 * rounds * step);
         assert.ok(bytes < 8 * rounds, `${bytes / rounds} bytes per slice`);
     }
@@ -66,4 +75,4 @@ test('a long run folds the counter across wraps without allocating per slice', a
     {
         session.disconnect();
     }
-});
+}
