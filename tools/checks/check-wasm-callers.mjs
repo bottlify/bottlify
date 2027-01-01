@@ -6,9 +6,9 @@
 
 /**
  * No function that outlives a run calls the run's wasm itself. Chrome's compiled code of a shared
- * function keeps the instance it called, and the instance the run's whole memory: a page held the
- * game before it. Called through a function made for the run, all of it goes as the run does.
- * A relay before the imports frees the run's functions and not its memory.
+ * function keeps the instance it called, and the instance the memory it imports: a page held the
+ * game before it. A function made for the run dies with it, and the code with that, so long as
+ * the instance does not reach it: its imports go through a relay the run empties as it ends.
  *
  *     node tools/checks/check-wasm-callers.mjs
  *
