@@ -48,6 +48,8 @@ export const PARTS = Object.freeze({
     images: { source: 'layers/graphics/images-rust/lib.rs',
         target: 'layers/graphics/images-rust/images.bytes.js', name: 'IMAGES',
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    effect10: { source: 'layers/graphics/d3d10/effects-rust/lib.rs',
+        target: 'layers/graphics/d3d10/effects-rust/effect.bytes.js', name: 'EFFECT10' },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
