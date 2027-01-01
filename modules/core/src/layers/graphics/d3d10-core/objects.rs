@@ -10,6 +10,7 @@ use crate::pipeline::{Blend, Depth, Element, Face, Raster};
 use crate::shader::{ConstantBuffer, Sampler, Shader, Texture};
 use crate::table::{Address, Compare, Filter, Format, Number, Sampled, ViewDimension, Words, NONE};
 use crate::dxbc::{system, Container, Stage};
+use crate::textures::Image;
 use crate::wire::Request;
 use crate::{dxbc, table, translate};
 use alloc::boxed::Box;
@@ -94,11 +95,31 @@ impl Range {
 #[derive(Clone, Copy)]
 pub struct View {
     pub image: Number,
+    /// Whether the image is the core's, and the texture it is of, where it is.
+    pub own: bool,
+    pub from: u32,
     pub sampled: Sampled,
     pub shape: ViewDimension,
     pub multisampled: bool,
     pub stencil: bool,
     pub of: Range,
+}
+
+/// A buffer's elements as a shader reads them.
+pub struct BufferView {
+    pub buffer: u32,
+    /// The format, the first element, how many, and the bytes of one: what the shader is told.
+    pub elements: [u32; 4],
+    /// Them on the GPU, as first bound.
+    pub told: Number,
+}
+impl BufferView {
+    /// Whether the shader knows the format. One of words or of structures is read as its program
+    /// says, whatever it is.
+    pub fn is_read(&self) -> bool {
+        matches!(self.elements[0], 0 | 2..=4 | 6..=8 | 10..=14 | 16..=18 | 24 | 25 | 28 | 30..=32
+            | 34..=39 | 41..=43 | 49..=52 | 54 | 56..=59 | 61..=64 | 87)
+    }
 }
 
 pub const READ_ONLY_DEPTH: u32 = 1;
@@ -107,6 +128,8 @@ pub const READ_ONLY_STENCIL: u32 = 2;
 #[derive(Clone, Copy)]
 pub struct Target {
     pub image: Number,
+    pub own: bool,
+    pub from: u32,
     pub format: Format,
     pub width: u32,
     pub height: u32,
@@ -136,7 +159,9 @@ pub enum Object {
     Sampler(SamplerState),
     Buffer(Buffer),
     View(View),
+    BufferView(BufferView),
     Target(Target),
+    Image(Image),
 }
 
 /// What `make` is asked for, by its place: `OBJECT` of `drawing.mjs`.
@@ -149,6 +174,11 @@ const SAMPLER: u32 = 6;
 const BUFFER: u32 = 7;
 const VIEW: u32 = 8;
 const TARGET: u32 = 9;
+const BUFFER_VIEW: u32 = 10;
+/// These a device reads, as they are of its GPU's making.
+pub const TEXTURE: u32 = 11;
+pub const TEXTURE_VIEW: u32 = 12;
+pub const TEXTURE_TARGET: u32 = 13;
 
 /// D3D10_BIND_FLAG.
 const BIND_INDEX: u32 = 2;
@@ -252,14 +282,20 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
         }
         VIEW => Object::View(View {
             image: request.word(),
+            own: false,
+            from: 0,
             sampled: Sampled::at(request.word())?,
             shape: ViewDimension::at(request.word())?,
             multisampled: request.flag(),
             stencil: request.flag(),
             of: range(request),
         }),
+        BUFFER_VIEW => Object::BufferView(BufferView { buffer: request.word(),
+            elements: request.some(), told: NONE }),
         TARGET => Object::Target(Target {
             image: request.word(),
+            own: false,
+            from: 0,
             format: Format::at(request.word())?,
             width: request.word(),
             height: request.word(),

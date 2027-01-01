@@ -37,6 +37,7 @@ mod sm4;
 mod stages;
 #[path = "../gpu-core/table.rs"]
 mod table;
+mod textures;
 mod translate;
 #[path = "../shader-core/wgsl.rs"]
 mod wgsl;
@@ -74,12 +75,14 @@ fn device() -> &'static mut Device {
     }
 }
 
-/// The device, for what the GPU can do: a bit each, in the order of `Can`.
+/// The device, for what the GPU can do: a bit each, in the order `drawing.mjs` has.
 #[no_mangle]
 pub extern "C" fn begin(can: u32, textures: u32) {
     let bit = |at: u32| can >> at & 1 != 0;
     core().device = Some(Device::new(Can { dual_source: bit(0), clips: bit(1),
-        blends_floats: bit(2), unclips: bit(3), floors: bit(4), textures }));
+        blends_floats: bit(2), compressed: bit(3), depth32_stencil: bit(4), tier1: bit(5),
+        draws_rg11b10: bit(6), filters_floats: bit(7), unclips: bit(8), floors: bit(9),
+        textures }));
 }
 
 /// Room for the words of the next call. It is the same room each time.
@@ -116,6 +119,19 @@ pub extern "C" fn update(number: u32, offset: u32, bytes: usize) {
     // Words are bytes one after another.
     let bytes = unsafe { core::slice::from_raw_parts(words.as_ptr().cast(), bytes) };
     device().update(number, offset, bytes);
+}
+/// The room's bytes into a subresource of a texture, after the words that say where: whether there
+/// is a box and its six, the bytes from a row to the next and from a slice to the next.
+#[no_mangle]
+pub extern "C" fn update_texture(number: u32, subresource: u32, bytes: usize) {
+    const WHERE: usize = 9;
+    let words = given(WHERE + bytes.div_ceil(4));
+    // Words are bytes one after another.
+    let texels = unsafe {
+        core::slice::from_raw_parts(words[WHERE..].as_ptr().cast(), bytes)
+    };
+    let area = (words[0] != 0).then(|| core::array::from_fn(|at| words[1 + at]));
+    device().update_texture(number, subresource, area, [words[7], words[8]], texels);
 }
 /// The room's records, made in order. Whether each was one.
 #[no_mangle]
