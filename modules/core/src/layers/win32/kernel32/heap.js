@@ -19,7 +19,7 @@
  * about.
  */
 
-import { noteEvent } from '../../../system/host-writes.js';
+import { EVENT, noteEvent } from '../../../system/host-writes.js';
 import { createHeapReserve } from './heap-reserve.js';
 import { NumberQueue } from '../../../system/number-queue.js';
 import { countOf, pointerArg, sizeOf, wholeAddress } from '../common/pointers.js';
@@ -2335,17 +2335,6 @@ export function createHeapFunctions(host){
      * @param {{ address: number, capacity: number }} block
      * @param {number} address @param {number} end
      */
-    let looks = 0;
-    /** FOR ONE RUN OF THE STAND: the first looks at what was written.
-     * @param {string} what @param {number} address @param {number} bytes @param {any} told */
-    const noteWatch = (what, address, bytes, told)=>{
-        looks++;
-        if (looks <= 400 || looks % 100 === 0)
-        {
-            host.divergence?.('Write watch', `${looks} at ${performance.now().toFixed(1)} ms: ${
-                what} 0x${address.toString(16)}+0x${bytes.toString(16)}: ${told}`);
-        }
-    };
     const writesIn = (block, address, end)=>{
         const state = /** @type {NonNullable<ReturnType<typeof watched.get>>} */ (
             watched.get(block.address));
@@ -4019,9 +4008,7 @@ export function createHeapFunctions(host){
                     chosen(protect);
                 }
                 const given = virtualAlloc(pointer, bytes, type, protect, null);
-                noteEvent(()=>`VirtualAlloc(0x${wholeAddress(pointer).toString(16)}, 0x${
-                    sizeOf(bytes).toString(16)}, 0x${type.toString(16)}, 0x${protect.toString(16)}) = ${
-                    typeof given === 'number' ? `0x${wholeAddress(given).toString(16)}` : 'later'}`);
+                noteEvent(EVENT.GIVEN, pointer, bytes, type, typeof given === 'number' ? given : -1);
                 return given;
             },
         },
@@ -4077,8 +4064,7 @@ export function createHeapFunctions(host){
             sig: 'BOOL VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)',
             /** @param {number[]} args */
             handler: ([pointer, bytes, type])=>{
-                noteEvent(()=>`VirtualFree(0x${wholeAddress(pointer).toString(16)}, 0x${
-                    sizeOf(bytes).toString(16)}, 0x${type.toString(16)})`);
+                noteEvent(EVENT.TAKEN, pointer, bytes, type, 0);
                 host.reprotected?.('free');
                 const address = wholeAddress(pointer);
                 const kind = type >>> 0;
@@ -4217,8 +4203,6 @@ export function createHeapFunctions(host){
                     guest.setPtr(wholeAddress(addresses) + at * stride, page));
                 guest.setPtr(wholeAddress(count), written.length);
                 guest.set32(wholeAddress(granularity), PAGE_SIZE);
-                noteWatch(`GetWriteWatch(${flags})`, address, sizeOf(bytes),
-                    `${written.length} pages, room ${room}, tracked ${tracked !== null}`);
                 return 0;
             },
         },
@@ -4243,7 +4227,6 @@ export function createHeapFunctions(host){
                 {
                     tracked?.delete(page);
                 }
-                noteWatch('ResetWriteWatch', address, sizeOf(bytes), 'started over');
                 return 0;
             },
         },
@@ -4740,14 +4723,7 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const answered = regionAnswer(at, writeRegion, wholeAddress(buffer));
-                const f = MEMORY_BASIC_INFORMATION, b = wholeAddress(buffer);
-                const x = (/** @type {number} */ v)=>v.toString(16);
-                console.log(`gc-trace ${performance.now().toFixed(1)} query ${x(at)} = ${answered} base ${
-                    x(guest.ptr(b + f.BaseAddress))} of ${x(guest.ptr(b + f.AllocationBase))} size ${
-                    x(guest.ptr(b + f.RegionSize))} state ${x(guest.u32(b + f.State))} protect ${
-                    x(guest.u32(b + f.Protect))} type ${x(guest.u32(b + f.Type))}`);
-                return answered;
+                return regionAnswer(at, writeRegion, wholeAddress(buffer));
             },
         },
 

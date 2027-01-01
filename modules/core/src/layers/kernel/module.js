@@ -1188,8 +1188,6 @@ export function createKernelModule(){
                  * @returns {boolean} whether it runs nowhere now
                  */
                 settleThread: thread=>!live() || state.scheduler.settle(thread),
-                /** @param {any} thread */
-                threadRuns: thread=>live() && state.scheduler.running(thread),
 
                 /**
                  * Answers the traps the other executors are waiting on, between

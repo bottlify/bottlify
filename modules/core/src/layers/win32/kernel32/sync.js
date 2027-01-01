@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { noteEvent } from '../../../system/host-writes.js';
+import { EVENT, eventsKept, noteEvent } from '../../../system/host-writes.js';
 import { linkedAt } from '../../../system/x86.js';
 import { CRITICAL_SECTION, sectionCode } from './lock-code.js';
 import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
@@ -459,22 +459,6 @@ export function createSyncFunctions(host){
             mxcsr: pending?.long?.mxcsr ?? saved.getUint32(layout.mxcsr, true),
             extended: host.float?.images(thread.context)?.extended ?? null,
         }, thread);
-        const differ = [];
-        const all = [];
-        for (let index = 0; index < 16; index++)
-        {
-            const whole = saved.getBigUint64(layout.regs + index * 8, true);
-            const given = registerAt(thread, next, saved, index);
-            all.push(given.toString(16));
-            index < 8 && Number(whole & 0xffffffffn) !== (thread.context.reg32[index] >>> 0)
-                && differ.push(`${index}: block ${whole.toString(16)} reg32 ${
-                    (thread.context.reg32[index] >>> 0).toString(16)}`);
-        }
-        console.log(`gc-trace ${performance.now().toFixed(1)} context of ${thread.id} by ${
-            host.currentThread()?.id} rip ${wholeAddress(next?.eip ?? eip).toString(16)} regs ${
-            all.join(' ')} flags ${guest.u32(at + 48).toString(16)} ${next === null ? 'in its code'
-            : 'goes on from a call'} state ${thread.state} copies ${
-            differ.length ? differ.join(', ') : 'agree'}`);
     };
 
     /**
@@ -667,45 +651,6 @@ export function createSyncFunctions(host){
         (answer, result)=>(answer.outs.every(bytes=>!bytes) ? STATUS_ACCESS_DENIED : result))
             : null;
         return asked ?? STATUS_ACCESS_DENIED;
-    };
-
-    let stops = 0;
-    /**
-     * FOR ONE RUN OF THE STAND: what a stop, a read and a resume of another thread answered, and
-     * where that thread was. Each line is its own, so each is told.
-     *
-     * @param {string} what @param {any} thread @param {number} answer @param {number} [out]
-     */
-    const noteStop = (what, thread, answer, out = 0)=>{
-        const hex = (/** @type {any} */ value)=>BigInt(value ?? 0).toString(16);
-        const quad = (/** @type {number} */ where)=>hex(BigInt(guest.u32(where + 4)) << 32n
-            | BigInt(guest.u32(where)));
-        const kept = goesOnAt(thread);
-        const place = thread.parkedReturn !== null && thread.parkedReturn !== undefined
-            ? `in a wait (${thread.waitingOn})` : kept !== null ? 'in a call of the host'
-                : thread.awaitingHost ? 'awaiting the host' : 'in its own code';
-        const long = handleSize === 8;
-        let told = '';
-        if (out !== 0)
-        {
-            const names = long ? ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9',
-                'r10', 'r11', 'r12', 'r13', 'r14', 'r15', 'rip']
-                : ['edi', 'esi', 'ebx', 'edx', 'ecx', 'eax', 'ebp', 'eip', 'cs', 'flags', 'esp'];
-            told = names.map((name, index)=>`${name}=${long ? quad(out + 0x78 + index * 8)
-                : hex(guest.u32(out + 0x9c + index * 4))}`).join(' ');
-            told += ` asked=${hex(guest.u32(out + (long ? 0x30 : 0)))}`;
-        }
-        const teb = wholeAddress(thread.tebAddress ?? 0);
-        const stack = teb === 0 ? '' : ` stack=${hex(guest.ptr(teb + handleSize * 2))}..${
-            hex(guest.ptr(teb + handleSize))}`;
-        noteEvent(()=>`${what} of ${thread.id} by ${host.currentThread()?.id}: ${place}, eip ${
-            hex(thread.context?.eip)} ${told}`);
-        host.divergence?.('Stops', `${++stops} at ${performance.now().toFixed(1)} ms: ${what} of ${
-            thread.name} (${thread.id}) by ${host.currentThread()?.name} answers ${answer}; it was ${
-            place}, ${thread.state}, suspended ${thread.suspendCount}, runs somewhere: ${
-            kernel.threadRuns?.(thread) ?? 'not known'}; saved eip=${hex(thread.context?.eip)}${
-            stack} ${told}`);
-        return answer;
     };
 
     /** @param {number} handle */
@@ -1333,12 +1278,14 @@ export function createSyncFunctions(host){
                     {
                         mine ? own.writeLong(wholeAddress(out))
                             : writeLongContext(wholeAddress(out), thread);
-                        return noteStop('GetThreadContext', thread, 1, wholeAddress(out));
+                        eventsKept() && noteEvent(EVENT.READ, thread.id, goesOnAt(thread)?.eip ?? thread.context?.eip,
+                            host.currentThread()?.id, guest.ptr(wholeAddress(out) + 0x98));
+                        return 1;
                     }
                     writeThreadContext(wholeAddress(out),
                         mine ? host.registers?.() ?? {} : stoppedRegisters(thread), thread,
                         mine ? undefined : thread.context);
-                    return noteStop('GetThreadContext', thread, 1, wholeAddress(out));
+                    return 1;
                 };
                 // Windows answers for a suspended thread once it has stopped:
                 // SuspendThread only asks, and GetThreadContext is how a caller
@@ -1516,15 +1463,13 @@ export function createSyncFunctions(host){
                 // The count before, which is what tells a caller whether it was
                 // the one that stopped the thread or merely the second to ask.
                 const previous = kernel.suspendThread(thread);
-                console.log(`gc-trace ${performance.now().toFixed(1)} suspend ${thread.id} by ${
-                    host.currentThread()?.id} before ${previous} state ${thread.state}`);
+                noteEvent(EVENT.STOPPED, thread.id, thread.context?.eip, host.currentThread()?.id, previous);
                 if (previous === null)
                 {
                     host.setLastError?.(ERROR_SIGNAL_REFUSED);
                     return WAIT_FAILED;
                 }
-                return thread === host.currentThread() ? host.park(thread)
-                    : noteStop('SuspendThread', thread, previous >>> 0);
+                return thread === host.currentThread() ? host.park(thread) : previous >>> 0;
             },
         },
 
@@ -1546,14 +1491,13 @@ export function createSyncFunctions(host){
                     return WAIT_FAILED;
                 }
                 const previous = kernel.resumeThread(thread);
-                console.log(`gc-trace ${performance.now().toFixed(1)} resume ${thread.id} by ${
-                    host.currentThread()?.id} before ${previous}`);
+                noteEvent(EVENT.RESUMED, thread.id, thread.context?.eip, host.currentThread()?.id, previous);
                 if (previous === 1)
                 {
                     // A section released while it was suspended may be its now.
                     host.critical.resumed(thread);
                 }
-                return noteStop('ResumeThread', thread, wholeAddress(previous));
+                return wholeAddress(previous);
             },
         },
 

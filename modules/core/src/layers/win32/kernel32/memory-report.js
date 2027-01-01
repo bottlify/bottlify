@@ -70,13 +70,15 @@ const hex = (/** @type {number | bigint} */ value)=>`0x${value.toString(16)}`;
  * @param {() => bigint[]} host.registers  the running thread's
  * @param {(read: (at: number) => number, at: number) => { length: number, op: string }} host.decode
  * @param {(line: string) => void} host.say
- * @param {{ probes?: Probe[] }} asked
+ * @param {{ probes?: Probe[], events?: boolean, faults?: boolean }} asked  `events`: memory given
+ *     and taken and threads stopped are kept, for the report; `faults`: a fault the program may
+ *     well catch is reported too
  */
 export function createMemoryReport(host, asked){
     const { word, say } = host;
     const NAMES = word === 8 ? LONG : SHORT;
     let reports = 0;
-    keepEvents();
+    asked.events && keepEvents();
     /** The probes' stops, by where the breakpoint stands. @type {Map<number, { probe: Probe, at: number }>} */
     const stops = new Map();
 
@@ -604,7 +606,7 @@ export function createMemoryReport(host, asked){
         faulted(fault){
             const module = host.moduleOf(fault.eip);
             // A null looked through is a program's own way to ask in code it made itself.
-            const told = (fault.vector === 14 || fault.vector === 13)
+            const told = asked.faults && (fault.vector === 14 || fault.vector === 13)
                 && (module !== null || (fault.address ?? 0) >= PAGE);
             if (told && reports < 4)
             {

@@ -110,8 +110,8 @@ export const hostWriteCount = ()=>count;
  * @param {number} from @param {number} to @returns {string[]}
  */
 export function hostWritesOf(from, to){
-    const lines = [];
-    for (let page = Math.floor(from / PAGE); page * PAGE < to; page++)
+    const lines = count === 0 ? ['not recorded'] : [];
+    for (let page = Math.floor(from / PAGE); count > 0 && page * PAGE < to; page++)
     {
         const kept = pages.get(page);
         if (kept === undefined)
@@ -140,29 +140,51 @@ export function lastHostWrites(most){
     return lines;
 }
 
-/** What else happened, as a line each: memory given and taken back, a thread stopped. @type {string[]} */
-const events = [];
-const EVENTS = 2048;
+/** What else is kept: memory given and taken back, a thread stopped, its registers read, let go. */
+export const EVENT = Object.freeze({ GIVEN: 0, TAKEN: 1, STOPPED: 2, READ: 3, RESUMED: 4 });
+const EVENTS = 4096;
+/** An event's numbers: when, what, and four of its own. They become lines only in a report. */
+const EVENT_WORDS = 6;
+/** @type {Float64Array | null} */
+let events = null;
 let eventCount = 0;
-let noting = false;
 /** Events are kept from now on. */
 export const keepEvents = ()=>{
-    noting = true;
+    events ??= new Float64Array(EVENTS * EVENT_WORDS);
 };
-/** @param {() => string} line  made only where events are kept */
-export function noteEvent(line){
-    if (noting)
+export const eventsKept = ()=>events !== null;
+/** @param {number} what @param {any} a @param {any} b @param {any} c @param {any} d */
+export function noteEvent(what, a, b, c, d){
+    if (events !== null)
     {
-        events[eventCount++ % EVENTS] = `${performance.now().toFixed(1)} ms: ${line()}`;
+        const at = eventCount++ % EVENTS * EVENT_WORDS;
+        events[at] = performance.now();
+        events[at + 1] = what;
+        events[at + 2] = Number(a ?? 0);
+        events[at + 3] = Number(b ?? 0);
+        events[at + 4] = Number(c ?? 0);
+        events[at + 5] = Number(d ?? 0);
     }
 }
+const hex = (/** @type {number} */ value)=>`0x${(value < 0 && value > -(2 ** 31) ? value >>> 0 : value)
+    .toString(16)}`;
+/** @type {((a: number, b: number, c: number, d: number) => string)[]} */
+const SAID = [
+    (a, b, c, d)=>`VirtualAlloc(${hex(a)}, ${hex(b)}, ${hex(c)}) = ${d === -1 ? 'later' : hex(d)}`,
+    (a, b, c)=>`VirtualFree(${hex(a)}, ${hex(b)}, ${hex(c)})`,
+    (a, b, c, d)=>`SuspendThread of ${a} by ${c}: eip ${hex(b)}, suspended ${d} before`,
+    (a, b, c, d)=>`GetThreadContext of ${a} by ${c}: rip ${hex(b)}, rsp ${hex(d)}`,
+    (a, b, c, d)=>`ResumeThread of ${a} by ${c}: eip ${hex(b)}, suspended ${d} before`];
 /** The last of them that `wanted` takes, the newest first.
  * @param {number} most @param {(line: string) => boolean} [wanted] */
 export function lastEvents(most, wanted = ()=>true){
+    /** @type {string[]} */
     const lines = [];
-    for (let back = 1; back <= Math.min(eventCount, EVENTS) && lines.length < most; back++)
+    for (let back = 1; events !== null && back <= Math.min(eventCount, EVENTS) && lines.length < most;
+        back++)
     {
-        const line = events[(eventCount - back) % EVENTS];
+        const [at, what, a, b, c, d] = events.subarray((eventCount - back) % EVENTS * EVENT_WORDS);
+        const line = `${at.toFixed(1)} ms: ${SAID[what](a, b, c, d)}`;
         wanted(line) && lines.push(line);
     }
     return lines;

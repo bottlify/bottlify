@@ -104,7 +104,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 });
                 const app = await createApp({ executable, imagePath: 'C:\\App\\probed.exe',
                     cork: { config: { hostWrites: 'stacks' } },
-                    win32: { memoryReport: { probes: [{ module: 'PROBED.exe', at: out.at - 0x400000,
+                    win32: { memoryReport: { events: true, probes: [{ module: 'PROBED.exe', at: out.at - 0x400000,
                         ...probe }] } } });
                 try
                 {
