@@ -4798,8 +4798,8 @@ for (const bits of [32, 64])
             const two = taken({ executors: 2 });
             two.owner.giveBackAll();
             const { owner, pages, used } = taken({ executors: 4 });
-            // What they know of code together grows by four pages an executor, a block of code each:
-            // past 4 GiB there are two.
+            // What they know of code together grows by four pages an executor for each block of
+            // code: past 4 GiB there are two.
             assert.ok(pages - two.pages <= (bits === 64 ? 16 : 8),
                 `${pages} pages for four, ${two.pages} for two`);
             assert.equal(used(), pages * 65536);
