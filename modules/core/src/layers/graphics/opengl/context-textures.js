@@ -2307,8 +2307,14 @@ export function installTextureCalls(context, kernel){
             }
             kernel.side.transferSkipped?.('a copy of the framebuffer into a texture on the device');
             // A layer of an array is addressed where a cube's face is.
-            kernel.copyToTexture?.(texture, level, ARRAYS.has(texture.target) ? box.z : face,
-                box.x, box.y, x, y, box.width, box.height);
+            // A 1D array's rows are its layers, each a texel high.
+            const rows = texture.target === TEX.TEXTURE_1D_ARRAY;
+            for (let row = 0; row < (rows ? box.height : 1); row++)
+            {
+                kernel.copyToTexture?.(texture, level, rows ? box.y + row
+                    : ARRAYS.has(texture.target) ? box.z : face, box.x, rows ? 0 : box.y, x,
+                y + row, box.width, rows ? 1 : box.height);
+            }
             return;
         }
         copyIntoSized(texture, levelKey(level, face), into, box, x, y);

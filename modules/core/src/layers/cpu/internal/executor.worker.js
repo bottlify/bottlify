@@ -275,6 +275,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         keepKnown: (/** @type {Uint8Array} */ body)=>{
             across('known', [body]);
         },
+        tellInterpreted: (/** @type {string} */ brief)=>{
+            across('brief', [brief]);
+        },
         // The images its process mapped are read here, where their files lie in the run's
         // cache; a cold body is brought back by the process, which reaches the keeper.
         cacheSpace: cache ? (/** @type {string} */ name)=>joinedSpace(cache, name).space : null,

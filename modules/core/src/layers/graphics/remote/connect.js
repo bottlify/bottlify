@@ -863,7 +863,8 @@ export function connectGraphicsWorker(options){
             const sharing = shares.of(id);
             const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };
             // Nothing drawn or sent yet, it may still ask for GLSL: who draws OpenGL hangs on it.
-            const asked = { shaders: false };
+            /** @type {import('./apis.js').GlslSeen} */
+            const asked = { shaders: false, left: null };
             const about = { lending: lending && { at: lending.at, slots: lending.slots,
                 stash: lending.stash, watch: lending.watch, ...tableShape },
             cache: joined && served ? cachePlace(joined, served) : null };
@@ -946,7 +947,7 @@ export function connectGraphicsWorker(options){
                     return apiCode.get('opengl').recordedOpengl(factory, { ...services,
                         keepsVertices: ()=>{
                             sender.opened();
-                            return services.keepsVertices?.(asked.shaders) ?? true;
+                            return services.keepsVertices?.(asked) ?? true;
                         },
                         shadersAsked: ()=>{
                             if (asked.shaders || sender.told())
@@ -955,7 +956,13 @@ export function connectGraphicsWorker(options){
                             }
                             asked.shaders = true;
                             // Before the program goes on, as a library's is (`bring`).
-                            return link.link.call('graphics', 'bring', ['opengl', true]);
+                            return link.link.call('graphics', 'bring', ['opengl', asked]);
+                        },
+                        leftUndrawn: what=>{
+                            if (!sender.told())
+                            {
+                                asked.left ??= what;
+                            }
                         } }, sender,
                     lending ? holdPages : undefined);
                 case 'd3d7':

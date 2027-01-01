@@ -414,7 +414,7 @@
  *           `maxFrameLatency` is how many frames the device may
  *           still be working on when a present answers (three; zero for no
  *           bound), a bound the run's presenter keeps. `rust` names what is drawn
- *           in Rust in the graphics worker; unset, all that can be.
+ *           in Rust in the graphics worker (docs/core/configuration.md).
  *           `graphics.presenter` is
  *           the run's presenter -- the canvas, its configured format, the pacer
  *           and the texture the primary is copied into. Absent, one is made

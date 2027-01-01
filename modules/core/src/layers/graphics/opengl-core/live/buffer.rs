@@ -33,7 +33,50 @@ const STATIC_DRAW: u16 = 0x88e4;
 // store resets it, even when the underlying allocation is reused.
 const DEVICE_NEWER: u16 = 1 << 14;
 
+/// The stores that lately were a texture's, each with the number of its last write. A write looks
+/// them over, so they are few; one forgotten is given a new number, and is read again.
+#[derive(Clone, Copy)]
+pub struct Watched {
+    names: [u32; 16],
+    versions: [u32; 16],
+    used: u32,
+    last: u32,
+}
+
+impl BufferObjects {
+    fn written(&mut self, id: usize) {
+        let w = &mut self.watched;
+        for k in 0..w.used.min(16) as usize {
+            if w.names[k] == id as u32 {
+                w.last = w.last.wrapping_add(1).max(1);
+                w.versions[k] = w.last;
+            }
+        }
+    }
+
+    /// The number of a store's last write, never zero.
+    fn version(&mut self, id: usize) -> u32 {
+        let w = &mut self.watched;
+        if let Some(k) = (0..w.used.min(16) as usize).find(|&k| w.names[k] == id as u32) {
+            return w.versions[k];
+        }
+        let k = (w.used % 16) as usize;
+        // Past sixteen the count goes round, and never under that again.
+        w.used = if w.used == 31 { 16 } else { w.used + 1 };
+        w.last = w.last.wrapping_add(1).max(1);
+        (w.names[k], w.versions[k]) = (id as u32, w.last);
+        w.last
+    }
+}
+
+/// A store's bytes for a texture to read, and the number of their last write.
+pub(crate) unsafe fn texels(s: &mut State, id: usize, offset: u32, len: u32) -> Option<(u32, u32)> {
+    let at = read_element(s, id, offset, len);
+    (at != 0).then(|| (at, (*(s[PLAN] as *mut Encoder)).version(id)))
+}
+
 fn changed_on_device(e: &mut BufferObjects, id: usize) {
+    e.written(id);
     e.device_revision = e.device_revision.wrapping_add(1).max(1);
     e.stores[id].flags |= DEVICE_NEWER;
 }
@@ -498,6 +541,7 @@ pub unsafe extern "C" fn delete_buffer(s: &mut State, id: usize) {
     e.buffers[id] = 0;
     e.logical[id] = 0;
     e.stores[id] = Store::default();
+    e.written(id);
     for (_, _, at) in bindings() {
         if s[at] == id as u32 {
             s[at] = 0;
@@ -773,6 +817,7 @@ pub unsafe extern "C" fn store(
         // One never written was never made (`storeOf`): nothing of it waits.
         let made = e.stores[id].ready != 0 && !e.submitted;
         e.logical[id] = size;
+        e.written(id);
         e.stores[id].ready = 0;
         e.stores[id].usage = words[3] as u16;
         e.stores[id].flags = mapped::MUTABLE;
@@ -823,6 +868,7 @@ pub unsafe extern "C" fn store(
 // bytes when aligning an upload. Pass the exact interval to the GPU instead.
 // Ordinary buffers keep the existing coalesced upload path.
 unsafe fn publish(e: &mut Encoder, id: usize, offset: u32, end: u32) {
+    e.written(id);
     if e.stores[id].flags & DEVICE_NEWER != 0 {
         if offset == 0 && end == e.logical[id] {
             e.stores[id].flags &= !DEVICE_NEWER;
@@ -840,6 +886,7 @@ unsafe fn publish(e: &mut Encoder, id: usize, offset: u32, end: u32) {
 }
 
 unsafe fn dirty(e: &mut Encoder, name: u32, start: u32, padded: u32) {
+    e.written(name as usize);
     // Disjoint ranges must not upload the gap. Overlapping and adjacent
     // writes can share one packet, including an unaligned first/last word.
     if e.bytes != 0 && (e.pending != name || start > e.start + e.bytes || padded < e.start) {

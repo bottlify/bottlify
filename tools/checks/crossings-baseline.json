@@ -743,6 +743,20 @@
     "repeating": 1,
     "reason": "per guest name resolve request: decoder made each call"
    }
+  },
+  "core/src/layers/cpu/internal/cork-host.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "a run under observation alone has it (`interpretedBy`), every three seconds: what an executor at work says of itself"
+   }
+  },
+  "core/src/layers/cpu/internal/executor.js": {
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "a run under observation alone has it (`interpretedBy`), every three seconds: what an executor at work says of itself"
+   }
   }
  }
 }

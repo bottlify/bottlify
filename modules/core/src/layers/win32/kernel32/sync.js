@@ -356,6 +356,38 @@ export function createSyncFunctions(host){
         });
 
     /**
+     * SuspendThread's answer for a thread that stands: its count before. One that ended before it
+     * stopped is not stopped, as one that had ended.
+     *
+     * @param {any} thread @param {number} previous
+     */
+    const suspendedFrom = (thread, previous)=>{
+        if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
+        {
+            kernel.resumeThread(thread);
+            host.setLastError?.(ERROR_ACCESS_DENIED);
+            return WAIT_FAILED;
+        }
+        return previous >>> 0;
+    };
+
+    /** The same of one still running on another executor. @param {any} thread @param {number} previous */
+    const suspendedLater = (thread, previous)=>andThen(kernel.settledThread(thread),
+        // cold: a wait for another executor's slice costs more.
+        ()=>suspendedFrom(thread, previous));
+
+    /**
+     * SuspendThread's answer once the thread stands. As a processor stops one in microseconds, it
+     * does by then: one on another executor went on to the end of its slice, and a collector that
+     * had stopped every thread so (an old Mono's) looked through memory that changed under it.
+     *
+     * @param {any} thread @param {number} previous
+     * @returns {number | Promise<number>}
+     */
+    const onceSuspended = (thread, previous)=>(kernel.settleThread(thread) === false
+        ? suspendedLater(thread, previous) : suspendedFrom(thread, previous));
+
+    /**
      * The registers a switched-away thread's saved state holds, in either
      * engine's shape: both keep the eight general registers and eip.
      *
@@ -1284,13 +1316,11 @@ export function createSyncFunctions(host){
                         mine ? undefined : thread.context);
                     return 1;
                 };
-                // Windows answers for a suspended thread once it has stopped:
-                // SuspendThread only asks, and GetThreadContext is how a caller
-                // waits for the stop. A thread still running on another executor
-                // that could not be brought back at once is waited for, the caller
-                // parked: answered from where it was last placed, the registers
-                // name a stack the thread is still writing, which a collector
-                // that walks a suspended thread's stack reads as its frames.
+                // Windows answers for a suspended thread once it has stopped. A thread still
+                // running on another executor that could not be brought back at once is waited for,
+                // the caller parked: answered from where it was last placed, the registers name a
+                // stack the thread is still writing, which a collector that walks a suspended
+                // thread's stack reads as its frames.
                 return mine ? answer() : onceStopped(thread, answer);
             },
         },
@@ -1465,7 +1495,8 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_SIGNAL_REFUSED);
                     return WAIT_FAILED;
                 }
-                return thread === host.currentThread() ? host.park(thread) : previous >>> 0;
+                return thread === host.currentThread() ? host.park(thread)
+                    : onceSuspended(thread, previous);
             },
         },
 

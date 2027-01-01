@@ -14399,6 +14399,72 @@ test('a rectangle is a texture of one level of its own target, in JS, direct and
         assert.deepEqual(answers[2], answers[0], 'worker');
     });
 
+test('a 1D array is given by calls of two dimensions, its height its layers, in JS, direct and'
+    + ' worker GL', async t=>{
+    const rows = TEX.TEXTURE_1D_ARRAY, from = 0x2000, to = 0x3000, out = 0x3800;
+    const answers = [];
+    for (const { call, bytes, fake } of await libraries(t))
+    {
+        const said = [];
+        const say = (/** @type {string} */ what, /** @type {any[]} */ ...more)=>
+            said.push([what, call('glGetError'), ...more]);
+        const word = (/** @type {string} */ name, /** @type {any[]} */ ...args)=>{
+            bytes.fill(0xcc, out, out + 4);
+            call(name, ...args, out);
+            return new Int32Array(bytes.buffer, bytes.byteOffset + out, 1)[0];
+        };
+        bytes.set(Array.from({ length: 256 }, (_, k)=>k), from);
+        call('glBindTexture', rows, 5);
+        say('bound', word('glGetIntegerv', TEX.TEXTURE_BINDING_1D_ARRAY));
+        call('glPixelStorei', GL.UNPACK_ROW_LENGTH, 9);
+        call('glPixelStorei', GL.UNPACK_SKIP_ROWS, 1);
+        // Of volumes and 2D arrays alone (OpenGL 4.6, 8.4.4 and 8.11): the JavaScript skips by them
+        // whatever the texture.
+        for (const [key, value] of fake ? [[TEX.UNPACK_SKIP_IMAGES, 3],
+            [TEX.UNPACK_IMAGE_HEIGHT, 7], [TEX.PACK_SKIP_IMAGES, 2],
+            [TEX.PACK_IMAGE_HEIGHT, 9]] : [])
+        {
+            call('glPixelStorei', key, value);
+        }
+        call('glTexImage2D', rows, 0, GL.RGBA8, 7, 3, 0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        say('given', ...[GL.TEXTURE_WIDTH, GL.TEXTURE_HEIGHT, TEX.TEXTURE_DEPTH].map(key=>
+            word('glGetTexLevelParameteriv', rows, 0, key)));
+        call('glTexImage3D', rows, 0, GL.RGBA8, 7, 1, 3, 0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        say('given by three');
+        call('glTexImage2D', rows, 0, GL.RGBA8, 7, 3000, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+        say('too many layers');
+        call('glPixelStorei', GL.UNPACK_ROW_LENGTH, 0);
+        call('glPixelStorei', GL.UNPACK_SKIP_ROWS, 0);
+        call('glTexSubImage2D', rows, 0, 2, 1, 3, 2, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        say('a part');
+        call('glTexSubImage2D', rows, 0, 2, 2, 3, 2, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        say('past the last');
+        call('glPixelStorei', GL.PACK_ROW_LENGTH, 8);
+        if (!fake || fake.of('writeTexture').length)
+        {
+            bytes.fill(0xcc, to, to + 128);
+            await call('glGetTexImage', rows, 0, GL.RGBA, GL.UNSIGNED_BYTE, to);
+            say('held', ...bytes.subarray(to, to + 96));
+        }
+        call('glPixelStorei', GL.PACK_ROW_LENGTH, 0);
+        call('glBindTexture', rows, 6);
+        call('glTexStorage3D', rows, 2, GL.RGBA8, 8, 1, 4);
+        say('kept by three');
+        call('glTexStorage2D', rows, 4, GL.RGBA8, 8, 4);
+        say('kept', ...[0, 3].flatMap(level=>[GL.TEXTURE_WIDTH, GL.TEXTURE_HEIGHT].map(key=>
+            word('glGetTexLevelParameteriv', rows, level, key))));
+        call('glTexStorage2D', TEX.PROXY_TEXTURE_1D_ARRAY, 2, GL.RGBA8, 8, 5);
+        say('asked', word('glGetTexLevelParameteriv', TEX.PROXY_TEXTURE_1D_ARRAY, 1,
+            GL.TEXTURE_HEIGHT));
+        call('glBindTexture', GL.TEXTURE_2D, 5);
+        say('bound as another');
+        answers.push(said);
+        fake && assert.deepEqual(fake.errors, []);
+    }
+    assert.deepEqual(answers[1], answers[0], 'direct');
+    assert.deepEqual(answers[2], answers[0], 'worker');
+});
+
 for (const [what, target, deep] of [['a volume', GL.TEXTURE_3D, true],
     ['a line', GL.TEXTURE_1D, false]])
 {

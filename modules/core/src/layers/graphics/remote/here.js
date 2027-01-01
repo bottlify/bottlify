@@ -31,12 +31,12 @@ export const bringPlayer = ()=>players.load('rust');
 /**
  * What of the process a root here reads: the run's memory, the program's in it and that one's
  * frame table, as a lending is told it (`connect.js`); the GPU's device; who draws, `inRust`, by
- * whether GLSL was asked for.
+ * what was seen of GLSL.
  *
  * @typedef {{ run: any, device: any, ram: Uint8Array, pointerSize: 4 | 8,
  *     table: { frames: number, frameCount: number, base: number, entryBytes: number },
  *     holdPages: import('./fence.js').PageHold['hold'],
- *     inRust: (shaders: boolean) => boolean }} Process
+ *     inRust: (glsl: import('./apis.js').GlslSeen) => boolean }} Process
  */
 
 /**
@@ -58,11 +58,12 @@ export function openglHere(factory, services, { run, device, ram, table, pointer
     // cold: once a process.
     const borrower = createBorrower(lending, (address, length)=>placeOf(ram, frames, 0, address,
         length, entryBytes, frameCount), reading, lost, base);
-    let shaders = false;
-    /** Made at the first call that waits or draws: until then the program may ask for GLSL.
+    /** @type {import('./apis.js').GlslSeen} */
+    const glsl = { shaders: false, left: null };
+    /** Made at the first call that waits or draws: until then the program may show GLSL.
      * @type {any} */
     let player = null;
-    const made = ()=>player ??= players.get(inRust(shaders) ? 'rust' : 'script').PLAY.opengl({
+    const made = ()=>player ??= players.get(inRust(glsl) ? 'rust' : 'script').PLAY.opengl({
         // cold: once a process.
         ...services, pointerSize, run, gpuDevice: device, borrower,
         writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
@@ -79,15 +80,22 @@ export function openglHere(factory, services, { run, device, ram, table, pointer
         keepsVertices: ()=>{
             // Who plays is settled by the first draw, which hangs on it.
             made();
-            return services.keepsVertices?.(shaders) ?? true;
+            return services.keepsVertices?.(glsl) ?? true;
         },
         shadersAsked: ()=>{
-            if (shaders || player)
+            if (glsl.shaders || player)
             {
                 return null;
             }
-            shaders = true;
-            return inRust(true) ? null : players.load('script');
+            glsl.shaders = true;
+            // A link waits for nothing: the JavaScript is here before one Rust leaves undrawn.
+            return inRust({ shaders: true, left: 'any' }) ? null : players.load('script');
+        },
+        leftUndrawn: what=>{
+            if (!player)
+            {
+                glsl.left ??= what;
+            }
         } }, transport, holdPages);
     const { close } = root;
     root.close = ()=>{

@@ -85,6 +85,8 @@ pub struct Words {
     spent: u32,
     /// Another executor's ask was put off by the host: not asked again before the next region.
     put_off: u32,
+    /// Regions that went on in the interpreter, all told, wrapping.
+    went: u32,
 }
 
 struct Places {
@@ -98,18 +100,22 @@ struct Places {
     stack_low: *const u32,
     stack_high: *const u32,
     runs_from: u32,
+    slices: *mut Slices,
+    block: usize,
+    block_bytes: u32,
 }
 
 static mut PLACES: Places = Places { words: null_mut(), record: null_mut(), stale: null_mut(),
-    stale_high: null_mut(), interrupt: null_mut(), stack_low: null_mut(), stack_high: null_mut(), runs_from: 0 };
+    stale_high: null_mut(), interrupt: null_mut(), stack_low: null_mut(), stack_high: null_mut(),
+    runs_from: 0, slices: null_mut(), block: 0, block_bytes: 0 };
 
 /// Where they lie; 0 for what there is none of.
 #[no_mangle]
 pub unsafe extern "C" fn configureRounds(words: usize, record: usize, stale: usize,
     stale_high: usize, interrupt: usize, stack_low: usize, stack_high: usize, runs_from: u32) {
     PLACES = Places { words: words as _, record: record as _, stale: stale as _,
-        stale_high: stale_high as _, interrupt: interrupt as _, stack_low: stack_low as _, stack_high: stack_high as _,
-        runs_from };
+        stale_high: stale_high as _, interrupt: interrupt as _, stack_low: stack_low as _,
+        stack_high: stack_high as _, runs_from, slices: null_mut(), block: 0, block_bytes: 0 };
 }
 
 /// Whether the guest's stack pointer lies on the stack its thread is known to have.
@@ -319,10 +325,126 @@ pub unsafe extern "C" fn rounds() -> u32 {
     words.entry = entry;
     words.answer = answer;
     words.went_on = went_on;
+    words.went = words.went.wrapping_add(went_on);
     words.work = work;
     words.mark = mark;
     words.at = from;
     words.last = last;
     words.stretches = stretches;
+    let so_far = (*tier).wrapping_sub(tier_before).wrapping_add(interpreted);
+    words.due = due.wrapping_sub(so_far as i32);
     why
+}
+
+/// What a caller of Rust's own and the host tell each other of slices (`Slices` of
+/// `interp-wasm.js`, in this order).
+#[repr(C)]
+pub struct Slices {
+    /// The next slices are the host's alone.
+    hosts: u32,
+    /// Slices begun here, wrapping: the host begins one for itself at the first it does in it.
+    begun: u32,
+    /// What stopped the rounds of a slice the host is to go on with, and one; 0 for none.
+    pending: u32,
+    /// The memory's pages as the host last saw them.
+    pages: u32,
+    /// Instructions till the counts of hot starts are to be halved.
+    cool: i32,
+    /// What ran and what was interpreted in whole slices here since the host read it.
+    ran: u32,
+    interpreted: u32,
+    /// Stretches interpreted in one slice before the clock is looked at.
+    stretches: u32,
+    /// Words that others write, and what the host last read in each: one that changed is the
+    /// host's to follow before code runs.
+    watched: [Watched; 4],
+}
+
+#[repr(C)]
+struct Watched {
+    at: u32,
+    seen: u32,
+}
+
+/// Why a slice is the host's (`out` of `run_slice`), past the rounds' own reasons.
+const BEFORE: u32 = 16;
+const DONE: i32 = 0;
+const HOST_FIRST: i32 = 2;
+
+/// Whether anything is the host's to do before code runs.
+unsafe fn host_first(slices: &Slices) -> bool {
+    slices.hosts != 0 || slices.pending != 0 || slices.cool <= 0
+        || core::arch::wasm32::memory_size(0) as u32 != slices.pages
+        || slices.watched.iter().any(|one| one.at != 0
+            && (*(one.at as usize as *const AtomicU32)).load(Ordering::SeqCst) != one.seen)
+}
+
+/// A slice of `asked` instructions of the thread whose registers lie in the state block, as the
+/// kernel's own loop calls it (roadmap/wasm-to-wasm.md): 0, it ran; 2, the host goes on with it
+/// (`goOnSlice`) and answers for the whole of it. `out`: what ran, the work past it, where the
+/// thread stands, two words, and why the host is asked.
+#[no_mangle]
+pub unsafe extern "C" fn run_slice(_head: u32, _thread: u32, asked: i32, out: *mut u32) -> i32 {
+    let m = machine();
+    let places = &*core::ptr::addr_of!(PLACES);
+    let slices = &mut *places.slices;
+    if host_first(slices) {
+        *out.add(4) = BEFORE;
+        return HOST_FIRST;
+    }
+    slices.begun = slices.begun.wrapping_add(1);
+    crate::hot_starts::hotSlice();
+    let words = &mut *places.words;
+    let worked = *m.work;
+    words.left = asked;
+    words.jumped = 0;
+    words.looked = 0;
+    words.put_off = 0;
+    words.work = worked;
+    words.stretches = slices.stretches;
+    let why = rounds();
+    let words = &mut *read_volatile(&places.words);
+    let slices = &mut *read_volatile(&places.slices);
+    if why != SPENT && why != ENDED {
+        slices.pending = why + 1;
+        *out.add(4) = why;
+        return HOST_FIRST;
+    }
+    slices.ran = slices.ran.wrapping_add(words.ran);
+    slices.interpreted = slices.interpreted.wrapping_add(words.interpreted);
+    slices.cool = slices.cool.saturating_sub_unsigned(words.ran);
+    let at = *m.eip as u64;
+    *out = words.ran;
+    *out.add(1) = (*m.work).wrapping_sub(worked);
+    *out.add(2) = at as u32;
+    *out.add(3) = (at >> 32) as u32;
+    *out.add(4) = 0;
+    DONE
+}
+
+/// The running thread's registers put into `from` and those of `to` in their place, each a whole
+/// state block; 0 leaves that side. The count of what retired is the machine's and stays.
+#[no_mangle]
+pub unsafe extern "C" fn switch_to(from: *mut u8, to: *const u8) {
+    let m = machine();
+    let places = &*core::ptr::addr_of!(PLACES);
+    let block = places.block as *mut u8;
+    if !from.is_null() {
+        flag_record::fold(places.record, m.eflags);
+        core::ptr::copy_nonoverlapping(block, from, places.block_bytes as usize);
+    }
+    if !to.is_null() {
+        let counted = *m.counter;
+        core::ptr::copy_nonoverlapping(to, block, places.block_bytes as usize);
+        *m.counter = counted;
+    }
+}
+
+/// Where what both tell each other of slices lies, and the state block.
+#[no_mangle]
+pub unsafe extern "C" fn configureSlices(slices: usize, block: usize, block_bytes: u32) {
+    let places = &mut *core::ptr::addr_of_mut!(PLACES);
+    places.slices = slices as _;
+    places.block = block;
+    places.block_bytes = block_bytes;
 }

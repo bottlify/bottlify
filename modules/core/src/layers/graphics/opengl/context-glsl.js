@@ -1203,6 +1203,7 @@ export function installShaderCalls(context, kernel){
             giveBackExecutable(program.executable);
             program.executable = executable;
             glslPrograms.linked++;
+            kernel.programLinked?.(executable.linked, !!program.shaders[0]?.spirv);
         },
 
         /** @param {number} programName */

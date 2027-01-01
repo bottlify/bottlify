@@ -217,7 +217,7 @@ export function createRustRoot(given, module, createDevice, local){
         const extensions = omitCompatibility
             ? names.filter((/** @type {any} */ n)=>n !== 'GL_ARB_compatibility') : [...names];
         const memory = run.memory;
-        const stateBytes = 1040 * KB + 368;
+        const stateBytes = 1040 * KB + 624;
         const size = STATE_AT + stateBytes + 64 * KB;
         const base = run.place(size, { name: 'gl' });
         const state = base + STATE_AT;

@@ -92,8 +92,8 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
-    describeLinks, describeCodeRoom, describeKnownCode, describeRounds, describeMade,
-    describeTinyFloats,
+    describeLinks, describeCodeRoom, describeKnownCode, describeBrief, describeMetCode,
+    describeRounds, describeMade, describeTinyFloats,
     describeModuleFlow, describeModuleLives, describePageFile, describeRegionPace,
     describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
@@ -1181,6 +1181,7 @@ function describeCork(cork, say){
     say(`    ${describeRounds(cork)}`);
     say(`    ${describeTinyFloats(cork)}`);
     say(`    ${describeKnownCode(cork)}`);
+    describeMetCode(cork).forEach(line=>say(`    ${line}`));
     cork.emitterChecked && say(`    both emitters: ${JSON.stringify(cork.emitterChecked)}`);
     describeRegionPace(cork).forEach(line=>say(`    ${line}`));
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
@@ -1601,6 +1602,8 @@ function describe(result, context, calls, symbols){
         for (const one of executors.remotes ?? [])
         {
             const spent = one.spent;
+            // What it said unasked: one at work for seconds answers no report.
+            describeBrief(one).forEach(line=>say(`    ${line}`));
             if (!spent || one.retired === null)
             {
                 say(`    e${one.index}: ${one.answer ?? 'not answered yet'}`);

@@ -714,8 +714,8 @@ export function createGraphicsModule(){
             const here = new Set();
             /** Whether OpenGL's contexts draw on this thread's device. */
             const drawsGl = Boolean(device) && !remote;
-            const glInRust = (/** @type {boolean | undefined} */ shaders)=>drawnInRust(config?.rust,
-                'opengl', shaders);
+            const glInRust = (/** @type {any} */ glsl)=>drawnInRust(config?.rust,
+                'opengl', glsl);
             /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
              * is here: where the memory is the run's, which that reads, and the Rust loaded. */
             let playsGl = false;
@@ -750,7 +750,7 @@ export function createGraphicsModule(){
             };
             /** What draws OpenGL on this thread, loaded before a program calls it. */
             const drawnHere = async()=>{
-                if (glInRust(false) && config?.run && memory.shared() && memory.framesAt() >= 0)
+                if (glInRust(undefined) && config?.run && memory.shared() && memory.framesAt() >= 0)
                 {
                     try
                     {
@@ -1195,7 +1195,7 @@ export function createGraphicsModule(){
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
                     keepDraws: config?.keepDraws,
-                    keepsVertices: shaders=>!glInRust(shaders),
+                    keepsVertices: glsl=>!glInRust(glsl),
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote

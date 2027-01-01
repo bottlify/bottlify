@@ -41,6 +41,7 @@ pub struct BufferObjects {
     writable_map: usize,
     map_window: u32,
     map_free: u32,
+    pub(super) watched: buffer::Watched,
 }
 
 #[repr(C)]
@@ -802,6 +803,7 @@ pub unsafe extern "C" fn copy_named(
 ) {
     if !texture::checked(s) { return; }
     let Some(id) = texture::live(s, name) else { fail(s, 0x502); return; };
+    if dimensions == 2 && texture::rows(s, id) { return copy_rows(s, id, &[0, level, dx, dy, x, y, w, h]); }
     let cube = texture::cube(s, id);
     if texture::is_buffer(s, id) || texture::line(s, id) || dimensions != if cube { 3 } else { 2 } {
         fail(s, 0x502); return;
@@ -813,6 +815,15 @@ pub unsafe extern "C" fn copy_named(
 
 pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: bool) {
     let (id, face) = match p[0] {
+        0x8c18 => {
+            let id = texture::volume_id(s, p[0]).unwrap();
+            if !define { return copy_rows(s, id, p); }
+            let args = [p[0], p[1], p[2], p[5], p[6], p[7], 0x1908, 0x1401, 0];
+            if texture::rows_image(s, &args, false) && s[GL_ERROR] == 0 {
+                copy_rows(s, id, &[p[0], p[1], 0, 0, p[3], p[4], p[5], p[6]]);
+            }
+            return;
+        }
         0xde1 | 0x84f5 => (texture::flat(s, p[0]).unwrap(), 0),
         0x8515..=0x851a => (s[unit + 1] as usize, p[0] - 0x8515),
         _ => { fail(s, 0x500); return; }
@@ -850,6 +861,19 @@ pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: b
     if w == 0 || h == 0 || image_level(s, id, face as usize, level).0 == 0 { return; }
     if depth { depth_copied(s, fmt); }
     blit(s, id, level, face, &[0, 0, p[3], p[4], w, h], cols, rows, src, depth);
+}
+
+// Each row of what is read is a layer.
+unsafe fn copy_rows(s: &mut State, id: usize, p: &[u32]) {
+    let [cols, _, layers, internal] = texture::volume_level(s, id, p[1]);
+    if internal == 0 || texture::block_bytes(internal) != 0 { fail(s, 0x502); return; }
+    if !valid_copy(s, cols, layers, internal, &p[2..]) || texture::depth_or_stencil(internal) { return; }
+    let Some((width, height, src)) = framebuffer::source(s) else { return; };
+    drain(s);
+    for k in 0..p[7] {
+        let rect = [p[2], 0, p[4], (p[5] as i32 + k as i32) as u32, p[6], 1];
+        blit(s, texture::volume_key(id, p[1]) as usize, 0, p[3] + k, &rect, width, height, src, false);
+    }
 }
 
 unsafe fn copy_region(s: &mut State, id: usize, face: u32, p: &[u32]) {
@@ -1182,6 +1206,7 @@ pub unsafe extern "C" fn storage_1d(s: &mut State, target: u32, levels: u32, int
 pub unsafe extern "C" fn storage_2d(s: &mut State, dimensions: u32, target: u32,
     levels: u32, internal: u32, w: u32, h: u32, bc: bool) {
     let named = dimensions != 0;
+    if texture::checked(s) && texture::rows_storage(s, named, target, levels, internal, w, h, bc) { return; }
     texture_storage(s, named, if named { dimensions } else { 2 }, target, levels, internal, w, h, bc);
 }
 
@@ -1256,6 +1281,9 @@ pub unsafe extern "C" fn named_sub_image(
     let Some(id) = texture::live(s, name) else { fail(s, 0x502); return; };
     if dimensions == 3 && !compressed && texture::volume_update_target(s, id) {
         return texture::sub_image_volume(s, id, level, x, y, z, w, h, depth, format, ty, source);
+    }
+    if dimensions == 2 && !compressed && texture::rows(s, id) {
+        return texture::sub_image_volume(s, id, level, x, 0, y, w, 1, h, format, ty, source);
     }
     let cube = texture::cube(s, id);
     if texture::is_buffer(s, id)

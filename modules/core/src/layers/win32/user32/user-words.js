@@ -101,8 +101,8 @@ export function createUserWords(host, mirrorForeground){
     };
 
     return {
-        /** Whether any call is the guest's to answer. */
-        usable,
+        /** Whether the guest is told of an empty queue. */
+        usable: queueTold,
 
         /** ShowCursor's count, whichever side changed it last. */
         showCount: ()=>(block === 0 ? showCount : guest.i32(block + USER_WORD.SHOW_COUNT)),
