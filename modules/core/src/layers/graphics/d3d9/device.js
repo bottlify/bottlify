@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { saysLost } from '../d3d8/kept-format.js';
 import { writeRecords } from '../../../system/records.js';
 /**
  * The Direct3D 9 device.
@@ -681,6 +682,8 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {(address: number)=>void} [free]
  * @property {(api: string, detail: string, severity?: 'loss')=>void} [divergence]
  *     Where "this call succeeded and did not do all of what it promises" goes.
+ * @property {boolean} [keepsFloat32]  Whether the GPU keeps 32-bit floats whole, where the
+ *     renderer is another's: else its `backend` says.
  * @property {boolean} [dumpDraws]
  * @property {number} [dumpEvery]
  * @property {{ dumpFrames: number }} [liveDump]
@@ -779,7 +782,8 @@ const CONVERTED_RGB = new Set([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, 
 export function createDirect3D9(options = {}){
     const {
         backend, guest, createSampler, allocate: guestMemory,
-        free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
+        free: giveBack, divergence, keepsFloat32,
+        dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, sentFrom, walkRoom, drawReads, updatesFrom, takesSources, leftStorage,
@@ -795,7 +799,7 @@ export function createDirect3D9(options = {}){
     /** @type {HeldServices} */
     const services = {
         backend, guest, createSampler, allocate: guestMemory,
-        free: giveBack, divergence, dumpDraws, dumpEvery,
+        free: giveBack, divergence, keepsFloat32, dumpDraws, dumpEvery,
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
@@ -1156,6 +1160,17 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     // unlock reads them back.
     const { storage } = services;
     const { allocate, free } = storage;
+    const sayLost = saysLost(services);
+    /** @param {Parameters<typeof createSurface>[0]} spec */
+    const surfaceOf = spec=>{
+        sayLost(spec.format, spec.pool ?? D3DPOOL.DEFAULT);
+        return createSurface(spec);
+    };
+    /** @param {Parameters<typeof createTexture>[0]} spec */
+    const textureOf = spec=>{
+        sayLost(spec.format, spec.pool);
+        return createTexture(spec);
+    };
     /** What has already been reported, so a divergence in a loop says it once. */
     const reported = new Set();
 
@@ -1629,7 +1644,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         const buffers = [];
         for (let index = 0; index < (wanted.backBufferCount ?? 1); index++)
         {
-            buffers.push(createSurface({
+            buffers.push(surfaceOf({
                 type: SURFACE_TYPE.RENDER_TARGET,
                 width,
                 height,
@@ -1646,7 +1661,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         const depthFormat = wanted.autoDepthStencilFormat ?? D3DFMT.D24S8;
         const depth = wanted.enableAutoDepthStencil
-            ? createSurface({
+            ? surfaceOf({
                 type: SURFACE_TYPE.DEPTH_STENCIL,
                 width,
                 height,
@@ -2627,7 +2642,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // nobody can lock, no memory.
         const none = spec.format === D3DFMT.NULL;
         const kept = storageFor(spec.usage, spec.pool);
-        const texture = createTexture({
+        const texture = textureOf({
             unkept: !none && services.takesSources === true && spec.pool === D3DPOOL.DEFAULT
                 && (spec.usage & (D3DUSAGE.DYNAMIC | D3DUSAGE.RENDERTARGET
                     | D3DUSAGE.DEPTHSTENCIL)) === 0 && !FORMAT_INFO[spec.format].depth,
@@ -4894,7 +4909,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            const surface = createSurface({
+            const surface = surfaceOf({
                 type: SURFACE_TYPE.RENDER_TARGET,
                 width,
                 height,
@@ -4927,7 +4942,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            const surface = createSurface({
+            const surface = surfaceOf({
                 type: SURFACE_TYPE.DEPTH_STENCIL,
                 width,
                 height,
@@ -4969,7 +4984,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            const surface = createSurface({
+            const surface = surfaceOf({
                 type: SURFACE_TYPE.PLAIN,
                 width,
                 height,
@@ -5326,7 +5341,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 // A back buffer's count is its own, as Direct3D 8's is: one
                 // released to nothing is the chain's to hand out again (Wine's
                 // d3d9 test_refcount).
-                makeBackBuffer: ()=>createSurface({
+                makeBackBuffer: ()=>surfaceOf({
                     type: SURFACE_TYPE.RENDER_TARGET,
                     width,
                     height,
