@@ -16,7 +16,6 @@
 
 import { createSender, sharedNow } from './channel.js';
 import { placeRings } from './ring.js';
-import { walkRooms } from './ring-walk.js';
 import { bufferReaching, mayWait } from '@bottlify/cellar';
 import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
@@ -699,14 +698,18 @@ export function connectGraphicsWorker(options){
      * @type {Map<ReturnType<typeof createSender>, Promise<void>>}
      */
     const ending = new Map();
-    /** The rooms of the roots' walks. @type {Map<object, ReturnType<typeof walkRooms>>} */
+    /** The rooms of the roots' walks.
+     * @type {Map<object, ReturnType<typeof import('./ring-walk.js').walkRooms>>} */
     const walked = new Map();
-    /** Of the root made last that has one, which stays in the reports as it ends. @type {(() => string) | null} */
+    /** Of the root made last that has one, which stays in the reports as it ends.
+     * @type {(() => string) | null} */
     let walkTold = null;
     /** @param {ReturnType<typeof createSender>} sender */
     const finish = async sender=>{
+        // cold: once a root, as it ends.
         await sender.finish();
         walked.get(sender)?.close();
+        // cold: once a root, as it ends.
         walked.delete(sender);
     };
     /** @param {ReturnType<typeof createSender>} sender */
@@ -923,7 +926,8 @@ export function connectGraphicsWorker(options){
             }
             senders.push(sender);
             // Where the walk of a Direct3D 8 or 9 ring works, for as long as the root records.
-            const rooms = lending && (api === 'd3d8' || api === 'd3d9') ? walkRooms(run) : null;
+            const rooms = lending && (api === 'd3d8' || api === 'd3d9')
+                ? apiCode.get('direct3d').walkRooms(run) : null;
             if (rooms)
             {
                 walked.set(sender, rooms);

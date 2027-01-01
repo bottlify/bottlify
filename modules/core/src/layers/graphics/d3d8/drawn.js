@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { AFTER_ALL, BEFORE_ALL } from '../webgpu/internal/changed.js';
 import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
 import { inGuestAlone } from '../internal/held-by.js';
 import { widenGuestBounds } from '../internal/index-bounds.js';
@@ -98,28 +97,29 @@ const LAST = { drew: false, indexed: false, vertex: 0, index: 0 };
 /** Goes on where what is known of any buffer or declaration may not be so: one was made, which may
  * have another's address, or one the program writes only under a lock was locked. */
 export const TURNED = { times: 0 };
-/** The bytes of a buffer no write may be waiting in. */
-const ALL = Object.freeze({ low: BEFORE_ALL, high: AFTER_ALL });
 
 /** The last draw is not looked at: what is told of the next is that one's own. */
 export const passLast = ()=>{
     LAST.drew = false;
 };
 
+/** @typedef {{ low: number, high: number }} Sent  bytes of a buffer, none of which waits */
+/**
+ * @typedef {{ reads: (index: number) => void,
+ *     stream: (index: number, sent: Sent | null, lasts: boolean) => void,
+ *     indices: (sent: Sent | null, lasts: boolean, size: number, strips: boolean) => void }} Known
+ *     what a draw lets the next be known by: `null`, no byte of the buffer waits
+ */
+
 /**
  * What the last draw lets the next ones be known by, told to `of`: each stream it read and the
- * indices, with the bytes of which none waits to be sent. False where the next draw is to be made
- * whatever it reads: this one drew nothing, so its target is as it was, or a state has the
- * processor read what a draw does.
+ * indices. False where the next is to be made whatever it reads: this one drew nothing, so its
+ * target is as it was, or a state has the processor read what a draw does.
  *
- * @param {((buffer: any, at: number) => { low: number, high: number } | null) | undefined} sentFrom
+ * @param {((buffer: any, at: number) => Sent | null) | undefined} sentFrom
  * @param {readonly ({ index?: number, buffer: any, offset?: number, stride: number,
  *     whole?: boolean } | undefined)[]} streams
- * @param {any} indices @param {Map<number, number>} states  the device's render states
- * @param {{ reads: (index: number) => void,
- *     stream: (index: number, sent: { low: number, high: number }, lasts: boolean) => void,
- *     indices: (sent: { low: number, high: number }, lasts: boolean, size: number,
- *     strips: boolean) => void }} of
+ * @param {any} indices @param {Map<number, number>} states @param {Known} of
  */
 export function tellKnown(sentFrom, streams, indices, states, of){
     const { drew } = LAST;
@@ -136,17 +136,22 @@ export function tellKnown(sentFrom, streams, indices, states, of){
         {
             continue;
         }
-        const written = mayBeWritten(stream.buffer);
-        const sent = written ? sentFrom?.(stream.buffer, LAST.indexed ? -1
-            : (stream.offset ?? 0) + LAST.vertex * stream.stride) ?? null : ALL;
         if (stream.whole)
         {
             // Of an instance's data how far a draw reads is not known.
             return false;
         }
+        const index = stream.index ?? 0;
+        if (!mayBeWritten(stream.buffer))
+        {
+            of.stream(index, null, true);
+            continue;
+        }
+        const sent = sentFrom?.(stream.buffer, LAST.indexed ? -1
+            : (stream.offset ?? 0) + LAST.vertex * stream.stride) ?? null;
         if (sent !== null && sent.high > sent.low)
         {
-            of.stream(stream.index ?? 0, sent, !written);
+            of.stream(index, sent, false);
         }
         else if (LAST.indexed)
         {
@@ -158,10 +163,14 @@ export function tellKnown(sentFrom, streams, indices, states, of){
     if (indices)
     {
         const size = indexBytes(indices);
-        const written = mayBeWritten(indices);
-        const sent = written ? sentFrom?.(indices, LAST.index * size) ?? null : ALL;
-        sent !== null && sent.high > sent.low
-            && of.indices(sent, !written, size, !inGuestAlone(indices));
+        const strips = !inGuestAlone(indices);
+        if (!mayBeWritten(indices))
+        {
+            of.indices(null, true, size, strips);
+            return true;
+        }
+        const sent = sentFrom?.(indices, LAST.index * size) ?? null;
+        sent !== null && sent.high > sent.low && of.indices(sent, false, size, strips);
     }
     return true;
 }

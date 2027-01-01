@@ -4005,7 +4005,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return false;
             }
-            streamRecords.forEach(({ index, buffer })=>buffer && of.reads(index));
+            for (let k = 0; k < streamRecords.length; k++)
+            {
+                streamRecords[k].buffer && of.reads(streamRecords[k].index);
+            }
             return tellKnown(services.sentFrom, streamRecords, indices, renderStates, of);
         },
         moves: ()=>bindingMoves });

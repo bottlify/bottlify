@@ -9,6 +9,7 @@
  * and a room there for what it works in.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { WALK_32, WALK_64 } from './walk.bytes.js';
 
 /** The room's head, by word (`lib.rs`). */
@@ -23,16 +24,16 @@ const TOLD = Object.freeze([[ROOM.CHANGED, 'after what changes one'], [ROOM.READ
 [ROOM.WAITING, 'with bytes to send']]);
 /** The places a program binds at, and the words of one. */
 export const PLACE = Object.freeze({ STREAMS: 16, INDICES: 16, DECLARATION: 17, VERTEX_SHADER: 18,
-    PIXEL_SHADER: 19, TEXTURES: 20, COUNT: 36, OWED: 0, POINTER: 1, ONE: 2, TWO: 3, SIZE: 4,
+    PIXEL_SHADER: 19, TEXTURES: 20, COUNT: 36, OWED: 0, POINTER: 1, ONE: 2, TWO: 3, WORDS: 4,
     /** What is owed at the declaration's is a vertex format. */
     FORMAT: -1 });
 /** The table of what is known by a pointer: an entry's words, how many there are, and how many
  * are looked through from a pointer's own. */
-export const ENTRY = Object.freeze({ KEY: 0, STAMP: 1, LOW: 2, HIGH: 3, MAY: 4, SIZE: 8, BITS: 9,
+export const ENTRY = Object.freeze({ KEY: 0, STAMP: 1, LOW: 2, HIGH: 3, MAY: 4, WORDS: 8, BITS: 9,
     PROBES: 8 });
 /** An area's words. */
 export const AREA = Object.freeze({ FIRST: 0, SECOND: 1, WORDS: 2, FROM: 3, UNIT: 4, LOW: 5,
-    HIGH: 6, SIZE: 8 });
+    HIGH: 6, WORDS: 8 });
 /** How a command is taken, in the low byte of its slot's word. */
 export const HOW = Object.freeze({ PLAYED: 0, STATE: 1, PAIR: 2, TRANSFORM: 3, CONSTANTS: 4,
     BESIDE: 5, DRAW: 6, INDEXED: 7, UNFIT: 8, STREAM: 9, INDICES: 10, TEXTURE: 11, BIND: 12,
@@ -96,26 +97,38 @@ export function walkRooms(run){
     /** What the rooms given back came to, by the word. */
     const over = new Float64Array(ROOM.WORDS);
     /** @param {number} word */
-    const sum = word=>places.reduce((all, { words })=>all + (words[word] >>> 0), over[word]);
+    const sum = word=>{
+        let all = over[word];
+        for (const { words } of places)
+        {
+            all += words[word] >>> 0;
+        }
+        return all;
+    };
+    // cold: once a root.
     return {
         /** @param {number} words @returns {WalkRoom} */
         room(words){
             const at = run.place(words * 4, { name: 'calls' });
-            const room = new Int32Array(run.memory.buffer, at, words);
+            // cold: once a device.
+            const room = new Int32Array(bufferReaching(run.memory, at + words * 4), at, words);
             room.fill(0);
             places.push({ at, words: room });
+            // cold: once a device.
             return { words: room, at: at / 4, next: walkOf(run.memory) };
         },
         close(){
             for (const { at, words } of places.splice(0))
             {
-                over.forEach((was, word)=>{
-                    over[word] = was + (words[word] >>> 0);
-                });
+                for (let word = 0; word < over.length; word++)
+                {
+                    over[word] += words[word] >>> 0;
+                }
                 run.give(at);
             }
         },
         /** The draws the engine's device was not asked for, and why it was for the others. */
+        // cold: for a report.
         told: ()=>`${sum(ROOM.PASSED)} draws passed over; made: ${TOLD.map(([word, why])=>
             `${sum(Number(word))} ${why}`).join(', ')}`,
     };

@@ -160,7 +160,8 @@ the width costs the 32-bit road anything, the number is shown before the step la
    Linux VM, medians of 90 frames, three runs of each by turns) the engine's frame is
    3.44 -> 2.01 ms (mixed: 3.46 3.44 3.21, 2.24 2.01 1.96), 3.11 -> 2.10 (shader: 3.05 3.11 3.16, 2.01 2.10
    2.10), 3.01 -> 1.84 (still: 3.01 2.95 3.05, 1.84 1.90 1.82) and no different where each draw is of
-   bytes just written (appended: 5.06 5.14 5.08, 4.88 4.81 5.47). In a
+   bytes just written (appended, eight pairs
+   with the order swapped, 240 frames: medians 4.78 and 4.68, the pairs' differences -0.30 to 0.20). In a
    game it is not measured yet.
 3. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
    goes, and the work of making it.

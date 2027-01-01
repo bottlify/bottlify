@@ -5,21 +5,19 @@
  */
 
 /**
- * The states a device that only records takes from its command ring without making the calls,
- * which are asked for here seldom: by a getter, a state block, a reset. A record's words are laid
- * over the last ones of the same state, and `settle` makes the calls owed, one a state, before
- * anything that may read them. What a draw reads here (a clear's scissor) is made at once.
- *
- * The walk in Rust (`remote/ring-walk.js`) lays them too, in the same room, and the bindings
- * beside, and passes over a draw that tells the device nothing: what it reads is in buffers known
- * to have no byte written and not sent, its target drawn into since it was set. What wrote a
- * buffer is asked once a run: whatever a record of the ring needs was stored before the run began,
- * and a thread that writes while it is played races its own draw.
- *
- * Bindings are owed to the end of the run alone: a device keeps a texture bound alive past the
- * program's last Release, and none comes within a run (`HeldBindings`).
+ * The states a device that only records takes from its command ring without making the calls: a
+ * record's words are laid over the last of the same state, and `settle` makes the calls owed
+ * before anything that may read them. What a draw reads here (a clear's scissor) is made at once.
  */
 
+/*
+ * The walk in Rust (`remote/ring-walk.js`) lays them in the same room, with the bindings, and
+ * passes over a draw that tells the device nothing. What wrote a buffer is asked once a run: what a
+ * record needs was stored before the run began, and a thread that writes while it is played races
+ * its own draw. Bindings are owed to the end of the run alone, as no Release comes within one.
+ */
+
+import { AFTER_ALL, BEFORE_ALL } from '../webgpu/internal/changed.js';
 import { keptNumber } from '../../../system/kept-numbers.js';
 import { D3DRS } from './constants.js';
 import { D3DRS as D3DRS9 } from '../d3d9/constants.js';
@@ -53,7 +51,7 @@ const MISSES = 8;
 const ASKED_ONE_IN = 16;
 /** The stamps of what lasts past a run: no run's. */
 const KEPT_FROM = -0x80000000;
-const TABLE_WORDS = ENTRY.SIZE << ENTRY.BITS;
+const TABLE_WORDS = ENTRY.WORDS << ENTRY.BITS;
 
 /** A command's slots, past the last of a version's (`commandSlot`). */
 const SLOTS = 256;
@@ -82,17 +80,18 @@ const ASIDE = Object.freeze(['SetStreamSource', 'SetIndices', 'SetStreamSourceFr
  */
 
 /**
+ * @typedef {{ room?: (words: number) => import('../remote/ring-walk.js').WalkRoom,
+ *     known?: (of: import('./drawn.js').Known) => boolean, moves?: () => number }} Walked
+ *     `room`: where the walk in Rust reaches it; `known`: what the draw just made lets the next be
+ *     known by (`tellKnown`); `moves`: how often the device's streams or indices were bound
+ */
+/**
  * @param {{ commandSlot: (name: string) => number }} set  the version's commands
  * @param {any} device  whose setters are called, none of which settles
  * @param {{ [name: string]: [number, number, ('floats' | 'ints' | 'words')?] }} constants  by a
  *     setter's name its registers, the words of each and their kind
  * @param {(name: string, hr: number) => void} refused  told a call the device refused
- * @param {readonly string[]} [besides]  commands aside in this version alone
- * @param {{ room?: (words: number) => import('../remote/ring-walk.js').WalkRoom,
- *     known?: (of: Parameters<typeof import('./drawn.js').tellKnown>[4]) => boolean,
- *     moves?: () => number }} [walked]  `room`: where the walk in Rust reaches it; `known`: what
- *     the draw just made lets the next ones be known by (`tellKnown`); `moves`: how often the
- *     device's streams or indices were bound
+ * @param {readonly string[]} [besides]  commands aside in this version @param {Walked} [walked]
  */
 export function createOwedStates(set, device, constants, refused, besides = [], walked = {}){
     /** @type {Area[]} */
@@ -121,8 +120,8 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
     }
     area('SetTexture', TEXTURE, 0, 0, 0);
     const areasAt = ROOM.WORDS + SLOTS;
-    const placesAt = areasAt + areas.length * AREA.SIZE;
-    const tableAt = placesAt + PLACE.COUNT * PLACE.SIZE;
+    const placesAt = areasAt + areas.length * AREA.WORDS;
+    const tableAt = placesAt + PLACE.COUNT * PLACE.WORDS;
     const marksAt = tableAt + (walked.room ? TABLE_WORDS : 0);
     const valuesAt = marksAt + Math.ceil(unit / 4);
     const lies = walked.room?.(valuesAt + from) ?? null;
@@ -164,7 +163,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         Object.entries(BOUND_9).forEach(([name, place])=>takenAs(name, HOW.BIND, place));
     }
     areas.forEach((one, k)=>{
-        one.at = areasAt + k * AREA.SIZE;
+        one.at = areasAt + k * AREA.WORDS;
         room.set([one.first, one.second, one.words, one.from, one.unit, NONE_LOW], one.at);
         one.how !== TEXTURE && takenAs(one.name, one.how, one.at);
     });
@@ -212,7 +211,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         for (let left = bits; left !== 0; left &= left - 1)
         {
             const place = base + 31 - Math.clz32(left & -left);
-            const at = placesAt + place * PLACE.SIZE;
+            const at = placesAt + place * PLACE.WORDS;
             const which = room[at + PLACE.OWED];
             room[at + PLACE.OWED] = 0;
             const object = objects[which - 1];
@@ -265,7 +264,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         let into = -1;
         for (let probe = 0; probe < ENTRY.PROBES; probe++)
         {
-            const at = tableAt + (own + probe & (1 << ENTRY.BITS) - 1) * ENTRY.SIZE;
+            const at = tableAt + (own + probe & (1 << ENTRY.BITS) - 1) * ENTRY.WORDS;
             const stamp = room[at + ENTRY.STAMP];
             if (room[at + ENTRY.KEY] === pointer)
             {
@@ -277,7 +276,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
                 into = at;
             }
         }
-        into = into < 0 ? tableAt + own * ENTRY.SIZE : into;
+        into = into < 0 ? tableAt + own * ENTRY.WORDS : into;
         room[into + ENTRY.KEY] = pointer;
         room[into + ENTRY.STAMP] = room[lasts ? ROOM.KEPT : ROOM.RUN];
         room[into + ENTRY.LOW] = low;
@@ -285,23 +284,20 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         room[into + ENTRY.MAY] = may;
     };
     /** @param {number} place */
-    const pointerAt = place=>room[placesAt + place * PLACE.SIZE + PLACE.POINTER];
-    /** What a draw that was made lets the next be known by (`tellKnown`). */
+    const pointerAt = place=>room[placesAt + place * PLACE.WORDS + PLACE.POINTER];
+    /** What a draw that was made lets the next be known by (`tellKnown`).
+     * @type {import('./drawn.js').Known} */
     const KNOWN = {
-        /** A stream the declaration reads, whatever is bound there. @param {number} index */
+        // A stream the declaration reads, whatever is bound there.
         reads(index){
             room[ROOM.MASK] |= 1 << index;
         },
-        /** @param {number} index @param {{ low: number, high: number }} sent
-         * @param {boolean} lasts */
-        stream(index, { low, high }, lasts){
-            know(pointerAt(index), low, high, 0, lasts);
+        stream(index, sent, lasts){
+            know(pointerAt(index), sent?.low ?? BEFORE_ALL, sent?.high ?? AFTER_ALL, 0, lasts);
         },
-        /** @param {{ low: number, high: number }} sent @param {boolean} lasts
-         * @param {number} size @param {boolean} strips */
-        indices({ low, high }, lasts, size, strips){
-            know(pointerAt(PLACE.INDICES), low, high, size << 1 | (strips ? 1 : 0),
-                lasts);
+        indices(sent, lasts, size, strips){
+            know(pointerAt(PLACE.INDICES), sent?.low ?? BEFORE_ALL, sent?.high ?? AFTER_ALL,
+                size << 1 | (strips ? 1 : 0), lasts);
         },
     };
     let turned = -1;
@@ -470,12 +466,14 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         let known = reached.get(buffer);
         if (known === undefined)
         {
-            const at = lies?.at ?? 0;
-            const words = new Int32Array(buffer, 0, buffer.byteLength >>> 2);
+            // The one word of it: its length in words may be past 32 bits.
+            const word = ((lies?.at ?? 0) + ROOM.TURN) * 4;
+            // cold: once a buffer.
+            const seen = word + 4 <= buffer.byteLength ? new Int32Array(buffer, word, 1) : null;
             room[ROOM.TURN]++;
-            known = lies !== null && words[at + ROOM.TURN] === room[ROOM.TURN];
+            known = lies !== null && seen?.[0] === room[ROOM.TURN];
             room[ROOM.TURN]++;
-            known &&= words[at + ROOM.TURN] === room[ROOM.TURN];
+            known &&= seen?.[0] === room[ROOM.TURN];
             reached.set(buffer, known);
         }
         return known;
@@ -511,7 +509,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
                 // Bound since by a call of its own, whose pointer is not known here.
                 for (let place = 0; place <= PLACE.INDICES; place++)
                 {
-                    room[placesAt + place * PLACE.SIZE + PLACE.POINTER] = 0;
+                    room[placesAt + place * PLACE.WORDS + PLACE.POINTER] = 0;
                 }
             }
             return lies;

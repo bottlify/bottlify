@@ -8,6 +8,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { D3D8_COMMANDS } from '../d3d8/commands.js';
+import { createOwedStates } from '../d3d8/owed-states.js';
 import { ROOM, walkRooms } from './ring-walk.js';
 
 const PAGE = 65536;
@@ -41,3 +43,14 @@ for (const [wide, zero] of /** @type {const} */ ([[false, 0], [true, 0n]]))
         assert.equal(rooms.told(), told);
     });
 }
+
+test('a ring in a memory of 4 GiB and more is walked, and one in another memory is not', ()=>{
+    const pages = 65537n;
+    const memory = new WebAssembly.Memory(/** @type {any} */ ({ initial: pages, maximum: pages,
+        shared: true, address: 'i64' }));
+    const rooms = walkRooms({ memory, place: ()=>PAGE, give: ()=>{} });
+    const owed = createOwedStates(D3D8_COMMANDS, {}, {}, ()=>{}, [], { room: rooms.room });
+    assert.notEqual(owed.walk(new Int32Array(memory.buffer, 0, 16)), null);
+    assert.equal(owed.walk(new Int32Array(new SharedArrayBuffer(1 << 20))), null);
+    assert.equal(owed.walk(new Int32Array(16)), null, 'shorter than where its room lies');
+});

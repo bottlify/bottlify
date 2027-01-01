@@ -610,10 +610,8 @@ export function sentFrom(tracked, length, at, asked){
         return;
     }
     askUnasked(tracked, here, last, asked);
-    /** @param {number} page */
-    const startOf = page=>(page - home << 12) - place;
     let high = at;
-    for (let page = here; page >= 0 && high === Math.max(at, startOf(page));)
+    for (let page = here; page >= 0 && high === Math.max(at, (page - home << 12) - place);)
     {
         if (dirty.has(page))
         {
@@ -622,9 +620,9 @@ export function sentFrom(tracked, length, at, asked){
             continue;
         }
         page = dirty.find(page, last, true);
-        high = startOf(page < 0 ? last + 1 : page);
+        high = ((page < 0 ? last + 1 : page) - home << 12) - place;
     }
-    const low = dirty.has(here) ? at : startOf(here);
+    const low = dirty.has(here) ? at : (here - home << 12) - place;
     SENT.low = low <= 0 ? BEFORE_ALL : low;
     SENT.high = high >= length ? AFTER_ALL : high;
 }
