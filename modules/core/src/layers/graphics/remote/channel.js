@@ -504,6 +504,8 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
     const lentBy = {};
     /** The draw checks of the recordings over this channel (`checkDraws`). @type {(() => import('./draw-check.js').DrawCheckFigures)[]} */
     const drawChecks = [];
+    /** Textures sent before a draw asked for them (`sendQuiet`). */
+    let sentQuiet = { textures: 0, bytes: 0 };
     /**
      * The occlusion counts the program was told, with how long after its END
      * each took, the polls and asks it made meanwhile, those that came beside
@@ -1357,7 +1359,12 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
          * The batches sent so far, their bytes, what publishing them cost
          * this thread, and the ring's records, parts and waits for room (`openRingOut`).
          */
-        sent: ()=>({ ...sent, ...out.figures() }),
+        sent: ()=>({ ...sent, aheadTextures: sentQuiet.textures, aheadBytes: sentQuiet.bytes,
+            ...out.figures() }),
+        /** What the recording sends of its own before a draw asks. @param {typeof sentQuiet} figures */
+        quietly(figures){
+            sentQuiet = figures;
+        },
         /** The fences by why (`FencedFor`). */
         fencedFor: ()=>fencedFor,
 

@@ -11,8 +11,8 @@
  */
 
 import {
-    EAX, EBX, ECX, EDI, EDX, ESI, I386, imm32, getterPrologue, invalidTail, letHeldGo, prologue,
-    routine, takeHeld,
+    EAX, EBX, ECX, EDI, EDX, ESI, I386, argAt, imm32, getterPrologue, invalidTail, letHeldGo,
+    prologue, routine, takeHeld,
 } from './assemble.js';
 import { FLAG_SLOW_PATH, SHADOW, SURFACE, TEXTURE, WORLD_SLOT, WORLD_TYPE } from '../block.js';
 
@@ -277,7 +277,7 @@ export function getScissorCode(at, trap, width = I386){
  * @param {0 | 1} which  vertex, pixel
  */
 export const shaderMirror = which=>Object.freeze([
-    [0x8b, 0x44, 0x24, 0x08],                                    // mov eax, [esp+8]
+    argAt([0x8b], EAX, 1),                                       // mov eax, [esp+8]
     [0x89, 0x81, ...imm32(SHADOW.SHADERS + 4 * which)],          // mov [ecx+disp], eax
 ]);
 

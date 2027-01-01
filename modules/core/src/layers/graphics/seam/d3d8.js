@@ -944,8 +944,11 @@ export function createDirect3D8Seam(
         SetPriority: (resource, [priority])=>resource.SetPriority(priority >>> 0),
         /** @param {any} resource */
         GetPriority: resource=>resource.GetPriority(),
-        // Declared void: a resource here is uploaded when it changes.
-        PreLoad: ()=>0,
+        /** A texture's: a buffer goes to the GPU at its unlock. @param {any} resource */
+        PreLoad: resource=>{
+            resource.PreLoad?.();
+            return 0;
+        },
         GetType: ()=>type,
     });
 

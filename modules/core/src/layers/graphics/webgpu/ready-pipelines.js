@@ -16,11 +16,11 @@ import { utf8 } from '../../../system/text.js';
 
 /**
  * Pipelines asked for, those handed over made, those of the last run not made yet, the ms in which
- * the rest were asked for, recipes kept, those the device refused, and how often they could not be
- * kept.
+ * the rest were asked for, recipes kept, those the device refused, how often they could not be
+ * kept, and whether there is where to keep them.
  *
  * @typedef {{ asked: number, ready: number, making: number, took: number, kept: number,
- *     refused: number, unkept: number }} ReadyFigures
+ *     refused: number, unkept: number, store: string }} ReadyFigures
  */
 
 /** Recipes and characters of WGSL kept: this run's first, as it came to them. */
@@ -29,6 +29,8 @@ const FORMAT = 1;
 const NOTHING_ASKED = Object.freeze({});
 /** How long none is asked for before they are kept: writing them out is no part of a busy frame. */
 const QUIET_MS = 10_000;
+/** And how many times that is waited for: a program that asks for ever has its own kept too. */
+const QUIET_TRIES = 3;
 /** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
 const IDLE_RUNS = 1;
 
@@ -53,7 +55,7 @@ const aFrame = ()=>new Promise(go=>{
 
 /**
  * @param {any} device  its pipelines are made through this from now on
- * @param {{ keep?: (bytes: Uint8Array) => void,
+ * @param {{ keep?: (bytes: Uint8Array) => Promise<boolean> | undefined,
  *     most?: { pipelines: number, text: number }, now?: () => number,
  *     turn?: () => Promise<void> }} [options]  `turn`: settled when the next may be made, a frame
  *     later: loading has the GPU's process to itself between them; `keep`: takes what the next
@@ -81,7 +83,8 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     /** @type {ReturnType<typeof setTimeout> | null} */
     let later = null;
     /** @type {ReadyFigures} */
-    const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0, unkept: 0 };
+    const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0, unkept: 0,
+        store: 'open' };
     const make = device.createRenderPipeline.bind(device);
     const makeLater = device.createRenderPipelineAsync.bind(device);
     const module = device.createShaderModule.bind(device);
@@ -126,6 +129,10 @@ export function readyPipelines(device, options = NOTHING_ASKED){
      */
     const ask = asked=>{
         figures.asked++;
+        if (closed)
+        {
+            return null;
+        }
         const recipe = recipeOf(asked);
         if (recipe === null)
         {
@@ -302,11 +309,11 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         figures.kept = pipelines.length;
         return utf8.encode(JSON.stringify({ format: FORMAT, pipelines, texts: named }));
     };
-    const keepNow = ()=>{
+    const keepNow = async()=>{
         const bytes = closed ? null : kept();
         try
         {
-            bytes && keep?.(bytes);
+            bytes && await keep?.(bytes) === false && figures.unkept++;
         }
         catch {
             // The cache went first: the next run makes them as its draws ask.
@@ -314,12 +321,12 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         }
     };
     /** Once the asking is over for now. */
-    const laterOn = ()=>{
+    const laterOn = (tries = QUIET_TRIES)=>{
         const timer = setTimeout(()=>{
             later = null;
-            if (now() - askedAt < QUIET_MS / 2)
+            if (tries > 1 && now() - askedAt < QUIET_MS / 2)
             {
-                later = laterOn();
+                later = laterOn(tries - 1);
                 return;
             }
             keepNow();
@@ -361,9 +368,14 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         figures: ()=>({ ...figures }),
         /** What was asked for since is kept now: the program's last device went. */
         keep: keepNow,
-        /** No more is made or kept. The run's cache may be closed by now. */
-        close(){
+        /**
+         * No more is made or kept. The run's cache may be closed by now.
+         *
+         * @param {string} [why]  that there is nothing to keep them in, for the report
+         */
+        close(why = 'closed'){
             closed = true;
+            figures.store = why;
             later !== null && clearTimeout(later);
             keep = null;
             recipes.clear();

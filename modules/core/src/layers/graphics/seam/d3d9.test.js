@@ -808,6 +808,12 @@ test('a texture is made without a shared handle, described and locked at this ve
         assert.equal(call('SetAutoGenFilterType', [1]), D3D_OK);
         assert.equal(call('GetAutoGenFilterType', []), 1, 'the filter it was told');
         call('GenerateMipSubLevels', []);
+        let loaded = 0;
+        h.object(texture).PreLoad = ()=>{
+            loaded++;
+        };
+        assert.equal(call('PreLoad', []), D3D_OK);
+        assert.equal(loaded, 1, 'its bytes go to the GPU now');
         const desc = 0x3100;
         assert.equal(call('GetLevelDesc', [0, desc]), D3D_OK);
         assert.equal(h.fields.readU32(desc + D3DSURFACE_DESC9.Width), 8);

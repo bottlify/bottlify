@@ -327,13 +327,13 @@ function cachePlace(joined, { channel, prefix }){
 }
 
 /**
- * Wait for the worker to switch its scratches before a process can draw,
- * including a client whose roots arrive independently of the run's link.
+ * The worker's scratches switched before a process can draw, a client's own too.
  *
  * @param {WorkerLink} worker
  * @param {{ join: import('../../cache/module.js').Join,
- *     serve: import('../../cache/module.js').Serve }} cache
- * @param {string} bottle  whose pipelines are kept there for its next run
+ *     serve: import('../../cache/module.js').Serve, persist?: () => void }} cache
+ *     `persist`: what is kept is written out soon
+ * @param {string | null} bottle  whose pipelines are kept there, null where there is no disk
  */
 export async function lendBackend(worker, cache, bottle){
     const served = cache.serve('scratch');
@@ -342,6 +342,8 @@ export async function lendBackend(worker, cache, bottle){
     {
         return null;
     }
+    // What the worker kept for the next run is on the disk soon, however this one ends.
+    worker.handlers.cache = { kept: ()=>cache.persist?.() };
     // cold: once a run.
     await worker.link.call('graphics', 'backend', [{ ...cachePlace(joined, served), bottle }]);
     return { prefix: served.prefix };
@@ -1047,7 +1049,7 @@ export function connectGraphicsWorker(options){
                     out.fenceMs = Math.round(out.fenceMs);
                     return /** @type {typeof sum} */ (out);
                 }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
-                    openFlushes: 0,
+                    openFlushes: 0, aheadTextures: 0, aheadBytes: 0,
                     made: 0, grown: 0,
                     copied: 0, spilled: 0,
                     inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waitedMs: 0, waitedMost: 0,

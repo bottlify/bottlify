@@ -124,6 +124,29 @@ import { bitmapMaker } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
 
+/** How long each step of a run's end is waited for: all of them within the run's own patience with
+ * this worker (`LEAVE_MS` in `host/graphics-worker.js`). */
+const STEP_MS = 1000;
+/** What `inTime` answers for a wait that was given up. */
+const LATE = Symbol('late');
+/**
+ * What `work` comes to, or `LATE` once it took too long or failed, which is said.
+ *
+ * @template T @param {string} what @param {Promise<T>} work @returns {Promise<T | typeof LATE>}
+ */
+const inTime = (what, work)=>new Promise(done=>{ // cold: as a run ends
+    const late = (/** @type {string} */ why)=>{ // cold: so too
+        console.error(`the graphics worker, as its run ends: waiting for ${what} ${why}`);
+        done(LATE);
+    };
+    // cold: so too
+    const timer = setTimeout(()=>late(`was given up after ${STEP_MS} ms`), STEP_MS);
+    // cold: so too
+    work.then(done, e=>late(`failed: ${errorText(e)}`)).finally(()=>clearTimeout(timer));
+});
+
+/** What of the cache is the next run's too. */
+const KEPT = Object.freeze({ disk: /** @type {const} */ ('kept') });
 /** A body of the cache that went cold is waited for. */
 const WAITED = Object.freeze({ wait: true });
 
@@ -237,9 +260,13 @@ export function serveGraphics(scope, deps){
     /** Where they are kept, and under what: a device of other features is asked for others.
      * @type {import('../../cache/module.js').CacheSpace | null} */
     let pipelinesKept = null;
+    let pipelinesIn = '';
+    /** Nothing in the run's cache is the next run's: there is no disk. */
+    let noStore = false;
     let featuresOf = '';
     /** Once there are both the device and the cache. */
     const beginReady = ()=>{
+        noStore && ready?.close('no store');
         if (ready && pipelinesKept)
         {
             // cold: once a run. Read before it answers: the body is on loan till then.
@@ -879,8 +906,12 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
-        ready = readyPipelines(device, { keep: bytes=>{
-            pipelinesKept?.put(featuresOf, bytes);
+        ready = readyPipelines(device, { keep: async bytes=>{
+            // cold: once the asking for pipelines is over.
+            const put = await backendCache?.putLater(pipelinesIn, featuresOf, bytes, KEPT);
+            // A page is closed with no end of its run: the index naming them is written now.
+            put && tellDisplay('kept', [], 'cache');
+            return put === true;
         } });
         // cold: once a device.
         featuresOf = `of ${[...device.features ?? []].sort().join()}`;
@@ -1434,7 +1465,7 @@ export function serveGraphics(scope, deps){
         bufferReaching(/** @type {WebAssembly.Memory} */ (runMemory), at + length), at, length);
 
     /** @param {{ at: number, length: number, prefix: string, root: number,
-     *     bottle?: string }} cache */
+     *     bottle?: string | null }} cache */
     const cacheAt = cache=>({
         shared: { memory: /** @type {WebAssembly.Memory} */ (runMemory), root: cache.root },
         channel: rangeAt(cache), prefix: cache.prefix,
@@ -1509,7 +1540,9 @@ export function serveGraphics(scope, deps){
             letGoHeld();
             backendCache?.close();
             backendCache = channelSpace(space, space, { pages: runPages });
-            pipelinesKept = backendCache.named(`pipelines/${cache.bottle}`, { disk: 'kept' });
+            noStore = cache.bottle === null;
+            pipelinesIn = `pipelines/${cache.bottle}`;
+            pipelinesKept = noStore ? null : backendCache.named(pipelinesIn, KEPT);
             beginReady();
         },
         ...controls(own),
@@ -1752,19 +1785,32 @@ export function serveGraphics(scope, deps){
          * anew (`joinGraphics`), so nothing here is reached from it but the canvas, answered.
          */
         async leave(){
-            await Promise.all([...clients.keys()].map(id=>answers.forget(id)));
-            await ended(own);
-            const canvasHere = await screenOn.leave();
-            const { device } = await (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
-            close();
-            letGoHeld();
-            ready?.close();
-            pipelinesKept = null;
-            backendCache?.close();
-            backendCache = null;
-            deaf();
-            letGoOf(device);
-            runOver();
+            // cold: as a run ends. The GPU's memory is given back whichever of these never ends.
+            await inTime('its processes to go', Promise.all([...clients.keys()].map(id=>
+                answers.forget(id))));
+            await inTime('its roots to end', ended(own));
+            const canvasHere = await inTime('the picture to be shown', screenOn.leave());
+            const opening = (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
+            const here = await inTime('its GPU device to open', opening);
+            try
+            {
+                close();
+                letGoHeld();
+                ready?.close();
+                pipelinesKept = null;
+                backendCache?.close();
+                backendCache = null;
+                deaf();
+            }
+            finally
+            {
+                here === LATE ? opening.then(({ device })=>letGoOf(device)) : letGoOf(here.device);
+                runOver();
+            }
+            if (canvasHere === LATE)
+            {
+                throw new Error('the graphics worker\'s canvas did not come back from its run');
+            }
             return canvasHere;
         },
         /** A replay must let a deferred user release the batch before writing again. */

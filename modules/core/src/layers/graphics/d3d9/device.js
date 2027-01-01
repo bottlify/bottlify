@@ -3180,8 +3180,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 && (vertexDeclaration.fvf === 0 || (vertexDeclaration.fvf & 0xe) !== 0);
             const target = renderTargets[0];
             const size = target ? describe(target) : null;
+            const zero = streams.get(0);
             const drawable = (inScene ? 1 : 0) | (declared ? 2 : 0)
                 | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
+                | (zero?.buffer && zero.stride > 0 && (zero.offset % zero.stride) % 4 === 0
+                    ? 64 : 0)
                 | (depthStencil ? 16 : 0)
                 | (depthStencil && holdsStencil(describe(depthStencil).Format) ? 32 : 0);
             write.draw(drawable, size?.Width ?? 0, size?.Height ?? 0, caps.maxUserClipPlanes,

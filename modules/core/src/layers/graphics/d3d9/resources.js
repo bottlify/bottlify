@@ -666,8 +666,8 @@ function createPriority(pool){
 /**
  * The filter a texture's generated levels are made with (Wine's d3d9
  * test_mipmap_gen): linear until told otherwise, and D3DTEXF_NONE refused,
- * since a level has to be made somehow. GenerateMipSubLevels is the
- * renderer's to answer; here it does nothing.
+ * since a level has to be made somehow. GenerateMipSubLevels and
+ * PreLoad are the renderer's to answer; here they do nothing.
  */
 function createAutoGenFilter(){
     let filter = D3DTEXF_LINEAR;
@@ -684,6 +684,7 @@ function createAutoGenFilter(){
         /** @returns {number} */
         GetAutoGenFilterType: ()=>filter,
         GenerateMipSubLevels(){},
+        PreLoad(){},
     };
 }
 
@@ -2010,6 +2011,9 @@ class ResourceTexture {
     }
 
     GenerateMipSubLevels(){}
+
+    /** The renderer's to answer as well: what was written of it goes to the GPU now. */
+    PreLoad(){}
 
     /**
      * Only a managed texture keeps its level of detail; the call returns

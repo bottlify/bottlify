@@ -1314,6 +1314,17 @@ export const RENDER_TARGET_MIRROR = Object.freeze([
 const markDrawable = bits=>[0x83, 0x89, ...imm32(SHADOW.DRAWABLE), bits];
 /** `and dword [ecx+DRAWABLE], ~bits`. @param {number} bits */
 const unmarkDrawable = bits=>[0x83, 0xa1, ...imm32(SHADOW.DRAWABLE), ~bits & 0xff];
+/**
+ * STREAM as stream zero alone has it: the host may have set it for a declaration that reads
+ * nothing of that stream, and what the next one reads the routine does not know.
+ */
+const streamByItself = Object.freeze([
+    unmarkDrawable(DRAW.STREAM),
+    [0x8b, 0x91, ...imm32(SHADOW.DRAWABLE)],                     // mov edx, [ecx+disp]
+    [0x83, 0xe2, DRAW.STREAM_ZERO],                              // and edx, STREAM_ZERO
+    [0xc1, 0xea, 4],                                             // shr edx, 4 (to STREAM)
+    [0x09, 0x91, ...imm32(SHADOW.DRAWABLE)],                     // or [ecx+disp], edx
+]);
 
 /**
  * What Direct3D 9's StretchRect has to be for the guest to take it: two
@@ -1579,6 +1590,7 @@ export const DRAWABLE_MIRRORS = Object.freeze({
         [0x85, 0xc0],                                            // test eax, eax
         { jcc: 0x74, to: 'drawn' },                              // jz drawn
         unmarkDrawable(DRAW.DECLARED),
+        ...streamByItself,
         [0xa8, 0x0e],                                            // test al, XYZ|XYZRHW|...
         { jcc: 0x74, to: 'drawn' },                              // jz drawn
         markDrawable(DRAW.DECLARED),
@@ -1587,6 +1599,7 @@ export const DRAWABLE_MIRRORS = Object.freeze({
     /** SetVertexDeclaration: a declaration is one a draw reads, none is none. */
     SetVertexDeclaration: Object.freeze([
         unmarkDrawable(DRAW.DECLARED),
+        ...streamByItself,
         argAt([0x83], 7, 1, [0x00]),                             // cmp dword [esp+8], 0
         { jcc: 0x74, to: 'drawn' },                              // je drawn
         markDrawable(DRAW.DECLARED),
@@ -1615,7 +1628,7 @@ export const DRAWABLE_MIRRORS = Object.freeze({
     SetStreamSource9: Object.freeze([
         argAt([0x83], 7, 1, [0x00]),                             // cmp dword [esp+8], 0
         { jcc: 0x75, to: 'drawn' },                              // jne drawn
-        unmarkDrawable(DRAW.STREAM),
+        unmarkDrawable(DRAW.STREAM | DRAW.STREAM_ZERO),
         argAt([0x83], 7, 2, [0x00]),                             // cmp dword [esp+12], 0
         { jcc: 0x74, to: 'drawn' },                              // je drawn
         argAt([0x83], 7, 4, [0x00]),                             // cmp dword [esp+20], 0
@@ -1625,7 +1638,7 @@ export const DRAWABLE_MIRRORS = Object.freeze({
         argAt([0xf7], 6, 4),                                     // div dword [esp+20]
         [0xf6, 0xc2, 0x03],                                      // test dl, 3
         { jcc: 0x75, to: 'drawn' },                              // jnz drawn
-        markDrawable(DRAW.STREAM),
+        markDrawable(DRAW.STREAM | DRAW.STREAM_ZERO),
         { label: 'drawn' },
     ]),
     /** Direct3D 8's: stream zero is drawn from when it has a buffer. */
@@ -1647,9 +1660,10 @@ export const DRAWABLE_MIRRORS = Object.freeze({
         { label: 'drawn' },
     ]),
     /** A draw from the program's memory leaves stream zero unset; the indices stay. */
-    DrawPrimitiveUP: Object.freeze([unmarkDrawable(DRAW.STREAM)]),
+    DrawPrimitiveUP: Object.freeze([unmarkDrawable(DRAW.STREAM | DRAW.STREAM_ZERO)]),
     /** An indexed one leaves both unset, as the device does. */
-    DrawIndexedPrimitiveUP: Object.freeze([unmarkDrawable(DRAW.STREAM | DRAW.INDEXED)]),
+    DrawIndexedPrimitiveUP: Object.freeze([
+        unmarkDrawable(DRAW.STREAM | DRAW.STREAM_ZERO | DRAW.INDEXED)]),
 });
 
 /**

@@ -309,7 +309,7 @@ export const DRAW = Object.freeze({
     SCENE: 1,
     /** A vertex format or declaration a draw can read. */
     DECLARED: 2,
-    /** Stream zero holds a buffer a draw can read from. */
+    /** A draw has what it reads of stream zero: a buffer it can read from, or reads nothing. */
     STREAM: 4,
     /** An index buffer is set. */
     INDEXED: 8,
@@ -317,6 +317,9 @@ export const DRAW = Object.freeze({
     DEPTH: 16,
     /** And it holds a stencil. */
     STENCIL: 32,
+    /** Direct3D 9's stream zero is one a draw can read from, whatever the declaration reads:
+     * what STREAM is again once another format or declaration is set. */
+    STREAM_ZERO: 64,
 });
 
 /**

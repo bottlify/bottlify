@@ -284,6 +284,24 @@ export function channelSpace(joined, { channel, prefix }, { pages, identity } = 
          * @param {string} name @param {Parameters<typeof cacheSpace>[2]} [options]
          */
         named: (name, options)=>cacheSpace(reader, name, options),
+        /**
+         * A body of those names kept with no wait for the keeper, whose thread may answer nothing
+         * any more as the run ends: false where there was no room, rejected where it went.
+         *
+         * @param {string} name @param {string} key @param {Uint8Array} bytes
+         * @param {Parameters<typeof cacheSpace>[2]} [options]
+         */
+        async putLater(name, key, bytes, options){
+            const whole = `${name}/${key}`;
+            // cold: once a run or so.
+            const place = await client.reserveLater(whole, bytes.length, reserveFlags(options));
+            if (place === null)
+            {
+                return false;
+            }
+            granted.set(whole, place);
+            return cacheSpace(reader, name, options).put(key, bytes);
+        },
         /** The bodies this owner holds, as it counts them. */
         held: ()=>held.size,
         /** Its calls the keeper's thread was a second and more to answer (Cellar's). */

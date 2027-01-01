@@ -666,7 +666,11 @@ export function createDirect3D9Seam(
         SetPriority: (resource, [priority])=>resource.SetPriority?.(priority >>> 0) ?? 0,
         /** @param {any} resource */
         GetPriority: resource=>resource.GetPriority?.() ?? 0,
-        PreLoad: ()=>0,
+        /** A texture's: a buffer goes to the GPU at its unlock. @param {any} resource */
+        PreLoad: resource=>{
+            resource.PreLoad?.();
+            return 0;
+        },
         /** @param {any} object */
         GetType: object=>(typeof type === 'function' ? type(object) : type),
     });
