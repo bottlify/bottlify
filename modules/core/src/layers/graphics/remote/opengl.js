@@ -27,6 +27,9 @@ const BLOCK_READS = new Map([
     ['glGetCompressedTextureSubImage', 4],
 ]);
 
+/** What a program makes a shader of GLSL by. */
+const OF_GLSL = /^gl(CreateShader|ShaderSource|ShaderBinary)/;
+
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
 const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 'readDrawable',
     // A level's image: this side keeps no texels, the side that draws reads the device.
@@ -119,6 +122,8 @@ export function recordedOpengl(factory, services, transport, holdPages){
     // even when the played side has the exact bytes. Keep earlier errors
     // and use the played result for this call alone.
     const recorded = recording.root;
+    recorded.procAsked = (/** @type {string} */ name)=>
+        (OF_GLSL.test(name) ? services.shadersAsked?.() ?? null : null);
     const create = recorded.CreateContext;
     recorded.CreateContext = (/** @type {any} */ options)=>{
         const context = create.call(recorded, options);
