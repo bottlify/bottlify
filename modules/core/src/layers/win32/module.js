@@ -95,6 +95,7 @@ import { saveFile } from './common/save-file.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
+import { sequenceOf } from './msvcrt/thread-words.js';
 import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
 import { createMsvcr120Functions } from './msvcrt/msvcr120.js';
 import { createMsvcp60Functions } from './msvcrt/msvcp60.js';
@@ -7393,6 +7394,7 @@ export function createWin32Module(){
             lazyLibraries.define('MSVCP140.dll', ({ createMsvcp140Functions })=>
                 createMsvcp140Functions(libraries['MSVCR120.dll'], cxxHost('MSVCP140.dll')));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
+                ...sequenceOf(libraries['msvcrt.dll'], 'MSVCR71.dll'),
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));
             lazyLibraries.define('MSVCP71.dll', ()=>createMsvcp80Functions(libraries['MSVCR71.dll'],
                 { guest,

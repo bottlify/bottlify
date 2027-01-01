@@ -31,6 +31,7 @@
 
 import { EINVAL } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
+import { buildingFor } from './thread-words.js';
 
 /** STATUS_INVALID_CRUNTIME_PARAMETER: how `_invoke_watson` ends the process. */
 export const INVALID_CRUNTIME_PARAMETER = 0xc0000417;
@@ -214,7 +215,7 @@ export function watchedExports(table, watch, runtime){
             {
                 return builder;
             }
-            const through = Object.create(builder);
+            const through = buildingFor(builder, runtime.library);
             through.register = (/** @type {any} */ definition)=>builder.register(
                 typeof definition?.handler === 'function'
                     ? { ...definition, handler: watch.within(runtime, name, definition.handler) }
