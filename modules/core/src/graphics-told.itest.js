@@ -23,12 +23,20 @@ const FIXED = ()=>glFramesProgram({ frames: 30, draws: 4 });
 /** Of either width: no address reaches what of it is in Rust.
  * @param {32 | 64} bits */
 const eleven = bits=>()=>d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry: true });
+/** A shader Rust leaves undrawn. */
+const MANY = `#version 150 compatibility
+uniform sampler2DMS many;
+void main() { gl_FragColor = texelFetch(many, ivec2(0), 0); }`;
 const SHADERS = 'JavaScript, its shaders by Rust';
 // Unsaid, what draws OpenGL is by what the program asked for before it drew.
 /** @type {[() => Uint8Array, any, string, string?][]} */
 const RUNS = [
     [FIXED, false, 'JavaScript'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
     [glslProgram, undefined, 'JavaScript, as it asked for GLSL'],
+    [glslProgram, 'glsl',
+        'Rust, as no program it linked before it drew has what Rust leaves'],
+    [()=>glslProgram(MANY), 'glsl', 'JavaScript, as a program it linked has a multisample texture'],
+    [FIXED, 'glsl', 'Rust'],
     [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), 'direct3d10', SHADERS, 'd3d10'],
     [eleven(64), true, SHADERS, 'd3d10']];
 for (const [executable, rust, by, api = 'opengl'] of RUNS)

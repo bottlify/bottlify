@@ -3851,6 +3851,11 @@ whether it has a shader or not; one that looks for GLSL only after it drew is dr
 shader the Rust refuses is a loss in the journal. Stands in for those kinds of textures and stages
 in Rust, and goes when it draws all JavaScript does. *2027-01-01.*
 
+`graphics.rust: 'glsl'` is what the default becomes once a game of GLSL was played by it: who draws hangs
+on the programs linked by that same moment, not on the names looked for, so GLEW costs nothing. One that
+has what Rust leaves undrawn (`opengl/left-by-rust.js`) sends all the process's OpenGL to JavaScript, for
+good: contexts share their objects, and a renderer cannot take over another's. One linked later is a loss.
+
 **A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
 the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
 pixel shader, and the renderer in JavaScript does. The pixel's constants carry the bias in Rust; the

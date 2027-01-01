@@ -11,6 +11,7 @@
  * maps `/src/`).
  */
 
+import { leftByRust } from '/src/layers/graphics/opengl/left-by-rust.js';
 import { createGlContext } from '/src/layers/graphics/opengl/context.js';
 import { createGpuRenderer } from '/src/layers/graphics/opengl/gpu.js';
 import { GL } from '/src/layers/graphics/opengl/constants.js';
@@ -66,6 +67,9 @@ const randomOf = seed=>{
  * @property {() => void} close
  */
 
+/** What of the program linked last Rust is said to leave undrawn. @type {string | null} */
+let left = null;
+
 /** @param {any} gpu @param {string[]} said @returns {Side} */
 function inJavaScript(gpu, said){
     const { scratches, holds, texelCache } = deviceRooms();
@@ -77,6 +81,7 @@ function inJavaScript(gpu, said){
         divergence }));
     /** @type {any} */
     const gl = createGlContext(/** @type {any} */ ({ run: glRun, holds, gpu: renderer,
+        linked: (/** @type {any} */ program)=>{ left = leftByRust(program); },
         memory: { guest: portOver(new Uint8Array(0x10000)) }, divergence }));
     return { gl,
         texels: (/** @type {Uint8Array} */ bytes)=>bytes,
@@ -444,7 +449,13 @@ export async function drawBoth(gpu, cases){
         /** @type {any[]} */
         const answers = [null, null];
         // What the Rust says it does not draw is not asked of the JavaScript, whose own way of it
-        // may take the page's device.
+        // may take the page's device; who would have drawn it is.
+        left = null;
+        const { gl: asked } = sides[0];
+        const named = link(asked, c);
+        named !== null && asked.glDeleteProgram(named);
+        asked.glGetError();
+        const choice = left;
         for (const k of [1, 0])
         {
             if (answers[1]?.said.length > 0)
@@ -460,7 +471,7 @@ export async function drawBoth(gpu, cases){
             answers[k] = { ...answer, error: gl.glGetError(), said: said[k].splice(0),
                 refused: refused?.message ?? null };
         }
-        results.push(answers);
+        results.push([...answers, choice]);
     }
     sides.forEach(({ close })=>close());
     return results;

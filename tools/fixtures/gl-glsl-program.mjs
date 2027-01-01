@@ -81,7 +81,8 @@ export const OUT = { vs: 0, fs: 4, link: 8, framebuffer: 12, error: 16, projecti
 /** @param {string} text */
 const cstring = text=>[...new TextEncoder().encode(text), 0];
 
-export function glslProgram(){
+/** @param {string} [fragment]  its fragment shader in place of the one it is drawn by */
+export function glslProgram(fragment = FS){
     /** @type {Record<string, number[]>} */
     const names = Object.fromEntries(PROCS.map(name=>[`n_${name}`, cstring(name)]));
     /** @type {Record<string, number[]>} */
@@ -106,7 +107,7 @@ export function glslProgram(){
             out: new Array(OUT.SIZE).fill(0),
             hex: new Array(OUT.SIZE * 2).fill(0),
             vsText: cstring(VS),
-            fsText: cstring(FS),
+            fsText: cstring(fragment),
             vsPointer: [0, 0, 0, 0],
             fsPointer: [0, 0, 0, 0],
             names: [...cstring('vPosition'), ...cstring('vColor'), ...cstring('vTex')],

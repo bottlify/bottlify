@@ -33,10 +33,12 @@ const CORPUS = new URL('../../modules/core/src/layers/graphics/opengl-core/shade
     + 'corpus.json.gz', import.meta.url);
 /** A component of eight bits passes within this. */
 const TOLERANCE = 2;
+/** What hangs on the texture bound, not on the program. */
+const NUMBERS = /a sampler reads a texture of other numbers than its own/;
 /** Why the renderer in Rust may say it does not draw a program. */
 const LEFT = [/is a \w+, whose textures are not drawn/, /has an image or an atomic counter/,
     /is written, or its length asked for/,
-    /a sampler reads a texture of other numbers than its own/, /ends where its buffer/, /reads \d+ textures, more than/];
+    NUMBERS, /ends where its buffer/, /reads \d+ textures, more than/];
 
 const PLAIN_VERTEX = `#version 120
 void main() {
@@ -337,6 +339,8 @@ async function main(){
         }
     }
     let failed = 0;
+    /** Programs given to the JavaScript that Rust draws. */
+    let careful = 0;
     await onGatePage([pageRunner], async call=>{
         for (const [set, cases] of Object.entries(sets))
         {
@@ -349,7 +353,16 @@ async function main(){
                 const some = cases.slice(first, first + 50);
                 const { results } = sound(await call('languageRun', some));
                 some.forEach((c, k)=>{
-                    const [js, rust] = results[k];
+                    const [js, rust, left] = results[k];
+                    const lost = rust.said.some((/** @type {string} */ one)=>
+                        LEFT.some(re=>re.test(one) && !NUMBERS.test(one)));
+                    if (left === null && lost)
+                    {
+                        // The choice of who draws would have sent it to Rust (`left-by-rust.js`).
+                        failed++;
+                        console.log(`${c.name}: said to be drawn whole, and lost in Rust`);
+                    }
+                    careful += Number(left !== null && !lost && rust.linked);
                     if (c.awaited)
                     {
                         const sure = js ? !js.refused && js.linked && js.said.length === 0 : true;
@@ -422,6 +435,7 @@ async function main(){
             }
         }
     });
+    console.log(`who draws: ${careful} programs go to the JavaScript that Rust draws too`);
     process.exitCode = failed === 0 ? 0 : 1;
 }
 
