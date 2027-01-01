@@ -8,6 +8,8 @@
  * How much of the memory it holds a program uses in a time: every frame of it marked, and those
  * still marked told from those read or written since. What a limit on the memory can take away at
  * no cost is the rest. For a look at a run in play: each marked frame's next access is a fault.
+ *
+ * cold: a look somebody asks for, a minute long.
  */
 
 import { openFrames } from '@bottlify/cellar';
