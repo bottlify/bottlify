@@ -68,3 +68,30 @@ export function reportingWrites(send, failed){
         }
     };
 }
+
+/**
+ * Sends what is worth keeping and nobody waits for. A full arena refuses a large record before it
+ * leaves: that is passed over, said once, and the executor runs on.
+ * @param {(body: Uint8Array) => void} send @param {(detail: string) => void} said
+ * @returns {(body: Uint8Array) => boolean} whether it went
+ */
+export function sentIfRoom(send, said){
+    let told = false;
+    return body=>{
+        try
+        {
+            send(body);
+            return true;
+        }
+        catch (e){
+            if (!(e instanceof LinkRecordRefused))
+            {
+                throw e;
+            }
+            told || said(`what this run translated is not kept for the next: ${
+                e.message.slice(0, 512)}`);
+            told = true;
+            return false;
+        }
+    };
+}
