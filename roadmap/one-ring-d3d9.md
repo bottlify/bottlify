@@ -238,6 +238,22 @@ place, a look left out, a range one byte short.
 - The ring full: the program waits for `READ`, not for a playing. That wait is counted beside the lock's.
 - The step is given up if the buffers that go back to being lent carry most of the draws in either game.
 
+**The table by pointer** (the next piece; by reading, nothing measured). The worker is sent a run's objects
+as numbers, one list a run (`list` in `remote/wire.js`), which the engine makes by two passes of
+JavaScript over every record (`commandObjects`), after a third for their lengths (`lengthAt`).
+
+- A table in the run's memory, from a pointer to the number the worker knows the object by. It is filled
+  as a pointer is met that it has not, and the entry goes as the publisher forgets the pointer: by then
+  the ring is played (`syncFor`), so no record names what the pointer was before.
+- One pass in Rust (`walk-rust`) checks each record's length, finds its numbers and writes the run's list.
+  It stops at a record that is not whole, and at a pointer not in the table, which the host then answers.
+- The list goes to the worker as it lies. The engine's device takes an object of the list by its number,
+  only for a record it plays and a place left owed at the end.
+- Left to settle: bytes unlocked of a texture wait on its object (`selectPending`), which the pass has to
+  tell apart without asking of each.
+
+Its gate is the ring's own, with a pointer given to another object between two runs and within one.
+
 **In what order.** The table by pointer, with the walk its first reader, and the records' lengths checked
 by the walk: no JavaScript goes over each record then. `READ` and the records of Unlock, while the engine
 still sends all, so that both are compared in a game. The worker reading, and the engine sending only what
