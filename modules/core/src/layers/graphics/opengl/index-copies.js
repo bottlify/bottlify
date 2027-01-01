@@ -67,16 +67,16 @@ export function createIndexCopies(run){
             rested.set(copy.size, copy);
             bytes += copy.size;
         },
-        /** All that rest go back to the run. */
+        /** All that rest go back to the run. cold: once a run. */
         close(){
-            for (let copy of rested.values())
+            for (let copy of rested.values()) // cold: once a run
             {
                 for (; copy; copy = copy.before)
                 {
                     run.give(copy.address);
                 }
             }
-            rested.clear();
+            rested.clear(); // cold: once a run
             bytes = 0;
         },
     };
