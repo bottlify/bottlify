@@ -309,17 +309,19 @@ impl<'a> Shader<'a> {
         }
         self.start(text)?;
         add!(self, "fmain();\ncol=");
-        self.fragment_color(language.exe, 0, texels::FLOATS)?;
+        self.fragment_color(language.exe, 0, 0, texels::FLOATS)?;
         add!(self, ";");
         Some(())
     }
 
-    /// What the program writes to a draw buffer that takes some numbers: what has fewer components
+    /// What the program writes to a draw buffer that takes some numbers, `index` 1 the blend's second
+    /// source: what has fewer components
     /// has zeros for the others and is opaque. Whole ones of another kind, or of none, are zeros,
     /// as GL leaves them open.
-    fn fragment_color(&mut self, exe: &Executable, location: usize, numbers: u32) -> Option<()> {
+    fn fragment_color(&mut self, exe: &Executable, location: usize, index: u32, numbers: u32)
+        -> Option<()> {
         let program = &exe.linked;
-        if program.outputs.is_empty() && numbers == texels::FLOATS {
+        if index == 0 && program.outputs.is_empty() && numbers == texels::FLOATS {
             if program.writes_data {
                 add!(self, "fgl_FragData[", location, "]");
             } else {
@@ -327,7 +329,7 @@ impl<'a> Shader<'a> {
             }
             return Some(());
         }
-        let found = program.outputs.iter().filter(|one| one.index == 0).find_map(|one| {
+        let found = program.outputs.iter().filter(|one| one.index == index).find_map(|one| {
             let k = (location as u32).checked_sub(one.location)?;
             let name = format!("fg_{}", one.name);
             match &one.ty {

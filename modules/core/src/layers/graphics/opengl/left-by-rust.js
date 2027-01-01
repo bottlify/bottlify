@@ -59,13 +59,6 @@ export function leftByRust(linked, spirv = false){
             return words;
         }
     }
-    for (const { index } of linked.outputs)
-    {
-        if (index === 1)
-        {
-            return 'a second source of blending';
-        }
-    }
     for (const { stages } of linked.storageBlocks ?? [])
     {
         // Read in copies of a size known beforehand: only the fragment stage has the buffer.

@@ -6946,6 +6946,53 @@ test('a shader nested as deep as one compiles is drawn, in a pipeline too, and c
     assert.deepEqual(lost, []);
 });
 
+test('a blend takes the shader\'s second output on a device that has it, and is a loss elsewhere',
+    async t=>{
+        const factors = [[GL.SRC1_COLOR, 'src1'], [GL.ONE_MINUS_SRC1_COLOR, 'one-minus-src1'],
+            [GL.SRC1_ALPHA, 'src1-alpha'], [GL.ONE_MINUS_SRC1_ALPHA, 'one-minus-src1-alpha'],
+            [GL.ONE, 'one']];
+        for (const has of [true, false])
+        {
+            const { gl, lost, fake } = await glslPair(t,
+                has ? { features: ['dual-source-blending'] } : {});
+            const dual = glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}', `#version 330
+                layout(location = 0, index = 0) out vec4 colour;
+                layout(location = 0, index = 1) out vec3 weight;
+                void main(){ colour = vec4(1.0, 0.5, 0.25, 1.0); weight = vec3(0.5); }`);
+            const drawn = ()=>{
+                gl.glRectf(-1, -1, 1, 1);
+                gl.glFinish();
+                assert.equal(gl.glGetError(), 0);
+                return fake.of('createRenderPipeline').at(-1)?.descriptor.fragment;
+            };
+            gl.glEnable(GL.BLEND);
+            gl.glUseProgram(dual);
+            for (const [from, source] of has ? factors : [])
+            {
+                for (const [to, target] of factors)
+                {
+                    gl.glBlendFuncSeparate(from, to, to, from);
+                    const { targets, module: made } = drawn();
+                    assert.equal(targets.length, 1);
+                    assert.deepEqual([targets[0].blend.color, targets[0].blend.alpha].map(one=>
+                        [one.srcFactor, one.dstFactor]), [[source, target], [target, source]]);
+                    const { code } = made.descriptor;
+                    const second = from !== GL.ONE || to !== GL.ONE;
+                    assert.equal(code.startsWith('enable dual_source_blending;'), second);
+                    assert.equal(/@blend_src\(1\) c0s:vec4f/.test(code), second);
+                    second && assert.match(code, /return Colors\(col,vec4f\(\(fg_weight\),1\.\)\)/);
+                }
+            }
+            assert.deepEqual(lost, []);
+            gl.glBlendFunc(GL.ONE, GL.SRC1_COLOR);
+            has && gl.glUseProgram(0);
+            const before = fake.count('draw') + fake.count('drawIndexed');
+            drawn();
+            assert.equal(fake.count('draw') + fake.count('drawIndexed'), before, 'nothing drawn');
+            assert.match(lost.join(), /second output \(GL_SRC1_\*\)/);
+        }
+    });
+
 test('a shader reads a 1D texture with its smaller levels, and from another base', async t=>{
     const { gl, lost, fake } = await glslPair(t);
     fake.device.createSampler = descriptor=>({ descriptor });
