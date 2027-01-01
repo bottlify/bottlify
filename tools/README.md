@@ -2049,6 +2049,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 
 - [`checks/check-budget-writes.mjs`](checks/check-budget-writes.mjs) - The emitter writes a region's budget only as a count (`npm run check:boundaries`)
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
+- [`checks/check-compare-pages.mjs`](checks/check-compare-pages.mjs) - Every page the Direct3D comparisons serve still bundles: they are run by hand, before a parcel of the core in Rust (`node tools/checks/check-compare-pages.mjs`)
 - [`checks/check-core-glue.mjs`](checks/check-core-glue.mjs) - The JavaScript about a drawing core in Rust only shrinks: what it decides at each draw is the core's to decide (`node tools/checks/check-core-glue.mjs`)
 - [`checks/check-thread-loads.mjs`](checks/check-thread-loads.mjs) - No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's (`node tools/checks/check-thread-loads.mjs`)
 - [`checks/check-top-loops.mjs`](checks/check-top-loops.mjs) - No loop runs at the top level of a module we ship, where V8 would compile the whole file for it (`node tools/checks/check-top-loops.mjs`)
@@ -2151,6 +2152,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 
 ### `lib/`
 
+- [`lib/bundle-page.mjs`](lib/bundle-page.mjs) - The code of a page a Direct3D comparison serves, built one way for them all
 - [`lib/engine-exports.mjs`](lib/engine-exports.mjs) - What the engine's own libraries export by name on a Windows and a width, for the checks that hold it against a list
 - [`lib/memory-road-arm.mjs`](lib/memory-road-arm.mjs) - One arm of bench/memory-road.mjs: a program at two lengths, their difference timed, and the road its memory was on, the same in node and in a page's worker
 - [`lib/capture-borrower.mjs`](lib/capture-borrower.mjs) - The program's memory a graphics capture kept, as a played device made again in Node reads it: what each call read, laid where it read it

@@ -5,19 +5,16 @@
  */
 
 /** node tools/run/d3d9-moves-compare.mjs [--safari=PORT] [--js] [--check] */
-import { build } from 'esbuild';
+import { bundlePage } from '../lib/bundle-page.mjs';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 
 const run =
     "import('/compare.js').then(m=>m.run("
         + [process.argv.includes('--js')].join(',') + '))';
-const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
-    external: ['node:fs/promises'],
-    entryPoints: [fileURLToPath(new URL('./d3d9-moves-page.mjs', import.meta.url))] });
+const bundle = await bundlePage(new URL('./d3d9-moves-page.mjs', import.meta.url));
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
 const mini =
