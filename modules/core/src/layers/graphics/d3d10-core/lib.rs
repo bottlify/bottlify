@@ -19,6 +19,8 @@ mod ir;
 mod library;
 mod link;
 mod memory;
+// What `drawing.rs` alone reads of it.
+#[allow(dead_code)]
 mod pipeline;
 mod sampling;
 mod scratch;
@@ -28,6 +30,7 @@ mod stages;
 mod translate;
 #[path = "../shader-core/wgsl.rs"]
 mod wgsl;
+#[allow(dead_code)]
 mod wire;
 
 use pipeline::Refused;

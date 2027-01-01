@@ -66,6 +66,8 @@ const LOOKED_AT = 1;
 const SHOWN = 2;
 const FOLLOWED = 3;
 const FOLLOWED_AT = 4;
+/** The report itself, in bytes from the start. */
+const LAST = 5;
 
 /**
  * How far behind the play cursor the write cursor sits when stopped.
@@ -272,10 +274,13 @@ export function createSoundBuffer({
     let effected = 0;
     /** The device's lap count as last seen. */
     let seenLaps = 0;
-    /** The device's position as it last reported it (`devicePosition`). */
-    let lastReported = -1;
-    /** `REPORTED_AT` and the rest: in a variable each would be an object at every look. */
-    const cursor = Float64Array.of(0, 0, 0, -1, 0);
+    /**
+     * `REPORTED_AT` and the rest: in a variable each would be an object at every look. A voice's
+     * lie in the run's memory (`looks.js`), where its watch goes on by them.
+     *
+     * @type {Float64Array}
+     */
+    let cursor = Float64Array.of(0, 0, 0, -1, 0, -1);
     /**
      * Which bytes the program has written since they were last handed over.
      *
@@ -479,9 +484,9 @@ export function createSoundBuffer({
         // circle, a jump past half of one looked like a step back.
         const reported = deviceBytes();
         readClock(cursor, LOOKED_AT);
-        if (reported !== lastReported)
+        if (reported !== cursor[LAST])
         {
-            lastReported = reported;
+            cursor[LAST] = reported;
             cursor[REPORTED_AT] = cursor[LOOKED_AT];
         }
         cursor[SHOWN] = Math.max(cursor[SHOWN], reported + carriedSince(REPORTED_AT));
@@ -515,9 +520,9 @@ export function createSoundBuffer({
      */
     const placeDevice = position=>{
         /** @type {NonNullable<typeof device>} */ (device).voice.position = position;
-        lastReported = deviceBytes();
+        cursor[LAST] = deviceBytes();
         readClock(cursor, REPORTED_AT);
-        cursor[SHOWN] = lastReported;
+        cursor[SHOWN] = cursor[LAST];
         cursor[FOLLOWED] = -1;
     };
 
@@ -715,6 +720,8 @@ export function createSoundBuffer({
     };
 
     return {
+        /** Its place among the buffers a pump walks (`walk.js`), -1 for none. */
+        walkedAt: -1,
         /** @type {{ owners: number } | null} Set only when sharing the guest allocation. */
         sharedSamples: null,
         get bytes(){
@@ -806,6 +813,15 @@ export function createSoundBuffer({
         playCursor,
         writeCursor,
 
+        /** What a voice's write cursor is ahead of a report by, and the bytes a second it goes on
+         * by: for who follows its reports (`looks.js`). */
+        get lead(){
+            return span(WRITE_LEAD_MS);
+        },
+        get byteRate(){
+            return byteRate();
+        },
+
         /**
          * The cursors as a line a reader follows by its own clock from now (`buffer-rows.js`),
          * put into `into`: the play cursor, the write cursor at the device's last report, then
@@ -831,14 +847,14 @@ export function createSoundBuffer({
             }
             else
             {
-                const reported = lastReported - lastReported % frame;
+                const reported = cursor[LAST] - cursor[LAST] % frame;
                 into[1] = (reported + span(WRITE_LEAD_MS)) % bytes;
                 into[2] = Math.floor((cursor[SHOWN] - reported) / frame);
                 into[3] = Math.floor(carriedSince(REPORTED_AT) / frame);
                 into[6] = cursor[LOOKED_AT];
                 into[4] = Math.floor(byteRate() * DEVICE_BURST_MS / 1000 / frame);
                 into[5] = Math.max(1, frequency);
-                cursor[FOLLOWED] = lastReported;
+                cursor[FOLLOWED] = cursor[LAST];
                 cursor[FOLLOWED_AT] = cursor[REPORTED_AT];
             }
             return true;
@@ -1202,10 +1218,12 @@ export function createSoundBuffer({
          * buffer into the mirror, and is called again at every unlock.
          *
          * @param {any} voice @param {(from: number, count: number) => void} copy
+         * @param {Float64Array} [numbers]  where its cursor's numbers are kept from now on
          */
-        attachDevice(voice, copy){
+        attachDevice(voice, copy, numbers){
             const at = playCursor();
             device = { voice, copy };
+            cursor = numbers ?? cursor;
             copy(0, bytes);
             placeDevice(at);
             seenLaps = voice.laps;
@@ -1234,6 +1252,9 @@ export function createSoundBuffer({
                 anchorByte = alignDown(devicePosition());
             }
             anchorMs = now();
+            // What the device played is not to be mixed again.
+            fedByte = anchorByte;
+            fedLead = 0;
             heldFrames += voice.held;
             device = null;
             return voice;

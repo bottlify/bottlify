@@ -418,6 +418,16 @@ flowchart TB
   A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
   a pointer that faults is the program's fault there, with nothing left half done. Every version's
   does so.
+- **A draw the engine's device need not make.** A ring is played twice: on the engine's thread, by a
+  device that only records, and by the graphics worker, which draws. The first has to hear of a draw
+  for what it brings - bytes of a buffer not sent yet, a target drawn into. A walk in Rust in the run's
+  memory (`remote/walk-rust/`, `remote/ring-walk.js`) goes over the records first: it lays the states
+  and the bindings, passes over a draw whose buffers are known to have nothing waiting and whose target
+  was drawn into since it was set, and hands the device the first record it must play. What is known of
+  a buffer ends with the run, or as it is locked, given another storage or bound by a call the walk does
+  not read. After eight draws with none passed over it is asked for after one in sixteen: a program
+  that appends has every draw made. The report's `ringWalk` says how many were passed over and why the
+  others were not.
 - **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
   word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
   the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB

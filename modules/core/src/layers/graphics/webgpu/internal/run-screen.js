@@ -114,6 +114,11 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let entry = vec3<u32>(round(saturate(texel.rgb) * 255.0));
     return vec4<f32>(ramp[entry.r].r, ramp[entry.g].g, ramp[entry.b].b, 1.0);
 }
+
+@fragment
+fn asItIs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(frame, vec2<i32>(at.xy), 0);
+}
 `;
 
 
@@ -591,6 +596,55 @@ export function createRunScreen(options){
         }
     };
 
+    /** Pictures drawn in another format, by process (`inFormat`).
+     * @type {Map<number, { texture: any, width: number, height: number, format: string }>} */
+    const turned = new Map();
+    /** @type {{ format: string, pipeline: any, layout: any } | null} */
+    let turning = null;
+    /**
+     * A picture in a format, which a copy between textures does not change: drawn where it is in
+     * another, as OpenGL's in Rust beside a process of GDI.
+     *
+     * @param {number} source
+     * @param {{ texture: any, width: number, height: number, format: string }} layer
+     * @param {string} format @param {any} encoder
+     */
+    const inFormat = (source, layer, format, encoder)=>{
+        if (layer.format === format)
+        {
+            return layer;
+        }
+        const device = /** @type {any} */ (gpu);
+        if (turning?.format !== format)
+        {
+            const layout = device.createBindGroupLayout({ entries: [
+                { binding: 0, visibility: FRAGMENT_STAGE, texture: {} }] });
+            const module = device.createShaderModule({ label: 'in format', code: GAMMA_WGSL });
+            turning = { format, layout, pipeline: device.createRenderPipeline({ label: 'in format',
+                layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+                vertex: { module, entryPoint: 'vs' },
+                fragment: { module, entryPoint: 'asItIs', targets: [{ format }] } }) };
+        }
+        const { width, height } = layer;
+        let own = turned.get(source);
+        if (!own || own.width !== width || own.height !== height || own.format !== format)
+        {
+            own?.texture.destroy?.();
+            own = { width, height, format, texture: device.createTexture({
+                label: `picture of process ${source} in ${format}`, size: { width, height }, format,
+                usage: TEXTURE_USAGE.COPY_SRC | TEXTURE_USAGE.RENDER_ATTACHMENT }) };
+            turned.set(source, own);
+        }
+        const pass = encoder.beginRenderPass({ label: 'in format', colorAttachments: [{
+            view: own.texture.createView(), loadOp: 'clear', storeOp: 'store' }] });
+        pass.setPipeline(turning.pipeline);
+        pass.setBindGroup(0, device.createBindGroup({ layout: turning.layout,
+            entries: [{ binding: 0, resource: layer.texture.createView() }] }));
+        pass.draw(3);
+        pass.end();
+        return own;
+    };
+
     /**
      * The screen of every process's picture, by the run's windows.
      *
@@ -621,18 +675,20 @@ export function createRunScreen(options){
         }
         const target = composed;
         const plan = compositionPlan({ windows, layers, base, screen: screenSize });
-        const pictures = new Map([...new Set(plan.map(copy=>copy.source))].map(source=>
-            [source, pictureOf(source, /** @type {any} */ (layers.get(source)))]));
         const encoder = /** @type {any} */ (gpu).createCommandEncoder({ label: 'compose' });
+        const pictures = new Map();
+        for (let k = 0; k < plan.length; k++)
+        {
+            const { source } = plan[k];
+            if (!pictures.has(source))
+            {
+                pictures.set(source, inFormat(source, pictureOf(source,
+                    /** @type {any} */ (layers.get(source))), target.format, encoder));
+            }
+        }
         for (const copy of plan)
         {
             const layer = /** @type {any} */ (pictures.get(copy.source));
-            // A picture in another format is not copied into this one: its
-            // windows show what is under them.
-            if (layer.format !== target.format)
-            {
-                continue;
-            }
             encoder.copyTextureToTexture(
                 { texture: layer.texture, origin: { x: copy.x, y: copy.y } },
                 { texture: target.texture, origin: { x: copy.toX, y: copy.toY } },
@@ -896,6 +952,9 @@ export function createRunScreen(options){
          */
         forget(source){
             unveil(source >>> 0);
+            turned.get(source >>> 0)?.texture.destroy();
+            // cold: as a process ends.
+            turned.delete(source >>> 0);
             const layer = layers.get(source >>> 0);
             if (!layer)
             {
@@ -953,7 +1012,7 @@ export function createRunScreen(options){
             disposed = true;
             layers.forEach(letGo);
             layers.clear();
-            for (const held of [veils, veiled])
+            for (const held of [veils, veiled, turned])
             {
                 held.forEach(each=>each.texture.destroy?.());
                 held.clear();

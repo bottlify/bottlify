@@ -54,6 +54,12 @@ const HANDED = 1;
  * copy of this table where the code is placed.
  */
 export const HANDLE_WORDS = new Uint32Array(1);
+/** Where the word after the handles' says whether calls of other executors are left to be done
+ * (`cpu/internal/posts.js`): an object the host keeps may be signalled by one of them, and what
+ * it says is the host's to answer then. */
+export const POSTED_AT = EVENT_SLOTS * 4;
+/** An event the host keeps (`EVENT_WORD`). */
+const EVENT_HOST = 0x80;
 /** The kernel's word of how many threads wait to run with no executor: its address, the same way. */
 export const READY_WORD = new Uint32Array(1);
 /** The word of how many routines (APCs) the process's threads have queued, the same way. */
@@ -124,7 +130,8 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
     {
         if ((state & SIGNALLED) === 0)
         {
-            return timeout !== 0 ? HANDED : WAIT_TIMEOUT;
+            return timeout !== 0 || (state & EVENT_HOST) !== 0
+                && u32(HANDLE_WORDS[0] + POSTED_AT) !== 0 ? HANDED : WAIT_TIMEOUT;
         }
         if (state > (SIGNALLED | MANUAL))
         {
@@ -148,7 +155,8 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
     {
         if (state >>> COUNT_SHIFT === 0)
         {
-            return timeout !== 0 ? HANDED : WAIT_TIMEOUT;
+            return timeout !== 0 || (state & HOST) !== 0
+                && u32(HANDLE_WORDS[0] + POSTED_AT) !== 0 ? HANDED : WAIT_TIMEOUT;
         }
         if ((state & HOST) !== 0)
         {
@@ -281,8 +289,9 @@ export function ReleaseMutex({ u32, compareExchange, teb, host, pointerBytes }, 
 }
 
 /**
- * BOOL SetEvent(HANDLE): an event signalled already, whoever keeps its word, is
- * left so. Call of Duty 4 set such events 16.9 million times in nine minutes.
+ * BOOL SetEvent(HANDLE): an event signalled already, whoever keeps its word, is left so, but
+ * where a call left to be done may take it for one who waits for all of a set. Call of Duty 4
+ * set such events 16.9 million times in nine minutes.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {u32} handle
@@ -301,7 +310,8 @@ export function SetEvent({ u32, compareExchange, host }, handle){
     }
     const at = (word - EVENT_TAG) >>> 0;
     const state = u32(at);
-    if ((state & SIGNALLED) === 0 && state > (SIGNALLED | MANUAL)
+    if (state > (SIGNALLED | MANUAL)
+        && ((state & SIGNALLED) === 0 || u32(HANDLE_WORDS[0] + POSTED_AT) !== 0)
         || compareExchange(at, state, state | SIGNALLED) !== state)
     {
         return host();
@@ -329,7 +339,8 @@ export function ResetEvent({ u32, compareExchange, host }, handle){
     }
     const at = (word - EVENT_TAG) >>> 0;
     const state = u32(at);
-    if ((state & SIGNALLED) !== 0 && state > (SIGNALLED | MANUAL)
+    if (state > (SIGNALLED | MANUAL)
+        && ((state & SIGNALLED) !== 0 || u32(HANDLE_WORDS[0] + POSTED_AT) !== 0)
         || compareExchange(at, state, state & ~SIGNALLED) !== state)
     {
         return host();
