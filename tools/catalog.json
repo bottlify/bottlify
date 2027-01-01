@@ -1648,6 +1648,15 @@
    "tests": []
   },
   {
+   "path": "tools/gates/gpu-table-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the table under the drawing cores in Rust draw a triangle on a real device?",
+   "command": "npm run cdp:table",
+   "tests": []
+  },
+  {
    "path": "tools/gates/past-run-gate.mjs",
    "category": "gates",
    "kind": "gate",
