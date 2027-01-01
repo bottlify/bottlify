@@ -113,6 +113,7 @@ export function createRaster(run, capacity = 0, report){
         };
         clear();
         reserve(capacity);
+        // cold: one owner and its methods per placement, shared by every draw.
         return {
             layout, clear, reserve,
             get word(){

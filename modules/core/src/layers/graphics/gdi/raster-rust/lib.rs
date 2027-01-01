@@ -4,16 +4,21 @@
  * See LICENSE for details
  */
 
-//! Blits and DIB transfers over the run's bytes. The drawing thread owns the command, surfaces
-//! and the scratch space for the duration of a call. Only a successful draw may write.
+//! Blits, DIB transfers and shapes over the run's bytes. The drawing thread owns the command,
+//! surfaces and scratch for the duration of a call. Only a successful draw may write.
 
 #![no_std]
+// The shared builder enables intrinsics on both targets. sqrtf64 lowers to f64.sqrt.
+#![allow(internal_features)]
+#![feature(core_intrinsics)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 
 #[cfg(target_arch = "wasm32")]
 use core::arch::wasm32 as wasm;
 #[cfg(target_arch = "wasm64")]
 use core::arch::wasm64 as wasm;
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use core::intrinsics::sqrtf64;
 use core::mem::{offset_of, size_of};
 use core::ptr::{copy, read_unaligned, write_bytes, write_unaligned};
 
@@ -48,6 +53,12 @@ macro_rules! record {
             base.wrapping_add((offset / 4) as u32)
         }
     };
+    (@field Shape $field:ident) => {
+        #[no_mangle]
+        pub extern "C" fn $field() -> u32 {
+            ((offset_of!(Call, src) + offset_of!(Shape, $field)) / 4) as u32
+        }
+    };
 }
 
 record!(Surface {
@@ -74,6 +85,36 @@ record!(Dib {
 });
 const _: () = assert!(offset_of!(Call, rop) + size_of::<Dib>() <= size_of::<Call>());
 
+// Shapes borrow the source slot. The last two words are also the result of a *To call.
+record!(Shape {
+    points_lo: u32, points_hi: u32, points_bytes: u32, point_count: u32,
+    counts_lo: u32, counts_hi: u32, counts_bytes: u32, ring_count: u32,
+    dashes_lo: u32, dashes_hi: u32, dashes_bytes: u32, dash_count: u32,
+    inputs_ready: u32, current_x: i32, current_y: i32,
+});
+const _: () = assert!(size_of::<Shape>() == size_of::<Surface>());
+
+#[repr(C)]
+struct Tile {
+    bitmap: Surface,
+    foreground: u32,
+}
+
+macro_rules! aliases {
+    ($($name:ident = $field:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $name() -> u32 { $field() }
+        )*
+    }
+}
+
+aliases! {
+    end_x = width, end_y = height, rop2 = rop, fill_mode = mode, direction = mode,
+    pen_style = constant_alpha, pen_width = per_pixel, pen_color = key,
+    pen_hatch = text, miter_limit = src_background,
+}
+
 macro_rules! numbers {
     ($($name:ident = $value:expr),* $(,)?) => {
         $(const $name: i32 = $value;)*
@@ -93,6 +134,12 @@ numbers! {
     ADDRESS_BYTES = size_of::<usize>() as i32, MATCH_BYTES = (1 + 2 * SLOTS) as i32 * 4,
     MONO_DDB = MONO as i32, RGB_565 = RGB565 as i32, DECODED = 0x10000,
     // Use EMR record numbers for device commands.
+    POLYGON = 3, POLYLINE = 4, POLYLINE_TO = 6, POLY_POLYLINE = 7, POLY_POLYGON = 8,
+    ANGLE_ARC = 41, ELLIPSE = 42, RECTANGLE = 43, ROUND_RECT = 44, ARC = 45,
+    CHORD = 46, PIE = 47, LINE_TO = 54, ARC_TO = 55,
+    FILL_RECT = 0x202, FRAME_RECT = 0x203,
+    BITMAP_BRUSH = 3, BITMAP_INK = 0x100, TILE_BYTES = size_of::<Tile>() as i32,
+    TILE_TEXT = (offset_of!(Tile, foreground) / 4) as i32,
     BIT_BLT = 76, STRETCH_BLT = 77, ALPHA_BLEND = 114, TRANSPARENT_BLT = 116,
     SET_DIBITS_TO_DEVICE = 80, DECODE_DIB = 0x200, ENCODE_DIB = 0x201,
     BAD_RECORD = -1, UNSUPPORTED = -2, NEED_SRC = -3, NEED_DEST = -4, NEED_ROOM = -5,
@@ -564,15 +611,7 @@ impl Call {
             return None;
         }
         if self.brush == 2 {
-            let line = match self.hatch {
-                0 => row == 3,
-                1 => col == 4,
-                2 => col == row,
-                3 => col + row == 7,
-                4 => row == 3 || col == 4,
-                _ => col == row || col + row == 7,
-            };
-            if !line {
+            if !covers_hatch(self.hatch, col, row) {
                 return (self.opaque != 0).then(|| self.dest.pack(color_ref(self.background)));
             }
         } else if self.dest.format == MONO {
@@ -706,6 +745,12 @@ impl Call {
     unsafe fn execute(&mut self, command: u64, room: u64, capacity: u32, measure: bool) -> i32 {
         if self.version != VERSION as u32 || self.clipped > 1 {
             return BAD_RECORD;
+        }
+        if matches!(self.operation, POLYGON | POLYLINE | POLYLINE_TO | POLY_POLYLINE
+            | POLY_POLYGON | ANGLE_ARC | ELLIPSE | RECTANGLE | ROUND_RECT | ARC | CHORD
+            | PIE | LINE_TO | ARC_TO | FILL_RECT | FRAME_RECT)
+        {
+            return self.draw_shape(command, room, capacity, measure);
         }
         if matches!(self.operation, DECODE_DIB | ENCODE_DIB | SET_DIBITS_TO_DEVICE) {
             let at = core::ptr::from_ref(self).byte_add(offset_of!(Call, rop));
@@ -1301,5 +1346,1172 @@ impl Dib {
                 }
             }
         }
+    }
+}
+
+// Device figures. A band holds signed changes of winding at pixel centres. This lets
+// neighbouring bands, joins and caps of a single stroke share one application of ROP2.
+const BAND_ROWS: i32 = 32;
+const MAX_VERTICES: u32 = 1 << 20;
+const GEOMETRIC: u32 = 0x10000;
+const SQUARE: u32 = 0x100;
+const FLAT: u32 = 0x200;
+const BEVEL: u32 = 0x1000;
+const MITER: u32 = 0x2000;
+const NULL_PEN: u32 = 5;
+const INSIDE_FRAME: u32 = 6;
+const USER_STYLE: u32 = 7;
+
+impl Shape {
+    fn overlaps(&self, at: u64, bytes: u32) -> bool {
+        self.points_bytes != 0 && overlap(at, bytes, self.points(), self.points_bytes)
+            || self.counts_bytes != 0 && overlap(at, bytes, self.counts(), self.counts_bytes)
+            || self.dashes_bytes != 0 && overlap(at, bytes, self.dashes(), self.dashes_bytes)
+    }
+
+    fn points(&self) -> u64 {
+        address(self.points_lo, self.points_hi)
+    }
+
+    fn counts(&self) -> u64 {
+        address(self.counts_lo, self.counts_hi)
+    }
+
+    fn dashes(&self) -> u64 {
+        address(self.dashes_lo, self.dashes_hi)
+    }
+
+    unsafe fn ring_size(&self, index: u32) -> u32 {
+        read_unaligned((self.counts() as usize + index as usize * 4) as *const u32)
+    }
+
+    unsafe fn dash(&self, index: u32) -> i32 {
+        read_unaligned((self.dashes() as usize + index as usize * 4) as *const i32)
+    }
+
+    unsafe fn check(&self, call: &Call, command: u64, room: u64, capacity: u32) -> i32 {
+        let multi = matches!(call.operation, POLY_POLYGON | POLY_POLYLINE);
+        let array = multi || matches!(call.operation, POLYLINE | POLYLINE_TO | POLYGON);
+        let custom = call.style() == USER_STYLE && call.geometric();
+        if self.inputs_ready > 1 || self.dash_count > 16 || custom != (self.dash_count != 0)
+            || !array && self.point_count != 0 || !multi && self.ring_count != 0
+            || self.point_count > u32::MAX / 8
+        {
+            return BAD_RECORD;
+        }
+        if multi && (self.ring_count == 0 || self.ring_count > 65536 || self.counts() == 0)
+            || array && (self.points() == 0 || !multi && call.operation != POLYLINE_TO
+                && (self.point_count as i32) < 2)
+        {
+            return 0;
+        }
+        let p = self.points();
+        let c = self.counts();
+        let d = self.dashes();
+        let pb = self.points_bytes;
+        let cb = self.counts_bytes;
+        let db = self.dashes_bytes;
+        if !call.input_clear(command, room, capacity, p, pb)
+            || !call.input_clear(command, room, capacity, c, cb)
+            || !call.input_clear(command, room, capacity, d, db)
+            || pb != 0 && cb != 0 && overlap(p, pb, c, cb)
+            || pb != 0 && db != 0 && overlap(p, pb, d, db)
+            || cb != 0 && db != 0 && overlap(c, cb, d, db)
+            || custom && d == 0
+        {
+            return BAD_RECORD;
+        }
+        let tile = call.brush == BITMAP_BRUSH as u32 || call.text == BITMAP_INK as u32;
+        if (array || custom || tile) && self.inputs_ready == 0 || self.point_count * 8 > pb
+            || self.ring_count * 4 > cb || self.dash_count * 4 > db
+        {
+            return NEED_SRC;
+        }
+        if multi {
+            let mut total = 0u64;
+            for i in 0..self.ring_count {
+                let n = self.ring_size(i);
+                if !(2..=MAX_VERTICES).contains(&n) {
+                    return 0;
+                }
+                total += n as u64;
+            }
+            if total != self.point_count as u64 {
+                return BAD_RECORD;
+            }
+        }
+        if custom {
+            let mut positive = false;
+            for i in 0..self.dash_count {
+                let n = self.dash(i);
+                if n < 0 {
+                    return BAD_RECORD;
+                }
+                positive |= n > 0;
+            }
+            if !positive {
+                return BAD_RECORD;
+            }
+        }
+        1
+    }
+}
+
+impl Call {
+    fn input_clear(&self, command: u64, room: u64, capacity: u32, at: u64, bytes: u32) -> bool {
+        bytes == 0 || valid(at, bytes)
+            && !overlap(at, bytes, command, size_of::<Call>() as u32)
+            && !self.dest.hits_data(at, bytes) && !self.dest.hits_cache(at, bytes)
+            && (capacity == 0 || !overlap(at, bytes, room, capacity))
+    }
+
+    fn shape(&self) -> &Shape {
+        unsafe { &*core::ptr::from_ref(&self.src).cast::<Shape>() }
+    }
+
+    fn style(&self) -> u32 {
+        self.constant_alpha & 15
+    }
+
+    fn geometric(&self) -> bool {
+        self.constant_alpha & GEOMETRIC != 0
+    }
+
+    fn wide(&self) -> bool {
+        self.style() != NULL_PEN && (self.per_pixel > 1 || self.geometric()
+            && (self.text > 0 || matches!(self.style(), 1..=4 | USER_STYLE)))
+    }
+
+    fn nib_width(&self) -> i64 {
+        self.per_pixel.max(1) as i64
+    }
+
+    fn cap(&self) -> u32 {
+        if self.geometric() { self.constant_alpha & 0xf00 } else { 0 }
+    }
+
+    fn join(&self) -> u32 {
+        if self.geometric() { self.constant_alpha & 0xf000 } else { 0 }
+    }
+
+    fn miter(&self) -> f64 {
+        if self.src_background == 0 { 10.0 } else { f32::from_bits(self.src_background) as f64 }
+    }
+
+    fn clip_l(&self) -> i32 {
+        if self.clipped == 0 { 0 } else { self.left.max(0) }
+    }
+
+    fn clip_t(&self) -> i32 {
+        if self.clipped == 0 { 0 } else { self.top.max(0) }
+    }
+
+    fn clip_r(&self) -> i32 {
+        if self.clipped == 0 { self.dest.columns } else { self.right.min(self.dest.columns) }
+    }
+
+    fn clip_b(&self) -> i32 {
+        if self.clipped == 0 { self.dest.rows } else { self.bottom.min(self.dest.rows) }
+    }
+
+    #[inline(always)]
+    fn corners(&self) -> (i64, i64, i64, i64) {
+        (self.x.min(self.width) as i64, self.y.min(self.height) as i64,
+            self.x.max(self.width) as i64, self.y.max(self.height) as i64)
+    }
+
+    #[inline(always)]
+    fn stroke_box(&self) -> (i64, i64, i64, i64) {
+        let (l, t, r, b) = self.corners();
+        let w = if self.style() == INSIDE_FRAME { self.nib_width() } else { 1 };
+        (l + w / 2, t + w / 2, r - (w + 1) / 2, b - (w + 1) / 2)
+    }
+
+    fn polygonal(&self) -> bool {
+        matches!(self.operation, POLYGON | POLY_POLYGON | CHORD | PIE)
+            || self.operation == ROUND_RECT && self.round_steps() != 0
+    }
+
+    fn moving(&self) -> bool {
+        matches!(self.operation, LINE_TO | POLYLINE_TO | ARC_TO | ANGLE_ARC)
+    }
+
+    unsafe fn draw_shape(&mut self, command: u64, room: u64, capacity: u32, measure: bool) -> i32 {
+        if self.dest.id == 0 {
+            return 0;
+        }
+        let ok = self.dest.check(command, false);
+        if ok < 0 {
+            return ok;
+        }
+        if self.conflict(command, room, capacity, false) || self.opaque > 1
+            || self.per_pixel > i32::MAX as u32 || !self.miter().is_finite()
+            || self.miter() < 1.0 || self.rop == 0 || self.rop > 16 || self.mode > 2
+        {
+            return BAD_RECORD;
+        }
+        if self.brush > BITMAP_BRUSH as u32 || self.brush == 2 && self.hatch > 5
+            || self.text > 6 && self.text != BITMAP_INK as u32
+            || self.text != 0 && !self.geometric() || self.style() > 8
+            || self.constant_alpha & !0x1330f != 0 || self.cap() > FLAT || self.join() > MITER
+            || self.geometric() && self.style() == 8
+        {
+            return UNSUPPORTED;
+        }
+        let ok = self.shape().check(self, command, room, capacity);
+        if ok != 1 {
+            return ok;
+        }
+        if self.brush == BITMAP_BRUSH as u32 {
+            let ok = self.check_tile(command, room, capacity, self.color);
+            if ok != 1 {
+                return ok;
+            }
+        }
+        if self.text == BITMAP_INK as u32 {
+            let ok = self.check_tile(command, room, capacity, self.key);
+            if ok != 1 {
+                return ok;
+            }
+        }
+        let (l, t, r, b) = self.corners();
+        let empty = matches!(self.operation, ARC | CHORD | PIE | RECTANGLE | ROUND_RECT | ELLIPSE)
+            && (l == r || t == b);
+        if empty {
+            return if measure { 0 } else { 1 };
+        }
+        let generated = self.curve(0);
+        if generated < 0 || generated == 0 && self.operation == ANGLE_ARC {
+            return generated;
+        }
+        let visible = self.clip_l() < self.clip_r() && self.clip_t() < self.clip_b()
+            && self.rop != 11;
+        let frame = matches!(self.operation, FILL_RECT | FRAME_RECT);
+        let bands = visible && (self.polygonal() && self.brush != 1 || !frame && self.wide());
+        let cells = if bands {
+            (self.clip_r() - self.clip_l()) as u64
+                * (self.clip_b() - self.clip_t()).min(BAND_ROWS) as u64
+        } else {
+            0
+        };
+        let required = generated as u64 * 16 + cells * 4;
+        if required > i32::MAX as u64 {
+            return UNSUPPORTED;
+        }
+        if self.dest.ready != 0 && self.dest.matches != 0
+            && *(self.dest.cache() as *const u32) > SLOTS as u32
+        {
+            return BAD_RECORD;
+        }
+        if measure {
+            return required as i32;
+        }
+        if self.dest.ready == 0 {
+            return NEED_DEST;
+        }
+        if required > capacity as u64 {
+            return NEED_ROOM;
+        }
+
+        let points = room as usize;
+        if generated != 0 {
+            self.curve(points);
+        }
+        let n = match self.operation {
+            LINE_TO => 2,
+            RECTANGLE | ROUND_RECT if generated == 0 => 4,
+            POLYLINE_TO => self.shape().point_count + 1,
+            _ if generated != 0 => generated as u32 + self.moving() as u32,
+            _ => self.shape().point_count,
+        };
+        if visible {
+            self.figure(points, points + generated as usize * 16, n);
+        }
+        if self.moving() {
+            let last = self.vertex(points, n - 1);
+            let shape = &mut *core::ptr::from_mut(&mut self.src).cast::<Shape>();
+            shape.current_x = last.x as i64 as i32;
+            shape.current_y = last.y as i64 as i32;
+        }
+        1
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+impl Point {
+    #[inline(always)]
+    fn centre(self) -> Self {
+        Self { x: self.x + 0.5, y: self.y + 0.5 }
+    }
+
+    #[inline(always)]
+    fn same(self, other: Self) -> bool {
+        self.x == other.x && self.y == other.y
+    }
+}
+
+// Math.round breaks ties upwards, including for negative coordinates.
+fn rounded(value: f64) -> f64 {
+    let whole = value as i64;
+    let floor = whole - (whole as f64 > value) as i64;
+    (floor + (value - floor as f64 >= 0.5) as i64) as f64
+}
+
+fn ceiling(value: f64) -> i32 {
+    let whole = value as i32;
+    whole.saturating_add((value > whole as f64) as i32)
+}
+
+// Reduce by a split pi/2. Keeping its tail matters at the axes of a half-integral ellipse.
+#[inline(always)]
+fn circular(angle: f64) -> (f64, f64) {
+    let q = rounded(angle / FRAC_PI_2);
+    let x = (angle - q * 1.5707963267341256) - q * 6.077100506506192e-11;
+    let z = x * x;
+    let mut sine = 1.0;
+    let mut cosine = 1.0;
+    for i in (2..=10).rev() {
+        let k = (2 * i) as f64;
+        sine = 1.0 - z * sine / (k * (k + 1.0));
+        cosine = 1.0 - z * cosine / (k * (k - 1.0));
+    }
+    let s = x - x * z * sine / 6.0;
+    let c = 1.0 - z * cosine / 2.0;
+    match q as i32 & 3 {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    }
+}
+
+// Divide the octant once more around pi/4 before summing the arctangent series.
+fn radial(y: f64, x: f64) -> f64 {
+    let a = x.abs();
+    let b = y.abs();
+    let r = if a == 0.0 && b == 0.0 { 0.0 } else { a.min(b) / a.max(b) };
+    let near = r > 0.41421356237309503;
+    let v = if near { (r - 1.0) / (r + 1.0) } else { r };
+    let mut sum = 0.0;
+    for i in (1..=21).rev() {
+        sum = 1.0 / (2 * i + 1) as f64 - v * v * sum;
+    }
+    let mut angle = v - v * v * v * sum;
+    if near {
+        angle += FRAC_PI_4;
+    }
+    if b > a {
+        angle = FRAC_PI_2 - angle;
+    }
+    if x.is_sign_negative() {
+        angle = PI - angle;
+    }
+    angle.copysign(y)
+}
+
+fn sides(radius: f64) -> u32 {
+    ceiling(PI * sqrtf64(radius / 0.1) / 4.0).max(4) as u32 * 4
+}
+
+unsafe fn save_vertex(base: usize, index: u32, x: f64, y: f64) {
+    let at = base + index as usize * 16;
+    write_unaligned(at as *mut f64, x);
+    write_unaligned((at + 8) as *mut f64, y);
+}
+
+impl Call {
+    #[inline(always)]
+    unsafe fn vertex(&self, base: usize, index: u32) -> Point {
+        let shape = self.shape();
+        if self.moving() && index == 0 {
+            return Point { x: shape.current_x as f64, y: shape.current_y as f64 };
+        }
+        let i = index - self.moving() as u32;
+        if self.operation == LINE_TO {
+            return Point { x: self.x as f64, y: self.y as f64 };
+        }
+        if self.operation == RECTANGLE || self.operation == ROUND_RECT && self.round_steps() == 0 {
+            let (l, t, r, b) = self.stroke_box();
+            return Point {
+                x: (if i == 0 || i == 3 { r } else { l }) as f64,
+                y: (if i < 2 { t } else { b }) as f64,
+            };
+        }
+        if shape.point_count != 0 {
+            let at = shape.points() as usize + i as usize * 8;
+            return Point {
+                x: read_unaligned(at as *const i32) as f64,
+                y: read_unaligned((at + 4) as *const i32) as f64,
+            };
+        }
+        let at = base + i as usize * 16;
+        Point {
+            x: read_unaligned(at as *const f64),
+            y: read_unaligned((at + 8) as *const f64),
+        }
+    }
+
+    #[inline(always)]
+    fn round_radii(&self) -> (i64, i64) {
+        let (l, t, r, b) = self.corners();
+        ((self.src_x as i64).abs().min(r - l), (self.src_y as i64).abs().min(b - t))
+    }
+
+    fn round_steps(&self) -> u32 {
+        let (w, h) = self.round_radii();
+        if w.min(h) < 2 { 0 } else { ((w.max(h) + 3) / 4).max(2) as u32 }
+    }
+
+    // The sizing pass does no tessellation. Keep fractional vertices for wide ellipses,
+    // but round the points gdi32 would have passed to Polygon or strokeTo.
+    unsafe fn curve(&self, base: usize) -> i32 {
+        if self.operation == ELLIPSE && self.wide() {
+            let (l, t, r, b) = self.stroke_box();
+            let cx = (l + r) as f64 / 2.0;
+            let cy = (t + b) as f64 / 2.0;
+            let rx = (r - l).abs() as f64 / 2.0;
+            let ry = (b - t).abs() as f64 / 2.0;
+            let n = sides(rx.max(ry));
+            if base != 0 {
+                for i in 0..n {
+                    let (s, c) = circular(TAU * i as f64 / n as f64);
+                    save_vertex(base, i, cx + rx * c, cy + ry * s);
+                }
+            }
+            return n as i32;
+        }
+        let (l, t, r, b) = self.corners();
+        if self.operation == ROUND_RECT {
+            let steps = self.round_steps();
+            if steps == 0 {
+                return 0;
+            }
+            if steps >= MAX_VERTICES / 4 {
+                return UNSUPPORTED;
+            }
+            if base != 0 {
+                let (w, h) = self.round_radii();
+                let rx = w as f64 / 2.0;
+                let ry = h as f64 / 2.0;
+                for corner in 0..4 {
+                    let cx = if corner < 2 { (r - 1) as f64 - rx } else { l as f64 + rx };
+                    let cy = if corner == 0 || corner == 3 { t as f64 + ry }
+                        else { (b - 1) as f64 - ry };
+                    for i in 0..=steps {
+                        let angle = (1.0 - corner as f64) * FRAC_PI_2
+                            - FRAC_PI_2 * i as f64 / steps as f64;
+                        let (s, c) = circular(angle);
+                        save_vertex(base, corner * (steps + 1) + i,
+                            rounded(cx + rx * c), rounded(cy - ry * s));
+                    }
+                }
+            }
+            return (4 * (steps + 1)) as i32;
+        }
+        if !matches!(self.operation, ARC | ARC_TO | CHORD | PIE | ANGLE_ARC) {
+            return 0;
+        }
+        let circle = self.operation == ANGLE_ARC;
+        let reverse = !circle && self.mode == 2;
+        let (cx, cy, rx, ry, from, turn, steps) = if circle {
+            let from = f32::from_bits(self.src_x as u32) as f64 * PI / 180.0;
+            let turn = f32::from_bits(self.src_y as u32) as f64 * PI / 180.0;
+            if self.width < 0 || !from.is_finite() || !turn.is_finite() {
+                return 0;
+            }
+            if from.abs() + turn.abs() > 1_000_000.0 {
+                return UNSUPPORTED;
+            }
+            let radius = self.width as f64;
+            let turns = ceiling(turn.abs() / TAU + 1.0);
+            if turns < 1 || turns > i32::MAX / 4096 {
+                return UNSUPPORTED;
+            }
+            let limit = turns * 4096;
+            let n = ceiling(turn.abs() * radius / 2.0).max(1).min(limit);
+            (self.x as f64, self.y as f64, radius, radius, from, turn, n)
+        } else {
+            let cx = (l + r - 1) as f64 / 2.0;
+            let cy = (t + b - 1) as f64 / 2.0;
+            let rx = (r - 1 - l).abs() as f64 / 2.0;
+            let ry = (b - 1 - t).abs() as f64 / 2.0;
+            let a = radial((cy - self.src_y as f64) * rx, (self.src_x as f64 - cx) * ry);
+            let z = radial((cy - self.src_height as f64) * rx,
+                (self.src_width as f64 - cx) * ry);
+            let (from, to) = if reverse { (z, a) } else { (a, z) };
+            let turn = (if to <= from { to + TAU } else { to }) - from;
+            (cx, cy, rx, ry, from, turn, ceiling(turn * rx.max(ry) / 2.0).max(8))
+        };
+        let pie = (self.operation == PIE) as u32;
+        if steps as u32 + pie >= MAX_VERTICES {
+            return UNSUPPORTED;
+        }
+        if base != 0 {
+            if pie != 0 {
+                save_vertex(base, 0, rounded(cx), rounded(cy));
+            }
+            for i in 0..=steps {
+                let angle = from + turn * i as f64 / steps as f64;
+                let (s, c) = circular(angle);
+                let x = rounded(cx + rx * c);
+                let y = rounded(cy - ry * s);
+                let at = if reverse { steps - i } else { i };
+                save_vertex(base, at as u32 + pie, x as i64 as i32 as f64, y as i64 as i32 as f64);
+            }
+        }
+        steps + 1 + pie as i32
+    }
+}
+
+// Keep one hatch convention for PatBlt, figure brushes and geometric pens.
+fn covers_hatch(style: u32, col: u32, row: u32) -> bool {
+    match style {
+        0 => row == 3,
+        1 => col == 4,
+        2 => col == row,
+        3 => col + row == 7,
+        4 => row == 3 || col == 4,
+        _ => col == row || col + row == 7,
+    }
+}
+
+fn thin_dash(style: u32, phase: u32) -> bool {
+    match style {
+        1 => phase < 18,
+        2 => phase % 6 < 3,
+        3 => phase < 9 || (15..18).contains(&phase),
+        4 => phase < 9 || phase % 6 < 3,
+        _ => true,
+    }
+}
+
+const BRUSH_INK: u32 = 0;
+const PEN_INK: u32 = 1;
+const GAP_INK: u32 = 2;
+
+impl Surface {
+    // resolveColor needs the RGB behind a DIBINDEX, including the implicit DDB table.
+    // A missing entry is black even on a surface with no colour table at all.
+    unsafe fn shape_pixel(&self, value: u32) -> u32 {
+        if value >> 16 != 0x10ff {
+            return color_ref(value);
+        }
+        let index = value & 0xffff;
+        if index < self.entries || self.format == MONO && index < 2 {
+            self.pixel(index) & 0xffffff
+        } else {
+            0
+        }
+    }
+}
+
+impl Call {
+    unsafe fn ink_word(&self, value: u32) -> u32 {
+        let dst = &self.dest;
+        // exactColor keeps the index itself for a DIB, even past a short palette.
+        if value >> 16 == 0x10ff && dst.format <= 8 {
+            let index = value & 65535;
+            return if index < 1 << dst.format { index } else { 0 };
+        }
+        let pixel = dst.shape_pixel(value);
+        if dst.depth() != 1 {
+            return dst.pack(pixel);
+        }
+        // On one bit an inexact colour contrasts with the background. The background
+        // itself takes the nearer bit, including between dashes and in opaque hatches.
+        let bg = dst.shape_pixel(self.background);
+        if dst.format == MONO {
+            return if pixel == 0 || pixel == 0xffffff { pixel & 1 }
+                else { dst.pack(bg) ^ (value != self.background) as u32 };
+        }
+        if dst.nearest(pixel).1 {
+            return dst.pack(pixel);
+        }
+        let index = dst.nearest(bg).0 ^ (value != self.background) as u32;
+        dst.pack(dst.pixel(index) & 0xffffff)
+    }
+
+    // Only clipped pixels arrive here. Gaps are transparent even for R2_BLACK and R2_NOT.
+    unsafe fn plot(&self, x: i32, y: i32, ink: u32) {
+        let col = (x.wrapping_sub(self.origin_x) & 7) as u32;
+        let row = (y.wrapping_sub(self.origin_y) & 7) as u32;
+        let brush = ink == BRUSH_INK;
+        let hatched = if brush { self.brush == 2 } else { (1..=6).contains(&self.text) };
+        let bitmap = if brush { self.brush == BITMAP_BRUSH as u32 }
+            else { self.text == BITMAP_INK as u32 };
+        let hatch_style = if brush { self.hatch } else { self.text.wrapping_sub(1) };
+        let gap = ink == GAP_INK || hatched && !covers_hatch(hatch_style, col, row);
+        if gap && self.opaque == 0 {
+            return;
+        }
+        let table = self.rop - 1;
+        let dst = &self.dest;
+        let p = if table & 3 == table >> 2 {
+            0
+        } else if gap {
+            self.ink_word(self.background)
+        } else if bitmap {
+            self.tile_word(if brush { self.color } else { self.key }, x, y)
+        } else if brush && !hatched && dst.format == MONO {
+            dither(dst.shape_pixel(self.color), col, row)
+        } else {
+            self.ink_word(if brush { self.color } else { self.key })
+        };
+        self.mark(x, y, p);
+    }
+
+    #[inline(always)]
+    unsafe fn mark(&self, x: i32, y: i32, p: u32) {
+        let out = if self.rop == 13 {
+            p
+        } else {
+            ternary(self.rop - 1, 0, p, self.dest.raw(x as i64, y as i64))
+        };
+        self.dest.put(x as i64, y as i64, out);
+    }
+
+    // Query a palette once per solid span, including colours without an exact match.
+    unsafe fn span(&self, l: i32, r: i32, y: i32, ink: u32) {
+        if l >= r {
+            return;
+        }
+        let brush = ink == BRUSH_INK;
+        let solid = if brush { self.brush == 0 && self.dest.format != MONO }
+            else { self.text == 0 };
+        if !solid {
+            for x in l..r {
+                self.plot(x, y, ink);
+            }
+            return;
+        }
+        let table = self.rop - 1;
+        let word = if table & 3 == table >> 2 { 0 }
+            else { self.ink_word(if brush { self.color } else { self.key }) };
+        if self.rop == 13 && self.dest.format == 8 {
+            let start = self.dest.row(y as i64) + l as usize;
+            write_bytes(start as *mut u8, word as u8, (r - l) as usize);
+        } else {
+            for x in l..r {
+                self.mark(x, y, word);
+            }
+        }
+    }
+
+    // Start the Bresenham remainder at the first visible major coordinate. The skipped
+    // steps still count in a dash and the half-pixel bias follows the minor direction.
+    unsafe fn hairline(&self, x0: i64, y0: i64, x1: i64, y1: i64, phase: u32) -> u32 {
+        let dx = x1.abs_diff(x0);
+        let dy = y1.abs_diff(y0);
+        let flat = dx >= dy;
+        let major = dx.max(dy);
+        let minor = dx.min(dy);
+        let (a, b, da, db, lo, hi, low, high) = if flat {
+            (x0, y0, x1 - x0, y1 - y0, self.clip_l(), self.clip_r(), self.clip_t(), self.clip_b())
+        } else {
+            (y0, x0, y1 - y0, x1 - x0, self.clip_t(), self.clip_b(), self.clip_l(), self.clip_r())
+        };
+        let (start, end) = if da > 0 {
+            (lo as i64 - a, hi as i64 - a)
+        } else {
+            (a - hi as i64 + 1, a - lo as i64 + 1)
+        };
+        let first = start.max(0) as u64;
+        let past = (end.max(0) as u64).min(major);
+        if first < past {
+            let bias = (major - (db >= 0) as u64) / 2;
+            let initial = first * minor + bias;
+            let mut err = initial % major;
+            let mut small = b + db.signum() * (initial / major) as i64;
+            let mut large = a + da.signum() * first as i64;
+            let mut at = ((phase as u64 + first) % 24) as u32;
+            for _ in first..past {
+                if small >= low as i64 && small < high as i64 {
+                    let (x, y) = if flat { (large, small) } else { (small, large) };
+                    let ink = if thin_dash(self.style(), at) { PEN_INK } else { GAP_INK };
+                    self.plot(x as i32, y as i32, ink);
+                }
+                at = (at + 1) % 24;
+                err += minor;
+                if err >= major {
+                    err -= major;
+                    small += db.signum();
+                }
+                large += da.signum();
+            }
+        }
+        ((phase as u64 + major) % 24) as u32
+    }
+
+    unsafe fn fill_box(&self, l: i64, t: i64, r: i64, b: i64) {
+        if self.brush == 1 {
+            return;
+        }
+        let first = l.max(self.clip_l() as i64);
+        let past = r.min(self.clip_r() as i64);
+        if first >= past {
+            return;
+        }
+        for y in t.max(self.clip_t() as i64)..b.min(self.clip_b() as i64) {
+            self.span(first as i32, past as i32, y as i32, BRUSH_INK);
+        }
+    }
+
+    unsafe fn oval(&self, l: i64, t: i64, r: i64, b: i64, border: bool) {
+        let cx = (l + r - 1) as f64 / 2.0;
+        let cy = (t + b - 1) as f64 / 2.0;
+        let rx = (r - 1 - l).max(1) as f64 / 2.0;
+        let ry = (b - 1 - t).max(1) as f64 / 2.0;
+        let inside = |x: i64, y: i64| {
+            let dx = (x as f64 - cx) / rx;
+            let dy = (y as f64 - cy) / ry;
+            dx * dx + dy * dy <= 1.0
+        };
+        for y in t.max(self.clip_t() as i64)..b.min(self.clip_b() as i64) {
+            for x in l.max(self.clip_l() as i64)..r.min(self.clip_r() as i64) {
+                if inside(x, y) && (!border || !inside(x - 1, y) || !inside(x + 1, y)
+                    || !inside(x, y - 1) || !inside(x, y + 1))
+                {
+                    self.plot(x as i32, y as i32, if border { PEN_INK } else { BRUSH_INK });
+                }
+            }
+        }
+    }
+
+    unsafe fn figure(&self, base: usize, band: usize, n: u32) {
+        let (l, t, r, b) = self.corners();
+        let outline = self.style() != NULL_PEN;
+        let polygon = self.polygonal();
+        let closed = polygon || matches!(self.operation, RECTANGLE | ELLIPSE | ROUND_RECT);
+        match self.operation {
+            FILL_RECT | FRAME_RECT => {
+                if self.x >= self.width || self.y >= self.height {
+                    return;
+                }
+                if self.operation == FILL_RECT {
+                    self.fill_box(l, t, r, b);
+                } else {
+                    self.fill_box(l, t, r, t + 1);
+                    self.fill_box(l, b - 1, r, b);
+                    self.fill_box(l, t, l + 1, b);
+                    self.fill_box(r - 1, t, r, b);
+                }
+                return;
+            }
+            RECTANGLE | ROUND_RECT if !polygon => {
+                self.fill_box(l + outline as i64, t + outline as i64, r - 1, b - 1);
+            }
+            ELLIPSE => {
+                if self.brush != 1 {
+                    self.oval(l, t, r, b, false);
+                }
+                if !self.wide() {
+                    if outline {
+                        self.oval(l, t, r, b, true);
+                    }
+                    return;
+                }
+            }
+            _ if polygon && self.brush != 1 => self.scan(base, band, 0, n, false, true),
+            _ => {}
+        }
+        if !outline {
+            return;
+        }
+        let mut first = 0;
+        for i in 0..self.shape().ring_count.max(1) {
+            let count = if self.shape().ring_count == 0 { n } else { self.shape().ring_size(i) };
+            if self.wide() {
+                self.scan(base, band, first, count, true, closed);
+            } else {
+                let mut a = self.vertex(base, first);
+                let mut phase = 0;
+                for j in 1..count + closed as u32 {
+                    let z = self.vertex(base, first + if j == count { 0 } else { j });
+                    phase = self.hairline(a.x as i64, a.y as i64, z.x as i64, z.y as i64, phase);
+                    a = z;
+                }
+            }
+            first += count;
+        }
+    }
+}
+
+// The cell at x receives every crossing whose first covered centre is x. Crossings at
+// the same x commute, so no edge list or sort is needed, even for nested polygons.
+impl Call {
+    unsafe fn edge(&self, band: usize, top: i32, ax: f64, ay: f64, bx: f64, by: f64) {
+        if ay == by {
+            return;
+        }
+        let first = top.max(ceiling(ay.min(by) - 0.5));
+        let past = self.clip_b().min(top.saturating_add(BAND_ROWS)).min(ceiling(ay.max(by) - 0.5));
+        let left_edge = self.clip_l();
+        let stride = self.clip_r() - left_edge;
+        let delta = if by > ay { 1 } else { -1 };
+        for y in first..past {
+            let ratio = (y as f64 + 0.5 - ay) / (by - ay);
+            let x = ceiling(ax + ratio * (bx - ax) - 0.5).max(left_edge);
+            if x < self.clip_r() {
+                let index = (y - top) * stride + (x - left_edge);
+                let cell = (band as *mut i32).add(index as usize);
+                *cell = (*cell).wrapping_add(delta);
+            }
+        }
+    }
+
+    unsafe fn scan(&self, base: usize, band: usize, start: u32, n: u32,
+        stroke: bool, closed: bool)
+    {
+        let winding = stroke || self.mode == 2 && matches!(self.operation, POLYGON | POLY_POLYGON);
+        let stride = self.clip_r() - self.clip_l();
+        // A short stroke on a full-screen DC should only visit the bands it can reach.
+        let reach = if !stroke {
+            0.0
+        } else {
+            let limit = if self.join() == MITER { self.miter().max(2.0) } else { 2.0 };
+            limit * self.nib_width() as f64 / 2.0 + 2.0
+        };
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for i in start..start + n {
+            let point = self.vertex(base, i);
+            low = low.min(point.y);
+            high = high.max(point.y);
+        }
+        let mut top = self.clip_t().max(ceiling(low - reach - 0.5));
+        let bottom_edge = self.clip_b().min(ceiling(high + reach - 0.5));
+        while top < bottom_edge {
+            let past = top.saturating_add(BAND_ROWS).min(self.clip_b());
+            write_bytes(band as *mut i32, 0, ((past - top) * stride) as usize);
+            if stroke {
+                self.stroke(base, band, top, start, n, closed);
+            } else {
+                let mut first = start;
+                for i in 0..self.shape().ring_count.max(1) {
+                    let count = if self.shape().ring_count == 0 { n }
+                        else { self.shape().ring_size(i) };
+                    let mut a = self.vertex(base, first + count - 1);
+                    for j in first..first + count {
+                        let z = self.vertex(base, j);
+                        self.edge(band, top, a.x, a.y, z.x, z.y);
+                        a = z;
+                    }
+                    first += count;
+                }
+            }
+            let mut cells = band as *const i32;
+            let ink = if stroke { PEN_INK } else { BRUSH_INK };
+            for y in top..past {
+                let mut sum = 0i32;
+                let mut from = self.clip_l();
+                for x in self.clip_l()..self.clip_r() {
+                    let delta = *cells;
+                    cells = cells.add(1);
+                    if delta != 0 {
+                        if sum != 0 {
+                            self.span(from, x, y, ink);
+                        }
+                        sum = sum.wrapping_add(delta);
+                        if !winding {
+                            sum &= 1;
+                        }
+                        from = x;
+                    }
+                }
+                if sum != 0 {
+                    self.span(from, self.clip_r(), y, ink);
+                }
+            }
+            top = past;
+        }
+    }
+
+    // Orient every piece alike, including the order of the endpoints in interpolation.
+    unsafe fn piece(&self, band: usize, top: i32, ax: f64, ay: f64, bx: f64, by: f64,
+        cx: f64, cy: f64, dx: f64, dy: f64)
+    {
+        let area = ax * by - bx * ay + bx * cy - cx * by + cx * dy - dx * cy
+            + dx * ay - ax * dy;
+        if area < 0.0 {
+            self.edge(band, top, ax, ay, dx, dy);
+            self.edge(band, top, dx, dy, cx, cy);
+            self.edge(band, top, cx, cy, bx, by);
+            self.edge(band, top, bx, by, ax, ay);
+        } else {
+            self.edge(band, top, ax, ay, bx, by);
+            self.edge(band, top, bx, by, cx, cy);
+            self.edge(band, top, cx, cy, dx, dy);
+            self.edge(band, top, dx, dy, ax, ay);
+        }
+    }
+
+    unsafe fn disc(&self, band: usize, top: i32, x: f64, y: f64) {
+        let h = self.nib_width() as f64 / 2.0;
+        if y + h < top as f64 || y - h > top as f64 + BAND_ROWS as f64
+            || x + h < self.clip_l() as f64 || x - h > self.clip_r() as f64
+        {
+            return;
+        }
+        let n = sides(h);
+        let mut ax = x + h;
+        let mut ay = y;
+        for i in 1..n {
+            let (s, c) = circular(TAU * i as f64 / n as f64);
+            let bx = x + h * c;
+            let by = y + h * s;
+            self.edge(band, top, ax, ay, bx, by);
+            ax = bx;
+            ay = by;
+        }
+        self.edge(band, top, ax, ay, x + h, y);
+    }
+
+    unsafe fn turn(&self, band: usize, top: i32, x: f64, y: f64,
+        ix: f64, iy: f64, ox: f64, oy: f64)
+    {
+        let h = self.nib_width() as f64 / 2.0;
+        let cosine = sqrtf64(((1.0 + (ix * ox + iy * oy) / (h * h)) / 2.0).max(0.0));
+        let round = self.join() == 0;
+        if round && h * (1.0 - cosine) > 0.05 {
+            self.disc(band, top, x, y);
+            return;
+        }
+        let side = if ix * oy - iy * ox > 0.0 { 1.0 } else { -1.0 };
+        let ax = x + side * iy;
+        let ay = y - side * ix;
+        let bx = x + side * oy;
+        let by = y - side * ox;
+        if self.join() == BEVEL || !round && cosine * self.miter() < 1.0 {
+            self.piece(band, top, x, y, ax, ay, bx, by, bx, by);
+        } else {
+            let reach = 1.0 / (2.0 * (cosine * cosine));
+            let tx = x + (ax + bx - 2.0 * x) * reach;
+            let ty = y + (ay + by - 2.0 * y) * reach;
+            self.piece(band, top, x, y, ax, ay, tx, ty, bx, by);
+        }
+    }
+
+    // A user table with an odd number of runs repeats twice before ink and gaps line up.
+    fn runs(&self) -> u32 {
+        if !self.geometric() {
+            return 0;
+        }
+        let n = self.shape().dash_count;
+        let style = self.style();
+        if style == USER_STYLE { n + (n & 1) * n }
+        else if (1..=4).contains(&style) { (style.max(2) - 1) * 2 }
+        else { 0 }
+    }
+
+    unsafe fn run_length(&self, i: u32) -> f64 {
+        if self.style() == USER_STYLE {
+            let n = self.shape().dash_count;
+            self.shape().dash(if i >= n { i - n } else { i }) as f64
+        } else {
+            let widths = if i == 0 && self.style() != 2 { 3.0 } else { 1.0 };
+            widths * self.nib_width() as f64
+        }
+    }
+
+    unsafe fn stroke(&self, base: usize, band: usize, top: i32, first: u32, count: u32,
+        closed: bool)
+    {
+        let h = self.nib_width() as f64 / 2.0;
+        let begin = self.vertex(base, first).centre();
+        let mut n = count;
+        while n > 1 {
+            let z = self.vertex(base, first + n - 1).centre();
+            let prev = self.vertex(base, first + n - 2).centre();
+            if !z.same(prev) && !(closed && z.same(begin)) {
+                break;
+            }
+            n -= 1;
+        }
+        if n == 1 {
+            let Point { x, y } = begin;
+            if self.cap() == SQUARE {
+                self.piece(band, top, x - h, y - h, x + h, y - h, x + h, y + h, x - h, y + h);
+            } else if self.cap() != FLAT {
+                self.disc(band, top, x, y);
+            }
+            return;
+        }
+        let runs = self.runs();
+        let looped = closed && runs == 0;
+        let mut period = 0.0;
+        for i in 0..runs {
+            period += self.run_length(i);
+        }
+        let mut which = 0;
+        let mut left_in_run = if runs == 0 { f64::INFINITY } else { self.run_length(0) };
+        let mut fresh = true;
+        let mut into = Point { x: 0.0, y: 0.0 };
+        let mut initial = into;
+        let mut a = begin;
+        let past = n + closed as u32;
+        for i in 1..past {
+            let z = if i == n { begin } else { self.vertex(base, first + i).centre() };
+            if a.same(z) {
+                continue;
+            }
+            let dx = z.x - a.x;
+            let dy = z.y - a.y;
+            let length = hypotenuse(dx, dy);
+            let (enters, leaves) = if runs != 0 {
+                let by = 4.0 * h + period;
+                let (u, v) = interval(a.x, dx, self.clip_l() as f64 - by,
+                    self.clip_r() as f64 + by);
+                let (s, t) = interval(a.y, dy, self.clip_t() as f64 - by,
+                    self.clip_b() as f64 + by);
+                let enter = u.max(s).max(0.0);
+                let leave = v.min(t).min(1.0);
+                if enter < leave { (enter * length, leave * length) } else { (length, length) }
+            } else {
+                (0.0, length)
+            };
+            let mut done = 0.0;
+            let mut p = a;
+            loop {
+                let split = length - done > left_in_run;
+                if split {
+                    let limit = if done < enters { enters }
+                        else if done >= leaves { length } else { done };
+                    let rounds = ((limit - done - left_in_run) / period) as i64;
+                    if rounds > 0 {
+                        done += rounds as f64 * period;
+                        p = Point { x: a.x + dx * done / length, y: a.y + dy * done / length };
+                        fresh = true;
+                        continue;
+                    }
+                }
+                let end = done + left_in_run;
+                let q = if split {
+                    Point { x: a.x + dx * end / length, y: a.y + dy * end / length }
+                } else {
+                    z
+                };
+                if which & 1 == 0 {
+                    let distance = if runs == 0 { length }
+                        else { hypotenuse(q.x - p.x, q.y - p.y) };
+                    let out = if distance == 0.0 {
+                        Point { x: 0.0, y: 0.0 }
+                    } else {
+                        Point { x: (q.x - p.x) / distance * h, y: (q.y - p.y) / distance * h }
+                    };
+                    let last = split || i + 1 == past;
+                    if fresh {
+                        initial = out;
+                        if !looped && self.cap() == 0 {
+                            self.disc(band, top, p.x, p.y);
+                        }
+                    } else {
+                        self.turn(band, top, p.x, p.y, into.x, into.y, out.x, out.y);
+                    }
+                    if last && !looped && self.cap() == 0 {
+                        self.disc(band, top, q.x, q.y);
+                    }
+                    let square = self.cap() == SQUARE && !looped;
+                    let before = (square && fresh) as u32 as f64;
+                    let after = (square && last) as u32 as f64;
+                    let ax = p.x - before * out.x;
+                    let ay = p.y - before * out.y;
+                    let bx = q.x + after * out.x;
+                    let by = q.y + after * out.y;
+                    self.piece(band, top, ax - out.y, ay + out.x, bx - out.y, by + out.x,
+                        bx + out.y, by - out.x, ax + out.y, ay - out.x);
+                    into = out;
+                }
+                fresh = split;
+                if !split {
+                    left_in_run -= length - done;
+                    break;
+                }
+                p = q;
+                done = end;
+                which = if which + 1 == runs { 0 } else { which + 1 };
+                left_in_run = self.run_length(which);
+            }
+            a = z;
+        }
+        if looped {
+            self.turn(band, top, begin.x, begin.y, into.x, into.y, initial.x, initial.y);
+        }
+    }
+}
+
+fn hypotenuse(x: f64, y: f64) -> f64 {
+    let high = x.abs().max(y.abs());
+    if high == 0.0 {
+        return 0.0;
+    }
+    let low = x.abs().min(y.abs()) / high;
+    high * sqrtf64(1.0 + low * low)
+}
+
+#[inline(always)]
+fn interval(at: f64, by: f64, low: f64, high: f64) -> (f64, f64) {
+    if by == 0.0 {
+        return if at < low || at > high { (1.0, 0.0) } else { (0.0, 1.0) };
+    }
+    let one = (low - at) / by;
+    let other = (high - at) / by;
+    (one.min(other), one.max(other))
+}
+
+impl Call {
+    // Brush and pen can share a read-only tile. No borrowed part can be written by this draw.
+    unsafe fn check_tile(&self, command: u64, room: u64, capacity: u32, word: u32) -> i32 {
+        let at = word as u64 * 4;
+        let size = TILE_BYTES as u32;
+        if !self.input_clear(command, room, capacity, at, size) || self.shape().overlaps(at, size) {
+            return BAD_RECORD;
+        }
+        let tile = &(*(at as *const Tile)).bitmap;
+        let ok = tile.check(command, true);
+        if ok < 0 {
+            return ok;
+        }
+        if tile.id == 0 || tile.matches != 0 || tile.format <= 8 && tile.entries == 0
+            || tile.hits_data(at, size) || tile.hits_palette(tile.start(), tile.bytes)
+            || !self.input_clear(command, room, capacity, tile.start(), tile.bytes)
+            || !self.input_clear(command, room, capacity, tile.palette(), tile.entries * 4)
+            || self.shape().overlaps(tile.start(), tile.bytes)
+            || tile.entries != 0 && self.shape().overlaps(tile.palette(), tile.entries * 4)
+        {
+            return BAD_RECORD;
+        }
+        if tile.ready == 0 { NEED_SRC } else { 1 }
+    }
+
+    unsafe fn tile_word(&self, word: u32, x: i32, y: i32) -> u32 {
+        let tile = &*((word as usize * 4) as *const Tile);
+        let bitmap = &tile.bitmap;
+        // check_tile rejects nonpositive dimensions before drawing. Keep the divisors
+        // provably positive here too so neither remainder needs a panic branch.
+        let columns = i64::from(bitmap.columns).max(1);
+        let rows = i64::from(bitmap.rows).max(1);
+        let col = (x as i64 - self.origin_x as i64).rem_euclid(columns);
+        let row = (y as i64 - self.origin_y as i64).rem_euclid(rows);
+        let raw = bitmap.raw(col, row);
+        let dst = &self.dest;
+        if bitmap.format == MONO {
+            return if dst.format == MONO { raw }
+                else { self.ink_word(if raw == 0 { tile.foreground } else { self.background }) };
+        }
+        if dst.depth() == 16 && dst.format == bitmap.format {
+            return raw;
+        }
+        let pixel = bitmap.pixel(raw);
+        if dst.depth() == 1 && bitmap.depth() > 8 {
+            let bit = 1 - dither(!pixel & 0xffffff, col as u32, row as u32);
+            return if dst.format == MONO { bit }
+                else { self.ink_word(if bit == 0 { tile.foreground } else { self.background }) };
+        }
+        dst.pack(if dst.format == 8 && bitmap.depth() > 8 { five_bits(pixel) } else { pixel })
     }
 }

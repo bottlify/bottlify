@@ -6,8 +6,9 @@ is the gate's reference.
 
 ## Call boundary
 
-The entry is at the level of [blit.js](../blit.js) and [dib.js](../dib.js), after DC lookup
-and mapping to device coordinates. All places refer to one shared run memory.
+The entry takes device coordinates after DC lookup and mapping. Its references are
+[blit.js](../blit.js), [dib.js](../dib.js) and [shapes.js](../shapes.js).
+All places refer to one shared run memory.
 The drawing thread owns the command and scratch exclusively and holds both surfaces and
 palettes stable until completion.
 
@@ -28,7 +29,7 @@ stack in linear memory, heap or callbacks.
 
 | Field in the command | Meaning |
 | --- | --- |
-| `operation` | `BIT_BLT`, `STRETCH_BLT`, `ALPHA_BLEND`, `TRANSPARENT_BLT` or DIB operation |
+| `operation` | `BIT_BLT`, `STRETCH_BLT`, `ALPHA_BLEND`, `TRANSPARENT_BLT`, DIB or figure code |
 | `dest`, `src` | First word of an inline surface, e.g. `get(f.dest + f.pitch)` for layout `f` |
 | `x y width height` | Signed destination rectangle, also the source extents for BitBlt |
 | `src_x src_y src_width src_height` | Signed source rectangle |
@@ -124,6 +125,88 @@ For indexed destinations Rust indexes the first run in each visible row and visi
 top-down. This preserves the order of misses and exact matches in the live palette cache.
 RLE export and nonconvertible headers return zero, as in the reference.
 
+## Lines and figures
+
+These commands keep `dest`, the clip and the brush fields. The source slot holds the array
+bindings and position. All field names below are absolute command indices exported in
+`layout`. Clear the command before setting them. The size, version and blit offsets stay
+the same. Use `rop2` from 1 through 16, including 13 for a copy. Coordinates are signed.
+
+| Operation | Geometry |
+| --- | --- |
+| `LINE_TO` | From `current_x current_y` to `x y` |
+| `POLYLINE`, `POLYLINE_TO` | POINT array, the latter prepends the current position |
+| `POLYGON` | POINT array, closed |
+| `POLY_POLYLINE`, `POLY_POLYGON` | Consecutive runs in one POINT array, with a counts array |
+| `RECTANGLE`, `ELLIPSE` | Two corners `x y end_x end_y` in either order |
+| `FILL_RECT`, `FRAME_RECT` | Same fields, ordered RECT, brush only |
+| `ROUND_RECT` | Box plus signed corner diameters `src_x src_y` |
+| `ARC`, `ARC_TO`, `CHORD`, `PIE` | Box plus radials `src_x src_y` and `src_width src_height` |
+| `ANGLE_ARC` | Centre `x y`, radius `end_x`, start and sweep in `src_x src_y` (FLOAT degrees) |
+
+The box excludes its right and bottom edges. `end_x end_y` alias `width height` and hold
+coordinates. A null pen leaves a rectangle's last column and row untouched. A thin ellipse
+has a solid four-neighbour border even when its pen is dashed. FrameRect paints four strips
+in order, including repeated corners. The brush fills before the outline.
+
+For polygon fills set `fill_mode` to ALTERNATE (1, also the zero default) or WINDING (2).
+Count all rings together at pixel centres, then stroke each separately. For radial arcs
+that word is `direction`, counterclockwise (1 or zero) or clockwise (2). Chord, Pie and
+RoundRect use the default polygon rule as in [drawing.js](../../../win32/gdi32/drawing.js).
+ArcTo and AngleArc draw a connecting segment from the current position. Those two, LineTo
+and PolylineTo replace `current_x current_y` on success, even for an invisible stroke.
+The other commands leave those words alone. The result is BOOL, including zero for an
+absent destination, a null required point array or invalid Win32 counts.
+
+| Command fields | Contents |
+| --- | --- |
+| `points_lo points_hi points_bytes point_count` | Pairs of i32 coordinates, count in points |
+| `counts_lo counts_hi counts_bytes ring_count` | One u32 point count per run, multi calls only |
+| `dashes_lo dashes_hi dashes_bytes dash_count` | Geometric PS_USERSTYLE runs in device pixels |
+| `inputs_ready` | 1 when the arrays and any tile descriptors are resident |
+| `pen_style pen_width pen_color` | Style bits, nonnegative device width, COLORREF or tile word |
+| `pen_hatch` | Solid 0, hatch index plus one, or `BITMAP_INK` for a geometric bitmap pen |
+| `miter_limit` | FLOAT bits, finite and at least 1, zero selects 10 |
+
+Array bindings give low and high byte addresses and declared lengths in bytes. Leave unused
+bindings zero. Hold all arrays stable, separate from one another, command, scratch and
+surfaces. Polygon and Polyline need two points. PolylineTo accepts an empty array at a
+nonzero address. Multi calls take 1 to 65536 runs, each 2 to 1048576 points. Their lengths
+must sum to `point_count`. A short array or missing `inputs_ready` answers `NEED_SRC`, also
+from the size query. Supply it and repeat. No input arrays are copied.
+
+Use CreatePen's resolved style 0 through 6 or ExtCreatePen's flags. Width zero means one.
+Cosmetic dashes 1 through 4 continue through bends and clipped pixels. A transparent gap
+skips ROP2 entirely. Cosmetic styles 7 and 8 draw whole as in the reference. Ordinary wide
+pens are round and whole. Geometric pens take round, square or flat caps and round, bevel
+or miter joins. Their standard dashes scale by width. A custom table takes 1 to 16
+nonnegative i32 runs, at least one positive. Odd tables alternate on their second pass.
+Use style 5 for a null pen and 6 for inside-frame boxes. The scan converter combines
+bands, joins and caps by winding so an XOR stroke crosses itself only once.
+
+For `brush = BITMAP_BRUSH` put a descriptor **word number** in `color`. For
+`pen_hatch = BITMAP_INK` put one in `pen_color`. The two can share a tile. Place
+`TILE_BYTES` aligned to four bytes, with a read-only surface at offset zero and a text
+COLORREF at word `TILE_TEXT`. Leave `matches` zero. Set the tile's own `ready` when its
+pixels and any palette are present, otherwise the query and draw return `NEED_SRC`.
+Keep descriptors and storage clear of writable ranges and arrays. Tile coordinates
+wrap from the brush origin. A monochrome tile uses the text and background colors on
+a color surface even when gaps are transparent. Both tile dimensions must be positive.
+
+Pass DIBINDEX shape colors unchanged. For direct ink on an indexed DIB, Rust keeps the
+requested index even past a short table, or takes index zero if it exceeds the depth.
+For an RGB lookup, a missing entry or absent table means black. A monochrome DDB uses
+its implicit black and white table. An inexact one-bit pen contrasts with the nearest
+bit of the resolved background unless the original COLORREFs match, flags included.
+The DC owner must resolve PALETTEINDEX before submission because the command carries
+the bitmap table only. The raster never reads a logical palette or a DC object.
+
+The scratch query includes 16 bytes per generated curve vertex and four bytes per
+clipped column for up to 32 scanlines when filling polygons or widening strokes.
+Thin lines and plain brush boxes need no scratch. The curve code uses a wasm square
+root and local angle reduction. Floating-point ties near a pixel or step boundary
+can depend on the JavaScript engine's trigonometric rounding.
+
 ## Answers and retry
 
 - 1 and 0 are the reference's true and false, including empty rectangles and source misses.
@@ -152,14 +235,12 @@ sizes fit positive i32. A larger snapshot is unsupported.
 
 ## Gate
 
-From the repository root, build and run with the shared machine's scheduling rules.
+The central runner regenerates bytes first and schedules one test at a time across both
+machines outside measurement windows. From the repository root the commands are
 
 ```sh
-raster_check() {
-    while [ -e /tmp/bottlify-measure ]; do sleep 15; done; nice -n 19 flock /tmp/bottlify-heavy "$@"
-}
-raster_check env CARGO_NET_OFFLINE=true node modules/core/scripts/build-rust-bytes.mjs --changed
-raster_check node --test --test-concurrency=2 --test-isolation=none \
+env CARGO_NET_OFFLINE=true node modules/core/scripts/build-rust-bytes.mjs --changed
+node --test --test-concurrency=1 --test-isolation=none \
     modules/core/src/layers/graphics/gdi/raster-rust/*.itest.js
 ```
 
@@ -178,6 +259,17 @@ each side's bytes and palettes, retries and compares command, scratch, matches a
 Directed cases blit a decoded binding into an eight-bit palette, end a buffer on the final
 packed byte and draw RLE onto a full match table after introducing a duplicate entry.
 
+[shapes.itest.js](shapes.itest.js) drives real gdi32 handlers on selected DIB sections
+at 1, 4, 8, 555, 565, 24 and 32 bits. It compares BOOL, GetCurrentPositionEx, command
+words and all pixel bytes including padding after each step. The wide run also places
+POINTs, counts, custom dashes, tile descriptors and match state above 4 GiB. Retries
+compare scratch and the persistent match map with the uninterrupted draw. Separate
+context calls cover monochrome brush boxes and bitmap ink. Directed cases check the
+first packed bit against a DIBINDEX background and a DIBINDEX pen on a 32-bit section
+without a table. They also cover invalid tile dimensions, a truncated palette, zero
+sweep and the AngleArc segment limit. The signed-extreme line
+uses explicit expected bytes to avoid walking four billion steps in JavaScript.
+
 ## НЕ НАПИСАНО
 
 - Source-dependent transfers between distinct views with overlapping allocations. BitBlt and
@@ -186,7 +278,10 @@ packed byte and draw RLE onto a full match table after introducing a duplicate e
 - Integration, HDC and object tables, DC mapping and StretchBlt origin and single-pixel fold
   adjustments from [context.js](../context.js), Win32 argument checks and error reporting.
 - Discontiguous guest frames, out-of-bounds parent views, multi-rectangle regions and clipping.
-- Raw DIB header and color-table parsing, StretchDIBits, and custom channel masks in the
-  original blits. No explicit DIBINDEX colors, palette realization, bitmap brushes, MaskBlt
-  or custom conversion callbacks.
-- Lines, shapes, paths, fills beyond block transfers, gradients, glyphs and presentation.
+- Raw DIB header and color-table parsing, StretchDIBits, palette realization, MaskBlt and
+  custom conversion callbacks. Blits still lack DIBINDEX and bitmap brushes. Blits and
+  figures lack custom surface masks. Tile palettes must already contain pixels.
+- Figure DC transforms, logical pen scaling, bounds accumulation, path recording and
+  Bezier flattening. Curves requiring over 1048576 generated vertices and AngleArc with
+  absolute start plus absolute sweep over 1000000 radians return `UNSUPPORTED`.
+- Regions, paths, flood fills, gradients, glyphs and presentation.
