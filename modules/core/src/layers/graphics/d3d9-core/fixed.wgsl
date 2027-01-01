@@ -68,10 +68,10 @@ struct Out {
     /*clip @location(12) clip0:vec4f, @location(13) clip1:vec2f, */
 }
 
-fn fogFactor(distance: f32, vertex: bool) -> f32 {
+fn fogFactor(distance: f32, vertex: bool, mode: u32) -> f32 {
     let factors = g.fogRange;
     let scaled = distance * factors.z;
-    switch (g.fogMode & 3u) {
+    switch (mode & 3u) {
         case 1u: { return saturate(exp(-scaled)); }
         case 2u: { return saturate(exp(-scaled * scaled)); }
         case 3u: {
@@ -94,7 +94,7 @@ fn fogged(value: Out, pos: vec3f, spec: f32, screenPos: bool) -> Out {
     } else {
         let view = (g.worldView * vec4f(pos, 1.0)).xyz;
         let dist = select(abs(view.z), length(view), (g.fogMode & 8u) != 0u);
-        result.amount = fogFactor(dist, true);
+        result.amount = fogFactor(dist, true, g.fogMode);
     }
     return result;
 }
@@ -278,20 +278,20 @@ fn testAlpha(color: vec4f, func: u32, b: f32) -> vec4f {
 
 fn finishColor(input: Out) -> vec4f {
     /*clip clipFragment(input.clip0, input.clip1); */
-    return encodeOutput(fogColor(input), (g.outputFlags >> 1u) & 3u);
+    return encodeOutput(fogColor(input), kOutput);
 }
 
 fn fogColor(input: Out) -> vec4f {
-    var color = testAlpha(input.color, g.alphaFunc, g.alphaRef);
-    if ((g.flags & 2u) != 0u) {
+    var color = testAlpha(input.color, kAlphaFunc, g.alphaRef);
+    if ((kFlags & 2u) != 0u) {
         color = vec4f(color.rgb + input.highlight.rgb, color.a);
     }
-    if ((g.flags & 64u) == 0u) { return color; }
+    if ((kFlags & 64u) == 0u) { return color; }
     var factor = input.amount;
-    if ((g.flags & 128u) != 0u) {
+    if ((kFlags & 128u) != 0u) {
         let dist = select(1.0 / input.position.w, input.amount * input.position.w,
-            (g.fogMode & 4u) != 0u);
-        factor = fogFactor(dist, false);
+            (kFog & 4u) != 0u);
+        factor = fogFactor(dist, false, kFog);
     }
     return vec4f(mix(g.fogColor.rgb, color.rgb, saturate(factor)), color.a);
 }
@@ -341,12 +341,8 @@ fn fixedResult(color: vec4f) -> PixelResult {
 }
 
 @fragment fn shade(input: Out) -> PixelResult {
-    if ((g.outputFlags & 8u) != 0u) {
-        let v = TexturedOut(input.position, input.color, input.amount,
-            vec4f(0.0), input.highlight, vec4f(0.0) /*clip , input.clip0, input.clip1 */);
-        return fixedResult(combine(v, vec4f(0.0)));
-    }
-    return fixedResult(finishColor(input));
+    return fixedResult(combine(TexturedOut(input.position, input.color, input.amount,
+        vec4f(0.0), input.highlight, vec4f(0.0) /*clip , input.clip0, input.clip1 */), vec4f(0.0)));
 }
 
 struct TexturedOut {
@@ -534,136 +530,17 @@ struct MixedOut {
 @group(1) @binding(3) var volumeNext: texture_3d<f32>;
 @group(1) @binding(3) var imageNext: texture_2d<f32>;
 @group(1) @binding(4) var samplerNext: sampler;
-struct Registers {
-    current: vec4f,
-    temp: vec4f,
-    constant: u32,
-}
-fn stageArg(arg: u32, input: TexturedOut, tex: vec4f, regs: Registers) -> vec4f {
-    var v = input.color;
-    switch arg & 15u {
-        case 1u: { v = regs.current; }
-        case 2u: { v = tex; }
-        case 3u: { v = unpack4x8unorm(g.stage.w).bgra; }
-        case 4u: { v = input.specular; }
-        case 5u: { v = regs.temp; }
-        case 6u: { v = unpack4x8unorm(regs.constant).bgra; }
-        default: {}
-    }
-    if ((arg & 16u) != 0u) { v = vec4f(1.0) - v; }
-    return select(v, v.aaaa, (arg & 32u) != 0u);
-}
-
-fn stageOp(bits: u32, input: TexturedOut, tex: vec4f, regs: Registers) -> vec4f {
-    let a = stageArg(bits >> 8u, input, tex, regs);
-    let b = stageArg(bits >> 16u, input, tex, regs);
-    let c = stageArg(bits >> 24u, input, tex, regs);
-    switch bits & 255u {
-        case 2u: { return a; }
-        case 3u: { return b; }
-        case 4u: { return a * b; }
-        case 5u: { return 2.0 * a * b; }
-        case 6u: { return 4.0 * a * b; }
-        case 7u: { return a + b; }
-        // Bias the first operand before adding the second. Rounding the sum
-        // first changes the side of a half-LSB tie on normalized targets.
-        case 8u: { return fma(a,vec4f(1.0),vec4f(-0.5)) + b; }
-        case 9u: { return (fma(a,vec4f(1.0),vec4f(-0.5)) + b) * 2.0; }
-        case 10u: { return a - b; }
-        case 11u: { return a + b - a*b; }
-        case 12u: { return mix(b,a,input.color.a); }
-        case 16u: { return mix(b,a,regs.current.a); }
-        case 13u: { return mix(b,a,tex.a); }
-        case 14u: { return mix(b,a,unpack4x8unorm(g.stage.w).a); }
-        case 15u: { return a + (1.0-tex.a)*b; }
-        case 18u: { return a + a.a*b; }
-        case 19u: { return a.aaaa + a*b; }
-        case 20u: { return a + (1.0-a.a)*b; }
-        case 21u: { return a.aaaa + (1.0-a)*b; }
-        case 24u: { return vec4f(saturate(4.0*dot(a.rgb-vec3f(0.5),b.rgb-vec3f(0.5)))); }
-        case 25u: { return c + a*b; }
-        case 26u: { return mix(b,a,c); }
-        default: { return regs.current; }
-    }
-}
-
-fn stepColor(ops: vec2u, input: TexturedOut, tex: vec4f, regs: Registers) -> vec4f {
-    if ((ops.x & 255u) == 1u) { return regs.current; }
-    let color = saturate(stageOp(ops.x,input,tex,regs));
-    // DOTPRODUCT3 owns the alpha channel too, irrespective of ALPHAOP.
-    if ((ops.x & 255u) == 24u) { return color; }
-    return vec4f(color.rgb, saturate(stageOp(ops.y,input,tex,regs).a));
-}
-
-// @long-chain
-// Keep the variable-length loop free of nested switches. In particular,
-// software Vulkan compilers spend disproportionate time lowering divergent
-// control flow when several stageArg switches appear inside a loop.
-fn chainArg(arg: u32, input: TexturedOut, tex: vec4f, regs: Registers) -> vec4f {
-    let args = array<vec4f,8>(input.color, regs.current, tex, unpack4x8unorm(g.stage.w).bgra,
-        input.specular, regs.temp, unpack4x8unorm(regs.constant).bgra, input.color);
-    let base = args[min(arg & 15u, 7u)];
-    let v = select(base, vec4f(1.0) - base, (arg & 16u) != 0u);
-    return select(v, v.aaaa, (arg & 32u) != 0u);
-}
-
-fn chainOp(bits: u32, input: TexturedOut, tex: vec4f, regs: Registers) -> vec4f {
-    let a = chainArg(bits >> 8u, input, tex, regs);
-    let b = chainArg(bits >> 16u, input, tex, regs);
-    let c = chainArg(bits >> 24u, input, tex, regs);
-    let current = regs.current;
-    let signedSum = fma(a,vec4f(1.0),vec4f(-0.5)) + b;
-    let dot3 = vec4f(4.0*dot(a.rgb-vec3f(0.5),b.rgb-vec3f(0.5)));
-    let values = array<vec4f,27>(
-        current, current, a, b, a*b, 2.0*a*b, 4.0*a*b, a+b, signedSum, signedSum*2.0, a-b,
-        a+b-a*b, mix(b,a,input.color.a), mix(b,a,tex.a), mix(b,a,unpack4x8unorm(g.stage.w).a),
-        a+(1.0-tex.a)*b, mix(b,a,regs.current.a), current, a+a.a*b, a.aaaa+a*b,
-        a+(1.0-a.a)*b, a.aaaa+(1.0-a)*b, current, current, dot3, c+a*b, mix(b,a,c));
-    let op = bits & 255u;
-    return saturate(values[select(0u, op, op < 27u)]);
-}
-
-fn chainStep(input: TexturedOut, stage: vec4u, tex: vec4f, initial: Registers) -> Registers {
-    var regs = initial;
-    let op = stage.x & 255u;
-    let bump = op == 22u || op == 23u;
-    regs.constant = stage.z;
-    let color = chainOp(stage.x,input,tex,regs);
-    let alpha = chainOp(stage.y,input,tex,regs).a;
-    let value = vec4f(color.rgb, select(alpha, color.a, op == 24u));
-    let temp = (stage.w & 15u) == 5u;
-    regs.temp = select(regs.temp, value, !bump && temp);
-    regs.current = select(regs.current, value, !bump && !temp);
-    return regs;
-}
-
-fn combineChain(input: TexturedOut, first: vec4f, second: vec4f) -> vec4f {
-    var regs = Registers(input.color,vec4f(0.0),0u);
-    let count = (g.outputFlags >> 8u) & 15u;
-    for (var i = 0u; i < count; i++) {
-        let stage = g.combiners[i];
-        let slot = stage.w >> 8u;
-        let tex = select(select(vec4f(0.0), first, slot == 1u), second, slot == 2u);
-        regs = chainStep(input,stage,tex,regs);
-    }
-    return finishColor(Out(input.position,regs.current,input.amount,input.specular
+// What each stage samples, from 1. Slot zero supplies the untextured ones.
+alias Samples = array<vec4f,9>;
+// `stages`, `kReads` and the other constants are written for the draw's state (`combiner.rs`).
+fn combineAll(input: TexturedOut, tex: Samples) -> vec4f {
+    return finishColor(Out(input.position, stages(input, tex), input.amount, input.specular
         /*clip , input.clip0, input.clip1 */));
 }
-
-// @end-chain
 fn combine(input: TexturedOut, tex: vec4f) -> vec4f {
-// @long-chain
-    if ((g.outputFlags >> 8u) != 0u) { return combineChain(input,tex,vec4f(0.0)); }
-// @end-chain
-    var regs = Registers(input.color,vec4f(0.0),g.options.x);
-    let result = stepColor(g.stage.yz,input,tex,regs);
-    if ((g.sampling.w & 15u) == 5u) { regs.temp = result; } else { regs.current = result; }
-    if ((g.outputFlags & 16u) != 0u && (g.options1.z & 15u) != 5u) {
-        regs.constant = g.second.z;
-        regs.current = stepColor(g.second.xy,input,vec4f(0.0),regs);
-    }
-    return finishColor(Out(input.position, regs.current, input.amount, input.specular
-        /*clip , input.clip0, input.clip1 */));
+    var all: Samples;
+    all[1] = tex;
+    return combineAll(input, all);
 }
 
 fn coordinate(value: f32, mode: u32, texels: f32, mirrorOnce: bool) -> f32 {
@@ -675,13 +552,14 @@ fn coordinate(value: f32, mode: u32, texels: f32, mirrorOnce: bool) -> f32 {
 }
 
 fn readStage(image: texture_2d<f32>, samp: sampler, coords: vec2f,
-        bits: u32, borderColor: u32, sampling: vec4u) -> vec4f {
+        slot: u32, finest: u32, borderColor: u32, sampling: vec4u) -> vec4f {
+    let bits = kReads[slot].x;
     let size = vec2f(textureDimensions(image, 0));
     let dx = dpdx(coords * size);
     let dy = dpdy(coords * size);
     let base = f32(sampling.x);
     let bias = bitcast<f32>(sampling.y);
-    let minLevel = max(0.0, f32(bits >> 24u) - base);
+    let minLevel = max(0.0, f32(finest >> 24u) - base);
     let maxLevel = f32(textureNumLevels(image) - 1u);
     let lod = clamp(0.5 * log2(max(max(dot(dx,dx),dot(dy,dy)),1e-12)) + bias,
         min(minLevel,maxLevel), maxLevel);
@@ -690,14 +568,14 @@ fn readStage(image: texture_2d<f32>, samp: sampler, coords: vec2f,
     if (mip == 1u) { level = round(lod); }
     if (mip == 2u) { level = lod; }
     let dim = max(floor(size / exp2(floor(level))),vec2f(1.0));
-    let mirror = sampling.z;
+    let mirror = kReads[slot].y;
     var uv = vec2f(coordinate(coords.x,bits & 3u,dim.x,(mirror & 1u) != 0u),
         coordinate(coords.y,(bits >> 2u) & 3u,dim.y,(mirror & 2u) != 0u));
     let filterBits = bits >> select(6u,8u,lod + base > 0.0);
     if ((filterBits & 3u) < 2u) { uv = (floor(uv * dim) + 0.5) / dim; }
     if ((mirror & 8u) != 0u) {
         let texel = textureLoad(image, vec2i(clamp(floor(uv * size), vec2f(0.0), size - 1.0)), 0);
-        let key = unpack4x8unorm(mirror >> 8u).bgr;
+        let key = unpack4x8unorm(sampling.z >> 8u).bgr;
         keyedOut = keyedOut || all(abs(texel.rgb - key) < vec3f(0.5 / 255.0));
     }
     var pixel = textureSampleLevel(image, samp, uv, level);
@@ -711,14 +589,14 @@ fn readStage(image: texture_2d<f32>, samp: sampler, coords: vec2f,
 }
 
 fn projectedUV(stage: u32, uv: vec4f) -> vec2f {
-    if (g.coordinates[stage].w == 0u) { return uv.xy; }
+    if ((kReads[stage].w & 1u) == 0u) { return uv.xy; }
     return select(uv.xy / uv.w, vec2f(0.0), uv.w == 0.0);
 }
 fn projectedXYZ(stage: u32, uv: vec4f) -> vec3f {
-    return select(uv.xyz, uv.xyz / uv.w, g.coordinates[stage].w != 0u);
+    return select(uv.xyz, uv.xyz / uv.w, (kReads[stage].w & 1u) != 0u);
 }
 fn run_shade2d(input: TexturedOut) -> vec4f {
-    let tex = readStage(image2d,sampler2d,projectedUV(0u,input.uv),g.options.z,g.options.y,g.sampling);
+    let tex = readStage(image2d,sampler2d,projectedUV(0u,input.uv),0u,g.options.z,g.options.y,g.sampling);
     return combine(input, tex);
 }
 
@@ -726,7 +604,7 @@ fn readShadow(image: texture_depth_2d, samp: sampler_comparison, stage: u32, uv:
     // Match the fixed reference. Projection divides the comparison value
     // as well as UV. Filtering blends comparison results, not raw depths.
     var value = uv.xyz;
-    if (g.coordinates[stage].w != 0u) {
+    if ((kReads[stage].w & 1u) != 0u) {
         value = select(uv.xyz / uv.w, vec3f(0.0), uv.w == 0.0);
     }
     return vec4f(textureSampleCompareLevel(image, samp, value.xy, saturate(value.z)));
@@ -737,66 +615,44 @@ fn run_shadeShadow(input: TexturedOut) -> vec4f {
 }
 
 struct NextStage {
-    regs: Registers,
+    first: vec4f,
     coord: vec4f,
     luminance: f32,
 }
 
+// A bump moves the coordinates of the stage after it.
 fn nextStage(input: TexturedOut, first: vec4f) -> NextStage {
-    var regs = Registers(input.color,vec4f(0.0),g.options.x);
     var coord = input.uv1;
-    let op = g.stage.y & 255u;
     var luminance = 1.0;
-    if (op == 22u || op == 23u) {
+    if (kReads[1].z != 0u) {
         coord += vec4f(g.bump.xy * first.x + g.bump.zw * first.y,0.0,0.0);
-        if (op == 23u) { luminance = saturate(first.b * g.luminance.x + g.luminance.y); }
-    } else {
-        let v = stepColor(g.stage.yz,input,first,regs);
-        if ((g.sampling.w & 15u) == 5u) { regs.temp = v; } else { regs.current = v; }
+        if (kReads[1].z == 23u) { luminance = saturate(first.b * g.luminance.x + g.luminance.y); }
     }
-    return NextStage(regs, coord, luminance);
+    return NextStage(first, coord, luminance);
 }
 
 fn finishPair(input: TexturedOut, stage: NextStage, second: vec4f) -> vec4f {
-    var regs = stage.regs;
-    let tex = vec4f(second.rgb * stage.luminance,second.a);
-    regs.constant = g.second.z;
-    if ((g.stage.y & 255u) != 1u && (g.options1.z & 15u) != 5u) {
-        regs.current = stepColor(g.second.xy,input,tex,regs);
-    }
-    return finishColor(Out(input.position,regs.current,input.amount, input.specular
-        /*clip , input.clip0, input.clip1 */));
+    var tex: Samples;
+    tex[1] = stage.first;
+    tex[2] = vec4f(second.rgb * stage.luminance,second.a);
+    return combineAll(input, tex);
 }
 
 fn colorFirst(input: TexturedOut) -> NextStage {
     return nextStage(input, readStage(image2d,sampler2d,projectedUV(0u,input.uv),
-        g.options.z,g.options.y,g.sampling));
+        0u,g.options.z,g.options.y,g.sampling));
 }
 fn shadowFirst(input: TexturedOut) -> NextStage {
     return nextStage(input, readShadow(shadowImage,shadowSampler,0u,input.uv));
 }
 fn colorSecond(input: TexturedOut, stage: NextStage) -> vec4f {
     return finishPair(input, stage, readStage(imageNext,samplerNext,projectedUV(1u,stage.coord),
-        g.options1.y,g.options1.x,g.sampling1));
+        1u,g.options1.y,g.options1.x,g.sampling1));
 }
 fn shadowSecond(input: TexturedOut, stage: NextStage) -> vec4f {
     return finishPair(input, stage, readShadow(shadowNext,shadowSamplerNext,1u,stage.coord));
 }
 fn run_shadePair(input: TexturedOut) -> vec4f {
-// @long-chain
-    if ((g.outputFlags >> 8u) != 0u) {
-        let first = readStage(image2d,sampler2d,projectedUV(0u,input.uv),g.options.z,g.options.y,g.sampling);
-        var coord = input.uv1;
-        var luminance = 1.0;
-        let op = g.stage.y & 255u;
-        if (op == 22u || op == 23u) {
-            coord += vec4f(g.bump.xy * first.x + g.bump.zw * first.y,0.0,0.0);
-            if (op == 23u) { luminance = saturate(first.b * g.luminance.x + g.luminance.y); }
-        }
-        let second = readStage(imageNext,samplerNext,projectedUV(1u,coord),g.options1.y,g.options1.x,g.sampling1);
-        return combineChain(input,first,vec4f(second.rgb * luminance,second.a));
-    }
-// @end-chain
     return colorSecond(input, colorFirst(input));
 }
 fn run_shadeShadowColor(input: TexturedOut) -> vec4f {
@@ -811,7 +667,8 @@ fn run_shadeShadowPair(input: TexturedOut) -> vec4f {
 
 // A cube sampled at a texel boundary needs the D3D face tie-break
 // (X, then Y, then Z) and that face's own orientation for point filtering.
-fn readCube(image: texture_cube<f32>, samp: sampler, direction: vec3f, bits: u32, sampling: vec4u) -> vec4f {
+fn readCube(image: texture_cube<f32>, samp: sampler, direction: vec3f, slot: u32, finest: u32, sampling: vec4u) -> vec4f {
+    let bits = kReads[slot].x;
     let pointMag = ((bits >> 6u) & 3u) < 2u;
     let pointMin = ((bits >> 8u) & 3u) < 2u;
     if (!pointMag && !pointMin) {
@@ -828,7 +685,7 @@ fn readCube(image: texture_cube<f32>, samp: sampler, direction: vec3f, bits: u32
     let dx = dpdx(direction) / major * size * 0.5;
     let dy = dpdy(direction) / major * size * 0.5;
     let lod = clamp(0.5 * log2(max(max(dot(dx,dx),dot(dy,dy)),1e-12)) + bias,
-        min(f32(bits >> 24u),top),top);
+        min(f32(finest >> 24u),top),top);
     if (pointMag != pointMin) {
         // Keep implicit gradients for the unmodified linear branch.
         let linear = textureSample(image,samp,direction);
@@ -855,22 +712,23 @@ fn readCube(image: texture_cube<f32>, samp: sampler, direction: vec3f, bits: u32
     return textureSampleLevel(image,samp,towards,level);
 }
 
-fn cubeColor(image: texture_cube<f32>, samp: sampler, dir: vec3f, bits: u32, sampling: vec4u) -> vec4f {
-    let c = readCube(image,samp,dir,bits,sampling);
-    return select(c,vec4f(c.yx,1.0,1.0),(bits & (32u << 17u)) != 0u);
+fn cubeColor(image: texture_cube<f32>, samp: sampler, dir: vec3f, slot: u32, finest: u32, sampling: vec4u) -> vec4f {
+    let c = readCube(image,samp,dir,slot,finest,sampling);
+    return select(c,vec4f(c.yx,1.0,1.0),(kReads[slot].x & (32u << 17u)) != 0u);
 }
 fn run_shadeCube(input: TexturedOut) -> vec4f {
-    return combine(input,cubeColor(cubeImage,cubeSampler,projectedXYZ(0u,input.uv),g.options.z,g.sampling));
+    return combine(input,cubeColor(cubeImage,cubeSampler,projectedXYZ(0u,input.uv),0u,g.options.z,g.sampling));
 }
 fn cubeFirst(input: TexturedOut) -> NextStage {
-    return nextStage(input,cubeColor(cubeStart,sampler2d,projectedXYZ(0u,input.uv),g.options.z,g.sampling));
+    return nextStage(input,cubeColor(cubeStart,sampler2d,projectedXYZ(0u,input.uv),0u,g.options.z,g.sampling));
 }
 fn cubeSecond(input: TexturedOut, stage: NextStage) -> vec4f {
     return finishPair(input,stage,cubeColor(cubeImage,cubeSampler,projectedXYZ(1u,stage.coord),
-        g.options1.y,g.sampling1));
+        1u,g.options1.y,g.sampling1));
 }
 fn readVolume(image: texture_3d<f32>, samp: sampler, raw: vec3f,
-        bits: u32, borderColor: u32, sampling: vec4u) -> vec4f {
+        slot: u32, finest: u32, borderColor: u32, sampling: vec4u) -> vec4f {
+    let bits = kReads[slot].x;
     // A volume has three addressed axes. Compute the level before folding
     // coordinates so seams and borders do not introduce false gradients.
     let extent = textureDimensions(image,0);
@@ -881,13 +739,13 @@ fn readVolume(image: texture_3d<f32>, samp: sampler, raw: vec3f,
     let top = base + f32(textureNumLevels(image) - 1u);
     let bias = bitcast<f32>(sampling.y);
     let lod = clamp(0.5 * log2(max(max(dot(dx,dx),dot(dy,dy)),1e-12)) + bias,
-        min(f32(bits >> 24u),top),top);
+        min(f32(finest >> 24u),top),top);
     let mip = (bits >> 10u) & 3u;
     var level = 0.0;
     if (mip == 1u) { level = max(round(lod) - base,0.0); }
     if (mip == 2u) { level = max(lod - base,0.0); }
     let dim = vec3f(max(extent >> vec3u(u32(floor(level))),vec3u(1u)));
-    let mirror = sampling.z;
+    let mirror = kReads[slot].y;
     var uvw = vec3f(coordinate(raw.x,bits & 3u,dim.x,(mirror & 1u) != 0u),
         coordinate(raw.y,(bits >> 2u) & 3u,dim.y,(mirror & 2u) != 0u),
         coordinate(raw.z,(bits >> 4u) & 3u,dim.z,(mirror & 4u) != 0u));
@@ -903,15 +761,15 @@ fn readVolume(image: texture_3d<f32>, samp: sampler, raw: vec3f,
 
 fn run_shadeVolume(input: TexturedOut) -> vec4f {
     return combine(input,readVolume(volumeImage,volumeSampler,projectedXYZ(0u,input.uv),
-        g.options.z,g.options.y,g.sampling));
+        0u,g.options.z,g.options.y,g.sampling));
 }
 fn volumeFirst(input: TexturedOut) -> NextStage {
     return nextStage(input,readVolume(volumeStart,sampler2d,projectedXYZ(0u,input.uv),
-        g.options.z,g.options.y,g.sampling));
+        0u,g.options.z,g.options.y,g.sampling));
 }
 fn volumeSecond(input: TexturedOut, stage: NextStage) -> vec4f {
     return finishPair(input,stage,readVolume(volumeNext,samplerNext,projectedXYZ(1u,stage.coord),
-        g.options1.y,g.options1.x,g.sampling1));
+        1u,g.options1.y,g.options1.x,g.sampling1));
 }
 
 // A programmable VS writes vec4 varyings. Adapt its interface to the
@@ -934,7 +792,7 @@ struct ProgramOut {
     /*clip @location(12) clip0:vec4f, @location(13) clip1:vec2f, */
 }
 fn postInput(i: ProgramOut) -> TexturedOut {
-    let factor = select(i.amount.x, i.amount.y, (g.flags & 128u) != 0u);
+    let factor = select(i.amount.x, i.amount.y, (kFlags & 128u) != 0u);
     return TexturedOut(i.position,i.color,factor,i.uv,i.spec,i.uv1 /*clip , i.clip0, i.clip1 */);
 }
 @fragment fn shade2d(input: TexturedOut) -> PixelResult {
@@ -1027,14 +885,13 @@ fn postInput(i: ProgramOut) -> TexturedOut {
 // A preceding bump offsets only flat coordinates. Luminance applies
 // to the sampled RGB even when the next stage is a cube or a volume.
 fn movedAt(index: u32, uv: vec4f, previous: vec4f) -> vec4f {
-    let op = g.readState[3u * index + 1u].y;
-    if (op != 22u && op != 23u) { return uv; }
+    if (kReads[index].z == 0u) { return uv; }
     let bump = bitcast<vec4f>(g.readState[3u * index + 2u]);
     return uv + vec4f(bump.xy * previous.x + bump.zw * previous.y,0.0,0.0);
 }
 fn litAt(index: u32, tex: vec4f, previous: vec4f) -> vec4f {
     let params = g.readState[3u * index + 1u];
-    if (params.y != 23u) { return tex; }
+    if (kReads[index].z != 23u) { return tex; }
     let luminance = saturate(previous.b * bitcast<f32>(params.z) + bitcast<f32>(params.w));
     return vec4f(tex.rgb * luminance,tex.a);
 }
@@ -1042,17 +899,17 @@ fn readAt(image: texture_2d<f32>, samp: sampler, index: u32, uv: vec4f, previous
     let state = g.readState[3u * index];
     let sampling = vec4u(state.zw,g.readState[3u * index + 1u].x,0u);
     let coords = projectedUV(index,movedAt(index,uv,previous));
-    return litAt(index,readStage(image,samp,coords,state.x,state.y,sampling),previous);
+    return litAt(index,readStage(image,samp,coords,index,state.x,state.y,sampling),previous);
 }
 fn cubeAt(image: texture_cube<f32>, samp: sampler, index: u32, uv: vec4f, previous: vec4f) -> vec4f {
     let state = g.readState[3u * index];
     let sampling = vec4u(state.zw,0u,0u);
-    return litAt(index,cubeColor(image,samp,projectedXYZ(index,uv),state.x,sampling),previous);
+    return litAt(index,cubeColor(image,samp,projectedXYZ(index,uv),index,state.x,sampling),previous);
 }
 fn volumeAt(image: texture_3d<f32>, samp: sampler, index: u32, uv: vec4f, previous: vec4f) -> vec4f {
     let state = g.readState[3u * index];
     let sampling = vec4u(state.zw,g.readState[3u * index + 1u].x,0u);
-    return litAt(index,readVolume(image,samp,projectedXYZ(index,uv),state.x,state.y,sampling),previous);
+    return litAt(index,readVolume(image,samp,projectedXYZ(index,uv),index,state.x,state.y,sampling),previous);
 }
 // INTZ exposes the stored depth itself, replicated to RGBA just like
 // a programmable TEXLD. The depth binding uses a non-filtering sampler.
@@ -1065,10 +922,6 @@ fn compareAt(image: texture_depth_2d, samp: sampler_comparison, index: u32, uv: 
         previous: vec4f) -> vec4f {
     return litAt(index,readShadow(image,samp,index,movedAt(index,uv,previous)),previous);
 }
-
-// All derivatives are taken before the dynamic combiner loop. Slot zero
-// supplies the untextured stages. Slots 1..8 contain the compacted reads.
-alias Samples = array<vec4f,9>;
 
 fn samples1(v: MixedOut) -> Samples {
     var tex: Samples;
@@ -1113,14 +966,7 @@ fn samples8(v: MixedOut) -> Samples {
 
 fn combineMany(v: MixedOut, tex: Samples) -> vec4f {
     let input = TexturedOut(v.position,v.color,v.fog.x,v.uv,v.spec,v.uv1 /*clip , v.clip0, v.clip1 */);
-    var regs = Registers(input.color,vec4f(0.0),0u);
-    let count = (g.outputFlags >> 8u) & 15u;
-    for (var i = 0u; i < count; i++) {
-        let stage = g.combiners[i];
-        regs = chainStep(input,stage,tex[stage.w >> 8u],regs);
-    }
-    return finishColor(Out(input.position,regs.current,input.amount,input.specular
-        /*clip , input.clip0, input.clip1 */));
+    return combineAll(input, tex);
 }
 
 @fragment fn shadeMany3(v: MixedOut) -> PixelResult {
@@ -1148,8 +994,8 @@ fn postMany(i: ProgramOut) -> MixedOut {
     let v = postInput(i);
     let uv = array(i.uv,i.uv1,i.uv2,i.uv3,i.uv4,i.uv5,i.uv6,i.uv7);
     return MixedOut(v.position,v.color,v.specular,
-        uv[g.coordinates[0].x],uv[g.coordinates[1].x],uv[g.coordinates[2].x],uv[g.coordinates[3].x],
-        uv[g.coordinates[4].x],uv[g.coordinates[5].x],uv[g.coordinates[6].x],uv[g.coordinates[7].x],
+        uv[kReads[0].w >> 1u],uv[kReads[1].w >> 1u],uv[kReads[2].w >> 1u],uv[kReads[3].w >> 1u],
+        uv[kReads[4].w >> 1u],uv[kReads[5].w >> 1u],uv[kReads[6].w >> 1u],uv[kReads[7].w >> 1u],
         vec4f(v.amount),vec4f(0.0) /*clip , v.clip0, v.clip1 */);
 }
 

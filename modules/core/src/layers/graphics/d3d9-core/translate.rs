@@ -44,7 +44,7 @@ impl From<crate::bytecode::Error> for Error {
 
 const LOW: usize = crate::stages::LOW;
 
-struct Text<'a> {
+pub struct Text<'a> {
     data: &'a mut [u8],
     len: usize,
 }
@@ -1982,8 +1982,12 @@ pub unsafe extern "C" fn compile_chain(flags: u32) -> i32 {
     {
         return crate::INVALID;
     }
+    written(|t| typed_chain(t, count, kinds, raw))
+}
+// What `write` writes, in `wgsl`: how long, or FULL.
+pub unsafe fn written(write: impl FnOnce(&mut Text) -> fmt::Result) -> i32 {
     let mut t = Text { data: &mut *addr_of_mut!(OUTPUT), len: 0 };
-    match typed_chain(&mut t, count, kinds, raw) {
+    match write(&mut t) {
         Ok(()) => t.len as i32,
         Err(_) => crate::FULL,
     }
