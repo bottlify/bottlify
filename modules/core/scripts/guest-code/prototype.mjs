@@ -51,7 +51,9 @@ export function prototypeOf(doc, { name, params, returns }){
                 + ` and ${compiled} in its code (${type})`);
         }
     };
-    declared.forEach(({ written, kind }, i)=>agree(kind, params[i], written));
+    // A structure of two dwords by value, a POINT, crosses as a quadword does.
+    declared.forEach(({ written, kind, words }, i)=>agree(
+        kind === 'struct' && words === 2 ? 'i64' : kind, params[i], written));
     agree(resultKindOf(parts.result), returns, 'the result');
     return `${parts.result.replace(/\s+/g, ' ').replace(/ \*/g, ' *')} ${name}(${list})`
         .replace(/\* (?=\w+\()/, '*');
