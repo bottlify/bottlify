@@ -160,6 +160,8 @@ async function run(bits, seed, by){
     {
         h.writeReg32(/** @type {'eax'} */ (name), value);
     }
+    // Told of, not done: whoever ends the slices is to see it.
+    h.writeMxcsr(0x9fc0);
     /** @type {string[]} */
     const slices = [];
     const next = random(seed + 99);
@@ -181,9 +183,10 @@ async function run(bits, seed, by){
         exitsByTarget } = h.corkDiagnostics();
     inside?.over();
     const done = ended();
+    const tiny = h.corkDiagnostics().tinyFloats.slices;
     await h.cork().flush();
     memory.close();
-    return { slices, ended: done, met: inside?.met, fault: h.fault(), translatedShare, rounds,
+    return { slices, ended: done, tiny, met: inside?.met, fault: h.fault(), translatedShare, rounds,
         turnsInWasm, exits, left: exitsByTarget.map((/** @type {any} */ of)=>[of.address, of.count, of.held]) };
 }
 
@@ -220,6 +223,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             loop.slices.forEach((slice, k)=>assert.equal(slice, host.slices[k],
                 `seed ${seed}, slice ${k}`));
             assert.equal(loop.slices.length, host.slices.length);
+            assert.equal(host.tiny, host.slices.length);
+            assert.ok(loop.tiny > (loop.met?.closed ?? 0), `${loop.tiny} told of, seed ${seed}`);
             assert.deepEqual(loop.exits, host.exits, `seed ${seed}`);
             assert.deepEqual(loop.left, host.left, `seed ${seed}`);
             for (const name of /** @type {(keyof typeof met)[]} */ (Object.keys(met)))

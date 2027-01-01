@@ -109,6 +109,11 @@
     "count": 2,
     "repeating": 0,
     "reason": "its last account (a browser's or node's post, one per run), once as it stops, its link closed"
+   },
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "a run under observation alone has it (`interpretedBy`), every three seconds: what an executor at work says of itself"
    }
   },
   "core/src/layers/cpu/internal/stretch.js": {
@@ -742,13 +747,6 @@
     "count": 1,
     "repeating": 1,
     "reason": "per guest name resolve request: decoder made each call"
-   }
-  },
-  "core/src/layers/cpu/internal/cork-host.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "a run under observation alone has it (`interpretedBy`), every three seconds: what an executor at work says of itself"
    }
   },
   "core/src/layers/cpu/internal/executor.js": {

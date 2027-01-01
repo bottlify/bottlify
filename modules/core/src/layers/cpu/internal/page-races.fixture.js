@@ -18,7 +18,7 @@ import { keptIn } from './kept-frame.fixture.js';
 
 const port = /** @type {import('node:worker_threads').MessagePort} */ (parentPort);
 const run = await joined();
-const { engineUrl, config, code, stop, kept, tier, looks, words } = run.extra;
+const { engineUrl, config, code, stop, kept, tier, looks, words, slice = 2000 } = run.extra;
 const engine = await import(engineUrl);
 await loadHostEngine({ ...config, engine, run });
 const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
@@ -70,7 +70,7 @@ for (let turn = 1; storing(); turn++)
 host.writeReg32('eip', code);
 while (Atomics.load(word, 0) === 0 && host.fault() === null && host.readReg32('esi') !== 1)
 {
-    host.runSlice(2000);
+    host.runSlice(slice);
     slices++;
     // Told where the process waits for it to run (`stop`'s second word).
     word.length > 1 && Atomics.add(word, 1, 1);

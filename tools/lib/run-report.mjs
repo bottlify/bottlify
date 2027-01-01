@@ -483,6 +483,15 @@ export function describeMetCode(cork){
         + ` halvings: ${one.why}`)];
 }
 
+/** Where an executor's time went, all of it from its start. @param {any} spent */
+const describeSpent = spent=>{
+    const seconds = (/** @type {number | undefined} */ ms)=>(ms === undefined ? 'not measured'
+        : `${(ms / 1000).toFixed(1)} s`);
+    return `of ${seconds(spent?.wallMs)}: in slices ${seconds(spent?.slicesMs)} (answers waited for`
+        + ` ${seconds(spent?.answerWaitMs)}, turns of its queue ${seconds(spent?.inChainYieldMs)}),`
+        + ` between them ${seconds(spent?.idleMs)}, forming there ${seconds(spent?.feedMs)}`;
+};
+
 /**
  * What an executor said of itself as it worked (`interpretedBy`), unasked and so there though its
  * report is not: what it interpreted and why, and its regions' pace.
@@ -491,7 +500,8 @@ export function describeMetCode(cork){
  */
 export function describeBrief({ index, brief }){
     return !brief ? [] : [`e${index} at work, ${(brief.agoMs / 1000).toFixed(1)} s before this:`
-        + ` ${describeShare(brief)}`, `  ${describeKnownCode(brief)}`,
+        + ` ${describeShare(brief)}`, `  ${describeSpent(brief.spent)}`,
+    `  ${describeKnownCode(brief)}`,
     ...describeMetCode(brief).map(line=>`  ${line}`),
     ...describeRegionPace(brief).map(line=>`  ${line}`)];
 }
@@ -1207,7 +1217,9 @@ export function describeRunCache(figures){
         + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'},`
         + ` homes of frames asked of it ${figures.placesAsked === undefined ? 'not measured'
             : `${figures.placesAsked} times, kept ${figures.placesStayed}; held memory weighed`
-                + ` ${figures.heldWeighed} times`},`
+                + ` ${figures.heldWeighed} times, bodies let go of for a home`
+                + ` ${figures.cooledForPlace ?? 'not measured'}`},`
+        + ` ${describeHeld(figures.held)},`
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
             : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
                 holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`
@@ -1228,6 +1240,24 @@ export function describeRunCache(figures){
                     || figures.spacesPeakAt === figures.placedBytesPeak ? ''
                     : `, the spaces weighed at ${mib(figures.spacesPeakAt)} MiB`)
                 + describeSpaces(figures.spacesPeak));
+}
+
+/**
+ * The memory held in the cache, which nothing moves: by the first part of its names, the largest
+ * first.
+ *
+ * @param {Record<string, { holds: number, bytes: number, placedBytes: number,
+ *     mostBytes: number }> | undefined} held
+ */
+function describeHeld(held){
+    if (held === undefined)
+    {
+        return 'held memory not measured';
+    }
+    const all = Object.entries(held).sort(([, one], [, other])=>other.mostBytes - one.mostBytes);
+    return `held memory ${all.length === 0 ? 'none' : all.map(([name, one])=>`${name} ${one.holds}`
+        + ` of ${mib(one.bytes)} MiB in ${mib(one.placedBytes)}, at most ${mib(one.mostBytes)}`)
+        .join('; ')}`;
 }
 
 /** What rounding to blocks costs a space: a share of the blocks it holds. */

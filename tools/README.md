@@ -1526,6 +1526,36 @@ best of several executors: T=2 K=- H=- E=2  x1.53
 
 From `executor-sweep.mjs --threads 2 --executors 1,2 --host 0 --sync 0 --reps 3`. A row a point: the mean of its three fastest runs [each run], the ratio to one executor, MIPS, and the share run elsewhere. Here two threads ran 1.53 times as fast on two executors. Runs of one point that differ threefold (an earlier run of this sweep on the loaded machine gave 7.23 against 0.78 s) are the machine, not the engine: rerun on a quiet one.
 
+### Whose is a function a CPU profile of Chrome names by its number alone, as 000f386a[84]: which module of ours, and which function of its Rust?
+
+[`translator/wasm-names.mjs`](translator/wasm-names.mjs): `node tools/translator/wasm-names.mjs [MODULE[INDEX,...]]...`
+
+```
+000f386a: modules/cork/src/interp-run.bytes.js, over a shared memory
+  [84] run::run_step::run_loop
+  [66] run::run_integer::one
+  [139] turn
+```
+
+From `a profile of Call of Duty 4's battle on 69335180c5, node 24.24.0, Linux x64`. Run it in the tree the build came from: a large module is known by its length alone, and another tree's has another. With nothing asked it lists the modules. One it does not know is a run's own: a batch of regions, whose functions are named by their addresses, the helpers, or Cellar's.
+
+### What does code that runs once a frame cost: by the rule of hot code, all of it translated, and none?
+
+[`translator/island.mjs`](translator/island.mjs): `node tools/translator/island.mjs [--places 1000,4000,16000] [--pieces N] [--rest M] [--executors 1|2] [--changing] [--bits 32|64] [--warm 200] [--frames 20] [--reps 3] [--arms by,all,none]`
+
+```
+32-bit, 1 executor(s), 0 M of a loop a frame (0.0 ms), 260 frames before, 20 timed, median of 3 [least, most], node v24.24.0
+  places  translated      ms a frame  of 33 ms  ns/instr  interpreted  anew  regions   wasm MB
+     200  by rule      0.16 [0.15, 0.16]    0 %      12.2         0 %     -      202       0.8
+     200  all of it    0.16 [0.15, 0.17]    0 %      12.0         0 %     -      202       0.8
+     200  none of it   0.14 [0.13, 0.14]    0 %      10.7       100 %   0 %        0       0.0
+    4000  by rule    10.46 [10.38, 10.77]   31 %      40.2        92 % 100 %       98       0.5
+    4000  all of it    3.22 [3.12, 3.22]   10 %      12.4         0 %     -     4002      15.6
+    4000  none of it 10.04 [9.83, 10.23]   30 %      38.6       100 %  94 %        0       0.0
+```
+
+From `island.mjs --pieces 8 --places 200,4000 --warm 260 --reps 3, node 24.24.0, 4 cores at 2.3 GHz, nothing else at work, 2027-01-01`. A place is a function of its own called once a frame, each piece of it some eight instructions. The three arms are the rule as it stands, a threshold of two, and no translation. "interpreted" is the share of the places' instructions the interpreter ran, "anew" how much of that it read again, having no record of it any more: an instruction with a record costs about what one translated does here, as V8 keeps code that runs once a frame in its baseline. Give --warm more than the 128 frames a start needs to be hot, or the timed frames are those that translate. A spread of more than a tenth is the machine: run it again.
+
 ### What does a turn of the scheduler cost, and does it grow with the threads a program has made?
 
 [`bench/turn-bench.mjs`](bench/turn-bench.mjs): `node tools/bench/turn-bench.mjs [--root DIR]`
@@ -2080,7 +2110,6 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 ### `translator/`
 
 - [`translator/translator-bench-setup.mjs`](translator/translator-bench-setup.mjs) - Where do translator-bench's QEMU and programs come from? (`node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]`)
-- [`translator/wasm-names.mjs`](translator/wasm-names.mjs) - Whose is a function a CPU profile of Chrome names by its number alone, as 000f386a[84]: which module of ours, and which function of its Rust? (`node tools/translator/wasm-names.mjs [MODULE[INDEX,...]]...`)
 
 ### `bench/`
 
