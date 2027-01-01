@@ -4818,6 +4818,11 @@ test('seeded Direct3D 9 and 8 programs whose textures and buffers come and go ov
 const NAMED_AT = 0x1000;
 const FVF_DARK = FVF.XYZ | FVF.DIFFUSE;
 
+/** Of a program that appends and then draws again (`ringed`): the draws of each, and how often. */
+const APPENDED = 40;
+const REPEATED = 64;
+const TURNS = 3;
+
 /**
  * A program made of a seed whose calls come by the ring, in runs of guest memory as the routines
  * write them: draws from static buffers and from dynamic ones, the same and others after them, with
@@ -4828,7 +4833,7 @@ const FVF_DARK = FVF.XYZ | FVF.DIFFUSE;
  * @param {8 | 9} version @param {number} seed @param {number} entries
  * @returns {(run: ReturnType<typeof runner>) => Promise<void>}
  */
-const ringed = (version, seed, entries)=>async run=>{
+const ringed = (version, seed, entries, rounds = 0)=>async run=>{
     const pick = seeded(seed);
     const nine = version === 9;
     const { device, vertices, indices } = nine ? await device9(run) : await device8(run);
@@ -4862,6 +4867,10 @@ const ringed = (version, seed, entries)=>async run=>{
     }
     const image = await made('image', out=>(nine
         ? device.CreateOffscreenPlainSurface(32, 32, D3DFMT.X8R8G8B8, D3DPOOL.DEFAULT, out)
+        : device.CreateImageSurface(32, 32, D3DFMT.X8R8G8B8, out)));
+    // What the program writes into a target from its own memory.
+    const own = await made('own', out=>(nine
+        ? device.CreateOffscreenPlainSurface(32, 32, D3DFMT.X8R8G8B8, D3DPOOL.SYSTEMMEM, out)
         : device.CreateImageSurface(32, 32, D3DFMT.X8R8G8B8, out)));
     const query = nine ? await made('query', out=>device.CreateQuery(D3DQUERYTYPE.EVENT, out))
         : null;
@@ -5010,6 +5019,19 @@ const ringed = (version, seed, entries)=>async run=>{
         await run.call(`LockRect ${label}`, ()=>surface.LockRect(locked, null, 0x10), [locked]);
         await run.call(`UnlockRect ${label}`, ()=>surface.UnlockRect());
     };
+    /** A target written from the program's memory. @param {any} surface @param {string} label */
+    const updated = async(surface, label)=>{
+        if (nine)
+        {
+            await run.call(`UpdateSurface ${label}`, ()=>device.UpdateSurface(own, null, surface,
+                null));
+            return;
+        }
+        const held = {};
+        await run.call(`CopyRects into ${label}`, ()=>device.CopyRects(own, null, 0, surface, null,
+            held));
+        applyMoves(run, held);
+    };
     /**
      * Of two targets read back, what each has next is known by what was drawn into it alone: by
      * draws passed over, or by one that drew nothing.
@@ -5028,6 +5050,11 @@ const ringed = (version, seed, entries)=>async run=>{
             `${label} both`);
         await look(two, `${label} two drawn`);
         await look(one, `${label} one drawn`);
+        await play([drawInto(one), byVertex, drawInto(two), byVertex, byVertex],
+            `${label} under an update`);
+        await updated(two, label);
+        await look(two, `${label} two updated`);
+        await look(one, `${label} one not updated`);
         await play([drawInto(one), indexed(null), byIndex, ...pick(2) ? [byVertex] : []],
             `${label} none`);
         await look(one, `${label} none drawn`);
@@ -5035,6 +5062,24 @@ const ringed = (version, seed, entries)=>async run=>{
         inOrder = false;
         await look(two, `${label} last`);
     };
+    /** A program that draws what it appends, a draw each, and then the last of it again and again.
+     * @param {string} label */
+    const turned = async label=>{
+        const [buffer] = dynamic;
+        // Through a pointer it kept: a draw sends what it reads alone, and the rest waits.
+        write(buffer, buffer.base, 0, 3 * APPENDED);
+        const bound = { words: record(slot('SetStreamSource'), nine
+            ? [0, named(buffer), 0, STRIDE] : [0, named(buffer), STRIDE]), objects: [buffer] };
+        /** @param {number} k */
+        const drawn = k=>[bound, { words: record(slot('DrawPrimitive'), [4, 3 * k, 1]) }];
+        await play([...Array.from({ length: APPENDED }, (_, k)=>drawn(k)).flat(),
+            ...Array.from({ length: REPEATED }, ()=>drawn(APPENDED - 1)).flat()], label);
+    };
+    for (let turn = 0; turn < rounds; turn++)
+    {
+        await turned(`turn ${turn}`);
+        await run.call(`Present turn ${turn}`, ()=>device.Present(null, null, 0, null));
+    }
     for (let entry = 0; entry < entries; entry++)
     {
         const label = `${entry}`;
@@ -5138,6 +5183,23 @@ test('a ring walked in Rust tells the played side, and the program, what one pla
             assert.ok(sum.taken > 2000 && sum.passed > 300, JSON.stringify(sum));
         }
     });
+
+test('a program that stops appending is passed over again within sixteen draws', async()=>{
+    for (const version of /** @type {const} */ ([9, 8]))
+    {
+        for (const given of [true, false])
+        {
+            let passed = 0;
+            const found = await divergences(version, ringed(version, 1, 0, TURNS), ['ring'],
+                { walked: (/** @type {Int32Array} */ words)=>{
+                    passed += words[2];
+                }, reference: { walks: false } }, 'ring', given);
+            assert.deepEqual(found, [], `Direct3D ${version}:\n${found.join('\n')}`);
+            assert.ok(passed >= TURNS * (REPEATED - 17) && passed <= TURNS * REPEATED,
+                `Direct3D ${version}: ${passed} of ${TURNS * REPEATED} passed over`);
+        }
+    }
+});
 
 /** What a texture on the GPU holds, a level and layer a line, those of zeros left out. @param {any} texture */
 const heldBy = texture=>[...texture.levels ?? texture.blocks ?? []]

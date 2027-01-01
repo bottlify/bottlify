@@ -22,7 +22,8 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 /// The room's head. FIT: the last draw played drew, with the states, the target and what it reads
 /// of a declaration (MASK, a bit a stream) as they are now. TAKEN: records not to be played, PASSED:
-/// the draws of them. OWING: a state is owed, BOUND: a binding. Where the marks, the values, the
+/// the draws of them. OWING: a state is owed, BOUND: the
+/// places a binding is owed at, a bit each in two words. Where the marks, the values, the
 /// places and the table begin, and how many slots have a word. RUN and KEPT: the stamps of an entry
 /// that stands. OBJECTS: of those the run's records name, the next.
 const FIT: u32 = 0;
@@ -39,6 +40,7 @@ const OBJECTS: u32 = 11;
 const BOUND: u32 = 12;
 const TABLE: u32 = 13;
 const PLACES: u32 = 14;
+const BOUND_MORE: u32 = 15;
 const HEAD: u32 = 16;
 
 /// A place a program binds at: OWED, the object's number in the run and 1, or FORMAT for a vertex
@@ -271,6 +273,13 @@ unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> bool {
     true
 }
 
+/// Marks a place as owed.
+#[inline(always)]
+unsafe fn owe(room: u32, place: u32) {
+    let bits = room + if place < 32 { BOUND } else { BOUND_MORE };
+    put(bits, word(bits) | 1 << (place & 31));
+}
+
 /// A binding laid at its place.
 #[inline(always)]
 unsafe fn bind(room: u32, place: u32, pointer: u32, one: u32, two: u32) {
@@ -281,7 +290,7 @@ unsafe fn bind(room: u32, place: u32, pointer: u32, one: u32, two: u32) {
     put(at + POINTER, pointer);
     put(at + BESIDE_1, one);
     put(at + BESIDE_2, two);
-    put(room + BOUND, 1);
+    owe(room, place);
 }
 
 /// Lays what a record binds; false for one that is to be played.
@@ -337,7 +346,7 @@ unsafe fn lay_binding(room: u32, how: u32, of: u32, args: u32, length: u32) -> b
             put(at + OWED_AT, FORMAT_OWED);
             put(at + POINTER, 0);
             put(at + BESIDE_1, format);
-            put(room + BOUND, 1);
+            owe(room, DECLARATION_AT);
             put(room + MASK, 1);
         }
     }

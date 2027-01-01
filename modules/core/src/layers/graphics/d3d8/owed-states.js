@@ -201,15 +201,19 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
      * @param {readonly any[]} objects  what the run's records name
      */
     const settleBound = objects=>{
-        room[ROOM.BOUND] = 0;
-        for (let place = 0; place < PLACE.COUNT; place++)
+        const first = room[ROOM.BOUND];
+        const more = room[ROOM.BOUND_MORE];
+        room[ROOM.BOUND] = room[ROOM.BOUND_MORE] = 0;
+        settlePlaces(objects, 0, first);
+        more !== 0 && settlePlaces(objects, 32, more);
+    };
+    /** @param {readonly any[]} objects @param {number} base @param {number} bits  a place each */
+    const settlePlaces = (objects, base, bits)=>{
+        for (let left = bits; left !== 0; left &= left - 1)
         {
+            const place = base + 31 - Math.clz32(left & -left);
             const at = placesAt + place * PLACE.SIZE;
             const which = room[at + PLACE.OWED];
-            if (which === 0)
-            {
-                continue;
-            }
             room[at + PLACE.OWED] = 0;
             const object = objects[which - 1];
             const one = room[at + PLACE.ONE];
@@ -480,7 +484,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         /** @param {readonly any[]} [objects]  what the run's records name */
         endRun(objects){
             room[ROOM.FIT] = 0;
-            room[ROOM.BOUND] !== 0 && objects && settleBound(objects);
+            (room[ROOM.BOUND] | room[ROOM.BOUND_MORE]) !== 0 && objects && settleBound(objects);
             settleTextures();
             moves = walked.moves?.() ?? -1;
         },
@@ -520,7 +524,8 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
          */
         before(slot, run){
             run.next = room[ROOM.OBJECTS];
-            if (room[ROOM.BOUND] !== 0 && room[ROOM.WORDS + slot] !== HOW.BESIDE)
+            if ((room[ROOM.BOUND] | room[ROOM.BOUND_MORE]) !== 0
+                && room[ROOM.WORDS + slot] !== HOW.BESIDE)
             {
                 settleBound(run.objects);
             }

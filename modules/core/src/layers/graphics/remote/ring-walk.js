@@ -14,7 +14,7 @@ import { WALK_32, WALK_64 } from './walk.bytes.js';
 /** The room's head, by word (`lib.rs`). */
 export const ROOM = Object.freeze({ FIT: 0, TAKEN: 1, PASSED: 2, OWING: 3, MARKS: 4, VALUES: 5,
     SLOTS: 6, TURN: 7, MASK: 8, RUN: 9, KEPT: 10, OBJECTS: 11, BOUND: 12, TABLE: 13, PLACES: 14,
-    WORDS: 16 });
+    BOUND_MORE: 15, WORDS: 16 });
 /** The places a program binds at, and the words of one. */
 export const PLACE = Object.freeze({ STREAMS: 16, INDICES: 16, DECLARATION: 17, VERTEX_SHADER: 18,
     PIXEL_SHADER: 19, TEXTURES: 20, COUNT: 36, OWED: 0, POINTER: 1, ONE: 2, TWO: 3, SIZE: 4,
