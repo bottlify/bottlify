@@ -16,7 +16,8 @@
  *
  * `--bitmap` has the canvas stay the page's and each frame sent to it, as in Safari
  * (`device.shownBy`). Direct3D 7 to 9 is drawn in Rust as by any run; OpenGL in JavaScript, which
- * programs with GLSL still are, and with `--rust` in Rust on the canvas's side (`graphics.rust`).
+ * programs with GLSL still are, and with `--rust` in Rust on the canvas's side (`graphics.rust`),
+ * where the shaders of Direct3D 10 and 11 are then in Rust too.
  *
  * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
  * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them.
