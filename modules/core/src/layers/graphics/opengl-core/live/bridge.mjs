@@ -2021,8 +2021,7 @@ export function createRustRoot(given, module, createDevice, local){
             return textResult(length < 0 ? length : wasm.glsl_string(state, id, kind, source, at));
         };
         /** @param {any} kind */
-        const objectLog =
-            kind=>(/** @type {any} */ id)=>shaderText(id, kind, false);
+        const objectLog = kind=>(/** @type {any} */ id)=>shaderText(id, kind, false);
         /** Keeps what is said of a shader (1) or a program (2) that failed.
          * @param {number} id @param {number} kind @param {number} status */
         const noteLog = (id, kind, status)=>{
@@ -2166,8 +2165,7 @@ export function createRustRoot(given, module, createDevice, local){
             glGetShaderiv: objectQuery(1), glGetProgramiv: objectQuery(2),
             getObjectParameterARB: objectQuery(0),
             getHandleARB: (/** @type {any} */ key)=>wasm.glsl_handle(state, key),
-            glGetShaderSource: (/** @type {any} */ id)=>
-                shaderText(id, 1, true),
+            glGetShaderSource: (/** @type {any} */ id)=>shaderText(id, 1, true),
             glGetShaderInfoLog: objectLog(1), glGetProgramInfoLog: objectLog(2),
             getInfoLogARB: objectLog(0),
             glAttachShader: (/** @type {any} */ id, /** @type {any} */ shader)=>

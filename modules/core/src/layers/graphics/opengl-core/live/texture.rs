@@ -8,7 +8,7 @@
 //! The ninth word ends a binding key, leaving one word per slot for its name.
 use super::*;
 
-pub const NAMES: usize = GROUPS + 8192 * 9;
+pub const NAMES: usize = GROUPS + MAX_GROUPS * GROUP_WORDS;
 const MAX: usize = 8191;
 pub const CUBE: usize = MAX + 1; // independent name-zero cube map
 pub const LINE: usize = CUBE + 1; // independent name-zero 1D texture
@@ -971,9 +971,10 @@ pub(super) fn sampling(old: u32, key: u32, x: f64) -> Option<u32> {
 // has just one BC1 format: its transparent fourth colour is opaque black in
 // RGB DXT1. Restore that alpha before applying the texture's own swizzle.
 // Zero keeps the identity path free of any extra shader code.
-pub(super) fn sample_key(s: &State, unit: usize, cube: bool, compares: bool) -> u32 {
-    let id = s[unit_at(unit) + cube as usize] as usize;
-    if id > CUBE { return 0; }
+// `slot` is the binding of the unit (`binding`): of 2D, a cube or 1D.
+pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) -> u32 {
+    let (id, cube) = (s[binding(unit, slot)] as usize, slot == 1);
+    if id > LINE { return 0; }
     // The detail page follows the named texture into its share group.
     let (channels, base) = if word(s, page(id)) == 0 {
         (INITIAL.swizzle, 0)
@@ -1004,7 +1005,7 @@ pub(super) fn sample_key(s: &State, unit: usize, cube: bool, compares: bool) -> 
         };
         key |= (code as u32) << (3 * i);
     }
-    let compared = depth && compares && sampler::comparison(s, unit, id) != 0;
+    let compared = depth && compares && sampler::comparison(s, unit, id, false) != 0;
     (key + 1) | if depth { DEPTH_KEY } else { 0 } | if compared { COMPARE_KEY } else { 0 }
 }
 /// Of a unit's key: its texture is bound as a depth, which no filter takes.
@@ -1466,6 +1467,21 @@ pub unsafe fn line_level(s: &State, id: usize, level: u32) -> [u32; 4] {
     [u32::from(width & 0x7fff), u32::from(fmt != 0), fmt as u32, (width >> 15) as u32]
 }
 
+/// Of a 1D texture whose levels are images apart (`physical`): whether it is whole, and whether
+/// more of them than the base are to be read. None for any other.
+pub unsafe fn line_levels(s: &State, id: usize) -> Option<(bool, bool)> {
+    if !line(s, id) || encoder::immutable(s, id) != 0 { return None; }
+    let [_, _, base, max] = read(s, id).levels.map(|one| one as u32);
+    let [width, _, format, _] = line_level(s, id, base);
+    let more = sampler_flags(s, id) & 4 != 0 && width > 1 && max > base;
+    let last = if more { max.min(base + width.max(1).ilog2()) } else { base };
+    let whole = width != 0 && (base..=last).all(|k| {
+        let [w, _, fmt, _] = line_level(s, id, k);
+        fmt == format && w == (width >> (k - base)).max(1)
+    });
+    Some((whole, more))
+}
+
 pub unsafe fn release_lines(s: &State, id: usize) {
     if word(s, page(id)) == 0 { return; }
     let levels = &mut (*detail(s, id)).lines;
@@ -1587,10 +1603,17 @@ pub(super) fn depth_format(fmt: u32) -> bool {
 }
 
 // How a depth is compared as it is sampled: GL_NEVER is 1 and GL_ALWAYS 8, and nought not at all.
-pub(super) fn comparison(s: &State, id: usize) -> u32 {
-    if word(s, page(id)) == 0 { return 0; }
+// 1 never to 8 always, 0 where its mode is off: `always` asks for the function even then.
+pub(super) fn comparison(s: &State, id: usize, always: bool) -> u32 {
+    if word(s, page(id)) == 0 { return if always { LESS_EQUAL } else { 0 }; }
     let d = unsafe { &*detail(s, id) };
-    if d.compare_mode == 0 { 0 } else { d.compare_func as u32 - 0x1ff }
+    if d.compare_mode == 0 && !always { 0 } else { d.compare_func as u32 - 0x1ff }
+}
+const LESS_EQUAL: u32 = 4;
+
+pub(super) fn holds_depth(s: &State, id: usize) -> bool {
+    let base = if word(s, page(id)) == 0 { 0. } else { unsafe { (*detail(s, id)).levels[2] } };
+    depth_format(unsafe { encoder::image_level(s, id, 0, base as u32).2 })
 }
 
 pub(super) fn depth_mode(s: &State, id: usize) -> u32 {

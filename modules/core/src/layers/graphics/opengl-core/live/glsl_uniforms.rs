@@ -116,8 +116,9 @@ impl Executable {
             }
             layout.texts[k] = Some(text);
         }
-        if samplers.len() > SLOTS {
-            return Err(format!("it reads {} textures, more than {SLOTS}", samplers.len()));
+        if samplers.len() > shader::TEXTURES {
+            return Err(format!("it reads {} textures, more than {}", samplers.len(),
+                shader::TEXTURES));
         }
         for (storage, block) in blocks {
             let all = if storage { &self.linked.storage_blocks } else { &self.linked.blocks };
@@ -157,10 +158,10 @@ impl Executable {
         for &k in &text.samplers {
             let one = &self.linked.samplers[k];
             let texture = &one.texture;
-            let known = matches!(texture.dim, Dim::D2 | Dim::Cube)
+            let known = matches!(texture.dim, Dim::D1 | Dim::D2 | Dim::Cube)
                 && !texture.array
                 && !texture.ms
-                && !texture.shadow
+                && (!texture.shadow || texture.dim == Dim::D2)
                 && texture.sampled == Base::Float;
             if !known {
                 let name = &self.linked.uniforms[one.uniform].base;
@@ -172,14 +173,11 @@ impl Executable {
     }
 }
 
-/// The textures a pipeline binds.
-const SLOTS: usize = 8;
-
 /// 64 KB, what every device binds, less the renderer's vec4s.
 const UNIFORM_WORDS: u32 = 16384 - 4 * 128;
 
 /// A thing of the program's that is not drawn, as the journal says it.
-pub(super) fn lose(what: &str) {
+pub fn lose(what: &str) {
     unsafe { emit(96, what.as_ptr().cast(), what.len() as u32, 0) };
 }
 

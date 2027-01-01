@@ -150,8 +150,12 @@ function stateCases(){
             'texture2DProj(plane, vec3(at, 2.0))',
             'textureCube(cube, vec3(at, 0.5))', 'texture2DLod(plane, at, 0.0)',
             'texture2D(plane, at) + textureCube(cube, vec3(0.5, at))',
+            'texture1D(line, at.x)', 'texture1DProj(line, vec2(at.y, 2.0))',
+            'shadow2D(depth, vec3(at, 0.5))', 'shadow2D(depth, vec3(at, at.x))',
+            'shadow2DProj(depth, vec4(at, 0.6, 2.0)) * texture2D(plane, at)',
         ].map(value=>one(value, PLAIN_VERTEX, `#extension GL_ARB_shader_texture_lod : enable
             uniform sampler2D plane; uniform samplerCube cube;
+            uniform sampler2DShadow depth; uniform sampler1D line;
             void main() { vec2 at = gl_TexCoord[0].xy; gl_FragColor = ${value}; }`)),
         one('the fixed vertices', null, `void main() { gl_FragColor = vec4(fract(gl_Color.rgb
             + gl_TexCoord[0].stp + gl_TexCoord[1].stp), 1.0); }`),

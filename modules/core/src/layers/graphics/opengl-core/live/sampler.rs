@@ -12,8 +12,10 @@ const BOUND: usize = texture::VOLUME_END;
 const TABLE: usize = BOUND + 16;
 const CAPACITY: usize = TABLE + 1;
 const COUNT: usize = TABLE + 2;
-const OUTPUT: usize = TABLE + 3;
-const KEYS: usize = OUTPUT + 8 * 4;
+const KEYS: usize = TABLE + 3;
+/// Four words of each texture of the group being made, past the names of the textures.
+const OUTPUT: usize = texture::NAMES + texture::CUBE;
+const _: () = assert!(OUTPUT + shader::TEXTURES * 4 <= REVISIONS);
 pub(super) const END: usize = KEYS + 64 * 5;
 const LIMIT: usize = 16384;
 const KEYS_GL: [u32; 10] = [
@@ -239,13 +241,16 @@ pub extern "C" fn sampled_state() -> usize {
 // The image revision includes its base level and range. Intern the override
 // alongside it. A collision evicts an entry but never aliases bindings.
 // `texture::comparison`, of the sampler object where the unit has one.
-pub(super) fn comparison(s: &State, unit: usize, id: usize) -> u32 {
+pub(super) fn comparison(s: &State, unit: usize, id: usize, always: bool) -> u32 {
     let name = bound(s, unit);
-    if name == 0 { return texture::comparison(s, id); }
+    if name == 0 { return texture::comparison(s, id, always); }
     let p = unsafe { &*object(s, name as usize).unwrap() };
-    if p.values[7] == 0. { 0 } else { p.values[8] as u32 - 0x1ff }
+    if p.values[7] == 0. && !always { 0 } else { p.values[8] as u32 - 0x1ff }
 }
-pub unsafe fn revision(s: &mut State, physical: usize, logical: usize, id: usize) -> u32 {
+// `shadow`: read by a shadow sampler of GLSL (`shader::shadow`).
+pub unsafe fn revision(
+    s: &mut State, physical: usize, logical: usize, id: usize, shadow: bool,
+) -> u32 {
     let revision = texture::word(s, texture::revision(id));
     let name = bound(s, logical);
     let [mut min, mut max, base, last] = texture::levels(s, id);
@@ -266,8 +271,10 @@ pub unsafe fn revision(s: &mut State, physical: usize, logical: usize, id: usize
     };
     let at = OUTPUT + 4 * physical;
     s[at] = flags;
-    let compared = comparison(s, logical, id);
-    s[at + 1] = base as u32 | compared << 8;
+    let compared = comparison(s, logical, id, shadow);
+    // A level of a 1D texture is an image of its own, its base the one that is bound.
+    let base = if texture::line_levels(s, id).is_some() { 0 } else { base as u32 };
+    s[at + 1] = base | compared << 8;
     s[at + 2] = least.to_bits();
     s[at + 3] = most.to_bits();
     if name == 0 && compared == 0 {

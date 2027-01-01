@@ -24,11 +24,12 @@ import { createDevice } from '/src/layers/graphics/opengl-core/live/device.mjs';
 const SIDE = 16;
 /**
  * The unit each type of sampler reads, one of its own: two types on one are no program to draw.
- * The first two have a texture.
+ * The first four have a texture.
  *
  * @type {Map<number, number>}
  */
-const UNITS = new Map([[GL.SAMPLER_2D, 1], [GL.SAMPLER_CUBE, 2]]);
+const UNITS = new Map([[GL.SAMPLER_2D, 1], [GL.SAMPLER_CUBE, 2],
+    [GL.SAMPLER_2D_SHADOW, 3], [GL.SAMPLER_1D, 4]]);
 /** @param {number} type */
 const unitOf = type=>{
     const { size } = UNITS;
@@ -143,7 +144,7 @@ function setUp({ gl, texels: given, store }){
     gl.attach({ width: SIDE, height: SIDE, doubleBuffered: true, depthBits: 24 });
     const random = randomOf(7);
     const texels = (/** @type {number} */ n)=>Uint8Array.from({ length: n }, ()=>random() * 256);
-    const names = gl.glGenTextures(2);
+    const names = gl.glGenTextures(4);
     gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_2D));
     gl.glBindTexture(GL.TEXTURE_2D, names[0]);
     gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
@@ -157,6 +158,16 @@ function setUp({ gl, texels: given, store }){
         gl.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL.RGBA, 2, 2, 0, GL.RGBA,
             GL.UNSIGNED_BYTE, given(texels(16)));
     }
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_2D_SHADOW));
+    gl.glBindTexture(GL.TEXTURE_2D, names[2]);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.DEPTH_COMPONENT, 4, 4, 0, GL.DEPTH_COMPONENT,
+        GL.UNSIGNED_INT, given(texels(64)));
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_1D));
+    gl.glBindTexture(GL.TEXTURE_1D, names[3]);
+    gl.glTexParameteri(GL.TEXTURE_1D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    gl.glTexImage1D(GL.TEXTURE_1D, 0, GL.RGBA, 8, 0, GL.RGBA, GL.UNSIGNED_BYTE, given(texels(32)));
     gl.glActiveTextureARB(GL.TEXTURE0);
     const floats = Float32Array.from({ length: 1024 }, ()=>random() * 2 - 0.5);
     const [buffer] = gl.glGenBuffersARB(1);

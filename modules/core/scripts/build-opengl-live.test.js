@@ -68,7 +68,7 @@ function linkArb({ state, wasm, memory }, slots, vertex, fragment){
     return size > 0 ? linkedText(memory, slots, size) : null;
 }
 const linkedText = (memory, slots, size)=>{
-    const text = new Uint32Array(memory.buffer, slots, 652)[650];
+    const text = new Uint32Array(memory.buffer, slots, 660)[658];
     return new TextDecoder().decode(new Uint8Array(memory.buffer, text, size).slice());
 };
 
@@ -113,7 +113,7 @@ function context(heap = false){
     const params = layout + 65536;
     const indices = params + 8388608;
     const input = new Uint32Array(memory.buffer, data, 16384);
-    const vectors = new Uint32Array(memory.buffer, layout + (640+8)*4, 1);
+    const vectors = new Uint32Array(memory.buffer, layout + 656*4, 1);
     vectors[0] = 9;
     wasm.init(state, 640, 480);
     wasm.targets(state, params, indices);
@@ -804,11 +804,11 @@ test('Rust links fixed and ARB stages and rejects an unknown instruction', ()=>{
     const c = context(true);
     const { memory, play } = c;
     const at = 20 << 20;
-    const slots = new Uint32Array(memory.buffer, at, 652);
+    const slots = new Uint32Array(memory.buffer, at, 660);
     play(record('glBindBuffer', 0x8892, 1), record('glVertexPointer', 3, 0x1406, 12, 0),
         record('glEnableClientState', 0x8074), triangle);
     assert.ok(linkArb(c, at, '', ''));
-    assert.equal(slots[648], 6);
+    assert.equal(slots[656], 6);
     const text = linkArb(c, at, '!!ARBvp1.0\nOPTION ARB_position_invariant; MOV result.color,'
         + ' vertex.color; END',
     '!!ARBfp1.0\nTEMP a; TEX a, fragment.texcoord[0], texture[1], 2D;'
@@ -6790,6 +6790,40 @@ function glslProgram(gl, vs, fs){
     assert.equal(gl.glGetError(), 0);
     return id;
 }
+
+test('a shader reads a 1D texture by its base level, and its smaller ones are said', async t=>{
+    const { gl, lost, fake } = await glslPair(t);
+    fake.device.createSampler = descriptor=>({ descriptor });
+    const program = glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}',
+        'uniform sampler1D line;void main(){gl_FragColor=texture1D(line,0.5);}');
+    gl.glUseProgram(program);
+    gl.glBindTexture(GL.TEXTURE_1D, gl.glGenTextures(1)[0]);
+    const level = (n, width)=>gl.glTexImage1D(GL.TEXTURE_1D, n, GL.RGBA, width, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    /** What a draw binds of its texture: how wide. */
+    const bound = ()=>{
+        gl.glBegin(GL.TRIANGLES);
+        for (const [x, y] of [[0, 0], [1, 0], [0, 1]]) gl.glVertex2f(x, y);
+        gl.glEnd();
+        gl.glFinish();
+        assert.equal(gl.glGetError(), 0);
+        return fake.of('createBindGroup').at(-1).descriptor.entries[1].resource
+            .texture.descriptor.size[0];
+    };
+    level(0, 8);
+    assert.equal(bound(), 1, 'its filter wants the levels it has not: black');
+    assert.deepEqual(lost, []);
+    for (const [n, width] of [[1, 4], [2, 2], [3, 1]]) level(n, width);
+    assert.equal(bound(), 8);
+    assert.deepEqual([...new Set(lost)],
+        ['a one-dimensional texture is read by its base level alone']);
+    lost.length = 0;
+    gl.glTexParameteri(GL.TEXTURE_1D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    assert.equal(bound(), 8);
+    gl.glTexParameteri(GL.TEXTURE_1D, 0x813c, 1);
+    assert.equal(bound(), 4, 'from another base level, the image of that one');
+    assert.deepEqual(lost, []);
+});
 
 const positionVS = 'attribute vec4 pos; void main(){ gl_Position=pos; }';
 

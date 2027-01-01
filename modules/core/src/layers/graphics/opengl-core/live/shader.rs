@@ -20,7 +20,7 @@ struct Shader<'a> {
     /// What the uniforms start with where a program of GLSL has its own: the structure's head.
     head: String,
     /// The sampler of a program of GLSL each texture slot is, where it is one's.
-    names: [Option<usize>; 8],
+    names: [Option<usize>; TEXTURES],
     line: u32,
     fp_fog: Option<u32>,
 }
@@ -50,6 +50,22 @@ include!("glsl_wgsl.rs");
 
 // Of a sampled unit's word: what samples it takes a comparison, where the texture asks for one.
 pub(super) const COMPARES: u32 = 128;
+/// The unit is said in the word, be it 0: a sampler of GLSL's.
+pub(super) const NAMED: u32 = 64;
+
+/// A shadow sampler of GLSL's.
+pub(super) fn shadow(word: u32) -> bool {
+    word & (NAMED | COMPARES) == NAMED | COMPARES
+}
+
+/// What a pipeline is made for of the texture at a unit, which a slot's word says above 8 bits.
+pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
+    if shadow(word) {
+        // It compares whatever the texture's mode is, as GL leaves that open.
+        return texture::COMPARE_KEY;
+    }
+    texture::sample_key(s, unit, (word & 3) as usize - 1, word & COMPARES != 0)
+}
 
 fn index(name: &str, prefix: &str, max: usize) -> Option<usize> {
     let n: usize = name.strip_prefix(prefix)?.strip_suffix(']')?.parse().ok()?;
@@ -137,25 +153,25 @@ impl Shader<'_> {
     // A unit a depth may be compared in as it is read: whether it is now.
     fn shadow(&mut self, k: usize, logical: usize) -> Option<bool> {
         self.unit(k, logical, false, COMPARES)?;
-        Some(self.slots[640 + k] >> 8 & texture::COMPARE_KEY != 0)
+        Some(self.slots[TEXTURES_AT + k] >> 8 & texture::COMPARE_KEY != 0)
     }
     fn unit(&mut self, k: usize, logical: usize, cube: bool, compares: u32) -> Option<()> {
         let kind = if cube { 2 } else { 1 };
-        let was = self.slots[640 + k];
+        let was = self.slots[TEXTURES_AT + k];
         let taken = was != 0 && was & (3 | COMPARES) != kind | compares;
         if taken || self.names[k].is_some() {
             return None;
         }
-        let key = texture::sample_key(self.state, logical, cube, compares != 0);
+        let key = key(self.state, logical, kind | compares);
         let high = if logical >= 8 { (logical as u32) << 2 } else { 0 };
-        self.slots[640 + k] = kind | high | compares | (key << 8);
+        self.slots[TEXTURES_AT + k] = kind | high | compares | (key << 8);
         if key != 0 {
             add!(self, "channels", k, "(");
         }
         Some(())
     }
     fn sampled(&mut self, k: usize) -> Option<()> {
-        if self.slots[640 + k] >> 8 != 0 {
+        if self.slots[TEXTURES_AT + k] >> 8 != 0 {
             add!(self, ")");
         }
         Some(())
@@ -1273,9 +1289,9 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             add!(self, &*head, "a:array<vec4f,", self.count,
                 ">}\n@group(0) @binding(0) var<uniform> u:Draw;\n");
         }
-        for k in 0..8 {
-            let kind = self.slots[640 + k] & 3;
-            let compared = self.slots[640 + k] >> 8 & texture::COMPARE_KEY != 0;
+        for k in 0..TEXTURES {
+            let kind = self.slots[TEXTURES_AT + k] & 3;
+            let compared = self.slots[TEXTURES_AT + k] >> 8 & texture::COMPARE_KEY != 0;
             if kind != 0 {
                 let (own, texture, sampler, name) = match self.names[k] {
                     Some(name) => (true, "glt", "gls", name),
@@ -1298,7 +1314,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                     name,
                     if compared { ":sampler_comparison;\n" } else { ":sampler;\n" }
                 );
-                let key = (self.slots[640 + k] >> 8)
+                let key = (self.slots[TEXTURES_AT + k] >> 8)
                     & !(texture::DEPTH_KEY | texture::COMPARE_KEY);
                 if key != 0 && !own {
                     let source = ["c.r", "c.g", "c.b", "c.a", "0.", "1."];
@@ -1311,7 +1327,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 }
             }
         }
-        self.slots[648] = self.count as u32;
+        self.slots[COUNT_AT] = self.count as u32;
         Some(())
     }
 }
@@ -1337,10 +1353,16 @@ unsafe fn clean(at: u32, len: u32) -> Option<String> {
     String::from_utf8(text).ok()
 }
 
-// What a pipeline's draws gather: 128 slots of five words, the slots of eight textures, the vec4s
+// What a pipeline's draws gather: 128 slots of five words, a word of each texture bound, the vec4s
 // of these and those of a program of GLSL before them. After it, for the adapter: where the text
 // is, and the text itself for `link_over`.
-pub const SLOT_WORDS: usize = 652;
+pub const TEXTURES_AT: usize = 128 * 5;
+/// The textures a pipeline binds: all a stage may read by GL_MAX_TEXTURE_IMAGE_UNITS.
+pub const TEXTURES: usize = 16;
+pub const COUNT_AT: usize = TEXTURES_AT + TEXTURES;
+pub const LEAD_AT: usize = COUNT_AT + 1;
+const TEXT_AT: usize = LEAD_AT + 1;
+const SLOT_WORDS: usize = TEXT_AT + 2;
 
 /// The text of the state's pipeline, `slots` filled for its draws: its length, or an error below.
 #[no_mangle]
@@ -1354,7 +1376,7 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
         count: 0,
         uniforms: "u[",
         head: String::new(),
-        names: [None; 8],
+        names: [None; TEXTURES],
         line: 2,
         fp_fog: None,
     };
@@ -1367,9 +1389,9 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
     }
     let Shader { slots, code, .. } = w;
     let size = code.len() as i32;
-    slots[649] = glsl::lead(&*state);
-    slots[650] = code.as_ptr() as u32;
-    slots[651] = Box::into_raw(Box::new(code)) as u32;
+    slots[LEAD_AT] = glsl::lead(&*state);
+    slots[TEXT_AT] = code.as_ptr() as u32;
+    slots[TEXT_AT + 1] = Box::into_raw(Box::new(code)) as u32;
     size
 }
 

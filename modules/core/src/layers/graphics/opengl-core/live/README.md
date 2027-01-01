@@ -94,8 +94,8 @@ The remote mode retains the original transport and game-thread query model.
 
   A program's text is written at its first draw, in the stack the adapter gives for that
   (`bridge.mjs` `deep`). What a program asks that is not drawn is a loss that says why: a texture
-  that is no 2D or cube one of floats (so no comparison, 1D, 3D, array, rectangle, integer, buffer or
-  multisample one), more than eight of them, an image, an atomic counter, a storage block that is
+  that is no 1D, 2D or cube one of floats nor a compared 2D depth (so no 3D, array, rectangle,
+  integer, buffer or multisample one), the smaller levels of a 1D one, more than sixteen of them, an image, an atomic counter, a storage block that is
   written or ends where its buffer does, uniforms past 64 KB. Geometry and tessellation shaders are
   not made. `npm run cdp:language` holds the pixels to the JavaScript's.
 * `bridge.mjs` forwards ring records and normalises direct calls, including calls made

@@ -14,9 +14,6 @@ use crate::shader_language::types::{Base, Dim, Type};
 use crate::shader_language::versions::Stage;
 use crate::shader_language::wgsl::{passed, Passed, StageText};
 
-/// Of a slot's word: the unit it names stands in it, whatever the slot.
-const NAMED: u32 = 0x40;
-
 struct Language<'a> {
     exe: &'a Executable,
     vertex: Option<StageText>,
@@ -108,22 +105,28 @@ impl<'a> Shader<'a> {
         let mut swizzles = Vec::new();
         for &sampler in used {
             let unit = exe.unit(sampler);
-            let cube = exe.linked.samplers[sampler].texture.dim == Dim::Cube;
-            let key = texture::sample_key(self.state, unit, cube, false);
-            let word = (1 + cube as u32) | (unit as u32) << 2 | NAMED | key << 8;
+            let texture = &exe.linked.samplers[sampler].texture;
+            let kind = match texture.dim {
+                Dim::Cube => 2,
+                Dim::D1 => 3,
+                _ => 1,
+            };
+            let compares = if texture.shadow { COMPARES } else { 0 };
+            let word = kind | (unit as u32) << 2 | NAMED | compares;
+            let key = key(self.state, unit, word);
             let name = Some(sampler);
             let slot = match self.names.iter().position(|one| *one == name) {
                 Some(slot) => slot,
                 None => {
-                    let free = |k: &usize| self.slots[640 + k] == 0;
+                    let free = |k: &usize| self.slots[TEXTURES_AT + k] == 0;
                     // A fragment stage of the renderer's own has its units from the first slot up.
                     let shared = !exe.has(Stage::Fragment);
-                    if shared { (0..8).rev().find(free) } else { (0..8).find(free) }?
+                    if shared { (0..TEXTURES).rev().find(free) } else { (0..TEXTURES).find(free) }?
                 }
             };
             self.names[slot] = name;
-            self.slots[640 + slot] = word;
-            let channels = key & !texture::DEPTH_KEY;
+            self.slots[TEXTURES_AT + slot] = word | key << 8;
+            let channels = key & !(texture::DEPTH_KEY | texture::COMPARE_KEY);
             if channels != 0 {
                 let lane = |i: u32| b"rgba01"[((channels - 1) >> (3 * i) & 7) as usize];
                 swizzles.push((sampler, [lane(0), lane(1), lane(2), lane(3)]));

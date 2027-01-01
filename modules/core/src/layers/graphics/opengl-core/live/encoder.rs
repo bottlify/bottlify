@@ -394,6 +394,7 @@ pub(super) unsafe fn complete(s: &State, id: usize, cube: bool) -> bool {
     let plan = s[buffer::PLAN] as *const Encoder;
     if plan.is_null() { return true; }
     if id > texture::LINE { return false; }
+    if let Some((whole, _)) = texture::line_levels(s, id) { return whole; }
     let image = *image_slot(s, plan, id);
     if image.levels == 0 || image.cube != cube || (cube && image.w != image.h) {
         return false;

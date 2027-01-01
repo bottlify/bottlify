@@ -37,7 +37,7 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
-const SLOT_WORDS = 652;
+const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [640, 656, 660];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
 const DEPTH_KEY = 1 << 21;
@@ -907,11 +907,13 @@ export function createDevice(services, s, f, wasm, holder){
             throw new Error('Rust shader link ' + s[60] + '/' + s[61] + ' failed at ' + size);
         }
         const words = new Uint32Array(run.memory.buffer, slot, SLOT_WORDS);
-        const code = utf8.decode(new Uint8Array(run.memory.buffer, words[650], size).slice());
-        wasm.link_over(words[651]);
-        const sampled = [...words.subarray(640, 648)].map((encoded, unit)=>({ unit, encoded,
-            target: (encoded & 3) === 2 ? 'CUBE' : '2D' })).filter(({ encoded })=>encoded);
-        return { code, textures: sampled, bytes: (words[648] + words[649])*16 };
+        const [count, lead, text, owner] = words.subarray(COUNT_AT);
+        const code = utf8.decode(new Uint8Array(run.memory.buffer, text, size).slice());
+        wasm.link_over(owner);
+        const sampled = [...words.subarray(TEXTURES_AT, COUNT_AT)]
+            .map((encoded, unit)=>({ unit, encoded, target: (encoded & 3) === 2 ? 'CUBE' : '2D' }))
+            .filter(({ encoded })=>encoded);
+        return { code, textures: sampled, bytes: (count + lead)*16 };
     }
     /** @type {any} */
     let pixelLayout;
