@@ -43,11 +43,48 @@ in order, by one thread: they fit a readback or a query, not a frame.
 2. **Room for a game.** 4,096 objects for all devices, and 512 KB of shaders and declarations, both fixed.
    Call of Duty 4's count is not measured; a program past either is refused. The rooms have to grow.
 3. **One count of references.** The crate keeps its own. The guest's AddRef and Release count in words of
-   the guest's (`createCountCells`). Two owners would part: it has to count in those words.
+   the guest's (`createCountCells`). Two owners would part: it has to count in those words, and
+   [can](#one-count-of-references).
 4. **Storage as we have it.** One window of the program's memory, and a buffer's spares in one piece with it.
    Ours lie apart and a page may be closed or away. It takes no page fault and pins nothing.
 5. **What it says itself it has not**: COM, windows, modes, pacing, cursors, readbacks. They stay in the
    seam and the glue, as calls with an answer.
+
+## One count of references
+
+Status: by reading the routines and the crate, 2027-01-01; the program below is the test it is to pass.
+
+**It can be one.** The count stays where the program's AddRef and Release move it, a word of guest memory
+(`createCountCells`). The crate keeps its address in the object's row and no number of its own. What the
+device holds (bound, recorded, in a state block) stays the crate's own word, `HELD`.
+
+Why nothing is missed, for an object with no owner: the routines (`COUNT_CODE`, `bridge/internal/vtable.js`)
+go to the host at a count of 0 and at the last Release, and so does a getter of what is bound
+(`boundGetterCode`). So another thread's guest code may move the count, but only the host takes it to zero
+or from it. The crate asks nothing else of it: whether it is zero, as a binding goes or a Release comes.
+
+**But it has to move the word too, not only read it.** An object the device owns, a back buffer or its depth
+surface, crosses zero in the guest, and the routine then moves the device's word with it. The first
+reference to any object takes one on the device as well. So the crate moves the device's word by
+compare and exchange, as the routines do, and never by a store.
+
+| the program | count | `HELD` | the device's count | made by |
+| --- | --- | --- | --- | --- |
+| CreateTexture | 1 | 0 | 2 | the host |
+| AddRef, Release | 2, 1 | 0 | 2 | the guest |
+| SetTexture, a record of the ring | 1 | 1 once the run is read | 2 | the crate |
+| Release, answers 0 | 0 | 1 | 1 | the host, the run read first: it lives |
+| GetTexture, the same pointer | 1 | 1 | 2 | the host, as the count was 0 |
+| Release, answers 0 | 0 | 1 | 1 | the host |
+| SetTexture of none | 0 | 0 | 1 | the crate: it ends here, and the pointer leaves the table |
+
+**An end has a third condition** once the graphics thread reads the ring: it may still have to read a record
+that names the object. So the row and its storage are given back when the count is zero, `HELD` is zero and
+`READ` is past the last record that named it. Until then the pointer is not another's.
+
+The pages with the counts are held in the RAM (`placedRun`), as a ring's are: 512 objects a page. What would
+refute it: a crossing of zero in the guest for an object with no owner, or a count the host stores rather
+than exchanges. Both are to be looked for by the gate, with a second executor taking references meanwhile.
 
 ## The table by pointer
 
