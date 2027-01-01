@@ -40,7 +40,7 @@
  *                                  [--profile-load]  (the window ends as the load does)
  *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
- *                                  [--allocations] [--watch-left]
+ *                                  [--allocations] [--watch-left] [--fault-report JSON]
  *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
  *                                  [--resident-memory MB]
  *                                  [--gpu-trace FROM,TO]
@@ -69,6 +69,7 @@ import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { describeDraws, drawsOf } from '../lib/draw-repeats.mjs';
+import { MARK as FAULT_REPORT } from '../lib/fault-report.mjs';
 import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
@@ -454,6 +455,9 @@ function parse(argv){
         machineMemory: number('--machine-memory', 0),
         // Writes into memory given back said, by whose it was (`watchLeft`): a hunt's.
         watchLeft: argv.includes('--watch-left'),
+        // Who holds the memory a fault is over, as JSON of what is asked (`fault-report.mjs`).
+        faultReport: argv.includes('--fault-report')
+            ? JSON.parse(argv[argv.indexOf('--fault-report') + 1]) : null,
         // MiB of each space of the run's cache in memory at most (`cache.hotMost`), as JSON.
         cacheHot: argv.includes('--cache-hot')
             ? JSON.parse(argv[argv.indexOf('--cache-hot') + 1]) : null,
@@ -2937,6 +2941,8 @@ export async function game(options){
         extra: [
             ...options.compactGl ? [{ prefix: '/compact/', root: compactDir }] : [],
             ...options.directGl ? [{ prefix: '/rust-gl/', root: TOOL_ROOT }] : [],
+            ...options.faultReport ? [{ prefix: '/fault-report/', root: join(TOOL_ROOT, '..', 'lib') }]
+                : [],
             { prefix: '/bundle/', root: directory },
             { prefix: '/entry/', root: entryDirectory },
             ...(options.disc ? [{ prefix: '/disc/', root: dirname(options.disc) }] : []),
@@ -2956,6 +2962,9 @@ export async function game(options){
             : [],
         ...options.stretch ? [{ path: STRETCH_PATH, file: options.stretch.file }] : []],
     });
+    const win32Config = options.faultReport ? { ...options.win32Config, faultWatch: {
+        module: `http://127.0.0.1:${server.port}/fault-report/fault-report.mjs`,
+        asked: options.faultReport } } : options.win32Config;
     const pageUrl = `http://127.0.0.1:${server.port}/sandbox/test/page/game/index.html`
         + (options.worker ? '?worker=1' : '');
     function requestForPage(){
@@ -3009,9 +3018,9 @@ export async function game(options){
             steamTickets: Object.fromEntries(Object.entries(tickets)
                 .map(([app, ticket])=>[app, Buffer.from(ticket).toString('base64')])),
             win32: options.steamAccount
-                ? { ...options.win32Config, steam: { ...options.steamAccount,
+                ? { ...win32Config, steam: { ...options.steamAccount,
                     ...steamAppOf(manifest) ? { appId: steamAppOf(manifest) } : {} } }
-                : options.win32Config,
+                : win32Config,
             screen: options.screen,
             quantum: options.quantum,
             cores: options.stretch ? 1 : options.executors,
@@ -3178,13 +3187,23 @@ export async function game(options){
                     ((Date.now() - openedAt) / 1000).toFixed(1)} s: ${text}`);
             });
         }
-        if (options.watchLeft)
+        if (options.faultReport)
+        {
+            cdp.on('Runtime.consoleAPICalled', (/** @type {any} */ params)=>{
+                const text = String(params.args?.[0]?.value ?? '');
+                text.startsWith(FAULT_REPORT) && console.log(text);
+            });
+        }
+        if (options.watchLeft || options.faultReport)
         {
             // Said on the console of whichever thread found it, a worker's of a worker too.
             cdp.on('Target.attachedToTarget', (/** @type {any} */ params)=>{
                 params.targetInfo?.type === 'worker'
                     && cdp?.send('Runtime.enable', {}, params.sessionId).catch(()=>{});
             });
+        }
+        if (options.watchLeft)
+        {
             cdp.on('Runtime.consoleAPICalled', (/** @type {any} */ params)=>{
                 const text = String(params.args?.[0]?.value ?? '');
                 if (/was written after it was given back/.test(text))

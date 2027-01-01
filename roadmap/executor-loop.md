@@ -1,6 +1,7 @@
 # An executor's loop, whole in Rust
 
-Status: plan, no code. 2027-01-01. For the kernel and the translator together; agreed by neither yet.
+Status: plan, no code. 2027-01-01. The kernel's side wrote it, the translator's answered; it waits for
+the owner's word.
 What is not measured is marked so.
 
 **What it is.** A slice, its end by a wait or by its budget, the choice of a thread, the change to it,
@@ -35,12 +36,54 @@ All the scheduler decides by is in words, and nothing of it in JavaScript beside
 object reads the word. Today one thread writes them. From the fourth part each executor does, under one
 lock of the head (Cellar's owned lock), held for a choice and never across a slice, a sleep or a call.
 
+## What a change of threads has beside the saved block
+
+Every register, flags, x87, vectors and the thread block's base are in it. Not in it:
+
+| What | Where it goes |
+| --- | --- |
+| the processor is in `hlt` | a word of `Turn`; a parked call and a `hlt` are told apart by it |
+| where the thread goes on, its stack and its answer | written into the saved block by who wakes it (agreed) |
+| a call parked in its stub goes back through the stub's `ret`, two reads and a write of the program's stack | the translator's, in `switch_to`: the kernel's module reads no memory of the program's |
+| the processor `cpuid` names, by the thread's mask | a word of `Turn` |
+| the stack's two ends, looked at for an overflow | two words of the thread's row; outside them is an exit with a name |
+| routines no slice ends inside | the table of them in words; the slice goes on to the routine's end |
+
+No debug register is kept by the cpu layer or by cork. What a slice is asked of the process's memory (the
+run whole or not, its end, the switches, code written by another executor) is four words looked at
+before each slice, and is no thread's.
+
+**A thread whose code an executor never ran is taken with nothing asked.** Cork keeps nothing by
+thread: code with no translation there is interpreted, as at a first run. So the fourth part may take
+any thread. What it costs is that code is translated on each executor it runs on, as now.
+
+**Two modules.** The regions call the trap's function of cork's module, which asks `trap_waits`; the
+kernel's is made first and imported, by the order of [wasm-to-wasm.md](wasm-to-wasm.md).
+
 ## What still goes to JavaScript
 
-Each is an exit with a name, counted in the report: a call that is not one of these waits; a fault; a
-frame's bytes on their way; a turn of the event loop, by which translations land; a timer whose handler
-is JavaScript (sound, windows); a routine queued to a thread (APC); a debugger; a thread's first slice
-and its end. With nobody ready the slices are closed and the thread sleeps by its bell.
+Each is an exit with a name, counted in the report. With nobody ready the slices are closed and the
+thread sleeps by its bell.
+
+| Exit | How often | Whose, and can it go |
+| --- | --- | --- |
+| a call that is not one of these waits | Call of Duty 4's second executor: 146 thousand in a run; what they are is **not measured**. Doom 3 in play, one executor: some 350 a second | the layers'; each goes as its function does |
+| a turn of the event loop, by which translations, messages of the link and the browser's land | every 4 ms of work, 250 a second an executor, whether anything came or not | translator: who posts to the thread writes a word first, and the turn is taken where the word says so. In steady play few should be left, an expectation |
+| a start found hot, a batch to form or to publish | with new code alone; in steady play none | translator: the list of starts goes to Rust, publishing stays |
+| the section of the frames left, so that another thread may put a frame out | must be within some ms: a loop that never leaves it holds every other executor's wait for room | translator, by Cellar's crate; until then an exit by the clock |
+| counts of hot starts halved | once in 2^26 instructions interpreted | translator: a loop over bytes |
+| the memory grew, a word of the four above changed, code was written by another | rare; a page with code and data beside it is an exception | stays |
+| a fault, a closed or held page, a frame's bytes on their way | rare in play | stays |
+| an instruction the interpreter leaves (a port, `cpuid`, `rdtsc`) | `rdtsc` may be thousands a second in a protected program: **not measured** | `rdtsc` goes; the rest stay |
+| a timer whose handler is JavaScript, an APC, a debugger, a thread's first slice and its end | **not measured** | stays |
+
+Doom 3's figure is a difference of two runs, of 40 and 100 s (183,522 and 162,722 calls; 260,513 and 94,202
+turns, 2,770 a second), the same tree, a 4-core VM with no card. Turns there end by their length: such a turn
+is a slice, a choice and no exit at all. Crysis: **not measured**, asked of the stand with its island.
+
+**Where the loop cannot run yet**, and the key cannot be on: a 64-bit process of two blocks of code (an image
+past 4 GiB), a run partly in its file whose stack is read untested, a memory64, a slice timed or traced.
+The first two are work of this plan; a timed slice keeps the host's loop, as a tool's.
 
 There is no second way in JavaScript. What is not written yet stops the program and says its name, and
 `cpu.loop: 'rust'` stays off until the list of those is empty; then the old way goes in one change.
@@ -52,7 +95,8 @@ There is no second way in JavaScript. What is not written yet stops the program 
    and what is done, the same to the letter; that is the reference.
 2. **Waits whole**: `Sleep` and a wait for one object, their time and their wake (`trap_waits`), the
    answer and the stack put into the saved block.
-3. **The loop on the process's own thread.**
+3. **The loop on the process's own thread.** Before it, of the translator's: the word for the event loop, the
+   section left from wasm, two blocks of code, the run partly in its file.
 4. **The loop on the others**: each takes its next itself. By the same rules, asked for one executor.
 
 **The gate of all**: seeded random schedules, the old order against the new, the same decision at every
@@ -66,9 +110,15 @@ schedule says who comes first, and real threads race for the lock beside it.
 - Translator: `emit-rust/run_slice.rs` and the loop beside it, `cork-host.js`, `executor.worker.js`.
 - A change of a struct both read is one commit with both sides' tests.
 
-## Open, for the translator
+## Open
 
-- What of a change of threads is not in the saved block: the thread block's base, the stack's window,
-  debug registers, what `watchStack` looks at.
-- One module or two: a call between modules is 3 ns, so it is who builds it that decides.
-- Whether an executor may take a thread whose code it never ran without JavaScript being asked.
+- **A call that runs the program's code and waits in it** (a window's procedure, a callback of a sort): the
+  call's own JavaScript lies on the stack below. The loop runs at depth 0 alone; what such a wait does
+  now, it does then. Whether a game waits so often is not measured.
+- **The wasm stack.** A call from within a region keeps the region, `run_slice` and the loop on the stack till
+  it is answered, as a region alone is now. A thread that is to wait leaves the region first, with its
+  registers in the block: no thread's frames stay below another's.
+- **`run_slice` on another executor** is the same module over the same words and is opened by the same
+  `openSlices`; its gates run it on the process's own thread alone. That it is right beside a second
+  executor's stores into code is to be held by a gate before the fourth part.
+- **A sleep with the slices open** is never: a section held asleep keeps frames from every other executor.

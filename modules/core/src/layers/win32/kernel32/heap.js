@@ -340,6 +340,15 @@ export const GUARD_PAGES = Symbol('guard pages');
  * makes it the process's own, read-write, as on Windows (`decisions.md` A248).
  */
 export const IMAGE_MAPPED = Symbol('image mapped');
+/** What lies at an address, as VirtualQuery answers, for a watch of faults (`faultWatch`). */
+export const REGION = Symbol('region');
+/**
+ * @param {null} _out @param {number} base @param {number} allocation @param {number} _initial
+ * @param {number} size @param {number} state @param {number} protect @param {number} type
+ */
+const regionTold = (_out, base, allocation, _initial, size, state, protect, type)=>
+    // cold: a diagnostic's
+    ({ base, allocation, size, state, protect, type });
 /**
  * NtFreeVirtualMemory's MEM_RELEASE of whole pages inside one allocation:
  * the pages go and what is left either side is an allocation of its own,
@@ -5170,6 +5179,8 @@ export function createHeapFunctions(host){
         [PROCESS_ALLOCATE]: (size, flags = 0)=>Number.isSafeInteger(size) && size >= 0
             ? allocateBlock(processHeap, flags, size, 'processHeapAllocate') : 0,
         [GLOBAL_MEMORY]: globals,
+        /** @param {number} address */
+        [REGION]: address=>(address >= spaceTop() ? null : regionAnswer(address, regionTold, null)),
         [IMAGE_MAPPED]: imageMapped,
         [RELEASE_PART]: releasePart,
         [GUARD_PAGES]: {
