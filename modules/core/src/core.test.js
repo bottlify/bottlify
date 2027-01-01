@@ -110,6 +110,19 @@ test('a layer whose table wants what is not in memory says so, the others are wh
     const [, told] = core.diagnostics(null, true);
     assert.deepEqual([told.metrics, told.issues], [{ held: 5, windows: 2 },
         [`pipes: not read: ${wants.message}`, `locks: not read: ${wants.message}`]]);
+    // A page a full disk never gave back is as little there.
+    const lost = Object.assign(new Error('no page at 0x1000'), { code: 'GUEST_ACCESS',
+        inPage: 0xc0000185 });
+    modules[1].diagnostics = ()=>/** @type {any} */ ({ name: 'b', status: 'ready', metrics: {
+        held: 5, get heap(){
+            throw lost;
+        } } });
+    assert.deepEqual([core.diagnostics()[1].metrics, core.diagnostics()[1].issues],
+        [{ held: 5 }, [`heap: not read: ${lost.message}`]]);
+    modules[1].diagnostics = ()=>{
+        throw Object.assign(new Error('no page at 0x0'), { code: 'GUEST_ACCESS' });
+    };
+    assert.throws(()=>core.diagnostics(), /no page/, 'an address of ours that is none');
     modules[1].diagnostics = ()=>{
         throw new TypeError('a mistake of ours');
     };
