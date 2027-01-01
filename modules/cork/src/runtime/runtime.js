@@ -1016,6 +1016,8 @@ export function createRuntimeBy(emitter, env){
         },
         codeRoom: ()=>settings.codeRoom,
         workMs: ()=>rt.workMs(),
+        /** Whether something it waits for comes by a turn of the event loop (`forming.js`). */
+        awaitsTurn: ()=>rt.awaitsTurn(),
         slicePaced(){
             rt.metCode?.slice();
             return rt.regionPace?.wanted() === true;
