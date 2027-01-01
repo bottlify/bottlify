@@ -1310,12 +1310,64 @@ mod lists {
     // An ordinary command stream always contains guest addresses.
     pub(super) fn playing(s: &State) -> bool { s[DEPTH] != 0 }
 
+    /// A call of a list's that is the core's own: an image of layers, and its texels as they were.
+    const VOLUME: u32 = 1100;
+
+    /// Keeps the image of such a call in the list being made, in the program's own format and with
+    /// no room between its rows; false where none is. `args` as `texture::listed_volume` reads them.
+    pub unsafe fn save_volume(s: &mut State, args: [u32; 11], pixels: u32) -> bool {
+        if s[INDEX] == 0 || playing(s) { return false; }
+        let [_, t, _, _, _, _, w, h, d, format, ty] = args;
+        // What the call has wrong it is refused for when the list is called.
+        let (source, rows, stride) = buffer::pixels::volume_upload(s, w, h, d, t == 0x8c18, format, ty, pixels)
+            .unwrap_or_default();
+        let row = if source == 0 { 0 } else { rows.bytes_of(w, format, ty) };
+        let Some(bytes) = h.checked_mul(d).and_then(|n| n.checked_mul(row)).filter(|&n| n < 1 << 30) else {
+            fail(s, 0x505);
+            return true;
+        };
+        let start = s[PENDING + 1] as usize;
+        let len = 12 + bytes.div_ceil(4) as usize;
+        let (from_store, origin) = (s[buffer::pixels::UNPACK] != 0, s[FAR]);
+        let Some(words) = extend(&mut s[PENDING..PENDING + 3], len + 3) else { fail(s, 0x505); return true; };
+        let packet = &mut words[start..];
+        packet[..3].copy_from_slice(&[VOLUME, 0, len as u32]);
+        packet[3..14].copy_from_slice(&args);
+        packet[14] = if row == 0 { 0 } else { 1 + rows.swap as u32 };
+        let payload = packet[3..].as_ptr();
+        let to = payload.add(12) as u32;
+        for k in 0..if row == 0 { 0 } else { h * d } {
+            let from = source + k / h * stride + k % h * rows.stride;
+            if from_store { core::ptr::copy_nonoverlapping(from as *const u8, (to + k * row) as *mut u8, row as usize); }
+            else { read_guest(origin, from, row, to + k * row); }
+        }
+        if s[MODE] == 0x1301 {
+            s[DEPTH] += 1;
+            run(s, VOLUME, 0, core::slice::from_raw_parts(payload, len));
+            s[DEPTH] -= 1;
+        }
+        true
+    }
+
+    /// Says of a call that a list should have and has not: it is done as it is made, and only then.
+    pub fn not_kept(s: &State, name: &str) {
+        if s[INDEX] != 0 && !playing(s) {
+            glsl::lose(&alloc::format!("{name} in a display list is done at once, and not again when the list is called"));
+        }
+    }
+
     unsafe fn save_image(s: &mut State, op: u32, p: &[u32]) -> Result<bool, u32> {
         let compressed = matches!(op, 1001 | 1021);
         let update = matches!(op, 1008 | 1021);
         let n = if op == 1001 { 8 } else { 9 };
         let target = p[0];
-        if !update && matches!(target, 0x8064 | 0x851b | 0x84f7) {
+        if target == 0x8c18 {
+            let args = if update { [1, target, p[1], p[2], 0, p[3], p[4], 1, p[5], p[6], p[7]] }
+                else { [0, target, p[1], p[2], p[5], 0, p[3], 1, p[4], p[6], p[7]] };
+            save_volume(s, args, p[8]);
+            return Ok(true);
+        }
+        if !update && matches!(target, 0x8064 | 0x851b | 0x84f7 | 0x8c19) {
             // Proxy queries execute now, without reading any image.
             return Ok(false);
         }
@@ -1406,6 +1458,12 @@ mod lists {
     // Only array draw packets in a compiled list use this internal payload.
     // The wire format of glDrawArrays and glDrawElements remains unchanged.
     unsafe fn run(s: &mut State, op: u32, mode: u32, p: &[u32]) -> bool {
+        if op == VOLUME {
+            s[framebuffer::IMAGE_HERE] = p[11];
+            texture::listed_volume(s, p, if p[11] == 0 { 0 } else { p[12..].as_ptr() as u32 });
+            s[framebuffer::IMAGE_HERE] = 0;
+            return true;
+        }
         if matches!(op, 1000 | 1001 | 1008 | 1021) {
             let n = if op == 1001 { 8 } else { 9 };
             let mut args = [0; 9];

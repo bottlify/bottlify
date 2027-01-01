@@ -14465,6 +14465,73 @@ test('a 1D array is given by calls of two dimensions, its height its layers, in 
     assert.deepEqual(answers[2], answers[0], 'worker');
 });
 
+test('a list keeps the images of a 1D array and a volume with their texels, and a call it cannot'
+    + ' keep is said', async t=>{
+    const from = 0x2000, to = 0x3000;
+    const rows = TEX.TEXTURE_1D_ARRAY, solid = GL.TEXTURE_3D;
+    const answers = [];
+    const lost = [];
+    const clients = await libraries(t, undefined, [], {
+        divergence: (_, detail)=>lost.push(detail) });
+    for (const { call, bytes, fake } of clients)
+    {
+        const said = [];
+        const say = (/** @type {string} */ what, /** @type {any[]} */ ...more)=>
+            said.push([what, call('glGetError'), ...more]);
+        const held = async(/** @type {string} */ what, /** @type {number} */ target)=>{
+            bytes.fill(0xcc, to, to + 128);
+            await call('glGetTexImage', target, 0, GL.RGBA, GL.UNSIGNED_BYTE, to);
+            say(what, ...bytes.subarray(to, to + 100));
+        };
+        call('glBindTexture', rows, 5);
+        call('glBindTexture', solid, 6);
+        // There already, as the JavaScript looks at what a part is given to as the list is made.
+        call('glTexImage2D', rows, 0, GL.RGBA8, 3, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+        call('glTexImage3D', solid, 0, GL.RGBA8, 3, 2, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+        for (const [name, mode] of [[7, GL.COMPILE], [8, GL.COMPILE_AND_EXECUTE]])
+        {
+            bytes.set(Array.from({ length: 256 }, (_, k)=>k * name & 255), from);
+            call('glPixelStorei', GL.UNPACK_ROW_LENGTH, 4);
+            call('glPixelStorei', GL.UNPACK_SKIP_ROWS, 1);
+            call('glNewList', name, mode);
+            call('glTexImage2D', rows, 0, GL.RGBA8, 3, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            call('glTexSubImage2D', rows, 0, 1, 1, 2, 1, GL.RGBA, GL.UNSIGNED_BYTE, from + 7);
+            call('glTexImage3D', solid, 0, GL.RGBA8, 3, 2, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            call('glTexSubImage3D', solid, 0, 1, 0, 1, 2, 2, 1, GL.RGB, GL.UNSIGNED_BYTE, from);
+            call('glEndList');
+            say(`list ${name}`);
+            // What the list has is its own: neither the memory's nor how it was read.
+            bytes.fill(0x55, from, from + 256);
+            call('glPixelStorei', GL.UNPACK_ROW_LENGTH, 0);
+            call('glPixelStorei', GL.UNPACK_SKIP_ROWS, 0);
+            if (mode === GL.COMPILE)
+            {
+                call('glCallList', name);
+                say('called');
+            }
+            await held('rows', rows);
+            await held('solid', solid);
+        }
+        call('glTexImage3D', solid, 0, GL.RGBA8, 1, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        call('glCallList', 8);
+        say('called again');
+        await held('solid', solid);
+        answers.push(said);
+        fake && assert.deepEqual(fake.errors, []);
+        if (fake)
+        {
+            lost.length = 0;
+            call('glNewList', 9, GL.COMPILE);
+            call('glDrawBuffers', 1, from);
+            call('glEndList');
+            await call('glFinish');
+            assert.match(lost.join(), /glDrawBuffers in a display list is done at once/);
+        }
+    }
+    assert.deepEqual(answers[1], answers[0], 'direct');
+    assert.deepEqual(answers[2], answers[0], 'worker');
+});
+
 for (const [what, target, deep] of [['a volume', GL.TEXTURE_3D, true],
     ['a line', GL.TEXTURE_1D, false]])
 {
