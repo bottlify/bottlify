@@ -25,10 +25,8 @@ const TEXTURES = 16;
 
 /** @param {import('./glsl-types.js').SamplerType} type @returns {string | null} */
 function leftOfSampler({ dim, array, shadow }){
-    return dim === 'Buffer' ? 'a buffer texture'
-        : array && dim === '1D' ? 'an array of 1D textures'
-            : shadow && (array || dim === 'Cube' || dim === '1D')
-                ? 'a comparison in a texture that is not a 2D one' : null;
+    return shadow && (array || dim === 'Cube' || dim === '1D')
+        ? 'a comparison in a texture that is not a 2D one' : null;
 }
 
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
