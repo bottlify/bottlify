@@ -28,6 +28,7 @@ const FIXED = /^(fragmentMain|diffuse|(post_)?(shade|constant))/;
 
 /** A copy of a descriptor its caller fills again, the GPU's objects in it the same.
  * @param {any} value @returns {any} */
+// cold: in a diagnostics build, as a pipeline is made.
 const copied = value=>(Array.isArray(value) ? value.map(copied)
     : value && Object.getPrototypeOf(value) === Object.prototype
         ? Object.fromEntries(Object.entries(value).map(([name, one])=>[name, copied(one)]))
@@ -60,6 +61,7 @@ export function divideDraws(device){
         return makeLater(descriptor).then((/** @type {any} */ made)=>keep(made, kept));
     };
     /** The pipeline with one colour for its pixels. @param {any} one  what is kept of it */
+    // cold: once a pipeline.
     const flatOf = one=>{
         if (!one.flat)
         {
