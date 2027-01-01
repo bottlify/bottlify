@@ -88,7 +88,7 @@ for (const clip of [false, true])
             for (const stage of [d.vertex, d.fragment])
             {
                 const text=code(stage);
-                assert.equal(/fn combineMany/.test(text), many);
+                assert.equal(/fn combineMany/.test(text), many && stage === d.fragment);
                 assert.equal(/readState:/.test(text), many);
                 assert.equal(/clip0/.test(text), clip);
             }

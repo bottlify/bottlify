@@ -19,6 +19,7 @@ mod declarations;
 mod fixed;
 mod legacy;
 mod process;
+mod reached;
 mod regions;
 mod stages;
 mod targets;
@@ -131,7 +132,7 @@ macro_rules! fixed_pair {
         )
     };
 }
-const SHADER: &[u8] = concat!(
+pub const SHADER: &str = concat!(
     include_str!("srgb.wgsl"),
     include_str!("fog.wgsl"),
     include_str!("fixed.wgsl"),
@@ -147,8 +148,7 @@ const SHADER: &[u8] = concat!(
     fixed_pair!("Volume", "Shadow", "volumeFirst", "shadowSecond"),
     fixed_pair!("Volume", "Cube", "volumeFirst", "cubeSecond"),
     fixed_pair!("Volume", "Volume", "volumeFirst", "volumeSecond"),
-)
-.as_bytes();
+);
 const WORDS: usize = 512 * 1024;
 const MAX_INPUT: usize = WORDS / 2;
 const MAX_OPS: usize = 4096;
@@ -2537,14 +2537,6 @@ static mut WORD_ARENA: [u32; WORDS] = [0; WORDS];
 // Zeros are a valid Op: any other value would lie in the module file 4,096 times, 2.2 MB of it.
 static mut COMMANDS: MaybeUninit<[Op; MAX_OPS]> = MaybeUninit::zeroed();
 static mut DEVICE: State = State::new(0, 0);
-#[no_mangle]
-pub extern "C" fn shader() -> *const u8 {
-    SHADER.as_ptr()
-}
-#[no_mangle]
-pub extern "C" fn shader_size() -> usize {
-    SHADER.len()
-}
 #[no_mangle]
 pub extern "C" fn input() -> *mut u32 {
     addr_of_mut!(WORD_ARENA).cast()

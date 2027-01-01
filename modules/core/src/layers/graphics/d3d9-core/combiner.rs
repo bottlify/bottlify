@@ -7,7 +7,6 @@
 // What the fixed stages do to a pixel, as the text of the shader that does it. Decided by numbers
 // in one shader for all, every pixel of every draw paid for each operation there is.
 use crate::translate::Text;
-use crate::INVALID;
 use core::fmt::{self, Write};
 use core::ptr::{addr_of, addr_of_mut};
 
@@ -157,7 +156,7 @@ fn operation(t: &mut Text, into: &str, word: u32, read: u32) -> fmt::Result {
     t.write_str(");}\n")
 }
 
-fn text(t: &mut Text, shape: &Shape) -> fmt::Result {
+pub fn text(t: &mut Text, shape: &Shape) -> fmt::Result {
     writeln!(t, "const kOutput={}u;const kFlags={}u;const kFog={}u;const kAlphaFunc={}u;",
         shape.output, shape.flags, shape.fog, shape.alpha_func)?;
     t.write_str("const kReads=array<vec4u,8>(")?;
@@ -193,18 +192,12 @@ let tint=unpack4x8unorm(g.stage.w).bgra;
     t.write_str("return current;\n}\n")
 }
 
-// The text that goes with the fixed stages' for a shape, 0 for none: a length in `wgsl`.
-#[no_mangle]
-pub unsafe extern "C" fn compile_stages(number: u32) -> i32 {
-    let all = &*addr_of!(SHAPES);
-    let shape = if number == 0 {
-        Shape::NONE
-    } else if let Some((_, shape)) = all.held.iter().find(|one| one.0 == number) {
-        *shape
-    } else {
-        return INVALID;
-    };
-    crate::translate::written(|t| text(t, &shape))
+// The shape of a number, 0 for none's.
+pub unsafe fn shape(number: u32) -> Option<Shape> {
+    if number == 0 {
+        return Some(Shape::NONE);
+    }
+    (*addr_of!(SHAPES)).held.iter().find(|one| one.0 == number).map(|one| one.1)
 }
 
 // A stage's operation with the arguments it reads alone, or equal shaders differ in the rest.

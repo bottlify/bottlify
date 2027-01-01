@@ -1972,23 +1972,34 @@ fn typed_chain(t: &mut Text, count: u32, kinds: u32, raw: u32) -> fmt::Result {
 ")
 }
 
+// The fixed stages' text an entry of theirs reaches, its name in `token_input` and `bytes` long:
+// with a chain of them for `level` 1, and with more than two reads for 2, which `reads` types as
+// the draw's `second_stage` does where they are not all of two dimensions. In `wgsl`: how long.
 #[no_mangle]
-pub unsafe extern "C" fn compile_chain(flags: u32) -> i32 {
-    let count = flags & 15;
-    let kinds = (flags >> 5) & 0xffff;
-    let raw = flags >> 21;
-    if !(1..=8).contains(&count) || kinds == 0 || kinds >> (2 * count) != 0 || raw >> count != 0
-        || (0..count).any(|i| raw & (1 << i) != 0 && (kinds >> (2 * i)) & 3 != 3)
+pub unsafe extern "C" fn compile_fixed(level: u32, reads: u32, shape: u32, bytes: usize) -> i32 {
+    let (count, kinds, raw) = (reads & 15, reads >> 5 & 0xffff, reads >> 21);
+    let name = core::slice::from_raw_parts(addr_of!(INPUT).cast::<u8>(), bytes.min(64));
+    let (Ok(entry), Some(shape)) = (core::str::from_utf8(name), crate::combiner::shape(shape)) else {
+        return crate::INVALID;
+    };
+    if kinds | raw != 0 && (!(1..=8).contains(&count) || kinds >> (2 * count) != 0 || raw >> count != 0
+        || (0..count).any(|i| raw & (1 << i) != 0 && (kinds >> (2 * i)) & 3 != 3))
     {
         return crate::INVALID;
     }
-    written(|t| typed_chain(t, count, kinds, raw))
-}
-// What `write` writes, in `wgsl`: how long, or FULL.
-pub unsafe fn written(write: impl FnOnce(&mut Text) -> fmt::Result) -> i32 {
-    let mut t = Text { data: &mut *addr_of_mut!(OUTPUT), len: 0 };
-    match write(&mut t) {
-        Ok(()) => t.len as i32,
+    // All of it is put together in one half, and what is reached goes to the other.
+    let (data, whole) = (*addr_of_mut!(OUTPUT)).split_at_mut(BYTES / 2);
+    let mut all = Text { data: whole, len: 0 };
+    let mut out = Text { data, len: 0 };
+    let made = crate::reached::sections(&mut all, crate::SHADER, level)
+        .and_then(|()| if kinds == 0 { Ok(()) } else { typed_chain(&mut all, count, kinds, raw) })
+        .and_then(|()| crate::combiner::text(&mut all, &shape))
+        .and_then(|()| {
+            let whole = core::str::from_utf8(&all.data[..all.len]).map_err(|_| fmt::Error)?;
+            crate::reached::write(&mut out, whole, entry)
+        });
+    match made {
+        Ok(()) => out.len as i32,
         Err(_) => crate::FULL,
     }
 }

@@ -145,17 +145,8 @@ export function createProbeSync(device, compiledModule, width, height,
     const objectStart = core.objects();
     const objectCapacity = core.object_capacity();
     let list = new Uint32Array(core.memory.buffer, objectStart, objectCapacity);
-    // Keep the variable-length combiner loop out of ordinary shader modules.
-    // Software drivers can spend seconds compiling even a never-taken branch.
-    const manyFixed = { code: utf8.decode(
-        new Uint8Array(core.memory.buffer, core.shader(), core.shader_size())) };
-    // Additional texture reads introduce extra varyings and uniforms. Compile
-    // them only for the 3..8-read pipeline, even on long register-only chains.
-    const chainedFixed =
-        { code: manyFixed.code.replaceAll(/^\/\/ @many\n.*?^\/\/ @end-many\n/gms, '') };
-    const fixedCode =
-        chainedFixed.code.replaceAll(/^\/\/ @long-chain\n.*?^\/\/ @end-chain\n/gms, '');
-    const plainFixed = { code: fixedCode };
+    /** The fixed stages among the shaders a draw's pipelines are kept by. */
+    const ownStages = {};
     core.lazy_buffers(Number(Boolean(options.readBuffer)));
     const newColor = ()=>device.createTexture({ label: 'target', format: 'bgra8unorm',
         size: [width, height], usage: DRAWN_AND_COPIED | TextureUsage.TEXTURE_BINDING });
@@ -676,7 +667,7 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {any} variantInfo @param {any} sampled @param {any} targets @param {number} at
      */
     function pipeline(key, stride, vs, ps, variantInfo, sampled, targets, at){
-        const cache = vs || ps ? cacheFor(vs ?? plainFixed, ps ?? plainFixed) : pipelines;
+        const cache = vs || ps ? cacheFor(vs ?? ownStages, ps ?? ownStages) : pipelines;
         const stencil = state[at + 56] && hasStencil(targets.z) ? state[at + 50] : 0;
         const stencilReadMask = stencil ? state[at + 51] : 0;
         const stencilWriteMask = stencil ? state[at + 52] : 0;
@@ -854,20 +845,20 @@ export function createProbeSync(device, compiledModule, width, height,
         const outputs = ps?.outputs ?? 1;
         const flat = (key & 0x10000000) !== 0;
         const clip = (key & 0x20000000) !== 0;
-        const extended = many ? manyProgram(state[at + 110])
-            : key & 0x40000000 ? chainedFixed : plainFixed;
+        const level = many ? 2 : Number((key & 0x40000000) !== 0);
+        const entry = which || (ps ? 'ps_main' : !vs ? 'shade'
+            : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
         // In the pipeline, never by the shader: one that writes depth has the GPU test it late. A
         // bias of less than a step of the format is one step, not none.
         const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
         const steps = clamp ? clampSteps : Math.max(1, Math.round(Math.abs(bias) * all));
         const counted = bias && Math.sign(bias) * steps;
         const began = performance.now();
-        const pixels = nativeShader(ps ?? shadedBy(extended, state[at + 112]), flat, clip, tested);
-        const entry = which || (ps ? 'ps_main' : !vs ? 'shade'
-            : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
+        const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
+            state[at + 112]), flat, clip, tested);
         const built = device.createRenderPipeline({
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
-            vertex: { module: nativeShader(vs ?? shadedBy(extended, 0), flat, clip),
+            vertex: { module: nativeShader(vs ?? fixedText(entryPoint, level), flat, clip),
                 entryPoint, buffers, constants: variantInfo?.order },
             primitive: { topology: (key >> 2 & 3) === 3 ? 'point-list' : topology[key & 3],
                 stripIndexFormat: format[key >> 2 & 3],
@@ -1491,27 +1482,6 @@ export function createProbeSync(device, compiledModule, width, height,
         drawState.begin(pass);
     }
     const manyStages = new Map();
-    const manyPrograms = new Map();
-    /** @param {number} flags */
-    function manyProgram(flags){
-        // The same WGSL serves fixed and programmable vertex processing.
-        const key = flags & ~16;
-        if (key < 32)
-        {
-            return manyFixed;
-        }
-        let program = manyPrograms.get(key);
-        if (!program)
-        {
-            program = { code: manyFixed.code + coreText(core.compile_chain(key)) };
-            if (manyPrograms.size === capacityLimit)
-            {
-                manyPrograms.delete(manyPrograms.keys().next().value);
-            }
-            manyPrograms.set(key, program);
-        }
-        return program;
-    }
     /** @param {any} flags */
     function manyStage(flags){
         let which = manyStages.get(flags);
@@ -1950,13 +1920,25 @@ export function createProbeSync(device, compiledModule, width, height,
     // Resolve the portable user-plane path only on clipped pipeline misses.
     // A disabled draw keeps the compact constant ABI and no extra varyings.
     let clipLibrary;
-    /** What the core wrote. @param {number} size */
-    const coreText = size=>utf8.decode(
-        new Uint8Array(core.memory.buffer, core.wgsl(), checked(size)));
-    /** The fixed stages as a draw has them. @param {any} fixed @param {number} shape */
-    const shadedBy = (fixed, shape)=>(fixed.shaded ??= new Map()).get(shape)
-        ?? fixed.shaded.set(shape, { code: fixed.code + coreText(core.compile_stages(shape)) })
-            .get(shape);
+    const fixedTexts = new Map();
+    /**
+     * What an entry of the fixed stages reaches of their text.
+     *
+     * @param {string} entry @param {number} level  0, a chain of them 1, more than two reads 2
+     * @param {number} [reads]  their kinds @param {number} [shape]  what the stages do
+     */
+    function fixedText(entry, level, reads = 0, shape = 0){
+        const key = [entry, level, reads, shape].join();
+        if (!fixedTexts.has(key))
+        {
+            const { written: bytes } = new TextEncoder().encodeInto(entry,
+                new Uint8Array(core.memory.buffer, core.token_input(), 64));
+            const size = checked(core.compile_fixed(level, reads, shape, bytes));
+            fixedTexts.set(key, { code: utf8.decode(
+                new Uint8Array(core.memory.buffer, core.wgsl(), size)) });
+        }
+        return fixedTexts.get(key);
+    }
     /**
      * A source with the lines marked for a use it has, kept beside it.
      *
@@ -1992,7 +1974,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
             shader.late = ['discard', 'frag_depth'].filter(word=>said.includes(word)).join(' ');
             stats.shaderCreates++;
-            if (native.size === capacityLimit)
+            if (native.size === (options.modules ?? 1024))
             {
                 native.delete(native.keys().next().value);
                 stats.moduleEvictions++;
