@@ -6,6 +6,7 @@
 
 import { placeCompiled } from '../../../system/guest-code.js';
 import { struct } from '../../../system/layout.js';
+import { DSBSTATUS_LOOPING, DSBSTATUS_PLAYING } from './buffers.js';
 import { COMPILED } from './inguest.calls.js';
 
 /** Places a lock's range is kept in, and the words of each: who has it, offset, length. */
@@ -14,20 +15,25 @@ const PLACE_WORDS = 3;
 
 /**
  * The row a sound buffer has in the program's memory, for its interface's own guest code to
- * answer from (`inguest.js`). The host writes the cursors, `TURN` odd while it does: a thread
- * that finds it odd, or changed as it read, asks the host. The guest counts in `ASKED`, and a
- * row nobody asks for is let be. `STATE` is the one lock out in the guest, with the place its range
- * is in, or says that the locks are the host's. A place unlocked holds the state its lock had,
- * until the host copies the range to the device and frees it.
+ * answer from (`inguest.js`). The host writes what it says, `TURN` odd while it does: a thread
+ * that finds it odd, or changed as it read, asks the host. The guest counts what it answered, the
+ * cursors in `ASKED` and the status in `POLLED`, and a row nobody asks for is let be. `STATE` is
+ * the one lock out in the guest, with the place its range is in, or says that the locks are the
+ * host's. A place unlocked holds the state its lock had, until the host copies the range to the
+ * device and frees it.
  */
 export const ROW = struct([['TURN', 'u32'], ['ANSWERS', 'u32'], ['ASKED', 'u32'], ['AT', 'u32'],
     ['PLAY', 'u32'], ['WRITE', 'u32'], ['FLOOR', 'u32'], ['CARRIED', 'u32'], ['CEILING', 'u32'],
     ['RATE', 'u32'], ['BYTES', 'u32'], ['FRAME', 'u32'], ['ADDRESS', 'u32'],
-    ['ADDRESS_HIGH', 'u32'], ['STATE', 'u32'], ['PLACES', 'u32', PLACES * PLACE_WORDS]]).at(4);
+    ['ADDRESS_HIGH', 'u32'], ['STATE', 'u32'], ['PLACES', 'u32', PLACES * PLACE_WORDS],
+    ['STATUS', 'u32'], ['POLLED', 'u32']]).at(4);
 
-/** What `ANSWERS` says the row answers: the cursors, and Lock and Unlock. */
+/** What `ANSWERS` says the row answers: the cursors, Lock and Unlock, and the status - one that
+ * only a call changes, or one the device ends, which holds as long as the cursors do. */
 const CURSORS = 1;
 const LOCKS = 2;
+const STEADY = 4;
+const LIVE = 8;
 /** `STATE`'s low bits, its lock's place, and the count of locks above them (`inguest.js`). */
 const KIND = 7;
 const FREE = 0;
@@ -50,12 +56,12 @@ const MOST_FRAMES = 1_000_000;
 /**
  * @typedef {{ guest: import('../../../system/port.js').Port, bits: 32 | 64,
  *     locksInGuest?: (buffer: any) => boolean,
+ *     statusOf?: (buffer: any) => number,
  *     currentThread?: () => any,
  *     ticksPerMs?: number, now: () => number, allocate: (bytes: number) => number,
  *     free?: (at: number) => void, allocateCode?: (bytes: number) => number,
  *     compareExchangeU32?: (at: number, expected: number, value: number) => number }} RowsHost
- *     `ticksPerMs`: counts a millisecond of the counter the guest reads itself, the clock a
- *     buffer's line says its time by (`cursorLine`); without it every call is the host's
+ *     `ticksPerMs`: of the counter the guest reads, a buffer's line's clock too (`cursorLine`)
  */
 
 /** @param {RowsHost} host */
@@ -66,17 +72,17 @@ export function createBufferRows(host){
     /**
      * Each buffer's row, the pumps since it was read, and how often it was by then.
      *
-     * @type {Map<any, { at: number, idle: number, asked: number }>}
+     * @type {Map<any, { at: number, idle: number, asked: number, polled: number }>}
      */
     const rows = new Map();
     /**
-     * Calls the guest answered, and those of the three that reached the host by what the row
+     * Calls the guest answered, and those of the four that reached the host by what the row
      * could not answer: `off`, a buffer that notifies or has effects; `asleep`, a row let be;
      * `offStack`, a pointer the guest does not write through; `stale`, no pump for 10 ms;
      * `arguments`, a flag or a range of the host's; `locked`, a lock of the host's or a second
      * one; `other`, a write met in the middle, a range unlocked that is not the one out.
      */
-    const counts = { cursors: 0, unlocks: 0, off: 0, asleep: 0, offStack: 0, stale: 0,
+    const counts = { cursors: 0, statuses: 0, unlocks: 0, off: 0, asleep: 0, offStack: 0, stale: 0,
         arguments: 0, locked: 0, other: 0 };
 
     /** @param {number} address */
@@ -90,19 +96,26 @@ export function createBufferRows(host){
      * Why the guest left a call to the host, looked at in the guest's own order.
      *
      * @param {{ at: number, idle: number }} row @param {string} name @param {number[]} args
-     * @returns {Exclude<keyof typeof counts, 'cursors' | 'unlocks'>}
+     * @returns {Exclude<keyof typeof counts, 'cursors' | 'statuses' | 'unlocks'>}
      */
     const whyHere = ({ at, idle }, name, args)=>{
-        const cursors = name === 'GetCurrentPosition';
-        if ((guest.u32(at + ROW.ANSWERS) & (cursors ? CURSORS : LOCKS)) === 0)
+        const status = name === 'GetStatus';
+        const asks = status || name === 'GetCurrentPosition';
+        const answers = guest.u32(at + ROW.ANSWERS);
+        if (status && args[0] === 0)
         {
-            return cursors && idle >= KEPT_FOR ? 'asleep' : 'off';
+            return 'arguments';
         }
-        if (cursors)
+        if ((answers & (status ? STEADY | LIVE : asks ? CURSORS : LOCKS)) === 0)
         {
-            return offStack(args[0]) || offStack(args[1]) ? 'offStack'
-                : (Math.floor(now() * ticksPerMs) - guest.u32(at + ROW.AT)) >>> 0 > STALE
-                    ? 'stale' : 'other';
+            return asks && idle >= KEPT_FOR ? 'asleep' : 'off';
+        }
+        if (asks)
+        {
+            return offStack(args[0]) || !status && offStack(args[1]) ? 'offStack'
+                : status && (answers & STEADY) !== 0 ? 'other'
+                    : (Math.floor(now() * ticksPerMs) - guest.u32(at + ROW.AT)) >>> 0 > STALE
+                        ? 'stale' : 'other';
         }
         const state = guest.u32(at + ROW.STATE);
         if (name === 'Unlock')
@@ -120,13 +133,21 @@ export function createBufferRows(host){
             || offStack(secondBytes) ? 'offStack' : (state & KIND) === FREE ? 'other' : 'locked';
     };
 
-    /** Counts what the guest answered since the last look. @param {{ at: number, asked: number }} row */
+    /**
+     * Counts what the guest answered since the last look.
+     *
+     * @param {{ at: number, asked: number, polled: number }} row
+     */
     const countAsked = row=>{
         const asked = guest.u32(row.at + ROW.ASKED);
         const since = (asked - row.asked) >>> 0;
         row.asked = asked;
         counts.cursors += since;
-        return since;
+        const polled = guest.u32(row.at + ROW.POLLED);
+        const polls = (polled - row.polled) >>> 0;
+        row.polled = polled;
+        counts.statuses += polls;
+        return since + polls;
     };
 
     /** What a buffer says of its cursors, filled in place (`cursorLine`). */
@@ -139,8 +160,13 @@ export function createBufferRows(host){
         exchange(at + ROW.TURN, turn, turn + 1);
         const answers = buffer.format.sampleRate <= MOST_FRAMES
             && buffer.frequency <= MOST_FRAMES && buffer.cursorLine(line);
+        // A position passed is told by a call the host answers.
+        const status = host.statusOf && !buffer.notifies ? host.statusOf(buffer) : -1;
         guest.set32(at + ROW.ANSWERS, (answers ? CURSORS : 0)
-            | (host.locksInGuest?.(buffer) ? LOCKS : 0));
+            | (host.locksInGuest?.(buffer) ? LOCKS : 0)
+            | (status < 0 ? 0 : (status & DSBSTATUS_PLAYING) === 0
+                || (status & DSBSTATUS_LOOPING) !== 0 ? STEADY : answers ? LIVE : 0));
+        guest.set32(at + ROW.STATUS, status);
         if (answers)
         {
             // The counter at the buffer's own look, which the line is reckoned from.
@@ -210,7 +236,7 @@ export function createBufferRows(host){
                 guest.fill(at, 0, ROW.SIZE);
                 guest.setPtr(at + ROW.ADDRESS, buffer.address);
                 guest.set32(at + ROW.BYTES, buffer.bytes);
-                rows.set(buffer, { at, idle: KEPT_FOR, asked: 0 });
+                rows.set(buffer, { at, idle: KEPT_FOR, asked: 0, polled: 0 });
             }
             return at;
         },
@@ -280,13 +306,14 @@ export function createBufferRows(host){
             }
             if (++row.idle >= KEPT_FOR)
             {
-                guest.set32(row.at + ROW.ANSWERS, guest.u32(row.at + ROW.ANSWERS) & LOCKS);
+                guest.set32(row.at + ROW.ANSWERS,
+                    guest.u32(row.at + ROW.ANSWERS) & (LOCKS | STEADY));
                 return;
             }
             write(row.at, buffer);
         },
 
-        /** How the three calls were answered, for a report. */
+        /** How the four calls were answered, for a report. */
         answers: ()=>({ ...counts }),
 
         /** The buffer is gone, and its row with it. @param {any} buffer */

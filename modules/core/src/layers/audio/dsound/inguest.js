@@ -36,6 +36,8 @@ const FRAME = 44;
 const ADDRESS = 48;
 const STATE = 56;
 const PLACES = 60;
+const STATUS = 156;
+const POLLED = 160;
 /** The places a lock's range is kept in, 12 bytes each: who has it, the offset, the length. */
 const PLACE_COUNT = 8;
 const PLACE_SIZE = 12;
@@ -44,6 +46,8 @@ const PLACE_LENGTH = 8;
 /** What `ANSWERS` says the row answers. */
 const CURSORS = 1;
 const LOCKS = 2;
+const STEADY = 4;
+const LIVE = 8;
 /** The low bits of `STATE`: no lock out, one the guest gave, the locks the host's. */
 const KIND = 7;
 const FREE = 0;
@@ -133,6 +137,56 @@ export function GetCurrentPosition(
     {
         setU32(write, ready);
     }
+    return 0;
+}
+
+/**
+ * HRESULT GetStatus(LPDWORD pdwStatus)
+ *
+ * A sound stopped or going round is so until a call changes it, which the host answers; one that
+ * plays once is ended by the device, and is told of from a row as fresh as the cursors' alone.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} status
+ * @returns {u32}
+ */
+export function GetStatus(
+    { u32, setU32, ptr, teb, pointerBytes, compareExchange, tscLow, host }, self, status)
+{
+    /** @type {ptr} */
+    const row = ptr(self + pointerBytes);
+    if (row === 0 || status === 0)
+    {
+        return host();
+    }
+    const block = teb();
+    const top = ptr(block + pointerBytes);
+    const limit = ptr(block + pointerBytes * 2);
+    if (status < limit || status >= top || status + 3 >= top)
+    {
+        return host();
+    }
+    const turn = u32(row + TURN);
+    const answers = u32(row + ANSWERS);
+    const said = u32(row + STATUS);
+    if ((turn & 1) !== 0 || (answers & (STEADY | LIVE)) === 0)
+    {
+        return host();
+    }
+    if ((answers & STEADY) === 0 && ((tscLow() - u32(row + AT)) >>> 0) > STALE)
+    {
+        return host();
+    }
+    if (compareExchange(row + TURN, turn, turn) !== turn)
+    {
+        return host();
+    }
+    const polled = u32(row + POLLED);
+    if (compareExchange(row + POLLED, polled, (polled + 1) >>> 0) !== polled)
+    {
+        return host();
+    }
+    setU32(status, said);
     return 0;
 }
 
