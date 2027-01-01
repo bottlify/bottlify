@@ -274,7 +274,9 @@ for the access keeps testing one window for several (`closedReached`).
 - **One interpreter.** What is not translated yet runs on the interpreter in wasm
   (`emit-rust/run.rs`), from the first instruction: each is read by the translator's decoder, kept as
   a record in the run's memory, in the order code first ran, and compared with its bytes at every step, so a store into
-  code drops none. The one in JavaScript is the reference it is tested
+  code drops none. It keeps 16,384; an executor that reads many of them again is lent 3.7 MB at the
+  far end of the run for 65,536, and gives them back as the program nears the end of its bottle or
+  other pages run short (`lent-room.js`). The one in JavaScript is the reference it is tested
   against, form by form (`interp-wasm-forms.test.js`), and a debug run's write trace; an engine
   entry without an emitter in JavaScript (`index-rust.js`) does not load it.
 - **Memory and self-modifying code.** Every access goes through the frame table

@@ -2508,7 +2508,7 @@ unsafe fn guest_width(head: u32) -> u32 {
     get(objects(head) + GUEST_WIDTH)
 }
 
-// Translate only at Lock publication. All internal addressing stays in Cellar coordinates.
+// Translate only at Lock publication. All internal addressing stays in the run.
 unsafe fn guest_bits(head: u32, width: u32, host: u64, size: u32) -> u64 {
     let root = objects(head);
     let length = pair(root + GUEST_LENGTH);
