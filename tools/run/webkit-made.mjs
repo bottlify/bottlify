@@ -93,8 +93,18 @@ const KINDS = [['scope', /LexicalEnvironment|createActivation/], ['function', /J
     ['typed array', /TypedArray|ArrayBufferView|DataView|Uint8Adaptor/],
     ['string', /JSString|Rope|StringImpl/], ['iterator', /Iterator/], ['promise', /Promise/],
     ['BigInt', /BigInt/], ['array', /JSArray|NewArray/],
-    ['object', /JSFinalObject|NewObject|createWithButterfly|createThis/],
+    ['object', /JSFinalObject|NewObject|createWithButterfly|createThis|EmptyObject/],
     ['butterfly', /Butterfly|PropertyStorage/]];
+
+/** A name without what stands in `<>`, however deep. @param {string} name */
+const bare = name=>{
+    for (let before = ''; before !== name;)
+    {
+        before = name;
+        name = name.replace(/<[^<>]*>/g, '');
+    }
+    return name;
+};
 
 /**
  * What a stack made and where: the kind of cell, and the three nearest functions of ours; where
@@ -109,7 +119,9 @@ export function placeOf(frames){
     const again = counted.some(name=>name.includes('Heap::addReference')) && counted.some(name=>
         /ullInto|slowDownAndWasteMemory|getJSValue|JSWebAssemblyMemory/.test(name))
         || counted.some(name=>name.includes('Memory::growShared'));
-    const near = frames.slice(0, 14).join('|');
+    // By a function's name, not by what a template is made for: a wait is one for a view's kind,
+    // and the promise it makes was told as a view.
+    const near = frames.slice(0, 14).map(bare).join('|');
     const ours = frames.filter(name=>/^js> (Baseline|DFG|FTL): /.test(name)).map(name=>
         name.replace(/^js> \w+: /, '').replace(/#.*/, '') || '(no name)');
     return { kind: again ? 'a count alone'
