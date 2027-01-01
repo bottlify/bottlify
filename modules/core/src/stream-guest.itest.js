@@ -25,7 +25,7 @@ const [COMMIT, PAGE_READWRITE] = [0x3000, 4];
 const JOURNAL = 'C:\\journal.bin';
 const SEEDS = 24;
 /** Where errno is, its dword noted after each call. */
-const NAMES = /^(fread|fgetc|getc|_filbuf|fgets|ungetc|fseek|_fseeki64|ftell|_ftelli64|rewind): /;
+const NAMES = /^(fread|fgetc|getc|_filbuf|fgets|ungetc|fseek|_fseeki64|ftell|_ftelli64|rewind)$/;
 
 /** Text of every kind of line end, now and then a CR by itself and, in `z.txt`, a ^Z. */
 const textOf = (/** @type {number} */ length, /** @type {boolean} */ ends)=>{
@@ -278,7 +278,7 @@ async function run(executable, guest){
         const { crtHanded } = /** @type {any[]} */ (await app.diagnostics('win32'))
             .find(layer=>layer.name === 'win32').metrics;
         return { words: wordsOf(await app.files.read(JOURNAL)),
-            handed: /** @type {Record<string, number>} */ (crtHanded) };
+            handed: countsOf(crtHanded) };
     }
     finally
     {
@@ -287,8 +287,22 @@ async function run(executable, guest){
     }
 }
 
-const sumOf = (/** @type {Record<string, number>} */ handed)=>Object.entries(handed)
-    .reduce((sum, [name, count])=>sum + (NAMES.test(name) ? count : 0), 0);
+/** How many of each reason the calls the guest answers came to the host for, by the report's
+ * lines. @param {Record<string, string>} lines @returns {Record<string, number>} */
+function countsOf(lines){
+    /** @type {Record<string, number>} */
+    const counts = {};
+    for (const reason of Object.entries(lines).filter(([name])=>NAMES.test(name))
+        .flatMap(([, line])=>line.split('; ')))
+    {
+        const [, why, count] = /** @type {RegExpExecArray} */ (/^(.*) (\d+)$/.exec(reason));
+        counts[why] = (counts[why] ?? 0) + Number(count);
+    }
+    return counts;
+}
+
+const sumOf = (/** @type {Record<string, number>} */ handed)=>Object.values(handed)
+    .reduce((sum, count)=>sum + count, 0);
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
@@ -310,9 +324,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     JSON.stringify(notedBy(steps, word))}`);
                 came.guest += sumOf(guest.handed);
                 came.host += sumOf(host.handed);
-                for (const [name, count] of Object.entries(guest.handed))
+                for (const [why, count] of Object.entries(guest.handed))
                 {
-                    const why = name.replace(/^.*?: /, '');
                     reasons[why] = (reasons[why] ?? 0) + count;
                 }
             }

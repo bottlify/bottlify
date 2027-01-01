@@ -3879,3 +3879,11 @@ or more than 4,096 registers of a kind: `d3d10-core` translates none of it. The 
 JavaScript writes down what it can, "undefined" among it, and the GPU refuses the module later. Either
 way what the shader was for is not drawn; refused at once, it is said by the one that read it.
 *2027-01-01.*
+
+**A380. Temporary: two threads that read one FILE while its bytes are on their way may be given the
+same ones.** Windows holds the stream's lock for the whole of `fread`, so the second call waits for
+the first. Here a call whose bytes are not in yet waits with no lock held, and another of the same
+stream begins at the same place; both move it on, so as much is then passed over. Nothing of it
+shows where the bytes are here: a read the guest answers, or the host at once, takes its place
+alone (`msvcrt/stream-rows.js`). It stands until the host's calls of a stream wait for one another.
+*2027-01-01.*

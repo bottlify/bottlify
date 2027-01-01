@@ -14,14 +14,17 @@
  */
 
 import {
-    BASE_HIGH, BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, SIZE_HIGH,
-    SIZE_LOW, WINDOW,
+    BASE_HIGH, BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, READERS,
+    SIZE_HIGH, SIZE_LOW, WINDOW,
 } from './file-guest.js';
 import { CHANGE_KINDS } from '../../../system/change-kinds.js';
 import { guestTarget } from './vfs.js';
 
 const ROWS = 16;
-const ROW_BYTES = 40;
+const ROW_BYTES = 48;
+/** How many windows a row leaves to readers that have not ended: a thread that ends in its call
+ * never does. */
+const LEFT_TO_READERS = 4;
 export const WINDOW_BYTES = 16384;
 /** FILE_NO_INTERMEDIATE_BUFFERING, of a handle's mode. */
 const UNBUFFERED = 0x8;
@@ -30,11 +33,13 @@ const UNBUFFERED = 0x8;
 /** @typedef {{ node: Node, position: number, write?: boolean, overlapped?: boolean,
  *     mode?: number, terms?: { shareWrite?: boolean }, sharesPointer?: boolean,
  *     window?: { leave: (file: any) => void } | null }} File */
-/** @typedef {{ at: number, window: number, file: File | null, key: string, base: number,
+/** @typedef {{ at: number, window: number, left: number[], spare: number[], file: File | null,
+ *     key: string, base: number,
  *     length: number, given: boolean, used: number, near: number, size: number, kind: number,
  *     named: number, was: number, words: number[] }} Row  `near`: where it was last read. `size`:
  *     the file's, as it was given. `kind`: its change word, as the names stood at `named`; `was`:
- *     what that said. `words`: where the words of handles are that were had to name it */
+ *     what that said. `words`: where the words of handles are that were had to name it. `left`: the
+ *     windows a call in the guest may be copying out of yet; `spare`: those none is */
 
 const nothing = ()=>{};
 /** @type {readonly Row[]} */
@@ -98,7 +103,8 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             guest.set32(row + GENERATION, HOST);
             guest.set32(row + WINDOW, windows + k * WINDOW_BYTES);
             // cold: once a row
-            return { at: row, window: windows + k * WINDOW_BYTES, file: null, key: '', base: 0,
+            return { at: row, window: windows + k * WINDOW_BYTES, left: [], spare: [],
+                file: null, key: '', base: 0,
                 length: 0, given: false, used: 0, near: 0, size: 0, kind: -1, named: 0, was: 0,
                 words: [] };
         });
@@ -198,6 +204,29 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         guest.set32(row.at + CHANGE_WAS, row.was);
     };
 
+    /** A window of the row's that no call in the guest is reading. @param {Row} row */
+    const windowFor = row=>{
+        if (guest.u32(row.at + READERS) === 0)
+        {
+            // Nor any of those left to them.
+            while (row.left.length > 0)
+            {
+                row.spare.push(/** @type {number} */ (row.left.pop()));
+            }
+            return true;
+        }
+        const next = row.spare.pop()
+            ?? (row.left.length < LEFT_TO_READERS ? allocate(WINDOW_BYTES) : 0);
+        if (next === 0)
+        {
+            return false;
+        }
+        row.left.push(row.window);
+        row.window = next;
+        guest.set32(row.at + WINDOW, next);
+        return true;
+    };
+
     /**
      * The window from `at` on, as much of it as is here: a read that would wait is not waited for.
      *
@@ -205,6 +234,10 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
      */
     const fill = (row, file, at)=>{
         row.length = 0;
+        if (!windowFor(row))
+        {
+            return false;
+        }
         // Before the bytes: a change made since is told by it.
         lookAt(row, file.node);
         target.aim(row.window);

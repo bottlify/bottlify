@@ -10,8 +10,18 @@
  * into the guest next, and a bench seldom does.
  */
 
-/** @param {[string, number]} one @param {[string, number]} other */
+const CALLS_SAID = 12;
+
+/** @param {[string, number, ...string[]]} one @param {[string, number, ...string[]]} other */
 const mostFirst = (one, other)=>other[1] - one[1];
+/** @param {[string, { count: number }]} reason @returns {[string, number]} cold: a report's */
+const asPair = ([why, { count }])=>[why, count]; // cold: a report's
+/** @param {number} sum @param {[string, number]} reason */
+const added = (sum, [, count])=>sum + count;
+/** @param {[string, number]} reason */
+const asText = ([why, count])=>`${why} ${count}`;
+/** @param {[string, number, string]} call @returns {[string, string]} cold: a report's */
+const asLine = ([name, , line])=>[name, line]; // cold: a report's
 
 export function createCallsHanded(){
     /** @type {Map<string, Map<string, { count: number }>>} */
@@ -33,19 +43,18 @@ export function createCallsHanded(){
             }
             known.count++;
         },
-        /** How many by `call: why`, the most first; flat, as a report prints no deeper.
-         * @returns {Record<string, number>} */
+        /** A line for each of the calls that came most, its reasons by how many: a report keeps no
+         * more than a dozen fields of a record. @returns {Record<string, string>} */
         diagnostics(){
-            /** @type {[string, number][]} */
+            /** @type {[string, number, string][]} */
             const said = []; // cold: a report's
             for (const [name, by] of calls) // cold: a report's
             {
-                for (const [why, { count }] of by) // cold: a report's
-                {
-                    said.push([`${name}: ${why}`, count]); // cold: a report's
-                }
+                const reasons = [...by].map(asPair).sort(mostFirst); // cold: a report's
+                said.push([name, reasons.reduce(added, 0), // cold: a report's
+                    reasons.map(asText).join('; ')]);
             }
-            return Object.fromEntries(said.sort(mostFirst));
+            return Object.fromEntries(said.sort(mostFirst).slice(0, CALLS_SAID).map(asLine));
         },
     };
 }
