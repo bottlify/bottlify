@@ -16,7 +16,6 @@
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import '../webgpu/internal/gpu-flags.fixture.js';
 import { bufferReaching, openMemory } from '@bottlify/cellar';
 import { graphicsThread } from '../../../host/graphics-thread.fixture.js';
 import { openRunCache } from '../../../process/run-cache.js';

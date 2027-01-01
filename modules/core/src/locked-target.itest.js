@@ -23,7 +23,7 @@ import { packBits } from './layers/graphics/d3d9/resources.js';
 import { LOOKED } from './layers/graphics/remote/given-locks.js';
 import { D3DFMT, D3DPOOL, surfaceBytes } from './layers/graphics/d3d9/constants.js';
 import {
-    IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
+    IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSURFACE9_SLOTS, IDIRECT3DTEXTURE9_SLOTS,
 } from './layers/graphics/d3d9/interfaces.js';
 import { d3d8FramesProgram } from '../../../tools/fixtures/d3d8-frames-program.mjs';
 import { FRAME, at, held, random, u32, widthProgram } from '../../../tools/fixtures/width-program.mjs';
@@ -256,6 +256,125 @@ for (const [bits, rust] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [3
         // may still read, the place may have to be asked for.
         assert.ok(said.shared >= ROUNDS * WIDTH * HEIGHT * 4, JSON.stringify(said));
         assert.ok(said.unused < ROUNDS, 'no place given each round for what is not read');
+    });
+}
+
+const FRAMES_TEXTURED = 24;
+const TEXTURE_SIDE = 16;
+
+/**
+ * Each frame: cleared, one texture drawn with and another, the back buffer locked and looked at;
+ * then, with a draw of the second waiting in the ring, the first locked, written and drawn with.
+ * `reused` locks it with its own draw still waiting: that lock is the host's.
+ *
+ * @param {32 | 64} bits @param {boolean} reused
+ */
+function texturedProgram(bits, reused){
+    const long = bits === 64;
+    const pointer = long ? 8 : 4;
+    return widthProgram(bits, {
+        imports: {
+            'USER32.dll': ['CreateWindowExA'],
+            'D3D9.dll': ['Direct3DCreate9'],
+            'KERNEL32.dll': ['ExitProcess', 'CreateFileA', 'WriteFile', 'CloseHandle'],
+        },
+        text: { className: 'STATIC', logName: 'C:\\textured.bin' },
+        data: { hwnd: 8, root: 8, device: 8, back: 8, one: 8, two: 8, present: 72, rect: 16,
+            bits: 8, file: 8, wrote: 8, vertices: 3 * 20, pixels: FRAMES_TEXTURED * 8 },
+    }, w=>{
+        const device = (/** @type {string} */ name, /** @type {any[]} */ args = [])=>
+            w.method('device', slotIn(IDIRECT3DDEVICE9_SLOTS, name), args);
+        const texture = (/** @type {string} */ of, /** @type {string} */ name,
+            /** @type {any[]} */ args = [])=>
+            w.method(of, slotIn(IDIRECT3DTEXTURE9_SLOTS, name), args);
+        const surface = (/** @type {string} */ name, /** @type {any[]} */ args = [])=>
+            w.method('back', slotIn(IDIRECT3DSURFACE9_SLOTS, name), args);
+        const given = ()=>{
+            w.address('rect');
+            w.put(...long ? [0x48] : [], 0x8b, 0x40, pointer);
+            w.keep('bits');
+        };
+        const draw = (/** @type {string} */ of)=>{
+            device('SetTexture', [0, held(of)]);
+            device('DrawPrimitiveUP', [4, 1, at('vertices'), 20]);
+        };
+        const fill = (/** @type {string} */ of, /** @type {number} */ value)=>{
+            texture(of, 'LockRect', [0, at('rect'), 0, 0]);
+            given();
+            w.storeThrough('bits', 4 * (TEXTURE_SIDE * TEXTURE_SIDE - 1), value);
+            texture(of, 'UnlockRect', [0]);
+        };
+        w.call('CreateWindowExA', [0, at('className'), at('className'), 0x10cf0000, 0, 0, 200, 200,
+            0, 0, 0, 0]);
+        w.keep('hwnd');
+        w.call('Direct3DCreate9', [32]);
+        w.keep('root');
+        [WIDTH, HEIGHT, D3DFMT.X8R8G8B8, 1, 0, 0, 1].forEach((value, index)=>
+            w.store('present', index * 4, value));
+        w.load('hwnd');
+        w.keep('present', long ? 32 : 28);
+        w.store('present', long ? 40 : 32, 1);
+        // D3DPRESENTFLAG_LOCKABLE_BACKBUFFER
+        w.store('present', long ? 52 : 44, 1);
+        w.method('root', slotIn(IDIRECT3D9_SLOTS, 'CreateDevice'),
+            [0, 1, held('hwnd'), 0x20, at('present'), at('device')]);
+        device('GetBackBuffer', [0, 0, 0, at('back')]);
+        ['one', 'two'].forEach(of=>{
+            device('CreateTexture', [TEXTURE_SIDE, TEXTURE_SIDE, 1, 0, D3DFMT.A8R8G8B8,
+                D3DPOOL.MANAGED, at(of), 0]);
+            // The guest takes a level's lock from the third on.
+            fill(of, 1);
+            fill(of, 2);
+        });
+        // D3DFVF_XYZ | D3DFVF_TEX1
+        device('SetFVF', [0x102]);
+        for (let frame = 0; frame < FRAMES_TEXTURED; frame++)
+        {
+            device('Clear', [0, 0, 1, first(frame), { float: 1 }, 0]);
+            device('BeginScene');
+            draw('one');
+            draw('two');
+            device('EndScene');
+            surface('LockRect', [at('rect'), 0, 0]);
+            given();
+            w.load('bits');
+            w.put(0x8b, 0x80, ...u32((WIDTH * HEIGHT - 1) * 4)); // mov eax, [eax + last]
+            w.keep('pixels', frame * 8);
+            surface('UnlockRect');
+            device('BeginScene');
+            draw(reused ? 'one' : 'two');
+            reused && device('SetTexture', [0, held('two')]);
+            fill('one', frame + 3);
+            draw('one');
+            device('EndScene');
+            device('Present', [0, 0, 0, 0]);
+        }
+        w.call('CreateFileA', [at('logName'), 0x40000000, 0, 0, 2, 0, 0]);
+        w.keep('file');
+        w.call('WriteFile', [held('file'), at('pixels'), FRAMES_TEXTURED * 8, at('wrote'), 0]);
+        w.call('CloseHandle', [held('file')]);
+        w.exit();
+    });
+}
+
+for (const [bits, rust, reused] of /** @type {[32 | 64, boolean, boolean][]} */ ([
+    [32, false, false], [32, true, false], [64, false, false],
+    [32, false, true], [32, true, true], [64, false, true]]))
+{
+    test(`${bits} bits, ${rust ? 'Rust' : 'JavaScript'}: a texture written as ${reused
+        ? 'its own draw waits is the host\'s to lock' : 'another\'s draw waits is the guest\'s'
+    }, in a frame that locks the back buffer too`, { timeout: 60_000 }, async t=>{
+        const app = await drawnInWorker(t, texturedProgram(bits, reused), rust);
+        await app.run();
+        const log = await app.files.read('C:\\textured.bin');
+        const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
+        assert.deepEqual(Array.from({ length: FRAMES_TEXTURED }, (_, frame)=>
+            view.getUint32(frame * 8, true) & 0xffffff),
+        Array.from({ length: FRAMES_TEXTURED }, (_, frame)=>first(frame) & 0xffffff));
+        await drawnBy(app, 'd3d9', rust);
+        const said = JSON.stringify(await app.report());
+        const waited = Number(said.match(/"hostLevelLocks":{[^}]*"pending":(\d+)/)?.[1]);
+        assert.equal(waited, reused ? FRAMES_TEXTURED : 0);
     });
 }
 

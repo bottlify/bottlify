@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { appendCommand } from './shadow.js';
-import { HELD_GUEST, HELD_HOST, SHADOW, SURFACE } from './block.js';
+import { BOUND, HELD_GUEST, HELD_HOST, SHADOW, SURFACE } from './block.js';
 import { usagesOf, commandCode } from './routines/command.js';
 import { COMMANDS, commandSlot } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
@@ -43,6 +43,10 @@ const SURFACE_OBJECT = DATA + 0xf00;
 const SURFACE_BLOCK = DATA + 0xf10;
 const OTHER_OBJECT = DATA + 0xf80;
 const OTHER_BLOCK = DATA + 0xf90;
+/** What is bound already: an object with a block, and one with none. */
+const BOUND_OBJECT = DATA + 0xd00;
+const BOUND_BLOCK = DATA + 0xd20;
+const BLOCKLESS = DATA + 0xd10;
 const ROUTINES = 0x20000;
 const STACK = 0x300000;
 
@@ -152,6 +156,12 @@ function gate(version, list){
         for (let at = DATA; at < HIGH; at += 4)
         {
             put(at, next());
+        }
+        put(BOUND_OBJECT + 4, BOUND_BLOCK);
+        put(BLOCKLESS + 4, 0);
+        for (let place = 0; place < BOUND.COUNT; place++)
+        {
+            put(BLOCK + SHADOW.BOUND + 4 * place, [0, BOUND_OBJECT, BLOCKLESS][next() % 3]);
         }
         // The objects a routine may look into are surfaces: each interface in
         // the data, the word after it its block (`SURFACE`) of a format, a

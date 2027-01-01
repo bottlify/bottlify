@@ -215,7 +215,13 @@ export const SHADOW = {
      * format of zero is the host's.
      */
     MODE: 5880 + 44,
-    SIZE: 5924 + 16,
+    /**
+     * How many times the host has begun to play the ring with draws in it. A texture unbound
+     * since (`TEXTURE.UNBOUND_AT`) may be one a draw in the ring samples; one neither bound nor
+     * unbound since is not, and its levels are locked with the draws left where they are.
+     */
+    PLAYS: 5924 + 16,
+    SIZE: 5940 + 4,
 };
 
 /**
@@ -508,13 +514,15 @@ export const TEXTURE = {
     WIDTH: 80,
     HEIGHT: 84,
     DEPTH: 88,
+    /** The device's `SHADOW.PLAYS` as a stage last let go of the texture. */
+    UNBOUND_AT: 92,
     /** A level's block (`LEVEL`) per level, zero for one the guest does not lock. */
-    LOCKS: 92,
-    SIZE: 92 + 16 * 4,
+    LOCKS: 96,
+    SIZE: 96 + 16 * 4,
     /** A cube's, of each face the same as `LOCKS`, sixteen a face; its block is that much longer. */
-    FACES: 92 + 16 * 4,
+    FACES: 96 + 16 * 4,
     FACE_COUNT: 6,
-    CUBE_SIZE: 156 + 6 * 16 * 4,
+    CUBE_SIZE: 160 + 6 * 16 * 4,
 };
 
 /**
@@ -571,14 +579,16 @@ export const LEVEL = {
     TEXEL_BYTES: 52,
     /**
      * Set when a draw may read the level: a lock in the guest then waits for
-     * the draws in the ring, as a buffer's does. One in system memory is
-     * never drawn from.
+     * the draws in the ring, where one of them may (`SHADOW.PLAYS`). One in
+     * system memory is never drawn from.
      */
     SAMPLED: 56,
     /** Whether that lock named a box, and the box, as D3DBOX lays it out. */
     BOXED: 60,
     BOX: 64,
-    SIZE: 64 + 6 * 4,
+    /** The block of the texture it is a level of (`TEXTURE`), zero for none known. */
+    TEXTURE: 64 + 6 * 4,
+    SIZE: 88 + 4,
 };
 
 /**

@@ -422,7 +422,7 @@ Reading it:
   the win32 line, null where none did. `spared` contexts were drawn on without need of the pixels
   under them, `firstNeeds` names the first call of each of the others, and `writtenBytes` is what
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
-- What held a Direct3D core in Rust: `rustSpent` on the graphics line, how often it ran records,
+- What held a Direct3D core in Rust: `rustSpent` on the graphics line, how often it
   took textures for a fence, translated shaders, asked for pipelines and read back buffers and
   other targets, with the time of each and the longest. A pipeline's time is the ask alone: the
   browser builds it on its own process. Then what ended each pass, `the submit` once a frame that
