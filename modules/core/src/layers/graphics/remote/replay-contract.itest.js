@@ -5104,10 +5104,30 @@ const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
                 { words: record(slot('Buffer.Rename'), [named(one), spare.at]), objects: [one] },
                 from(two), byVertex, byVertex, from(one), byVertex], `${label} another storage`);
         }
+        // And between two draws from it, bound once: the second reads the new one.
+        const third = { at: 0 };
+        await run.call(`AddStorage again ${label}`, ()=>{
+            third.at = two.AddStorage();
+            return third.at;
+        });
+        if (third.at !== 0)
+        {
+            write(two, third.at, 0, 12);
+            await play([from(two), byVertex, byVertex, byVertex,
+                { words: record(slot('Buffer.Rename'), [named(two), third.at]), objects: [two] },
+                byVertex, byVertex], `${label} another storage, bound once`);
+        }
         // One written only under a lock, locked between two runs.
         await play([from(vertices), byVertex, byVertex], `${label} still`);
         await filled(vertices);
         await play([from(two), byVertex, from(vertices), byVertex], `${label} still, written`);
+        // Found unchanged by a draw among draws that are not asked about, and written at once after.
+        write(one, one.base, 0, 90);
+        await play([from(one), ...Array.from({ length: 24 }, (_, k)=>({
+            words: record(slot('DrawPrimitive'), [4, 3 * k, 1]) })), from(vertices), byVertex,
+        byVertex], `${label} unchanged`);
+        await filled(vertices);
+        await play([from(one), byVertex, from(vertices), byVertex], `${label} written at once`);
         // Drawn from while it is locked, written since.
         /** @type {{ pBits?: number }} */
         const locked = {};
