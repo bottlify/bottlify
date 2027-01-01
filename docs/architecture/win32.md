@@ -309,7 +309,11 @@ sequenceDiagram
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
   changes its count there, and the host sees whether the cursor shows by it as its next turn begins, before
   the page goes on: a cursor hidden and shown again in between is told of to no one. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
-  written with the run's own as the foreground moves. PeekMessage that names no window answers there while the thread's word says the queue
+  written with the run's own as the foreground moves. GetWindowRect, GetClientRect, ClientToScreen,
+  ScreenToClient, GetFocus and GetActiveWindow are the host's the first time and the guest's from then
+  on, into the calling thread's stack, until any window of the program changes, comes or goes; where the
+  desktop lies, or a window with a menu, is the host's always. Its arithmetic on rectangles (SetRect to
+  UnionRect) is the guest's whole, and a pointer that faults the host's. PeekMessage that names no window answers there while the thread's word says the queue
   is empty: the host says so after a look that found nothing or took the last message, and takes it back at anything that may
   be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown.
   While a timer is set the word holds till the moment it is due, which the guest tells by `rdtsc`

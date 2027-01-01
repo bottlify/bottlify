@@ -231,7 +231,7 @@ export function systemHandlers(system, askBack, attached, lent){
                 const { cells } = system.windows;
                 if (cells)
                 {
-                    const word = wordsAt({ memory: cells.memory, at, count: 1 });
+                    const word = wordsAt({ memory: cells.memory, at, count: 2 });
                     system.windows.mirror(processId, word);
                 }
             },

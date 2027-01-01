@@ -7,21 +7,39 @@
 import { placeCompiled } from '../../../system/guest-code.js';
 import { struct } from '../../../system/layout.js';
 import { TEB, TEB64 } from '../kernel32/teb.js';
-import { COMPILED } from './inguest.calls.js';
+import { COMPILED as WORDS } from './inguest.calls.js';
+import { COMPILED as RECTS } from './inguest-rects.calls.js';
 import { threadIdOf } from './messages.js';
 
 /**
  * What user32 keeps in the program's memory for its own guest code to read
  * (`inguest.js`), a dword each, so that no thread reads half of a change: the
  * cursor's position, the input layer's to write; ShowCursor's count, changed by
- * both sides with one exchange; the run's foreground window, written by the
- * run's thread (`manager.js`'s `mirror`). And two a thread, in its block's
+ * both sides with one exchange; the run's foreground window and its focus, written by the
+ * run's thread (`manager.js`'s `mirror`); and what the host answered of its windows last, until
+ * one of them changes (`moved`). And two a thread, in its block's
  * Win32ClientInfo, where Windows' user32 keeps its own: its queue is empty, and until when.
  */
 
-/** The block: the same at either width, no word of it being a pointer. */
+/** What is answered in the guest: from the words, and the arithmetic that needs none. */
+const COMPILED = Object.freeze({ ...WORDS, ...RECTS });
+
+/** A window asked of, kept where it lies until any window changes: its rectangle, and its client
+ * area's corner on the screen and size. */
+export const PLACE = struct([['HWND', 'u32'], ['LEFT', 'i32'], ['TOP', 'i32'], ['RIGHT', 'i32'],
+    ['BOTTOM', 'i32'], ['CLIENT_X', 'i32'], ['CLIENT_Y', 'i32'], ['CLIENT_WIDTH', 'i32'],
+    ['CLIENT_HEIGHT', 'i32']]);
+/** As many as are kept: a program asks of its one window, seldom of a few. */
+export const PLACE_COUNT = 4;
+
+/** The block: the same at either width, no word of it being a pointer. FOREGROUND and FOCUS are
+ * the run's own; what lies past TURN is written within an odd one of it: the window that is known
+ * to have the focus, and the active one, each with the thread it is answered to, and the places. */
 export const USER_WORD = struct([['CURSOR', 'u32'], ['SHOW_COUNT', 'i32'],
-    ['FOREGROUND', 'u32']]).at(4);
+    ['FOREGROUND', 'u32'], ['FOCUS', 'u32'], ['TURN', 'u32'], ['FOCUSED', 'u32', 2],
+    ['ACTIVE', 'u32', 2], ['PLACES', PLACE, PLACE_COUNT]]).at(4);
+
+const PLACE_SIZE = PLACE.at(4).SIZE;
 
 /** What a thread's first word says: the host is asked, or its queue is empty till it is stirred,
  * or till its timer is due at the moment the second names. */
@@ -39,14 +57,17 @@ export const cursorWord = (/** @type {number} */ x, /** @type {number} */ y)=>(
  * The calls answered from a word unless a run says otherwise: a thread of another executor waits
  * for the engine at each one that is not. An empty queue's PeekMessage is asked for by name.
  */
-const GIVEN = Object.freeze(['GetCursorPos', 'ShowCursor', 'GetForegroundWindow']);
+const GIVEN = Object.freeze(['GetCursorPos', 'ShowCursor', 'GetForegroundWindow', 'GetWindowRect',
+    'GetClientRect', 'ClientToScreen', 'ScreenToClient', 'GetFocus', 'GetActiveWindow',
+    ...Object.keys(RECTS)]);
 
+/** @typedef {(bytes: number, faults?: import('../kernel32/code-arena.js').Faults) => number}
+ *     CodeBytes */
 /**
  * `userWords`: every word, none, or the names of the calls answered by one; `GIVEN` unless said.
- * `whenCursorMoves` tells where the cursor is, now and at every move; `wordsOver` gives a word.
  * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
  *     userWords?: boolean | string[], timeStampMhz?: number, allocate?: Bytes,
- *     allocateCode?: Bytes,
+ *     allocateCode?: CodeBytes,
  *     compareExchangeU32?: (address: number, expected: number, value: number) => number,
  *     whenCursorMoves?: (listener: (x: number, y: number) => void) => void,
  *     wordsOver?: (address: number, bytes: number) => Int32Array | null }} UserWordsHost
@@ -55,8 +76,8 @@ const GIVEN = Object.freeze(['GetCursorPos', 'ShowCursor', 'GetForegroundWindow'
 
 /**
  * @param {UserWordsHost} host
- * @param {(word: Int32Array) => void} [mirrorForeground]  has the run keep its foreground
- *     window in the word
+ * @param {(words: Int32Array) => void} [mirrorForeground]  has the run keep its foreground
+ *     window and its focus in the two words
  */
 export function createUserWords(host, mirrorForeground){
     const { guest, allocate, allocateCode, compareExchangeU32 } = host;
@@ -89,10 +110,10 @@ export function createUserWords(host, mirrorForeground){
         {
             guest.set32(block + USER_WORD.CURSOR, CURSOR_UNKNOWN);
             guest.set32(block + USER_WORD.SHOW_COUNT, showCount);
-            guest.set32(block + USER_WORD.FOREGROUND, 0);
+            guest.fill(block + USER_WORD.FOREGROUND, 0, USER_WORD.SIZE - USER_WORD.FOREGROUND);
             host.whenCursorMoves?.((x, y)=>
                 guest.set32(block + USER_WORD.CURSOR, cursorWord(x, y)));
-            const word = host.wordsOver?.(block + USER_WORD.FOREGROUND, 4) ?? null;
+            const word = host.wordsOver?.(block + USER_WORD.FOREGROUND, 8) ?? null;
             if (word !== null)
             {
                 mirrorForeground?.(word);
@@ -100,7 +121,78 @@ export function createUserWords(host, mirrorForeground){
         }
     };
 
+    /** Whether anything past TURN is kept, and the place the next window goes to. */
+    let kept = false;
+    let nextPlace = 0;
+    /** Begins writing past TURN, and ends it: the exchanges keep the guest's reads, on other
+     * executors too, on one side of it. */
+    const turned = ()=>{
+        const at = block + USER_WORD.TURN;
+        const turn = guest.u32(at);
+        compareExchangeU32?.(at, turn, turn + 1 >>> 0);
+    };
+    /** A window and the thread it is answered to. @param {number} at @param {number} hwnd
+     * @param {number} thread */
+    const answeredTo = (at, hwnd, thread)=>{
+        if (block !== 0)
+        {
+            kept = true;
+            turned();
+            guest.setWords(block + at, 2, hwnd, thread, 0, 0);
+            turned();
+        }
+    };
+
     return {
+        /**
+         * A window changed, came or went, or another is active: what was kept of any is asked of
+         * the host again.
+         */
+        moved(){
+            if (kept)
+            {
+                kept = false;
+                turned();
+                guest.set32(block + USER_WORD.FOCUSED, 0);
+                guest.set32(block + USER_WORD.ACTIVE, 0);
+                for (let one = 0; one < PLACE_COUNT; one++)
+                {
+                    guest.set32(block + USER_WORD.PLACES + one * PLACE_SIZE, 0);
+                }
+                turned();
+            }
+        },
+
+        /**
+         * Where a window lies, as just answered: the guest's to answer until `moved`.
+         *
+         * @param {number} hwnd
+         * @param {{ left: number, top: number, right: number, bottom: number }} rect
+         * @param {{ x: number, y: number }} client  its client area's corner on the screen
+         * @param {{ width: number, height: number }} size
+         */
+        placeKept(hwnd, rect, client, size){
+            if (block === 0)
+            {
+                return;
+            }
+            kept = true;
+            const at = block + USER_WORD.PLACES + nextPlace * PLACE_SIZE;
+            nextPlace = (nextPlace + 1) % PLACE_COUNT;
+            turned();
+            guest.setWords(at, 4, hwnd, rect.left, rect.top, rect.right);
+            guest.setWords(at + 16, 4, rect.bottom, client.x, client.y, size.width);
+            guest.set32(at + 32, size.height);
+            turned();
+        },
+
+        /** The run's focus is this window, of this thread. @param {number} hwnd
+         * @param {number} thread */
+        focusKept: (hwnd, thread)=>answeredTo(USER_WORD.FOCUSED, hwnd, thread),
+        /** The program's active window is this one, of this thread. @param {number} hwnd
+         * @param {number} thread */
+        activeKept: (hwnd, thread)=>answeredTo(USER_WORD.ACTIVE, hwnd, thread),
+
         /** Whether the guest is told of an empty queue. */
         usable: queueTold,
 
