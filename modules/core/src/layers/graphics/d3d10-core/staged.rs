@@ -14,7 +14,29 @@ use alloc::vec::Vec;
 extern "C" {
     // A place is an address of the program's, past 4 GiB in a process of 64 bits: a double holds it.
     fn guest_read(place: f64, into: *mut u8, bytes: u32);
+    /// Of what the host was given by the call being made, from a byte on.
+    fn given_read(from: u32, into: *mut u8, bytes: u32);
     fn guest_store(place: f64, from: *const u8, bytes: u32);
+}
+
+/// Bytes of the program's, by where they lie: what takes them takes a piece at a time.
+#[derive(Clone, Copy)]
+pub enum Bytes<'a> {
+    Here(&'a [u8]),
+    /// What the call being made was given.
+    Given,
+    /// A place in the program's memory.
+    Memory(u64),
+}
+impl Bytes<'_> {
+    pub fn read(&self, from: u32, into: &mut [u8]) {
+        let (at, bytes) = (into.as_mut_ptr(), into.len() as u32);
+        match *self {
+            Self::Here(all) => into.copy_from_slice(&all[from as usize..][..bytes as usize]),
+            Self::Given => unsafe { given_read(from, at, bytes) },
+            Self::Memory(place) => unsafe { guest_read((place + from as u64) as f64, at, bytes) },
+        }
+    }
 }
 
 pub struct Staged {
@@ -54,6 +76,10 @@ impl Lines {
                 run(place + (y * self.pitch) as u64, self.row, first + (y * self.row) as usize);
             }
         }
+    }
+    /// The bytes from its first to its last, and those between its rows.
+    pub fn reach(&self) -> u32 {
+        self.slice * (self.slices - 1) + self.pitch * (self.rows - 1) + self.row
     }
     pub fn bytes(&self) -> usize {
         (self.row * self.rows * self.slices) as usize
