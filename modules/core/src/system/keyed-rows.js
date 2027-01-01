@@ -4,8 +4,7 @@
  * See LICENSE for details
  */
 
-import { tableBytes } from '@bottlify/cellar';
-import { localTable } from './slot-rows.js';
+import { plainBytes, plainRows } from './plain-rows.js';
 
 /** @typedef {import('./slot-rows.js').Run} Run */
 
@@ -16,16 +15,16 @@ const KEY = 0;
 const KEY_FREE = 0;
 
 /**
- * Records found by a number, on one thread: the numbers are rows of a Cellar
- * table in the run's memory, and what is no number - the host's own object -
+ * Records found by a number, on one thread: the numbers are rows in the run's
+ * memory (`plain-rows.js`), and what is no number - the host's own object -
  * lies at its row's place in `objects`. A key is any whole number but zero.
  *
  * Open addressed. A removal closes the gap behind it, so a row is a record's
  * only until the next `add` or `remove`. Only an `add` asks for room.
  */
 export class KeyedRows {
-    /** None while there is nothing to keep. @type {import('./slot-rows.js').Table | null} */
-    #table = null;
+    /** The rows, a key first in each: none while there is nothing to keep. */
+    #cells = /** @type {Float64Array} */ (new Float64Array(0));
     #shift = 0;
 
     /**
@@ -35,7 +34,8 @@ export class KeyedRows {
      */
     constructor(run, columns, fewest = 16){
         this.run = run;
-        this.columns = ['key', ...columns];
+        /** The cells of a row, the key's with them. */
+        this.width = columns.length + 1;
         this.fewest = fewest;
         this.size = 0;
         /** @type {any[]} */
@@ -54,12 +54,12 @@ export class KeyedRows {
 
     /** @param {number} row @param {number} column */
     get(row, column){
-        return /** @type {import('./slot-rows.js').Table} */ (this.#table).get(row, column);
+        return this.#cells[row * this.width + column];
     }
 
     /** @param {number} row @param {number} column @param {number} value */
     set(row, column, value){
-        /** @type {import('./slot-rows.js').Table} */ (this.#table).set(row, column, value);
+        this.#cells[row * this.width + column] = value;
     }
 
     /** The row of a key's record, or -1. @param {number} key */
@@ -69,9 +69,11 @@ export class KeyedRows {
             return -1;
         }
         const last = this.rows - 1;
+        const cells = this.#cells;
+        const { width } = this;
         for (let row = this.#home(key); ; row = row + 1 & last)
         {
-            const here = this.get(row, KEY);
+            const here = cells[row * width];
             if (here === KEY_FREE)
             {
                 return -1;
@@ -112,7 +114,7 @@ export class KeyedRows {
         if (!this.#fits(least))
         {
             const rows = this.#more();
-            const at = this.run?.place(tableBytes({ columns: this.columns, rows }),
+            const at = this.run?.place(plainBytes(rows, this.width),
                 { wait: false, name: 'rows' });
             if (at !== -1)
             {
@@ -162,32 +164,32 @@ export class KeyedRows {
 
     /** @param {number} rows @param {number} [at]  the table's placement, where it is made */
     #resize(rows, at){
-        const table = localTable(this.run, { columns: this.columns, rows }, 0, at);
-        const old = this.#table;
-        const { objects } = this;
-        this.#table = table;
+        const cells = plainRows(this.run, rows, this.width, at);
+        const old = this.#cells;
+        const { objects, width } = this;
+        this.#cells = cells;
         this.#shift = Math.clz32(rows) + 1;
         this.objects = new Array(rows).fill(undefined);
         for (let from = 0; from < objects.length; from++)
         {
-            const key = old ? old.get(from, KEY) : KEY_FREE;
+            const key = old[from * width];
             if (key !== KEY_FREE)
             {
                 const row = this.#put(key, objects[from]);
-                for (let column = 1; column < this.columns.length; column++)
+                for (let column = 1; column < width; column++)
                 {
-                    table.set(row, column, /** @type {any} */ (old).get(from, column));
+                    cells[row * width + column] = old[from * width + column];
                 }
             }
         }
         this.#give(old);
     }
 
-    /** @param {import('./slot-rows.js').Table | null} table */
-    #give(table){
-        if (table)
+    /** @param {Float64Array} cells */
+    #give(cells){
+        if (cells.length > 0)
         {
-            this.run?.give(table.memory.at ?? 0);
+            this.run?.give(cells.byteOffset);
         }
     }
 
@@ -212,7 +214,7 @@ export class KeyedRows {
             }
             if ((row - this.#home(here) & last) >= (row - gap & last))
             {
-                for (let column = 0; column < this.columns.length; column++)
+                for (let column = 0; column < this.width; column++)
                 {
                     this.set(gap, column, this.get(row, column));
                 }
@@ -239,8 +241,8 @@ export class KeyedRows {
 
     /** Nothing kept, and the table back with the run. */
     dispose(){
-        this.#give(this.#table);
-        this.#table = null;
+        this.#give(this.#cells);
+        this.#cells = new Float64Array(0);
         this.objects = [];
         this.size = 0;
     }

@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { RoomRefused, createMemory, openTable } from '@bottlify/cellar';
+import { RoomRefused, createMemory } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FIRST_HANDLE, createHandleTable } from './handles.js';
@@ -344,8 +344,12 @@ test('live rights and flags are in the run\'s table, even for sparse inherited h
     const number = 0x40000000;
     assert.ok(table.adopt(number, 'event', 'inherited', 0xffffffff, 1));
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
-    const slots = openTable({ buffer, at: places.mock.calls[0].result,
-        local: true, columns: ['key', 'type', 'access', 'flags'], rows: 128 });
+    // A row's key, type, access and flags.
+    const cells = new Float64Array(buffer, places.mock.calls[0].result, 128 * 4);
+    const slots = { get: (/** @type {number} */ at, /** @type {number} */ column)=>cells[at * 4 + column],
+        set: (/** @type {number} */ at, /** @type {number} */ column, /** @type {number} */ value)=>{
+            cells[at * 4 + column] = value;
+        } };
     const row = Array.from({ length: 128 }, (_, at)=>slots.get(at, 0)).indexOf(number);
     assert.equal(slots.get(row, 2), 0xffffffff);
     assert.equal(slots.get(row, 3), 1);

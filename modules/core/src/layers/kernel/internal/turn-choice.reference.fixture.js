@@ -276,6 +276,14 @@ export function createTurnChoice({ queue, numbers, clock, columns: { had, used, 
 
     return {
         pick, rejoin, giveWay,
+        /** @param {number} processor @param {boolean} asks @returns {any} */
+        next(processor, asks){
+            const taking = queue.taking();
+            const ready = taking.items.slice(0, taking.count).filter(queue.isReady);
+            const masked = ready.some(one=>(queue.mask(one) ?? -1) >>> processor & 1 ^ 1);
+            return masked || asks && ready.length > 1 ? undefined
+                : ready.length === 0 ? null : pick(ready);
+        },
         /** Those that are back have had as much as their equals, before one of them runs. */
         settle: settleReturned,
         /** A new thread has had as much as its equals. @param {any} thread */

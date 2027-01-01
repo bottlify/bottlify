@@ -1725,6 +1725,7 @@ export function createScheduler(options){
         {
             needOpening = 0;
         }
+        need.glance(at, needOpening !== 0);
         if (!need.over(at))
         {
             return;
@@ -2428,6 +2429,39 @@ export function createScheduler(options){
             stays = keptHere(here[at]) || !askFor(here[at], NONE_OPEN) || stays;
         }
         return here;
+    };
+
+    /** The thread to run while this executor is the only one open, or null (`hereNow`). Chosen with
+     * no list made where no mask and no executor to ask for has a say. */
+    const nextHere = ()=>{
+        awaitingExecutor = false;
+        readNow();
+        const next = choice.next(playedBy(0), !byNeed || needOpening === 0 && need.wantsMore());
+        if (next !== undefined)
+        {
+            return next;
+        }
+        const candidates = hereNow();
+        return candidates.length === 0 ? null : pick(candidates);
+    };
+    /**
+     * The same where none can run now and something waits for a time rather than for another
+     * thread: idling in wall clock would be a real pause for no reason, as the guest's clock is
+     * ours to move, and moving it to the soonest deadline is what a machine with nothing to do
+     * does. How far it goes the clock decides, never past real time: null where it does not.
+     */
+    const afterIdling = ()=>{
+        if (awaitingExecutor)
+        {
+            return null;
+        }
+        readDue();
+        if (times[DUE] === Infinity || !skipTo(times[DUE]))
+        {
+            return null;
+        }
+        expire();
+        return nextHere();
     };
 
     /** The switch to `next`, and what it is to go on with. @param {any} next
@@ -3647,42 +3681,10 @@ export function createScheduler(options){
                 return runShared(remotes);
             }
             expire();
-            let candidates = hereNow();
-            if (candidates.length === 0 && awaitingExecutor)
-            {
-                return turned(null, 0, false, true);
-            }
-            if (candidates.length === 0)
-            {
-                // Nothing can run, but something is waiting for a time rather
-                // than for another thread. Idling in wall clock would be a real
-                // pause for no reason -- the guest's clock is ours to move, and
-                // moving it to the soonest deadline is exactly what a machine
-                // with nothing to do does.
-                readDue();
-                if (times[DUE] === Infinity)
-                {
-                    return turned(null, 0, false);
-                }
-                // Nothing to gain from sitting through a wait in real time --
-                // and nothing to be had by moving past real time either, which
-                // is why the clock, not this, decides how far it goes. When it
-                // answers zero the machine really does have to wait.
-                if (!skipTo(times[DUE]))
-                {
-                    return turned(null, 0, false);
-                }
-                expire();
-                candidates = hereNow();
-                if (candidates.length === 0)
-                {
-                    // One the deadline woke may want an executor that is
-                    // still opening: a machine waiting for it, not one idle.
-                    return turned(null, 0, false, awaitingExecutor);
-                }
-            }
-
-            return runHere(pick(candidates));
+            const next = nextHere() ?? afterIdling();
+            // One a deadline woke may want an executor that is still opening: a machine waiting
+            // for it, not one idle.
+            return next === null ? turned(null, 0, false, awaitingExecutor) : runHere(next);
         },
 
         /**
@@ -4287,7 +4289,8 @@ export function createScheduler(options){
                 // the window that made it; those opened again within a minute; and the threads
                 // that ran whole windows with no call into the host.
                 fills: { thread: dweller?.name ?? null, on: dwellsOn, moves: dwellerMoves },
-                executorNeed: { share: need.share(), soonAgain: needs.soonAgain,
+                executorNeed: { share: need.share(), shortMost: need.shortMost(),
+                    soonAgain: needs.soonAgain,
                     changes: needs.changes.map(({ at, index, opened, share })=>
                         ({ atMs: Math.round(at - together.first * 1000), index, opened, share })),
                     spun: Object.fromEntries(needs.spun) },
