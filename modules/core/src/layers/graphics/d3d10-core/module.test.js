@@ -15,7 +15,7 @@ import { MODULES, SOURCES, sourceDigest } from '../../../../scripts/build-d3d10-
 /** What each imports: the shaders nothing, the drawing the table and a word to say, the probe the table. */
 const TABLE = ['compile', 'drop', 'make', 'read', 'run', 'show', 'write'].map(one=>`gpu.${one}`);
 const IMPORTS = { d3d10: [],
-    drawing: [...TABLE.filter(one=>one !== 'gpu.read'), 'gpu.write_image',
+    drawing: [...TABLE, 'gpu.write_image',
         'host.guest_writes', 'host.say'],
     probe: TABLE };
 

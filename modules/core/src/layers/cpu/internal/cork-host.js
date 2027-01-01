@@ -35,7 +35,7 @@ import { bindTextMemory } from '../../../system/text-kernel.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
-    framesBytes, isUnmapped, mapFrame,
+    TOLD_BYTES, framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
@@ -1379,6 +1379,15 @@ export function createCorkHost(config){
         // memory under it told translated code by a flag.
         window: corkConfig?.flatSpace !== false && entryWords === 1
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_AWAY } } : false });
+    /** Where this thread's opening of the space is told of to what is in Rust, which holds its
+     * frames from there; 0 once it is given back. */
+    let toldAt = frames === null ? 0 : /** @type {NonNullable<typeof runMemory>} */ (runMemory)
+        .place(TOLD_BYTES, { name: 'told' });
+    frames?.pinByCrate(toldAt);
+    const forgetTold = ()=>{
+        toldAt && /** @type {NonNullable<typeof runMemory>} */ (runMemory).give(toldAt);
+        toldAt = 0;
+    };
     if (frames !== null && executor === 0)
     {
         config.onSpace?.(framesAt, /** @type {number} */ (stateAt) / 65536, slotBytes / 65536);
@@ -2629,6 +2638,7 @@ export function createCorkHost(config){
         {
             return false;
         }
+        forgetTold();
         section?.close();
         [...executorsAt.keys()].forEach(giveRoomOf);
         for (let page = stateAt / 65536; page < (stateAt + slotBytes) / 65536; page++)
@@ -2654,6 +2664,7 @@ export function createCorkHost(config){
         }
         frames?.settle();
         frames?.close();
+        forgetTold();
         section?.close();
     };
     /**

@@ -51,7 +51,7 @@
 import { NoRoom, bufferReaching, deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { LateAnswer } from '../../../system/late-answer.js';
-import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
+import { HELD_BYTES, OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
 import { grantWrites, requestWrites } from './read-back.js';
 import { FRAME, GATHER_LOOK_MS, GATHER_ROOM_MS, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn,
@@ -89,9 +89,6 @@ const OCCLUSION_TRACED = 64;
 
 /** The least time between batches sent early for what they lend. */
 const LENT_GAP_MS = 0.25;
-/** The most that stays unsent while the played side is not told of its root (`opens`): a program
- * sets little before it draws, and the ring has to have room for a call's record after it. */
-const HELD_BYTES = 1 << 16;
 
 /** How long a fence waits for the played side: a claim's limit (`openLender`). */
 const FENCE_MS = 10_000;

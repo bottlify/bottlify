@@ -11,7 +11,7 @@
  */
 
 import { utf8 } from '../../../system/text.js';
-import { createPlayer } from '../gpu-core/player.mjs';
+import { KIND, createPlayer } from '../gpu-core/player.mjs';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 
 /** What can be made, by `objects.rs`. */
@@ -27,6 +27,11 @@ const FEATURES = ['dual-source-blending', 'clip-distances', 'float32-blendable',
     'texture-compression-bc', 'depth32float-stencil8', 'texture-formats-tier1',
     'rg11b10ufloat-renderable', 'float32-filterable'];
 const UNCLIPS = 8, FLOORS = 9;
+/** @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
+ *     back: number }} Box */
+/** Whether there is a box, and its words. @param {Box | null} box */
+const boxWords = box=>(box ? [1, box.left, box.top, box.front, box.right, box.bottom, box.back]
+    : [0]);
 /** The words ahead of a texture's bytes. */
 const WHERE = 9;
 
@@ -97,7 +102,8 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         // Said here, in the GPU's words; the core leaves out what would be drawn by it.
         if (!whether)
         {
-            say(`a draw was skipped: ${why}`, SAID.LOST);
+            say(`${kind === KIND.PIPELINE ? 'a draw was skipped' : 'samples counted are lost'}: ${
+                why}`, SAID.LOST);
         }
         core.done(kind, number, whether);
         if (gone && !core.waits())
@@ -169,20 +175,44 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * next and `slice` from a slice.
          *
          * @param {number} number @param {number} subresource
-         * @param {{ left: number, top: number, front: number, right: number, bottom: number,
-         *     back: number } | null} box
+         * @param {Box | null} box
          * @param {Uint8Array} bytes @param {number} row @param {number} slice
          */
         updateTexture(number, subresource, box, bytes, row, slice){
             const at = core.room(WHERE + Math.ceil(bytes.length / 4)) >>> 2;
             const room = new Uint32Array(core.memory.buffer);
-            room.set(box ? [1, box.left, box.top, box.front, box.right, box.bottom, box.back]
-                : [0], at);
+            room.set(boxWords(box), at);
             room[at + WHERE - 2] = row;
             room[at + WHERE - 1] = slice;
             new Uint8Array(room.buffer, (at + WHERE) * 4, bytes.length).set(bytes);
             core.update_texture(number, subresource, bytes.length);
         },
+        /** A part of a subresource into another. @param {number} to @param {number} into
+         * @param {readonly number[]} at @param {number} from @param {number} of
+         * @param {Box | null} box */
+        copy(to, into, at, from, of, box){
+            const room = core.room(10) >>> 2;
+            new Uint32Array(core.memory.buffer).set([...at, ...boxWords(box)], room);
+            core.copy(to, into, from, of);
+        },
+        /** @param {number} to @param {number} from */
+        copyAll: (to, from)=>core.copy_all(to, from),
+        /** @param {number} view */
+        mips: view=>core.make_levels(view),
+        /** @param {number} to @param {number} into @param {number} from @param {number} of
+         * @param {number} format */
+        resolve: (to, into, from, of, format)=>core.resolve(to, into, from, of, format),
+        /** The samples that pass are counted from here on. @param {number} query */
+        countFrom: query=>core.count_from(query),
+        /** @param {number} query */
+        countTo: query=>core.count_to(query),
+        /** How many, null while it is on its way, and NaN where that is lost. @param {number} query */
+        counted(query){
+            const count = core.counted(query);
+            return count === -1 ? null : count < 0 ? NaN : count;
+        },
+        /** @param {number} query */
+        forgetCount: query=>core.forget_count(query),
         /** Records of the command ring, the objects in them by number. @param {Uint32Array} records */
         play(records){
             put(new Uint8Array(records.buffer, records.byteOffset, records.byteLength));

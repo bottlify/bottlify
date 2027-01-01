@@ -382,6 +382,10 @@ impl Words {
         Self([of.texture, of.format as u32, of.shape as u32, of.levels.0, of.levels.1,
             of.layers.0, of.layers.1, of.aspect as u32].into())
     }
+    /// A set of so many counts of samples.
+    pub fn counts(places: u32) -> Self {
+        Self([places].into())
+    }
     pub fn sampler(of: &Sampler) -> Self {
         let mut words = Self::default();
         words.words(&of.address.map(|one| one as u32)).words(&[of.magnify as u32,
@@ -428,7 +432,7 @@ pub fn write_buffer(buffer: Number, offset: u32, bytes: &[u8]) {
 }
 
 /// A part of a texture: a level, where in it, and the aspect of a depth texture.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Place {
     pub texture: Number,
     pub level: u32,
@@ -482,6 +486,8 @@ pub struct Colour {
     pub begin: Begin,
     pub keep: Keep,
     pub clear: [f32; 4],
+    /// Of a volume, the one it is.
+    pub slice: Option<u32>,
 }
 
 /// One aspect of a depth image, read only where it is none.
@@ -539,11 +545,11 @@ impl Commands {
         let words = self.begin(Command::Pass);
         words.word(counts).list(colours, |words, colour| match colour {
             None => {
-                words.words(&[NONE; 8]);
+                words.words(&[NONE; 9]);
             }
             Some(one) => {
                 words.words(&[one.view, one.resolve, one.begin as u32, one.keep as u32])
-                    .floats(&one.clear);
+                    .floats(&one.clear).word(one.slice.map_or(0, |slice| slice + 1));
             }
         });
         let Some(depth) = depth else {

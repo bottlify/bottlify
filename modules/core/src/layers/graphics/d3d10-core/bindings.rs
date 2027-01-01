@@ -208,7 +208,7 @@ fn mismatch(view: &View, asked: Sampled, shape: ViewDimension, multisampled: boo
 }
 
 impl Groups {
-    fn layout(&mut self, words: Words, numbers: &mut Numbers) -> Number {
+    pub fn layout(&mut self, words: Words, numbers: &mut Numbers) -> Number {
         *self.layouts.entry(words.0).or_insert_with_key(|key| {
             numbers.make(Kind::Layout, &Words(key.clone()))
         })
@@ -340,20 +340,23 @@ impl Groups {
                 _ => (),
             }
         }
-        let now = frame.number;
-        let number = match self.groups.get_mut(&words.0) {
-            Some(group) => {
-                group.frame = now;
-                group.number
-            }
-            None => {
-                let number = frame.numbers.make(Kind::Group, &words);
-                self.groups.insert(words.0.clone(), Group { number, frame: now });
-                number
-            }
-        };
+        let number = self.found(&words, frame);
         frame.group(slot, number, &self.offsets);
         self.words = words;
+    }
+    /// A group of these words.
+    pub fn group(&mut self, words: Words, frame: &mut Frame) -> Number {
+        self.found(&words, frame)
+    }
+    fn found(&mut self, words: &Words, frame: &mut Frame) -> Number {
+        let now = frame.number;
+        if let Some(group) = self.groups.get_mut(&words.0) {
+            group.frame = now;
+            return group.number;
+        }
+        let number = frame.numbers.make(Kind::Group, words);
+        self.groups.insert(words.0.clone(), Group { number, frame: now });
+        number
     }
 
     fn pulls(&mut self, words: &[u32], frame: &mut Frame) -> (Number, u32) {
