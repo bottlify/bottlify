@@ -213,6 +213,11 @@ impl Frame {
         self.close();
         self.commands.image_to_image(from, to, size);
     }
+    /// A part of a texture into a buffer, after what was drawn.
+    pub fn read_image(&mut self, from: &Place, buffer: Number, rows: &Rows, size: Size) {
+        self.close();
+        self.commands.image_to_buffer(from, buffer, rows, size);
+    }
     /// The same of texels a GPU does not copy as each other: as bytes, by way of a buffer.
     /// `line`: the bytes of a row, and how many rows; `sizes`: what they are on either side.
     pub fn copy_bytes(&mut self, from: &Place, to: &Place, line: (u32, u32), sizes: [Size; 2]) {
