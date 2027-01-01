@@ -243,6 +243,48 @@ export function openFileTree(run, place){
     };
 }
 
+/**
+ * The run's linker issues a new positive 31-bit lifetime for every attachment,
+ * including reusing a placement in a later volume on the same memory.
+ * @param {Run} run @param {TreePlace} place @param {number} lifetime
+ * @param {4 | 8} [pointerSize] Guest pointer bytes. Omit for legacy same-width callers.
+ */
+export function openFileKernel(run, place, lifetime, pointerSize){
+    if (!isWord(lifetime) || lifetime < 1 || lifetime > 0x7fffffff)
+    {
+        throw new RangeError('files: invalid kernel lifetime');
+    }
+    if (pointerSize !== undefined && pointerSize !== 4 && pointerSize !== 8)
+    {
+        throw new RangeError('files: invalid guest pointer width');
+    }
+    const wasm = instance(run);
+    const { kernel, numbers } = wasm;
+    const { word, slots } = place;
+    const { bytes, local, ticket, leave } = join(run, place, wasm);
+    const status = pointerSize === undefined
+        ? kernel.bind_thread(word, slots, local, ticket, lifetime)
+        : kernel.bind_thread_abi(word, slots, local, ticket, lifetime, pointerSize);
+    if (status !== 0)
+    {
+        leave();
+        throw new Error('files: invalid kernel attachment');
+    }
+    let live = true;
+    // cold: the linker retains these raw wasm exports and four words until detach.
+    return {
+        word, slots, local, lifetime, bytes, numbers,
+        thunk: kernel.thunk, relocate: kernel.relocate,
+        dispose(){
+            if (live)
+            {
+                leave();
+                live = false;
+            }
+        },
+    };
+}
+
 /** @param {Run} run @param {TreePlace} source @param {TreePlace} destination */
 export function openDriveMove(run, source, destination){
     const wasm = instance(run);
