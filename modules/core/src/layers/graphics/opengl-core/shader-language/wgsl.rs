@@ -223,7 +223,7 @@ pub(super) fn suffix(base: Base) -> &'static str {
 pub(super) const LANES: [&str; 4] = ["x", "y", "z", "w"];
 
 /// The first `n` lanes of a vector.
-pub(super) fn lanes(n: usize) -> &'static str {
+pub fn lanes(n: usize) -> &'static str {
     ["", "x", "xy", "xyz", "xyzw"][n]
 }
 

@@ -74,32 +74,48 @@ pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32,
     let (pipe, program) = (s[PIPE + 7], s[PROGRAM_F]);
     s[PIPE + 7] = raster::COMPUTES;
     s[PROGRAM_F] = 0x8000_0000 | exe.serial;
-    if computes(s, grid, indirect).is_none() {
+    if computes(s, grid, indirect, None).is_none() {
         uniforms::lose("a compute dispatch: no room for its pipeline");
     }
     s[PIPE + 7] = pipe;
     s[PROGRAM_F] = program;
 }
 
-unsafe fn computes(s: &mut State, grid: [u32; 3], indirect: bool) -> Option<()> {
+/// What a pass of ours has past a program's uniforms, and the one buffer it writes.
+pub(super) struct Own<'a> {
+    pub numbers: &'a [u32],
+    pub scratch: [u32; 4],
+}
+
+/// A pass of the pipeline that is set: a compute program's, or a draw's vertices captured.
+pub(super) unsafe fn computes(
+    s: &mut State, grid: [u32; 3], indirect: bool, own: Option<Own>,
+) -> Option<()> {
     alone(s);
     buffer::mapped::refresh_all(s);
-    ready_kept(s);
-    s[KEY] = raster::COMPUTES;
+    if own.is_none() { ready_kept(s); }
+    s[KEY] = s[PIPE + 7];
     s[KEY + 1] = s[PROGRAM_F];
     let end = choice_key(s, KEY + 2);
     let pipe = find_pipeline(s, end)?;
     reserve(s, 0)?;
     let slots = s[PIPELINES + pipe * 256 + 255] as *const u32;
-    let bytes = 16 * (*slots.add(shader::LEAD_AT) + *slots.add(shader::COUNT_AT));
+    let lead = *slots.add(shader::LEAD_AT);
+    let bytes = 16 * (lead + *slots.add(shader::COUNT_AT));
     let (block, end) = uniform_room(s, bytes);
     let group = bindings(s, pipe, slots.add(shader::TEXTURES_AT))?;
     let written = (s[PARAMS] + block) as *mut u32;
     core::slice::from_raw_parts_mut(written, bytes as usize / 4).fill(0);
     fill(s, written);
+    if let Some(own) = &own {
+        core::ptr::copy_nonoverlapping(own.numbers.as_ptr(), written.add(4 * lead as usize), own.numbers.len());
+    }
     s[BATCH] = end;
     emit(28, core::ptr::null(), block, bytes);
-    bind_kept(s, pipe);
+    match &own {
+        Some(own) => { emit(97, own.scratch.as_ptr(), 1, pipe as u32); }
+        None => bind_kept(s, pipe),
+    }
     let packet = [grid[0], grid[1], grid[2], block, indirect as u32];
     emit(94, packet.as_ptr(), pipe as u32, group as u32);
     Some(())

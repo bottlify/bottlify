@@ -262,6 +262,8 @@ function link(gl, c){
         gl.glDeleteShader(shader);
     }
     gl.glBindAttribLocation(program, 0, 'position');
+    c.captured && gl.glTransformFeedbackVaryings(program, c.captured.names,
+        c.captured.apart ? GL.SEPARATE_ATTRIBS : GL.INTERLEAVED_ATTRIBS);
     gl.glLinkProgram(program);
     return gl.glGetProgramiv(program, GL.LINK_STATUS)[0] ? program : null;
 }
@@ -762,6 +764,84 @@ function arraysDrawn({ gl, texels, listed }, program, { what, divided = 0, resta
     gl.glDeleteBuffersARB(made.map(({ buffer })=>buffer));
 }
 
+/**
+ * A draw whose vertices are kept, and the window drawn by another program from what was: a place
+ * of four floats and a colour of three. @param {Side} side @param {any} c
+ */
+function capturedDrawn({ gl, texels }, { captured }){
+    const { mode, count, stride, apart, indexed, times = 1, room, last } = captured;
+    const TARGET = GL.TRANSFORM_FEEDBACK_BUFFER;
+    const first = [...gl.glGenBuffersARB(3 + !!apart)];
+    /** @param {number} target @param {number} buffer @param {any} values */
+    const given = (target, buffer, values)=>{
+        gl.glBindBufferARB(target, buffer);
+        gl.glBufferDataARB(target, values.byteLength, texels(new Uint8Array(values.buffer)),
+            GL.STATIC_DRAW);
+    };
+    given(GL.ARRAY_BUFFER, first[0], FLOATS);
+    given(GL.ELEMENT_ARRAY_BUFFER, first[1], STRIP);
+    const into = first.slice(2);
+    // What is skipped keeps this, which as a place is the window's middle.
+    for (const buffer of into)
+    {
+        given(GL.ARRAY_BUFFER, buffer, new Float32Array(1024).fill(0.25));
+    }
+    into.forEach((buffer, k)=>gl.glBindBufferRange(TARGET, k, buffer, 32, room ?? 2048));
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, first[0]);
+    gl.glVertexAttribPointerARB(0, 2, GL.FLOAT, 0, 0, 0);
+    gl.glEnableVertexAttribArrayARB(0);
+    gl.glProvokingVertex(last ? GL.LAST_VERTEX_CONVENTION : GL.FIRST_VERTEX_CONVENTION);
+    gl.glShadeModel(last ? GL.FLAT : GL.SMOOTH);
+    gl.glEnable(GL.RASTERIZER_DISCARD);
+    const made = mode === GL.POINTS ? GL.POINTS : mode <= GL.LINE_STRIP ? GL.LINES : GL.TRIANGLES;
+    gl.glBeginTransformFeedback(made);
+    indexed ? gl.glDrawElements(mode, count, GL.UNSIGNED_SHORT, 0)
+        : gl.glDrawArraysInstanced(mode, 2, count, times);
+    // Another after it, past what the first left.
+    gl.glDrawArrays(mode, 9, count);
+    gl.glEndTransformFeedback();
+    if (captured.again)
+    {
+        // What was kept goes through the same program into the array it came from first.
+        gl.glBindBufferBase(TARGET, 0, first[0]);
+        given(GL.ARRAY_BUFFER, first[0], new Float32Array(1024));
+        gl.glBindBufferRange(TARGET, 0, first[0], 32, 2048);
+        gl.glBindBufferARB(GL.ARRAY_BUFFER, into[0]);
+        gl.glVertexAttribPointerARB(0, 2, GL.FLOAT, 0, stride, 32);
+        gl.glVertexAttribPointerARB(3, 1, GL.FLOAT, 0, stride, 32 + 24);
+        gl.glEnableVertexAttribArrayARB(3);
+        gl.glBeginTransformFeedback(made);
+        gl.glDrawArrays(made, 0, 18);
+        gl.glEndTransformFeedback();
+        gl.glDisableVertexAttribArrayARB(3);
+        into[0] = first[0];
+    }
+    gl.glDisable(GL.RASTERIZER_DISCARD);
+    into.forEach((/** @type {any} */ _, /** @type {number} */ k)=>gl.glBindBufferBase(TARGET, k, 0));
+    const shows = link(gl, { vertex: `#version 330
+            layout(location = 0) in vec4 place; layout(location = 1) in vec3 tint; out vec3 seen;
+            void main() { gl_Position = place; seen = tint; }`,
+    fragment: `#version 330
+            in vec3 seen; out vec4 shown; void main() { shown = vec4(seen, 1.0); }` });
+    gl.glUseProgram(shows);
+    gl.glShadeModel(GL.SMOOTH);
+    gl.glDisable(GL.DEPTH_TEST);
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, into[0]);
+    gl.glVertexAttribPointerARB(0, 4, GL.FLOAT, 0, stride, 32);
+    apart && gl.glBindBufferARB(GL.ARRAY_BUFFER, into[1]);
+    gl.glVertexAttribPointerARB(1, 3, GL.FLOAT, 0, apart ? 12 : stride,
+        apart ? 32 : 20 + stride);
+    gl.glEnableVertexAttribArrayARB(1);
+    gl.glDrawArrays(made, 0, 48);
+    gl.glDisableVertexAttribArrayARB(0);
+    gl.glDisableVertexAttribArrayARB(1);
+    gl.glUseProgram(0);
+    gl.glDeleteProgram(shows);
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, 0);
+    gl.glBindBufferARB(GL.ELEMENT_ARRAY_BUFFER, 0);
+    gl.glDeleteBuffersARB(first);
+}
+
 /** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
 async function drawn(side, c){
     const { gl } = side;
@@ -800,7 +880,8 @@ async function drawn(side, c){
     listed && gl.glNewList(78, GL.COMPILE);
     c.compute ? gl.glDispatchCompute(4, 4, 1)
         : c.expected ? gl.glRectf(-1, -1, 1, 1) : c.arrays ? arraysDrawn(side, program, c.arrays)
-            : triangles(gl, c.points, corner);
+            : c.captured ? capturedDrawn(side, c)
+                : triangles(gl, c.points, corner);
     if (listed)
     {
         gl.glEndList();

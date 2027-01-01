@@ -24,7 +24,7 @@ pub struct GeometryPass<'a> {
 }
 
 /// The lanes of a type a register holds, as `vec3i` has three.
-fn width(ty: &str) -> usize {
+pub fn width(ty: &str) -> usize {
     ty.strip_prefix("vec").and_then(|rest| rest.get(..1)?.parse().ok()).unwrap_or(1)
 }
 
@@ -44,7 +44,7 @@ pub fn from_register(code: &str, ty: &str) -> String {
 }
 
 /// A value's parts, a register each: where it is, and its type.
-fn leaves(source: &str, ty: &Type) -> Vec<(String, String)> {
+pub fn leaves(source: &str, ty: &Type) -> Vec<(String, String)> {
     let mut all = Vec::new();
     pass(source, "", ty, "", &mut all);
     all.into_iter().map(|one| (one.from, one.ty)).collect()

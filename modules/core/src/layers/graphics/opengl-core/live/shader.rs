@@ -151,7 +151,7 @@ impl Shader<'_> {
                 self.uniform(fog::PARAM, 1)?;
                 add!(self, ".w)");
             } else {
-                add!(self, "vec4f(v.a5.x,0.,0.,1.)");
+                add!(self, "vec4f(v.a5", if size == 1 { "" } else { ".x" }, ",0.,0.,1.)");
             }
             return Some(());
         }
@@ -159,6 +159,7 @@ impl Shader<'_> {
             4 => add!(self, "v.a", k),
             3 => add!(self, "vec4f(v.a", k, ",1.)"),
             2 => add!(self, "vec4f(v.a", k, ",0.,1.)"),
+            1 => add!(self, "vec4f(v.a", k, ",0.,0.,1.)"),
             0 if k == 4 => self.uniform(SECONDARY, 1)?,
             0 if k == 3 => self.uniform(COLOR, 1)?,
             0 if k == 2 => self.uniform(CURRENT_NORMAL, 1)?,
@@ -750,6 +751,10 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         add!(self, "diagnostic(off,derivative_uniformity);\n");
         let program = self.language()?;
         let program = program.as_ref();
+        if self.state[PIPE + 7] & raster::CAPTURES != 0 {
+            self.language_capture(program?)?;
+            return self.declare(program);
+        }
         if program.is_some_and(|one| one.compute.is_some()) {
             self.language_compute(program?)?;
             return self.declare(program);
@@ -765,7 +770,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         for i in 0..16 {
             let size = self.state[ATTR + i * 8 + 3] as usize;
             if size > 0 {
-                add!(self, "@location(", loc, ") a", i, ":vec", size, "f,");
+                add!(self, "@location(", loc, ") a", i, ":", ["f32", "vec2f", "vec3f", "vec4f"][size - 1], ",");
                 loc += 1;
             }
         }
@@ -1446,8 +1451,10 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
     // Pixels are drawn by a text of ours, whatever program is in use.
     if (*state)[PIPE + 7] & raster::PIXELS == 0 {
         slots[LEAD_AT] = glsl::lead(&*state);
-        let kept = glsl::kept(&*state);
-        slots[KEPT_AT] = kept.len() as u32;
+        // A capture writes the one buffer of ours, whose word is nought.
+        let captures = (*state)[PIPE + 7] & raster::CAPTURES != 0;
+        let kept = if captures { &[] } else { glsl::kept(&*state) };
+        slots[KEPT_AT] = if captures { 1 } else { kept.len() as u32 };
         for (to, one) in slots[KEPT_AT + 1..].iter_mut().zip(kept) {
             *to = one.word();
         }

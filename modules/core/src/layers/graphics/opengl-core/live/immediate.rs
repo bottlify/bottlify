@@ -247,6 +247,17 @@ pub(super) unsafe fn sequence(
     if n == 0 {
         return true;
     }
+    let phase = buffer::feedback_phase(s);
+    if raster::last(s) && phase == buffer::Phase::Both && buffer::feedback_running(s) {
+        // What is captured is in the order of the primitives, and what is drawn starts each at the
+        // vertex that gives its flat values.
+        buffer::set_phase(s, buffer::Phase::Captured);
+        let kept = sequence(s, mode, first, count, indexed);
+        buffer::set_phase(s, buffer::Phase::Drawn);
+        let drawn = kept && sequence(s, mode, first, count, indexed);
+        buffer::set_phase(s, buffer::Phase::Both);
+        return drawn;
+    }
     if reserve(s, n).is_none() {
         return false;
     }
@@ -261,12 +272,16 @@ pub(super) unsafe fn sequence(
     // By default GL chooses the last vertex of each primitive, except a polygon
     // uses its first. WebGPU reads flat attributes from the first vertex.
     // Rotate triangles without changing winding or interpolated attributes.
-    let flat = raster::last(s);
+    let flat = raster::last(s) && phase != buffer::Phase::Captured;
     match mode {
         1 | 4 => {
             let width = if mode == 1 { 2 } else { 3 };
             for (k, primitive) in dest.chunks_exact_mut(width).enumerate() {
                 let base = first + (k * width) as u32;
+                if !flat {
+                    primitive.iter_mut().zip(base..).for_each(|(to, v)| *to = v);
+                    continue;
+                }
                 primitive[0] = base + width as u32 - 1;
                 primitive[1] = base;
                 if width == 3 {

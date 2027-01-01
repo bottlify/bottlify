@@ -26,6 +26,9 @@ mod uniforms;
 mod compute;
 #[path = "glsl_kept.rs"]
 mod kept;
+#[path = "glsl_capture.rs"]
+mod capture;
+pub use capture::{capture, write as write_capture, NUMBERS};
 pub use kept::{bind_kept, kept, ready_kept, MOST};
 pub use reflection::glsl_choose_subroutines;
 pub use uniforms::{command, fill, glsl_write, lead, lose, Layout, WRITTEN};

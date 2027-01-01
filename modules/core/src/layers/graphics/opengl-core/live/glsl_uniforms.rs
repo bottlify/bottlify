@@ -46,6 +46,11 @@ struct Placed {
 }
 
 impl Layout {
+    /// The words a stage's own uniforms take, if it has any.
+    pub fn room(&self, stage: usize) -> Option<u32> {
+        self.stages[stage].as_ref().map(|one| one.plan.words)
+    }
+
     pub fn vectors(&self) -> u32 {
         self.words / 4
     }
