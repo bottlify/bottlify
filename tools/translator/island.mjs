@@ -9,11 +9,13 @@
  * (`island.fixture.js`), by the rule of hot code as it is, with everything met twice translated,
  * and with nothing.
  *
- *   node tools/translator/island.mjs [--places 1000,4000,16000] [--pieces 1] [--rest 0] [--executors 1]
+ *   node tools/translator/island.mjs [--places 1000,4000,16000] [--pieces 1] [--alike] [--rest 0] [--executors 1]
  *       [--changing] [--bits 32] [--warm 200] [--frames 20] [--reps 3]
  *       [--arms by,all,none]
  *
- * `--pieces`: how long a function is, each piece some eight instructions.
+ * `--pieces`: how long a function is, each piece some eight instructions, of other kinds and in
+ * another order than the next; `--alike`: every piece the same, which an interpreter runs in half
+ * the time.
  * `--rest`: instructions of a short hot loop in a frame besides the places, in millions.
  * `--changing`: two executors take each other's part every frame. A time is the frame's on the
  * first executor less that loop's own, translation apart; the median of the repetitions. With
@@ -33,6 +35,7 @@ const option = (name, fallback)=>{
 const PLACES = option('places', '1000,4000,16000').split(',').map(Number);
 const REST = Number(option('rest', '0')) * 1e6;
 const EXECUTORS = /** @type {1 | 2} */ (Number(option('executors', '1')));
+const varied = !args.includes('--alike');
 const BITS = /** @type {32 | 64} */ (Number(option('bits', '32')));
 const WARM = Number(option('warm', '200'));
 const FRAMES = Number(option('frames', '20'));
@@ -52,7 +55,7 @@ const engineUrl = new URL('../../modules/cork/src/index.js', import.meta.url).hr
 /** One island's frame once warm. @param {number} places @param {Record<string, any>} cork */
 async function measure(places, cork){
     const each = places / EXECUTORS;
-    const island = await createIsland({ engineUrl, places, pieces: PIECES, bits: BITS,
+    const island = await createIsland({ engineUrl, places, pieces: PIECES, bits: BITS, varied,
         executors: EXECUTORS, changing: args.includes('--changing'),
         frame: each * (8 * PIECES + 5) + REST, cork });
     try

@@ -28,6 +28,9 @@ const TEXTURE_2D_ARRAY = 0x8c1a;
 const SAMPLER_2D_ARRAY = 0x8dc1;
 const SAMPLER_2D_RECT = 0x8b63;
 const RGBA_INTEGER = 0x8d99;
+const [SHADER_STORAGE_BUFFER, ATOMIC_COUNTER_BUFFER] = [0x90d2, 0x92c0];
+const DEPTH_24 = 0x81a6;
+const [TEXTURE_COMPARE_MODE, COMPARE_REF_TO_TEXTURE] = [0x884c, 0x884e];
 
 /**
  * The unit each type of sampler reads, one of its own: two types on one are no program to draw.
@@ -347,6 +350,48 @@ function bindOwn({ gl, texels }, { sampler, internal, format, type, bytes }){
 }
 
 /**
+ * The same of a map of depths, drawn as a program draws one: each layer or face cleared a row at a
+ * time. @param {Side} side @param {{ sampler: number, target: number, layers: number }} of
+ */
+function bindDepths({ gl }, { sampler, target, layers }){
+    const [depth, cube] = [GL.DEPTH_COMPONENT, target === GL.TEXTURE_CUBE_MAP];
+    const [own] = gl.glGenTextures(1);
+    const [buffer] = gl.glGenFramebuffers(1);
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    gl.glBindTexture(target, own);
+    gl.glTexParameteri(target, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexParameteri(target, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    gl.glTexParameteri(target, TEXTURE_COMPARE_MODE, COMPARE_REF_TO_TEXTURE);
+    for (let face = 0; face < (cube ? 6 : 0); face++)
+    {
+        gl.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, DEPTH_24, 4, 4, 0, depth,
+            GL.UNSIGNED_INT, null);
+    }
+    cube || gl.glTexImage3D(target, 0, DEPTH_24, 4, 4, layers, 0, depth, GL.UNSIGNED_INT, null);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, buffer, false);
+    gl.glDrawBuffer(GL.NONE);
+    gl.glEnable(GL.SCISSOR_TEST);
+    for (let layer = 0; layer < layers; layer++)
+    {
+        cube ? gl.framebufferTexture(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT,
+            GL.TEXTURE_CUBE_MAP_POSITIVE_X + layer, own, 0)
+            : gl.glFramebufferTextureLayer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, own, 0, layer);
+        for (let y = 0; y < 4; y++)
+        {
+            gl.glScissor(0, y, 4, 1);
+            gl.glClearDepth((y + layer) % 5 / 5 + 0.1);
+            gl.glClear(GL.DEPTH_BUFFER_BIT);
+        }
+    }
+    gl.glDisable(GL.SCISSOR_TEST);
+    gl.glClearDepth(1);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+    gl.glDeleteFramebuffers([buffer]);
+    return ()=>gl.glDeleteTextures([own]);
+}
+
+/**
  * The same of a multisample texture, which only a framebuffer fills: a row of it at a time.
  *
  * @param {Side} side @param {{ sampler: number, internal: number, layers: number,
@@ -483,6 +528,54 @@ function aimAt(gl, { internal, type, signed }){
     };
 }
 
+/**
+ * A buffer a case's fragments write, as storage and as counters. @param {Side} side
+ * @returns {() => void} what shows its words in the window
+ */
+function bindWritten({ gl, store }){
+    const [buffer] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(SHADER_STORAGE_BUFFER, buffer);
+    store(SHADER_STORAGE_BUFFER, Uint8Array.from({ length: 1024 }, (_, k)=>k * 7 % 251));
+    // Apart, as WebGPU writes no byte through two bindings.
+    gl.glBindBufferRange(SHADER_STORAGE_BUFFER, 0, buffer, 0, 512);
+    gl.glBindBufferRange(ATOMIC_COUNTER_BUFFER, 0, buffer, 512, 512);
+    return ()=>{
+        const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
+            fragment: `#version 430 compatibility
+                layout(std430, binding = 0) readonly buffer Kept { uint word[]; }; void main() {
+                uint v = word[int(gl_FragCoord.x) + 16 * int(gl_FragCoord.y)];
+                gl_FragColor = vec4((uvec4(v) >> uvec4(0u, 8u, 16u, 24u)) & 255u) / 255.0; }` });
+        gl.glDisable(GL.DEPTH_TEST);
+        gl.glBindBufferBase(SHADER_STORAGE_BUFFER, 0, buffer);
+        gl.glUseProgram(shows);
+        gl.glRectf(-1, -1, 1, 1);
+        gl.glUseProgram(0);
+        gl.glDeleteProgram(shows);
+        gl.glBindBufferBase(SHADER_STORAGE_BUFFER, 0, 0);
+        gl.glBindBufferBase(ATOMIC_COUNTER_BUFFER, 0, 0);
+        gl.glDeleteBuffersARB([buffer]);
+    };
+}
+
+/** @param {any} gl @param {boolean | undefined} points @param {number} corner  an attribute */
+function triangles(gl, points, corner){
+    gl.glBegin(points ? GL.POINTS : GL.TRIANGLES);
+    // A triangle facing away after one that faces.
+    for (const [x, y] of [[-0.9, -0.9], [0.9, -0.8], [0.1, 0.9], [-0.9, 0.2], [-0.2, 0.9],
+        [-0.8, 0.9]].flatMap((one, k, all)=>(k < 3 ? [one] : [all[8 - k]])))
+    {
+        gl.glColor4f(x / 2 + 0.5, y / 2 + 0.5, 0.25, 0.75);
+        gl.glSecondaryColor3fEXT(y / 2 + 0.5, 0.5, x / 2 + 0.5);
+        gl.glNormal3f(x, y, 0.5);
+        gl.glFogCoordfEXT(x + 1);
+        gl.glMultiTexCoord4fARB(GL.TEXTURE0, x, y, 0.5, 1);
+        gl.glMultiTexCoord4fARB(GL.TEXTURE0 + 1, y, x, 0.25, 1);
+        corner > 0 && gl.glVertexAttrib4fARB(corner, x / 2 + 0.5, y / 2 + 0.5, 0, 1);
+        gl.glVertex4f(x, y, (x + y) / 4, 1);
+    }
+    gl.glEnd();
+}
+
 /** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
 async function drawn(side, c){
     const { gl } = side;
@@ -496,7 +589,8 @@ async function drawn(side, c){
     fill(gl, c, program);
     const unbind = c.texture ? bindOwn(side, c.texture)
         : c.samples ? bindSamples(side, c.samples)
-            : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows) : null;
+            : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows)
+                : c.depths ? bindDepths(side, c.depths) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
         (asked ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);
@@ -513,23 +607,9 @@ async function drawn(side, c){
     gl.glEnable(GL.DEPTH_TEST);
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
-    const show = c.target ? aimAt(gl, c.target) : null;
+    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : null;
     const corner = gl.glGetAttribLocation(program, 'corner');
-    gl.glBegin(c.points ? GL.POINTS : GL.TRIANGLES);
-    // A triangle facing away after one that faces.
-    for (const [x, y] of [[-0.9, -0.9], [0.9, -0.8], [0.1, 0.9], [-0.9, 0.2], [-0.2, 0.9],
-        [-0.8, 0.9]].flatMap((one, k, all)=>(k < 3 ? [one] : [all[8 - k]])))
-    {
-        gl.glColor4f(x / 2 + 0.5, y / 2 + 0.5, 0.25, 0.75);
-        gl.glSecondaryColor3fEXT(y / 2 + 0.5, 0.5, x / 2 + 0.5);
-        gl.glNormal3f(x, y, 0.5);
-        gl.glFogCoordfEXT(x + 1);
-        gl.glMultiTexCoord4fARB(GL.TEXTURE0, x, y, 0.5, 1);
-        gl.glMultiTexCoord4fARB(GL.TEXTURE0 + 1, y, x, 0.25, 1);
-        corner > 0 && gl.glVertexAttrib4fARB(corner, x / 2 + 0.5, y / 2 + 0.5, 0, 1);
-        gl.glVertex4f(x, y, (x + y) / 4, 1);
-    }
-    gl.glEnd();
+    c.written ? gl.glRectf(-1, -1, 1, 1) : triangles(gl, c.points, corner);
     show?.();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
     unbind?.();
@@ -570,7 +650,7 @@ export async function drawBoth(gpu, cases){
         const choice = left;
         for (const k of [1, 0])
         {
-            if (answers[1]?.said.length > 0)
+            if (answers[1]?.said.length > 0 || (k === 0 && c.written))
             {
                 break;
             }

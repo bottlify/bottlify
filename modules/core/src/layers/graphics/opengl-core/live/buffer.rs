@@ -347,11 +347,19 @@ pub unsafe extern "C" fn bind_indexed_buffers(
 
 // The JS renderer reads zeros for an unbound or undersized store. Like
 // uniformBlocksFor, check the whole block against the backing at the bound offset.
+/// What a draw finds at an indexed point of a target: the buffer, from where and how much of it,
+/// 0 for all.
+pub(crate) unsafe fn indexed_range(s: &State, target: u32, index: usize) -> [u32; 3] {
+    let row = INDEXED.iter().find(|row| row.target == target && index < row.count);
+    match (row, (s[PLAN] as *const Encoder).as_ref()) {
+        (Some(row), Some(e)) => e.indexed_points[row.first + index],
+        _ => [0; 3],
+    }
+}
+
 pub(crate) unsafe fn shader_block(s: &mut State, binding: usize, size: u32, storage: bool) -> Option<u32> {
     let target = if storage { 0x90d2 } else { 0x8a11 };
-    let row = INDEXED.iter().find(|r| r.target == target)?;
-    if s[PLAN] == 0 { return Some(0); }
-    let [id, offset, range] = (&*(s[PLAN] as *const Encoder)).indexed_points[row.first + binding];
+    let [id, offset, range] = indexed_range(s, target, binding);
     // Storage reads also respect the bound range. Zero denotes a base binding.
     if storage && (offset % 256 != 0 || (range != 0 && range < size)) { return Some(0); }
     if offset.checked_add(size).is_none_or(|end| end > store_length(s, id as usize).unwrap_or(0)) {

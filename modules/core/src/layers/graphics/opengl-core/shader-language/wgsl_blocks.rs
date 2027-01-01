@@ -400,6 +400,7 @@ impl<'a> Writer<'a> {
     /// The declarations of what the stage writes: storage blocks, images, counters.
     pub fn memory(&self) -> Written<Lines> {
         let mut lines = Vec::new();
+        let group = self.options.group;
         let Memory::Bound(first) = self.options.storage else { return self.images(lines) };
         let mut storage = self.used.storage.clone();
         storage.sort_unstable();
@@ -407,7 +408,7 @@ impl<'a> Writer<'a> {
             let atomic = self.atomic_blocks.contains(self.storage_name(index));
             let word = if atomic { "atomic<u32>" } else { "u32" };
             lines.push(format!(
-                "@group(0) @binding({}) var<storage, read_write> gss{index}: array<{word}>;",
+                "@group({group}) @binding({}) var<storage, read_write> gss{index}: array<{word}>;",
                 first + index
             ));
         }
@@ -416,6 +417,7 @@ impl<'a> Writer<'a> {
 
     /// The declarations of the images and the counters after those of the blocks.
     fn images(&self, mut lines: Lines) -> Written<Lines> {
+        let group = self.options.group;
         let mut images = self.used.images.clone();
         images.sort_unstable_by_key(|one| one.image);
         for used in images {
@@ -441,7 +443,7 @@ impl<'a> Writer<'a> {
                 _ => "write",
             };
             lines.push(format!(
-                "@group(0) @binding({}) var gim{}: texture_storage_{shape}<{format}, {access}>;",
+                "@group({group}) @binding({}) var gim{}: texture_storage_{shape}<{format}, {access}>;",
                 IMAGE_BINDING + used.image,
                 used.image
             ));
@@ -450,7 +452,7 @@ impl<'a> Writer<'a> {
         counters.sort_unstable();
         for point in counters {
             lines.push(format!(
-                "@group(0) @binding({}) var<storage, read_write> gac{point}: array<atomic<u32>>;",
+                "@group({group}) @binding({}) var<storage, read_write> gac{point}: array<atomic<u32>>;",
                 COUNTER_BINDING + point as usize
             ));
         }

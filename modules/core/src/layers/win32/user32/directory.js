@@ -212,7 +212,7 @@ export function createWindowDirectory({ run, placed = null, onLoss }){
         },
 
         /**
-         * Keeps the run's foreground window in a word of the process's memory,
+         * Keeps the run's foreground window and its focus in two words of the process's memory,
          * which its guest code reads (`user-words.js`), until `unmirror` or
          * `detach`.
          *

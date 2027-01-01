@@ -1396,7 +1396,9 @@ pub const TEXTURES: usize = 16;
 pub const COUNT_AT: usize = TEXTURES_AT + TEXTURES;
 pub const LEAD_AT: usize = COUNT_AT + 1;
 const TEXT_AT: usize = LEAD_AT + 1;
-const SLOT_WORDS: usize = TEXT_AT + 2;
+/// How many buffers the fragment stage writes, and the binding of each in the second group.
+const KEPT_AT: usize = TEXT_AT + 2;
+const SLOT_WORDS: usize = KEPT_AT + 1 + 16;
 
 /// The text of the state's pipeline, `slots` filled for its draws: its length, or an error below.
 #[no_mangle]
@@ -1423,7 +1425,15 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
     }
     let Shader { slots, code, .. } = w;
     let size = code.len() as i32;
-    slots[LEAD_AT] = glsl::lead(&*state);
+    // Pixels are drawn by a text of ours, whatever program is in use.
+    if (*state)[PIPE + 7] & raster::PIXELS == 0 {
+        slots[LEAD_AT] = glsl::lead(&*state);
+        let kept = glsl::kept(&*state);
+        slots[KEPT_AT] = kept.len() as u32;
+        for (to, one) in slots[KEPT_AT + 1..].iter_mut().zip(kept) {
+            *to = one.binding() as u32;
+        }
+    }
     slots[TEXT_AT] = code.as_ptr() as u32;
     slots[TEXT_AT + 1] = Box::into_raw(Box::new(code)) as u32;
     size

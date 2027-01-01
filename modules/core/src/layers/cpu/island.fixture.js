@@ -42,6 +42,40 @@ const pieceOf = i=>[0x8b, 0x85, ...le(i * 4 & 0x3ffc), 0x05, ...le(Math.imul(i, 
     0x31, 0xc3, 0xf6, 0xc3, 8, 0x74, 2, 0xff, 0xc2, 0xc1, 0xcb, 5,
     0x89, 0x9d, ...le(i * 4 & 0x3ffc)];
 
+/** What a piece of code of many kinds is made of, `k` its number's place and `n` a number. Each
+ * leaves ebp, esp and the driver's registers as they were.
+ * @type {((k: number[], n: number) => number[])[]} */
+const KINDS = [
+    k=>[0x8b, 0x85, ...k], k=>[0x89, 0x9d, ...k], // mov eax, [ebp + k]; mov [ebp + k], ebx
+    k=>[0x3b, 0x85, ...k], k=>[0x0b, 0x85, ...k], // cmp eax, [ebp + k]; or eax, [ebp + k]
+    k=>[0x66, 0x89, 0x95, ...k], (_, n)=>[0x05, ...le(n)], // mov [ebp + k], dx; add eax, n
+    ()=>[0x31, 0xc3], ()=>[0xc1, 0xcb, 5], ()=>[0xff, 0xc2], // xor ebx, eax; ror ebx, 5; inc edx
+    ()=>[0x8d, 0x44, 0x10, 4], ()=>[0x0f, 0xb6, 0xc0], // lea eax, [eax + edx + 4]; movzx eax, al
+    ()=>[0x0f, 0xaf, 0xd8], ()=>[0x85, 0xc0, 0x74, 2, 0xff, 0xc2], // imul ebx, eax; the next if eax
+    ()=>[0xf7, 0xd8], ()=>[0x01, 0xd3], ()=>[0x83, 0xe0, 0x7f], // neg eax; add ebx, edx; and eax, n
+    ()=>[0x50, 0x58], ()=>[0x0f, 0x94, 0xc0], // push eax, pop eax; sete al
+];
+
+/** Some eight instructions of `KINDS`, which and in what order the piece's own. A processor learns
+ * the way of an interpreter through pieces that are all alike, and none of a program's are.
+ * @param {number} i */
+function variedOf(i){
+    let seed = i + 1;
+    const next = ()=>{
+        seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x6d2b79f5 | 0;
+        return (seed ^ seed >>> 13) >>> 0;
+    };
+    /** @type {number[]} */
+    const code = [];
+    for (let many = 0; many < 8; many++)
+    {
+        const kind = KINDS[next() % KINDS.length];
+        const one = kind(le(i * 4 & 0x3ffc), next());
+        code.push(...code.length + one.length > PIECE ? [] : one);
+    }
+    return [...code, ...new Array(PIECE - code.length).fill(0x90)];
+}
+
 /**
  * A frame over each part in turn, and again from the first: esi and edi, the part of the table;
  * L: call [esi]; add esi, 4; cmp esi, edi; jne L; mov ecx, rest; M: add eax, ecx; rol eax, 3;
@@ -82,6 +116,7 @@ function loadOf(bits, places, times){
  * @property {number} places
  * @property {number} frame  the instructions an executor runs a frame, all told
  * @property {number} [pieces]  a place's length, each piece some eight instructions; 1
+ * @property {boolean} [varied]  its pieces each of other instructions, as a program's are
  * @property {32 | 64} [bits]
  * @property {1 | 2} [executors]  each with its part of the places
  * @property {boolean} [changing]  the two change parts every frame, as threads do that go where
@@ -109,7 +144,8 @@ export async function createIsland(of){
         table[i * bits / 32] = PLACES + i * place;
         for (let k = 0; k < pieces; k++)
         {
-            code.set(pieceOf(i * pieces + k), i * place + k * PIECE);
+            const piece = i * pieces + k;
+            code.set(of.varied ? variedOf(piece) : pieceOf(piece), i * place + k * PIECE);
         }
     }
     host.writePhysical(TABLE, new Uint8Array(table.buffer));

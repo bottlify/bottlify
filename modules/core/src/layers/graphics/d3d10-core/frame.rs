@@ -24,7 +24,7 @@ const STORAGE: u32 = 0x80;
 
 /// D3D10_CLEAR_FLAG.
 const CLEAR_DEPTH: u32 = 1;
-const CLEAR_STENCIL: u32 = 2;
+pub const CLEAR_STENCIL: u32 = 2;
 
 /// A page of uniforms, as large as the largest constant buffer, and where in one a buffer may begin.
 const PAGE: usize = 65536;

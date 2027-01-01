@@ -17,6 +17,7 @@ mod blits;
 mod copies;
 mod counts;
 mod declare;
+mod depths;
 mod device;
 mod doubles;
 mod dxbc;
@@ -35,6 +36,7 @@ mod objects;
 mod pipeline;
 mod returns;
 mod said;
+mod setting;
 mod sampling;
 mod shader;
 mod shown;
@@ -89,7 +91,7 @@ pub extern "C" fn begin(can: u32, textures: u32) {
     let bit = |at: u32| can >> at & 1 != 0;
     core().device = Some(Device::new(Can { dual_source: bit(0), clips: bit(1),
         blends_floats: bit(2), compressed: bit(3), depth32_stencil: bit(4), tier1: bit(5),
-        draws_rg11b10: bit(6), filters_floats: bit(7), unclips: bit(8), floors: bit(9),
+        draws_rg11b10: bit(6), filters_floats: bit(7), unclips: bit(8), floors: bit(9), keeps: bit(10),
         textures }));
 }
 
@@ -115,6 +117,22 @@ pub extern "C" fn make(kind: u32, number: u32, words: usize) -> bool {
     given(words);
     let mut request = unsafe { Request::at(core().room.as_ptr(), words) };
     device().make(kind, number, &mut request)
+}
+/// A number no object has, for one to be made under.
+#[no_mangle]
+pub extern "C" fn name() -> u32 {
+    device().name()
+}
+/// All that is bound and set put aside, and what was before taken up, or nothing of zero: where the
+/// first is.
+#[no_mangle]
+pub extern "C" fn exchange(next: u32) -> u32 {
+    device().exchange(next)
+}
+/// What was put aside is not asked for again; of zero, what is bound and set now.
+#[no_mangle]
+pub extern "C" fn forget(at: u32) {
+    device().forget(at);
 }
 #[no_mangle]
 pub extern "C" fn let_go(number: u32) {
@@ -143,8 +161,13 @@ pub extern "C" fn update_texture(number: u32, subresource: u32, bytes: usize) {
 }
 /// A subresource of a texture the program wrote into in its own memory, at `place`.
 #[no_mangle]
-pub extern "C" fn unmap_texture(number: u32, subresource: u32, place: u32) {
-    device().unmap_texture(number, subresource, place);
+pub extern "C" fn unmap_texture(number: u32, subresource: u32, place: f64) {
+    device().unmap_texture(number, subresource, place as u64);
+}
+/// A buffer the program wrote into at `place`, or of zero where it was last: as the ring's own.
+#[no_mangle]
+pub extern "C" fn unmap(number: u32, place: f64, how: u32) {
+    device().unmap(number, place as u64, how);
 }
 /// Whether a map of a resource waits for bytes on their way. What the frame being made is to bring
 /// it goes now.
@@ -207,6 +230,15 @@ pub extern "C" fn finish() -> bool {
 pub extern "C" fn present(number: u32) -> bool {
     device().present(number);
     device().frame.waits()
+}
+/// The number of the frame being made, and of the last that has gone.
+#[no_mangle]
+pub extern "C" fn frame() -> u32 {
+    device().frame.number
+}
+#[no_mangle]
+pub extern "C" fn frame_gone() -> u32 {
+    device().frame.first() - 1
 }
 #[no_mangle]
 pub extern "C" fn waits() -> bool {

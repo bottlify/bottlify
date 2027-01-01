@@ -66,6 +66,9 @@ pub struct Laid {
 
 pub struct Buffer {
     pub size: u32,
+    pub usage: u32,
+    /// Where the program has its bytes, if it maps it.
+    pub place: u64,
     pub indices: bool,
     /// None of a constant buffer, whose bytes are laid at each draw from `kept`.
     pub gpu: Number,
@@ -152,7 +155,9 @@ impl Target {
     }
 }
 
+#[derive(Default)]
 pub enum Object {
+    #[default]
     None,
     Program(Program),
     Layout(Layout),
@@ -271,10 +276,11 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
         RASTER => raster(request),
         SAMPLER => Object::Sampler(SamplerState { words: request.some(), made: [NONE; 2] }),
         BUFFER => {
-            let [size, _, bind] = request.some();
+            let [size, usage, bind] = request.some();
+            let place = request.place();
             let constant = bind & BIND_CONSTANT != 0;
             let room = size.next_multiple_of(4).max(4);
-            Object::Buffer(Buffer { size, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
+            Object::Buffer(Buffer { size, usage, place, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
                 kept: if constant { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
                 laid: Laid::default(), touched: 0 })
         }

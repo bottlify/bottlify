@@ -20,6 +20,23 @@
 const CURSOR = 0;
 const SHOW_COUNT = 4;
 const FOREGROUND = 8;
+const FOCUS = 12;
+const TURN = 16;
+const FOCUSED = 20;
+const ACTIVE = 28;
+const PLACES = 36;
+/** A window and the thread it is answered to, and where a window kept there lies. */
+const TO_THREAD = 4;
+const PLACE_SIZE = 36;
+const PLACE_COUNT = 4;
+const LEFT = 4;
+const TOP = 8;
+const RIGHT = 12;
+const BOTTOM = 16;
+const CLIENT_X = 20;
+const CLIENT_Y = 24;
+const CLIENT_WIDTH = 28;
+const CLIENT_HEIGHT = 32;
 /** The cursor's word where it does not say the position (`CURSOR_UNKNOWN`). */
 const UNKNOWN = 0x80008000;
 
@@ -114,4 +131,249 @@ export function PeekMessage({ u32, teb, tscMid, host, pointerBytes }, message,
         return host();
     }
     return 0;
+}
+
+/**
+ * BOOL GetWindowRect(HWND hWnd, LPRECT lpRect)
+ *
+ * From where the host keeps a window asked of until anything moves (`placeKept`), into the calling
+ * thread's own stack. What was written between the two looks at the turn is the host's to answer.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} window @param {ptr} rect
+ * @returns {i32}
+ */
+export function GetWindowRect(
+    { u32, setU32, ptr, teb, compareExchange, host, pointerBytes }, window, rect)
+{
+    const block = teb();
+    const top = ptr(block + pointerBytes);
+    const limit = ptr(block + pointerBytes * 2);
+    if (window === 0 || rect < limit || rect >= top || rect + 15 >= top)
+    {
+        return host();
+    }
+    const at = USER_WORDS[0] + TURN >>> 0;
+    const turn = u32(at);
+    if ((turn & 1) !== 0 || (compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    let place = USER_WORDS[0] + PLACES >>> 0;
+    let left = PLACE_COUNT;
+    while (left !== 0 && u32(place) !== window)
+    {
+        place = place + PLACE_SIZE >>> 0;
+        left = left - 1 | 0;
+    }
+    if (left === 0)
+    {
+        return host();
+    }
+    const leftSide = u32(place + LEFT);
+    const topSide = u32(place + TOP);
+    const right = u32(place + RIGHT);
+    const bottom = u32(place + BOTTOM);
+    if ((compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    setU32(rect, leftSide);
+    setU32(rect + 4, topSide);
+    setU32(rect + 8, right);
+    setU32(rect + 12, bottom);
+    return 1;
+}
+
+/**
+ * BOOL GetClientRect(HWND hWnd, LPRECT lpRect)
+ *
+ * As GetWindowRect.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} window @param {ptr} rect
+ * @returns {i32}
+ */
+export function GetClientRect(
+    { u32, setU32, ptr, teb, compareExchange, host, pointerBytes }, window, rect)
+{
+    const block = teb();
+    const top = ptr(block + pointerBytes);
+    const limit = ptr(block + pointerBytes * 2);
+    if (window === 0 || rect < limit || rect >= top || rect + 15 >= top)
+    {
+        return host();
+    }
+    const at = USER_WORDS[0] + TURN >>> 0;
+    const turn = u32(at);
+    if ((turn & 1) !== 0 || (compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    let place = USER_WORDS[0] + PLACES >>> 0;
+    let left = PLACE_COUNT;
+    while (left !== 0 && u32(place) !== window)
+    {
+        place = place + PLACE_SIZE >>> 0;
+        left = left - 1 | 0;
+    }
+    if (left === 0)
+    {
+        return host();
+    }
+    const width = u32(place + CLIENT_WIDTH);
+    const height = u32(place + CLIENT_HEIGHT);
+    if ((compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    setU32(rect, 0);
+    setU32(rect + 4, 0);
+    setU32(rect + 8, width);
+    setU32(rect + 12, height);
+    return 1;
+}
+
+/**
+ * BOOL ClientToScreen(HWND hWnd, LPPOINT lpPoint)
+ *
+ * As GetWindowRect.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} window @param {ptr} point
+ * @returns {i32}
+ */
+export function ClientToScreen(
+    { u32, setU32, ptr, teb, compareExchange, host, pointerBytes }, window, point)
+{
+    const block = teb();
+    const top = ptr(block + pointerBytes);
+    const limit = ptr(block + pointerBytes * 2);
+    if (window === 0 || point < limit || point >= top || point + 7 >= top)
+    {
+        return host();
+    }
+    const at = USER_WORDS[0] + TURN >>> 0;
+    const turn = u32(at);
+    if ((turn & 1) !== 0 || (compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    let place = USER_WORDS[0] + PLACES >>> 0;
+    let left = PLACE_COUNT;
+    while (left !== 0 && u32(place) !== window)
+    {
+        place = place + PLACE_SIZE >>> 0;
+        left = left - 1 | 0;
+    }
+    if (left === 0)
+    {
+        return host();
+    }
+    const x = u32(place + CLIENT_X);
+    const y = u32(place + CLIENT_Y);
+    if ((compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    setU32(point, u32(point) + x >>> 0);
+    setU32(point + 4, u32(point + 4) + y >>> 0);
+    return 1;
+}
+
+/**
+ * BOOL ScreenToClient(HWND hWnd, LPPOINT lpPoint)
+ *
+ * As GetWindowRect.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} window @param {ptr} point
+ * @returns {i32}
+ */
+export function ScreenToClient(
+    { u32, setU32, ptr, teb, compareExchange, host, pointerBytes }, window, point)
+{
+    const block = teb();
+    const top = ptr(block + pointerBytes);
+    const limit = ptr(block + pointerBytes * 2);
+    if (window === 0 || point < limit || point >= top || point + 7 >= top)
+    {
+        return host();
+    }
+    const at = USER_WORDS[0] + TURN >>> 0;
+    const turn = u32(at);
+    if ((turn & 1) !== 0 || (compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    let place = USER_WORDS[0] + PLACES >>> 0;
+    let left = PLACE_COUNT;
+    while (left !== 0 && u32(place) !== window)
+    {
+        place = place + PLACE_SIZE >>> 0;
+        left = left - 1 | 0;
+    }
+    if (left === 0)
+    {
+        return host();
+    }
+    const x = u32(place + CLIENT_X);
+    const y = u32(place + CLIENT_Y);
+    if ((compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    setU32(point, u32(point) - x >>> 0);
+    setU32(point + 4, u32(point + 4) - y >>> 0);
+    return 1;
+}
+
+/**
+ * HWND GetFocus(void): the run's focus, where the host has said already that it is a window of the
+ * calling thread's. Any other, none among them, is the host's.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest
+ * @returns {u32}
+ */
+export function GetFocus({ u32, teb, compareExchange, host, pointerBytes }){
+    const at = USER_WORDS[0] + TURN >>> 0;
+    const turn = u32(at);
+    if ((turn & 1) !== 0 || (compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    const hwnd = u32(USER_WORDS[0] + FOCUS);
+    const known = u32(USER_WORDS[0] + FOCUSED);
+    const thread = u32(USER_WORDS[0] + FOCUSED + TO_THREAD);
+    if (hwnd === 0 || known !== hwnd || thread !== u32(teb() + (pointerBytes === 8 ? 0x48 : 0x24))
+        || (compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    return hwnd;
+}
+
+/**
+ * HWND GetActiveWindow(void): as GetFocus, of the program's active window.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest
+ * @returns {u32}
+ */
+export function GetActiveWindow({ u32, teb, compareExchange, host, pointerBytes }){
+    const at = USER_WORDS[0] + TURN >>> 0;
+    const turn = u32(at);
+    if ((turn & 1) !== 0 || (compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    const hwnd = u32(USER_WORDS[0] + ACTIVE);
+    const thread = u32(USER_WORDS[0] + ACTIVE + TO_THREAD);
+    if (hwnd === 0 || thread !== u32(teb() + (pointerBytes === 8 ? 0x48 : 0x24))
+        || (compareExchange(at, turn, turn) >>> 0) !== turn)
+    {
+        return host();
+    }
+    return hwnd;
 }

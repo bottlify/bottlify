@@ -10,7 +10,9 @@
 //! A draw's uniforms are one structure: each stage's own (`wgsl::Plan`), the uniform blocks,
 //! then the vec4s the renderer's own code reads. What is before those is filled here (`fill`).
 use super::*;
-use shader_language::types::{Base, Dim, Type};
+use super::compute::{stored, COUNTER_TARGET, STORAGE_TARGET};
+use shader_language::wgsl_blocks::{COUNTER_BINDING, STORAGE_BINDING};
+use shader_language::types::{Base, Type};
 use shader_language::wgsl::{self, Memory, Options, Plan, StageText};
 
 /// Where a draw's uniforms lie, in words.
@@ -18,6 +20,8 @@ pub struct Layout {
     stages: [Option<Placed>; 2],
     blocks: Vec<Copied>,
     words: u32,
+    /// What the fragment stage has in its buffers, if it writes any: then no block of it is copied.
+    pub kept: Vec<Kept>,
     /// What the first draw's text is made of.
     pub texts: [Option<StageText>; 2],
 }
@@ -61,7 +65,7 @@ impl Executable {
     /// draw, and that is told.
     pub(super) unsafe fn prepare(&mut self, s: &mut State) -> bool {
         if self.layout.is_none() {
-            match self.laid() {
+            match deeply(|| self.laid()) {
                 Ok(layout) => self.layout = Some(layout),
                 Err(why) => {
                     lose(&format!("a draw with a program of GLSL: {why}"));
@@ -87,6 +91,7 @@ impl Executable {
             blocks: Vec::new(),
             words: 0,
             texts: [None, None],
+            kept: Vec::new(),
         };
         let mut blocks: Vec<(bool, usize)> = Vec::new();
         let mut samplers: Vec<usize> = Vec::new();
@@ -94,10 +99,24 @@ impl Executable {
             if !self.has(stage) {
                 continue;
             }
-            let mut text = self.text(stage, &|_| None)?;
-            self.drawable(&text)?;
+            let mut text = self.text(stage, &|_| None, false);
+            if stage == Stage::Fragment && text.as_ref().map_or(true, |text| self.stores(text)) {
+                let bound = self.text(stage, &|_| None, true)?;
+                layout.kept = bound.storage.iter().map(|&k| Kept::Block(k))
+                    .chain(bound.counters.iter().map(|&point| Kept::Counters(point))).collect();
+                text = Ok(bound);
+            }
+            let mut text = text?;
+            if !text.images.is_empty() {
+                return Err("it has an image".into());
+            }
             let read = text.blocks.iter().map(|&one| (false, one));
-            for one in read.chain(text.storage.iter().map(|&one| (true, one))) {
+            let copied: &[usize] = if layout.kept.is_empty() || stage == Stage::Vertex {
+                &text.storage
+            } else {
+                &[]
+            };
+            for one in read.chain(copied.iter().map(|&one| (true, one))) {
                 if !blocks.contains(&one) {
                     blocks.push(one);
                 }
@@ -137,37 +156,81 @@ impl Executable {
         Ok(layout)
     }
 
-    /// A stage's text, with the channels of each sampler's texture over what it reads.
+    /// A stage's text, with the channels of each sampler's texture over what it reads; `bound`
+    /// where its storage blocks are in their buffers, not in copies among the uniforms.
     pub fn text(
-        &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>,
+        &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
     ) -> Result<StageText, String> {
         wgsl::write(&self.linked, stage, &Options {
             uniforms: MEMBERS[(stage != Stage::Vertex) as usize],
             blocks: "u.b",
-            storage: Memory::Copied("u.s"),
+            storage: if bound { Memory::Bound(STORAGE_BINDING) } else { Memory::Copied("u.s") },
+            group: 1,
             swizzle,
             geometry: None,
             subroutine: &|name| self.implementation(stage, name),
         })
     }
 
-    /// What the renderer has no binding for yet.
-    fn drawable(&self, text: &StageText) -> Result<(), String> {
-        if !text.images.is_empty() || !text.counters.is_empty() {
-            return Err("it has an image or an atomic counter".into());
-        }
-        for &k in &text.samplers {
-            let one = &self.linked.samplers[k];
-            let texture = &one.texture;
-            let flat = matches!(texture.dim, Dim::D2 | Dim::Rect) && !texture.array;
-            if texture.shadow && !flat {
-                let name = &self.linked.uniforms[one.uniform].base;
-                let ty = Type::Sampler(*texture);
-                return Err(format!("'{name}' is a {ty}, whose textures are not drawn"));
-            }
-        }
-        Ok(())
+    /// Whether a text that writes no block needs its buffers all the same: for counters, or for a
+    /// block that ends where its buffer does.
+    fn stores(&self, text: &StageText) -> bool {
+        !text.counters.is_empty()
+            || text.storage.iter().any(|&k| self.linked.storage_blocks[k].open_stride() != 0)
     }
+}
+
+/// A buffer the fragment stage has as it is: of a storage block by its place, of the counters at
+/// a binding.
+#[derive(Clone, Copy)]
+pub enum Kept {
+    Block(usize),
+    Counters(u32),
+}
+
+impl Kept {
+    /// Where it is bound in the second group.
+    pub fn binding(self) -> usize {
+        match self {
+            Kept::Block(k) => STORAGE_BINDING + k,
+            Kept::Counters(point) => COUNTER_BINDING + point as usize,
+        }
+    }
+}
+
+/// The buffers a draw of the program in use writes, none for most.
+pub fn kept(s: &State) -> &[Kept] {
+    active(s).and_then(|exe| exe.layout.as_ref()).map_or(&[], |layout| &layout.kept)
+}
+
+/// Has the adapter bind them for the one draw that waits, of a pipeline.
+pub unsafe fn bind_kept(s: &mut State, pipe: usize) {
+    let Some(exe) = active(s).map(|exe| &*(exe as *const Executable)) else { return };
+    let mut packet: Vec<[u32; 4]> = Vec::new();
+    for &one in exe.layout.iter().flat_map(|layout| &layout.kept) {
+        let mut entry = match one {
+            Kept::Block(k) => {
+                let least = exe.linked.storage_blocks[k].size;
+                stored(s, one.binding(), STORAGE_TARGET, exe.storage[k], least)
+            }
+            Kept::Counters(point) => {
+                let least = exe.linked.counters.iter().filter(|one| one.binding == point)
+                    .map(|one| one.offset + 4 * one.count).max().unwrap_or(0);
+                stored(s, one.binding(), COUNTER_TARGET, point, least)
+            }
+        };
+        let [_, id, from, size] = entry;
+        let met = |one: &&[u32; 4]| {
+            id != 0 && one[1] == id && from < one[2] + one[3] && one[2] < from + size
+        };
+        // WebGPU refuses the whole frame for it.
+        if packet.iter().find(met).is_some() {
+            lose("a shader writes the same bytes of a buffer through two bindings");
+            entry = [entry[0], 0, 0, size];
+        }
+        packet.push(entry);
+    }
+    emit(97, packet.as_ptr().cast(), packet.len() as u32, pipe as u32);
 }
 
 /// 64 KB, what every device binds, less the renderer's vec4s.

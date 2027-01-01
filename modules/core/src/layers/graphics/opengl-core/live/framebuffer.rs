@@ -590,8 +590,7 @@ unsafe fn shape(s: &State, a: u32) -> (u32, u32, u32) {
         if texture::block_bytes(fmt) != 0 || matches!(fmt, 0x83f0..=0x83f3) {
             return (0, 0, 0);
         }
-        let many = texture::slot(s, id) >= texture::MS_SLOT && texture::depth_or_stencil(fmt);
-        return (w, h, if many { kind(fmt) } else { !texture::depth_or_stencil(fmt) as u32 });
+        return (w, h, if texture::depth_or_stencil(fmt) { kind(fmt) } else { 1 });
     }
     encoder::attachment(s, id, (a >> 20) & 15, a >> 24)
 }

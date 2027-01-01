@@ -72,7 +72,7 @@ impl<'a> Shader<'a> {
             let swizzles = self.samplers(exe, &plain.samplers)?;
             let swizzle =
                 |sampler: usize| swizzles.iter().find(|one| one.0 == sampler).map(|one| one.1);
-            texts[k] = Some(exe.text(stage, &swizzle).ok()?);
+            texts[k] = Some(exe.text(stage, &swizzle, k == 1 && !layout.kept.is_empty()).ok()?);
         }
         let [vertex, fragment] = texts;
         let two_side = glsl::two_sided(state);

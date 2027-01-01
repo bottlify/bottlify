@@ -926,6 +926,11 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
         // Polygon CPU clipping only knows fixed positions.
         if polygon::needed(s,primitive) { return None; }
         if !glsl::select(s) { return Some(()); }
+        // A draw that writes buffers has a pass of its own: no other may read them in it.
+        if !glsl::kept(s).is_empty() {
+            alone(s);
+            buffer::mapped::refresh_all(s);
+        }
     } else if !assembly::select(s,0,s[FLAGS]&VERT!=0) || !assembly::select(s,1,s[FLAGS]&FRAG!=0) {
         return None;
     }
@@ -981,7 +986,18 @@ unsafe fn submit(s:&mut State,primitive:u32,mut first:u32,count:u32,mut source:u
     lighting::prepare(s);
     let split=raster::plan(s,primitive==4);
     let pipe = pipeline(s)?;
-    queue_draw(s,pipe,split,first,count,source)
+    queue_draw(s,pipe,split,first,count,source)?;
+    if !glsl::kept(s).is_empty() {
+        glsl::bind_kept(s, pipe);
+        alone(s);
+    }
+    Some(())
+}
+
+// What was drawn before is sent, and what comes is another pass.
+unsafe fn alone(s: &mut State) {
+    drain(s);
+    emit(45, core::ptr::null(), 0, 0);
 }
 
 unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
@@ -1318,6 +1334,9 @@ mod lists {
     pub unsafe fn save_volume(s: &mut State, args: [u32; 11], pixels: u32) -> bool {
         if s[INDEX] == 0 || playing(s) { return false; }
         let [_, t, _, _, _, _, w, h, d, format, ty] = args;
+        if pixels != 0 && matches!(format, 0x1902 | 0x84f9) {
+            glsl::lose("depths given to an array of depth textures in a display list are not taken");
+        }
         // What the call has wrong it is refused for when the list is called.
         let (source, rows, stride) = buffer::pixels::volume_upload(s, w, h, d, t == 0x8c18, format, ty, pixels)
             .unwrap_or_default();

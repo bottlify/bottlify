@@ -273,7 +273,7 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
     let cursor = 2 << 20;
     const run = { memory, place(size){
         const address = cursor;
-        cursor += size;
+        cursor += (size+15)&~15;
         const lacks = cursor - memory.buffer.byteLength;
         if (lacks > 0)
         {
@@ -696,7 +696,7 @@ test('a copy of an index list let go of is the next one\'s, and given back once 
     let cursor = 131072;
     const run = { memory, place(size){
         const address = cursor;
-        cursor += size;
+        cursor += (size+15)&~15;
         return address;
     }, give(address){ released.push(address); } };
     let services;
@@ -757,7 +757,7 @@ test('shared ring stays readable in place after growth and unrelated batches use
     let cursor = 131072;
     const run = { memory, place(size){
         const address = cursor;
-        cursor += size;
+        cursor += (size+15)&~15;
         return address;
     }, give(){} };
     const seen = [];
@@ -1173,7 +1173,7 @@ function library(t, directRoot, free, shared, attributes, deviceOptions, callGue
             let cursor = 131072;
             const run = { memory, place(size){
                 const address = cursor;
-                cursor += size;
+                cursor += (size+15)&~15;
                 assert.ok(cursor <= memory.buffer.byteLength);
                 return address;
             }, give(){} };
@@ -1369,7 +1369,7 @@ test('wglCopyContext snapshots outlive scratch and unattached contexts return CP
     let at = 131072;
     const run = { memory, place(size){
         const address = at;
-        at += size;
+        at += (size+15)&~15;
         assert.ok(at <= memory.buffer.byteLength);
         blocks.add(address);
         return address;
@@ -1531,7 +1531,7 @@ test('wglShareLists keeps texture pages alive until the last unattached member l
     let at = 131072;
     const run = { memory, place(size){
         const address = at;
-        at += size;
+        at += (size+15)&~15;
         assert.ok(at <= memory.buffer.byteLength);
         blocks.add(address);
         return address;
@@ -1641,7 +1641,7 @@ test('wglShareLists releases published list packets with the last unbound contex
     let at = 131072;
     const run = { memory, place(size){
         const address = at;
-        at += size;
+        at += (size+15)&~15;
         assert.ok(at <= memory.buffer.byteLength);
         blocks.add(address);
         return address;
@@ -5725,7 +5725,7 @@ test('framebuffer ring validates an EXT name, keeps read separate and releases s
     let next = 131072;
     const run = { memory, place(size){
         const address = next;
-        next += size;
+        next += (size+15)&~15;
         blocks.add(address);
         return address;
     }, give(address){ assert.ok(blocks.delete(address)); } };
@@ -6830,6 +6830,68 @@ function glslProgram(gl, vs, fs){
     assert.equal(gl.glGetError(), 0);
     return id;
 }
+
+test('pixels are copied as with no program where the one in use has uniforms and writes a buffer',
+    async t=>{
+        /** What its pipelines bind: each group's places, and the bytes of uniforms. */
+        const copied = async(/** @type {string} */ fragment)=>{
+            const { gl, lost, fake } = await glslPair(t);
+            if (fragment)
+            {
+                gl.glUseProgram(glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}', fragment));
+                gl.glRectf(-1, -1, 1, 1);
+                gl.glFinish();
+            }
+            const before = fake.of('createPipelineLayout').length;
+            gl.glRasterPos2f(0, 0);
+            gl.glCopyPixels(0, 0, 2, 2, GL.COLOR);
+            gl.glFinish();
+            assert.equal(gl.glGetError(), 0);
+            assert.deepEqual(lost, []);
+            return fake.of('createPipelineLayout').slice(before).map(({ descriptor })=>
+                descriptor.bindGroupLayouts.map(one=>one.descriptor.entries.map(entry=>
+                    [entry.binding, entry.buffer?.minBindingSize ?? 0])));
+        };
+        const alone = await copied('');
+        assert.equal(alone.length, 1);
+        assert.deepEqual(await copied(`#version 430
+            uniform vec4 tint[9]; layout(std430, binding = 0) buffer Kept { uint word[]; };
+            out vec4 c; void main(){ word[0] = 1u; c = tint[int(gl_FragCoord.x)]; }`), alone);
+    });
+
+test('a shader nested as deep as one compiles is drawn, in a pipeline too, and computes', async t=>{
+    const { gl, lost, fake } = await glslPair(t);
+    const nested = (/** @type {string} */ of)=>`${'sin('.repeat(190)}${of}${')'.repeat(190)}`;
+    const vertex = 'void main(){gl_Position=gl_Vertex;}';
+    const fragment = `void main(){gl_FragColor=vec4(${nested('gl_FragCoord.x')});}`;
+    const written = ()=>{
+        assert.equal(gl.glGetError(), 0);
+        const { code } = fake.of('createShaderModule').at(-1).descriptor;
+        assert.equal(code.split('sin(').length, 190 + 1);
+    };
+    const draws = ()=>{
+        gl.glBegin(GL.TRIANGLES);
+        for (const [x, y] of [[0, 0], [1, 0], [0, 1]]) gl.glVertex2f(x, y);
+        gl.glEnd();
+        gl.glFinish();
+        written();
+    };
+    gl.glUseProgram(glslProgram(gl, vertex, fragment));
+    draws();
+    gl.glUseProgram(0);
+    const [pipeline] = gl.genProgramPipelines(1, false);
+    gl.glBindProgramPipeline(pipeline);
+    gl.glUseProgramStages(pipeline, 1, gl.glCreateShaderProgramv(GL.VERTEX_SHADER, [vertex]));
+    gl.glUseProgramStages(pipeline, 2,
+        gl.glCreateShaderProgramv(GL.FRAGMENT_SHADER, [fragment.replace('.x', '.y')]));
+    draws();
+    gl.glUseProgram(gl.glCreateShaderProgramv(GL.COMPUTE_SHADER, [`#version 430
+        layout(local_size_x = 1) in; layout(std430) buffer Kept { float one; };
+        void main(){ one = ${nested('float(gl_WorkGroupID.x)')}; }`]));
+    gl.glDispatchCompute(1, 1, 1);
+    written();
+    assert.deepEqual(lost, []);
+});
 
 test('a shader reads a 1D texture with its smaller levels, and from another base', async t=>{
     const { gl, lost, fake } = await glslPair(t);
@@ -14268,9 +14330,9 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.INVALID_ENUM);
         await call('glFinish');
         assert.deepEqual(said, []);
-        // A texture it does not draw with, which JavaScript does.
-        const source = '#version 130\nuniform samplerCubeShadow sky;'
-            + 'void main(){ gl_FragColor = vec4(texture(sky, vec4(0.5))); }\0';
+        // An image it does not write in a draw, which JavaScript does.
+        const source = '#version 420\nlayout(rgba8) uniform writeonly image2D kept;'
+            + 'void main(){ imageStore(kept, ivec2(0), vec4(0.5)); }\0';
         bytes.set(new TextEncoder().encode(source), text);
         bytes.set([text & 255, text >> 8, 0, 0], out);
         const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
@@ -14284,7 +14346,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.NO_ERROR);
         await call('glFinish');
         assert.equal(said.length, 1, said.join('\n'));
-        assert.match(said[0], /a draw with a program of GLSL: 'sky' is a samplerCubeShadow/);
+        assert.match(said[0], /a draw with a program of GLSL: it has an image/);
     });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{

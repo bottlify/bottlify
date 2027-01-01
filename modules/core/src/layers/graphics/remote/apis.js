@@ -37,6 +37,9 @@ export const PLAYED_APIS = Object.freeze({
 /** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'opengl' | 'glsl'} RustAsked
  *     `graphics.rust` */
 
+/** Direct3D 10 and 11 drawn by their core whole, and not their shaders alone. */
+const WHOLE = 'd3d10-whole';
+
 /**
  * The same in Rust, for the APIs that have it: loaded in place of the part above, never beside it,
  * where the run asks for it (`graphics.rust`, `drawnInRust`).
@@ -48,11 +51,16 @@ export const RUST_APIS = Object.freeze({
     d3d8: ()=>import('./plays-d3d9-rust.js'),
     d3d9: ()=>import('./plays-d3d9-rust.js'),
     d3d10: ()=>import('./plays-d3d10-rust.js'),
+    [WHOLE]: ()=>import('./plays-d3d10-whole.js'),
     opengl: ()=>import('./plays-opengl-rust.js'),
 });
 /** What each name asks for. @type {Readonly<Record<string, readonly string[]>>} */
 const ASKED = Object.freeze({ direct3d: ['d3d7', 'd3d8', 'd3d9'], direct3d9: ['d3d9'],
     direct3d10: ['d3d10'], opengl: ['opengl'] });
+
+/** Which of `RUST_APIS` plays an API a run asked for so.
+ * @param {RustAsked | undefined} asked @param {string} api */
+export const rustPartOf = (asked, api)=>(api === 'd3d10' && asked === 'direct3d10' ? WHOLE : api);
 
 /** @typedef {import('../opengl/left-by-rust.js').GlslSeen} GlslSeen */
 /** @type {GlslSeen} */
@@ -60,8 +68,8 @@ export const NO_GLSL = Object.freeze({ shaders: false, left: null });
 
 /**
  * Whether a process draws an API in Rust, of either width of pointer. A run that says nothing draws
- * all there is so but Direct3D 10 and 11, whose Rust is their shaders alone, and OpenGL for a
- * program that asked for GLSL before it drew; `'glsl'` is the same, but Rust draws OpenGL unless a
+ * all there is so but Direct3D 10 and 11, still being brought up, and OpenGL for a program that
+ * asked for GLSL before it drew; `'glsl'` is the same, but Rust draws OpenGL unless a
  * program linked by then has what it leaves undrawn (roadmap/opengl-rust-default.md).
  *
  * @param {RustAsked | undefined} asked  `graphics.rust`

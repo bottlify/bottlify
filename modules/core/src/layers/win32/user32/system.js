@@ -4155,7 +4155,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * The client origin is inside the frame, and a child's is inside its
          * parent's: the geometry adds both up.
          */
-        ClientToScreen: {
+        ClientToScreen: userWords.inGuest('ClientToScreen', {
             sig: 'BOOL ClientToScreen(HWND hWnd, LPPOINT lpPoint)',
             /** @param {number[]} args */
             handler: ([hwnd, point])=>{
@@ -4167,11 +4167,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const at = wholeAddress(point);
                 const origin = host.geometry.clientOrigin(record);
                 writePoint(guest, at, guest.i32(at) + origin.x, guest.i32(at + 4) + origin.y);
+                host.keepPlace?.(record);
                 return 1;
             },
-        },
+        }),
 
-        ScreenToClient: {
+        ScreenToClient: userWords.inGuest('ScreenToClient', {
             sig: 'BOOL ScreenToClient(HWND hWnd, LPPOINT lpPoint)',
             /** @param {number[]} args */
             handler: ([hwnd, point])=>{
@@ -4183,9 +4184,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const at = wholeAddress(point);
                 const origin = host.geometry.clientOrigin(record);
                 writePoint(guest, at, guest.i32(at) - origin.x, guest.i32(at + 4) - origin.y);
+                host.keepPlace?.(record);
                 return 1;
             },
-        },
+        }),
 
         /**
          * The return packs the offset applied: dx in the low word, dy in the
@@ -6289,11 +6291,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * Nothing while the desktop has the activation: it is no window of
          * the program's, as another program's window would not be.
          */
-        GetActiveWindow: {
+        GetActiveWindow: userWords.inGuest('GetActiveWindow', {
             sig: 'HWND GetActiveWindow(void)',
-            handler: ()=>programs(callerHolds(host.active?.() ?? 0)
-                || (host.activeOfThread?.(host.callerThread?.()) ?? 0)),
-        },
+            handler: ()=>{
+                const hwnd = programs(callerHolds(host.active?.() ?? 0)
+                    || (host.activeOfThread?.(host.callerThread?.()) ?? 0));
+                host.activeAnswered?.(hwnd);
+                return hwnd;
+            },
+        }),
 
         /**
          * The GUITHREADINFO of the thread with the input: cbSize, flags, then
@@ -6343,10 +6349,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * took it, which is a state a program checks for, or while the
          * desktop has it.
          */
-        GetFocus: {
+        GetFocus: userWords.inGuest('GetFocus', {
             sig: 'HWND GetFocus(void)',
-            handler: ()=>programs(callerHolds(host.focus?.() ?? 0)),
-        },
+            handler: ()=>{
+                const hwnd = programs(callerHolds(host.focus?.() ?? 0));
+                host.focusAnswered?.(hwnd);
+                return hwnd;
+            },
+        }),
 
         /**
          * Class data, not window data: every window of a class reads and writes
@@ -6763,7 +6773,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * The rectangle helpers: arithmetic over the caller's own memory, each
          * refusing a null pointer with FALSE rather than faulting inside.
          */
-        SetRect: {
+        SetRect: userWords.inGuest('SetRect', {
             sig: 'BOOL SetRect(LPRECT, int xLeft, int yTop, int xRight, int yBottom)',
             /** @param {number[]} args */
             handler: ([out, left, top, right, bottom])=>{
@@ -6774,9 +6784,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 writeSides(guest, wholeAddress(out), left | 0, top | 0, right | 0, bottom | 0);
                 return 1;
             },
-        },
+        }),
 
-        SetRectEmpty: {
+        SetRectEmpty: userWords.inGuest('SetRectEmpty', {
             sig: 'BOOL SetRectEmpty(LPRECT)',
             /** @param {number[]} args */
             handler: ([out])=>{
@@ -6787,9 +6797,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 writeSides(guest, wholeAddress(out), 0, 0, 0, 0);
                 return 1;
             },
-        },
+        }),
 
-        CopyRect: {
+        CopyRect: userWords.inGuest('CopyRect', {
             sig: 'BOOL CopyRect(LPRECT lprcDst, const RECT *lprcSrc)',
             /** @param {number[]} args */
             handler: ([out, source])=>{
@@ -6800,9 +6810,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 writeRect(guest, wholeAddress(out), readRect(guest, wholeAddress(source)));
                 return 1;
             },
-        },
+        }),
 
-        EqualRect: {
+        EqualRect: userWords.inGuest('EqualRect', {
             sig: 'BOOL EqualRect(const RECT *, const RECT *)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
@@ -6816,9 +6826,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     && guest.u32(a + 8) === guest.u32(b + 8)
                     && guest.u32(a + 12) === guest.u32(b + 12) ? 1 : 0;
             },
-        },
+        }),
 
-        OffsetRect: {
+        OffsetRect: userWords.inGuest('OffsetRect', {
             sig: 'BOOL OffsetRect(LPRECT, int dx, int dy)',
             /** @param {number[]} args */
             handler: ([rect, dx, dy])=>{
@@ -6831,9 +6841,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     guest.i32(at + 8) + (dx | 0), guest.i32(at + 12) + (dy | 0));
                 return 1;
             },
-        },
+        }),
 
-        InflateRect: {
+        InflateRect: userWords.inGuest('InflateRect', {
             sig: 'BOOL InflateRect(LPRECT, int dx, int dy)',
             /** @param {number[]} args */
             handler: ([rect, dx, dy])=>{
@@ -6846,10 +6856,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     guest.i32(at + 8) + (dx | 0), guest.i32(at + 12) + (dy | 0));
                 return 1;
             },
-        },
+        }),
 
         /** The POINT is passed by value: two words on the stack. */
-        PtInRect: {
+        PtInRect: userWords.inGuest('PtInRect', {
             sig: 'BOOL PtInRect(const RECT *, POINT pt)',
             /** @param {number[]} args */
             handler: ([rect, x, y])=>{
@@ -6863,7 +6873,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 return across >= guest.i32(at) && across < guest.i32(at + 8)
                     && down >= guest.i32(at + 4) && down < guest.i32(at + 12) ? 1 : 0;
             },
-        },
+        }),
 
         /**
          * About the message most recently taken off this thread's queue. A
@@ -6909,7 +6919,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * FALSE: a caller that ignores the return and reads the destination
          * must not find one of the sources still in it.
          */
-        IntersectRect: {
+        IntersectRect: userWords.inGuest('IntersectRect', {
             sig: 'BOOL IntersectRect(LPRECT lprcDst, const RECT *lprcSrc1, const RECT *lprcSrc2)',
             /** @param {number[]} args */
             handler: ([out, first, second])=>{
@@ -6931,10 +6941,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     empty ? { left: 0, top: 0, right: 0, bottom: 0 } : meet);
                 return empty ? 0 : 1;
             },
-        },
+        }),
 
         /** No area, or no rectangle at all. */
-        IsRectEmpty: {
+        IsRectEmpty: userWords.inGuest('IsRectEmpty', {
             sig: 'BOOL IsRectEmpty(const RECT *lprc)',
             /** @param {number[]} args */
             handler: ([rect])=>{
@@ -6945,7 +6955,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const r = readRect(guest, wholeAddress(rect));
                 return r.right <= r.left || r.bottom <= r.top ? 1 : 0;
             },
-        },
+        }),
 
         /**
          * An empty source adds nothing: the union of one empty rectangle and
@@ -7011,7 +7021,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        UnionRect: {
+        UnionRect: userWords.inGuest('UnionRect', {
             sig: 'BOOL UnionRect(LPRECT lprcDst, const RECT *lprcSrc1, const RECT *lprcSrc2)',
             /** @param {number[]} args */
             handler: ([out, first, second])=>{
@@ -7037,7 +7047,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 });
                 return 1;
             },
-        },
+        }),
 
         /**
          * Subclassing: a program has replaced a window procedure and calls the

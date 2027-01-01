@@ -33,7 +33,8 @@ import { colouredPixelShader, colouredVertexShader } from '../d3d10/shader-fixtu
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { gpuReads, idle } from '../seam/frames-contract.itest.js';
-import { rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
+import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
+import { rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { constantPixelShader, guestMemory, random, WIDTHS } from './played-fixtures.js';
@@ -103,10 +104,14 @@ const floatBytes = floats=>new Uint8Array(Float32Array.from(floats).buffer);
  * @param {number} seed @param {number} steps @param {boolean} recorded
  * @param {32 | 64} bits  the process's width
  * @param {typeof rustShaders} [shaders]  the played device's, in Rust
+ * @param {typeof rustLive} [live]  the played device drawn by the core alone
  */
-async function run(seed, steps, recorded, bits, shaders){
+async function run(seed, steps, recorded, bits, shaders, live){
     const gpu = createFakeDevice();
+    const gpuDevice = Object.assign(gpu.device, { queue: gpu.queue, createSampler:
+        (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const reads = gpuReads(gpu);
+    const drawn = watchDraws(gpu, ()=>undefined);
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
@@ -114,7 +119,7 @@ async function run(seed, steps, recorded, bits, shaders){
     /** @type {string[]} */
     const divergences = [];
     const drawing = {
-        backend, shaders,
+        backend, shaders, live, gpuDevice,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             divergences.push(`${api}: ${detail}`),
@@ -280,6 +285,39 @@ async function run(seed, steps, recorded, bits, shaders){
                 MinDepth: 0, MaxDepth: 1 }]);
         },
         draw: async()=>draw(),
+        // What a program lets go of as it is bound yet, or seen through a view.
+        brief: async()=>{
+            const made = buffer({ ByteWidth: BUFFER_BYTES, Usage: D3D10_USAGE.DEFAULT,
+                BindFlags: D3D10_BIND.VERTEX_BUFFER, CPUAccessFlags: 0 },
+            { pSysMem: floatBytes(Array.from({ length: BUFFER_BYTES / 4 }, ()=>pick.float())),
+                SysMemPitch: 0, SysMemSlicePitch: 0 });
+            device.IASetVertexBuffers(0, [made], [STRIDE], [0]);
+            /** @type {{ state?: any }} */
+            const raster = {};
+            assert.equal(device.CreateRasterizerState({ FillMode: 3, CullMode: 1 + pick.below(3),
+                FrontCounterClockwise: false, DepthBias: pick.below(9), DepthBiasClamp: 0,
+                SlopeScaledDepthBias: 0, DepthClipEnable: true, ScissorEnable: false,
+                MultisampleEnable: false, AntialiasedLineEnable: false }, raster), S_OK);
+            device.RSSetState(raster.state);
+            /** @type {{ resource?: any }} */
+            const image = {};
+            assert.equal(device.CreateTexture2D({ Width: 8, Height: 8, MipLevels: 1, ArraySize: 1,
+                Format: DXGI_FORMAT.R8G8B8A8_UNORM, SampleDesc: { Count: 1, Quality: 0 },
+                Usage: D3D10_USAGE.DEFAULT, BindFlags: D3D10_BIND.RENDER_TARGET,
+                CPUAccessFlags: 0, MiscFlags: 0 }, null, image), S_OK);
+            /** @type {{ view?: any }} */
+            const into = {};
+            assert.equal(device.CreateRenderTargetView(image.resource, null, into), S_OK);
+            device.OMSetRenderTargets([into.view], null);
+            [made, raster.state, image.resource].forEach(one=>one.release());
+            draw();
+            into.view.release();
+            draw();
+            device.RSSetState(null);
+            device.OMSetRenderTargets([view.view], null);
+            draw();
+            device.IASetVertexBuffers(0, [dynamic], [STRIDE], [0]);
+        },
         clear: async()=>device.ClearRenderTargetView(view.view,
             [pick.float(), pick.float(), pick.float(), 1]),
         readBack: async()=>{
@@ -335,7 +373,7 @@ async function run(seed, steps, recorded, bits, shaders){
     }
     await swapChain.Present(0, 0);
     await idle(gpu);
-    return { answers, reads, divergences };
+    return { answers, reads, drawn: clearsAsSeen()(drawn()), divergences };
 }
 
 for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 4, 5].map(
@@ -351,5 +389,11 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 4, 5].map(
         assert.deepEqual(played.reads, own.reads, 'what every draw read');
         assert.deepEqual(played.divergences, own.divergences);
         assert.deepEqual(inRust, own, 'its shaders in Rust');
+        const byCore = await run(seed, 160, true, bits, undefined, rustLive);
+        assert.deepEqual(byCore.answers, own.answers, 'every answer, drawn by the core');
+        byCore.drawn.forEach((/** @type {any} */ one, /** @type {number} */ at)=>
+            assert.deepEqual(one, own.drawn[at], `${at}: what every draw the core made read`));
+        assert.equal(byCore.drawn.length, own.drawn.length);
+        assert.deepEqual(byCore.divergences, own.divergences);
     });
 }

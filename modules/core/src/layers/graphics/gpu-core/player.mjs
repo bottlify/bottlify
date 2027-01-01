@@ -481,5 +481,9 @@ export function createPlayer(device, show){
         },
         /** The object a number names. */
         named,
+        /** Lets go of all it made. */
+        close(){
+            own.splice(0).forEach((/** @type {any} */ one)=>one?.destroy?.());
+        },
     };
 }

@@ -36,8 +36,7 @@ const TOLERANCE = 2;
 /** What hangs on the texture bound, not on the program. */
 const NUMBERS = /a sampler reads a texture of other numbers than its own/;
 /** Why the renderer in Rust may say it does not draw a program. */
-const LEFT = [/is a \w+, whose textures are not drawn/, /has an image or an atomic counter/,
-    /is written, or its length asked for/,
+const LEFT = [/is a \w+, whose textures are not drawn/, /it has an image/,
     NUMBERS, /ends where its buffer/, /reads \d+ textures, more than/];
 
 const PLAIN_VERTEX = `#version 120
@@ -227,6 +226,67 @@ function rowCases(){
     })));
 }
 
+/**
+ * A comparison in a map of depths that is no flat one, or in none. One in an array of cubes has no
+ * reference: the JavaScript's text of it is no WGSL, and spoils its frame.
+ *
+ * @returns {Case[]}
+ */
+function depthCases(){
+    const way = 'vec3(at - 0.5, 0.4)';
+    return /** @type {[string, number, number, number, string, string][]} */ ([
+        ['a cube', 0x8dc5, 0x8513, 6, 'Cube', `vec4(${way}, at.x)`],
+        ['a cube, its other faces', 0x8dc5, 0x8513, 6, 'Cube', `vec4(-${way}.zyx, at.y)`],
+        ['a 2D array', 0x8dc4, 0x8c1a, 3, '2DArray', 'vec4(at, floor(at.x * 3.0), at.y)'],
+    ]).flatMap(([name, sampler, target, layers, kind, asked])=>[true, false].map(there=>({
+        name: `a comparison in ${name}${there ? '' : ' that is not there'}`, seed: 5,
+        vertex: PLAIN_VERTEX, ...there && { depths: { sampler, target, layers } },
+        fragment: `#version 400 compatibility
+            uniform sampler${kind}Shadow own; void main() {
+            vec2 at = gl_FragCoord.xy / 16.0;
+            gl_FragColor = vec4(texture(own, ${asked}), at, 1.0); }`,
+    })));
+}
+
+/**
+ * What the 256 fragments of a whole window write to a buffer of as many words, shown by a draw
+ * after theirs: a storage block is its first half, the counters begin with the other. Held to what
+ * OpenGL says they are: the JavaScript stops answering in this page once a program has written one.
+ *
+ * @returns {Case[]}
+ */
+function writtenCases(){
+    const at = 'int(gl_FragCoord.x) + 16 * int(gl_FragCoord.y)';
+    const count = 'layout(binding = 0, offset = 8) uniform atomic_uint count;';
+    const kept = (/** @type {string} */ members)=>
+        `layout(std430, binding = 0) buffer Kept { ${members} };`;
+    return /** @type {[string, string, string, (words: Uint32Array) => void][]} */ ([
+        ['words each at its place', kept('uint word[];'),
+            `if (${at} < 128) word[${at}] = uint(${at}) * 77u;`,
+            words=>words.forEach((_, k)=>{ k < 128 && (words[k] = k * 77); })],
+        ['a member after the others', kept('vec4 first; uint last[4];'),
+            'first.y = 0.5; last[2] = 9u;',
+            words=>{ [words[1], words[6]] = [0x3f000000, 9]; }],
+        ['a sum of all', kept('uint word[];'), 'atomicAdd(word[3], 5u);',
+            words=>{ words[3] += 5 * 256; }],
+        ['the most of all', kept('int word[];'), `atomicMax(word[1], ${at} + 2000000000);`,
+            words=>{ words[1] = Math.max(words[1] | 0, 2000000255); }],
+        ['a length', kept('uvec2 pair[];'), 'pair[1].y = uint(pair.length());',
+            words=>{ words[3] = 64; }],
+        ['a count', count, 'atomicCounterIncrement(count);', words=>{ words[130] += 256; }],
+        ['a count beside words', `${count} ${kept('uint word[];')}`,
+            'word[9] = 4u; atomicCounterDecrement(count);',
+            words=>{ [words[130], words[9]] = [words[130] - 256, 4]; }],
+    ]).map(([name, declared, body, write])=>{
+        const bytes = Uint8Array.from({ length: 1024 }, (_, k)=>k * 7 % 251);
+        write(new Uint32Array(bytes.buffer));
+        return { name: `written: ${name}`, seed: 5, vertex: PLAIN_VERTEX, written: [...bytes],
+            fragment: `#version 430 compatibility
+            ${declared}
+            void main() { ${body} gl_FragColor = vec4(0.5); }` };
+    });
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
  *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
@@ -234,7 +294,8 @@ function rowCases(){
  *     signed: boolean }, samples?: { sampler: number, internal: number, layers: number,
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
- *     made?: boolean, tall?: number } }} Case */
+ *     made?: boolean, tall?: number },
+ *     written?: number[], depths?: { sampler: number, target: number, layers: number } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -409,7 +470,9 @@ async function main(){
     };
     const sets = { state: stateCases(),
         formats: [...formatCases(), ...targetCases(), ...sampleCases(),
-            ...storeCases(), ...rowCases()],
+            ...storeCases(), ...depthCases(), ...rowCases(),
+            // Last: a case may read what the window holds, and the JavaScript draws none of these.
+            ...writtenCases()],
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
@@ -435,7 +498,8 @@ async function main(){
                 const some = cases.slice(first, first + 50);
                 const { results } = sound(await call('languageRun', some));
                 some.forEach((c, k)=>{
-                    const [js, rust, left] = results[k];
+                    const [js, rust, left] = c.written ? [{ linked: true, pixels: c.written,
+                        said: [], refused: null, error: 0 }, ...results[k].slice(1)] : results[k];
                     const lost = rust.said.some((/** @type {string} */ one)=>
                         LEFT.some(re=>re.test(one) && !NUMBERS.test(one)));
                     if (left === null && lost)
