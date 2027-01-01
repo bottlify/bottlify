@@ -31,7 +31,7 @@ pub struct Held {
     pub serial: u32,
     pub object: Object,
     /// The views of it there are.
-    seen: u32,
+    pub seen: u32,
     /// Whether the core gave its number.
     named: bool,
 }
@@ -61,7 +61,7 @@ const DEFAULT: u32 = 0;
 
 pub struct Device {
     pub objects: Vec<Held>,
-    serials: u32,
+    pub serials: u32,
     /// What is bound and set, and what was put aside, by its place from one on.
     now: Setting,
     aside: Vec<Option<Setting>>,
@@ -170,17 +170,19 @@ impl Device {
 
     /// A texture, or what is seen of one.
     fn read_texture(&mut self, kind: u32, request: &mut Request) -> Option<Object> {
-        let numbers = &mut self.frame.numbers;
         if kind == objects::TEXTURE {
-            // Apart from the numbers the core's own textures have.
-            let serial = (self.serials + 1) | 1 << 31;
+            let numbers = &mut self.frame.numbers;
+            let serial = (self.serials + 1) | textures::OF_PROGRAM;
             return Some(Object::Image(textures::image(request, serial, &self.can, numbers,
                 &mut self.said)));
         }
         let number = request.word();
-        let Object::Image(image) = &self.objects.get(number as usize)?.object else {
+        let number = self.seen_as(number, request.peek()).unwrap_or(number);
+        let numbers = &mut self.frame.numbers;
+        let Object::Image(image) = &mut self.objects.get_mut(number as usize)?.object else {
             return None;
         };
+        image.kin.settled = true;
         if kind == objects::TEXTURE_VIEW {
             return Some(Object::View(textures::view(number, image, request, &self.can, numbers)));
         }
@@ -203,9 +205,12 @@ impl Device {
             self.end(number);
         }
     }
+    pub fn take_back(&mut self, number: u32) {
+        self.going.retain(|&one| one != number);
+    }
     fn is_held(&mut self, number: u32) -> bool {
         let held = &self.objects[number as usize];
-        held.seen > 0 || ((self.can.keeps || matches!(held.object, Object::Raster(..)))
+        held.seen > 0 || self.is_kin_seen(number) || ((self.can.keeps || matches!(held.object, Object::Raster(..)))
             && (self.now.binds(number)
                 || self.aside.iter_mut().flatten().any(|one| one.binds(number))))
     }
@@ -259,6 +264,7 @@ impl Device {
                 }
             }
             Object::Image(image) => {
+                image.kin.all.iter().filter(|&&one| one != number).for_each(|&one| self.end(one));
                 self.blits.forget(image.serial, &mut self.frame);
                 self.frame.leave(Kind::Texture, image.gpu);
                 self.stand_ins.forget(image.serial, &mut self.frame);
@@ -362,6 +368,7 @@ impl Device {
             call::CLEAR_COLOUR => {
                 for layer in 0.. {
                     let Some(target) = self.layer(w[0], layer) else { break };
+                    self.reach(target.from, &target.of, true, !target.of.volume);
                     self.frame.clear_colour(target, floats(&w[1..]));
                     self.touch(target.from);
                 }
@@ -497,12 +504,11 @@ impl Device {
             return;
         }
         if self.now.geometry != 0 {
+            // Counted, the draw goes on without it: it may ask for more that there is not.
             lacks("a draw through a geometry shader");
-            return;
         }
         if self.now.topology >= FIRST_PATCH_LIST {
             lacks("a draw through the tessellator");
-            return;
         }
         // The stage before the rasterizer may send its primitives to a layer and a viewport: it is
         // drawn once for each, each keeping its own.
@@ -543,6 +549,7 @@ impl Device {
                 let Some(texture) = program.textures.get(at) else { break };
                 let view = bound.views.get(texture.slot as usize).copied().unwrap_or(0);
                 if let Object::View(view) = self.objects[view as usize].object {
+                    self.reach(view.from, &view.of, false, false);
                     self.frame.settle(view.of.texture, &mut self.said);
                     self.touch(view.from);
                 }
@@ -601,7 +608,12 @@ impl Device {
         if self.program(self.now.vertex.program).is_none() {
             return;
         }
-        let Some(topology) = self.now.topology.checked_sub(1).and_then(Topology::at) else {
+        let topology = if self.now.topology >= FIRST_PATCH_LIST {
+            Some(Topology::Triangles)
+        } else {
+            self.now.topology.checked_sub(1).and_then(Topology::at)
+        };
+        let Some(topology) = topology else {
             self.said.diverge(&format!("primitive topology {} cannot be drawn", self.now.topology));
             return;
         };
@@ -618,6 +630,7 @@ impl Device {
 
         self.ready_textures();
         for target in colours.iter().flatten().chain(&depth) {
+            self.reach(target.from, &target.of, true, false);
             self.touch(target.from);
         }
         let pipeline = self.pipelines.of(&State {
@@ -792,6 +805,7 @@ impl Device {
     }
     /// The same, and a back buffer is to be seen of it.
     pub fn present(&mut self, number: u32) {
+        self.reach(number, &Range::one(0, 0), false, false);
         let show = match &self.objects[number as usize].object {
             Object::Image(image) => self.shown.of(image, (&mut self.blits, &mut self.pipelines,
                 &mut self.groups, &mut self.frame), &mut self.said),

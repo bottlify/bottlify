@@ -46,7 +46,7 @@ impl StandIns {
                 format: Format::None, shape: ViewDimension::Two, levels: (0, 1), layers: (0, 1),
                 aspect: Aspect::All }));
             // No number a program's texture has: the GPU's own, below them all.
-            let of = Range { texture, volume: false, levels: (0, 1), layers: (0, 1) };
+            let of = Range { texture, memory: texture, volume: false, levels: (0, 1), layers: (0, 1) };
             self.0.push(StandIn { depth: depth.of.texture, slot, texture,
                 target: Target { image, from: 0, width: depth.width,
                     height: depth.height, slice: None, of, read_only: 0, ..*colour } });

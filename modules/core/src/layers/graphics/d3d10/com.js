@@ -340,10 +340,13 @@ export class ComObject {
     /** `attachCom` puts it there. */
     [COM] = /** @type {ComState} */ (/** @type {unknown} */ (null));
 
-    /** What a renderer that draws by numbers knows it by, and who is told of its end. */
+    /** What a renderer that draws by numbers knows it by, and who is told as the program's last
+     * reference goes, and as it has one again by way of a view or of what is bound. */
     drawnAs = 0;
     /** @type {((object: any) => void) | null} */
     drawnGone = null;
+    /** @type {((object: any) => void) | null} */
+    drawnAgain = null;
 
     get refCount(){
         return this[COM].counter.value;
@@ -396,6 +399,7 @@ export class ComObject {
         if (was === 0)
         {
             options.onFirstRef?.(this);
+            this.drawnAgain?.(this);
         }
         return now;
     }
@@ -482,6 +486,7 @@ export function attachCom(target, options){
         Object.setPrototypeOf(object, ComObject.prototype);
         object.drawnAs = 0;
         object.drawnGone = null;
+        object.drawnAgain = null;
     }
     Object.defineProperty(object, COM, { value: new ComState(object, options) });
     if (!options.implicit)

@@ -320,6 +320,35 @@ async function run(seed, steps, recorded, bits, shaders, live){
             back.Unmap(0);
             [into.view, depth, back].forEach(one=>one.release());
         },
+        // Let go of and had again through its view: the same texture, seen and copied as before.
+        hadAgain: async()=>{
+            /** @type {{ resource?: any }} */
+            const image = {};
+            assert.equal(device.CreateTexture2D({ Width: 4, Height: 4, MipLevels: 1, ArraySize: 1,
+                Format: DXGI_FORMAT.R8G8B8A8_UNORM, SampleDesc: { Count: 1, Quality: 0 },
+                Usage: D3D10_USAGE.DEFAULT, BindFlags: D3D10_BIND.RENDER_TARGET
+                    | D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags: 0 }, null, image),
+            S_OK);
+            /** @type {{ view?: any }} */
+            const first = {};
+            assert.equal(device.CreateShaderResourceView(image.resource, null, first), S_OK);
+            image.resource.release();
+            device.Flush();
+            /** @type {{ resource?: any }} */
+            const again = {};
+            first.view.GetResource(again);
+            /** @type {{ view?: any }} */
+            const into = {};
+            assert.equal(device.CreateRenderTargetView(again.resource, null, into), S_OK);
+            first.view.release();
+            device.ClearRenderTargetView(into.view, [pick.float(), 0, 0, 1]);
+            device.OMSetRenderTargets([into.view], null);
+            draw();
+            device.CopyResource(again.resource, target);
+            draw();
+            device.OMSetRenderTargets([view.view], null);
+            [again.resource, into.view].forEach(one=>one.release());
+        },
         // What a program lets go of as it is bound yet, or seen through a view.
         brief: async()=>{
             const made = buffer({ ByteWidth: BUFFER_BYTES, Usage: D3D10_USAGE.DEFAULT,

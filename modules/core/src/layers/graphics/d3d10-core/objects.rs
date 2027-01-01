@@ -85,15 +85,21 @@ pub struct Buffer {
 #[derive(Clone, Copy)]
 pub struct Range {
     pub texture: u32,
+    /// The same of all that are one memory seen in several formats.
+    pub memory: u32,
     /// Its slices are no layers: any of them is all there is of a level.
     pub volume: bool,
     pub levels: (u32, u32),
     pub layers: (u32, u32),
 }
 impl Range {
+    /// One level, of one layer or of a volume.
+    pub fn one(level: u32, layer: u32) -> Self {
+        Self { texture: 0, memory: 0, volume: false, levels: (level, 1), layers: (layer, 1) }
+    }
     pub fn meets(&self, other: &Self) -> bool {
         let meet = |a: (u32, u32), b: (u32, u32)| a.0 < b.0 + b.1 && b.0 < a.0 + a.1;
-        self.texture == other.texture && meet(self.levels, other.levels)
+        self.memory == other.memory && meet(self.levels, other.levels)
             && (self.volume || meet(self.layers, other.layers))
     }
 }
