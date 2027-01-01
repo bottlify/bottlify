@@ -464,7 +464,7 @@ export function createKernelModule(){
             // kernel32 places them (`placeWords`): a mutex's owner is the id
             // FS:[0x24] holds.
             const words = createSyncWords(/** @type {any} */ (memory),
-                state.scheduler.liveThread, config?.run, ()=>cpu.posts?.() ?? null);
+                state.scheduler.liveThread, config?.run, ()=>cpu.posts());
             state.words = words;
             state.sync = createSyncObjects({ scheduler: state.scheduler,
                 ...hostClock.virtual ? { wall: hostClock.now } : {},

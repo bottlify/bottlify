@@ -642,7 +642,7 @@ export function createBridgeModule(){
                 state.dispatcher.place(id, address, library, name, spec);
                 if (spec.posted)
                 {
-                    cpu.posts?.()?.serves(id, spec.posted.kind, spec.posted.handles,
+                    cpu.posts()?.serves(id, spec.posted.kind, spec.posted.handles,
                         memory.writeU32, spec.handler);
                 }
                 return address;
