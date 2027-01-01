@@ -13,7 +13,8 @@ import { createComObject } from '../../win32/ole32/objects.js';
 import { parseGuid } from '../../../system/guid.js';
 import { createDirectMusic } from './objects.js';
 import { frameConfigurations, makeStream } from '../asi/layer3-frames.fixture.js';
-import { decodeLayer3Frame, LAYER3_STATE_BYTES } from '../asi/layer3.js';
+import { decodeLayer3, decodeLayer3Frame } from '../asi/layer3.fixture.js';
+import { LAYER3_STATE_BYTES } from '../asi/layer3.js';
 import { WaveStore } from './waves.js';
 import { ascii, chunk, dmsgSegment, wavFile, segmentWithWave } from './test-fixtures.js';
 import * as ids from './ids.js';
@@ -877,7 +878,7 @@ test('MPEG writes the same samples straight into the run and returns its scratch
         assert.ok(allocations.delete(at));
         soundRun.give(at);
     };
-    const store = new WaveStore(run);
+    const store = new WaveStore(run, decodeLayer3);
     const wave = store.read(file, detail=>assert.fail(detail))?.wave;
     assert.ok(wave);
     assert.equal(allocations.size, 1, 'only PCM remains');
@@ -959,7 +960,7 @@ test('repeated cues for one file share PCM for one download only', async()=>{
 });
 
 test('a borrowed PCM file leaves only its samples in the run until the last release', ()=>{
-    const store = new WaveStore(soundRun);
+    const store = new WaveStore(soundRun, decodeLayer3);
     const file = wavFile(Int16Array.of(1, -2, 3, -4));
     const wave = store.read(file, detail=>assert.fail(detail))?.wave;
     assert.ok(wave);

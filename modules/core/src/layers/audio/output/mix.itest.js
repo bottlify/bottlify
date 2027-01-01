@@ -9,6 +9,9 @@
  * (`mix.fixture.js`): a seeded program plays the same sounds on two outputs, each a device's, and
  * after every block the samples, every word the device says and every answer a program can ask of
  * its tracks and voices are the same. Integers and floats alike are equal to the bit.
+ *
+ * One change of the Rust it does not tell: the count of frames a stream was waited for left as it
+ * is once it is given up. The voice plays on whole from then, and the count is 0 a block later.
  */
 
 import { test } from 'node:test';

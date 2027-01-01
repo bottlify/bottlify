@@ -32,6 +32,11 @@ export const PARTS = Object.freeze({
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     inflate: { source: 'system/inflate-rust/lib.rs', target: 'system/inflate.bytes.js',
         name: 'INFLATE' },
+    layer3: { source: 'layers/audio/asi/layer3-rust/lib.rs',
+        target: 'layers/audio/asi/layer3.bytes.js', name: 'LAYER3',
+        own: ['-C', 'target-feature=+simd128'] },
+    looks: { source: 'layers/audio/dsound/looks-rust/lib.rs',
+        target: 'layers/audio/dsound/looks.bytes.js', name: 'LOOKS' },
     mix: { source: 'layers/audio/output/mix-rust/lib.rs',
         target: 'layers/audio/output/mix.bytes.js', name: 'MIX' },
     // The same, which calls a test before every word it shares with the engine.
@@ -40,6 +45,8 @@ export const PARTS = Object.freeze({
         own: ['--cfg', 'gate'], asks: 'between' },
     sched: { source: 'layers/kernel/internal/sched-rust/lib.rs',
         target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED' },
+    walk: { source: 'layers/graphics/remote/walk-rust/lib.rs',
+        target: 'layers/graphics/remote/walk.bytes.js', name: 'WALK' },
 });
 /**
  * `own`: what the compiler is told of it beside; `asks`: the function it imports beside.

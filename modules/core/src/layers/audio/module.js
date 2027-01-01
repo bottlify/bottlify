@@ -12,6 +12,8 @@ import { createGuest } from '../win32/common/guest.js';
 import { DSBSTATUS_LOOPING, DSBSTATUS_PLAYING } from './dsound/buffers.js';
 import { createMixer, outputFormat, outputMemory } from './output/mixer.js';
 import { createMp3Provider } from './asi/provider.js';
+import { createLayer3 } from './asi/layer3.js';
+import { createLooks } from './dsound/looks.js';
 
 /** The level at which the program writes the primary buffer itself. */
 const DSSCL_WRITEPRIMARY = 4;
@@ -71,6 +73,8 @@ export function createAudioModule(){
     let current = null;
     /** Closes what this process opened on the output, where it stood beside another. */
     let closeOnDispose = ()=>{};
+    /** Gives back what an MP3's decoder placed in the run. */
+    let letGoOfDecoder = ()=>{};
 
     return {
         name: 'audio',
@@ -133,12 +137,16 @@ export function createAudioModule(){
             /** @param {string} api */
             const loss = api=>(/** @type {string} */ text)=>config?.divergence?.(api, text, 'loss');
 
+            // One decoder for whatever plays an MP3: the codec, the provider and DirectMusic.
+            const layer3 = createLayer3(()=>config?.run);
+            letGoOfDecoder = layer3.release;
+
             // The codec manager Windows keeps the MPEG Layer-3 codec in, for an
             // engine that decodes its MP3 WAVs there.
             win32.installAcmCodec(createMp3AcmCodec({
                 window: (address, length)=>memory.window(address, length),
                 writeBytes: (address, bytes)=>memory.writeBytes(address, bytes),
-                allocate, free, lose: loss('msacm32 MPEG Layer-3'),
+                allocate, free, decode: layer3.decode, lose: loss('msacm32 MPEG Layer-3'),
             }));
 
             /**
@@ -148,6 +156,19 @@ export function createAudioModule(){
              * @type {any}
              */
             let mixer = null;
+            /** What the pump need not look at (`looks.js`), where the run has room for it.
+             * @type {ReturnType<typeof createLooks> | null} */
+            let looks = null;
+            /** The clock the guest carries a cursor on by, in ms, read where it makes no object. */
+            const stamp = new Float64Array(1);
+            const readStamp = config?.readTimeStamp
+                ?? ((/** @type {Float64Array} */ into)=>{
+                    into[0] = (config?.now ?? Date.now)();
+                });
+            const deviceClock = ()=>{
+                readStamp(stamp, 0);
+                return stamp[0];
+            };
             /** @param {import('./output/mixer.js').SoundMemory | undefined} made */
             const standOutput = made=>{
                 mixer = createMixer({
@@ -168,7 +189,13 @@ export function createAudioModule(){
                 // What this process held on an output another stands on too goes
                 // with it; one replaced leaves its slots to its successor's sweep,
                 // and gives back its voices' mirrors.
-                closeOnDispose = config?.beside ? ()=>mixer.close() : ()=>mixer.letGo();
+                looks = createLooks(config?.run, mixer.table,
+                    (config?.timeStampMhz ?? 0) * 1000);
+                closeOnDispose = ()=>{
+                    config?.beside ? mixer.close() : mixer.letGo();
+                    looks?.release();
+                    looks = null;
+                };
             };
             // An inherited output is held already: it stands at once, so the tracks
             // a predecessor left open on it close now (`createMixer`).
@@ -240,11 +267,11 @@ export function createAudioModule(){
                 // make them, so its own registered effect is found too.
                 createInstance: config?.createInstance ?? win32.createInstance,
                 played: (/** @type {any} */ buffer)=>attachVoice(buffer),
+                called: buffer=>looks?.drop(buffer),
                 clockRow: config?.soundRows === false ? {} : {
                     ticksPerMs: (config?.timeStampMhz ?? 0) * 1000,
                     allocateCode: bytes=>win32.heap().allocateCode?.(bytes) ?? 0,
-                    ...memory.compareExchangeU32
-                        ? { compareExchangeU32: memory.compareExchangeU32 } : {},
+                    window: memory.window, windowStands: memory.windowStands,
                     currentThread: config?.currentThread,
                 },
                 soundDevice: ()=>openOutput() !== null,
@@ -283,6 +310,7 @@ export function createAudioModule(){
                 withFile: (/** @type {string} */ path,
                     /** @type {(bytes: Uint8Array) => any} */ use)=>win32.withFile(path, use),
                 run: config?.run,
+                decode: layer3.decode,
             });
 
             // The MPEG decoder a sound library of this era loads beside a program
@@ -295,6 +323,8 @@ export function createAudioModule(){
                 window: (address, length)=>memory.window(address, length),
                 /** @param {number} address @param {Uint8Array} bytes */
                 writeMemory: (address, bytes)=>memory.writeBytes(address, bytes),
+                windowStands: memory.windowStands,
+                copyMemory: guest.copy,
                 allocate,
                 free,
                 callGuest: config?.callGuest
@@ -302,6 +332,7 @@ export function createAudioModule(){
                         /** @type {any} */ thread)=>bridge.callGuest({ entry, args, thread })),
                 currentThread: config?.currentThread ?? (()=>undefined),
                 resolveImport: config?.resolveImport ?? (()=>null),
+                decode: layer3.decode,
                 /** @param {string} text */
                 warn: text=>config?.divergence?.('Mp3dec.asi', text),
                 lose: loss('Mp3dec.asi'),
@@ -341,7 +372,7 @@ export function createAudioModule(){
                 /** @param {number} from @param {number} count */
                 const copy = (from, count)=>voice.writeMade(from, count, guest.snapshot,
                     buffer.playbackAddress + from);
-                buffer.attachDevice(voice, copy);
+                buffer.attachDevice(voice, copy, looks?.cursorOf(voice.slot));
                 voices++;
             };
 
@@ -476,12 +507,46 @@ export function createAudioModule(){
                 buffer.drainPlayed(mix);
             };
 
+            /** Whether a pump looks at every buffer: no device takes its sound, and the clock does. */
+            let allLooked = true;
+            /** Wakes the buffers watched that have something to do. @param {import('./dsound/walk.js').Walk} awake */
+            const wakeWatched = awake=>{
+                if (!looks)
+                {
+                    return;
+                }
+                allLooked = mixer.holdsStreams() || config?.looks === false;
+                if (allLooked || dsound.rows.moved())
+                {
+                    looks.wakeAll(awake);
+                }
+                else
+                {
+                    looks.wakeDue(awake, deviceClock());
+                }
+            };
+            /** @param {any} buffer */
+            const beginLook = buffer=>looks?.begin(buffer);
+            /** A buffer that plays by its voice is watched till it has something to do again.
+             * @param {any} buffer */
+            const watchBuffer = buffer=>{
+                if (buffer.device && !buffer.notifies
+                    && (buffer.status() & DSBSTATUS_PLAYING) !== 0)
+                {
+                    /** @type {NonNullable<typeof looks>} */ (looks).watch(buffer,
+                        dsound.rows.wordOf(buffer), dsound.rows.follows(buffer), deviceClock());
+                    dsound.rest(buffer);
+                }
+            };
+
             const feedBuffers = ()=>{
                 fills++;
                 // Waves due on this turn must reach the mixer before the mix starts.
                 dmusic?.tick?.();
                 // A program may wait on a notification even with no sound output.
                 const awake = dsound.awakeBuffers();
+                wakeWatched(awake);
+                awake.forEach(beginLook);
                 awake.forEach(notifyBuffer);
                 if (drained)
                 {
@@ -493,6 +558,11 @@ export function createAudioModule(){
                     refusedFills++;
                 }
                 dsound.pruneReleased();
+                if (looks && !allLooked)
+                {
+                    awake.forEach(watchBuffer);
+                }
+                awake.close();
             };
 
             current = {
@@ -558,6 +628,8 @@ export function createAudioModule(){
                     fedBytes,
                     tracksOpen: openTracks,
                     awake: dsound.awakeBuffers().size,
+                    // Those whose voice plays, looked after in Rust (`looks.js`).
+                    watched: looks?.count() ?? 0,
                 }),
 
                 /**
@@ -628,6 +700,8 @@ export function createAudioModule(){
             current?.dsound().dispose();
             closeOnDispose();
             closeOnDispose = ()=>{};
+            letGoOfDecoder();
+            letGoOfDecoder = ()=>{};
             current = null;
         },
     };

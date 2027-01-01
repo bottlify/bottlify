@@ -9,6 +9,10 @@ import { deviceOf } from './directory.js';
 
 /** @typedef {ReturnType<typeof import('./directory.js').connectSound>['output']} Output */
 
+/** The first `count` frames of each side. @param {Float32Array[]} sides @param {number} count */
+// cold: a device asks for one length of block
+const firstOf = (sides, count)=>sides.map(side=>side.subarray(0, count));
+
 /**
  * A run's sound output as whoever plays it holds it, the AudioWorklet or what stands in for one:
  * a block is begun, mixed, and ended, and is none where another device is in its last one.
@@ -52,7 +56,7 @@ export function createPlayer(output){
             mixer.play(count);
             if (sides[0].length !== count)
             {
-                sides = mixer.sides.map(side=>side.subarray(0, count));
+                sides = firstOf(mixer.sides, count);
             }
             return sides;
         },

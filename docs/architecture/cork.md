@@ -424,6 +424,9 @@ for the access keeps testing one window for several (`closedReached`).
     while it is answered. A back edge inside one of the host's unbroken routines puts the answer
     off to the next one past it: such a routine may hold a Direct3D device's lock, which the answer
     to another thread's call on that device takes.
+    Two it does not wait for: ReleaseSemaphore and SetEvent of an object somebody waits for, whose
+    answer is known. It leaves them in a ring (`internal/posts.js`) and goes on; the process's thread
+    does them before it answers any other call and before it chooses a thread.
   - **How long an executor keeps a thread.** While no ready thread waits for an executor and the
     process wants none back (suspended, ended by another), an executor keeps its thread slice after
     slice: its event loop turns in between, and the process hears of the thread at most every

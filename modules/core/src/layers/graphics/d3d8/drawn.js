@@ -40,6 +40,10 @@ const DYNAMIC = 0x200;
 export function reportDynamicReads(drawsFrom, streams, first, count, indices, startIndex = 0,
     indexCount = 0, indexed = undefined)
 {
+    LAST.drew = true;
+    LAST.indexed = !!indices;
+    LAST.vertex = first;
+    LAST.index = startIndex;
     let fed = false;
     if (indexed && indices && namedRange(streams, count, indices, startIndex, indexCount,
         indexed))
@@ -86,6 +90,90 @@ const whatIsWritten = (streams, indices)=>{
     const order = !!indices && mayBeWritten(indices);
     return vertices ? order ? 'vertices and indices' : 'vertices' : order ? 'indices' : 'none';
 };
+
+/** Of the last draw that drew: whether it is not looked at yet, whether it was by indices, which
+ * may name any vertex, its first vertex and its first index. */
+const LAST = { drew: false, indexed: false, vertex: 0, index: 0 };
+/** Goes on where what is known of any buffer or declaration may not be so: one was made, which may
+ * have another's address, or one the program writes only under a lock was locked. */
+export const TURNED = { times: 0 };
+
+/** The last draw is not looked at: what is told of the next is that one's own. */
+export const passLast = ()=>{
+    LAST.drew = false;
+};
+
+/** @typedef {{ low: number, high: number }} Sent  bytes of a buffer, none of which waits */
+/**
+ * @typedef {{ reads: (index: number) => void,
+ *     stream: (index: number, sent: Sent | null, lasts: boolean) => void,
+ *     indices: (sent: Sent | null, lasts: boolean, size: number, strips: boolean) => void }} Known
+ *     what a draw lets the next be known by: `null`, no byte of the buffer waits
+ */
+
+/**
+ * What the last draw lets the next ones be known by, told to `of`: each stream it read and the
+ * indices. False where the next is to be made whatever it reads: this one drew nothing, so its
+ * target is as it was, or a state has the processor read what a draw does.
+ *
+ * @param {((buffer: any, at: number) => Sent | null) | undefined} sentFrom
+ * @param {readonly ({ index?: number, buffer: any, offset?: number, stride: number,
+ *     whole?: boolean } | undefined)[]} streams
+ * @param {any} indices @param {Map<number, number>} states @param {Known} of
+ */
+export function tellKnown(sentFrom, streams, indices, states, of){
+    const { drew } = LAST;
+    LAST.drew = false;
+    if (!drew || (states.get(D3DRS.FILLMODE) ?? D3DFILL.SOLID) !== D3DFILL.SOLID
+        || states.get(D3DRS.SHADEMODE) === D3DSHADE.FLAT)
+    {
+        return false;
+    }
+    for (let k = 0; k < streams.length; k++)
+    {
+        const stream = streams[k];
+        if (!stream?.buffer)
+        {
+            continue;
+        }
+        if (stream.whole)
+        {
+            // Of an instance's data how far a draw reads is not known.
+            return false;
+        }
+        const index = stream.index ?? 0;
+        if (!mayBeWritten(stream.buffer))
+        {
+            of.stream(index, null, true);
+            continue;
+        }
+        const sent = sentFrom?.(stream.buffer, LAST.indexed ? -1
+            : (stream.offset ?? 0) + LAST.vertex * stream.stride) ?? null;
+        if (sent !== null && sent.high > sent.low)
+        {
+            of.stream(index, sent, false);
+        }
+        else if (LAST.indexed)
+        {
+            // No draw by indices is known by its indices alone: what of them was sent is not
+            // looked for.
+            return true;
+        }
+    }
+    if (indices)
+    {
+        const size = indexBytes(indices);
+        const strips = !inGuestAlone(indices);
+        if (!mayBeWritten(indices))
+        {
+            of.indices(null, true, size, strips);
+            return true;
+        }
+        const sent = sentFrom?.(indices, LAST.index * size) ?? null;
+        sent !== null && sent.high > sent.low && of.indices(sent, false, size, strips);
+    }
+    return true;
+}
 
 /** Whether the program may write a buffer now: a dynamic one, or one it holds locked. @param {any} buffer */
 const mayBeWritten = buffer=>(buffer.usage & DYNAMIC) !== 0 || buffer.locks?.count > 0;
@@ -217,6 +305,7 @@ export const noStrips = ()=>({ from: 0, to: 0, restarts: false });
 export function forgetStrips(buffer, offset, size){
     const { strips } = buffer;
     ringTally.on && ringTally.locked(buffer);
+    TURNED.times += (buffer.usage & DYNAMIC) === 0 ? 1 : 0;
     if (offset < strips.to && (size === 0 || offset + size > strips.from))
     {
         strips.from = 0;

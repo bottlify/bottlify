@@ -95,15 +95,24 @@ flowchart TB
   it has not made yet), and the write
   cursor runs 30 ms ahead. So `GetCurrentPosition` and position notifications match what is actually
   heard.
-- **Three calls of a buffer are answered in the guest**: GetCurrentPosition, Lock and Unlock
-  (`dsound/inguest.js`), which a sound engine makes many times a frame. The host keeps a row of
-  words for the buffer in the program's memory (`dsound/buffer-rows.js`), written at each pump: the
-  cursors with the count of the time-stamp counter they were true at, which the guest carries on by
-  the clock. A range given back stays in the row until the host copies it to the device, at its
+- **Four calls of a buffer are answered in the guest**: GetCurrentPosition, GetStatus, Lock and
+  Unlock (`dsound/inguest.js`), which a sound engine makes many times a frame. The host keeps a row of
+  words for the buffer in the program's memory (`dsound/buffer-rows.js`), written as the device
+  reports: the cursors with the count of the time-stamp counter they were true at, which the guest carries on by
+  the clock. A status only a call changes - stopped, or going round - stands until the host
+  answers one; of a sound played once the row says what the last pump saw, so its end is told up to
+  a pump late, as its cursor is. A range given back stays in the row until the host copies it to the device, at its
   next look or before any call it answers itself. It answers what the row does not: a row
   older than 10 ms, a buffer that notifies or has effects, a second lock while one is out, and a
   pointer that is not into the caller's own stack, where alone a write cannot fault. The audio
   report's `inGuest` counts what the guest answered, and the rest by why it was the host's.
+- **A pump looks at what something happened to.** A buffer whose voice plays is watched by a small
+  module in Rust (`dsound/looks-rust/lib.rs`), which reads the device's words and the buffer's row
+  where they lie, a thousand times a second, and writes the device's reports into the row where the
+  guest reads it. JavaScript looks at the buffer again when its Play ended, it came half a lap on,
+  a range of it was unlocked in the guest or a call came for it; every buffer is looked at while no
+  device takes the sound. With 29 voices that is 1.1 % of the engine's thread in place of 7.2
+  (`dsound/looks.itest.js` holds the two ways to the same answers, events and samples).
 - **A streaming buffer** is one the program keeps writing as it plays, the way the Miles and FMOD
   mixers do. A voice does not play past what has been written: if the program is late, silence plays,
   not the previous lap again. If the wait lasts longer than max(250 ms, one lap of the buffer), the
@@ -149,11 +158,11 @@ flowchart TB
   host, so its wakes follow the device and not the guest's clock.
 - **MP3 for Miles.** In place of the program's own `Mp3dec.asi`, our provider runs, attached through
   `mss32.dll`'s `RIB` entry points; the same decoder is the ACM's MPEG Layer-3 codec. Decoding is
-  our own layer III decoder (`audio/asi/layer3.js`, from ISO/IEC 11172-3 and 13818-3), in place:
-  frames are read where the program's fetch callback or source buffer put them, and samples written
-  into the program's buffer. A stream holds one 32 KiB region of guest memory - a frame's samples,
+  our own layer III decoder in Rust (`audio/asi/layer3-rust/lib.rs`, from ISO/IEC 11172-3 and
+  13818-3), a module of 22 KB over the run's memory, held to the JavaScript it replaced sample for
+  sample (`layer3.itest.js`). A stream holds one 32 KiB region of guest memory - a frame's samples,
   the decoder's state (bit reservoir, IMDCT overlap, synthesis buffer) and an input window - and
-  nothing outside it. A seek starts decoding over at the byte named, its first frame silent where it
+  the numbers every stream decodes by lie once in the run, 110 KB, from the first frame on. A seek starts decoding over at the byte named, its first frame silent where it
   reaches back before it; a frame decoded as silence is a loss.
 - **Limits.** With no free slot, or no room for its copy in the arena (a span lies in the smallest
   block of a power of two that holds it), a buffer plays through a

@@ -22,8 +22,20 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  * the last frame of the one before stays until it has something to show.
  */
 
-/** The format every presented texture has; the same one the drawing APIs render to. */
+/** The format of the pictures the drawing APIs in JavaScript and the presenter make. */
 export const FORMAT = 'bgra8unorm';
+/** And of those with red first. */
+const RED_FIRST = 'rgba8unorm';
+
+/** @param {Uint8Array} bytes  pixels of four, the first and the third of each exchanged */
+function redFirst(bytes){
+    for (let at = 0; at < bytes.length; at += 4)
+    {
+        const first = bytes[at];
+        bytes[at] = bytes[at + 2];
+        bytes[at + 2] = first;
+    }
+}
 const LAYER = { label: 'layer' };
 /** Frames of a process shown from its own surface before the texture of a copy is let go of. */
 export const SETTLE_SHOWN = 120;
@@ -101,6 +113,11 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = textureLoad(frame, vec2<i32>(at.xy), 0);
     let entry = vec3<u32>(round(saturate(texel.rgb) * 255.0));
     return vec4<f32>(ramp[entry.r].r, ramp[entry.g].g, ramp[entry.b].b, 1.0);
+}
+
+@fragment
+fn asItIs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(frame, vec2<i32>(at.xy), 0);
 }
 `;
 
@@ -407,11 +424,11 @@ export function createRunScreen(options){
      * those windows are. Laid over each frame of that process as it is shown,
      * into a texture of its own, so the frame kept as its layer is the frame.
      *
-     * @type {Map<number, { texture: any, width: number, height: number,
+     * @type {Map<number, { texture: any, width: number, height: number, format: string,
      *     rects: { left: number, top: number, right: number, bottom: number }[] }>}
      */
     const veils = new Map();
-    /** @type {Map<number, { texture: any, width: number, height: number }>} */
+    /** @type {Map<number, { texture: any, width: number, height: number, format: string }>} */
     const veiled = new Map();
 
     /** Lets go of what is laid over a process's picture. @param {number} source */
@@ -432,23 +449,24 @@ export function createRunScreen(options){
      */
     const pictureOf = (source, layer)=>{
         const veil = veils.get(source);
-        if (!veil || layer.format !== FORMAT)
+        if (!veil || layer.format !== veil.format)
         {
             return layer;
         }
         let over = veiled.get(source);
-        if (!over || over.width !== layer.width || over.height !== layer.height)
+        if (!over || over.width !== layer.width || over.height !== layer.height
+            || over.format !== layer.format)
         {
             over?.texture.destroy?.();
             over = {
                 texture: /** @type {any} */ (gpu).createTexture({
                     label: `windows over process ${source}`,
                     size: { width: layer.width, height: layer.height },
-                    format: FORMAT,
+                    format: layer.format,
                     usage: TEXTURE_USAGE.COPY_SRC | TEXTURE_USAGE.COPY_DST
                         | TEXTURE_USAGE.TEXTURE_BINDING,
                 }),
-                width: layer.width, height: layer.height,
+                width: layer.width, height: layer.height, format: layer.format,
             };
             veiled.set(source, over);
         }
@@ -470,7 +488,8 @@ export function createRunScreen(options){
         }
         /** @type {any} */ (queue).submit([encoder.finish()]);
         counters.veiled++;
-        return { texture: over.texture, width: over.width, height: over.height, format: FORMAT };
+        return { texture: over.texture, width: over.width, height: over.height,
+            format: over.format };
     };
 
     /** The layers that are a surface of someone else's now, the first `lentCount`: a list emptied
@@ -577,6 +596,55 @@ export function createRunScreen(options){
         }
     };
 
+    /** Pictures drawn in another format, by process (`inFormat`).
+     * @type {Map<number, { texture: any, width: number, height: number, format: string }>} */
+    const turned = new Map();
+    /** @type {{ format: string, pipeline: any, layout: any } | null} */
+    let turning = null;
+    /**
+     * A picture in a format, which a copy between textures does not change: drawn where it is in
+     * another, as OpenGL's in Rust beside a process of GDI.
+     *
+     * @param {number} source
+     * @param {{ texture: any, width: number, height: number, format: string }} layer
+     * @param {string} format @param {any} encoder
+     */
+    const inFormat = (source, layer, format, encoder)=>{
+        if (layer.format === format)
+        {
+            return layer;
+        }
+        const device = /** @type {any} */ (gpu);
+        if (turning?.format !== format)
+        {
+            const layout = device.createBindGroupLayout({ entries: [
+                { binding: 0, visibility: FRAGMENT_STAGE, texture: {} }] });
+            const module = device.createShaderModule({ label: 'in format', code: GAMMA_WGSL });
+            turning = { format, layout, pipeline: device.createRenderPipeline({ label: 'in format',
+                layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+                vertex: { module, entryPoint: 'vs' },
+                fragment: { module, entryPoint: 'asItIs', targets: [{ format }] } }) };
+        }
+        const { width, height } = layer;
+        let own = turned.get(source);
+        if (!own || own.width !== width || own.height !== height || own.format !== format)
+        {
+            own?.texture.destroy?.();
+            own = { width, height, format, texture: device.createTexture({
+                label: `picture of process ${source} in ${format}`, size: { width, height }, format,
+                usage: TEXTURE_USAGE.COPY_SRC | TEXTURE_USAGE.RENDER_ATTACHMENT }) };
+            turned.set(source, own);
+        }
+        const pass = encoder.beginRenderPass({ label: 'in format', colorAttachments: [{
+            view: own.texture.createView(), loadOp: 'clear', storeOp: 'store' }] });
+        pass.setPipeline(turning.pipeline);
+        pass.setBindGroup(0, device.createBindGroup({ layout: turning.layout,
+            entries: [{ binding: 0, resource: layer.texture.createView() }] }));
+        pass.draw(3);
+        pass.end();
+        return own;
+    };
+
     /**
      * The screen of every process's picture, by the run's windows.
      *
@@ -607,18 +675,20 @@ export function createRunScreen(options){
         }
         const target = composed;
         const plan = compositionPlan({ windows, layers, base, screen: screenSize });
-        const pictures = new Map([...new Set(plan.map(copy=>copy.source))].map(source=>
-            [source, pictureOf(source, /** @type {any} */ (layers.get(source)))]));
         const encoder = /** @type {any} */ (gpu).createCommandEncoder({ label: 'compose' });
+        const pictures = new Map();
+        for (let k = 0; k < plan.length; k++)
+        {
+            const { source } = plan[k];
+            if (!pictures.has(source))
+            {
+                pictures.set(source, inFormat(source, pictureOf(source,
+                    /** @type {any} */ (layers.get(source))), target.format, encoder));
+            }
+        }
         for (const copy of plan)
         {
             const layer = /** @type {any} */ (pictures.get(copy.source));
-            // A picture in another format is not copied into this one: its
-            // windows show what is under them.
-            if (layer.format !== target.format)
-            {
-                continue;
-            }
             encoder.copyTextureToTexture(
                 { texture: layer.texture, origin: { x: copy.x, y: copy.y } },
                 { texture: target.texture, origin: { x: copy.toX, y: copy.toY } },
@@ -792,21 +862,28 @@ export function createRunScreen(options){
          * no frame to carry them.
          *
          * @param {number} source @param {{ width: number, height: number }} desktop
-         * @param {import('./compose.js').Rect[]} rects @param {Uint8Array} bytes
+         * @param {import('./compose.js').Rect[]} rects @param {Uint8Array} bytes  blue first;
+         *     turned round in place where the picture is red first, as OpenGL's in Rust
          */
         veil(source, { width, height }, rects, bytes){
             let veil = veils.get(source);
-            if (!veil || veil.width !== width || veil.height !== height)
+            // A copy between textures changes no format: it is the picture's.
+            const format = layers.get(source)?.format ?? FORMAT;
+            if (format === RED_FIRST)
+            {
+                redFirst(bytes);
+            }
+            if (!veil || veil.width !== width || veil.height !== height || veil.format !== format)
             {
                 veil?.texture.destroy?.();
                 veil = {
                     texture: gpu.createTexture({
                         label: `desktop of process ${source}`,
                         size: { width, height },
-                        format: FORMAT,
+                        format,
                         usage: TEXTURE_USAGE.COPY_SRC | TEXTURE_USAGE.COPY_DST,
                     }),
-                    width, height, rects,
+                    width, height, format, rects,
                 };
                 veils.set(source, veil);
             }
@@ -875,6 +952,9 @@ export function createRunScreen(options){
          */
         forget(source){
             unveil(source >>> 0);
+            turned.get(source >>> 0)?.texture.destroy();
+            // cold: as a process ends.
+            turned.delete(source >>> 0);
             const layer = layers.get(source >>> 0);
             if (!layer)
             {
@@ -932,7 +1012,7 @@ export function createRunScreen(options){
             disposed = true;
             layers.forEach(letGo);
             layers.clear();
-            for (const held of [veils, veiled])
+            for (const held of [veils, veiled, turned])
             {
                 held.forEach(each=>each.texture.destroy?.());
                 held.clear();

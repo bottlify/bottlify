@@ -31,7 +31,12 @@ impl Scratch {
 
     /// Lets go of everything. Nothing made before may be read after.
     pub fn clear(&self) {
-        unsafe { *self.at.get() = (core::ptr::addr_of!(__heap_base) as usize, 0) };
+        unsafe { *self.at.get() = (Self::start(), 0) };
+    }
+
+    /// Where the module's own statics and stack end.
+    fn start() -> usize {
+        core::ptr::addr_of!(__heap_base) as usize
     }
 
     fn room(end: usize) -> bool {
@@ -44,7 +49,8 @@ impl Scratch {
 unsafe impl GlobalAlloc for Scratch {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let at = &mut *self.at.get();
-        let start = at.0.next_multiple_of(layout.align());
+        // Before the first request there is no place yet.
+        let start = at.0.max(Self::start()).next_multiple_of(layout.align());
         let Some(end) = start.checked_add(layout.size()).filter(|&end| Self::room(end)) else {
             return null_mut();
         };

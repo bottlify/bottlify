@@ -32,6 +32,7 @@ import { createComPublisher, handlersOf, IID_IUNKNOWN, methodsBy } from '../../b
 import { readGuid, GUID_NULL } from '../../../system/guid.js';
 import { createSoundBuffer, normaliseFormat, DSBSTATUS_PLAYING } from './buffers.js';
 import { createBufferRows } from './buffer-rows.js';
+import { createWalk } from './walk.js';
 import {
     createSpatial, IDIRECTSOUND3DLISTENER_SLOTS, IDIRECTSOUND3DBUFFER_SLOTS,
 } from './spatial.js';
@@ -608,8 +609,10 @@ const CALL_TEXT = {
  * @param {(buffer: any) => void} [deps.played]  Told at each Play, after the
  *        buffer is playing: where the sound device gives it its voice, so the
  *        voice starts where the cursor was put.
+ * @param {(buffer: any) => void} [deps.called]  Told before the host answers a call for a buffer,
+ *        and as one goes for good: nobody watches it from then on (`looks.js`).
  * @param {Pick<import('./buffer-rows.js').RowsHost, 'ticksPerMs' | 'allocateCode'
- *     | 'compareExchangeU32' | 'currentThread'>} [deps.clockRow]
+ *     | 'window' | 'windowStands' | 'currentThread'>} [deps.clockRow]
  *        What a buffer's cursors are answered in the
  *        guest with; left out, every call is the host's.
  * @param {() => boolean} [deps.soundDevice]  The sound device made where it is not yet:
@@ -620,7 +623,7 @@ export function createDirectSound({
     run, guest, allocate, free, now, readClock, publishInterface, signal, callGuest,
     callerThread, divergence,
     mtaUsage, clockRow = {},
-    pointerSize = 4, createInstance, played, soundDevice = ()=>true,
+    pointerSize = 4, createInstance, played, called = ()=>{}, soundDevice = ()=>true,
 })
 {
     if (guest.pointerSize !== pointerSize)
@@ -671,9 +674,13 @@ export function createDirectSound({
      * with time -- so a program that keeps a thousand sounds loaded and plays
      * a few is walked for the few, not the thousand, on every turn.
      *
-     * @type {Set<any>}
      */
-    const awake = new Set();
+    const awake = createWalk();
+    /** Deferred buffers whose place has been settled. @type {WeakSet<object>} */
+    const placedInSoftware = new WeakSet();
+    /** What GetStatus says of a buffer. @param {any} buffer @returns {number} */
+    const statusOf = buffer=>buffer.status()
+        | (placedInSoftware.has(buffer) ? DSBSTATUS_LOCSOFTWARE : 0);
     /**
      * Apart from the call: what its function keeps would be made at each call that waits not.
      *
@@ -687,6 +694,7 @@ export function createDirectSound({
     const waking = methods=>Object.fromEntries(Object.entries(methods).map(([name, method])=>
         [name, (/** @type {any} */ buffer, /** @type {number[]} */ args)=>{
             awake.add(buffer);
+            called(buffer);
             rows.asked(buffer, LOOKS_AT_LOCKS.has(name), name, args);
             const answer = method(buffer, args);
             if (answer instanceof Promise)
@@ -699,13 +707,11 @@ export function createDirectSound({
     const rows = createBufferRows({ guest, bits: pointerSize === 8 ? 64 : 32, now, allocate,
         free, ...clockRow,
         // An effect runs over what was written before Unlock returns.
-        locksInGuest: buffer=>(effectsOf.get(buffer)?.length ?? 0) === 0 });
+        locksInGuest: buffer=>(effectsOf.get(buffer)?.length ?? 0) === 0, statusOf });
     /** An interface whose methods the guest answers where the buffer's row says enough. */
     const answeredInGuest = (/** @type {ReturnType<typeof describe>} */ described)=>(
         { ...described, methods: described.methods.map(rows.inGuest) });
     let placedOnce = false;
-    /** Deferred buffers whose place has been settled. @type {WeakSet<object>} */
-    const placedInSoftware = new WeakSet();
     // How often a program drove each buffer method. A sound that is never heard
     // and a sound that is played and dropped on the way to the mixer look the
     // same from outside, and this is the first thing that tells them apart.
@@ -1258,8 +1264,7 @@ export function createDirectSound({
             {
                 return DSERR_INVALIDPARAM;
             }
-            answer32(status, buffer.status()
-                | (placedInSoftware.has(buffer) ? DSBSTATUS_LOCSOFTWARE : 0));
+            answer32(status, statusOf(buffer));
             return DS_OK;
         },
 
@@ -2369,6 +2374,7 @@ export function createDirectSound({
             dropScratch(buffer);
             buffer.dispose();
             awake.delete(buffer);
+            called(buffer);
             rows.drop(buffer);
             const index = buffers.indexOf(buffer);
             if (index >= 0)
@@ -2400,9 +2406,11 @@ export function createDirectSound({
          * let back to sleep by `rest` once a look found it idle and still held: the walk's
          * own set, which may lose the buffer it stands at.
          *
-         * @returns {ReadonlySet<any>}
+         * @returns {import('./walk.js').Walk}
          */
         awakeBuffers: ()=>awake,
+        /** The rows the guest answers from, for who watches a buffer (`looks.js`). */
+        rows,
 
         /** A pump looked at the buffer. @param {any} buffer */
         pumped: buffer=>rows.pumped(buffer),

@@ -19,7 +19,7 @@
  */
 
 import { scanFrames, id3Length } from './mp3.js';
-import { decodeLayer3Frame, resetLayer3, LAYER3_STATE_BYTES } from './layer3.js';
+import { resetLayer3, LAYER3_STATE_BYTES } from './layer3.js';
 
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_MPEGLAYER3 = 0x55;
@@ -90,6 +90,7 @@ function listFormats(){
  * @property {(address: number, bytes: Uint8Array) => void} writeBytes
  * @property {(bytes: number, alignment?: number) => number} allocate
  * @property {(address: number) => void} free
+ * @property {import('./layer3.js').DecodeLayer3} decode
  * @property {(text: string) => void} [lose]  something the program made that did not happen
  */
 
@@ -98,7 +99,7 @@ function listFormats(){
  * @returns {import('../../win32/msacm32/functions.js').AcmCodec}
  */
 export function createMp3AcmCodec(host){
-    const { window, writeBytes, allocate, free } = host;
+    const { window, writeBytes, allocate, free, decode } = host;
     return {
         tag: WAVE_FORMAT_MPEGLAYER3,
         short: 'MPEG Layer-3 Codec',
@@ -203,8 +204,8 @@ export function createMp3AcmCodec(host){
                             break;
                         }
                         const pcm = window(region, FRAME_SAMPLES * 2);
-                        if (!decodeLayer3Frame(window(region + STATE_AT, LAYER3_STATE_BYTES),
-                            work.subarray(offset, offset + header.length),
+                        if (!decode(window(region + STATE_AT, LAYER3_STATE_BYTES),
+                            work, offset, header.length,
                             new Int16Array(pcm.buffer, pcm.byteOffset, FRAME_SAMPLES)))
                         {
                             host.lose?.('a frame decoded as silence: its main data reaches back'
