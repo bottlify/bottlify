@@ -21,6 +21,11 @@ const REASONS = {
     [-11]: 'need 3 input bytes',
     [-13]: 'object or list capacity exhausted', [-14]: 'query needs a clock sample',
     [-15]: 'device completion pending',
+    [-16]: 'device bytes required', [-17]: 'stale reply', [-18]: 'invalid resource binding',
+    [-19]: 'guest map required', [-20]: 'compiler reply required',
+    [-21]: 'callback grant required',
+    [-22]: 'report GL loss before acknowledging',
+    [-23]: 'index write watch required',
 };
 
 /** @param {number} answer  negative for a host refusal, GL errors stay in the context */
@@ -64,6 +69,19 @@ const DIRECT = new RegExp('^gl((Getn?)?PolygonStipple|Get(Stringi?|ShaderPrecisi
 const IMMEDIATE = new RegExp('^gl(Vertex|Color[34P]|SecondaryColor|Normal|TexCoord|MultiTexCoord'
     + '|EdgeFlag|Index|FogCoord|Rect|ProvokingVertex|ArrayElement|InterleavedArrays'
     + '|GetVertexAttrib|GetPointerv)');
+
+const OWNER = new RegExp('^gl(Eval|Map(Named)?Buffer|Unmap(Named)?Buffer'
+    + '|InitNames|LoadName|PushName|PopName|PassThrough|SelectBuffer|FeedbackBuffer'
+    + '|FlushMapped|Clear(Named)?Buffer(Sub)?Data|CopyNamedBuffer|GetNamedBufferParameter'
+    + '|NamedBuffer|ClearNamedFramebuffer|GetNamedBufferSubData|DispatchCompute'
+    + '|ValidateProgramPipeline'
+    + '|GetProgramPipelineInfoLog|GetProgramStage|.*Subroutine|Debug|GetDebug|PushDebug'
+    + '|PopDebug|ObjectLabel|GetObjectLabel|ShaderBinary|SpecializeShader|GenProgramsARB'
+    + '|DeleteProgramsARB|IsProgramARB|BindProgramARB|ProgramStringARB|GetProgramStringARB'
+    + '|(Get)?Program(Env|Local)Parameter|GetProgramivARB|NamedFramebufferTexture'
+    + '|NamedFramebuffer(Renderbuffer|Draw|Read)|NamedRenderbuffer|GetNamedRenderbuffer'
+    + '|GetNamedFramebufferAttachment|VertexArrayAttrib|VertexArrayVertex'
+    + '|VertexArrayBinding|EnableVertexArray|DisableVertexArray)');
 
 const IMAGES = new RegExp('^(gl((TexImage|TextureStorage|TexStorage)Multisample|TextureView'
     + '|CompressedTex(Sub)?Image[123]DARB|GetCompressedTexImageARB|GetCompressedTexture(Sub)?Image'
@@ -236,6 +254,10 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20, pointerSize){
     const commands = {};
     for (const [name, entry] of Object.entries(raw))
     {
+        if (name === 'commands' || OWNER.test(name))
+        {
+            continue;
+        }
         if (/^(command|record|pipeline|feedback)/.test(name))
         {
             // cold: keep direct wasm entries for the engine that owns this directory.
@@ -401,6 +423,8 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20, pointerSize){
         programs,
         images,
         commands,
+        // cold: reuse the Wasm export table for direct imports and a second engine instance.
+        engine: raw,
         state: raw,
         get stateRoot(){ return root; },
         get programRoot(){ return root; },

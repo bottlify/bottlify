@@ -77,6 +77,11 @@ the reference. Negative answers require action by the caller before continuing.
 | -16 | Supply a frame or device bytes. Handle before checked |
 | -17 | Stale shader or program reply, or a submission receipt for a different operation |
 | -18 | A snapshot needs different bindings, ranges or compatible sampler units |
+| -19 | Reserve the process pointer and translated map grant, then replay |
+| -20 | Supply the compiler or validation result for the captured input |
+| -21 | Grant space for the pending guest debug callback |
+| -22 | Report this OPENGL32 loss stub and acknowledge the same invocation |
+| -23 | Supply the write-watch result for the copied index interval |
 | Other negative answers | The magnitude gives the total grant required in bytes |
 
 ### Process pointers and Cellar grants
@@ -252,7 +257,7 @@ steps. The small sine remainder stays unfused. The lead's latest Mac diagnostic
 matched 1,200,000 angles and 56,405 matrices on each memory width.
 The probe distinguishes the measured profiles but cannot prove agreement elsewhere.
 
-The directory layout is 0x474c440b. The context prefix still reports 0x474c4303.
+The directory layout is 0x474c440c. The context prefix still reports 0x474c4303.
 Use `directoryBytes()` and `contextBytes()` and eight-byte alignment.
 Recreate all places together. For diagnostics, `contextGroupOffset()` supplies the byte
 offset of the current u32 share-group slot within a context. The cold owner exposes it
@@ -1020,14 +1025,14 @@ sync calls. The old program snapshot still rejects views, blocks and multisampli
 - Immediate records, current attributes, packed and vector inputs, conventional client
   arrays, interleaved formats and ArrayElement, with the restrictions above.
 
-## НЕ НАПИСАНО
+## Wave 9 inventory at the start of wave 10
 
 The original 552-row `operations.fixture.js` remains frozen for the earlier
 gate. The wave 9 overlay in `commands.itest.js` covers 38 additional rows.
-That leaves the following 82 negative rows, by exact installer number. A
+That left the following 82 negative rows, by exact installer number. A
 positive family still has the argument and execution limits documented here.
 
-| Rows | Missing methods in installer order |
+| Rows | Methods before wave 10, in installer order |
 | --- | --- |
 | 1, 2, 5, 6, 9 | leaves, takeBound, adoptShareGroup, prepare, commands |
 | 11–13, 24–25 | raised, errorCause, putError, readDrawable, flushDevice |
@@ -1052,15 +1057,207 @@ positive family still has the argument and execution limits documented here.
 | 422–425 | glGetProgramEnvParameterfvARB, glGetProgramLocalParameterfvARB, glGetProgramivARB, glGetProgramStringARB |
 | 438, 462, 545 | countsKnown, glSpecializeShader, namedVertexArray |
 
+## Wave 10 owner calls
+
+`owner.engine` is the Wasm export table itself. Keep the existing tables and
+signatures for earlier clients. Use the directory word and context id first unless
+the signature below starts with root. G is (low, high, capacity) in Cellar bytes.
+B is (low, high, length, capacity). Both words of a process address are separate
+from both words of its translation. The old directory cannot be reopened with
+these bytes. Start a fresh run and use the exported sizes.
+
+The table above is the complete delta against the frozen installer list.
+`owner.itest.js` checks that all 82 JS methods exist. It checks export presence
+for direct entries and a representative of each family. This inventory does
+not measure semantic parity. The following notes apply to those rows and to
+DLL aliases outside the installer list.
+
+### Context and transport
+
+- 5 uses `shareLists(root, source, destination)` for a new group member.
+  6 validates placement, 11 is the reference notification with no side effect.
+  12 reads the current flag or numeric cause with `errorCause(0|1)`.
+  13 restores both with `putError(code, cause)`. The host supplies the cause
+  number. GetError takes the flag and leaves the cause.
+- Register a DC alias with `wglDrawable(root, dc, key, width, height)`. Zero key
+  unbinds that alias. `wglForget(root, key)` retires the surface and all its DCs.
+  There are 256 DCs, 128 surfaces and 256 thread error slots. Use
+  `wglSetPixelFormat(root, thread, dc, index)`, `wglGetPixelFormat(root, thread, dc)`
+  and `wglLastError(root, thread)`. A success preserves the last failure.
+  Set contextFormat at creation. `wglSelect(root, thread, id, draw, read, flushed)`
+  checks the two formats and exclusive ownership. A device switch needs the old
+  context number in flushed after its flush, otherwise -15. Query
+  `selectedDrawable(read, field)` for key, width, height or format (0–3).
+  threadEnded also clears the thread error.
+- 24 `readDrawable(dc, key, w, h, sequence, sourceG, destinationG)` requires
+  the last issue number, playback and an exact BGRA plane. A changed request
+  returns -17. 25 uses the submission receipt for Flush. 120 is the standalone
+  `compare(func, value, reference)`. For 438 enable `collectCounts(1)` before
+  completion. `countsKnown(G)` measures with a null grant and otherwise drains
+  up to 64 packed issue u32 and result f64 pairs.
+- 2 `takeBound(blockG, takenG)` reads 1800 bytes starting at GL_BLOCK.ARRAY_BUFFER.
+  Supply 576 bytes of previous pointer words, initially zero. Changed pointer
+  calls use the routine's 32-bit addresses. Names must already be realised.
+  The new pointer snapshot, both units, enables, pointers, buffer, assembly and
+  texture bindings commit together. This does not create names or import a VAO.
+- 141, 142 and 151 use `drawRing(recordG, drawId, outputG)` or recordDraw.
+  Supply a complete slot 47–50 with length and dword padding. Slot 47
+  carries one client interval. Slot 49 contains padded indices and up to
+  16 disjoint address-length pairs followed by the padded vertex runs.
+  Slots 48 and 50 take copied indices or a bound element offset and use
+  buffer-backed vertex streams. A null output measures. The output owns
+  all copied bytes. `uploadRing(recordG)` applies one slot 51 or 52 from its
+  inline bytes. 144 `passedOn(twin, mode, count, type)` tests eligibility.
+  145 `ringArrays()` returns a client-slot mask. 146 `ringIndices(count, type,
+  copiedBytes)` selects a copy. 149 `ringByAddress(mode, type, lo, hi, flat)`
+  checks the direct index path. The caller supplies the flat-input bit.
+- 1 `leaves(twin, maskG)` copies up to 512 slot flags. Zero selects local
+  execution, one leaves a slot to the twin and two defers the active texture
+  selector to the next local command. 9 `commands(runG)` accepts one contiguous
+  run in commands.js order. Local fixed state and pointer slots 3–39 and
+  42–46 use existing realised objects. Skipped slots through 52 count too.
+  The whole run is checked before playing. Split at other slots and use their
+  typed owner entries. Unsupported local slots return -3.
+- 147 `ringMarks(recordG, verdict)` takes one complete slot 48 or 50. For
+  aligned native index lists of at least 512 record words, zero requests a
+  write-watch result. Supply 1 kept, 2 handed, 3 written or 4 unknown.
+  It returns 1, 2, 3 or zero respectively. 148 `keepRing(recordG, outputG)`
+  measures with null output or copies a mapping row and the exact index
+  bytes into an exclusive grant. Pass the first 20 bytes to recordDraw.
+
+### Legacy state and objects
+
+- 383–388 run the one- and two-dimensional evaluators as direct calls and
+  display list commands, including grid points, mesh traversal, automatic
+  normals and the float and double vector forms. Coordinates and colour come
+  from the enabled maps for that vertex. The current attributes survive.
+  Use the previous reserveImmediate and listBytes protocol for whole meshes.
+  There is no colour-index lane in a canonical vertex.
+- `generatedVertex(unit, x, y, z, w, G)` returns 104 bytes. Offsets 0 and 16
+  are primary and secondary float4, 32 is transformed normal double3 and
+  56, 72 and 88 are eye, clip and generated texture float4. It uses front
+  material, colour material, lights, normalisation and the unit's generators.
+  `builtinMatrix(stack, flags, G)` writes float values for stacks 0–17,
+  modelview-projection 18 or the nine normal-matrix entries 19. Flags 1
+  and 2 select transpose and inverse. Consult the return count before use.
+- RenderMode keeps the selected mode and reports zero hits. InitNames,
+  PushName, PopName, LoadName, PassThrough, SelectBuffer and FeedbackBuffer
+  match the loss entries in exports.js. Pass split pointers, then a final
+  acknowledgement word. Zero asks for the loss report with -22. One returns
+  zero without touching the supplied buffer or creating a name stack.
+- 121–124 `storesAsked(key, named, field)` selects pending token, token,
+  name, byte length, write version or object serial (0–5). `storeVersion(name)`
+  reads the version. `bufferStore(name, token, version, G)` reads CPU bytes
+  or asks for device bytes with -16. `takeStore(name, token, version, G)`
+  accepts the exact pending extent once. Rewrite or reuse invalidates the reply.
+- 177–184 and 240–241 cover bound and named store definition, queries,
+  copy, clear, mapping and readback. Map takes the target or name and access,
+  or offset, length and flags. Append (guestLow, guestHigh, G) to Map,
+  FlushMappedBufferRange and Unmap. Both addresses and the exact extent
+  max(1, length) must match on every use. The guest address modulo 64 equals
+  offset modulo 64. Map returns one for success, with the supplied guest
+  pointer as the DLL answer. The pinned translation excludes other grants.
+  Flush offsets are map-relative. Explicit flush leaves other bytes unwritten.
+  `refreshBufferMap(name, guestLow, guestHigh, G)` imports persistent writes.
+  An unchanged refresh preserves the version. A read of dirty persistent
+  bytes returns -19 before copying or issuing a draw. Use `dirtyBuffer()`
+  to find a name in the share group, refresh and repeat until zero, then retry.
+  Buffer updates, clears, copies, query writes, pixel pack, pixelSupply
+  and takeStore mirror the intersection back to the pinned range.
+  A dirty map also stops pixelDevice with -19 before assigning a new token.
+- 242–243, 248, 265–266 and 545 use named framebuffer, renderbuffer and VAO
+  entries without temporary binds. The framebuffer helpers return serials.
+  Named clears take name, buffer, index, input G (or depth and stencil for fi)
+  and a record G. Measure with null output. Kind 5 word 15 holds the mask,
+  16–17 the type and draw index, 18–21 the argument bits. Zero type still
+  selects ordinary imageClear. Attachment rows retain their generations.
+
+### Compiler replies and records
+
+- 213–221 keep four debug contexts with group filters, messages, labels and
+  callback pointers. Callback and user values are split pointers. Insert
+  takes source, type, id, severity, text B. Push takes source, id, text B.
+  Append callback G to Insert, Push and Pop. A delivery takes 37 + text length
+  bytes including both pointers, source, type, id, severity, length including
+  NUL and the terminated text. Without a callback, GetDebugMessageLog takes
+  count, total text budget (-1 for headers only) and G. It returns the number
+  of messages and stores each five-word header followed by its text.
+- 251 and 462 use `glShaderBinary(count, namesG, format, B, ticket, accepted)`
+  and `glSpecializeShader(name, entryB, count, indicesG, valuesG, revision,
+  error, artifact, logB)`. Zero ticket or revision asks for the producer.
+  Retry with programTicket or the shader revision and the same inputs.
+  Zero revision on CompileShader or LinkProgram and zero ticket on
+  CreateShaderProgramv also request the compiler without installing a result.
+  The producer checks SPIR-V and compiles the chosen entry and constants.
+  Rust keeps binary status, source bytes, log and artifact generations.
+- 291 `activeExecutable(index, field)` gives name, object serial, executable,
+  version or stage mask (0–4) for a selected owner. 298 and 300 use
+  `validationInput(name, field)` for pipeline serial, vertex, fragment,
+  geometry executables and their object serials (0–6). Supply fields 0–3,
+  success and log B after name to ValidateProgramPipeline. Zero serial asks
+  for composition on a nonempty pipeline. The info log holds up to 2048 bytes.
+- Default-block leaf locations may have gaps. Store word offsets stay dense.
+  A nested array is represented by separate paths such as table[1][0] with
+  the innermost count in word 4. Lookup recognises table[1] and table[1][i].
+  Struct fields keep all preceding indices. Vertex input arrays advance by
+  the type's slot width. Compatibility attributes keep their semantic slot
+  and missing public location. Block members refer to a holder row.
+- 335–342 use link classes 0x92e8 + stage ordinal for functions and 0x92ee
+  + ordinal for subroutine uniforms. Type zero, size one, word 5 is the
+  function index (0–255, sorted, gaps allowed) or uniform location (0–1023).
+  Word 6 is the stage bit. Word 13 counts compatible u32 indices immediately
+  after the uniform name. Word 14 is zero on input. A command snapshots a
+  selected index plus one there. Choices are scoped to the executable.
+- 415–425 include shared ARB assembly objects, default objects, environment
+  and local parameters, text and error queries. The scalar and vector f/d
+  calls use a float parameter file. A double getter widens the stored values.
+  Vector setters copy values into lists at capture. ProgramString takes target,
+  format, B, ticket, serial, artifact, position and reply G. Query
+  `assemblyInput(target, 0|1)` for ticket and bound serial. Zero ticket
+  requests parsing. Success takes seven u32 counts in parser order, failure
+  takes the diagnostic bytes and preserves the previous program. Capacity
+  is 32 rows, 8192 source and 1024 diagnostic bytes. An enabled assembly
+  program adds six words (bytes, target, name, serial, artifact, source
+  length), 1536 environment bytes, 4096 local bytes and the source before
+  the GLSL section in a graphics command.
+- 152 uses the active monolithic program or the selected geometry or vertex
+  stage. Read `captureSequence(name)`, then supply `captureCount(name, end,
+  vertices)` once playback reaches End. `drawTransformFeedback(mode, name,
+  stream, instances, mappingG, recordG)` waits for stream zero's count.
+  Other streams generate no work. 196–197 append record G to DispatchCompute
+  or to a split indirect offset. Kinds 20 and 21 use grid words 15–17 or
+  the indirect store reference and offset at 18–21.
+- `commandInfo(root, sequence, field)` fields 7–12 are token count, three
+  executables, issue and predecessor. Fields 16 onward enumerate held tokens.
+  `readCommand(root, sequence, byteOffset, bytes, G)` copies a held range.
+  `readGeneration(root, sequence, token, byteOffset, bytes, G)` reads a
+  retained store even after renaming. A different token or a completed
+  sequence returns -17. Offsets are relative to the store's beginning.
+  `waitPlayed(root, sequence)` returns -15 until imagePlayed. Keep the
+  producer's record grant immutable and exclusively reserved until then.
+  A playback receipt does not signal a fence or invent a GPU result.
+
+## НЕ НАПИСАНО
+
 - Unknown rotation triples, and nonzero axes with nonfinite radians or magnitude above
   524288 radians, stop with -3. The measured profiles cover finite inputs in that range.
 - Converting nonfinite values to integer64. The JS export throws RangeError before its
   guest write. Rust refuses the whole query as unsupported, including mixed vectors.
-- WGL still needs the handle and drawable registry, routing guest threads to this
-  directory, resolving DC formats and drawable changes, last-error mapping, returning
-  released places, string pointer lifetime, swap and procedure dispatch.
+- WGL still needs external handle allocation, real GDI surface notifications,
+  procedure and swap dispatch, published Win32 last errors, returned places,
+  string pointer lifetime and routing of DLL calls to the selected thread.
+  The caller supplies stable numeric drawable keys and reports size changes.
 - Ring reservation, cross-thread publication, playback and writeback. No runtime
   switch or renderer changes. The wave 9 order requires explicit recording calls.
+  No arbitrary BytePieces walker, general variable-payload interpreter, host
+  write-watch history or remote kept-range allocator. The owner uses explicit
+  grants and individual drawRing, uploadRing or recordDraw calls. Ring marks
+  are per draw, without the JS run summary.
+  Copied runs must be contiguous per attribute, mutually disjoint and
+  individually representable in the routine's 32-bit process address space.
+  A ring record split across input pieces must first be made contiguous.
+  Double-width process addresses remain available through recordDraw.
+  No automatic submission, divergence diagnostics or command scheduling.
 - No renderbuffer pixel plane or separate per-sample backing. The multisample store
   holds one model image, sample count and fixed-location flag. The device must perform
   the actual blit, resolve, per-sample shading and renderbuffer lifetime management.
@@ -1087,36 +1284,38 @@ positive family still has the argument and execution limits documented here.
   No stencil transfer or index shift during conversion.
   Depth scale and bias are query state. More pixel differences are listed below.
 - No runtime compiler adapter or external artifact cache. The gate encodes actual
-  JS compiler results. No changes to shader-language or the renderer. No SPIR-V, assembly
-  ARB programs, subroutine interfaces, pipeline composition or validation,
-  captured-count drawing, compute dispatch
-  or execution of device barriers. CPU-only barriers perform reference validation.
+  JS compiler results and separate synthetic metadata. No changes to shader-language
+  or the renderer. SPIR-V validation, ARB parsing, pipeline composition, generated
+  device code, compute execution and device barriers require an external producer.
+  The caller must keep compiler request inputs stable until reply. No guest
+  callback execution. CPU-only barriers perform reference validation.
   Geometry, tessellation and feedback fields carry reflection supplied by a producer.
   There is no GPU execution gate. No per-version entry filtering or WGL/DLL marshalling
   for the new calls. The gate uses desktop 4.6 compatibility.
-- Arrays use flattened compiler leaf paths, one trailing array index and consecutive
-  locations. No nested array type, explicit uniform location gaps or aggregate writes.
-  Attribute arrays with an array GL type are unsupported. Matrices have 2–4 columns and
+- Arrays use flattened compiler leaf paths and one consecutive inner dimension.
+  No aggregate writes, recursive type graph, per-element holes within one leaf,
+  or automatic expansion of a compiler's aggregate type. Matrices have 2–4 columns and
   rows, consecutive column slots (two slots for long columns of 3 or 4 doubles) and a
   column-major default store. No independent f64 storage, automatic block repacking or
-  generated per-draw built-in matrices. No Unicode or embedded NUL translation at the ABI.
-- No feedback via a pipeline, session output allocation or writeback. Begin uses
+  automatic insertion of derived matrices in user uniforms. No Unicode or embedded
+  NUL translation at the ABI.
+- No feedback session output allocation or writeback. Begin uses
   supplied link reflection. Device format, completeness and hazard checks remain.
   Separate stage snapshots do not merge same-name uniforms across programs.
   No list compilation or conditional rendering for the new records. Negative or
   overflowing biased indices and insufficient stores refuse. Zero-work draws
   elide empty renderer requests. Indirect counts and first vertices fit signed i32.
-- Buffer mapping and non-null map pointers, discontiguous ranges within one
-  attribute, remaining DSA forms and EXT aliases.
+- No automatic guest allocator, scan of unrelated persistent stores, discontiguous
+  ranges within one attribute or complete DLL spelling and EXT alias coverage.
   The process adapter must select the ABI, translate and pin guest spans, expand
   pointer arrays for shader strings, names and draw indices, and marshal pointer-sized
   return values and handles. The separate multibind inputs need no row packing.
-  Querying a pointer outside the guest width refuses with -2. Debug callback pointers
-  are zero until callbacks themselves are implemented.
-- Applying lighting and colour material to draws, evaluator coordinate, point and mesh execution,
-  derived draw matrices, debug filters, callbacks, groups, labels and log, ARB program
-  error text and dynamic queries for the missing operations. Reset status reports zero.
-  Selection and feedback modes keep the mode and report zero hits as the JS context does.
+  Querying a pointer outside the guest width refuses with -2.
+- Generated attributes are available explicitly. No two-sided triangle lighting,
+  colour-index evaluator output, or implicit rewriting of a raw vertex stream.
+  Polynomial rounding can differ from JS exponentiation. Reset status reports
+  zero. No hit testing, name stack or feedback token generation behind the DLL
+  loss entries. No new list encodings for debug, mapping, DSA or GPU records.
 - Drawing under a condition, poll-triggered replay, GPU counter acquisition, scheduling,
   timers, waking a guest and issuing a device flush. The queue receipt protocol has
   no submission adapter here. The original positive
@@ -1420,10 +1619,37 @@ Two isolated mutations for the central runner
 
 1. Add `&& o.public()` to the match in `ShaderTable::serial`. The pipeline case
    must still find its deleted stage by serial after a peer reuses the public name.
-   The mutated stage query returns zero.
+  The mutated stage query returns zero.
 2. In `feedbackDelete`, omit `write_bytes(o, 0, 1)` for the named object.
    After the name is restored at byte 400, glIsTransformFeedback must return
    zero in both implementations. The mutation leaves Rust reporting one.
 
 Source changes only. Generated bytes are unchanged. The worker ran no compiler,
 builder, test, type checker, linter, benchmark or mutation.
+
+### Wave 10 gate
+
+Regenerate context.bytes.js centrally from this lib.rs for both targets before
+running owner.itest.js. Run one test at a time across the machines. Keep all
+previous gates including the Wasm import, data, indirect-call and stack checks.
+This checkout has no wave 10 build or test results. Generated bytes are unchanged.
+
+The new gate uses actual OPENGL32 handlers and a Cellar guest port for 4- and
+8-byte pointers in each memory width. Memory64 needs a reached range above
+4 GiB and the untouched low-word guard. A second Wasm instance imports the same
+state. The fixture supplies scratch mapping storage and external replies. No
+browser, driver or real GPU is needed. Seeded list replay compares the JS
+immediate pieces and current state. Other cases compare DLL buffers, queries,
+errors, ARB parser counts, lighting, linked metadata, validation logs, grants,
+persistent writes, stale answers and retained command and buffer bytes after
+renaming. Slot 52 uses a DLL subdata call as oracle. Slots 47 and 49 check
+the recorded payload after the input is overwritten. The sparse compute
+packet is synthetic. The gate does not run every alias or every ring slot.
+
+Two mutations to try after regeneration, separately, regenerating both widths
+for each change. Neither mutation was run here.
+
+1. In map_finish copy from at instead of at + start. The explicit flush of five
+   bytes starting at two must change the named readback against the DLL.
+2. In copy_choices omit the +1 written to resource word 14. The saved compute
+   command must contain 6 for function index 5 even after the program changes.
