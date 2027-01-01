@@ -41,10 +41,11 @@ const REFUSED = 0x30000;
 
 /** @typedef {import('../../../tools/fixtures/width-program.mjs').Writer} Writer */
 /**
- * @typedef {{ kind: 'commit' | 'decommit', place: number, from: number, count: number,
- *     fresh: [number, number][], kept: [number, number][] }
+ * @typedef {{ place: number, from: number, count: number, fresh: [number, number][],
+ *     kept: [number, number][] }} Pages
+ * @typedef {{ kind: 'commit' } & Pages | { kind: 'decommit' } & Pages
  *     | { kind: 'release', place: number } | { kind: 'reserve', place: number }
- *     | { kind: 'whole' | 'heap', size: number }} Call
+ *     | { kind: 'whole', size: number } | { kind: 'heap', size: number }} Call
  */
 
 /** Runs of a list of pages. @param {number[]} pages @returns {[number, number][]} */

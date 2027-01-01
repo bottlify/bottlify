@@ -351,6 +351,56 @@ function imageCases(){
         void main() { ${at} gl_FragColor = vec4(0.5); ${body} }` }));
 }
 
+/**
+ * The same written by a compute program's 256 invocations, each in a fragment's place, and what
+ * only such a program does or reads besides.
+ *
+ * @returns {Case[]}
+ */
+function computeCases(){
+    const head = '#version 430 compatibility\nlayout(local_size_x = 4, local_size_y = 4) in;\n';
+    const at = 'vec2 place = vec2(gl_GlobalInvocationID.xy);';
+    const same = [...writtenCases(), ...imageCases()].filter(one=>!one.image?.hidden)
+        .map(one=>({ ...one, vertex: null, fragment: null, name: `computed, ${one.name}`,
+            compute: head + `${one.fragment}`.replace(/#version.*\n/, '').replaceAll('gl_FragCoord', 'place')
+                .replace('gl_FragColor = vec4(0.5);', '').replace('main() {', `main() { ${at}`) }));
+    const given = Uint8Array.from({ length: 1024 }, (_, k)=>k * 7 % 251);
+    const own = (/** @type {number} */ k)=>k * 7 % 120;
+    const kept = 'layout(std430, binding = 0) buffer Kept { uint word[]; };';
+    const k = 'uint k = gl_GlobalInvocationID.x + 16u * gl_GlobalInvocationID.y;';
+    const bytesTo = (/** @type {number} */ end)=>(/** @type {Uint32Array} */ words)=>{
+        const bytes = new Uint8Array(words.buffer);
+        for (let n = 0; n < end; n++)
+        {
+            bytes[n] = own(n);
+        }
+    };
+    return same.concat(/** @type {[string, string, string, (words: Uint32Array) => void][]} */ ([
+        ['a texture read', 'layout(binding = 3) uniform sampler2D own;',
+            'if (k < 128u) word[k] = packUnorm4x8(texelFetch(own, ivec2(k & 15u, k >> 4u), 0));',
+            bytesTo(512)],
+        ['a texture read between texels', 'layout(binding = 3) uniform sampler2D own;',
+            'if (k < 16u) word[k] = packUnorm4x8(texture(own, vec2(float(k) + 0.5, 0.5) / 16.0));',
+            bytesTo(64)],
+        ['a block of uniforms', 'layout(std140, binding = 5) uniform Block { uvec4 of[32]; };',
+            'if (k < 128u) word[k] = of[k >> 2u][k & 3u];',
+            words=>words.copyWithin(0, 128)],
+        ['what a group shares', 'shared uint total;',
+            `if (gl_LocalInvocationIndex == 0u) total = 0u; barrier();
+                atomicAdd(total, gl_LocalInvocationIndex); barrier();
+                if (gl_LocalInvocationIndex == 3u)
+                    word[gl_WorkGroupID.x + 4u * gl_WorkGroupID.y] = total + gl_NumWorkGroups.x;`,
+            words=>words.fill(124, 0, 16)],
+    ]).map(([name, declared, body, write])=>{
+        const bytes = given.slice();
+        write(new Uint32Array(bytes.buffer));
+        return { name: `computed: ${name}`, seed: 5, vertex: null, fragment: null, written: true,
+            image: { internal: 0x8058 },
+            expected: [...bytes],
+            compute: `${head}${kept}\n${declared}\nvoid main() { ${k} ${body} }` };
+    }));
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
  *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
@@ -359,7 +409,7 @@ function imageCases(){
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
  *     made?: boolean, tall?: number },
- *     written?: boolean, expected?: number[], listed?: boolean,
+ *     compute?: string, written?: boolean, expected?: number[], listed?: boolean,
  *     arrays?: { what: string, divided?: number, restarts?: boolean },
  *     image?: import('./gl-language-draw.mjs').ImageCase,
  *     depths?: { sampler: number, target: number, layers: number } }} Case */
@@ -568,7 +618,7 @@ async function main(){
         formats: [...formatCases(), ...targetCases(), ...sampleCases(),
             ...storeCases(), ...depthCases(), ...rowCases(), ...imageCases(),
             // Last: a case may read what the window holds, and the JavaScript draws none of these.
-            ...writtenCases()],
+            ...writtenCases(), ...computeCases()],
         lists: listCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
