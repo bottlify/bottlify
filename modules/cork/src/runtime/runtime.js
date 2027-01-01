@@ -197,7 +197,7 @@ export function createRuntimeBy(emitter, env){
     } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
-        takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits,
+        takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits, codeWaitsAt, switchesTaken,
         noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
@@ -568,6 +568,11 @@ export function createRuntimeBy(emitter, env){
                 ? 'table' : 'flat']++;
         }
     };
+    /** Rounds ended, whoever called for them. */
+    const roundsOver = ()=>{
+        missedBy = /** @type {NonNullable<typeof turns>} */ (turns).words[Rounds.MARK];
+        endedIn = null;
+    };
     /** What the rounds answered in wasm, counted with the other exits: before these are read. */
     const foldExits = ()=>{
         const words = turns?.words;
@@ -578,6 +583,8 @@ export function createRuntimeBy(emitter, env){
         exits.untranslated += words[Rounds.BARE] >>> 0;
         untranslatedBy.bare += words[Rounds.BARE] >>> 0;
         exits.budget += words[Rounds.SPENT] >>> 0;
+        exits.interpreted += words[Rounds.WENT] >>> 0;
+        words[Rounds.WENT] = 0;
         words[Rounds.BARE] = 0;
         words[Rounds.SPENT] = 0;
     };
@@ -659,40 +666,44 @@ export function createRuntimeBy(emitter, env){
                 leftHeld);
         },
         /**
-         * Rounds of a slice made in wasm (`run_slice.rs`), null where they are not: a `Round`, and
-         * what they told in `roundWords`. `left`: of the budget; `work`: the work word as last
-         * read; `stacks`: esp is to lie on its thread's stack; `until`, `most`: how much may be
-         * interpreted, and in how many stretches; `noted`, `due`: something waits to be
-         * translated, once so much more is; `putOff`: another executor's ask, to the next exit.
-         * @param {number} left @param {boolean} jumped @param {number} work
+         * What the next rounds made in wasm (`run_slice.rs`) go by. `stacks`: esp is to lie on its
+         * thread's stack; `until`, `most`: how much may be interpreted, and in how many
+         * stretches; `noted`, `due`: something waits to be translated, once so much more is.
          * @param {boolean} stacks @param {number} until @param {number} most
-         * @param {boolean} noted @param {number} due @param {boolean} putOff */
-        rounds(left, jumped, work, stacks, until, most, noted, due, putOff){
+         * @param {boolean} noted @param {number} due */
+        readyRounds(stacks, until, most, noted, due){
             const words = /** @type {Int32Array} */ (turns?.words);
             words[Rounds.MAP] = entries.mapAt();
-            words[Rounds.LEFT] = left;
-            words[Rounds.JUMPED] = jumped ? 1 : 0;
             words[Rounds.LOOKED] = 0;
             words[Rounds.STACKS] = stacks ? 1 : 0;
             words[Rounds.TOLD] = heldAt >= 0 ? 1 : 0;
             words[Rounds.UNTIL] = until;
-            words[Rounds.WORK] = work;
             words[Rounds.MARK] = missedBy;
             words[Rounds.STRETCHES] = most;
             words[Rounds.NOTED] = noted ? 1 : 0;
             words[Rounds.DUE] = due;
-            words[Rounds.PUT_OFF] = putOff ? 1 : 0;
             words[Rounds.MISSES] = Math.min(settings.missThreshold * rt.heatWanted(), 2 ** 31 - 1);
             placeRows(words, Rounds.TARGETS, exitTargets);
             placeRows(words, Rounds.MET, met);
             heldBefore = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
+        },
+        /**
+         * Rounds of a slice made in wasm, null where they are not: a `Round`, and what they told
+         * in `roundWords`. `left`: of the budget; `work`: the work word as last read; `putOff`:
+         * another executor's ask, to the next exit.
+         * @param {number} left @param {boolean} jumped @param {number} work
+         * @param {boolean} putOff */
+        rounds(left, jumped, work, putOff){
+            const words = /** @type {Int32Array} */ (turns?.words);
+            words[Rounds.LEFT] = left;
+            words[Rounds.JUMPED] = jumped ? 1 : 0;
+            words[Rounds.WORK] = work;
+            words[Rounds.PUT_OFF] = putOff ? 1 : 0;
             const waiting = view().getInt32(depthAt, true);
             try
             {
                 const why = /** @type {NonNullable<typeof turns>} */ (turns).rounds();
-                missedBy = words[Rounds.MARK];
-                exits.interpreted += words[Rounds.WENT_ON];
-                endedIn = null;
+                roundsOver();
                 return why;
             }
             catch (e){
@@ -700,6 +711,15 @@ export function createRuntimeBy(emitter, env){
                 throw e;
             }
         },
+        roundsOver,
+        /** How many calls of translated code wait in wasm, and that put back as an error left them.
+         * @param {number} [waiting] */
+        callsWaiting(waiting){
+            waiting === undefined || view().setInt32(depthAt, waiting, true);
+            return view().getInt32(depthAt, true);
+        },
+        /** What a loop that runs slices itself and the host tell each other, null without one. */
+        sliceWords: ()=>(profiling ? null : turns?.slices ?? null),
         /** The rounds' region spent the slice's budget. */
         roundEnded: noteEnded,
         /** What the rounds tell, null where there are none. */
@@ -952,7 +972,7 @@ export function createRuntimeBy(emitter, env){
         takeWrites,
         markWritten,
         takeCodeWrites,
-        codeWaits,
+        codeWaits, codeWaitsAt, switchesTaken,
         /** The table every region is in; null without tail calls. */
         functionTable: ()=>table,
         interpretWith(entry, entered, turnsOf, interrupt, runsFrom){

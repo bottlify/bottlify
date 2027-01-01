@@ -520,7 +520,8 @@ export function engineContractProblem(engineModule, url){
 
 /**
  * @typedef {{ enter: (label: number, budget: number, index: number) => number, at: number,
- *     rounds: () => number, words: Int32Array }} RegionTurns  what enters the region at a place in
+ *     rounds: () => number, words: Int32Array, slices: Int32Array }}
+ *     RegionTurns  what enters the region at a place in
  *     the functions' table, answering its way out, and where its words lie (`Turn` in cork's
  *     interp-wasm.js); what makes the rounds of a slice, answering a `Round`, and the words the
  *     two tell each other (`Rounds`)
@@ -1064,6 +1065,9 @@ export function engineContractProblem(engineModule, url){
  * @property {() => number} takeCodeWrites  The writes into code the process's other executors
  *     met since this one last looked: its translations of those pages go.
  * @property {() => boolean} [codeWaits]  Whether there are such writes to look at.
+ * @property {[number, number] | null} [codeWaitsAt]  Where the two words lie that say so: the
+ *     switches, which read `switchesTaken` where there are none, and 0 in the other.
+ * @property {() => number} [switchesTaken]
  * @property {() => WebAssembly.Table | null} [functionTable]  the one every region is in
  * @property {(entry: (budget: number) => number, entered: () => number,
  *     turnsOf?: WasmInterpreter['turnsOf'], interrupt?: number, runsFrom?: number) => boolean}
@@ -1071,10 +1075,16 @@ export function engineContractProblem(engineModule, url){
  *     code then runs at an untranslated exit whose target has no region, going on at the
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
- * @property {(left: number, jumped: boolean, work: number, stacks: boolean, until: number,
- *     stretches: number, noted: boolean, due: number, putOff: boolean) => number} [rounds]
- *     Rounds of a slice made in the tier's module, where `roundWords` has words for them: a
- *     `Round`, and `roundLeft` the exit it stopped at.
+ * @property {(stacks: boolean, until: number, stretches: number, noted: boolean, due: number)
+ *     => void} [readyRounds]  What the next rounds of a slice made in the tier's module go by,
+ *     where `roundWords` has words for them.
+ * @property {(left: number, jumped: boolean, work: number, putOff: boolean) => number} [rounds]
+ *     The rounds: a `Round`, and `roundLeft` the exit it stopped at.
+ * @property {() => void} [roundsOver]  rounds ended that `rounds` did not make
+ * @property {(waiting?: number) => number} [callsWaiting]  how many calls of translated code wait
+ *     in wasm, put back as an error left them
+ * @property {() => Int32Array | null} [sliceWords]  where a loop that runs slices itself and the
+ *     host tell each other of them (`Slices` of cork's `interp-wasm.js`)
  * @property {() => Int32Array | null} [roundWords]  @property {() => ExitRecord} [roundLeft]
  * @property {() => void} [roundEnded]  told where a region spent the slice's budget
  * @property {(seen: (address: number) => boolean,
