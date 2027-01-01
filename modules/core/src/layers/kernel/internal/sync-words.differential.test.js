@@ -519,7 +519,11 @@ test('a mutex\'s word says who has it while the host keeps it, and goes back to 
 
 test('a mutex another process holds on to is plain once its maker is gone, its owner told', ()=>{
     const words = new Uint32Array(wordsAt(RAM).buffer, RAM.at, RAM.count).fill(0);
-    const at = (/** @type {number} */ address)=>address >>> 2;
+    // As the program's memory is: nothing lies at no address.
+    const at = (/** @type {number} */ address)=>{
+        assert.ok(address >= EVENTS && address < RAM.count * 4, `a word at ${address}`);
+        return address >>> 2;
+    };
     const mine = { id: 0x2c, name: 'mine' };
     const table = createSyncWords({
         readU32: address=>words[at(address)],
@@ -528,15 +532,20 @@ test('a mutex another process holds on to is plain once its maker is gone, its o
             Atomics.compareExchange(words, at(address), was, value),
     }, id=>(id === mine.id ? mine : null));
     const own = pin(table);
+    table.attach(SyncKind.EVENT, EVENTS, SLOTS);
     table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
+    table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);
     const scheduler = { block(){}, wake(){}, onTimeout(){} };
     const sync = createSyncObjects({ run: testRun, words: table, scheduler });
     const mutex = /** @type {any} */ (sync.createMutex({}));
+    const event = /** @type {any} */ (sync.createEvent({ signalled: true }));
+    const semaphore = /** @type {any} */ (sync.createSemaphore({ initial: 3, maximum: 4 }));
     sync.poll(mutex, mine);
     sync.settleAll(thread=>thread === mine, [mine]);
     words.fill(0xffffffff);
     assert.deepEqual([mutex.owner, mutex.recursion, mutex.abandoned, mutex.held],
         [null, 0, true, undefined], 'none of it read in the memory that is gone');
+    assert.deepEqual([event.signalled, semaphore.count], [true, 3]);
     const other = { id: 0x40, name: 'other' };
     const theirs = createSyncObjects({ run: testRun, scheduler });
     assert.equal(theirs.poll(mutex, other), WaitResult.ABANDONED);
