@@ -1227,9 +1227,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         if (readSource)
         {
             end('pixels read');
-            const x = w[i+2];
-            const y = w[i+3];
-            const delta = w[i+6];
+            const x = w[i+2], y = w[i+3], delta = w[i+6];
             commands().copyTextureToTexture(readImage(readSource, x+(delta<<16>>16),
                 y+(delta>>16)), { texture: t.gpu, mipLevel: level, origin: [x, y, face] },
             [w[i+4], w[i+5]]);
@@ -1247,7 +1245,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             destination.view = view;
             destination.depthSlice = slice;
             copyPass = commands().beginRenderPass(blitPass);
-            copyPass.setPipeline(wayOf(5, drawnAs(t.format)));
+            copyPass.setPipeline(wayOf(5, drawnAs(t.format), w[i+7]));
             copyPass.setBindGroup(0, frameGroup);
             copyTarget = view;
         }
@@ -1277,17 +1275,18 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             minFilter: 'linear', magFilter: 'linear' })],
         params: gpu.createBuffer({ size: 65536, usage: 72 }) };
     }
-    /** @param {number} how @param {string} format  what it draws into */
-    function wayOf(how, format){
+    /** @param {number} how @param {string} format  what it draws into
+     * @param {number} solid  whether with an alpha of one */
+    function wayOf(how, format, solid){
         const { module, ways, layouts } = transfers;
-        const key = how + format;
+        const key = how + format + solid;
         let pipeline = ways.get(key);
         if (!pipeline)
         {
             pipeline = gpu.createRenderPipeline({
                 layout: gpu.createPipelineLayout({ bindGroupLayouts: [layouts[how]] }),
                 vertex: { module, entryPoint: how === 5 ? 'rectangle' : 'v' },
-                fragment: { module, entryPoint: 'ppdumc'[how],
+                fragment: { module, entryPoint: 'ppdumc'[how], constants: { solid },
                     targets: how === 2 ? [] : [{ format }] },
                 depthStencil: how === 2 ? { format, depthWriteEnabled: true,
                     depthCompare: 'always' } : undefined });
@@ -1327,7 +1326,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         destination.depthSlice = undefined;
         /** @type {any} */ (deep ? deepPass.depthStencilAttachment : destination).view = dst;
         const into = commands().beginRenderPass(deep ? deepPass : blitPass);
-        into.setPipeline(wayOf(how, deep ? depthFormat : NAMES.format[w[i+10]]));
+        const word = w[i+10];
+        into.setPipeline(wayOf(how, deep ? depthFormat : NAMES.format[word & 127], word >> 7));
         into.setBindGroup(0, group, [transferOffset]);
         into.setScissorRect(w[i+2], w[i+3], w[i+4], w[i+5]);
         into.draw(3);

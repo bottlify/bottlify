@@ -48,6 +48,7 @@ mod fold;
 pub mod heap;
 pub mod layout;
 pub mod link;
+pub mod link_stages;
 pub mod parse;
 pub mod preprocess;
 mod qualifiers;

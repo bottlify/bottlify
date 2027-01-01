@@ -11,15 +11,15 @@ stage of the program written as WGSL. It knows no OpenGL state, no WebGPU and no
 | `check.rs`, `expressions.rs`, `qualifiers.rs`, `fold.rs`, `elementary.rs` | the rules of meaning, which make the tree a `Shader`, and the arithmetic of constants |
 | `shader.rs` | a checked shader: names resolved, types given, conversions and constants explicit |
 | `layout.rs` | std140 and std430 |
-| `link.rs`, `feedback.rs` | shaders made a `Program`: stages, what passes between them, uniforms with their places |
+| `link.rs`, `link_stages.rs`, `feedback.rs` | shaders made a `Program`: stages, what passes between them, uniforms with their places |
 | `wgsl*.rs` | a writer of a `Program`'s stage: WGSL, without the entry point, which is the renderer's |
 | `heap.rs` | memory for all of it, from the run's |
 | `lib.rs` | the whole as a library, which the renderer is linked with |
 | `gate.rs`, `gate.*.js`, `random.fixture.js`, `corpus.json.gz` | the gate |
 
-`mod.rs` has the entry, `compile`, then `link::link` and `wgsl::write`. A program of a vertex
-and a fragment stage, of either, or of a compute stage links and is written; the checker takes the
-geometry and tessellation stages too, the linker and the writer do not yet.
+`mod.rs` has the entry, `compile`, then `link::link` and `wgsl::write`. A program of any
+stages links. One of a vertex and a fragment stage, of either, or of a compute stage is written; the
+writer does not take the geometry and tessellation stages yet, nor a program that has them.
 
 **The caller gives the stack.** What walks a shader recurses: `mod.rs` refuses one nested deeper
 than `DEPTH`, and that deep it takes up to 1 MB (`STACK`).

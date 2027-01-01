@@ -379,6 +379,13 @@ fn blend_component(plan: u32, op: u32) -> (u32, u32) {
     }
 }
 
+// A target with no alpha has one of one, whatever lies in its storage (OpenGL 3.0, 4.1.8).
+fn by_whole_alpha(plan: u32) -> u32 {
+    if plan == u32::MAX { return plan; }
+    let factor = |code| match code { 6 => 1, 7 | 10 => 0, _ => code };
+    (plan & !255) | factor(plan & 15) | factor(plan >> 4 & 15) << 4
+}
+
 fn blend_targets(s: &mut State, mut enabled: u32) {
     let (mut rgb, mut alpha, mut ops, mut constant) = (0, 0, 0, 0);
     let mut alpha_constant = false;
@@ -393,6 +400,9 @@ fn blend_targets(s: &mut State, mut enabled: u32) {
             let [sr, dr, sa, da] = slot_factors(s, slot);
             (factors(sr, dr, false), factors(sa, da, true))
         };
+        let (color_plan, alpha_plan) = if framebuffer::opaque_target(s, k) {
+            (by_whole_alpha(color_plan), by_whole_alpha(alpha_plan))
+        } else { (color_plan, alpha_plan) };
         let (color, co) = blend_component(color_plan, color_op);
         let (opacity, ao) = blend_component(alpha_plan, alpha_op);
         // WebGPU has one blend constant across all targets. Reject conflicting

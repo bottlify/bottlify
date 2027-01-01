@@ -56,7 +56,7 @@ impl Feedback {
     }
 
     fn named(stage: &LinkedStage, asked: &Asked, errors: &mut Errors) -> Feedback {
-        let outputs = interface(stage, Storage::Out, &mut Errors::default());
+        let outputs = interface(stage, Storage::Out, false, Some(&mut Errors::default()));
         let separate = asked.separate;
         let mut captured: Vec<Captured> = Vec::new();
         let mut strides = vec![0u32];
