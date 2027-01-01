@@ -66,6 +66,8 @@ export const PARTS = Object.freeze({
     glStages: { source: 'layers/graphics/opengl-core/shader-language/stages-rust/lib.rs',
         target: 'layers/graphics/opengl-core/shader-language/stages-rust/stages.bytes.js', name: 'GL_STAGES',
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    effect9: { source: 'layers/win32/d3dx9/effect-rust/lib.rs',
+        target: 'layers/win32/d3dx9/effect-rust/effect.bytes.js', name: 'EFFECT9' },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
