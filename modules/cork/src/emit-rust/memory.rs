@@ -16,7 +16,7 @@ use crate::places::frame::{self, CHECK as FRAME_CHECK, SEAM as FRAME_SEAM};
 use crate::places::page::{HAS_CODE, WATCH, WRITTEN};
 use crate::places::reach::{NULL_RANGE, WIDEST};
 use crate::places::window::BY_TABLE;
-use crate::plan::{reads_only, LoopPlan, READS_ONLY};
+use crate::plan::{reads_only, LoopPlan, ShortRun, READS_ONLY};
 use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed};
 use crate::Why;
 
@@ -1244,6 +1244,28 @@ impl Emitter<'_> {
 
     /// Pushes whether every byte a loop's streams reach in so many turns may be read and stored
     /// to as they are.
+    /// Leaves 1 where the loop runs few turns.
+    pub fn push_short(&mut self, ShortRun { from, less, limit }: ShortRun) {
+        let long = self.is_long();
+        if from >= 0 {
+            let whole = self.register(from as i8);
+            self.b.get(whole);
+        } else if long {
+            self.b.long(0);
+        } else {
+            self.b.i32(0);
+        }
+        if less >= 0 {
+            let whole = self.register(less as i8);
+            self.b.get(whole).op(if long { op::SUB_64 } else { op::SUB });
+        }
+        if long {
+            self.b.long(limit).op(op::LE_S_64);
+        } else {
+            self.b.i32(limit as i32).op(op::LE_S);
+        }
+    }
+
     pub fn emit_stream_window(&mut self, turns: i64) {
         if self.streams.forward {
             self.b.get(local::FLAGS).i32(DF as i32).op(op::AND);

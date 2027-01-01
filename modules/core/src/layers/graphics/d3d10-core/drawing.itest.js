@@ -340,8 +340,8 @@ function worldOf(dice, sides, eleven){
     return {
         maps,
         dynamic,
-        staged: STAGED.map(one=>({ ...one, ...placed(one.desc), waits: false })),
-        stagedBytes: { ...placed({ ByteWidth: STAGED_BYTES, BindFlags: 0 }), waits: false },
+        staged: STAGED.map(one=>({ ...one, ...placed(one.desc) })),
+        stagedBytes: { ...placed({ ByteWidth: STAGED_BYTES, BindFlags: 0 }) },
         vertex: several(VERTEX.length, (side, number, at)=>
             side.shader(number, VERTEX[at], false)),
         pixel: several(pixels.length, (side, number, at)=>side.shader(number, pixels[at], true)),
@@ -388,8 +388,8 @@ function worldOf(dice, sides, eleven){
  * @param {ReturnType<typeof worldOf>} world @param {(at: number, offset: number,
  *     bytes: Uint8Array) => void} update @param {(address: number, bytes: Uint8Array) => void}
  *     store
- * @param {(make: (side: Side) => void) => void} both
- * @returns {(() => number[])[]} */
+ * @param {(make: (side: Side) => any) => Promise<never[]>} both
+ * @returns {(() => number[] | Promise<number[]>)[]} */
 function callsOf(dice, world, update, store, both){
     const { roll, once, pick } = dice;
     /** @param {readonly number[]} all */
@@ -436,8 +436,7 @@ function callsOf(dice, world, update, store, both){
         const image = imageOf(dice, one, box ? box.right - box.left : width,
             box ? box.bottom - box.top : height);
         const at = level + roll(ArraySize) * MipLevels;
-        both(side=>side.updateTexture(one.number, at, box, image));
-        return [];
+        return both(side=>side.updateTexture(one.number, at, box, image));
     };
     /** A subresource of a texture, and its sides. @param {string} name */
     const somewhere = name=>{
@@ -461,8 +460,7 @@ function callsOf(dice, world, update, store, both){
         const { number, place } = world.dynamic;
         const from = once(2) ? 0 : 4 * roll(200);
         const bytes = world.bytes(from ? 4 * (1 + roll(56)) : SIDE * SIDE * 4);
-        both(side=>side.rewritten(number, place, from, bytes));
-        return [];
+        return both(side=>side.rewritten(number, place, from, bytes));
     };
     /** Texels into what the program maps, out of it, or from one such into another. */
     const stage = ()=>{
@@ -470,8 +468,7 @@ function callsOf(dice, world, update, store, both){
         const edge = staged.edge ?? 1;
         const there = placeIn(staged);
         const one = once(4) ? placeIn(staged) : somewhere(pick(staged.of));
-        // What is on its way back goes nowhere on the GPU before it is there.
-        const inward = one.number === staged.number || staged.waits || once(2);
+        const inward = one.number === staged.number || once(2);
         const [from, to] = inward ? [one, there] : [there, one];
         if (from.number === to.number && from.at === to.at)
         {
@@ -479,24 +476,20 @@ function callsOf(dice, world, update, store, both){
         }
         const at = to.sides.map(side=>roll(Math.ceil(side / edge)) * edge);
         const box = someBox(from, edge);
-        both(side=>side.copy(to.number, to.at, [...at, 0], from.number, from.at, box));
-        staged.waits ||= inward && one.number !== staged.number;
         came[inward ? 'brought' : 'sent']++;
-        return [];
+        return both(side=>side.copy(to.number, to.at, [...at, 0], from.number, from.at, box));
     };
     /** The same of a buffer's bytes: into it any of them, and out of it whole words. */
     const stageBytes = ()=>{
         const { stagedBytes: staged } = world;
-        const inward = staged.waits || once(2);
+        const inward = once(2);
         const [vertices, grain] = [world.vertices[roll(4)], inward ? 1 : 4];
         const start = grain * roll(160 / grain);
         const box = { left: start, right: start + grain * (1 + roll(40 / grain)), top: 0,
             bottom: 1, front: 0, back: 1 };
         const at = grain * roll(160 / grain);
-        both(side=>(inward ? side.copy(staged.number, 0, [at, 0, 0], vertices, 0, box)
+        return both(side=>(inward ? side.copy(staged.number, 0, [at, 0, 0], vertices, 0, box)
             : side.copy(vertices, 0, [at, 0, 0], staged.number, 0, box)));
-        staged.waits ||= inward;
-        return [];
     };
     const copyTexels = ()=>{
         came.copied++;
@@ -512,8 +505,7 @@ function callsOf(dice, world, update, store, both){
         const box = once(2) ? null : { left, top, front: 0, back: 1,
             right: Math.min(from.sides[0], left + (1 + roll(8)) * edge),
             bottom: Math.min(from.sides[1], top + (1 + roll(8)) * edge) };
-        both(side=>side.copy(to.number, to.at, [...at, 0], from.number, from.at, box));
-        return [];
+        return both(side=>side.copy(to.number, to.at, [...at, 0], from.number, from.at, box));
     };
     /** A buffer's bytes, levels made or samples made one: what the GPU works out. */
     const filter = ()=>{
@@ -532,8 +524,7 @@ function callsOf(dice, world, update, store, both){
             ways.push(side=>side.copy(world.vertices[to], 0, [offset, 0, 0], world.vertices[from],
                 0, box));
         }
-        both(pick(ways));
-        return [];
+        return both(pick(ways));
     };
     /** A shader of Direct3D 11's own, and what it reads by structures or by bytes. */
     const readWords = ()=>[...record('PSSetShader', pick(world.pixel.slice(PIXEL.length))),
@@ -543,9 +534,8 @@ function callsOf(dice, world, update, store, both){
         const number = pick(world.queries);
         const open = world.open.delete(number);
         open || world.open.add(number);
-        both(side=>(open ? side.end(number) : side.begin(number)));
         open ? world.ended.add(number) : world.ended.delete(number);
-        return [];
+        return both(side=>(open ? side.end(number) : side.begin(number)));
     };
     const draws = [
         ()=>record('Draw', 3 + roll(6), roll(3)),
@@ -649,12 +639,19 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
             // The records before are played with the memory as they left it.
             play();
             sides.forEach(side=>side.store(address, bytes));
-        }, make=>{
+        }, async make=>{
             play();
-            sides.forEach(make);
+            for (const side of sides)
+            {
+                await make(side);
+            }
+            return [];
         });
         // A program sets everything once; what follows is in any order.
-        calls.slice(8).forEach(call=>records.push(...call()));
+        for (const call of calls.slice(8))
+        {
+            records.push(...await call());
+        }
         records.push(...record('VSSetShader', dice.pick(world.vertex)),
             ...record('IASetInputLayout', dice.pick(world.layouts)),
             ...record('OMSetRenderTargets', 1, world.depthViews[0], world.colours[0]),
@@ -663,7 +660,7 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
         {
             for (let at = 0; at < 48; at++)
             {
-                records.push(...dice.pick(calls)());
+                records.push(...await dice.pick(calls)());
             }
             play();
             const [asked, drawn] = [seen[0](await sides[0].frame()),
@@ -722,9 +719,6 @@ async function compareStaged(dice, sides, world, when){
             }
         }
     }
-    [...world.staged, world.stagedBytes].forEach(one=>{
-        one.waits = false;
-    });
 }
 
 /** What is said of the elements of Direct3D 11's two views. */

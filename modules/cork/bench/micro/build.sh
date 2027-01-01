@@ -31,7 +31,7 @@ build(){ # workload variant flags [start] [directory]
     objcopy -O binary "$OUT/$1-$2.elf" "${5:-images}/$1-$2.bin"
     echo "${5:-images}/$1-$2.bin: $(wc -c < "${5:-images}/$1-$2.bin") bytes"
 }
-for w in vm tree vcall sort str crc switch load patch $CALLS; do build $w x87 "$X87"; done
+for w in vm tree vcall sort str crc inflate switch load patch $CALLS; do build $w x87 "$X87"; done
 for w in fmath game; do build $w x87 "$X87"; build $w sse "$SSE"; build $w pc24 "$X87" rt-pc24; done
 
 LUA=lua-5.1.5

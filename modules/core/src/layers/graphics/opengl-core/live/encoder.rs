@@ -951,10 +951,13 @@ unsafe fn blit(
         framebuffer::transfer(s, src, into, rect, transform, framebuffer::DEEP);
         return;
     }
-    // A copy between textures changes no format, and a window's rectangle is drawn by its own way.
+    // A copy between textures changes neither format nor alpha, and a window's rectangle is drawn by its own way.
     let into = id as u32 | level << 20 | face << 24;
     let drawn_as = |kept| if texels::four_bytes(kept) { 0 } else { kept };
-    if src != 0 && drawn_as(framebuffer::kept_in(s, src)) != drawn_as(framebuffer::kept_in(s, into)) {
+    let solid = framebuffer::solid(s, src, into);
+    if src != 0 && (solid
+        || drawn_as(framebuffer::kept_in(s, src)) != drawn_as(framebuffer::kept_in(s, into)))
+    {
         let (a, b) = (1. / width as f32, 1. / height as f32);
         let transform = [a, b, (x - dx as i64) as f32 * a, (y - dy as i64) as f32 * b];
         let rect = [dx + left as u32, dy + bottom as u32, cols as u32, rows as u32];
@@ -966,7 +969,7 @@ unsafe fn blit(
     emit(
         42,
         [id as u32, level, dx + left as u32, dy + bottom as u32,
-            cols as u32, rows as u32, delta].as_ptr(),
+            cols as u32, rows as u32, delta, solid as u32].as_ptr(),
         src,
         face,
     );

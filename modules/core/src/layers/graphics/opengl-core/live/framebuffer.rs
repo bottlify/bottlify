@@ -564,6 +564,16 @@ pub unsafe fn opaque(s: &State, key: u32) -> bool {
         else { encoder::image_level(s, id, 0, key >> 20 & 15).2 })
 }
 
+/// Whether a copy writes an alpha of one.
+pub unsafe fn solid(s: &State, src: u32, dst: u32) -> bool {
+    opaque(s, src) || opaque(s, dst)
+}
+
+/// Whether a colour of the pass has no alpha.
+pub fn opaque_target(s: &State, k: usize) -> bool {
+    offscreen(s) && unsafe { opaque(s, s[ATTACHED + k]) }
+}
+
 unsafe fn shape(s: &State, a: u32) -> (u32, u32, u32) {
     let id = (a & 0xffff) as usize;
     if a & RENDER != 0 {
@@ -1271,6 +1281,9 @@ const TRANSFER: &str = r#"
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var filtering: sampler;
 @group(0) @binding(2) var<uniform> transform: vec4f;
+// Of two images of which one has no alpha: what is written is opaque.
+override solid: bool = false;
+fn out(c:vec4f) -> vec4f { return vec4f(c.rgb, select(c.a, 1., solid)); }
 fn corner(n:u32) -> vec4f {
     return vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),0.,1.);
 }
@@ -1278,7 +1291,7 @@ fn corner(n:u32) -> vec4f {
 @fragment fn p(@builtin(position) xy:vec4f) -> @location(0) vec4f {
     let uv = xy.xy*transform.xy+transform.zw;
     if(any(uv<vec2f(0.)) || any(uv>=vec2f(1.))) {discard;}
-    return textureSampleLevel(source, filtering, uv, 0.);
+    return out(textureSampleLevel(source, filtering, uv, 0.));
 }
 @fragment fn d(@builtin(position) xy:vec4f) -> @builtin(frag_depth) f32 {
     let uv = xy.xy*transform.xy+transform.zw;
@@ -1288,15 +1301,15 @@ fn corner(n:u32) -> vec4f {
 @fragment fn u(@builtin(position) xy:vec4f) -> @location(0) vec4f {
     let uv = xy.xy*transform.xy+transform.zw;
     if(any(uv<vec2f(0.)) || any(uv>=vec2f(1.))) {discard;}
-    return textureLoad(source, vec2i(uv*vec2f(textureDimensions(source))), 0);
+    return out(textureLoad(source, vec2i(uv*vec2f(textureDimensions(source))), 0));
 }
 @fragment fn m(@builtin(position) xy:vec4f) -> @location(0) vec4f {
     let last = textureDimensions(source)-1;
     let at = vec2u(xy.xy)*2;
     let to = min(at+1, last);
-    return (textureLoad(source, min(at, last), 0)+textureLoad(source, to, 0)
+    return out((textureLoad(source, min(at, last), 0)+textureLoad(source, to, 0)
         +textureLoad(source, vec2u(to.x,min(at.y,last.y)), 0)
-        +textureLoad(source, vec2u(min(at.x,last.x),to.y), 0))*.25;
+        +textureLoad(source, vec2u(min(at.x,last.x),to.y), 0))*.25);
 }
 struct Out {
     @builtin(position) pos: vec4f,
@@ -1307,7 +1320,7 @@ struct Out {
 }
 @fragment fn c(in: Out) -> @location(0) vec4f {
     let xy = vec2i(in.pos.xy) + in.delta;
-    return textureLoad(source, vec2i(xy.x, i32(textureDimensions(source).y)-1-xy.y), 0);
+    return out(textureLoad(source, vec2i(xy.x, i32(textureDimensions(source).y)-1-xy.y), 0));
 }
 "#;
 // The device's pipelines for these, and for a copy of a rectangle (42), made before the first.
@@ -1344,7 +1357,8 @@ pub unsafe fn transfer(
     let [a, b, c, d] = transform.map(f32::to_bits);
     emit(
         56,
-        [src, dst, x, y, w, h, a, b, c, d, texels::drawn_as(kept_in(s, dst))].as_ptr(),
+        [src, dst, x, y, w, h, a, b, c, d, texels::drawn_as(kept_in(s, dst))
+            | ((how != DEEP && solid(s, src, dst)) as u32) << 7].as_ptr(),
         11,
         how,
     );

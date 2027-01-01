@@ -51,7 +51,7 @@ pub fn stored(internal: u32) -> u32 {
 
 /// Whether a colour has no alpha, which is one then whatever its storage holds.
 pub fn opaque(internal: u32) -> bool {
-    matches!(internal, 3 | 0x1907) || SIZED_LEVELS
+    matches!(internal, 3 | 0x1907 | 0x2a10 | 0x804f..=0x8054) || SIZED_LEVELS
         .binary_search_by_key(&internal, |row| row[0] as u32)
         .is_ok_and(|at| SIZED_LEVELS[at][1] != 0 && SIZED_LEVELS[at][4] == 0)
 }
