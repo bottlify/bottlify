@@ -33,7 +33,7 @@ export const ENTRY = Object.freeze({ KEY: 0, STAMP: 1, LOW: 2, HIGH: 3, MAY: 4, 
     PROBES: 8 });
 /** An area's words. */
 export const AREA = Object.freeze({ FIRST: 0, SECOND: 1, WORDS: 2, FROM: 3, UNIT: 4, LOW: 5,
-    HIGH: 6, WORDS: 8 });
+    HIGH: 6, LENGTH: 8 });
 /** How a command is taken, in the low byte of its slot's word. */
 export const HOW = Object.freeze({ PLAYED: 0, STATE: 1, PAIR: 2, TRANSFORM: 3, CONSTANTS: 4,
     BESIDE: 5, DRAW: 6, INDEXED: 7, UNFIT: 8, STREAM: 9, INDICES: 10, TEXTURE: 11, BIND: 12,

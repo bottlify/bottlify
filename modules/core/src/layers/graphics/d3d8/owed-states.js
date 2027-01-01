@@ -120,7 +120,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
     }
     area('SetTexture', TEXTURE, 0, 0, 0);
     const areasAt = ROOM.WORDS + SLOTS;
-    const placesAt = areasAt + areas.length * AREA.WORDS;
+    const placesAt = areasAt + areas.length * AREA.LENGTH;
     const tableAt = placesAt + PLACE.COUNT * PLACE.WORDS;
     const marksAt = tableAt + (walked.room ? TABLE_WORDS : 0);
     const valuesAt = marksAt + Math.ceil(unit / 4);
@@ -163,7 +163,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         Object.entries(BOUND_9).forEach(([name, place])=>takenAs(name, HOW.BIND, place));
     }
     areas.forEach((one, k)=>{
-        one.at = areasAt + k * AREA.WORDS;
+        one.at = areasAt + k * AREA.LENGTH;
         room.set([one.first, one.second, one.words, one.from, one.unit, NONE_LOW], one.at);
         one.how !== TEXTURE && takenAs(one.name, one.how, one.at);
     });
