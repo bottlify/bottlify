@@ -16,19 +16,21 @@ export async function world(wide, capacity = { devices: 2, blocks: 12 }){
         threads: 2 });
     assert.equal(run.address, wide ? 'i64' : 'i32');
     const engine = createD3DDevices(run, capacity);
-    // Reach only the last page. Real memory64 writes have a nonzero high word.
-    const place = wide ? run.place(HIGH, { reaching: true }) : run.place(16);
+    // Real memory64 writes have a nonzero high word.
+    const length = 128;
+    const place = wide ? run.place(HIGH, { reaching: true }) : run.place(length);
     if (wide)
     {
-        run.reach(place, HIGH - 16, HIGH);
+        run.reach(place, HIGH - length, HIGH);
     }
-    const at = wide ? place + HIGH - 16 : place;
+    const at = wide ? place + HIGH - length : place;
+    const frame = new Uint8Array(run.memory.buffer, at, length);
     const out = new DataView(run.memory.buffer, at, 16);
     const arena = new Uint8Array(run.memory.buffer, engine.head * 4, engine.bytes);
     const lo = (at + 5) >>> 0;
     const hi = Math.floor((at + 5) / HIGH);
     assert.equal(hi, Number(wide));
-    return { engine, arena, out, lo, hi, run, close(){
+    return { engine, arena, out, frame, place, lo, hi, run, close(){
         engine.dispose();
         run.give(place);
         run.close();

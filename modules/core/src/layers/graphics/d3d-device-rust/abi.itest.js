@@ -200,6 +200,39 @@ function reused({ run, out, lo, hi }){
 for (const wide of [false, true])
 {
     const width = wide ? 'memory64' : 'memory32';
+    test(`${width} original wasm signatures and fixed function defaults`, async t=>{
+        const env = await world(wide);
+        t.after(env.close);
+        const { run, engine, lo, hi, out, frame, place } = env;
+        const { head } = engine;
+        const raw = /** @type {Record<string, (...args: number[]) => number>} */ (
+            /** @type {unknown} */ (rustModule(run.memory, D3D_DEVICE_32, D3D_DEVICE_64)));
+        assert.equal(raw.create(head, 9, 0, 64, lo, hi), 0);
+        const id = out.getUint32(5, true);
+        assert.equal(raw.device(head, id, 59, 1, 0, 0, lo, hi), 0);
+        const saved = out.getUint32(5, true);
+        frame.fill(0x33);
+        assert.equal(raw.device(head, id, 47, 0, 0, 0, lo, hi), 0);
+        assert.equal(raw.block(head, id, saved, 5, lo, hi), 0);
+        assert.equal(raw.device(head, id, 48, 0, 0, 0, lo, hi), 0);
+        const data = new DataView(frame.buffer, frame.byteOffset + 5, 24);
+        assert.deepEqual(Array.from({ length: 6 }, (_, i)=>data.getUint32(4 * i, true)),
+            [0, 0, 640, 480, 0, 0x3f800000]);
+        if (wide)
+        {
+            const start = 2 ** 32 - 31;
+            run.reach(place, start - place - 1, start - place + 65);
+            const cross = new Uint8Array(run.memory.buffer, start - 1, 66);
+            cross.fill(0x36);
+            assert.equal(raw.device(head, id, 44, 2, 0, 0, start, 0), 0);
+            cross.fill(0, 1, 65);
+            assert.equal(raw.device(head, id, 45, 2, 0, 0, start, 0), 0);
+            assert.ok(cross.every(byte=>byte === 0x36));
+        }
+        assert.equal(raw.block(head, id, saved, 2, 0, 0), 0);
+        assert.equal(raw.device(head, id, 2, 0, 0, 0, 0, 0), 0);
+    });
+
     test(`${width} bounds, layout, object lifetime, unsupported slots and retry`, async t=>{
         const env = await world(wide);
         t.after(env.close);
@@ -221,6 +254,13 @@ for (const wide of [false, true])
             device(id, 57, 7, ++value);
             device(id, 69, 260, 13, value);
             device(id, 67, 7, 32, value);
+            device(id, 44, 256, 0, 0, lo, hi);
+            device(id, 46, 256, 0, 0, lo, hi);
+            device(id, 49, 0, 0, 0, lo, hi);
+            device(id, 51, 2, 0, 0, lo, hi);
+            device(id, 53, 2, 1);
+            device(id, 55, 0, 0, 0, lo, hi);
+            device(id, 75, 0, 0, 0, lo, hi);
             device(id, 61, 0, 0, 0, lo, hi);
             const saved = out.getUint32(5, true);
             block(id, saved, 5);
@@ -230,7 +270,7 @@ for (const wide of [false, true])
         };
         const made = await bytesPerCall(turn, { calls: 10000 });
         assert.equal(out.getUint32(5, true), value);
-        t.diagnostic(`${made} bytes per nine calls`);
+        t.diagnostic(`${made} bytes per sixteen calls`);
         assert.ok(made < 8, `${made} bytes per turn`);
     });
 }

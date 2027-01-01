@@ -14,7 +14,7 @@
 use core::arch::wasm32 as wasm;
 #[cfg(target_arch = "wasm64")]
 use core::arch::wasm64 as wasm;
-use core::ptr::{copy_nonoverlapping, read, write, write_bytes, write_unaligned};
+use core::ptr::{copy_nonoverlapping, read, read_unaligned, write, write_bytes, write_unaligned};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -26,9 +26,10 @@ const INVALID: u32 = 0x8876_086c;
 const OUT_OF_MEMORY: u32 = 0x8007_000e;
 const UNSUPPORTED: u32 = 0x8000_4001;
 const WRONG_LAYOUT: u32 = u32::MAX;
+const NEED_BYTES: u32 = 0x4000_0000;
 
 // Word offsets in one placement. The header precedes the device rows and then the block rows.
-const LAYOUT: u32 = 0x4433_4402;
+const LAYOUT: u32 = 0x4433_4403;
 const DEVICES: u32 = 1;
 const BLOCKS: u32 = 2;
 const WORDS: u32 = 3;
@@ -41,7 +42,8 @@ const REFS: u32 = 1;
 const ACTIVE: u32 = 2;
 const VERSION: u32 = 3;
 const RECORDING: u32 = 4;
-const LIVE: u32 = 5;
+const MAX_PLANES: u32 = 5;
+const LIVE: u32 = 6;
 const OWNER: u32 = 3;
 const SAVED: u32 = 4;
 
@@ -50,10 +52,29 @@ const STAGES: u32 = 210;
 const STAGE_WIDTH: u32 = 33;
 const SAMPLERS: u32 = STAGES + 8 * STAGE_WIDTH;
 const SAMPLER_WIDTH: u32 = 14;
-const CELLS: u32 = SAMPLERS + 21 * SAMPLER_WIDTH;
+const VIEWPORT: u32 = SAMPLERS + 21 * SAMPLER_WIDTH;
+const SCISSOR: u32 = VIEWPORT + 6;
+const MATERIAL: u32 = SCISSOR + 4;
+const PLANES: u32 = MATERIAL + 17;
+const PLANE_LIMIT: u32 = 32;
+const CLIP_STATUS: u32 = PLANES + 4 * PLANE_LIMIT;
+const CELLS: u32 = CLIP_STATUS + 2;
 const MASK: u32 = CELLS.div_ceil(32);
-const RECORD: u32 = MASK + CELLS;
-const PENDING: u32 = LIVE + CELLS;
+
+// Each sparse table has a count and rows in insertion order. Every DWORD is a legal key.
+// The keys in a block are its mask. An absent light value means LightEnable alone.
+const TRANSFORMS: u32 = CELLS;
+const MATRIX_ROW: u32 = 1 + 16;
+const MATRIX_LIMIT: u32 = 512;
+const LIGHTS: u32 = TRANSFORMS + 1 + MATRIX_ROW * MATRIX_LIMIT;
+const ENABLED: u32 = 1;
+const DEFINED: u32 = 2;
+const LIGHT: u32 = 3;
+const LIGHT_ROW: u32 = LIGHT + 26;
+const LIGHT_LIMIT: u32 = 256;
+const STATE: u32 = LIGHTS + 1 + LIGHT_ROW * LIGHT_LIMIT;
+const RECORD: u32 = MASK + STATE;
+const PENDING: u32 = LIVE + STATE;
 const DEVICE_WORDS: u32 = PENDING + RECORD;
 const BLOCK_WORDS: u32 = SAVED + RECORD;
 
@@ -119,18 +140,27 @@ unsafe fn valid(head: u32) -> bool {
     size != 0 && get(head + WORDS) == size / 4 && fits(head, size / 4)
 }
 
-// A guest output is a byte address, possibly unaligned. Check the entire DWORD and reject
-// overlaps with any device or block in this arena, including partial ones at either end.
+#[no_mangle]
+pub extern "C" fn need_bytes() -> u32 {
+    NEED_BYTES
+}
+
+fn address(lo: u32, hi: u32) -> u64 {
+    (u64::from(hi) << 32) | u64::from(lo)
+}
+
+// Check the full range before reading even the first word. A short resident prefix is
+// retryable only for a valid range outside the arena.
 #[inline(always)]
-unsafe fn output(head: u32, lo: u32, hi: u32) -> Option<*mut u32> {
-    let at = (u64::from(hi) << 32) | u64::from(lo);
-    let end = at.checked_add(4)?;
+unsafe fn check(head: u32, at: u64, ready: u32, words: u32) -> u32 {
+    let length = words * 4;
+    let Some(end) = at.checked_add(u64::from(length)) else { return INVALID };
     let first = u64::from(head) * 4;
     let past = first + u64::from(get(head + WORDS)) * 4;
     if at == 0 || end > memory_bytes() || (at < past && end > first) {
-        return None;
+        return INVALID;
     }
-    Some(at as *mut u32)
+    if ready < length { NEED_BYTES | length } else { OK }
 }
 
 unsafe fn first(head: u32, block: bool) -> u32 {
@@ -236,14 +266,16 @@ unsafe fn set(device: u32, cell: u32, value: u32) -> u32 {
     OK
 }
 
-unsafe fn read_state(head: u32, device: u32, cell: u32, lo: u32, hi: u32) -> u32 {
+unsafe fn read_state(head: u32, device: u32, cell: u32, at: u64, ready: u32) -> u32 {
     // The device seam accepts a null getter output and skips the store.
-    if lo | hi == 0 {
+    if at == 0 {
         return OK;
     }
-    let Some(out) = output(head, lo, hi) else { return INVALID };
-    write_unaligned(out, get(device + LIVE + cell));
-    OK
+    let result = check(head, at, ready, 1);
+    if result == OK {
+        write_unaligned(at as *mut u32, get(device + LIVE + cell));
+    }
+    result
 }
 
 // D3D9. Shade mode and fog distances occur in both halves. DEBUGMONITORTOKEN (165) is
@@ -274,8 +306,18 @@ fn sampler9(sampler: u32, kind: u32) -> Option<u32> {
     Some(SAMPLERS + row * SAMPLER_WIDTH + kind)
 }
 
-unsafe fn defaults9(live: u32, depth: u32, max_point: f32) {
+unsafe fn defaults9(live: u32, depth: u32, max_point: f32, width: u32, height: u32) {
     clear(live, CELLS);
+    put(live + TRANSFORMS, 0);
+    put(live + LIGHTS, 0);
+    put(live + VIEWPORT + 2, width);
+    put(live + VIEWPORT + 3, height);
+    put(live + VIEWPORT + 5, 1.0f32.to_bits());
+    put(live + SCISSOR + 2, width);
+    put(live + SCISSOR + 3, height);
+    for channel in 0..8 {
+        put(live + MATERIAL + channel, 1.0f32.to_bits());
+    }
     put(live + 7, u32::from(depth != 0));
     put(live + 166, max_point.to_bits());
     for state in 0..STAGES {
@@ -317,10 +359,283 @@ unsafe fn defaults9(live: u32, depth: u32, max_point: f32) {
     }
 }
 
-unsafe fn predefined9(record: u32, kind: u32) {
+// Guest structures can be unaligned, including across the 4 GiB boundary.
+unsafe fn input(at: u64, index: u32) -> u32 {
+    read_unaligned((at as *const u32).add(index as usize))
+}
+
+unsafe fn answer(at: u64, from: u32, words: u32) {
+    copy_nonoverlapping(word(from).cast::<u8>(), at as *mut u8, words as usize * 4);
+}
+
+// Material and light fields go through JS numbers, which quiet signalling NaNs.
+// Viewport depth words, planes and matrices travel as bits.
+fn nan(bits: u32) -> bool {
+    (bits & 0x7fff_ffff) > 0x7f80_0000
+}
+
+unsafe fn load_fields(to: u32, at: u64, words: u32, skip: u32, quiet: bool, compare: bool) {
+    if compare {
+        let mut same = true;
+        for i in 0..words {
+            let a = get(to + i);
+            let b = input(at, i);
+            if a != b && !(i >= skip && nan(a) && nan(b)) {
+                same = false;
+                break;
+            }
+        }
+        if same {
+            return;
+        }
+    }
+    for i in 0..words {
+        let v = input(at, i);
+        put(to + i, if quiet && i >= skip && nan(v) { v | 0x0040_0000 } else { v });
+    }
+}
+
+unsafe fn structure9(
+    head: u32, row: u32, slot: u32, cell: u32, words: u32, at: u64, ready: u32,
+) -> u32 {
+    let result = check(head, at, ready, words);
+    if result != OK {
+        return result;
+    }
+    if matches!(slot, 48 | 50 | 56 | 63 | 76) {
+        answer(at, row + LIVE + cell, words);
+        return OK;
+    }
+    if slot == 47 && (input(at, 2) == 0 || input(at, 3) == 0) {
+        return INVALID;
+    }
+    // Clip status is immediate and never belongs to a block.
+    let recording = cell != CLIP_STATUS && get(row + RECORDING) != 0;
+    let dest = if recording {
+        for i in 0..words {
+            include(row + PENDING, cell + i);
+        }
+        row + PENDING + MASK
+    } else {
+        row + LIVE
+    };
+    load_fields(dest + cell, at, words, 0, slot == 49, !recording && matches!(slot, 49 | 55));
+    OK
+}
+
+unsafe fn lookup(table: u32, width: u32, key: u32) -> u32 {
+    for i in 0..get(table) {
+        let entry = table + 1 + i * width;
+        if get(entry) == key {
+            return entry;
+        }
+    }
+    0
+}
+
+// Called only after proving the table has room for this key.
+unsafe fn append(table: u32, width: u32, key: u32) -> u32 {
+    let count = get(table);
+    let entry = table + 1 + count * width;
+    put(entry, key);
+    put(table, count + 1);
+    entry
+}
+
+unsafe fn save_table(from: u32, to: u32, offset: u32, width: u32, included: bool) {
+    if included {
+        let size = 1 + get(from + offset) * width;
+        copy_nonoverlapping(word(from + offset), word(to + offset), size as usize);
+    } else {
+        put(to + offset, 0);
+    }
+}
+
+unsafe fn identity(at: u64) {
+    for i in 0..16 {
+        let value = if i % 5 == 0 { 1.0f32.to_bits() } else { 0 };
+        write_unaligned((at as *mut u32).add(i), value);
+    }
+}
+
+unsafe fn default_light(entry: u32) {
+    put(entry + DEFINED, 1);
+    let light = entry + LIGHT;
+    clear(light, 26);
+    put(light, 3);
+    for channel in 1..=3 {
+        put(light + channel, 1.0f32.to_bits());
+    }
+    put(light + 18, 1.0f32.to_bits());
+}
+
+unsafe fn capture_table(live: u32, saved: u32, offset: u32, width: u32) {
+    let table = saved + offset;
+    for i in 0..get(table) {
+        let dest = table + 1 + i * width;
+        let src = lookup(live + offset, width, get(dest));
+        if src != 0 {
+            copy_nonoverlapping(word(src), word(dest), width as usize);
+        } else if offset == TRANSFORMS {
+            identity(u64::from(dest + 1) * 4);
+        } else {
+            put(dest + ENABLED, 0);
+            put(dest + DEFINED, 0);
+        }
+    }
+}
+
+// A recording can introduce keys absent on the device. Check both tables before Apply.
+unsafe fn room(live: u32, saved: u32, offset: u32, width: u32, limit: u32) -> bool {
+    let free = limit - get(live + offset);
+    let table = saved + offset;
+    if get(table) <= free {
+        return true;
+    }
+    let mut needed = 0;
+    for i in 0..get(table) {
+        if lookup(live + offset, width, get(table + 1 + i * width)) == 0 {
+            needed += 1;
+            if needed > free {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+unsafe fn apply_table(live: u32, saved: u32, offset: u32, width: u32) {
+    let table = saved + offset;
+    for i in 0..get(table) {
+        let src = table + 1 + i * width;
+        let key = get(src);
+        let held = lookup(live + offset, width, key);
+        let dest = if held == 0 { append(live + offset, width, key) } else { held };
+        if offset == LIGHTS && get(src + DEFINED) == 0 {
+            if held == 0 {
+                default_light(dest);
+            }
+            put(dest + ENABLED, get(src + ENABLED));
+        } else {
+            copy_nonoverlapping(word(src), word(dest), width as usize);
+        }
+    }
+}
+
+// Keep one column of the right operand in locals. JS rounds only the completed dot product.
+unsafe fn multiply(left: u64, right: u32) {
+    for col in 0..4 {
+        let a = f32::from_bits(get(right + col)) as f64;
+        let b = f32::from_bits(get(right + 4 + col)) as f64;
+        let c = f32::from_bits(get(right + 8 + col)) as f64;
+        let d = f32::from_bits(get(right + 12 + col)) as f64;
+        for row in 0..4 {
+            let i = row * 4;
+            let mut sum = 0.0;
+            sum += f32::from_bits(input(left, i)) as f64 * a;
+            sum += f32::from_bits(input(left, i + 1)) as f64 * b;
+            sum += f32::from_bits(input(left, i + 2)) as f64 * c;
+            sum += f32::from_bits(input(left, i + 3)) as f64 * d;
+            put(right + i + col, (sum as f32).to_bits());
+        }
+    }
+}
+
+unsafe fn transform9(head: u32, row: u32, slot: u32, key: u32, at: u64, ready: u32) -> u32 {
+    let result = check(head, at, ready, 16);
+    if result != OK {
+        return result;
+    }
+    // MultiplyTransform always updates the live matrix, even during recording.
+    let recording = slot == 44 && get(row + RECORDING) != 0;
+    let table = row + if recording { PENDING + MASK } else { LIVE } + TRANSFORMS;
+    let mut entry = lookup(table, MATRIX_ROW, key);
+    if slot == 45 {
+        if entry == 0 {
+            identity(at);
+        } else {
+            answer(at, entry + 1, 16);
+        }
+        return OK;
+    }
+    if entry == 0 {
+        if get(table) >= MATRIX_LIMIT {
+            return OUT_OF_MEMORY;
+        }
+        entry = append(table, MATRIX_ROW, key);
+        if slot == 46 {
+            identity(u64::from(entry + 1) * 4);
+        }
+    }
+    if slot == 46 {
+        multiply(at, entry + 1);
+    } else {
+        copy_nonoverlapping(at as *const u8, word(entry + 1).cast::<u8>(), 64);
+    }
+    OK
+}
+
+unsafe fn light9(
+    head: u32, row: u32, slot: u32, key: u32, enable: u32, at: u64, ready: u32,
+) -> u32 {
+    let reading = matches!(slot, 52 | 54);
+    let recording = !reading && get(row + RECORDING) != 0;
+    let table = row + if recording { PENDING + MASK } else { LIVE } + LIGHTS;
+    let mut entry = lookup(table, LIGHT_ROW, key);
+    if reading && entry == 0 {
+        return INVALID;
+    }
+    if slot == 54 && at == 0 {
+        return OK;
+    }
+    if slot != 53 {
+        let result = check(head, at, ready, if slot == 54 { 1 } else { 26 });
+        if result != OK {
+            return result;
+        }
+    }
+    if reading {
+        if slot == 54 {
+            write_unaligned(at as *mut u32, get(entry + ENABLED));
+        } else {
+            answer(at, entry + LIGHT, 26);
+        }
+        return OK;
+    }
+    let fresh = entry == 0;
+    if fresh {
+        if get(table) >= LIGHT_LIMIT {
+            return OUT_OF_MEMORY;
+        }
+        entry = append(table, LIGHT_ROW, key);
+        put(entry + ENABLED, 0);
+        put(entry + DEFINED, 0);
+    }
+    if slot == 53 {
+        if fresh && !recording {
+            default_light(entry);
+        }
+        put(entry + ENABLED, if enable == 0 { 0 } else { 128 });
+    } else {
+        load_fields(entry + LIGHT, at, 26, 1, true, !fresh && !recording);
+        put(entry + DEFINED, 1);
+    }
+    OK
+}
+
+unsafe fn predefined9(record: u32, kind: u32, device: u32) {
     let pixel = kind != 3;
     let vertex = kind != 2;
     clear(record, MASK);
+    if kind == 1 {
+        for cell in VIEWPORT..PLANES + get(device + MAX_PLANES) * 4 {
+            include(record, cell);
+        }
+    }
+    let live = device + LIVE;
+    let saved = record + MASK;
+    save_table(live, saved, TRANSFORMS, MATRIX_ROW, kind == 1);
+    save_table(live, saved, LIGHTS, LIGHT_ROW, vertex);
     for state in 0..STAGES {
         if (pixel && pixel9(state)) || (vertex && vertex9(state)) {
             include(record, state);
@@ -352,18 +667,36 @@ unsafe fn predefined9(record: u32, kind: u32) {
 pub unsafe extern "C" fn create(
     head: u32, version: u32, depth: u32, max_point: f32, lo: u32, hi: u32,
 ) -> u32 {
+    create_sized(head, version, depth, max_point, lo, hi, 640, 480, 6, 4)
+}
+
+/// # Safety
+/// As for create. Width and height are the resolved back buffer extent.
+#[no_mangle]
+pub unsafe extern "C" fn create_sized(
+    head: u32, version: u32, depth: u32, max_point: f32, lo: u32, hi: u32,
+    width: u32, height: u32, planes: u32, ready: u32,
+) -> u32 {
     if !valid(head) {
         return WRONG_LAYOUT;
     }
     if version != 9 {
         return UNSUPPORTED;
     }
-    let Some(out) = output(head, lo, hi) else { return INVALID };
+    if width == 0 || height == 0 || planes > PLANE_LIMIT {
+        return INVALID;
+    }
+    let at = address(lo, hi);
+    let result = check(head, at, ready, 1);
+    if result != OK {
+        return result;
+    }
     let Some(row) = claim(head, false) else { return OUT_OF_MEMORY };
     put(row + VERSION, version);
     put(row + RECORDING, 0);
-    defaults9(row + LIVE, depth, max_point);
-    write_unaligned(out, get(row + NUMBER));
+    put(row + MAX_PLANES, planes);
+    defaults9(row + LIVE, depth, max_point, width, height);
+    write_unaligned(at as *mut u32, get(row + NUMBER));
     OK
 }
 
@@ -372,28 +705,37 @@ unsafe fn begin(row: u32) -> u32 {
         return INVALID;
     }
     clear(row + PENDING, MASK);
+    put(row + PENDING + MASK + TRANSFORMS, 0);
+    put(row + PENDING + MASK + LIGHTS, 0);
     put(row + RECORDING, 1);
     OK
 }
 
 // Kind zero ends a recording. An invalid output or a full pool leaves the recording intact.
-unsafe fn finish9(head: u32, row: u32, kind: u32, lo: u32, hi: u32) -> u32 {
+unsafe fn finish9(head: u32, row: u32, kind: u32, at: u64, ready: u32) -> u32 {
     if (get(row + RECORDING) != 0) != (kind == 0) {
         return INVALID;
     }
-    let Some(out) = output(head, lo, hi) else { return INVALID };
+    let result = check(head, at, ready, 1);
+    if result != OK {
+        return result;
+    }
     let Some(block) = claim(head, true) else { return OUT_OF_MEMORY };
     let record = block + SAVED;
     put(block + OWNER, get(row + NUMBER));
     add_ref(row);
     if kind == 0 {
-        copy_nonoverlapping(word(row + PENDING), word(record), RECORD as usize);
+        let pending = row + PENDING;
+        copy_nonoverlapping(word(pending), word(record), MASK as usize);
+        transfer(record, pending + MASK, record + MASK);
+        save_table(pending + MASK, record + MASK, TRANSFORMS, MATRIX_ROW, true);
+        save_table(pending + MASK, record + MASK, LIGHTS, LIGHT_ROW, true);
         put(row + RECORDING, 0);
     } else {
-        predefined9(record, kind);
+        predefined9(record, kind, row);
         transfer(record, row + LIVE, record + MASK);
     }
-    write_unaligned(out, get(block + NUMBER));
+    write_unaligned(at as *mut u32, get(block + NUMBER));
     OK
 }
 
@@ -402,6 +744,15 @@ unsafe fn finish9(head: u32, row: u32, kind: u32, lo: u32, hi: u32) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn device(
     head: u32, id: u32, slot: u32, a: u32, b: u32, c: u32, lo: u32, hi: u32,
+) -> u32 {
+    device_span(head, id, slot, a, b, c, lo, hi, u32::MAX)
+}
+
+/// # Safety
+/// As for device. The caller guarantees a resident prefix of ready bytes at the argument.
+#[no_mangle]
+pub unsafe extern "C" fn device_span(
+    head: u32, id: u32, slot: u32, a: u32, b: u32, c: u32, lo: u32, hi: u32, ready: u32,
 ) -> u32 {
     if !valid(head) {
         return WRONG_LAYOUT;
@@ -413,29 +764,38 @@ pub unsafe extern "C" fn device(
         _ => {}
     }
     match get(row + VERSION) {
-        9 => device9(head, row, slot, a, b, c, lo, hi),
+        9 => device9(head, row, slot, a, b, c, address(lo, hi), ready),
         _ => UNSUPPORTED,
     }
 }
 
 unsafe fn device9(
-    head: u32, row: u32, slot: u32, a: u32, b: u32, c: u32, lo: u32, hi: u32,
+    head: u32, row: u32, slot: u32, a: u32, b: u32, c: u32, at: u64, ready: u32,
 ) -> u32 {
     match slot {
+        44..=46 => transform9(head, row, slot, a, at, ready),
+        47 | 48 => structure9(head, row, slot, VIEWPORT, 6, at, ready),
+        49 | 50 => structure9(head, row, slot, MATERIAL, 17, at, ready),
+        51..=54 => light9(head, row, slot, a, b, at, ready),
+        55 | 56 => {
+            let Some(last) = get(row + MAX_PLANES).checked_sub(1) else { return INVALID };
+            structure9(head, row, slot, PLANES + a.min(last) * 4, 4, at, ready)
+        }
         57 | 58 => {
             if a != 165 && !pixel9(a) && !vertex9(a) {
                 return INVALID;
             }
-            if slot == 57 { set(row, a, b) } else { read_state(head, row, a, lo, hi) }
+            if slot == 57 { set(row, a, b) } else { read_state(head, row, a, at, ready) }
         }
         59 => {
             if !(1..=3).contains(&a) {
                 return INVALID;
             }
-            finish9(head, row, a, lo, hi)
+            finish9(head, row, a, at, ready)
         }
         60 => begin(row),
-        61 => finish9(head, row, 0, lo, hi),
+        61 => finish9(head, row, 0, at, ready),
+        62 | 63 => structure9(head, row, slot, CLIP_STATUS, 2, at, ready),
         66 | 67 => {
             if a >= 8 {
                 return INVALID;
@@ -444,12 +804,13 @@ unsafe fn device9(
                 return OK;
             }
             let cell = STAGES + a * STAGE_WIDTH + b;
-            if slot == 67 { set(row, cell, c) } else { read_state(head, row, cell, lo, hi) }
+            if slot == 67 { set(row, cell, c) } else { read_state(head, row, cell, at, ready) }
         }
         68 | 69 => {
             let Some(cell) = sampler9(a, b) else { return INVALID };
-            if slot == 69 { set(row, cell, c) } else { read_state(head, row, cell, lo, hi) }
+            if slot == 69 { set(row, cell, c) } else { read_state(head, row, cell, at, ready) }
         }
+        75 | 76 => structure9(head, row, slot, SCISSOR, 4, at, ready),
         _ => UNSUPPORTED,
     }
 }
@@ -459,6 +820,15 @@ unsafe fn device9(
 #[no_mangle]
 pub unsafe extern "C" fn block(
     head: u32, id: u32, number: u32, slot: u32, lo: u32, hi: u32,
+) -> u32 {
+    block_span(head, id, number, slot, lo, hi, 4)
+}
+
+/// # Safety
+/// As for block, with a resident byte count for GetDevice.
+#[no_mangle]
+pub unsafe extern "C" fn block_span(
+    head: u32, id: u32, number: u32, slot: u32, lo: u32, hi: u32, ready: u32,
 ) -> u32 {
     if !valid(head) {
         return WRONG_LAYOUT;
@@ -483,19 +853,33 @@ pub unsafe extern "C" fn block(
             release(block)
         }
         3 => {
-            let Some(out) = output(head, lo, hi) else { return INVALID };
+            let at = address(lo, hi);
+            let result = check(head, at, ready, 1);
+            if result != OK {
+                return result;
+            }
             add_ref(row);
-            write_unaligned(out, id);
+            write_unaligned(at as *mut u32, id);
             OK
         }
         4 | 5 => {
             if get(row + RECORDING) != 0 {
                 return INVALID;
             }
+            let live = row + LIVE;
+            let saved = record + MASK;
             if slot == 4 {
-                transfer(record, row + LIVE, record + MASK);
+                transfer(record, live, saved);
+                capture_table(live, saved, TRANSFORMS, MATRIX_ROW);
+                capture_table(live, saved, LIGHTS, LIGHT_ROW);
             } else {
-                transfer(record, record + MASK, row + LIVE);
+                if !room(live, saved, TRANSFORMS, MATRIX_ROW, MATRIX_LIMIT)
+                    || !room(live, saved, LIGHTS, LIGHT_ROW, LIGHT_LIMIT) {
+                    return OUT_OF_MEMORY;
+                }
+                transfer(record, saved, live);
+                apply_table(live, saved, TRANSFORMS, MATRIX_ROW);
+                apply_table(live, saved, LIGHTS, LIGHT_ROW);
             }
             OK
         }
