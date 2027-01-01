@@ -54,6 +54,10 @@ export const PARTS = Object.freeze({
     spatial: { source: 'layers/audio/dsound/spatial-rust/lib.rs',
         target: 'layers/audio/dsound/spatial-rust/spatial.bytes.js', name: 'SPATIAL',
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    // Keep effect constants in code and identical field offsets separate.
+    effects: { source: 'layers/audio/dsound/effects-rust/lib.rs',
+        target: 'layers/audio/dsound/effects-rust/effects.bytes.js', name: 'EFFECTS',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
