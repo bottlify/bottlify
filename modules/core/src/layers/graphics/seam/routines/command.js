@@ -1820,9 +1820,38 @@ export const GL_MIRRORS = Object.freeze({
         { jcc: 0xeb, to: 'bound' },                              // jmp bound
         { label: 'elements' },
         [0x3d, ...imm32(GL.ELEMENT_ARRAY_BUFFER)],               // cmp eax, ELEMENT_ARRAY_BUFFER
-        { jcc: 0x75, to: 'bound' },                              // jne bound
+        { jcc: 0x75, to: 'others' },                             // jne others
         [0x89, 0x91, ...imm32(GL_BLOCK.ELEMENT_BUFFER)],         // mov [ecx+ELEMENT_BUFFER], edx
+        { jcc: 0xeb, to: 'bound' },                              // jmp bound
+        { label: 'others' },
+        // One to unpack from: what the program's pixels are is the host's to say after.
+        [0x3d, ...imm32(GL.PIXEL_UNPACK_BUFFER)],                // cmp eax, PIXEL_UNPACK_BUFFER
+        { jcc: 0x75, to: 'bound' },                              // jne bound
+        [0xc7, 0x81, ...imm32(GL_BOUND.UNPACK_OTHER), ...imm32(1)], // mov dword [ecx+disp], 1
+        [0x85, 0xd2],                                            // test edx, edx
+        { jcc: 0x74, to: 'out', near: true },                    // jz out
         { label: 'bound' },
+    ]),
+    /** What goes on to the call's own guest code, its proof kept. */
+    further: Object.freeze([{ jcc: 0xeb, to: 'out', near: true }]), // jmp out
+    /** The rows' alignment and length; the pack's are no one's here, and the rest is the host's. */
+    pixelStore: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        argAt([0x8b], EDX, 1),                                   // mov edx, [esp+8]
+        [0x3d, ...imm32(GL.UNPACK_ALIGNMENT)],                   // cmp eax, UNPACK_ALIGNMENT
+        { jcc: 0x75, to: 'length' },                             // jne length
+        [0x89, 0x91, ...imm32(GL_BOUND.UNPACK_ALIGNMENT)],       // mov [ecx+disp], edx
+        { jcc: 0xeb, to: 'said' },                               // jmp said
+        { label: 'length' },
+        [0x3d, ...imm32(GL.UNPACK_ROW_LENGTH)],                  // cmp eax, UNPACK_ROW_LENGTH
+        { jcc: 0x75, to: 'packed' },                             // jne packed
+        [0x89, 0x91, ...imm32(GL_BOUND.UNPACK_ROW)],             // mov [ecx+disp], edx
+        { jcc: 0xeb, to: 'said' },                               // jmp said
+        { label: 'packed' },
+        [0x2d, ...imm32(GL.PACK_SWAP_BYTES)],                    // sub eax, PACK_SWAP_BYTES
+        [0x83, 0xf8, GL.PACK_ALIGNMENT - GL.PACK_SWAP_BYTES],    // cmp eax, the last of them
+        { jcc: 0x77, to: 'out', near: true },                    // ja out
+        { label: 'said' },
     ]),
     /** The active unit: one of those the block holds is no error, and one past them leaves it. */
     activeUnit: (/** @type {Roads} */ proved)=>({ hot: [

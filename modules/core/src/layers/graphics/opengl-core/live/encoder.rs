@@ -67,6 +67,8 @@ pub struct Encoder {
     bytes: u32,
     submitted: bool,
     batch_indices: bool,
+    // Bytes only what is not sent holds: of stores written anew, and texels for it.
+    waiting: u32,
     // The image `fit_some` looks at next.
     looked: usize,
     recent: [Range; 8192],
@@ -317,6 +319,7 @@ pub unsafe extern "C" fn encode(
 
 #[no_mangle]
 pub unsafe extern "C" fn submit(e: &mut Encoder, wrap: bool) {
+    e.waiting = 0;
     e.commit();
     e.buffer_reads.fill(0);
     // Only the referenced prefix is needed. A retained hit may precede
@@ -345,6 +348,16 @@ pub unsafe extern "C" fn submit(e: &mut Encoder, wrap: bool) {
     e.params = 0;
     e.submitted = true;
     e.reset();
+}
+
+/// A context that draws and shows nothing is sent as it fills.
+pub(super) unsafe fn waits(e: &mut Encoder, bytes: u32) {
+    const MOST: u32 = 32 << 20;
+    e.waiting = e.waiting.saturating_add(bytes);
+    if e.waiting > MOST {
+        e.waiting = 0;
+        emit(45, core::ptr::null(), 0, 1);
+    }
 }
 
 /// `Image.format` of a depth, and its place among the adapter's formats.
@@ -610,7 +623,8 @@ pub unsafe extern "C" fn image(
             Err(code) => return fail(s, code),
         }
     };
-    let store = stored || listed || s[buffer::pixels::UNPACK] != 0;
+    let store = stored || listed || s[buffer::pixels::UNPACK] != 0
+        || s[framebuffer::IMAGE_HERE] != 0;
     let bytes = rows_in.bytes - rows_in.first;
     let (gpu, level) = if separate {
         if !update && !texture::define_line(s, id, level, w, fmt, d[5]) { return true; }
@@ -745,6 +759,7 @@ pub unsafe extern "C" fn image(
         0,
         0,
     );
+    if !(*plan).submitted { waits(&mut *plan, w * h * 4); }
     true
 }
 

@@ -200,7 +200,9 @@ test('every call the ring carries is made as its entry point makes it', ()=>{
     const library = logged();
     const floats = new Float32Array(160).map((unused, i)=>i * 0.5 + 0.25);
     library.bytes.set(new Uint8Array(floats.buffer), DATA);
-    compared(library, ()=>true, word);
+    // A small image's record has its bytes' count for its address: `copiedImages` holds it to
+    // the call.
+    compared(library, name=>name !== 'glTexSubImage2D', word);
     compared(library, name=>name === 'glTexEnvi',
         i=>[GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, 0x7ffffff0][i]);
     compared(library, name=>name === 'glTexParameteri',

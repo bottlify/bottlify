@@ -10,8 +10,8 @@
  * what it is given by the same draw made while that memory is as it was.
  */
 
-import { glDrawElements } from '../seam/gl-inguest.js';
-import { GL_BLOCK, GL_POINTERS, SHADOW } from '../seam/block.js';
+import { glDrawElements, glTexSubImage2D } from '../seam/gl-inguest.js';
+import { GL_BLOCK, GL_BOUND, GL_POINTERS, SHADOW } from '../seam/block.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { GL } from './constants.js';
 
@@ -29,6 +29,31 @@ const seeded = seed=>()=>{
     t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
     return (t ^ t >>> 14) >>> 0;
 };
+
+/** The guest the routines' source runs on. @param {Uint8Array} bytes @param {() => void} leave */
+function guestOf(bytes, leave){
+    const view = new DataView(bytes.buffer);
+    return /** @type {any} */ ({
+        pointerBytes: 4, teb: ()=>TEB, host: leave,
+        u8: (/** @type {number} */ from)=>bytes[from],
+        u16: (/** @type {number} */ from)=>view.getUint16(from, true),
+        u32: (/** @type {number} */ from)=>view.getUint32(from, true),
+        setU32: (/** @type {number} */ where, /** @type {number} */ value)=>
+            view.setUint32(where, value, true),
+        copyUp: (/** @type {number} */ to, /** @type {number} */ from,
+        /** @type {number} */ length)=>void bytes.copyWithin(to, from, from + length),
+        compareExchange: (/** @type {number} */ where, /** @type {number} */ expected,
+        /** @type {number} */ value)=>
+        {
+            const held = view.getUint32(where, true);
+            if (held === expected)
+            {
+                view.setUint32(where, value, true);
+            }
+            return held;
+        },
+    });
+}
 
 /**
  * @typedef {{ name: string, args: number[] }} Call
@@ -94,26 +119,9 @@ export function copiedDraws(seed, count){
             INDICES];
         const memory = bytes.slice(0, PROGRAM_BYTES);
         let left = false;
-        /** @type {any} */
-        const guest = {
-            pointerBytes: 4, teb: ()=>TEB, host: ()=>void (left = true),
-            u8: (/** @type {number} */ from)=>bytes[from],
-            u16: (/** @type {number} */ from)=>view.getUint16(from, true),
-            u32: (/** @type {number} */ from)=>view.getUint32(from, true),
-            setU32: word,
-            copyUp: (/** @type {number} */ to, /** @type {number} */ from,
-                /** @type {number} */ length)=>void bytes.copyWithin(to, from, from + length),
-            compareExchange: (/** @type {number} */ where, /** @type {number} */ expected,
-                /** @type {number} */ value)=>
-            {
-                const held = view.getUint32(where, true);
-                if (held === expected)
-                {
-                    word(where, value);
-                }
-                return held;
-            },
-        };
+        const guest = guestOf(bytes, ()=>{
+            left = true;
+        });
         glDrawElements(guest, args[0], args[1], args[2], args[3]);
         if (left)
         {
@@ -122,5 +130,49 @@ export function copiedDraws(seed, count){
         const record = new Uint32Array(bytes.slice(RING, RING
             + view.getUint32(BLOCK + SHADOW.COMMAND_HEAD, true)).buffer);
         return { memory, calls, args, record, runs: record[(24 + record[5]) / 4] };
+    });
+}
+
+/** An image's layouts: its format, its type, and the bytes of a pixel. */
+const LAYOUTS = [[GL.RGBA, GL.UNSIGNED_BYTE, 4], [GL.BGRA, GL.UNSIGNED_BYTE, 4],
+    [GL.RGB, GL.UNSIGNED_BYTE, 3], [GL.ALPHA, GL.UNSIGNED_BYTE, 1],
+    [GL.LUMINANCE_ALPHA, GL.UNSIGNED_BYTE, 2], [GL.RGB, GL.UNSIGNED_SHORT_5_6_5, 2]];
+
+/**
+ * Small images given into a level of 32 by 32, each with the record its routine makes.
+ *
+ * @param {number} seed @param {number} count
+ * @returns {{ memory: Uint8Array, calls: Call[], args: number[], record: Uint32Array }[]}
+ */
+export function copiedImages(seed, count){
+    const next = seeded(seed);
+    return Array.from({ length: count }, ()=>{
+        const bytes = new Uint8Array(0x40000);
+        const view = new DataView(bytes.buffer);
+        for (let at = 0; at < INDICES; at++)
+        {
+            bytes[at] = next();
+        }
+        const [format, type] = LAYOUTS[next() % LAYOUTS.length];
+        const [width, height] = [1 + next() % 16, 1 + next() % 16];
+        const alignment = [1, 2, 4, 8][next() % 4];
+        const row = next() % 3 === 0 ? width + next() % 9 : 0;
+        for (const [at, value] of [[TEB + TEB_GL_CONTEXT, BLOCK],
+            [BLOCK + GL_BOUND.UNPACK_ALIGNMENT, alignment], [BLOCK + GL_BOUND.UNPACK_ROW, row],
+            [BLOCK + SHADOW.COMMANDS, RING], [BLOCK + SHADOW.COMMAND_BYTES, 0x12000]])
+        {
+            view.setUint32(at, value, true);
+        }
+        const args = [GL.TEXTURE_2D, 0, next() % 16, next() % 16, width, height, format, type,
+            0x1000 + next() % 64];
+        const memory = bytes.slice(0, PROGRAM_BYTES);
+        glTexSubImage2D(guestOf(bytes, ()=>{
+            throw new Error(`the routine left an image of ${width} by ${height}`);
+        }), args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8]);
+        return { memory, args, calls: [
+            { name: 'glPixelStorei', args: [GL.UNPACK_ALIGNMENT, alignment] },
+            { name: 'glPixelStorei', args: [GL.UNPACK_ROW_LENGTH, row] }],
+        record: new Uint32Array(bytes.slice(RING, RING
+            + view.getUint32(BLOCK + SHADOW.COMMAND_HEAD, true)).buffer) };
     });
 }

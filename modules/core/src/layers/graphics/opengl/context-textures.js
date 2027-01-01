@@ -22,7 +22,9 @@
  */
 
 import { GL } from './constants.js';
-import { GuestSpan, noteRead, putBytes, putRows } from '../internal/guest-span.js';
+import {
+    ByteWindow, GuestSpan, noteRead, putBytes, putRows, viewOf,
+} from '../internal/guest-span.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { Mark } from '../internal/mark.js';
 import { BytesElsewhere } from '../internal/spill.js';
@@ -4952,8 +4954,10 @@ export function installTextureCalls(context, kernel){
             {
                 return;
             }
+            // One the command ring has the bytes of comes as their window.
             texSubImage('glTexSubImage2D', target, level, x0, y0, 0, width, height, 1, format,
-                type, pixels ?? null);
+                type, pixels instanceof ByteWindow ? /** @type {Uint8Array} */ (viewOf(pixels))
+                    : pixels ?? null);
         },
 
         /**

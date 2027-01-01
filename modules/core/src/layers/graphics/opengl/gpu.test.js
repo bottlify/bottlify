@@ -12,7 +12,7 @@ import { GL } from './constants.js';
 import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
 import { GL_COMMANDS } from './commands.js';
 import { createGlContext } from './context.js';
-import { copiedDraws } from './copied-elements.fixture.js';
+import { copiedDraws, copiedImages } from './copied-elements.fixture.js';
 import { KEPT_SPARE_FRAMES, STILL_FRAMES, createGpuRenderer, describeSnapshot } from './gpu.js';
 import { CANONICAL_STRIDE } from './gpu-layout.js';
 import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
@@ -761,6 +761,37 @@ test('a draw by its record gives the device what the same one of the program\'s 
             assert.deepEqual(copied.divergences, []);
         }
     });
+
+test('a small image by its record is the level the same one of the program\'s memory makes', ()=>{
+    const [whole, copied] = [rig(), rig()];
+    for (const r of [whole, copied])
+    {
+        r.context.glBindTexture(GL.TEXTURE_2D, 1);
+        r.context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 32, 32, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            null);
+    }
+    const level = (/** @type {any} */ r)=>r.context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE);
+    let before = [...level(whole)].join();
+    for (const [k, { memory, calls, args, record }] of copiedImages(7, 120).entries())
+    {
+        for (const r of [whole, copied])
+        {
+            calls.forEach(call=>r.context[call.name](...call.args));
+        }
+        whole.bytes.set(memory);
+        whole.context.glTexSubImage2D(...args);
+        copied.bytes.fill(0xa5);
+        GL_COMMANDS.runCommands(copied.context, new Uint8Array(record.buffer), [],
+            ()=>assert.fail('the record is refused'));
+        const [expected, given] = [whole, copied].map(r=>[...level(r)].join());
+        assert.equal(given, expected, `image ${k}: ${args}`);
+        assert.notEqual(expected, before, `image ${k} is given`);
+        before = expected;
+        assert.equal(copied.context.glGetError(), GL.NO_ERROR);
+    }
+    assert.deepEqual(copied.divergences, []);
+});
 
 test('client arrays apart in memory are each bound where their own copy lies', async()=>{
     const r = rig();

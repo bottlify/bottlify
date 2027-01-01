@@ -2165,8 +2165,7 @@ export function createOpengl(services){
             // What draws may hang on what is asked for (`remote/apis.js` drawnInRust).
             const coming = root.procAsked?.(wanted);
             const address = wgl.wglGetProcAddress(wanted) ? exportAddress(wanted) : 0;
-            // cold: once, and what comes is waited for.
-            return coming ? coming.then(()=>address) : address;
+            return coming ? onceSent(coming, address) : address;
         },
 
         wglChoosePixelFormat: ([hdc, descriptor])=>(wholeAddress(descriptor) === 0

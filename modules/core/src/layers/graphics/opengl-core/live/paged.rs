@@ -87,7 +87,7 @@ pub unsafe extern "C" fn play_pages(
         let input = core::slice::from_raw_parts(ptr, n / 4);
         let op = input[0];
         if !apply(s, op, &input[2..], 0) {
-            return -(op as i32) - 2;
+            left_out(s, op);
         }
         at += n;
         calls += 1;
