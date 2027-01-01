@@ -6,6 +6,7 @@
 - [The cache's background writes off the program's thread](background-writes.md) - plan: idle bodies written by the unpacker's worker, so that a disk that stands does not stop the program.
 - [Cellar in WebAssembly: the count before the first piece](cellar-in-wasm.md) - a count: which parts of Cellar hold records, are called, make garbage and leave for the browser; what stays in JavaScript.
 - [From wasm to wasm](wasm-to-wasm.md) - the contract: how Cellar, cork, the kernel and the graphics call one another with no JavaScript between; the table, the memory, a trap, and what a call costs.
+- [How the graphics thread sleeps](graphics-sleep.md) - one bell for all it waits for, when it may sleep in wasm, and what that would save: a plan with its measurement, not built.
 - [File dialogs a person can answer](file-dialogs.md) - plan: open, save and pick a folder over one dialog on the bottle's volume.
 - [Menus a person can use](menus.md) - plan: a window's menu bar drawn, popup menus shown and tracked, by one layout, one painter and one loop.
 - [The frame is shown where it is drawn](frame-shown-where-drawn.md) - plan: the canvas and the screen on the graphics thread, one presenter in two halves, in five steps.
