@@ -569,6 +569,13 @@
     "reason": "cache key once per compile job"
    }
   },
+  "cork/src/runtime/emitter-check.js": {
+   "JSON.stringify": {
+    "count": 3,
+    "repeating": 0,
+    "reason": "a run under observation alone has it (`checkEmitter`): what differs, said"
+   }
+  },
   "cork/src/runtime/runtime.js": {
    "JSON.stringify": {
     "count": 1,

@@ -155,6 +155,32 @@ function told(rows, row){
     return JSON.stringify([...own, ...counted.map(of=>Object.entries(of).sort())]);
 }
 
+/** @param {Uint8Array} one @param {Uint8Array} other */
+function sameBytes(one, other){
+    for (let k = 0; k < one.length; k++)
+    {
+        if (one[k] !== other[k])
+        {
+            return false;
+        }
+    }
+    return one.length === other.length;
+}
+
+/** Which of the jobs a function is of by its name, -1 for none.
+ * @param {readonly any[]} jobs @param {string} name */
+function rowNamed(jobs, name){
+    for (let row = 0; row < jobs.length; row++)
+    {
+        const own = `r${jobs[row].entry.toString(16).padStart(8, '0')}`;
+        if (name === own || name === `${own}-copies`)
+        {
+            return row;
+        }
+    }
+    return -1;
+}
+
 /** A job as what it is emitted under says it. @param {any} job @param {number} row
  * @param {import('./emit-jobs.js').BuiltBatch} batch @param {any} options */
 const whose = (job, row, { how }, { checkReads, flat, looseStacks })=>`${hex(job.entry)} top ${
@@ -209,22 +235,21 @@ export function emitterCheck(){
             const wasms = [batch, reference].map(({ module })=>
                 bytesAt(module.buffer, module.byteOffset, module.length));
             const [mine, theirs] = wasms.map(functionsIn);
-            mine.forEach(({ name, body }, k)=>{
+            for (let k = 0; k < mine.length; k++)
+            {
+                const { name, body } = mine[k];
                 const other = theirs[k];
-                if (other?.name === name && body.length === other.body.length
-                    && body.every((byte, at)=>byte === other.body[at]))
+                if (other?.name === name && sameBytes(body, other.body))
                 {
-                    return;
+                    continue;
                 }
-                const row = jobs.findIndex(({ entry })=>name.replace('-copies', '')
-                    === `r${entry.toString(16).padStart(8, '0')}`);
+                const row = rowNamed(jobs, name);
+                const code = other?.name !== name ? `which is ${other?.name} of the JavaScript`
+                    : partedBy(decodeFunctions(wasms[0])[k].ops, decodeFunctions(wasms[1])[k].ops);
                 say(`the code of ${name}, ${k} of ${mine.length} and ${theirs.length}, ${row < 0
                     ? 'no region\'s' : whose(jobs[row], row, batch, options)}: ${body.length} and ${
-                    other?.body.length} bytes${other === undefined ? ''
-                    : other.name === name ? `, ${partedBy(decodeFunctions(wasms[0])[k].ops,
-                        decodeFunctions(wasms[1])[k].ops)}`
-                        : `, which is ${other.name} of the JavaScript`}`);
-            });
+                    other?.body.length} bytes, ${code}`);
+            }
         },
         /** What came of it since it was last asked. */
         take(){
