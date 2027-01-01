@@ -3838,19 +3838,21 @@ call, by a word in memory, sees what the memory held before. So does a pointer k
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
-**A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
-renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
-program that reads textures of other kinds than 2D and cube or makes geometry or tessellation
-(roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
-them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
-with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
-present, an answer, 64 KB of calls. Until then the worker is not told of the root
-(`graphics/remote/channel.js` `opens`), so nothing waits on the choice.
+**A376. OpenGL is drawn in Rust unless the program asked, before it drew, for what Rust does not draw
+with a shader. Temporary.** The renderer in Rust takes every shader of our tests that JavaScript does,
+but leaves undrawn a program whose textures are of layers, samples, buffers or whole numbers, one with
+images, and one of more stages than the vertex and the fragment one (roadmap/opengl-rust-default.md).
+So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for with
+`wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a present, an
+answer, 64 KB of calls. A call of GLSL and one of those together (`graphics/remote/opengl.js` UNDRAWN)
+choose JavaScript. Until then the worker is not told of the root (`graphics/remote/channel.js` `opens`),
+so nothing waits on the choice.
 
 What is left: a program that looks up every name there is, as GLEW does, is drawn in JavaScript
-whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
-shader the Rust refuses is a loss in the journal. Stands in for those kinds of textures and stages
-in Rust, and goes when it draws all JavaScript does. *2027-01-01.*
+whether it has such a shader or not. One that asks later than it drew, or has such a shader and never
+looked for a call of its own kind (a rectangle's or an integer's texture, a geometry shader that
+takes its settings from its text), is drawn in Rust, and what is not drawn is a loss in the journal.
+Stands in for those textures and stages in Rust, and goes when it draws them. *2027-01-01.*
 
 **A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
 the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a

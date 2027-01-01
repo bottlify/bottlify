@@ -28,7 +28,9 @@ const SHADERS = 'JavaScript, its shaders by Rust';
 /** @type {[() => Uint8Array, any, string, string?][]} */
 const RUNS = [
     [FIXED, false, 'JavaScript'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
-    [glslProgram, undefined, 'JavaScript, as it asked for GLSL'],
+    [()=>glslProgram(), undefined, 'Rust'],
+    [()=>glslProgram(['glTexImage3D']), undefined,
+        'JavaScript, as it asked for more than Rust draws'],
     [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), 'direct3d10', SHADERS, 'd3d10'],
     [eleven(64), true, SHADERS, 'd3d10']];
 for (const [executable, rust, by, api = 'opengl'] of RUNS)

@@ -23,9 +23,9 @@ import { linkedGraphics } from './worker.fixture.js';
  * A graphics worker opened with `rust`, asked to bring `api` for a process of `pointerSize`.
  *
  * @param {import('./apis.js').RustAsked | undefined} rust @param {string} api
- * @param {{ pointerSize?: number, fails?: boolean, shaders?: boolean }} [how]
+ * @param {{ pointerSize?: number, fails?: boolean, undrawn?: boolean }} [how]
  */
-async function brought(rust, api, { pointerSize = 4, fails = false, shaders = false } = {}){
+async function brought(rust, api, { pointerSize = 4, fails = false, undrawn = false } = {}){
     const gpu = createFakeDevice();
     const linking = linkedGraphics(await lendingOver(1 << 20));
     /** @type {string[]} */
@@ -51,15 +51,16 @@ async function brought(rust, api, { pointerSize = 4, fails = false, shaders = fa
     {
         await linking.shows.call('graphics', 'rust', [rust]);
     }
-    await linking.shows.call('graphics', 'bring', [api, pointerSize, shaders]);
-    await linking.shows.call('graphics', 'bring', [api, pointerSize, shaders]);
+    await linking.shows.call('graphics', 'bring', [api, pointerSize, undrawn]);
+    await linking.shows.call('graphics', 'bring', [api, pointerSize, undrawn]);
     const said = linking.told.filter(({ type })=>type === 'late').map(({ message })=>message);
     await served.close?.();
     await linking.close();
     return { loaded, said };
 }
 
-test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL but with GLSL', async()=>{
+test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL but for a'
+    + ' program that asks for more', async()=>{
     for (const rust of /** @type {const} */ ([undefined, 'direct3d']))
     {
         for (const api of ['d3d7', 'd3d8', 'd3d9'])
@@ -70,10 +71,10 @@ test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL but with
         }
         assert.deepEqual(await brought(rust, 'opengl'),
             { loaded: rust ? [] : ['opengl'], said: [] });
-        assert.deepEqual(await brought(rust, 'opengl', { shaders: true }),
+        assert.deepEqual(await brought(rust, 'opengl', { undrawn: true }),
             { loaded: [], said: [] });
     }
-    assert.deepEqual(await brought(true, 'opengl', { shaders: true }),
+    assert.deepEqual(await brought(true, 'opengl', { undrawn: true }),
         { loaded: ['opengl'], said: [] }, 'asked for, it is there whatever the program asks');
 });
 

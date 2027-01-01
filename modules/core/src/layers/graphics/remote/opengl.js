@@ -29,6 +29,13 @@ const BLOCK_READS = new Map([
 
 /** What a program makes a shader of GLSL by. */
 const OF_GLSL = /^gl(CreateShader|ShaderSource|ShaderBinary)/;
+/**
+ * What goes with a shader the renderer in Rust leaves undrawn: textures of layers, of samples and
+ * of buffers, the stages between the vertex and the fragment one, images and compute.
+ */
+const UNDRAWN = new RegExp('^gl((Compressed|Copy)?Tex(ture)?(Sub)?(Image|Storage)3D'
+    + '|Tex(ture)?Buffer|Tex(ture)?(Image|Storage)2DMultisample|FramebufferTexture(?![12]D)'
+    + '|(Program|Patch)Parameter|BindImageTexture|ShaderStorageBlockBinding|DispatchCompute)');
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
 const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 'readDrawable',
@@ -122,8 +129,13 @@ export function recordedOpengl(factory, services, transport, holdPages){
     // even when the played side has the exact bytes. Keep earlier errors
     // and use the played result for this call alone.
     const recorded = recording.root;
-    recorded.procAsked = (/** @type {string} */ name)=>
-        (OF_GLSL.test(name) ? services.shadersAsked?.() ?? null : null);
+    let shaders = false;
+    let undrawn = false;
+    recorded.procAsked = (/** @type {string} */ name)=>{
+        shaders ||= OF_GLSL.test(name);
+        undrawn ||= UNDRAWN.test(name);
+        return shaders && undrawn ? services.undrawnAsked?.() ?? null : null;
+    };
     const create = recorded.CreateContext;
     recorded.CreateContext = (/** @type {any} */ options)=>{
         const context = create.call(recorded, options);

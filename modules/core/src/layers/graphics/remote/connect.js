@@ -848,8 +848,9 @@ export function connectGraphicsWorker(options){
             const plain = { ...plainOf(services), pointerSize };
             const sharing = shares.of(id);
             const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };
-            // Nothing drawn or sent yet, it may still ask for GLSL: who draws OpenGL hangs on it.
-            const asked = { shaders: false };
+            // Nothing drawn or sent yet, it may still ask for what is not drawn in Rust: who draws
+            // OpenGL hangs on it.
+            const asked = { undrawn: false };
             const about = { lending: lending && { at: lending.at, slots: lending.slots,
                 stash: lending.stash, watch: lending.watch, ...tableShape },
             cache: joined && served ? cachePlace(joined, served) : null };
@@ -928,14 +929,14 @@ export function connectGraphicsWorker(options){
                     return apiCode.get('opengl').recordedOpengl(factory, { ...services,
                         keepsVertices: ()=>{
                             sender.opened();
-                            return services.keepsVertices?.(asked.shaders) ?? true;
+                            return services.keepsVertices?.(asked.undrawn) ?? true;
                         },
-                        shadersAsked: ()=>{
-                            if (asked.shaders || sender.told())
+                        undrawnAsked: ()=>{
+                            if (asked.undrawn || sender.told())
                             {
                                 return null;
                             }
-                            asked.shaders = true;
+                            asked.undrawn = true;
                             // Before the program goes on, as a library's is (`bring`).
                             return link.link.call('graphics', 'bring',
                                 ['opengl', pointerSize, true]);

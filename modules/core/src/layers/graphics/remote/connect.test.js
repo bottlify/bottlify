@@ -1052,51 +1052,53 @@ test('a lost device is said as a loss with WebGPU\'s reason and message', async(
     await end.dispose();
 });
 
-test('an OpenGL root is told of with the first that has to go, and with whether GLSL was asked for',
-    async()=>{
-        for (const [names, draws] of /** @type {[string[], boolean][]} */ ([
-            [['wglChoosePixelFormatARB', 'glActiveTextureARB'], false],
-            [['glActiveTextureARB', 'glCreateShaderObjectARB'], false],
-            [['glShaderSource'], true], [[], true]]))
+test('an OpenGL root is told of with the first that has to go, and with whether the program asked'
+    + ' for a shader and for what Rust does not draw with one', async()=>{
+    for (const [names, draws] of /** @type {[string[], boolean][]} */ ([
+        [['glTexImage3D', 'glActiveTextureARB'], false],
+        [['glCompressedTexSubImage3DARB', 'glCreateShaderObjectARB'], false],
+        [['glShaderSource', 'glFramebufferTexture2DEXT'], true],
+        [['glShaderSource', 'glFramebufferTextureLayerEXT', 'glTexImage3D'], true],
+        [[], true]]))
+    {
+        const worker = fakeWorker();
+        const end = connectIn({ worker });
+        /** @type {any} */
+        let given;
+        const root = end.root('opengl', (/** @type {any} */ services)=>{
+            given = services;
+            return { Enable: ()=>0 };
+        }, { guest: portOver(new Uint8Array(0x10000)),
+            keepsVertices: (/** @type {boolean} */ undrawn)=>undrawn }, null);
+        const told = ()=>worker.posted.filter(posted=>posted.type === 'root');
+        root.Enable();
+        const coming = names.map(name=>root.procAsked(name)).filter(Boolean);
+        const undrawn = names.some(name=>/Shader/.test(name))
+                && names.some(name=>/3D|Layer/.test(name));
+        assert.equal(coming.length, undrawn ? 1 : 0, 'what draws it is waited for, once');
+        assert.deepEqual(worker.posted.filter(({ type })=>type === 'bring')
+            .map(({ args })=>args), coming.length === 0 ? [] : [['opengl', 4, true]]);
+        // Turns and a timer pass, and what was set waits for the one who is to draw it.
+        await new Promise(done=>setTimeout(done, 20));
+        assert.equal(told().length, 0);
+        if (draws)
         {
-            const worker = fakeWorker();
-            const end = connectIn({ worker });
-            /** @type {any} */
-            let given;
-            const root = end.root('opengl', (/** @type {any} */ services)=>{
-                given = services;
-                return { Enable: ()=>0 };
-            }, { guest: portOver(new Uint8Array(0x10000)),
-                keepsVertices: (/** @type {boolean} */ shaders)=>shaders }, null);
-            const told = ()=>worker.posted.filter(posted=>posted.type === 'root');
-            root.Enable();
-            const coming = names.map(name=>root.procAsked(name)).filter(Boolean);
-            assert.equal(coming.length, names.some(name=>/Shader/.test(name)) ? 1 : 0,
-                'what draws GLSL is waited for, once');
-            assert.deepEqual(worker.posted.filter(({ type })=>type === 'bring')
-                .map(({ args })=>args), coming.length === 0 ? [] : [['opengl', 4, true]]);
-            // Turns and a timer pass, and what was set waits for the one who is to draw it.
-            await new Promise(done=>setTimeout(done, 20));
-            assert.equal(told().length, 0);
-            const shaders = names.some(name=>/Shader/.test(name));
-            if (draws)
-            {
-                assert.equal(given.keepsVertices(), shaders, 'a draw asks who keeps its vertices');
-            }
-            else
-            {
-                sendersOf(end)[0].flush();
-            }
-            assert.deepEqual(told().map(one=>one.options.shaders), [shaders]);
-            sendersOf(end)[0].flush();
-            assert.equal(told().length, 1, 'once');
-            // No worker is here to end the root: both its ends are closed by hand.
-            const { calls, replies } = ringsAt(testRun.run.memory, told()[0].places);
-            openRingOut(replies).close();
-            sendersOf(end)[0].close();
-            openRingIn(calls, ()=>true).close();
+            assert.equal(given.keepsVertices(), undrawn, 'a draw asks who keeps its vertices');
         }
-    });
+        else
+        {
+            sendersOf(end)[0].flush();
+        }
+        assert.deepEqual(told().map(one=>one.options.undrawn), [undrawn]);
+        sendersOf(end)[0].flush();
+        assert.equal(told().length, 1, 'once');
+        // No worker is here to end the root: both its ends are closed by hand.
+        const { calls, replies } = ringsAt(testRun.run.memory, told()[0].places);
+        openRingOut(replies).close();
+        sendersOf(end)[0].close();
+        openRingIn(calls, ()=>true).close();
+    }
+});
 
 test('a root that keeps something in the run\'s cache owns names of its own there and lets go of '
     + 'its join with its process; each root its own', async()=>{
