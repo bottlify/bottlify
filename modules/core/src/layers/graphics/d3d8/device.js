@@ -59,7 +59,8 @@ import { STAGE_COUNT, createRenderer } from './render.js';
 import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, samePlane,
     writeLight, writeMaterial } from './state-values.js';
 import {
-    createIndexRanges, tellKnown, reportDynamicReads, reportProcessorReads,
+    createIndexRanges, leavesFit, readsWrittenAlone,
+    tellKnown, reportDynamicReads, reportProcessorReads,
 } from './drawn.js';
 import { DeviceBuffer } from './device-buffer.js';
 import { BOUND } from '../seam/block.js';
@@ -4021,6 +4022,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return false;
             }
+            if (!asks && readsWrittenAlone())
+            {
+                return leavesFit(renderStates);
+            }
+            of.afresh();
             for (let k = 0; k < streamRecords.length; k++)
             {
                 streamRecords[k].buffer && of.reads(streamRecords[k].index);

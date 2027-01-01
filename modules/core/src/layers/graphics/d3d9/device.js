@@ -96,7 +96,8 @@ import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import {
-    createIndexRanges, tellKnown, reportDynamicReads, reportProcessorReads,
+    createIndexRanges, leavesFit, readsWrittenAlone,
+    tellKnown, reportDynamicReads, reportProcessorReads,
 } from '../d3d8/drawn.js';
 import { DeviceBuffer } from '../d3d8/device-buffer.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -6034,10 +6035,15 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 [`Set${stage}ShaderConstantB`, [bools.length, 1, 'words']]])),
         refusedCommand, ['SetVertexShader', 'SetRenderTarget', 'SetDepthStencilSurface'],
         { room: services.walkRoom, known(of, asks){
+            if (!checkMixed && !asks && readsWrittenAlone())
+            {
+                return leavesFit(renderStates);
+            }
             if (checkMixed || (streamBias(false) ?? DRAWS_NOTHING) < 0)
             {
                 return false;
             }
+            of.afresh();
             const read = drawnStreams();
             const elements = vertexDeclaration.fvf === 0
                 ? vertexDeclaration.declaration?.elements : undefined;

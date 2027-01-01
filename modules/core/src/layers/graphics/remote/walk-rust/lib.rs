@@ -359,7 +359,9 @@ unsafe fn lay_binding(room: u32, how: u32, of: u32, args: u32, length: u32) -> b
                 }
                 let entry = known(room, pointer);
                 if entry == 0 {
+                    // Which streams it reads is told by the draw after it: until then, any.
                     put(room + FIT, 0);
+                    put(room + MASK, (1 << STREAMS) - 1);
                 } else {
                     put(room + MASK, word(entry + LOW_BYTE));
                 }

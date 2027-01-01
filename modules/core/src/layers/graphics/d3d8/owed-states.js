@@ -293,6 +293,10 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
     /** What a draw that was made lets the next be known by (`tellKnown`).
      * @type {import('./drawn.js').Known} */
     const KNOWN = {
+        afresh(){
+            room[ROOM.MASK] = 0;
+            told = true;
+        },
         // A stream the declaration reads, whatever is bound there.
         reads(index){
             room[ROOM.MASK] |= 1 << index;
@@ -305,6 +309,8 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
                 size << 1 | (strips ? 1 : 0), lasts);
         },
     };
+    /** Whether the streams a draw reads were told of the last one made. */
+    let told = false;
     let turned = -1;
     let moves = -1;
     /** The draws made since one of a written buffer was passed over, and how many were by then. */
@@ -544,12 +550,12 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
             {
                 missed = room[ROOM.PASSED_BRIEF] === passedThen ? missed + 1 : 0;
                 passedThen = room[ROOM.PASSED_BRIEF];
-                room[ROOM.MASK] = 0;
+                told = false;
                 // What was sent of a written buffer costs a look at its pages; any other is known.
                 room[ROOM.FIT] = walked.known?.(KNOWN, missed <= MISSES
                     || missed % ASKED_ONE_IN === 0) === true ? 1 : 0;
                 // What a declaration has read of the streams is so wherever it is set.
-                know(pointerAt(PLACE.DECLARATION), room[ROOM.MASK], 0, 0, true);
+                told && know(pointerAt(PLACE.DECLARATION), room[ROOM.MASK], 0, 0, true);
             }
         },
         /** Records the walk took so far, and the draws of them. */

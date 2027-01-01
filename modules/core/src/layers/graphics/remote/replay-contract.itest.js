@@ -557,7 +557,8 @@ function plain(value, depth = 0){
     const out = {};
     for (const key of Object.keys(value).sort())
     {
-        if (typeof value[key] !== 'function')
+        // A declaration's number is its place among all of this process.
+        if (typeof value[key] !== 'function' && !(key === 'id' && 'reportedFvf' in value))
         {
             out[key] = key === 'label' && typeof value[key] === 'string'
                 ? value[key].replace(SHADER_NUMBERS, '$1:#/#/#')
@@ -5121,13 +5122,40 @@ const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
         await play([from(vertices), byVertex, byVertex], `${label} still`);
         await filled(vertices);
         await play([from(two), byVertex, from(vertices), byVertex], `${label} still, written`);
-        // Found unchanged by a draw among draws that are not asked about, and written at once after.
+        // Found unchanged among draws that are not asked about, and written at once after.
         write(one, one.base, 0, 90);
         await play([from(one), ...Array.from({ length: 24 }, (_, k)=>({
             words: record(slot('DrawPrimitive'), [4, 3 * k, 1]) })), from(vertices), byVertex,
         byVertex], `${label} unchanged`);
         await filled(vertices);
         await play([from(one), byVertex, from(vertices), byVertex], `${label} written at once`);
+        // A layout first met where draws are not asked about, which reads a second stream.
+        if (nine)
+        {
+            /** @type {{ declaration?: any }} */
+            const layout = {};
+            await run.call(`CreateVertexDeclaration ${label}`, ()=>device.CreateVertexDeclaration([
+                { Stream: 0, Offset: 0, Type: D3DDECLTYPE.FLOAT3, Method: 0,
+                    Usage: D3DDECLUSAGE.POSITION, UsageIndex: 0 },
+                { Stream: 0, Offset: 12, Type: D3DDECLTYPE.D3DCOLOR, Method: 0,
+                    Usage: D3DDECLUSAGE.COLOR, UsageIndex: 0 },
+                { Stream: 1, Offset: 16, Type: D3DDECLTYPE.FLOAT2, Method: 0,
+                    Usage: D3DDECLUSAGE.TEXCOORD, UsageIndex: 0 },
+            ], layout), [layout]);
+            write(one, one.base, 0, 90);
+            write(two, two.base, 0, 90);
+            const draw = (/** @type {number} */ k)=>({ words: record(slot('DrawPrimitive'),
+                [4, 3 * k, 1]) });
+            await play([from(vertices), byVertex, from(one),
+                ...Array.from({ length: 24 }, (_, k)=>draw(k)),
+                { words: record(slot('SetVertexDeclaration'), [NAMED_AT - 32]),
+                    objects: [layout.declaration] },
+                { words: record(slot('SetStreamSource'), [1, named(two), 0, STRIDE]),
+                    objects: [two] },
+                draw(25), from(vertices), draw(0), draw(1),
+                { words: record(slot('SetStreamSource'), [1, 0, 0, 0]), objects: [null] },
+                { words: record(slot('SetFVF'), [FVF_LIT]) }], `${label} a layout of two streams`);
+        }
         // Drawn from while it is locked, written since.
         /** @type {{ pBits?: number }} */
         const locked = {};

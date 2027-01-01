@@ -89,6 +89,7 @@ const answers = (count, drew)=>{
     const told = [];
     let draw = 0;
     const owed = createOwedStates(D3D8_COMMANDS, {}, {}, ()=>{}, [], { known: (of, asks)=>{
+        of.afresh();
         const fit = tellKnown(undefined, [], null, new Map(), of);
         told.push({ draw, asks, fit });
         return fit;
