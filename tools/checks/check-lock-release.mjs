@@ -53,7 +53,8 @@ import { executeOnceCode, sleepCsCode, sleepSrwCode }
 const AT = 0x20000;
 const TRAP = 0x105000;
 /** A heap's routines' placement: where the directory and the class map lie. */
-const PLACED = { dirBase: 0x400000, dirSpan: 0x1000000, directory: 0x30000, classMap: 0x31000 };
+const PLACED = { dirBase: 0x400000, dirSpan: 0x1000000, directory: 0x30000, classMap: 0x31000,
+    longRows: 0 };
 
 /**
  * The instructions of `code`, each with its memory operand, if any.

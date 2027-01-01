@@ -33,13 +33,36 @@ pub type Written<T> = core::result::Result<T, String>;
 /// The statements an expression put before itself.
 pub type Lines = Vec<String>;
 
+/// Where a stage has the storage blocks.
+#[derive(Clone, Copy)]
+pub enum Memory<'a> {
+    /// In their buffers, bound from a binding on by their places.
+    Bound(usize),
+    /// In copies named by this and their places, as uniform blocks are: only to be read.
+    Copied(&'a str),
+}
+
 pub struct Options<'a> {
     /// What the stage's uniforms are read through: a variable, or a member of one.
     pub uniforms: &'a str,
+    /// What a uniform block is named by, before its place in the program: an array of vec4u.
+    pub blocks: &'a str,
+    pub storage: Memory<'a>,
     /// The swizzle of the texture a sampler reads, of `rgba01`, where it has one.
     pub swizzle: &'a dyn Fn(usize) -> Option<[u8; 4]>,
     /// The key of the function a subroutine uniform names, where the program chose.
     pub subroutine: &'a dyn Fn(&str) -> Option<Rc<str>>,
+}
+
+impl<'a> Options<'a> {
+    /// What reads a word of a uniform block or of a storage one's copy, and what either is named
+    /// with.
+    pub(super) fn copied(&self, storage: bool) -> (&'static str, &'a str) {
+        match self.storage {
+            Memory::Copied(name) if storage => ("sbw", name),
+            _ => ("ubw", self.blocks),
+        }
+    }
 }
 
 /// Words of the program's store that go into the stage's structure.
@@ -151,8 +174,8 @@ pub(super) struct Used {
     pub written: Vec<usize>,
     pub images: Vec<UsedImage>,
     pub counters: Vec<u32>,
-    /// The uniform blocks read at an offset found at run time.
-    pub dynamic: Vec<usize>,
+    /// The uniform blocks read at an offset found at run time, and such copies of storage ones.
+    pub dynamic: Vec<(bool, usize)>,
     pub inverses: Vec<u8>,
     pub wide: Vec<String>,
     pub doubles: bool,
@@ -729,9 +752,12 @@ impl<'a> Writer<'a> {
             parts.push(super::wgsl_text::double_bits(p));
         }
         self.used.dynamic.sort_unstable();
-        parts.extend(self.used.dynamic.iter().map(|b| {
+        let options = self.options;
+        parts.extend(self.used.dynamic.iter().map(|&(storage, b)| {
+            let (name, kept) = options.copied(storage);
             format!(
-                "fn {p}ubw{b}(o: u32) -> u32 {{\n    return glb{b}[o >> 4u][(o >> 2u) & 3u];\n}}"
+                "fn {p}{name}{b}(o: u32) -> u32 {{\n    \
+                 return {kept}{b}[o >> 4u][(o >> 2u) & 3u];\n}}"
             )
         }));
         parts.extend(functions);

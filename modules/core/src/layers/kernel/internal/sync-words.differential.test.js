@@ -19,6 +19,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testRun } from '../../../system/byte-run.fixture.js';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { SyncKind, WaitResult, createSyncObjects } from './sync.js';
@@ -196,7 +197,7 @@ async function run(seed, which, guests, buffer){
         },
         onTimeout: (/** @type {(thread: any) => void} */ stop)=>void (stopWaiting = stop),
     };
-    const sync = createSyncObjects({ scheduler, words: table });
+    const sync = createSyncObjects({ run: testRun, scheduler, words: table });
     /** @type {any[]} */
     const objects = [];
     const make = ()=>{

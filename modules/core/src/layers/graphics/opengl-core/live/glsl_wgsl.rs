@@ -4,299 +4,337 @@
  * See LICENSE for details
  */
 
-// The regular shader generator provides vertex fetch, clip correction,
-// alpha testing, framebuffer outputs and the draw's uniform gather table.
-impl Shader<'_> {
-    fn glsl_steps(&mut self, stage: usize, range: core::ops::Range<usize>, offset: usize) -> Option<()> {
-        use glsl::syntax::*;
-        let s = self.state;
-        let exe = glsl::active(s)?;
-        let unit = exe.unit(stage);
-        let map = &exe.map[stage];
-        let parts = ["", ".x", ".xy", ".xyz", ""];
-        let scalar = ["f32", "i32", "u32", "bool"];
-        let vector_name = ["f", "i", "u"];
-        for i in range {
-            let v = unit.code[i];
-            let t = v.ty.stored();
-            if t.base >= IMAGE {
-                continue;
-            }
-            let source = v.args[0] as usize;
-            let [a, b, _, _] = v.args.map(|n| offset + n as usize);
-            let d = v.data as usize;
-            if v.op == DISCARD {
-                add!(self, "if (g", a, ") { discard; }\n");
-                continue;
-            }
-            if v.op == SUBROUTINE_CALL {
-                let (first, last) = unit.body(exe.implementation(stage, d)?);
-                // Templates cannot call other subroutines. Give each invocation
-                // its own temporary ids, including the optional argument.
-                let base = i * unit.code.len();
-                if v.count != 0 {
-                    add!(self, "let g", base + first, "=g", a, ";\n");
-                }
-                self.glsl_steps(stage, first + v.count as usize..last + 1, base)?;
-                add!(self, "let g", i, "=g", base + last, ";\n");
-                continue;
-            }
-            add!(self, "let g", offset + i, "=");
-            match v.op {
-                NUMBER => {
-                    if t.base == BOOL {
-                        add!(self, if d == 0 { "false" } else { "true" });
-                    } else {
-                        add!(self, "bitcast<", scalar[t.base as usize], ">(", d, "u)");
-                    }
-                }
-                DRAW_PARAMETER => {
-                    let points = self.state[PIPE + 7] & 8 != 0;
-                    if d == 0 {
-                        add!(
-                            self,
-                            if points {
-                                "i32(v.instance)+"
-                            } else {
-                                "i32(corner)+"
-                            }
-                        );
-                    } else if d == 4 && !points {
-                        add!(self, "i32(v.instance)+");
-                    }
-                    add!(self, "bitcast<vec4i>(");
-                    if d == 4 {
-                        self.uniform(instances::ORDINAL, 0)?;
-                    } else {
-                        self.uniform(instances::IDS, 1)?;
-                    }
-                    add!(self, ").", ["x", "y", "z", "w", "x"][d]);
-                }
-                POSITION => self.attr(0)?,
-                TRANSFORM => self.matrix(MVP)?,
-                COLOR_IN if stage == 0 => self.attr(3)?,
-                COLOR_IN => add!(self, "v.color"),
-                TEXCOORD if stage == 0 => self.attr(8 + d)?,
-                TEXCOORD => add!(self, "v.t", d),
-                READ => {
-                    let sym = unit.names[d & 255];
-                    let index = map[d & 255];
-                    let swizzle = parts[t.rows as usize];
-                    match sym.kind {
-                        ATTRIB => {
-                            let size = self.state[ATTR + index * 8 + 3];
-                            match size {
-                                0 => self.uniform(vao::CURRENT_BASE + index * 4, 1)?,
-                                2 => add!(self, "vec4f(v.a", index, ",0.,1.)"),
-                                3 => add!(self, "vec4f(v.a", index, ",1.)"),
-                                4 => add!(self, "v.a", index),
-                                _ => return None,
-                            }
-                            add!(self, swizzle);
-                        }
-                        IN => add!(self, "v.t", index, swizzle),
-                        UNIFORM | MEMBER => {
-                            let start = if sym.kind == MEMBER {
-                                exe.read_slots[stage][i] as usize
-                            } else {
-                                index + t.cols as usize * (d >> 8)
-                            };
-                            let cols = t.cols as usize;
-                            let rows = t.rows as usize;
-                            if cols > 1 {
-                                add!(self, "mat", cols, "x", rows, "f(");
-                            }
-                            if t.base != FLOAT {
-                                let base = if t.base == BOOL { INT } else { t.base } as usize;
-                                add!(self, "bitcast<");
-                                if rows > 1 {
-                                    add!(self, "vec", rows, vector_name[base]);
-                                } else {
-                                    add!(self, scalar[base]);
-                                }
-                                add!(self, ">(");
-                            }
-                            for c in 0..cols {
-                                if c != 0 {
-                                    add!(self, ",");
-                                }
-                                self.uniform(glsl::START + 4 * (start + c), 1)?;
-                                add!(self, swizzle);
-                            }
-                            if cols > 1 || t.base != FLOAT {
-                                add!(self, ")");
-                            }
-                            if t.base == BOOL {
-                                if rows == 1 {
-                                    add!(self, "!=0i");
-                                } else {
-                                    add!(self, "!=vec", rows, "i(0)");
-                                }
-                            }
-                        }
-                        _ => return None,
-                    }
-                }
-                SUBSCRIPT => add!(self, "g", a, "[", d, "]"),
-                MASK => {
-                    add!(self, "g", a, ".");
-                    for lane in 0..t.rows {
-                        add!(self, ["x", "y", "z", "w"][(d >> (lane * 2)) & 3]);
-                    }
-                }
-                NEG => add!(self, "-g", a),
-                AND => add!(self, "g", a, "&&g", b),
-                COMPARE => {
-                    let vector = unit.code[source].ty.rows > 1;
-                    if vector {
-                        add!(self, if d == 0 { "all(" } else { "any(" });
-                    }
-                    add!(self, "g", a, RELATIONS[d], "g", b);
-                    if vector {
-                        add!(self, ")");
-                    }
-                }
-                MAKE if t.base < BOOL && unit.code[source].ty.base == BOOL => {
-                    add!(
-                        self,
-                        "select(",
-                        ["0.,1.", "0i,1i", "0u,1u"][t.base as usize],
-                        ",g",
-                        a,
-                        ")"
-                    );
-                }
-                b'+' | b'-' | b'*' | b'/' => {
-                    let op = match v.op {
-                        b'+' => "+",
-                        b'-' => "-",
-                        b'*' => "*",
-                        _ => "/",
-                    };
-                    add!(self, "g", a, op, "g", b);
-                }
-                SAMPLE => {
-                    let src = unit.code[source];
-                    let logical = exe.data[4 * map[src.data as usize]] as usize;
-                    let k = exe.sampler_slot(logical)?;
-                    self.texture(k, logical, src.ty.base == CUBE_MAP)?;
-                    add!(self, "textureSample(t", k, ",s", k, ",g", b, ")");
-                    self.sampled(k)?;
-                }
-                op => {
-                    if op == MAKE {
-                        if t.rows == 1 {
-                            add!(self, scalar[t.base as usize]);
-                        } else {
-                            add!(
-                                self,
-                                "vec",
-                                t.rows as usize,
-                                "<",
-                                scalar[t.base as usize],
-                                ">"
-                            );
-                        }
-                    } else {
-                        add!(
-                            self,
-                            match op {
-                                SELECT => "select",
-                                DOT => "dot",
-                                NORM => "normalize",
-                                MIX => "mix",
-                                CLAMP => "clamp",
-                                _ => return None,
-                            }
-                        );
-                    }
-                    add!(self, "(");
-                    for (n, &id) in v.args[..v.count as usize].iter().enumerate() {
-                        if n > 0 {
-                            add!(self, ",");
-                        }
-                        let convert =
-                            op == MAKE && t.rows != 1 && unit.code[id as usize].ty.base != t.base;
-                        if convert {
-                            add!(self, scalar[t.base as usize], "(");
-                        }
-                        add!(self, "g", offset + id as usize);
-                        if convert {
-                            add!(self, ")");
-                        }
-                    }
-                    add!(self, ")");
-                }
-            }
-            add!(self, ";\n");
-        }
-        Some(())
+// A program of GLSL in a pipeline's text. The language writes each stage's declarations and
+// functions; what is here stands between them and the renderer's entry points: fetched
+// attributes, what passes from stage to stage, built-in variables, and the textures' slots. A
+// stage the program has not is the renderer's own.
+use crate::glsl::{Executable, MEMBERS};
+use crate::shader_language::link::fixed_location;
+use crate::shader_language::types::{Base, Dim, Type};
+use crate::shader_language::versions::Stage;
+use crate::shader_language::wgsl::{passed, Passed, StageText};
+
+struct Language<'a> {
+    exe: &'a Executable,
+    vertex: Option<StageText>,
+    fragment: Option<StageText>,
+    /// What passes between two stages of the program.
+    fields: Vec<Passed>,
+    two_side: bool,
+}
+
+impl Language<'_> {
+    fn whole(&self) -> bool {
+        self.vertex.is_some() && self.fragment.is_some()
     }
-    fn glsl_step(&mut self, stage: usize) -> Option<()> {
-        use glsl::syntax::*;
-        let exe = glsl::active(self.state)?;
-        let unit = exe.unit(stage);
-        let map = &exe.map[stage];
-        self.glsl_steps(stage, unit.main..unit.end, 0)?;
-        if stage == 0 {
-            add!(self, "o.position=g", unit.result as usize, ";");
-            if unit.color != 0 {
-                add!(self, "o.color=g", unit.color as usize, ";");
+
+    fn vertex_writes(&self, name: &str) -> bool {
+        self.vertex.is_some() && self.exe.reads(Stage::Vertex, name)
+    }
+
+    fn fragment_reads(&self, name: &str) -> bool {
+        self.fragment.is_some() && self.exe.reads(Stage::Fragment, name)
+    }
+
+    fn clips(&self) -> bool {
+        self.vertex_writes("gl_ClipDistance") || self.vertex_writes("gl_ClipVertex")
+    }
+
+    /// Whether the fragment stage has to know which way it faces.
+    fn faces(&self) -> bool {
+        self.fragment_reads("gl_FrontFacing")
+            || self.two_side && self.fields.iter().any(|one| one.to.starts_with("back "))
+    }
+
+    /// A built-in input whose value the other stage is asked for: of a fragment stage after the
+    /// renderer's vertices.
+    fn asks(&self, name: &str) -> bool {
+        self.vertex.is_none() && self.fragment_reads(name)
+    }
+}
+
+impl<'a> Shader<'a> {
+    /// The program's own text, and the structure its uniforms are in: what is not GLSL's in a
+    /// pipeline with it is read as `u.a[..]`.
+    fn language(&mut self) -> Option<Option<Language<'a>>> {
+        let state = self.state;
+        let Some(exe) = glsl::active(state).filter(|_| glsl::running(state)) else {
+            return Some(None);
+        };
+        let layout = exe.layout.as_ref()?;
+        self.uniforms = "u.a[";
+        let mut texts = [None, None];
+        for (k, stage) in [Stage::Vertex, Stage::Fragment].into_iter().enumerate() {
+            if !exe.has(stage) {
+                continue;
             }
-            for (k, &id) in unit.uv.iter().enumerate() {
-                if id != 0 {
-                    add!(self, "o.t", k, "=g", id as usize, ";");
-                }
+            let plain = layout.texts[k].as_ref()?;
+            let swizzles = self.samplers(exe, &plain.samplers)?;
+            let swizzle =
+                |sampler: usize| swizzles.iter().find(|one| one.0 == sampler).map(|one| one.1);
+            texts[k] = Some(exe.text(stage, &swizzle).ok()?);
+        }
+        let [vertex, fragment] = texts;
+        let two_side = glsl::two_sided(state);
+        let fields = passed(&exe.linked, state[FLAGS] & FLAT != 0, two_side);
+        let mut head = String::from("struct Draw{");
+        for (k, text) in [&vertex, &fragment].into_iter().enumerate() {
+            let Some(text) = text else { continue };
+            self.code.push_str(&text.code);
+            self.code.push('\n');
+            if text.plan.is_some() {
+                let block = ["VertexBlock", "FragmentBlock"][k];
+                head += &format!("{}:{block},", &MEMBERS[k][2..]);
             }
-            for (i, symbol) in unit.symbols().iter().enumerate() {
-                if symbol.kind != OUT || symbol.assigned == 0 {
-                    continue;
+        }
+        for (kind, block, vectors) in layout.blocks() {
+            head += &format!("{kind}{block}:array<vec4u,{vectors}>,");
+        }
+        self.head = head;
+        // What the library of the language reads of the scene.
+        if self.code.contains("uniforms.") {
+            add!(self, "struct Scene{misc:vec4f,modelViewProjection:mat4x4f}\n",
+                "var<private> uniforms:Scene;\n");
+        }
+        Some(Some(Language { exe, vertex, fragment, fields, two_side }))
+    }
+
+    /// Gives each sampler a stage reads a slot of its own, and answers the swizzles of their
+    /// textures where they have one.
+    fn samplers(&mut self, exe: &Executable, used: &[usize]) -> Option<Vec<(usize, [u8; 4])>> {
+        let mut swizzles = Vec::new();
+        for &sampler in used {
+            let unit = exe.unit(sampler);
+            let texture = &exe.linked.samplers[sampler].texture;
+            let target = match (texture.dim, texture.array) {
+                (Dim::Cube, false) => 1,
+                (Dim::D1, _) => 2,
+                (Dim::D3, _) => 3,
+                (Dim::D2, true) => 4,
+                (Dim::Cube, true) => 5,
+                (Dim::Rect, _) => texture::RECTANGLE_SLOT as u32,
+                _ => 0,
+            };
+            let compares = if texture.shadow { COMPARES } else { 0 };
+            let word = 1 | (unit as u32) << 2 | NAMED | compares | target << TARGET;
+            let key = key(self.state, unit, word);
+            let name = Some(sampler);
+            let slot = match self.names.iter().position(|one| *one == name) {
+                Some(slot) => slot,
+                None => {
+                    let free = |k: &usize| self.slots[TEXTURES_AT + k] == 0;
+                    // A fragment stage of the renderer's own has its units from the first slot up.
+                    let shared = !exe.has(Stage::Fragment);
+                    if shared { (0..TEXTURES).rev().find(free) } else { (0..TEXTURES).find(free) }?
                 }
-                add!(self, "o.t", map[i], "=");
-                let id = symbol.assigned as usize;
-                match symbol.ty.rows {
-                    1 => add!(self, "vec4f(g", id, ",0.,0.,0.)"),
-                    2 => add!(self, "vec4f(g", id, ",0.,0.)"),
-                    3 => add!(self, "vec4f(g", id, ",0.)"),
-                    _ => add!(self, "g", id),
-                }
-                add!(self, ";");
+            };
+            self.names[slot] = name;
+            self.slots[TEXTURES_AT + slot] = word | key << 8;
+            let channels = key & !(texture::DEPTH_KEY | texture::COMPARE_KEY);
+            if channels != 0 {
+                let lane = |i: u32| b"rgba01"[((channels - 1) >> (3 * i) & 7) as usize];
+                swizzles.push((sampler, [lane(0), lane(1), lane(2), lane(3)]));
             }
-        } else if unit.result == 0 {
-            add!(self, "col=");
-            self.fragment_color(exe, 0)?;
+        }
+        Some(swizzles)
+    }
+
+    /// The scene's values a stage reads.
+    fn scene(&mut self, text: &StageText) -> Option<()> {
+        if text.code.contains("uniforms.misc") {
+            add!(self, "uniforms.misc=vec4f(0.,0.,",
+                if framebuffer::offscreen(self.state) { "-1." } else { "1." }, ",",
+                self.state[HEIGHT] as usize, ".);");
+        }
+        if text.code.contains("uniforms.modelViewProjection") {
+            add!(self, "uniforms.modelViewProjection=");
+            self.matrix(MVP)?;
             add!(self, ";");
-        } else {
-            add!(self, "col=g", unit.result as usize, ";");
         }
         Some(())
     }
 
-    fn fragment_color(&mut self, exe: &glsl::Executable, location: usize) -> Option<()> {
-        use glsl::syntax::*;
-        let Some((ty, id)) = exe.fragment_value(location) else {
+    fn start(&mut self, text: &StageText) -> Option<()> {
+        for line in &text.initial {
+            add!(self, &**line, "\n");
+        }
+        Some(())
+    }
+
+    /// The vertex stage in its entry point: what it is given, `vmain`, what it gives.
+    fn language_vertex(&mut self, language: &Language) -> Option<()> {
+        let text = language.vertex.as_ref()?;
+        self.scene(text)?;
+        let program = &language.exe.linked;
+        for one in &program.attributes {
+            let to = format!("vg_{}", one.name);
+            self.attribute(&to, &one.ty, one.location as usize)?;
+        }
+        for name in &program.builtin_attributes {
+            let ty = match &**name {
+                "gl_Normal" => crate::shader_language::types::VEC3,
+                "gl_FogCoord" => crate::shader_language::types::FLOAT,
+                _ => crate::shader_language::types::VEC4,
+            };
+            self.attribute(&format!("v{name}"), &ty, fixed_location(name) as usize)?;
+        }
+        let points = self.state[PIPE + 7] & 8 != 0;
+        if language.vertex_writes("gl_VertexID") {
+            add!(self, "vgl_VertexID=i32(", if points { "v.instance" } else { "corner" },
+                ")+u.v.id_bias.x;");
+        }
+        for (name, lane) in [("gl_BaseVertex", "y"), ("gl_BaseInstance", "z"), ("gl_DrawID", "w")] {
+            if language.vertex_writes(name) {
+                add!(self, "v", name, "=u.v.id_bias.", lane, ";");
+            }
+        }
+        if language.vertex_writes("gl_InstanceID") {
+            add!(self, "vgl_InstanceID=", if points { "" } else { "i32(v.instance)+" },
+                "bitcast<vec4i>(");
+            self.uniform(instances::ORDINAL, 0)?;
+            add!(self, ").x;");
+        }
+        self.start(text)?;
+        add!(self, "vmain();\no.position=vgl_Position;");
+        if language.fragment.is_some() {
+            for (k, one) in language.fields.iter().enumerate() {
+                add!(self, "o.i", k, "=", &*one.from, ";");
+            }
+            return Some(());
+        }
+        let colour = language.vertex_writes("gl_FrontColor");
+        add!(self, "o.color=", if colour { "vgl_FrontColor" } else { "vec4f(1.)" }, ";");
+        for k in 0..8 {
+            if language.vertex_writes("gl_TexCoord") {
+                add!(self, "o.t", k, "=vgl_TexCoord[", k, "];");
+            } else {
+                add!(self, "o.t", k, "=vec4f(0.,0.,0.,1.);");
+            }
+        }
+        Some(())
+    }
+
+    /// An attribute of any type from the vec4s of its locations, a column each.
+    fn attribute(&mut self, to: &str, ty: &Type, at: usize) -> Option<()> {
+        let (base, cols, rows) = match *ty {
+            Type::Scalar(base) => (base, 1, 1),
+            Type::Vector(base, rows) => (base, 1, rows as usize),
+            Type::Matrix { base, cols, rows } => (base, cols as usize, rows as usize),
+            _ => return None,
+        };
+        let cast = match (base, rows) {
+            (Base::Int, 1) => "i32(".into(),
+            (Base::Uint, 1) => "u32(".into(),
+            (Base::Int, _) => format!("vec{rows}i("),
+            (Base::Uint, _) => format!("vec{rows}u("),
+            _ => String::new(),
+        };
+        for c in 0..cols {
+            add!(self, to);
+            if cols > 1 {
+                add!(self, "[", c, "]");
+            }
+            add!(self, "=", &*cast);
+            self.attr(at + c * ty.column_slots())?;
+            add!(self, ["", ".x", ".xy", ".xyz", ""][rows]);
+            if !cast.is_empty() {
+                add!(self, ")");
+            }
+            add!(self, ";");
+        }
+        Some(())
+    }
+
+    /// The fragment stage in its entry point: what it is given, `fmain`, its first colour.
+    fn language_fragment(&mut self, language: &Language) -> Option<()> {
+        let text = language.fragment.as_ref()?;
+        self.scene(text)?;
+        let facing = if self.state[PIPE + 7] & polygon::BACK != 0 { "false" } else { "front" };
+        if language.vertex.is_some() {
+            let mut fields = language.fields.iter().enumerate().peekable();
+            while let Some((k, one)) = fields.next() {
+                add!(self, &*one.to, "=");
+                match fields.next_if(|(_, next)| next.to.starts_with("back ")) {
+                    Some((back, _)) => {
+                        add!(self, "select(v.i", back, ",v.i", k, ",", facing, ");");
+                    }
+                    None => add!(self, "v.i", k, ";"),
+                }
+            }
+        } else {
+            for (name, from) in [("gl_Color", "v.color"), ("gl_FogFragCoord", "v.fog")] {
+                if language.asks(name) {
+                    add!(self, "f", name, "=", from, ";");
+                }
+            }
+            if language.asks("gl_SecondaryColor") {
+                let shine = lighting::active(self.state) && lighting::separate(self.state);
+                add!(self, "fgl_SecondaryColor=",
+                    if shine { "vec4f(v.shine,1.);" } else { "v.extra;" });
+            }
+            if language.asks("gl_TexCoord") {
+                for k in 0..8 {
+                    add!(self, "fgl_TexCoord[", k, "]=v.t", k, ";");
+                }
+            }
+        }
+        if language.fragment_reads("gl_FragCoord") {
+            add!(self, "fgl_FragCoord=");
+            if framebuffer::offscreen(self.state) {
+                add!(self, "v.position;");
+            } else {
+                add!(self, "vec4f(v.position.x,", self.state[HEIGHT] as usize,
+                    ".-v.position.y,v.position.zw);");
+            }
+        }
+        if language.fragment_reads("gl_FrontFacing") {
+            add!(self, "fgl_FrontFacing=", facing, ";");
+        }
+        // A pixel has one sample, at its middle, as a point has.
+        for name in ["gl_PointCoord", "gl_SamplePosition"] {
+            if language.fragment_reads(name) {
+                add!(self, "f", name, "=vec2f(.5);");
+            }
+        }
+        if language.fragment_reads("gl_SampleMaskIn") {
+            add!(self, "fgl_SampleMaskIn[0]=1i;");
+        }
+        self.start(text)?;
+        add!(self, "fmain();\ncol=");
+        self.fragment_color(language.exe, 0)?;
+        add!(self, ";");
+        Some(())
+    }
+
+    /// What the program writes to a draw buffer. A target holds floats: what has fewer
+    /// components has zeros for the others and is opaque.
+    fn fragment_color(&mut self, exe: &Executable, location: usize) -> Option<()> {
+        let program = &exe.linked;
+        if program.outputs.is_empty() {
+            if program.writes_data {
+                add!(self, "fgl_FragData[", location, "]");
+            } else {
+                add!(self, "fgl_FragColor");
+            }
+            return Some(());
+        }
+        let found = program.outputs.iter().filter(|one| one.index == 0).find_map(|one| {
+            let k = (location as u32).checked_sub(one.location)?;
+            let name = format!("fg_{}", one.name);
+            match &one.ty {
+                Type::Array(made) => (k < made.1).then(|| (format!("{name}[{k}]"), &made.0)),
+                ty => (k == 0).then_some((name, ty)),
+            }
+        });
+        let Some((name, ty)) = found else {
             add!(self, "vec4f(0.)");
             return Some(());
         };
-        // Live render targets are floating point or normalized. Widen short
-        // values with zero colour components and opaque alpha.
-        if ty.rows < 4 {
-            add!(self, "vec4f(");
-        }
-        let cast = ["", "f32(", "vec2f(", "vec3f(", "vec4f("][ty.rows as usize];
-        if id == 0 {
-            add!(self, cast, "0.)");
-        } else if ty.base != FLOAT {
-            add!(self, cast, "g", id as usize, ")");
-        } else {
-            add!(self, "g", id as usize);
-        }
-        match ty.rows {
-            1 => add!(self, ",0.,0.,1.)"),
-            2 => add!(self, ",0.,1.)"),
-            3 => add!(self, ",1.)"),
-            _ => (),
-        }
+        let n = ty.components();
+        let float = !matches!(ty.base(), Some(Base::Int | Base::Uint));
+        let cast = if float { "" } else { ["f32", "vec2f", "vec3f", "vec4f"][n - 1] };
+        add!(self, if n == 4 { "" } else { "vec4f(" }, cast, "(", &*name, ")",
+            [",0.,0.,1.)", ",0.,1.)", ",1.)", ""][n - 1]);
         Some(())
     }
 }

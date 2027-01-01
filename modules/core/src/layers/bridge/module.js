@@ -643,7 +643,7 @@ export function createBridgeModule(){
                 if (spec.posted)
                 {
                     cpu.posts()?.serves(id, spec.posted.kind, spec.posted.handles,
-                        memory.writeU32, spec.handler);
+                        memory.writeU32);
                 }
                 return address;
             };

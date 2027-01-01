@@ -18,7 +18,7 @@ import { keptIn } from './kept-frame.fixture.js';
 
 const port = /** @type {import('node:worker_threads').MessagePort} */ (parentPort);
 const run = await joined();
-const { engineUrl, config, code, stop, kept, tier, looks } = run.extra;
+const { engineUrl, config, code, stop, kept, tier, looks, words } = run.extra;
 const engine = await import(engineUrl);
 await loadHostEngine({ ...config, engine, run });
 const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
@@ -55,6 +55,18 @@ while (goesOn())
     host.cork().framesWritten(frame, frame + 1);
     slices++;
 }
+// The host's own dwords (`word-stores.js`), each four read back before the next.
+let lost = false;
+const storing = ()=>tier === 'the host' && !lost && Atomics.load(word, 0) === 0;
+for (let turn = 1; storing(); turn++)
+{
+    if (!host.storeWords(words, 4, turn, turn, turn, turn))
+    {
+        host.writeData(words, new Uint8Array(new Int32Array(4).fill(turn).buffer));
+    }
+    lost = [0, 4, 8, 12].some(at=>host.readU32(words + at) !== turn);
+    slices++;
+}
 host.writeReg32('eip', code);
 while (Atomics.load(word, 0) === 0 && host.fault() === null && host.readReg32('esi') !== 1)
 {
@@ -72,5 +84,6 @@ while (Atomics.load(word, 0) === 0 && host.fault() === null && host.readReg32('e
 // Ended, by itself or as told: whoever waits for its slices goes on.
 word.length > 1 && Atomics.add(word, 1, 1 << 20);
 const { framesMapped, readSwitches } = host.corkDiagnostics();
-port.postMessage({ slices, held, fault: host.fault(), differs: host.readReg32('esi') === 1,
+port.postMessage({ slices, held, fault: host.fault(), differs: lost || host.readReg32('esi') === 1,
+    looked: host.wordStores(),
     framesMapped, readSwitches });

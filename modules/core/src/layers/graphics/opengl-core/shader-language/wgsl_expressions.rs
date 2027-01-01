@@ -21,7 +21,9 @@ pub fn effects(node: &Expr) -> bool {
             return true;
         }
         ExprKind::Call { callee: Callee::User(_), .. } => return true,
-        ExprKind::Call { name, .. } if name.starts_with("atomic") || &**name == "imageStore" => {
+        ExprKind::Call { name, .. } if name.starts_with("atomic")
+            || name.starts_with("imageAtomic")
+            || &**name == "imageStore" => {
             return true;
         }
         _ => (),

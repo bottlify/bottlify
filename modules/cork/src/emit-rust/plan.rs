@@ -283,16 +283,17 @@ impl Values {
                 self.delta[1] -= 1;
                 return;
             }
-            RCL | RCR => {}
-            // What the planner has no word for may have done anything.
-            _ if matches!(one.op, LEA | SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B
-                | BTS | BTR | BTC | CALL | RET | PUSH | PUSHF | POPF | PUSHAD | POPAD | LAHF)
-                || one.op >= MINE || RARE.contains(&one.op) || STRINGS.contains(&one.op)
-                || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && !simd::is_followed(one) => {
+            // Their first operand, where it is a register, and no other.
+            ADD | ADC | SUB | SBB | AND | OR | XOR | CMP | TEST | INC | DEC | NOT | NEG | MOV | MOVZX
+                | MOVSX | MOVSXD | SHL | SHR | SAR | ROL | ROR | RCL | RCR | SHLD | SHRD | BSF | BSR
+                | BSWAP | BT | NOP | JCC | JMP | SETCC | CMOVCC => {}
+            op if X87.contains(&op) => {}
+            op if (SIMD.contains(&op) || MMX.contains(&op)) && simd::is_followed(one) => {}
+            // One not named may have done anything: forgotten, it costs tests and no memory.
+            _ => {
                 (0..self.regs as i8).for_each(|r| self.bump(r));
                 return;
             }
-            _ => {}
         }
         if dst.kind == REG && !matches!(one.op, CMP | TEST | NOP | BT) {
             self.bump(dst.reg);

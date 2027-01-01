@@ -70,7 +70,7 @@ pub(super) fn init(s: &mut State) {
     }
     identity(s, MVP);
 }
-fn multiply(a: &Mat, b: &Mat) -> Mat {
+pub(super) fn multiply(a: &Mat, b: &Mat) -> Mat {
     core::array::from_fn(|i| {
         let mut v = 0.;
         for k in 0..4 {

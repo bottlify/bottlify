@@ -84,6 +84,7 @@ const WAYS = /** @type {Record<string, ((guest: any) => any) | null>} */ ({
     set16: g=>g.set16(AT, 1), set32: g=>g.set32(AT, 1), set64: g=>g.set64(AT, 1n),
     setF32: g=>g.setF32(AT, 1), setF64: g=>g.setF64(AT, 1), setPtr: g=>g.setPtr(AT, 1),
     setIptr: g=>g.setIptr(AT, -1), set32s: g=>g.set32s(AT, [1, 2]),
+    setWords: g=>g.setWords(AT, 2, 1, 2, 0, 0),
     setBytes: g=>g.setBytes(AT, FOUR), fill: g=>g.fill(AT, 1, 8), copy: g=>g.copy(LOW, AT, 8),
     writeInto: g=>g.writeInto(AT, 8, (/** @type {Uint8Array} */ bytes)=>bytes.fill(1)),
     setMade: g=>g.setMade(AT, 8, (/** @type {Uint8Array} */ bytes)=>bytes.fill(1)),

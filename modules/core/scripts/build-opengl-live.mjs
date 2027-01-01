@@ -7,9 +7,12 @@
 /** Build the independent graphics worker used by game.mjs --rust-gl. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, openSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ownLibrary } from '../../../tools/lib/rust-wasm.mjs';
 import { withSharedMemoryImport } from '../../cork/src/wasm/shared-import.js';
@@ -18,6 +21,7 @@ import { SIZED_FORMATS, componentTypeOf,
 import { GL } from '../src/layers/graphics/opengl/constants.js';
 import { baseFormatOf } from '../src/layers/graphics/opengl/texture.js';
 import { UNSIZED_FORMATS, copyFormatOf } from '../src/layers/graphics/opengl/texture-copy.js';
+import { FORMATS, NAMED, storedAs, texelRows } from './opengl-live-formats.mjs';
 import { uncompressedTwin } from '../src/layers/graphics/opengl/texture-levels.js';
 import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
 import { stampOf } from '../src/layers/graphics/internal/command-table.js';
@@ -56,6 +60,14 @@ const table = 'const STORAGE_FORMATS: &[u32] = &' + JSON.stringify(storage) + ';
     + 'const QUERY_FORMATS: &[u16] = &' + JSON.stringify(queryFormats) + ';\n'
     + 'const COPY_FORMATS: &[[u16; 3]] = &' + JSON.stringify(copyFormats) + ';\n'
     + 'const SIZED_LEVELS: &[[u16; 10]] = &' + JSON.stringify(formats) + ';\n'
+    + 'const NAMED: &[u32] = &' + JSON.stringify(NAMED) + ';\n'
+    + 'const KEPT: &[u8] = &' + JSON.stringify(formats.map(([key])=>
+    storedAs(uncompressedTwin(sizedFormatOf(key))))) + ';\n'
+    + 'const TEXELS: &[[u8; 5]] = &' + JSON.stringify(texelRows(
+    [...SIZED_FORMATS.keys()].map(sizedFormatOf).filter(one=>one && !one.compressed))) + ';\n'
+    + [['BLOCK_ARRAYS', 'bc4-r-unorm'], ['CURVED', 'rgba8unorm-srgb'], ['HALVES', 'rgba16float'],
+        ['PACKED', 'rg11b10ufloat']].map(([name, gpu])=>
+        `const ${name}: u32 = ${FORMATS.indexOf(gpu)};\n`).join('')
     + 'const LEGACY_LEVELS: &[u32] = &' + JSON.stringify(legacy) + ';\n'
     + `const FAR: usize = ${FAR};\n`
     + Object.keys(GL_COMMANDS.COMMANDS).map(name=>
@@ -100,8 +112,16 @@ const objects = readFileSync(join(root, 'queries.rs'));
 const sampler = readFileSync(join(root, 'sampler.rs'));
 const texture = readFileSync(join(root, 'texture.rs'));
 const assembly = readFileSync(join(root, 'assembly.rs'));
-const glsl = ['glsl.rs', 'glsl_syntax.rs', 'glsl_wgsl.rs', 'glsl_compute.rs']
-    .map(name=>[name, readFileSync(join(root, name))]);
+const texels = readFileSync(join(root, 'texels.rs'));
+/** The language of shaders, a folder of its own beside the renderer. */
+const LANGUAGE = 'shader-language';
+const beside = join(root, '..', LANGUAGE);
+const glsl = [...['heap.rs', 'glsl.rs', 'glsl_reflection.rs', 'glsl_uniforms.rs',
+    'glsl_wgsl.rs', 'glsl_spirv.rs', 'glsl_compute.rs']
+    .map(name=>[name, readFileSync(join(root, name))]),
+...(existsSync(beside) ? readdirSync(beside, { recursive: true }) : []).map(String)
+    .filter(name=>name.endsWith('.rs') && name !== 'gate.rs').sort()
+    .map(name=>[join(LANGUAGE, name), readFileSync(join(beside, name))])];
 const digest =
     createHash('sha256').update(buffer).update(instances).update(vao).update(client).update(
         matrices)
@@ -109,8 +129,9 @@ const digest =
         .update(clearBuffer).update(pixels).update(mapped).update(queries).update(raster)
         .update(polygon).update(framebuffer).update(sampler).update(sync).update(debug).update(
             objects)
-        .update(texture).update(assembly).update(immediate).update(encoder).update(server)
-        .update(glsl[0][1]).update(glsl[1][1]).update(glsl[2][1]).update(glsl[3][1])
+        .update(texture).update(texels).update(assembly)
+        .update(immediate).update(encoder).update(server)
+        .update(Buffer.concat(glsl.map(([, text])=>/** @type {Buffer} */ (text))))
         .update(shader).update(source).update(table).update(indexed)
         .update(readFileSync(import.meta.filename)).digest('hex');
 try
@@ -161,17 +182,24 @@ try
         writeFileSync(join(dir, 'sampler.rs'), sampler);
         writeFileSync(join(dir, 'texture.rs'), texture);
         writeFileSync(join(dir, 'assembly.rs'), assembly);
+        writeFileSync(join(dir, 'texels.rs'), texels);
         for (const [file, contents] of glsl)
         {
-            writeFileSync(join(dir, file), contents);
+            mkdirSync(dirname(join(dir, String(file))), { recursive: true });
+            writeFileSync(join(dir, String(file)), contents);
         }
         writeFileSync(join(dir, 'slots.rs'), table);
         writeFileSync(join(dir, 'indexed.rs'), indexed);
-        execFileSync('rustc', ['--edition=2021', '--crate-type=cdylib',
-            '--target=wasm32-unknown-unknown', '-Copt-level=3', '-Cpanic=abort', '-Clto=fat',
+        const flags = ['--edition=2021', '--target=wasm32-unknown-unknown', '-Cpanic=abort',
             '-Ctarget-feature=+bulk-memory,+mutable-globals', '-Crelocation-model=pic',
+            '-Dwarnings', ownLibrary().named];
+        // The language is made for its size: a shader is compiled once, a draw made each frame.
+        execFileSync('rustc', [...flags, '--crate-type=rlib', '--crate-name=shader_language',
+            '-Copt-level=z', join(LANGUAGE, 'lib.rs')], { cwd: dir, stdio: 'inherit' });
+        execFileSync('rustc', [...flags, '--crate-type=cdylib', '-Copt-level=3', '-Clto=fat',
+            '--extern', 'shader_language=libshader_language.rlib',
             '-Clink-arg=--experimental-pic', '-Clink-arg=-shared', '-Clink-arg=--import-memory',
-            '-Clink-arg=--allow-undefined', '-Cstrip=symbols', '-Dwarnings', ownLibrary().named,
+            '-Clink-arg=--allow-undefined', '-Cstrip=symbols',
             '-o', 'live.wasm', 'renderer.rs'],
         { cwd: dir, stdio: 'inherit' });
         writeFileSync(path, stamped(withSharedMemoryImport(readFileSync(join(dir, 'live.wasm'))),

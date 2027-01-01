@@ -329,6 +329,8 @@ export function createDiagnostics(state){
         workerEmitMs: 0, workerEncodeMs: 0, compileMs: 0, workerPackMs: 0,
         // With `emitRust`: what each emitter took on the workers, and why the Rust left the rest.
         emitters: noEmitters(),
+        // With `checkEmitter`: how many regions both emitters made, and where they differ.
+        emitterChecked: /** @type {any} */ (undefined),
         // Work that waited for a translator to be there, none lent or none loaded.
         noTranslator: { ms: 0, longestMs: 0, times: 0 },
     };
@@ -719,7 +721,10 @@ export function createDiagnostics(state){
             sumTranslated();
             return translatedMs[0] * 1000 | 0;
         },
-        exits,
+        get exits(){
+            rt.foldExits();
+            return exits;
+        },
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
     const counters = ()=>sliceCounters;
@@ -728,6 +733,7 @@ export function createDiagnostics(state){
      * may ask while the program plays (`diagnostics` has the rest).
      */
     const figures = ()=>{
+        rt.foldExits();
         return {
             regions: rt.regions.size,
             // Addresses that wait for a translation.
@@ -820,6 +826,7 @@ export function createDiagnostics(state){
             // reached from translated code only through the host.
             entriesAll: entries.count(),
             entriesKept: entries.kept,
+            knownCode: rt.knownCode.figures(),
             // What the hash has room for, three quarters of it live at the most.
             hashSlots: table ? hashSlotsOf(layout) : 0,
             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs
@@ -840,6 +847,7 @@ export function createDiagnostics(state){
             compileMs: counts.compileMs,
             workerPackMs: counts.workerPackMs,
             // Said as zeroes too: none taken yet is not the same as not asked for.
+            emitterChecked: counts.emitterChecked,
             ...settings.emitRust === false ? {} : { emitters: counts.emitters,
                 // By worker, the bytes of the program's memory its emitter lies in.
                 rustRooms: rt.translators.map(({ rust })=>rust?.bytes ?? 0) },

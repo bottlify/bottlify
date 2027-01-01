@@ -714,7 +714,7 @@ export function createGraphicsModule(){
             /** Whether OpenGL's contexts draw on this thread's device. */
             const drawsGl = Boolean(device) && !remote;
             const glInRust = (/** @type {boolean | undefined} */ shaders)=>drawnInRust(config?.rust,
-                'opengl', config?.pointerSize === 8 ? 8 : 4, shaders);
+                'opengl', shaders);
             /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
              * is here: where the memory is the run's, which that reads, and the Rust loaded. */
             let playsGl = false;
@@ -783,8 +783,7 @@ export function createGraphicsModule(){
                             here.add(code);
                         }),
                     workerLink === null || played === undefined || inWorker.has(played) ? null
-                        : workerLink.call('graphics', 'bring',
-                            [played, config?.pointerSize === 8 ? 8 : 4]).then(()=>{
+                        : workerLink.call('graphics', 'bring', [played]).then(()=>{
                             inWorker.add(played);
                         }),
                 ]);
@@ -1797,8 +1796,7 @@ export function createGraphicsModule(){
                 // the presenter shows the texture instead of the stale bytes.
                 render: ()=>({
                     // cold: only an opened Direct3D root can opt in to the processor.
-                    ...drawnInRust(config?.rust, 'd3d7', config?.pointerSize === 8 ? 8 : 4)
-                        && { rust: true },
+                    ...drawnInRust(config?.rust, 'd3d7') && { rust: true },
                     // With a graphics worker, devices keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote

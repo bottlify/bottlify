@@ -175,9 +175,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 t.after(()=>app.dispose());
                 const code = (await app.run({ timeoutMs: 100_000 })) >>> 0;
                 assert.equal(code, RIGHT, `register ${code - 0x100}`);
-                const said = JSON.stringify(await app.diagnostics());
-                const taken = said.match(/"emitters":\{"taken":\{"regions":(\d+)/)?.[1];
-                assert.ok(emitRust === false || Number(taken) > 0, `${taken} regions`);
+                // One that sleeps may end before its code is translated.
+                if (emitRust !== false && where === 'in its own code')
+                {
+                    const said = JSON.stringify(await app.diagnostics());
+                    const taken = said.match(/"emitters":\{"taken":\{"regions":(\d+)/)?.[1];
+                    assert.ok(Number(taken) > 0, `${taken} regions`);
+                }
             });
         }
     }

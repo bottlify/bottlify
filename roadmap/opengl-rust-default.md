@@ -13,18 +13,24 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
   takes. A depth texture is made, attached, sampled, given bytes, copied or blitted from a
   depth buffer and compared (`cdp:glsl`, `cdp:depths`); not a one-dimensional one, one of a display list, a stencil
   copied with it, nor a comparison an ARB program asks for. What else is not, a run says.
-- **Shaders are.** Of 134 GLSL sources in our tests that JavaScript compiles, Rust compiles 60; those
-  sources test features, so a game's share may be another. Asked one by one, Rust refuses `else`, an
-  `if` of more than a `bool` uniform, `for`, `while`, any function but `main`, `struct`, an array of
-  the shader's own, an index that is not constant, `#define` and `#ifdef`; `sqrt`, `abs`, `min`,
-  `length`, `cross`, `pow`, `sin`, `floor`, `fract`, `step`, `smoothstep`, `reflect` and `dFdx`;
-  `texture2DProj`, `textureLod`, a bias, `shadow2D` and `texture3D`; `gl_FragCoord`,
-  `gl_FrontFacing`, `gl_FragDepth`, `gl_LightSource` and `gl_Fog`. It makes no geometry or
-  tessellation shader, and compiled none of the five compute ones. Fixed-function and ARB programs
-  do not go this way.
+- A colour is kept in what its format holds - halves, floats, signed, sRGB, one channel or two - and
+  given, cleared, copied, blitted, averaged, sampled and read back in it (`cdp:formats`). Whole
+  numbers are kept, given, cleared and read back; a draw neither samples nor writes them yet, and
+  says so. A blend by the alpha of a target that has none takes what the storage holds, and sixteen
+  bits from nought to one are kept in halves, as JavaScript's are on a device without more.
+- **Nor are vertex, fragment and compute shaders, since step 1.** Every GLSL source of our tests is
+  taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
+  (`opengl-core/shader-language`, its gate); before, Rust compiled 60 of 134. What it draws is the
+  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 458 programs alike and
+  none not). What is left, each a loss that says so: integer, buffer, multisample and 1D array
+  textures, a comparison of a cube or an array, images, atomic counters and written storage blocks in
+  a draw, geometry and tessellation shaders.
+- The module grew from 761 to 1334 KB. A program of two short shaders compiles
+  and links in 0.17 ms, one of skinning and four lights in 0.41; the JavaScript takes 0.23 and 0.60
+  (medians of 299, three runs, Node 24, this cloud's machine).
 
-The engine's thread answers the program by JavaScript, so both went by in silence. Since
-`gl-rust-refused.itest.js` what Rust alone refuses is a loss that names the call and the GLSL, and the
+The engine's thread answers the program by JavaScript, so what Rust alone refused went by in
+silence. Since `gl-rust-refused.itest.js` it is a loss that names the call and the GLSL, and the
 report's `gpuWork` line counts them: a game run once in Rust says what it wants of steps 1 and 1a.
 
 ## What stays in JavaScript when Rust draws
@@ -46,7 +52,8 @@ report's `gpuWork` line counts them: a game run once in Rust says what it wants 
    vertex and fragment; then `struct`, arrays, blocks; then geometry, tessellation and compute.
    *Gate:* every source of the tests' compiles, or is refused, as in JavaScript, with the same
    uniforms and attributes; seeded random shaders down both, compared as pixels by the real
-   browser's gate. Until it is whole, a shader Rust refuses and JavaScript took is a loss.
+   browser's gate. Until it is whole, a shader Rust refuses and JavaScript took is a loss. *Done for
+   vertex, fragment and compute, 2027-01-01;* geometry, tessellation and the textures above remain.
    1a. **What calls take**: what the runs name.
 2. **No worker, the same renderer.** The direct way of `bridge.mjs` as the product's. *Gate:* the
    player gate on `'pixels'` and without a worker.

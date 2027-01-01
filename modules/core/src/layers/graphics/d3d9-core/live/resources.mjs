@@ -840,7 +840,8 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             if (!image.layout)
             {
                 const count = target.levels * (target.cube ? 6 : 1);
-                const layout = new Uint32Array(2 * count);
+                // Addresses, which 32 bits do not hold in a 64-bit process.
+                const layout = new Float64Array(2 * count);
                 for (let i = 0; i < count; i++)
                 {
                     const level = i % target.levels;
