@@ -54,7 +54,7 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
-| `depths.rs` | a program's bytes into a depth texture, drawn into it |
+| `depths.rs` | a program's bytes into a depth texture, drawn into it, and out of one by a compute stage |
 | `objects.rs` | each object read from its description |
 | `textures.rs` | what a GPU keeps a format in, a texture's part that is written, and the image a view is |
 | `texels.rs` | texels of a format a GPU has not, as those of the wider one it is kept in, and back |
@@ -80,7 +80,7 @@ or wholly the other way:
 - geometry shaders, the tessellator, stream output, compute, and what writes through views;
 - a write into a buffer that begins or ends inside a word;
 - an indirect draw, a predicate;
-- a depth texture read by the program, a texture shared between devices, a device context over one;
+- a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
   between two textures whose texels are kept in other ways;
 - a typeless texture seen as another format than it is kept in, but for its twin in sRGB; a
@@ -112,6 +112,13 @@ is known to the core alone: a getter is answered by the side that records, and t
 references it takes (`../remote/replay.js`). `../remote/d3d10-played.itest.js`, `d3d11-played.itest.js`
 and `../seam/d3d10-ring.itest.js` hold all of that way to the JavaScript, and `node
 tools/gates/player-gate.mjs --only once-d3d11 --rust-as direct3d10` shows it in a browser.
+
+**What a program would stop at**, all of it in one run: `graphics.rust: 'direct3d10-census'`
+(`census.mjs`). The JavaScript draws as it did, and the core beside it is given the same calls on a
+GPU that does nothing. What it has not is left out and counted: a line in the journal as a kind is
+first met, and all of them in the report's `d3d10Lacks`, with how many times, in which frames and
+the numbers of the first. Frames are slower by it. It reads zeros for what the program maps, so
+what hangs on those bytes alone it does not see.
 
 ## The gate
 

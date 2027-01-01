@@ -2966,7 +2966,7 @@ async function buildApp(options){
             ? await imageLies(filesystem, blocks, options.imagePath ?? 'C:\\app.exe') ?? undefined
             : /** @type {any} */ (options.executable).place,
         ...long || programLoaded.moved ? { base: programLoaded.imageBase } : {} });
-    win32.imageMapped(image.base);
+    win32.imageMapped(image.base, options.imagePath ?? 'C:\\app.exe');
 
     // Keep the original file size with the loader's parsed layout. Process
     // queries read the live PE and CLR fields from this mapping.

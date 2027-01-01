@@ -147,7 +147,7 @@ function watched(options){
 }
 
 /** @param {{ features: string[], unclips: boolean, samples?: number,
- *     eleven?: boolean }} can
+ *     eleven?: boolean, live?: any }} can
  *     `samples`: what the GPU answers for every draw counted */
 export function inJavaScript(can){
     const { gpu, named, drawn } = watched({ features: can.features,
@@ -164,6 +164,7 @@ export function inJavaScript(can){
     /** @type {any} */
     const out = {};
     const options = { ...deviceRooms(), backend, guest, depthClipControl: can.unclips,
+        live: can.live, gpuDevice: gpu.device,
         compressedTextures: true,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>
@@ -272,6 +273,8 @@ export function inJavaScript(can){
         buffer: (number, bytes, bind, eleven)=>made(number, 'CreateBuffer', { ByteWidth:
             bytes.length, Usage: 0, BindFlags: bind, CPUAccessFlags: 0, MiscFlags: 0, ...eleven },
         { pSysMem: bytes }),
+        /** @param {number} number @param {Uint8Array} bytes */
+        geometry: (number, bytes)=>made(number, 'CreateGeometryShader', bytes),
         /** @param {number} number @param {Uint8Array} bytes @param {boolean} pixel */
         shader: (number, bytes, pixel)=>made(number, pixel ? 'CreatePixelShader'
             : 'CreateVertexShader', bytes),

@@ -27,7 +27,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { gpuReads, idle } from '../seam/frames-contract.itest.js';
 import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
-import { rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
+import { rustCensus, rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { constantPixelShader, guestMemory, random, WIDTHS } from './played-fixtures.js';
@@ -263,6 +263,41 @@ async function run(seed, steps, recorded, bits, shaders, live){
             context.PSSetShader(pick.pick(pixelShaders));
         },
         draw: async()=>draw(context),
+        depthOut: async()=>{
+            // Of its stencil's format and of none: each read by a program of its own.
+            const [format, family] = pick.pick([[DXGI_FORMAT.D24_UNORM_S8_UINT,
+                DXGI_FORMAT.R24G8_TYPELESS], [DXGI_FORMAT.D32_FLOAT, DXGI_FORMAT.R32_TYPELESS]]);
+            const [depth, back] = [{ Format: format, Usage: D3D10_USAGE.DEFAULT, CPUAccessFlags: 0,
+                BindFlags: D3D10_BIND.DEPTH_STENCIL }, { Format: family, BindFlags: 0,
+                Usage: D3D10_USAGE.STAGING, CPUAccessFlags: D3D10_CPU_ACCESS.READ }].map(one=>{
+                /** @type {{ resource?: any }} */
+                const out = {};
+                assert.equal(device.CreateTexture2D({ Width: 8, Height: 8, MipLevels: 1,
+                    ArraySize: 1, SampleDesc: { Count: 1, Quality: 0 }, MiscFlags: 0, ...one },
+                null, out), S_OK);
+                return out.resource;
+            });
+            /** @type {{ view?: any }} */
+            const into = {};
+            assert.equal(device.CreateDepthStencilView(depth, { Format: format === DXGI_FORMAT
+                .D32_FLOAT ? format : DXGI_FORMAT.D24_UNORM_S8_UINT, ViewDimension: 3,
+            MipSlice: 0 }, into), S_OK);
+            context.ClearDepthStencilView(into.view, 3, pick.float(), pick.below(256));
+            // Cleared alone, or drawn into after it.
+            if (pick.below(2))
+            {
+                context.OMSetRenderTargets([], into.view);
+                draw(context);
+                context.OMSetRenderTargets([view.view], null);
+            }
+            context.CopyResource(back, depth);
+            context.Flush();
+            await idle(gpu);
+            const found = await map(back, D3D10_MAP.READ);
+            answered('depth read', [...guest.load(/** @type {number} */ (found.pData), 256)]);
+            back.Unmap(0);
+            [into.view, depth, back].forEach(one=>one.release());
+        },
         // What a program lets go of as it is bound yet, or seen through a view.
         brief: async()=>{
             const stream = buffer({ ByteWidth: BUFFER_BYTES, Usage: D3D10_USAGE.DEFAULT,
@@ -364,6 +399,9 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 4].map(
         byCore.drawn.forEach((/** @type {any} */ one, /** @type {number} */ at)=>
             assert.deepEqual(one, own.drawn[at], `${at}: what every draw the core made read`));
         assert.equal(byCore.drawn.length, own.drawn.length);
+        // What the core has not is counted beside the JavaScript, which draws as it did.
+        const counted = await run(seed, 140, true, bits, undefined, rustCensus);
+        assert.deepEqual(counted, own);
         assert.deepEqual(byCore.divergences, own.divergences);
     });
 }

@@ -32,8 +32,8 @@ const bits = value=>{
     return floatWords[0];
 };
 
-/** @param {string} what @returns {never} */
-const cannot = what=>{
+/** @param {string} what @returns {any} */
+const stops = what=>{
     throw new Error(`the Direct3D 10 core cannot draw this yet: ${what}`);
 };
 /** @param {any} object  none is zero */
@@ -94,8 +94,10 @@ const subresourcesOf = ({ desc })=>(desc.MipLevels ?? 1) * (desc.ArraySize ?? 1)
  * @param {import('../d3d10/device.js').DeviceOptions & { gpuDevice?: any, onScreen?: any }} options
  *     what the device is made with
  * @param {boolean} eleven  Direct3D 11 made it
+ * @param {(what: string) => any} [cannot]  told what the core has not, where that is counted and
+ *     the call left out (`census.mjs`): else it stops
  */
-export function createLive(module, options, eleven){
+export function createLive(module, options, eleven, cannot = stops){
     const { guest, frames, gpuDevice } = options;
     const backend = /** @type {any} */ (options.backend);
     /** The presents whose frames have not gone. @type {(number | undefined)[]} */
@@ -107,10 +109,11 @@ export function createLive(module, options, eleven){
     const calls = new Uint32Array(128), unmaps = new Uint32Array(8);
 
     const drawing = createDrawing(module, gpuDevice, {
-        say: (detail, what)=>options.divergence?.('Direct3D 10', detail,
-            what === SAID.LOST ? 'loss' : undefined),
+        say: (detail, what)=>(what === SAID.LACKS ? cannot(detail)
+            : options.divergence?.('Direct3D 10', detail,
+                what === SAID.LOST ? 'loss' : undefined)),
         guest, unclips: options.depthClipControl, floors: eleven, keeps: eleven,
-        submitting: ()=>options.onScreen?.overwriting(),
+        counted: cannot !== stops, submitting: ()=>options.onScreen?.overwriting(),
         show(texture){
             let screen = screens.get(texture);
             if (!screen)
@@ -363,17 +366,15 @@ export function createLive(module, options, eleven){
         copyStructureCount: ()=>cannot('the count of a view written through'),
         dispatch: ()=>cannot('a compute shader'),
         drawAuto: ()=>cannot('a draw of what was streamed out'),
-        /** @param {readonly any[]} buffers */
-        streamTargets(buffers){
-            buffers.some(Boolean) && cannot('vertices streamed out');
-        },
+        streamTargets: (/** @type {readonly any[]} */ buffers)=>
+            buffers.some(Boolean) && cannot('vertices streamed out'),
         streamStatistics: ()=>null,
         /** @param {any} _ @param {any} asked */
         draw(_, asked){
             figures.draws++;
             if (asked.indirect)
             {
-                cannot('a draw whose counts a buffer has');
+                return void cannot('a draw whose counts a buffer has');
             }
             const { instanceCount: instances = 1, startInstance = 0 } = asked;
             asked.indexCount === undefined ? record('DrawInstanced', asked.vertexCount, instances,
@@ -411,7 +412,7 @@ export function createLive(module, options, eleven){
         dispose: ()=>void drawing.gone().then(drawing.close),
     };
 
-    return { renderer, state: stateOf(drawing, record),
+    return { renderer, state: stateOf(drawing, record, cannot),
         /** A view, a shader, a layout or a state, as the device made it. @param {any} object
          * @param {any} [what]  a shader's program, or the flag a view is bound by */
         made(object, what){
@@ -488,8 +489,9 @@ function viewMade(view, bind, made){
  *
  * @param {ReturnType<typeof createDrawing>} drawing
  * @param {(name: string, ...words: number[]) => void} record
+ * @param {(what: string) => any} cannot
  */
-function stateOf(drawing, record){
+function stateOf(drawing, record, cannot){
     /** @param {string} name */
     const one = name=>(/** @type {any} */ object)=>record(name, numberOf(object));
     /** @param {string} name */
@@ -525,10 +527,8 @@ function stateOf(drawing, record){
             ...stage('HS'), ...stage('DS'), ...stage('CS'),
             CSSetUnorderedAccessViews: nothing,
             SOSetTargets: nothing,
-            /** @param {any} predicate */
-            SetPredication(predicate){
-                predicate && cannot('a draw that hangs on a predicate');
-            },
+            SetPredication: (/** @type {any} */ predicate)=>
+                predicate && cannot('a draw that hangs on a predicate'),
             IASetInputLayout: one('IASetInputLayout'),
             /** @param {number} start @param {readonly any[]} buffers
              * @param {ArrayLike<number>} strides @param {ArrayLike<number>} offsets */

@@ -123,6 +123,8 @@ class KeptRecord extends GuestSpan {
         this.code = 0;
         /** @type {((range: any) => void) | null} */
         this.drop = null;
+        /** Its place among those the played side holds (`retainIndices`). */
+        this.spot = 0;
         /** Undefined until the first look, null where the side has none. */
         /** @type {RangeWatch | number | null | undefined} */
         this.watch = undefined;
@@ -219,7 +221,7 @@ export function createKeptRanges(guest, take, watchWrites = null){
                 }
                 const added = spareWatched.pop() ?? /** @type {KeptRange} */ ({ code: 0,
                     address: 0, length: 0, watch: null, from: 0, drop: null, bytes: null,
-                    at: 0 });
+                    at: 0, spot: 0 });
                 added.code = code;
                 added.address = address;
                 added.length = length;

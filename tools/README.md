@@ -1789,6 +1789,23 @@ Rust, 2000 DXT1 of 256, 1 a level: 87.4 MB unlocked, worker 721 ms of 1086; 1800
 
 From `node tools/bench/d3d9-level-load.mjs --textures 2000 --size 256, without and with --rust, on a752726 with the lends' lookup by address as of this change, node 24.24.0 on a 4-core Linux VM shared with a test run, 2026-12-31`. The worker's time is what the program's thread waits out while a level loads. It is to grow with the bytes: before the textures were found by address the second line took 101978 ms, as each of 18000 ranges looked at every level of every texture. The renderer in JavaScript sends BC blocks through a staging buffer, so its texture writes read 0. The fake GPU takes no time of its own, and a driver's is not in it.
 
+### What does a frame of thousands of Direct3D 11 draws cost the graphics worker by a game's whole way, by the JavaScript and by the core in Rust?
+
+[`bench/d3d11-frame.mjs`](bench/d3d11-frame.mjs): `node tools/bench/d3d11-frame.mjs [--draws 2000] [--runs 3] [--seconds 6] [--settle 12] [--bits 32|64] [--sites 0]`
+
+```
+2000 draws a frame, 32 bits, 3 windows of 6 s after 15 s; node 24.24.0
+JavaScript: 17.21, 14.57, 14.89 ms a frame; renderer 70.3%, recording 17.3%, engine, other 7.0%, cache 4.8%, built in 0.3%, garbage 0.2%, fake GPU 0.1%
+Rust: 7.10, 7.04, 7.48 ms a frame; recording 23.6%, core 20.9%, cache 14.4%, renderer 13.5%, engine, other 11.6%, its player 9.1%, built in 6.3%, garbage 0.6%, fake GPU 0.1%
+Rust: 5.95, 5.77, 5.46 ms a frame; core 22.4%, recording 22.1%, cache 15.9%, renderer 13.9%, its player 10.1%, engine, other 9.8%, built in 5.2%, garbage 0.5%, fake GPU 0.1%
+JavaScript: 16.77, 14.20, 15.40 ms a frame; renderer 70.7%, recording 16.2%, engine, other 7.5%, cache 5.0%, built in 0.5%, garbage 0.0%
+JavaScript: 18.28, 14.73, 12.64 ms a frame; renderer 66.8%, recording 16.7%, engine, other 10.9%, cache 5.0%, built in 0.4%, garbage 0.3%, fake GPU 0.1%
+Rust: 6.32, 6.11, 6.47 ms a frame; recording 24.3%, core 21.4%, cache 14.3%, renderer 13.2%, engine, other 11.1%, its player 9.5%, built in 5.3%, garbage 0.7%, fake GPU 0.1%
+median: JavaScript 14.89 ms, Rust 6.32 ms a frame, 7.45 and 3.16 us a draw
+```
+
+From `node tools/bench/d3d11-frame.mjs --runs 3 --seconds 6 --settle 15 on 1d828fe0 with this tool, node 24.24.0 on a 4-core Linux VM with nothing else running, 2027-01-01`. A line a run: the processor time of the worker's thread a frame, in three windows, then where a fourth went by V8's profiler. The program runs under the engine, so the ring, the recording and the run's memory are a game's; the fake GPU keeps nothing and takes next to no time, and a driver's is not in it. It fails where another renderer draws than the one asked for. Every draw here maps and updates a constant buffer and makes no object: what a game's own frame costs is the stand's to say. --sites n names the costliest functions.
+
 ### What do a translator's first thousand regions take, and the same once its own JavaScript is warm, in V8 and in Safari's engine?
 
 [`bench/translator-ramp.mjs`](bench/translator-ramp.mjs): `node tools/bench/translator-ramp.mjs [--runs 10] [--engines node,bun] [--json] [--regions FILE]`
@@ -2294,6 +2311,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/known-differences.mjs`](lib/known-differences.mjs) - Which scenes the Rust and the JavaScript Direct3D 9 are known to draw apart, on which adapter and by how much, so that `d3d9-compare.mjs` fails on any other
 - [`lib/draw-repeats.mjs`](lib/draw-repeats.mjs) - How much of a frame's drawing says again what the draw before it said, or the frame before: what joining draws or a recorded bundle could save, counted at the browser's own calls on any build (`/draws?seconds=10` of `game.mjs --control PORT`)
 - [`lib/threads-stand.mjs`](lib/threads-stand.mjs) - Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)
+- [`lib/fault-report.mjs`](lib/fault-report.mjs) - Who holds the memory a program goes wrong over, at the moment it does: every pointer to it in all of the program's memory, by the kind of place each is in, the managed array that held a bad one, and where each thread stands; or stop it at an address where a value is out of its bounds (`game.mjs --fault-report JSON`, off unless asked for)
 - [`lib/run-opening.mjs`](lib/run-opening.mjs) - When did a program finish loading and begin to play, by general signs, and how many frames a second came after? In the reports of `game.mjs` and `webkit.mjs`, whose averages leave the load out
 - [`lib/webkit-threads.mjs`](lib/webkit-threads.mjs) - Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)
 - [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines
