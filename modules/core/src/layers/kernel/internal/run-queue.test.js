@@ -7,9 +7,9 @@
 /**
  * The gate of the run queue: whole schedulers over the queue that is kept and over the one that
  * walks every thread (`run-queue.before.fixture.js`), run on the same seeded programs, choose
- * the same threads, on the same executors, and report the same. So do they over the queue in Rust
- * with its choice and its slices (`sched-rust/lib.rs`), in a memory of either width. And a turn's cost: what it
- * reads does not grow with the threads a program has made.
+ * the same threads, on the same executors, and report the same. So do they over the queue in
+ * Rust with its choice and its slices (`sched-rust/lib.rs`), in a memory of either width. And a
+ * turn's cost: what it reads does not grow with the threads a program has made.
  */
 
 import { after, test } from 'node:test';

@@ -84,13 +84,9 @@ export function createSliceAccount({ queue, choice, numbers, columns, quantum, s
         /** Whether the soonest deadline is far enough for a turn longer than others'. */
         isClear: ()=>of[CLEAR] > SOLO_CLEAR_MS,
         /**
-         * A thread nobody else is ready beside has nobody to be fair to: its turn is longer, as
-         * the turn itself was a quarter of the time of a workload whose quantum is 30 us. Among
-         * ready threads a turn is a quantum, or as many instructions as `turnMs` takes at the
-         * thread's rate when that is more: threads taking turns lost a fifth to turning. Not with
-         * a deadline within a few such turns, nor with other executors' threads running whose
-         * calls are answered only between turns.
-         *
+         * A thread alone has nobody to be fair to, and a turn itself costs: its slice is longer.
+         * Among ready ones it is a quantum, or `turnMs` at its rate where that is more and no
+         * deadline is near nor another executor's call waiting for its end.
          * @param {any} thread @param {boolean} solo  nobody is ready beside it
          * @param {boolean} others  other executors' threads do not wait for its end
          * @returns {number} the instructions its slice is given
