@@ -160,10 +160,7 @@ impl Executable {
             let one = &self.linked.samplers[k];
             let texture = &one.texture;
             let flat = matches!(texture.dim, Dim::D2 | Dim::Rect) && !texture.array;
-            let known = texture.dim != Dim::Buffer
-                && !(texture.array && texture.dim == Dim::D1)
-                && (flat || !texture.shadow);
-            if !known {
+            if texture.shadow && !flat {
                 let name = &self.linked.uniforms[one.uniform].base;
                 let ty = Type::Sampler(*texture);
                 return Err(format!("'{name}' is a {ty}, whose textures are not drawn"));
