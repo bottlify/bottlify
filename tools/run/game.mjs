@@ -92,9 +92,9 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
-    describeLinks, describeCodeRoom, describeRounds, describeMade, describeModuleFlow,
-    describeModuleLives,
-    describePageFile, describeRegionPace,
+    describeLinks, describeCodeRoom, describeKnownCode, describeBrief, describeMetCode,
+    describeRounds, describeMade, describeTinyFloats,
+    describeModuleFlow, describeModuleLives, describePageFile, describeRegionPace,
     describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
     describeGuestHeld, describeRunPlaces,
@@ -1179,6 +1179,10 @@ function describeCork(cork, say){
     say(`    ${describeModuleFlow(cork)}`);
     say(`    ${describeCodeRoom(cork)}`);
     say(`    ${describeRounds(cork)}`);
+    say(`    ${describeTinyFloats(cork)}`);
+    say(`    ${describeKnownCode(cork)}`);
+    describeMetCode(cork).forEach(line=>say(`    ${line}`));
+    cork.emitterChecked && say(`    both emitters: ${JSON.stringify(cork.emitterChecked)}`);
     describeRegionPace(cork).forEach(line=>say(`    ${line}`));
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
@@ -1598,6 +1602,8 @@ function describe(result, context, calls, symbols){
         for (const one of executors.remotes ?? [])
         {
             const spent = one.spent;
+            // What it said unasked: one at work for seconds answers no report.
+            describeBrief(one).forEach(line=>say(`    ${line}`));
             if (!spent || one.retired === null)
             {
                 say(`    e${one.index}: ${one.answer ?? 'not answered yet'}`);
@@ -1909,6 +1915,7 @@ function describe(result, context, calls, symbols){
                 + ` for ${unlent ?? 'not measured'} bytes that could not be lent,`
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
             say(`      fenced for: ${graphics.fencedForWorker ?? 'not measured'}`);
+            say(`      the ring's walk: ${graphics.ringWalk ?? 'not measured'}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
                 + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms, the longest`

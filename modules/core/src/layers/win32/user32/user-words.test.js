@@ -5,15 +5,16 @@
  */
 
 /**
- * user32's words switched off, as they are unless a run asks for them: no word is
- * placed or written in the guest's memory, nobody is asked to tell of a change, and
- * each call is bound as the host's alone.
+ * Which of user32's calls are answered from words in the guest: three of them unless a run says
+ * otherwise. Switched off, no word is placed or written in the guest's memory, nobody is asked to
+ * tell of a change, and each call is bound as the host's alone.
  */
 
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
+import { TEB } from '../kernel32/teb.js';
 import { createUserWords } from './user-words.js';
 
 const NAMES = /** @type {const} */ (['GetCursorPos', 'ShowCursor', 'GetForegroundWindow',
@@ -48,23 +49,27 @@ function told(userWords){
     words.stirred(null);
     const counts = [words.addToShowCount(-1), words.addToShowCount(-1), words.showCount()];
     words.threadEnded(thread);
-    return { asked, bound, entry, counts, written: bytes.filter(byte=>byte !== 0xa5).length };
+    const queue = new DataView(bytes.buffer).getUint32(0x3000 + TEB.WIN32_CLIENT_INFO, true);
+    return { asked, bound, entry, counts, queue,
+        written: bytes.filter(byte=>byte !== 0xa5).length };
 }
 
 test('with the words off nothing of theirs is in the guest and each call is the host\'s', ()=>{
-    for (const off of [undefined, false])
-    {
-        const { asked, bound, entry, counts, written } = told(off);
-        assert.equal(written, 0, 'no byte of the guest\'s memory written');
-        assert.deepEqual(asked, [], 'no room taken, nobody asked to tell of anything');
-        bound.forEach((one, at)=>assert.equal(one, entry, `${NAMES[at]}: the entry as it was`));
-        assert.deepEqual(counts, [-1, -2, -2], 'the count kept all the same');
-    }
+    const { asked, bound, entry, counts, written } = told(false);
+    assert.equal(written, 0, 'no byte of the guest\'s memory written');
+    assert.deepEqual(asked, [], 'no room taken, nobody asked to tell of anything');
+    bound.forEach((one, at)=>assert.equal(one, entry, `${NAMES[at]}: the entry as it was`));
+    assert.deepEqual(counts, [-1, -2, -2], 'the count kept all the same');
 });
 
 test('with them on, or one of them, those asked for are in the guest and no other', ()=>{
     const all = told(true);
     assert.ok(all.written > 0 && all.bound.every(({ guest })=>guest !== undefined));
+    const given = told(undefined);
+    assert.deepEqual(given.bound.map(({ guest })=>guest !== undefined),
+        [true, true, true, false], 'and with nothing said');
+    assert.equal(given.queue, 0xa5a5a5a5, 'a queue nobody asks of in the guest is not told of');
+    assert.notEqual(all.queue, given.queue);
     const one = told(['ShowCursor']);
     assert.deepEqual(one.bound.map(({ guest })=>guest !== undefined),
         [false, true, false, false]);

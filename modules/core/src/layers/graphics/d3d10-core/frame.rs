@@ -5,10 +5,14 @@
  */
 
 //! The frame being put together: its commands, the pass open in it, the clears that wait for one,
-//! and the bytes its draws read. Nothing of it reaches the GPU before `run`.
+//! and the bytes its draws read; and those before it that are whole and wait, for a pipeline or for
+//! bytes on their way back. Nothing of one reaches the GPU before `run`, and each goes in its turn.
 use crate::objects::{Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
 use crate::said::Said;
+use crate::staged::Lines;
 use crate::table::*;
+use crate::texels::Made;
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 const COPY_SRC: u32 = 4;
@@ -114,27 +118,49 @@ struct Spare {
     frame: u32,
 }
 
+/// Bytes of the program's memory that are not there yet, and where among the staged ones they go:
+/// rows `apart`, of texels kept so.
+struct Fill {
+    from: Lines,
+    made: Made,
+    at: usize,
+    apart: usize,
+}
+
+/// What a frame is once it is whole. One that has gone is filled again, and so makes nothing.
 #[derive(Default)]
-pub struct Frame {
-    /// From one: zero is a frame that never was.
-    pub number: u32,
-    pub numbers: Numbers,
+struct Whole {
+    number: u32,
     commands: Commands,
     marks: Vec<Mark>,
-    open: Option<Open>,
-    told: Told,
-    /// Copies out of what the pass draws into, made as it ends.
-    owed: Vec<(Place, Place, Size)>,
-    clears: Vec<Clear>,
     pages: Vec<Page>,
     page: usize,
     /// Bytes that are to follow a draw, and the buffer they go through.
     staged: Vec<u8>,
     staging: (Number, u32),
+    fills: Vec<Fill>,
+    leaving: Vec<(Kind, Number)>,
+    /// The texture to be seen of it, or none.
+    show: Number,
+}
+
+#[derive(Default)]
+pub struct Frame {
+    /// From one: zero is a frame that never was.
+    pub number: u32,
+    pub numbers: Numbers,
+    now: Whole,
+    /// Those that wait, the first first, and those to be filled again.
+    line: VecDeque<Whole>,
+    gone: Vec<Whole>,
+    open: Option<Open>,
+    told: Told,
+    /// Copies out of what the pass draws into, made as it ends.
+    owed: Vec<(Place, Place, Size)>,
+    clears: Vec<Clear>,
     spares: Vec<Spare>,
     /// Zeros a slot with nothing bound is read from, and how many.
     zeros: (Number, u32),
-    leaving: Vec<(Kind, Number)>,
 }
 
 impl Frame {
@@ -142,20 +168,52 @@ impl Frame {
         Self { number: 1, ..Self::default() }
     }
 
+    // Those that wait.
+
+    /// The first frame that has not gone.
+    pub fn first(&self) -> u32 {
+        self.line.front().map_or(self.number, |one| one.number)
+    }
+    /// Whether what a frame touched is in use yet: by that one, or by another that has not gone.
+    pub fn holds(&self, touched: u32) -> bool {
+        touched >= self.first()
+    }
+    pub fn waits(&self) -> bool {
+        !self.line.is_empty()
+    }
+    /// The first that reads bytes on their way back to the program.
+    pub fn first_to_read(&self) -> Option<u32> {
+        self.line.iter().find(|one| !one.fills.is_empty()).map(|one| one.number)
+    }
+    /// The frame is whole: what comes is of the next.
+    pub fn stand(&mut self, show: Number) {
+        let next = self.gone.pop().unwrap_or_default();
+        let mut whole = core::mem::replace(&mut self.now, next);
+        (whole.number, whole.show) = (self.number, show);
+        self.line.push_back(whole);
+        self.number += 1;
+    }
+    /// Whether the first has what it waits for: its pipelines, none `asked` for, and what it reads,
+    /// with nothing `coming` for a frame before it.
+    pub fn ready(&self, asked: impl Fn(Number) -> bool, coming: impl Fn(u32) -> bool) -> bool {
+        self.line.front().is_some_and(|one| !one.marks.iter().any(|mark| asked(mark.pipeline))
+            && (one.fills.is_empty() || !coming(one.number)))
+    }
+
     // What its draws read.
 
     /// `bytes` among the frame's uniforms, and zeros to as many as `declared`: the page, and where.
     pub fn lay(&mut self, bytes: &[u8], declared: usize) -> (Number, u32) {
         let fits = |page: &Page| page.bytes.len().next_multiple_of(ALIGNED) + declared <= PAGE;
-        while self.pages.get(self.page).is_some_and(|page| !fits(page)) {
-            self.page += 1;
+        while self.now.pages.get(self.now.page).is_some_and(|page| !fits(page)) {
+            self.now.page += 1;
         }
-        if self.page == self.pages.len() {
+        if self.now.page == self.now.pages.len() {
             let words = Words::buffer(PAGE as u32, UNIFORM | COPY_DST);
             let number = self.numbers.make(Kind::Buffer, &words);
-            self.pages.push(Page { number, bytes: Vec::with_capacity(PAGE) });
+            self.now.pages.push(Page { number, bytes: Vec::with_capacity(PAGE) });
         }
-        let page = &mut self.pages[self.page];
+        let page = &mut self.now.pages[self.now.page];
         let at = page.bytes.len().next_multiple_of(ALIGNED);
         page.bytes.resize(at, 0);
         page.bytes.extend_from_slice(&bytes[..bytes.len().min(declared)]);
@@ -165,7 +223,8 @@ impl Frame {
 
     /// A buffer of `room` bytes, which holds anything.
     pub fn buffer(&mut self, room: u32) -> Number {
-        let rested = |one: &Spare| one.room == room && one.frame != self.number;
+        let first = self.first();
+        let rested = |one: &Spare| one.room == room && one.frame < first;
         if let Some(at) = self.spares.iter().position(rested) {
             return self.spares.swap_remove(at).number;
         }
@@ -200,18 +259,23 @@ impl Frame {
     }
     /// An object no draw to come names.
     pub fn leave(&mut self, kind: Kind, number: Number) {
-        self.leaving.push((kind, number));
+        self.now.leaving.push((kind, number));
     }
 
     /// One buffer's bytes into another, after what was drawn.
     pub fn copy_part(&mut self, from: (Number, u32), to: (Number, u32), bytes: u32) {
         self.close();
-        self.commands.copy_buffer(from, to, bytes);
+        self.now.commands.copy_buffer(from, to, bytes);
     }
     /// A part of a texture into another's, after what was drawn.
     pub fn copy_image(&mut self, from: &Place, to: &Place, size: Size) {
         self.close();
-        self.commands.image_to_image(from, to, size);
+        self.now.commands.image_to_image(from, to, size);
+    }
+    /// A part of a texture into a buffer, after what was drawn.
+    pub fn read_image(&mut self, from: &Place, buffer: Number, rows: &Rows, size: Size) {
+        self.close();
+        self.now.commands.image_to_buffer(from, buffer, rows, size);
     }
     /// The same of texels a GPU does not copy as each other: as bytes, by way of a buffer.
     /// `line`: the bytes of a row, and how many rows; `sizes`: what they are on either side.
@@ -221,8 +285,8 @@ impl Frame {
         let rows = Rows { offset: 0, bytes, rows: line.1 };
         let room = (bytes * line.1 * sizes[0][2]).next_power_of_two();
         let buffer = self.buffer(room);
-        self.commands.image_to_buffer(from, buffer, &rows, sizes[0]);
-        self.commands.buffer_to_image(buffer, &rows, to, sizes[1]);
+        self.now.commands.image_to_buffer(from, buffer, &rows, sizes[0]);
+        self.now.commands.buffer_to_image(buffer, &rows, to, sizes[1]);
         self.rest(buffer, room);
     }
     /// A part of what the pass open draws into, copied as it ends.
@@ -238,17 +302,42 @@ impl Frame {
     /// The counts of a set into a buffer.
     pub fn resolve_counts(&mut self, set: Number, count: u32, to: (Number, u32)) {
         self.close();
-        self.commands.resolve_counts(set, 0, count, to);
+        self.now.commands.resolve_counts(set, 0, count, to);
     }
     /// Bytes into a buffer, after what was drawn. Whole words of them, at a whole word.
     pub fn write_after(&mut self, to: Number, offset: u32, bytes: &[u8]) {
         self.close();
-        if self.staging.0 == NONE {
-            self.staging.0 = self.numbers.take();
+        if self.now.staging.0 == NONE {
+            self.now.staging.0 = self.numbers.take();
         }
-        let at = self.staged.len() as u32;
-        self.staged.extend_from_slice(bytes);
-        self.commands.copy_buffer((self.staging.0, at), (to, offset), bytes.len() as u32);
+        let at = self.now.staged.len() as u32;
+        self.now.staged.extend_from_slice(bytes);
+        self.now.commands.copy_buffer((self.now.staging.0, at), (to, offset), bytes.len() as u32);
+    }
+
+    /// Room among the staged bytes for what is not there yet, its rows so far apart: where.
+    fn room_for(&mut self, from: Lines, made: Made, apart: usize) -> u32 {
+        self.close();
+        if self.now.staging.0 == NONE {
+            self.now.staging.0 = self.numbers.take();
+        }
+        let at = self.now.staged.len().next_multiple_of(16);
+        self.now.staged.resize(at + apart * (from.rows * from.slices) as usize, 0);
+        self.now.fills.push(Fill { from, made, at, apart });
+        at as u32
+    }
+    /// Bytes on their way back to the program into a buffer, once they are there.
+    pub fn fill_buffer(&mut self, from: Lines, to: Number, offset: u32) {
+        let bytes = (from.bytes() as u32).next_multiple_of(4);
+        let at = self.room_for(from, Made::AsTheyAre, bytes as usize);
+        self.now.commands.copy_buffer((self.now.staging.0, at), (to, offset), bytes);
+    }
+    /// The same of texels into a part of a texture, each row of `row` bytes there.
+    pub fn fill_image(&mut self, from: Lines, made: Made, row: u32, to: &Place, size: Size) {
+        let apart = (row as usize).next_multiple_of(ALIGNED);
+        let at = self.room_for(from, made, apart);
+        let rows = Rows { offset: at, bytes: apart as u32, rows: from.rows };
+        self.now.commands.buffer_to_image(self.now.staging.0, &rows, to, size);
     }
 
     /// Texels into a part of a texture, after what was drawn: rows a pitch apart.
@@ -256,23 +345,23 @@ impl Frame {
         texels: &[u8])
     {
         self.close();
-        if self.staging.0 == NONE {
-            self.staging.0 = self.numbers.take();
+        if self.now.staging.0 == NONE {
+            self.now.staging.0 = self.numbers.take();
         }
         let (bytes, edge) = block;
         let row = (size[0] / edge * bytes) as usize;
         let lines = (size[1] / edge) as usize;
         // A copy's rows are so far apart, and begin where a block may.
         let apart = row.next_multiple_of(ALIGNED);
-        self.staged.resize(self.staged.len().next_multiple_of(16), 0);
-        let offset = self.staged.len() as u32;
+        self.now.staged.resize(self.now.staged.len().next_multiple_of(16), 0);
+        let offset = self.now.staged.len() as u32;
         for line in 0..lines {
-            let at = self.staged.len();
-            self.staged.extend_from_slice(&texels[line * rows.bytes as usize..][..row]);
-            self.staged.resize(at + apart, 0);
+            let at = self.now.staged.len();
+            self.now.staged.extend_from_slice(&texels[line * rows.bytes as usize..][..row]);
+            self.now.staged.resize(at + apart, 0);
         }
         let rows = Rows { offset, bytes: apart as u32, rows: lines as u32 };
-        self.commands.buffer_to_image(self.staging.0, &rows, to, size);
+        self.now.commands.buffer_to_image(self.now.staging.0, &rows, to, size);
     }
 
     // Its passes.
@@ -331,10 +420,10 @@ impl Frame {
 
     pub fn close(&mut self) {
         if self.open.take().is_some() {
-            self.commands.end();
+            self.now.commands.end();
         }
         for (from, to, size) in self.owed.drain(..) {
-            self.commands.image_to_image(&from, &to, size);
+            self.now.commands.image_to_image(&from, &to, size);
         }
     }
 
@@ -384,7 +473,7 @@ impl Frame {
             });
         }
         let image = depth.map(|target| self.depth_image(target, said));
-        self.commands.pass(&images[..colours.len()], image.as_ref(), counts);
+        self.now.commands.pass(&images[..colours.len()], image.as_ref(), counts);
         self.told.clear();
         self.open = Some(Open { colours: keys, slots: colours.len(), depth: over,
             counts });
@@ -417,9 +506,9 @@ impl Frame {
 
     /// Words of a draw that are left out where its pipeline is refused.
     fn of_pipeline(&mut self, pipeline: Number, write: impl FnOnce(&mut Commands)) {
-        let from = self.commands.0 .0.len();
-        write(&mut self.commands);
-        self.marks.push(Mark { pipeline, from, to: self.commands.0 .0.len() });
+        let from = self.now.commands.0 .0.len();
+        write(&mut self.now.commands);
+        self.now.marks.push(Mark { pipeline, from, to: self.now.commands.0 .0.len() });
     }
     pub fn pipeline(&mut self, pipeline: Number) {
         if core::mem::replace(&mut self.told.pipeline, pipeline) != pipeline {
@@ -432,40 +521,40 @@ impl Frame {
             told.0 = group;
             told.1.clear();
             told.1.extend_from_slice(offsets);
-            self.commands.group(slot as u32, group, offsets);
+            self.now.commands.group(slot as u32, group, offsets);
         }
     }
     pub fn vertices(&mut self, slot: usize, buffer: Number, offset: u32, bytes: u32) {
         if core::mem::replace(&mut self.told.vertices[slot], (buffer, offset)) != (buffer, offset) {
-            self.commands.vertices(slot as u32, buffer, offset, bytes);
+            self.now.commands.vertices(slot as u32, buffer, offset, bytes);
         }
     }
     pub fn indices(&mut self, buffer: Number, format: IndexFormat, offset: u32, bytes: u32) {
         let of = Some((buffer, format, offset));
         if core::mem::replace(&mut self.told.indices, of) != of {
-            self.commands.indices(buffer, format, offset, bytes);
+            self.now.commands.indices(buffer, format, offset, bytes);
         }
     }
     pub fn viewport(&mut self, viewport: &[f32; 6]) {
         let bits = Some(viewport.map(f32::to_bits));
         if core::mem::replace(&mut self.told.viewport, bits) != bits {
-            self.commands.viewport(viewport);
+            self.now.commands.viewport(viewport);
         }
     }
     pub fn scissor(&mut self, rectangle: &[u32; 4]) {
         if self.told.scissor.replace(*rectangle) != Some(*rectangle) {
-            self.commands.scissor(rectangle);
+            self.now.commands.scissor(rectangle);
         }
     }
     pub fn stencil(&mut self, reference: u32) {
         if core::mem::replace(&mut self.told.stencil, reference) != reference {
-            self.commands.stencil(reference);
+            self.now.commands.stencil(reference);
         }
     }
     pub fn blend(&mut self, constant: &[f32; 4]) {
         let bits = constant.map(f32::to_bits);
         if core::mem::replace(&mut self.told.blend, bits) != bits {
-            self.commands.blend(constant);
+            self.now.commands.blend(constant);
         }
     }
     pub fn draw(&mut self, pipeline: Number, draw: impl FnOnce(&mut Commands)) {
@@ -485,34 +574,53 @@ impl Frame {
         self.close();
     }
 
-    /// Everything to the GPU, but what is drawn by a pipeline `refused`. Answers the objects let go
-    /// of, which a group may still name.
-    pub fn run(&mut self, refused: impl Fn(Number) -> bool) -> Vec<Number> {
-        for mark in self.marks.drain(..).rev().filter(|mark| refused(mark.pipeline)) {
-            self.commands.0 .0.drain(mark.from..mark.to);
+    /// The first that waits to the GPU, but what is drawn by a pipeline `refused`. Answers its
+    /// number, what is to be seen of it, and the objects let go of, which a group may still name.
+    pub fn run(&mut self, refused: impl Fn(Number) -> bool) -> Option<(u32, Number, Vec<Number>)> {
+        let mut one = self.line.pop_front()?;
+        for mark in one.marks.drain(..).rev().filter(|mark| refused(mark.pipeline)) {
+            one.commands.0 .0.drain(mark.from..mark.to);
         }
-        for page in self.pages.iter_mut().filter(|page| !page.bytes.is_empty()) {
+        for page in one.pages.iter_mut().filter(|page| !page.bytes.is_empty()) {
             write_buffer(page.number, 0, &page.bytes);
             page.bytes.clear();
         }
-        self.page = 0;
-        if !self.staged.is_empty() {
-            self.send_staged();
+        one.page = 0;
+        one.fill();
+        if !one.staged.is_empty() {
+            one.send_staged();
         }
-        self.commands.run();
-        let now = self.number;
+        one.commands.run();
+        let first = self.first();
         for at in (0..self.spares.len()).rev() {
-            if now - self.spares[at].frame > RESTS {
+            let rested = self.spares[at].frame;
+            if rested < first && self.number - rested > RESTS {
                 let spare = self.spares.swap_remove(at);
-                self.leaving.push((Kind::Buffer, spare.number));
+                one.leaving.push((Kind::Buffer, spare.number));
             }
         }
-        self.number += 1;
-        let gone = self.leaving.iter().map(|one| one.1).collect();
-        for (kind, number) in self.leaving.drain(..) {
+        let gone = one.leaving.iter().map(|one| one.1).collect();
+        for (kind, number) in one.leaving.drain(..) {
             self.numbers.let_go(kind, number);
         }
-        gone
+        let said = (one.number, one.show, gone);
+        self.gone.push(one);
+        Some(said)
+    }
+}
+
+impl Whole {
+    /// What was on its way is there, and goes where its copies read it.
+    fn fill(&mut self) {
+        let mut row = Vec::new();
+        for Fill { from, made, at, apart } in self.fills.drain(..) {
+            let all = from.read();
+            for (line, texels) in all.chunks(from.row as usize).enumerate() {
+                row.clear();
+                made.keep(texels, &mut row);
+                self.staged[at + line * apart..][..row.len()].copy_from_slice(&row);
+            }
+        }
     }
     fn send_staged(&mut self) {
         let (number, room) = self.staging;

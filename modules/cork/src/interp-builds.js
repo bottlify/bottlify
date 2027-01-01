@@ -22,7 +22,7 @@ export const BUILDS = {
 };
 
 /** The instructions an instance keeps read, a power of two of them, and the most one takes. */
-const RECORDS = 1 << 14;
+const RECORDS = 1 << 16;
 const RECORD_BYTES = 48;
 /** And of where in them an address's is: a word for each of twice as many addresses. */
 const PLACE_BYTES = 4;
@@ -31,7 +31,7 @@ const DATA_BYTES = 32 << 10;
 const STACK_BYTES = 16 << 10;
 
 /** Bytes an instance keeps in the tier's area, past the counts. */
-export const OWN_BYTES = (RECORDS + 1) * RECORD_BYTES + RECORDS * PLACE_BYTES + DATA_BYTES
+export const OWN_BYTES = (RECORDS + 2) * RECORD_BYTES + RECORDS * PLACE_BYTES + DATA_BYTES
     + STACK_BYTES + 64;
 
 /**

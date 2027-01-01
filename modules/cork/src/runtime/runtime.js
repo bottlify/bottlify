@@ -40,6 +40,8 @@ import { baseState, join } from './state.js';
 import { seedRecords } from './cache.js';
 import { createDiagnostics } from './diagnostics.js';
 import { createEntered } from './entered.js';
+import { countMetCode } from './met-code.js';
+import { createKnownCode } from './known-code.js';
 import { createMadeLog } from './made-log.js';
 import { createVariants } from './variants.js';
 import { COUNT } from './met-rows.js';
@@ -196,7 +198,7 @@ export function createRuntimeBy(emitter, env){
     } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
-        takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits,
+        takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits, codeWaitsAt, switchesTaken,
         noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
@@ -205,6 +207,8 @@ export function createRuntimeBy(emitter, env){
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt, env.onPublished));
     join(rt, createRelink(rt));
+    const knownCode = createKnownCode(rt);
+    join(rt, { knownCode, metCode: null });
     for (let n = 0; n < settings.translators; n++)
     {
         openTranslator();
@@ -451,17 +455,7 @@ export function createRuntimeBy(emitter, env){
             view().getUint8(layout.x87Top)) >= 0 ? 'budget' : left;
         exits[kind]++;
         endedIn = null;
-        if (kind === 'budget')
-        {
-            const ended = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
-                view().getUint8(layout.x87Top)));
-            if (ended !== undefined)
-            {
-                endedIn = ended;
-                counts.sliceEnds[rt.mapped || (ended.frameFallback ?? 0) & FrameFallback.TABLE
-                    ? 'table' : 'flat']++;
-            }
-        }
+        kind === 'budget' && noteEnded();
         if (leftHeld >= 0 && !moved && retired === 0 && kind === 'untranslated')
         {
             // Nothing run since: the host's own interpreter takes the instruction. By the
@@ -556,6 +550,46 @@ export function createRuntimeBy(emitter, env){
         exit.vector = code >>> 8;
         return exit;
     };
+    /** Where a table's rows lie, for the rounds: a page of an array of its own is not theirs.
+     * @param {Int32Array} words @param {number} at @param {import('./met-rows.js').MetRows} rows */
+    const placeRows = (words, at, { table: { pages: of } })=>{
+        for (let k = 0; k < 2; k++)
+        {
+            words[at + k] = of.length > k && !(of[k].buffer instanceof ArrayBuffer)
+                ? of[k].byteOffset : 0;
+        }
+    };
+    /** The region a slice's budget ended in: for who times slices (`notePace`), and counted. */
+    const noteEnded = ()=>{
+        endedIn = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
+            view().getUint8(layout.x87Top))) ?? null;
+        if (endedIn !== null)
+        {
+            counts.sliceEnds[rt.mapped || (endedIn.frameFallback ?? 0) & FrameFallback.TABLE
+                ? 'table' : 'flat']++;
+        }
+    };
+    /** Rounds ended, whoever called for them. */
+    const roundsOver = ()=>{
+        missedBy = /** @type {NonNullable<typeof turns>} */ (turns).words[Rounds.MARK];
+        endedIn = null;
+    };
+    /** What the rounds answered in wasm, counted with the other exits: before these are read. */
+    const foldExits = ()=>{
+        const words = turns?.words;
+        if (words === undefined)
+        {
+            return;
+        }
+        exits.untranslated += words[Rounds.BARE] >>> 0;
+        untranslatedBy.bare += words[Rounds.BARE] >>> 0;
+        exits.budget += words[Rounds.SPENT] >>> 0;
+        exits.interpreted += words[Rounds.WENT] >>> 0;
+        words[Rounds.WENT] = 0;
+        words[Rounds.BARE] = 0;
+        words[Rounds.SPENT] = 0;
+    };
+    join(rt, { foldExits });
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
         pages,
@@ -594,6 +628,7 @@ export function createRuntimeBy(emitter, env){
                 profileResetAt = null;
                 resetBlockCounts(view(), layout);
                 // The exits are counted over the same window as the blocks.
+                foldExits();
                 for (const name of /** @type {(keyof typeof exits)[]} */ (Object.keys(exits)))
                 {
                     exits[name] = 0;
@@ -632,34 +667,44 @@ export function createRuntimeBy(emitter, env){
                 leftHeld);
         },
         /**
-         * Rounds of a slice made in wasm (`run_slice.rs`), null where they are not: a `Round`, and
-         * what they told in `roundWords`.
-         *
-         * @param {number} left  of the slice's budget @param {boolean} jumped
-         * @param {number} work  the work word as the slice last read it
-         * @param {boolean} stacks  esp is to lie on its thread's stack
-         * @param {number} until  how much may be interpreted @param {number} most  stretches of it
-         */
-        rounds(left, jumped, work, stacks, until, most){
+         * What the next rounds made in wasm (`run_slice.rs`) go by. `stacks`: esp is to lie on its
+         * thread's stack; `until`, `most`: how much may be interpreted, and in how many
+         * stretches; `noted`, `due`: something waits to be translated, once so much more is.
+         * @param {boolean} stacks @param {number} until @param {number} most
+         * @param {boolean} noted @param {number} due */
+        readyRounds(stacks, until, most, noted, due){
             const words = /** @type {Int32Array} */ (turns?.words);
             words[Rounds.MAP] = entries.mapAt();
-            words[Rounds.LEFT] = left;
-            words[Rounds.JUMPED] = jumped ? 1 : 0;
             words[Rounds.LOOKED] = 0;
             words[Rounds.STACKS] = stacks ? 1 : 0;
             words[Rounds.TOLD] = heldAt >= 0 ? 1 : 0;
             words[Rounds.UNTIL] = until;
-            words[Rounds.WORK] = work;
             words[Rounds.MARK] = missedBy;
             words[Rounds.STRETCHES] = most;
+            words[Rounds.NOTED] = noted ? 1 : 0;
+            words[Rounds.DUE] = due;
+            words[Rounds.MISSES] = Math.min(settings.missThreshold * rt.heatWanted(), 2 ** 31 - 1);
+            placeRows(words, Rounds.TARGETS, exitTargets);
+            placeRows(words, Rounds.MET, met);
             heldBefore = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
+        },
+        /**
+         * Rounds of a slice made in wasm, null where they are not: a `Round`, and what they told
+         * in `roundWords`. `left`: of the budget; `work`: the work word as last read; `putOff`:
+         * another executor's ask, to the next exit.
+         * @param {number} left @param {boolean} jumped @param {number} work
+         * @param {boolean} putOff */
+        rounds(left, jumped, work, putOff){
+            const words = /** @type {Int32Array} */ (turns?.words);
+            words[Rounds.LEFT] = left;
+            words[Rounds.JUMPED] = jumped ? 1 : 0;
+            words[Rounds.WORK] = work;
+            words[Rounds.PUT_OFF] = putOff ? 1 : 0;
             const waiting = view().getInt32(depthAt, true);
             try
             {
                 const why = /** @type {NonNullable<typeof turns>} */ (turns).rounds();
-                missedBy = words[Rounds.MARK];
-                exits.interpreted += words[Rounds.WENT_ON];
-                endedIn = words[Rounds.WENT_ON] > 0 ? null : endedIn;
+                roundsOver();
                 return why;
             }
             catch (e){
@@ -667,6 +712,17 @@ export function createRuntimeBy(emitter, env){
                 throw e;
             }
         },
+        roundsOver,
+        /** How many calls of translated code wait in wasm, and that put back as an error left them.
+         * @param {number} [waiting] */
+        callsWaiting(waiting){
+            waiting === undefined || view().setInt32(depthAt, waiting, true);
+            return view().getInt32(depthAt, true);
+        },
+        /** What a loop that runs slices itself and the host tell each other, null without one. */
+        sliceWords: ()=>(profiling ? null : turns?.slices ?? null),
+        /** The rounds' region spent the slice's budget. */
+        roundEnded: noteEnded,
         /** What the rounds tell, null where there are none. */
         roundWords: ()=>(profiling ? null : turns?.words ?? null),
         /** The region the rounds stopped at, answered as `run` answers one. */
@@ -870,6 +926,9 @@ export function createRuntimeBy(emitter, env){
             candidates.release();
             met.release();
             exitTargets.release();
+            knownCode.release();
+            rt.metCode?.release();
+            rt.metCode = null;
             rt.facts.release();
             rt.releaseClaims();
             if (workspaceOf !== undefined)
@@ -916,7 +975,7 @@ export function createRuntimeBy(emitter, env){
         takeWrites,
         markWritten,
         takeCodeWrites,
-        codeWaits,
+        codeWaits, codeWaitsAt, switchesTaken,
         /** The table every region is in; null without tail calls. */
         functionTable: ()=>table,
         interpretWith(entry, entered, turnsOf, interrupt, runsFrom){
@@ -941,12 +1000,25 @@ export function createRuntimeBy(emitter, env){
             view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
         noteSlice: stretches?.slice,
+        /** What the next run may translate before it is asked for (`known-code.js`). */
+        knownCode,
+        /** What is interpreted is counted for a report with `interpretedBy` (`met-code.js`). */
+        countInterpreted(configure, tell){
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.interpretedBy !== false)
+            {
+                rt.metCode = countMetCode(rt, settings.interpretedBy, configure, tell);
+            }
+        },
         codeRoom: ()=>settings.codeRoom,
         workMs: ()=>rt.workMs(),
-        slicePaced: ()=>rt.regionPace?.wanted() === true,
+        slicePaced(){
+            rt.metCode?.slice();
+            return rt.regionPace?.wanted() === true;
+        },
         paceOver: ()=>rt.regionPace?.over() ?? null,
         notePace(took, ran, interpreted, crossings, inCall){
             rt.regionPace?.slice(endedIn, took, ran, interpreted, crossings, inCall);
+            rt.metCode?.passed();
             // Not the next slice's too, where that one ends in another block's runtime.
             endedIn = null;
         },

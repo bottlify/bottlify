@@ -815,9 +815,9 @@ export function createMemoryModule(){
                         : null;
                 },
                 /**
-                 * The RAM as a view over a SharedArrayBuffer, byte 0 at address
-                 * 0, for a worker to read and write in place; null where the
-                 * memory is not shared.
+                 * The RAM as a view over a SharedArrayBuffer, for a worker to read and
+                 * write in place; null where the memory is not shared. Where an address
+                 * lies in it is the frame table's to say (`placedRun`).
                  *
                  * @param {number} [end]  exclusive physical end within RAM
                  * @returns {Uint8Array | null}
@@ -827,7 +827,7 @@ export function createMemoryModule(){
                     let ram = null;
                     try
                     {
-                        ram = live() ? machine.ramView(end) : null;
+                        ram = live() ? machine.ramView(end, true) : null;
                     }
                     catch {
                         // No machine yet: nothing to share.
@@ -908,6 +908,9 @@ export function createMemoryModule(){
                         state.accessors.writeU32(address, value);
                     }
                 },
+                /** @type {import('../../system/port.js').StoreWords} */
+                storeWords: (address, count, a, b, c, d)=>
+                    live() && state.accessors.storeWords(address, count, a, b, c, d),
                 placedRun,
                 /**
                  * Where a span lies whole in the shared RAM (`placedRun`), for a reader that

@@ -78,7 +78,12 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     posts_take: (ring: number, tables: number, woken: number) => number }} OfWaits
  */
 /**
- * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & { join: OfPlace,
+ * @typedef {{ word_take: (tables: number, index: number) => number,
+ *     word_forget: (tables: number, index: number) => void,
+ *     words_back: (tables: number) => void }} OfWords
+ */
+/**
+ * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfWords & { join: OfPlace,
  *     to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
  *     pick: (head: number, at: number) => number,

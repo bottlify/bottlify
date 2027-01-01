@@ -6106,11 +6106,32 @@ test('integer buffer clears preserve signedness, stencil and stored clear state'
         const passes = fake.of('beginRenderPass').map(p=>p.descriptor);
         // The first is the pass's own, and the one in it a draw of the colour.
         assert.deepEqual([...passes.map(p=>p.colorAttachments[0]).filter(a=>a?.loadOp === 'clear')
-            .map(a=>a.clearValue), ...fake.of('setBlendConstant').map(({ color: c })=>
-            [c.r, c.g, c.b, c.a])].map(colour=>colour.map(v=>v*255)), colours);
+            .map(a=>a.clearValue.map((/** @type {number} */ v)=>v*255)),
+        ...fake.of('draw').filter(({ args })=>args[3])
+            .map(({ args })=>[...new Uint8Array(Uint32Array.of(args[3]).buffer)])], colours);
         assert.deepEqual([...passes.map(p=>p.depthStencilAttachment)
             .filter(a=>a?.stencilLoadOp === 'clear').map(a=>a.stencilClearValue),
         ...fake.of('setStencilReference').map(set=>set.reference).filter(Boolean)], [254]);
+    }
+});
+
+test('a texture lies in what holds its format, and packed floats in halves where none draws into'
+    + ' them', async t=>{
+    const wanted = [[0x8058, 'rgba8unorm'], [0x8229, 'r8unorm'], [0x8f97, 'rgba8snorm'],
+        [0x881a, 'rgba16float'], [0x822e, 'r32float'], [0x8c3d, 'rgb9e5ufloat'],
+        [0x8c43, 'rgba8unorm-srgb'], [TEX.RGBA8UI, 'rgba8uint'], [0x8c3a, 'rgba16float']];
+    for (const { call, fake } of (await libraries(t)).slice(1))
+    {
+        for (const [k, [internal]] of wanted.entries())
+        {
+            call('glBindTexture', GL.TEXTURE_2D, k + 1);
+            call('glTexStorage2D', GL.TEXTURE_2D, 1, internal, 4, 4);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+        }
+        await call('glFinish');
+        assert.deepEqual(fake.of('createTexture').map(({ descriptor })=>descriptor)
+            .filter(({ size })=>size[0] === 4).map(({ format })=>format),
+        wanted.map(([, format])=>format));
     }
 });
 
@@ -14162,8 +14183,7 @@ test('a texture finer than eight bits is said to be kept in them, once, and no o
         divergence: (_, detail)=>said.push(detail) });
     for (const { call } of [direct, worker])
     {
-        for (const [fine, coarse] of [[0x881a, GL.RGBA8], [0x822e, GL.RGB], [0x8c43, 0x8229],
-            [0x8f97, GL.ALPHA]])
+        for (const [fine, coarse] of [[0x805b, 0x881a], [0x8059, 0x822e], [0x8054, 0x8c43]])
         {
             said.length = 0;
             call('wglMakeCurrent', 0x900d, call('wglCreateContext', 0x900d));
@@ -14378,6 +14398,72 @@ test('a rectangle is a texture of one level of its own target, in JS, direct and
         assert.deepEqual(answers[1], answers[0], 'direct');
         assert.deepEqual(answers[2], answers[0], 'worker');
     });
+
+test('a 1D array is given by calls of two dimensions, its height its layers, in JS, direct and'
+    + ' worker GL', async t=>{
+    const rows = TEX.TEXTURE_1D_ARRAY, from = 0x2000, to = 0x3000, out = 0x3800;
+    const answers = [];
+    for (const { call, bytes, fake } of await libraries(t))
+    {
+        const said = [];
+        const say = (/** @type {string} */ what, /** @type {any[]} */ ...more)=>
+            said.push([what, call('glGetError'), ...more]);
+        const word = (/** @type {string} */ name, /** @type {any[]} */ ...args)=>{
+            bytes.fill(0xcc, out, out + 4);
+            call(name, ...args, out);
+            return new Int32Array(bytes.buffer, bytes.byteOffset + out, 1)[0];
+        };
+        bytes.set(Array.from({ length: 256 }, (_, k)=>k), from);
+        call('glBindTexture', rows, 5);
+        say('bound', word('glGetIntegerv', TEX.TEXTURE_BINDING_1D_ARRAY));
+        call('glPixelStorei', GL.UNPACK_ROW_LENGTH, 9);
+        call('glPixelStorei', GL.UNPACK_SKIP_ROWS, 1);
+        // Of volumes and 2D arrays alone (OpenGL 4.6, 8.4.4 and 8.11): the JavaScript skips by them
+        // whatever the texture.
+        for (const [key, value] of fake ? [[TEX.UNPACK_SKIP_IMAGES, 3],
+            [TEX.UNPACK_IMAGE_HEIGHT, 7], [TEX.PACK_SKIP_IMAGES, 2],
+            [TEX.PACK_IMAGE_HEIGHT, 9]] : [])
+        {
+            call('glPixelStorei', key, value);
+        }
+        call('glTexImage2D', rows, 0, GL.RGBA8, 7, 3, 0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        say('given', ...[GL.TEXTURE_WIDTH, GL.TEXTURE_HEIGHT, TEX.TEXTURE_DEPTH].map(key=>
+            word('glGetTexLevelParameteriv', rows, 0, key)));
+        call('glTexImage3D', rows, 0, GL.RGBA8, 7, 1, 3, 0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        say('given by three');
+        call('glTexImage2D', rows, 0, GL.RGBA8, 7, 3000, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+        say('too many layers');
+        call('glPixelStorei', GL.UNPACK_ROW_LENGTH, 0);
+        call('glPixelStorei', GL.UNPACK_SKIP_ROWS, 0);
+        call('glTexSubImage2D', rows, 0, 2, 1, 3, 2, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        say('a part');
+        call('glTexSubImage2D', rows, 0, 2, 2, 3, 2, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        say('past the last');
+        call('glPixelStorei', GL.PACK_ROW_LENGTH, 8);
+        if (!fake || fake.of('writeTexture').length)
+        {
+            bytes.fill(0xcc, to, to + 128);
+            await call('glGetTexImage', rows, 0, GL.RGBA, GL.UNSIGNED_BYTE, to);
+            say('held', ...bytes.subarray(to, to + 96));
+        }
+        call('glPixelStorei', GL.PACK_ROW_LENGTH, 0);
+        call('glBindTexture', rows, 6);
+        call('glTexStorage3D', rows, 2, GL.RGBA8, 8, 1, 4);
+        say('kept by three');
+        call('glTexStorage2D', rows, 4, GL.RGBA8, 8, 4);
+        say('kept', ...[0, 3].flatMap(level=>[GL.TEXTURE_WIDTH, GL.TEXTURE_HEIGHT].map(key=>
+            word('glGetTexLevelParameteriv', rows, level, key))));
+        call('glTexStorage2D', TEX.PROXY_TEXTURE_1D_ARRAY, 2, GL.RGBA8, 8, 5);
+        say('asked', word('glGetTexLevelParameteriv', TEX.PROXY_TEXTURE_1D_ARRAY, 1,
+            GL.TEXTURE_HEIGHT));
+        call('glBindTexture', GL.TEXTURE_2D, 5);
+        say('bound as another');
+        answers.push(said);
+        fake && assert.deepEqual(fake.errors, []);
+    }
+    assert.deepEqual(answers[1], answers[0], 'direct');
+    assert.deepEqual(answers[2], answers[0], 'worker');
+});
 
 for (const [what, target, deep] of [['a volume', GL.TEXTURE_3D, true],
     ['a line', GL.TEXTURE_1D, false]])
@@ -17313,13 +17399,13 @@ test('clear list methods preserve colour and double depth across named clears on
             };
             check([0.125, 0.25, 0.5, 1], depth);
             assert.equal(GL_COMMANDS.runCommands(gl, stream, [], assert.fail), 2);
-            check([0, 0.25, 1, 0.5], listedDepth);
+            check([-1, 0.25, 2, 0.5], listedDepth);
             gl.glPushAttrib(GL.DEPTH_BUFFER_BIT | GL.COLOR_BUFFER_BIT);
             gl.glClearColorv(new Float32Array([1, 0, 0, 1, 99]));
             gl.glClearDepthv(new Float64Array([-2, 99]));
             check([1, 0, 0, 1], 0);
             gl.glPopAttrib();
-            check([0, 0.25, 1, 0.5], listedDepth);
+            check([-1, 0.25, 2, 0.5], listedDepth);
         }
     });
 

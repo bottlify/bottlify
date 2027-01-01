@@ -12,12 +12,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createCorkHost } from './cork-host.js';
+import { createMemory } from '@bottlify/cellar';
+import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { createBell, createRemoteExecutor } from './executor.js';
 import { Word } from './executor-channel.js';
 import { AWAITED_WORDS, awaitedAnswers } from './awaited-answers.js';
 import * as engine from '../../../../../cork/src/index.js';
-import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
+import { testAccount, testAccountCalls, testPageFile, testRun } from '../testing.fixture.js';
 
 const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
 const CODE = 0x40000;
@@ -87,3 +88,40 @@ test('an executor\'s modules, interpreted steps, time translating and exits are 
             await remote.close();
         }
     });
+
+test('an executor at work says what it interprets with nothing asked of it', async()=>{
+    // A space's frames and the count lie in the run's memory each apart.
+    const run = await createMemory({ memory: { hot: 64 << 20, limit: 128 << 20 }, threads: 4 });
+    /** @type {any} */
+    const config = { space: 2 ** 31, memorySize: 64 << 20, trapPort: 0xb077, entryVector: 0x7000,
+        initialStack: STACK, executors: 2, memoryBudget: testAccount(), cork: {
+            sliceMs: Infinity, hotThreshold: 64, interpretedBy: 0 } };
+    await loadHostEngine({ ...config, engine, run });
+    const process = createCorkHost({ ...config, engine, run, pageFile: testPageFile() });
+    const remote = await createRemoteExecutor({ host: process, index: 1, engineUrl: ENGINE_URL,
+        run, config, account: testAccountCalls, storeFailed: assert.fail });
+    try
+    {
+        assert.equal(remote.brief(), null);
+        assert.ok(process.back(CODE, CODE + 0x10000));
+        // L: inc eax; jmp L
+        process.writePhysical(CODE, Uint8Array.of(0x40, 0xeb, 0xfd));
+        remote.onBlock(()=>void process.writeReg32('eip', CODE));
+        remote.start(10_000);
+        for (const until = performance.now() + 20_000; remote.brief() === null
+            && performance.now() < until;)
+        {
+            remote.step() !== null && remote.start(10_000);
+            await new Promise(resolve=>setTimeout(resolve, 0));
+        }
+        const { metCode, regionPace, interpreted, agoMs, spent } = remote.brief() ?? {};
+        assert.ok(spent.slices > 0 && spent.wallMs > 3000);
+        assert.ok(interpreted > 0 && regionPace.instructions > 0 && agoMs >= 0);
+        assert.equal(metCode.ran, interpreted);
+    }
+    finally
+    {
+        await remote.close();
+        run.close();
+    }
+});

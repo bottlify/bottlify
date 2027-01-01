@@ -341,6 +341,9 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         raise(bits){
             Atomics.or(head, SWITCHES, bits);
         },
+        /** Where the switches lie, and the word that says this executor has marks to take. */
+        switchesAt: at + SWITCHES * 4,
+        marksAt: at + MARKS_AT + index * OWN_BYTES + TOP * 4,
         /** The switches flipped so far. */
         switches: ()=>Atomics.load(head, SWITCHES),
         /**

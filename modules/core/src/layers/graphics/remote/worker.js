@@ -34,7 +34,7 @@
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
  *   rust(asked)                      which APIs are played in Rust (`graphics.rust`)
- *   bring(api, pointerSize)          loads what plays an API's roots (`apis.js`), answered
+ *   bring(api, shaders)              loads what plays an API's roots (`apis.js`), answered
  *                                    once it is here
  *   debug(fields)                    frame controls and queries, answered on the link
  * and to it, at `debug`, the dumps and snapshots that finish with a frame,
@@ -93,7 +93,7 @@
 
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
-import { PLAYED_APIS, RUST_APIS, drawnInRust } from './apis.js';
+import { NO_GLSL, PLAYED_APIS, RUST_APIS, drawnInRust, whyDrawn } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { deviceLoss } from '../webgpu/loss.js';
@@ -306,11 +306,11 @@ export function serveGraphics(scope, deps){
      * is not or where the Rust did not load.
      *
      * @param {any} api  one of `PLAYED_APIS`, else refused
-     * @param {number} [pointerSize]  the process's @param {boolean} [shaders]  GLSL was asked for
+     * @param {import('./apis.js').GlslSeen} [glsl]
      * @returns {Promise<import('./apis.js').PlayedPart>}
      */
-    const bringPart = async(api, pointerSize = 4, shaders = false)=>{
-        if (!unloadable[api] && drawnInRust(rust, api, pointerSize, shaders))
+    const bringPart = async(api, glsl = NO_GLSL)=>{
+        if (!unloadable[api] && drawnInRust(rust, api, glsl))
         {
             try
             {
@@ -329,9 +329,9 @@ export function serveGraphics(scope, deps){
         setSwitches();
         return apis.get(api);
     };
-    /** @param {any} api @param {number} [pointerSize] @param {boolean} [shaders] */
-    const bring = async(api, pointerSize, shaders)=>{
-        await bringPart(api, pointerSize, shaders);
+    /** @param {any} api @param {import('./apis.js').GlslSeen} [glsl] */
+    const bring = async(api, glsl)=>{
+        await bringPart(api, glsl);
     };
     /** What one process opened here, to end with it. @returns {Family} */
     const family = ()=>({ ends: new Set(), pending: new Set(), shares: createShares(),
@@ -1031,12 +1031,12 @@ export function serveGraphics(scope, deps){
         let memory = given;
         /** The RAM's end, held: a length past 2^31 is a number made at each ask. */
         let ramEnd = given?.byteLength ?? 0;
+        const glsl = api === 'opengl' ? { shaders: !!options.shaders, left: options.left ?? null }
+            : NO_GLSL;
         const [{ device, backend: shared }, part] = await Promise.all([
             /** @type {Promise<any>} */ (opened),
-            // A memory64's addresses are past what the Rust holds too.
-            bringPart(api, lending?.entryBytes === 8 ? 8 : options.pointerSize, options.shaders)]);
-        const useRust = !unloadable[api] && drawnInRust(rust, api,
-            lending?.entryBytes === 8 ? 8 : options.pointerSize ?? 4, options.shaders);
+            bringPart(api, glsl)]);
+        const useRust = !unloadable[api] && drawnInRust(rust, api, glsl);
         let play = part.PLAY[api];
         /** @type {any} */
         let declined;
@@ -1292,7 +1292,7 @@ export function serveGraphics(scope, deps){
             played = apis.get(api).PLAY[api](declined);
         }
         const by = `${api} in ${!useRust || declined ? 'JavaScript' : part.DRAWS ?? 'Rust'}${
-            rust === undefined && options.shaders ? ', as it asked for GLSL' : ''}`;
+            whyDrawn(rust, glsl)}`;
         drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.

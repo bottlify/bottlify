@@ -19,8 +19,9 @@ import { languageDigest } from '../../../../../scripts/build-shader-language.mjs
 import { RUST_OUT, rustCatalog } from '../../../../../../../tools/generators/glsl-functions.mjs';
 import { GLSL_CATALOG } from '../../opengl/glsl-catalog.js';
 import { STAGES, compiledInJavaScript, linkedInJavaScript, plain, rustLanguage, structuresDiffer,
+    withoutTwins,
 } from './gate.fixture.js';
-import { randomOf, randomProgram, spoilt } from './random.fixture.js';
+import { randomOf, randomProgram, randomStages, spoilt } from './random.fixture.js';
 
 const here = (/** @type {string} */ name)=>readFileSync(new URL(name, import.meta.url));
 /** @typedef {import('./gate.fixture.js').Source} Source */
@@ -38,6 +39,7 @@ before(async()=>{
 function assertCompiled(source){
     const expected = compiledInJavaScript(source);
     assert.deepEqual(rust.compile(source), expected, `${source.stage}\n${source.sources.join('')}`);
+    assert.equal(rust.left(), 0, 'its memory comes back');
     return expected.ok;
 }
 
@@ -58,8 +60,19 @@ function assertLinked(shaders, asked){
         return false;
     }
     const text = shaders.map(one=>one.sources.join('')).join('\n~~~\n');
+    for (const stage of answer.text.split(/^== /m))
+    {
+        const names = [...stage.matchAll(/^struct (\w+)/gm)].map(([, name])=>name);
+        assert.equal(new Set(names).size, names.length, `a name for two structures\n${text}`);
+    }
+    const reference = withoutTwins(expected.text);
+    if (reference === null)
+    {
+        assert.equal(answer.ok, true, answer.text);
+        return true;
+    }
     assert.equal(answer.ok, expected.ok, `${answer.text}\n${text}`);
-    assert.equal(plain(answer.text), plain(expected.text), text);
+    assert.equal(plain(answer.text), plain(reference), text);
     return expected.ok;
 }
 
@@ -97,6 +110,65 @@ test('every shader of the tests links alone alike, and with every eighth of the 
         }
     }
     assert.ok(linked > 1000, String(linked));
+});
+
+test('the stages between link alike, and with the other stages of the tests', ()=>{
+    const good = CORPUS.filter(one=>compiledInJavaScript(one).ok);
+    const of = (/** @type {string} */ stage)=>good.filter(one=>one.stage === stage);
+    const [vertex, control, evaluation, geometry, fragment] = STAGES.map(of);
+    const random = randomOf(5);
+    const one = (/** @type {Source[]} */ all)=>all[random(all.length)];
+    const some = (/** @type {Source[]} */ all, /** @type {number} */ n)=>(random(n) ? [one(all)]
+        : random(2) ? [] : [one(all), one(all)]);
+    const linked = { geometry: 0, evaluation: 0, both: 0 };
+    for (let k = 0; k < 6000; k++)
+    {
+        const [patch, solid] = [random(3) > 0, random(3) > 0];
+        const shaders = [...some(vertex, 20), ...patch ? some(control, 4) : [],
+            ...patch ? some(evaluation, 20) : [], ...solid ? some(geometry, 20) : [],
+            ...some(fragment, 9)];
+        if (assertLinked(shaders, { feedback: random(4) ? [] : ['gl_Position'] }))
+        {
+            linked[patch && solid ? 'both' : patch ? 'evaluation' : 'geometry']++;
+        }
+    }
+    for (const all of [control, evaluation, geometry])
+    {
+        all.forEach(shader=>assertLinked([shader]));
+    }
+    assert.ok(linked.geometry > 300 && linked.both > 0, JSON.stringify(linked));
+});
+
+test('random programs of every stage between link alike', ()=>{
+    /** @type {Record<string, number>} */
+    const linked = {};
+    for (let seed = 1; seed <= 4000; seed++)
+    {
+        const shaders = randomStages(seed);
+        const random = randomOf(seed);
+        const stages = shaders.slice(1, -1).map(one=>one.stage).join(' ');
+        linked[stages] = (linked[stages] ?? 0) + Number(assertLinked(shaders, {
+            feedback: random(3) ? [] : ['gl_Position', 'shown', 'made'].filter(()=>random(2)) }));
+    }
+    assert.equal(Object.values(linked).filter(n=>n > 150).length, 5, JSON.stringify(linked));
+});
+
+test('blocks of one name passed in and out of a stage are two structures', ()=>{
+    const shaders = (/** @type {string} */ more)=>/** @type {Source[]} */ ([
+        { stage: 'vertex', sources: [`#version 150 compatibility
+            out Data { vec3 normal; } made; void main() { made.normal = gl_Normal; }`] },
+        { stage: 'geometry', sources: [`#version 150
+            layout(triangles) in; layout(triangle_strip, max_vertices = 3) out;
+            in Data { vec3 normal; } given[]; out Data { vec3 normal; ${more} } made;
+            void main() { made.normal = given[0].normal; EmitVertex(); }`] },
+        { stage: 'fragment', sources: [`#version 150
+            in Data { vec3 normal; ${more} } given; out vec4 colour;
+            void main() { colour = vec4(given.normal, 1.0); }`] }]);
+    assert.ok(assertLinked(shaders('')) && assertLinked(shaders('vec3 edge;')));
+    const { text } = rust.link(shaders('vec3 edge;'));
+    assert.match(text, /var<private> yg_given: array<ys_Data, 3>;/);
+    assert.match(text, /struct ys1_Data \{\n {4}m_normal: vec3f,\n {4}m_edge: vec3f,/);
+    assert.match(text, /var<private> yg_made: ys1_Data;/);
 });
 
 test('random programs are the same programs', ()=>{

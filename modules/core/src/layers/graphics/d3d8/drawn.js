@@ -44,6 +44,7 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
     LAST.indexed = !!indices;
     LAST.vertex = first;
     LAST.index = startIndex;
+    LAST.still = false;
     let fed = false;
     if (indexed && indices && namedRange(streams, count, indices, startIndex, indexCount,
         indexed))
@@ -57,13 +58,16 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
         const buffer = stream?.buffer;
         if (!stream || !buffer || !mayBeWritten(buffer) || !(stream.stride > 0))
         {
+            LAST.still ||= !!buffer;
             continue;
         }
+        LAST.still ||= stream.whole === true;
         const offset = stream.offset ?? 0;
         const from = stream.whole ? offset : offset + first * stream.stride;
         const to = stream.whole ? buffer.length : from + count * stream.stride;
         fed = reportClamped(drawsFrom, buffer, from, to) || fed;
     }
+    LAST.still ||= !!indices && !mayBeWritten(indices);
     if (indices && mayBeWritten(indices))
     {
         const size = indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
@@ -92,24 +96,34 @@ const whatIsWritten = (streams, indices)=>{
 };
 
 /** Of the last draw that drew: whether it is not looked at yet, whether it was by indices, which
- * may name any vertex, its first vertex and its first index. */
-const LAST = { drew: false, indexed: false, vertex: 0, index: 0 };
+ * may name any vertex, its first vertex and its first index, and whether it read any buffer but
+ * those the program may be writing. */
+const LAST = { drew: false, indexed: false, vertex: 0, index: 0, still: false };
 /** Goes on where what is known of any buffer or declaration may not be so: one was made, which may
  * have another's address, or one the program writes only under a lock was locked. */
 export const TURNED = { times: 0 };
 
-/** The last draw is not looked at: what is told of the next is that one's own. */
-export const passLast = ()=>{
-    LAST.drew = false;
-};
-
 /** @typedef {{ low: number, high: number }} Sent  bytes of a buffer, none of which waits */
 /**
- * @typedef {{ reads: (index: number) => void,
+ * @typedef {{ afresh: () => void, reads: (index: number) => void,
  *     stream: (index: number, sent: Sent | null, lasts: boolean) => void,
  *     indices: (sent: Sent | null, lasts: boolean, size: number, strips: boolean) => void }} Known
- *     what a draw lets the next be known by: `null`, no byte of the buffer waits
+ *     what a draw lets the next be known by: `afresh`, the streams it read are told next;
+ *     `null`, no byte of the buffer waits
  */
+
+/** Whether the last draw read only buffers the program may be writing: where what was sent of them
+ * is not asked for, it has nothing to tell but `leavesFit`. */
+export const readsWrittenAlone = ()=>!LAST.still;
+
+/** Whether the last draw drew, and by states with which the processor reads nothing of a draw: the
+ * next is looked at then. Asked once of each. @param {Map<number, number>} states */
+export const leavesFit = states=>{
+    const { drew } = LAST;
+    LAST.drew = false;
+    return drew && (states.get(D3DRS.FILLMODE) ?? D3DFILL.SOLID) === D3DFILL.SOLID
+        && states.get(D3DRS.SHADEMODE) !== D3DSHADE.FLAT;
+};
 
 /**
  * What the last draw lets the next ones be known by, told to `of`: each stream it read and the
@@ -122,10 +136,7 @@ export const passLast = ()=>{
  * @param {any} indices @param {Map<number, number>} states @param {Known} of
  */
 export function tellKnown(sentFrom, streams, indices, states, of){
-    const { drew } = LAST;
-    LAST.drew = false;
-    if (!drew || (states.get(D3DRS.FILLMODE) ?? D3DFILL.SOLID) !== D3DFILL.SOLID
-        || states.get(D3DRS.SHADEMODE) === D3DSHADE.FLAT)
+    if (!leavesFit(states))
     {
         return false;
     }

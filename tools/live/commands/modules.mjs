@@ -20,7 +20,8 @@
  * the address: `&cork={"codeRoom":301989888}` in bytes of machine code, 1e15 for none.
  */
 
-import { describeCodeRoom, describeModuleFlow, describeRegionPace, describeRounds }
+import { describeCodeRoom, describeModuleFlow, describeRegionPace, describeRounds,
+    describeTinyFloats }
     from '../../lib/run-report.mjs';
 
 /** Every process's executors as each answered last: `ageMs` ago, null for its own thread's. */
@@ -53,6 +54,7 @@ export const linesOf = processes=>processes.flatMap(({ id, image, executors })=>
         : [`  e${index}${ageMs === null ? '' : `, as it was ${(ageMs / 1000).toFixed(1)} s ago`}:`,
             `    ${describeModuleFlow(cork)}`,
             `    ${describeCodeRoom(cork)}`, `    ${describeRounds(cork)}`,
+            `    ${describeTinyFloats(cork)}`,
             ...describeRegionPace(cork).map(line=>`    ${line}`)]))]);
 
 /** @param {string[]} args */

@@ -35,9 +35,15 @@ export const cursorWord = (/** @type {number} */ x, /** @type {number} */ y)=>(
     Math.abs(x) <= 0x7fff && Math.abs(y) <= 0x7fff
         ? (x & 0xffff | y << 16) >>> 0 : CURSOR_UNKNOWN);
 
-/** `userWords`: every word, or the names of the calls answered by one; none unless given.
- * `whenCursorMoves` tells where the cursor is, now and at every move. `wordsOver`: a word
- * the run's thread can write, or null.
+/**
+ * The calls answered from a word unless a run says otherwise: a thread of another executor waits
+ * for the engine at each one that is not. An empty queue's PeekMessage is asked for by name.
+ */
+const GIVEN = Object.freeze(['GetCursorPos', 'ShowCursor', 'GetForegroundWindow']);
+
+/**
+ * `userWords`: every word, none, or the names of the calls answered by one; `GIVEN` unless said.
+ * `whenCursorMoves` tells where the cursor is, now and at every move; `wordsOver` gives a word.
  * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
  *     userWords?: boolean | string[], timeStampMhz?: number, allocate?: Bytes,
  *     allocateCode?: Bytes,
@@ -54,9 +60,10 @@ export const cursorWord = (/** @type {number} */ x, /** @type {number} */ y)=>(
  */
 export function createUserWords(host, mirrorForeground){
     const { guest, allocate, allocateCode, compareExchangeU32 } = host;
-    const { userWords: wanted = false } = host;
+    const { userWords: wanted = GIVEN } = host;
     const usable = wanted !== false && allocate !== undefined
         && allocateCode !== undefined && compareExchangeU32 !== undefined;
+    const queueTold = usable && (wanted === true || wanted.includes('PeekMessage'));
     /** The block's address: 0 before the first bind, and where memory has no room. */
     let block = 0;
     /** The milliseconds `tscMid` counts one in, 0 where the counter's rate is not said. */
@@ -94,8 +101,8 @@ export function createUserWords(host, mirrorForeground){
     };
 
     return {
-        /** Whether any call is the guest's to answer. */
-        usable,
+        /** Whether the guest is told of an empty queue. */
+        usable: queueTold,
 
         /** ShowCursor's count, whichever side changed it last. */
         showCount: ()=>(block === 0 ? showCount : guest.i32(block + USER_WORD.SHOW_COUNT)),
@@ -126,7 +133,7 @@ export function createUserWords(host, mirrorForeground){
         queueEmpty(thread, until){
             const id = threadIdOf(thread);
             const teb = thread?.tebAddress ?? 0;
-            if (!usable || id === null || teb === 0 || until !== Infinity && perUnit === 0)
+            if (!queueTold || id === null || teb === 0 || until !== Infinity && perUnit === 0)
             {
                 return;
             }

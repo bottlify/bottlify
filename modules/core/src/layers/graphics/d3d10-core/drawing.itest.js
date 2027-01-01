@@ -27,7 +27,7 @@ import {
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { clearsAsSeen, hash } from './drawn.fixture.js';
 import { diceOf } from './random-shaders.fixture.js';
-import { bits, inJavaScript, inRust, record } from './two-sides.fixture.js';
+import { bits, inJavaScript, inRust, placeOf, record } from './two-sides.fixture.js';
 
 /** @typedef {import('./random-shaders.fixture.js').Dice} Dice */
 /** @typedef {import('./two-sides.fixture.js').Side} Side */
@@ -178,6 +178,15 @@ const VIEWS = [
 /** The copies a program makes, by families whose texels a GPU copies as they are. */
 const COPIED = [['plain', 'layers', 'cube', 'colour', 'cast', 'made levels'], ['blocks', 'blocks'],
     ['half', 'half'], ['second', 'float']];
+/** What the program maps and nothing draws with: a texel's bytes, and what it is copied with. */
+const STAGED = [{ desc: described(RGBA, 0), bytes: 4, of: COPIED[0] },
+    { desc: described(DXGI_FORMAT.R8G8B8A8_TYPELESS, 0, { Width: 9, Height: 5, MipLevels: 3,
+        ArraySize: 2 }), bytes: 4, of: ['colour', 'cast', 'large'] },
+    { desc: described(DXGI_FORMAT.BC1_UNORM, 0, { MipLevels: 5 }), bytes: 8, edge: 4,
+        of: ['blocks'] },
+    { desc: described(DXGI_FORMAT.R16G16B16A16_FLOAT, 0), bytes: 8, of: ['half'] }];
+/** The bytes of a buffer it maps so. */
+const STAGED_BYTES = 200;
 /** What is written into as a program goes, each with the bytes of its texel or of its block. */
 const WRITTEN = [{ of: 'plain', bytes: 4 }, { of: 'layers', bytes: 4 }, { of: 'colour', bytes: 4 },
     { of: 'blocks', bytes: 8, edge: 4 }, { of: 'large blocks', bytes: 16, edge: 4 },
@@ -318,8 +327,21 @@ function worldOf(dice, sides, eleven){
     });
     const inWords = several(words.length, (side, number, at)=>side.bufferView(number,
         { ...ELEVEN[at], of: words[at] }));
+    /** @param {any} desc @param {string} [name] */
+    const placed = (desc, name)=>{
+        let place = 0;
+        const [number] = several(1, (side, at)=>{
+            place = side.placed(at, desc, name, place);
+        });
+        return { number, place };
+    };
+    const dynamic = { ...placed(described(RGBA, SAMPLED), 'dynamic'), desc: described(RGBA, 0) };
+    textures.set('dynamic', dynamic);
     return {
         maps,
+        dynamic,
+        staged: STAGED.map(one=>({ ...one, ...placed(one.desc) })),
+        stagedBytes: { ...placed({ ByteWidth: STAGED_BYTES, BindFlags: 0 }) },
         vertex: several(VERTEX.length, (side, number, at)=>
             side.shader(number, VERTEX[at], false)),
         pixel: several(pixels.length, (side, number, at)=>side.shader(number, pixels[at], true)),
@@ -334,7 +356,8 @@ function worldOf(dice, sides, eleven){
                 const view = BUFFER_VIEWS[at % BUFFER_VIEWS.length];
                 side.bufferView(number, { ...view, of: mapped[view.of] });
             }),
-            ...inWords],
+            ...several(2, (side, number)=>side.view(number, { of: dynamic.number, desc: null,
+                whole: dynamic.desc })), ...inWords],
         colours: several(COLOURS.length, (side, number, at)=>
             side.target(number, { ...viewed(COLOURS[at]), depth: false })),
         depthViews: several(DEPTHS.length, (side, number, at)=>
@@ -365,12 +388,14 @@ function worldOf(dice, sides, eleven){
  * @param {ReturnType<typeof worldOf>} world @param {(at: number, offset: number,
  *     bytes: Uint8Array) => void} update @param {(address: number, bytes: Uint8Array) => void}
  *     store
- * @param {(make: (side: Side) => void) => void} both
- * @returns {(() => number[])[]} */
+ * @param {(make: (side: Side) => any) => Promise<never[]>} both
+ * @returns {(() => number[] | Promise<number[]>)[]} */
 function callsOf(dice, world, update, store, both){
     const { roll, once, pick } = dice;
     /** @param {readonly number[]} all */
     const maybe = all=>(once(6) ? 0 : pick(all));
+    // The one of several layers twice: few shaders are drawn into the others of it.
+    const flatColours = [...world.colours.filter((_, at)=>at !== 4), world.colours[7]];
     /** @param {number} count @param {() => number} of */
     const some = (count, of)=>Array.from({ length: count }, of);
     /** @param {string} name @param {readonly number[]} all @param {number} most */
@@ -411,15 +436,60 @@ function callsOf(dice, world, update, store, both){
         const image = imageOf(dice, one, box ? box.right - box.left : width,
             box ? box.bottom - box.top : height);
         const at = level + roll(ArraySize) * MipLevels;
-        both(side=>side.updateTexture(one.number, at, box, image));
-        return [];
+        return both(side=>side.updateTexture(one.number, at, box, image));
     };
     /** A subresource of a texture, and its sides. @param {string} name */
     const somewhere = name=>{
-        const { number, desc } = world.imageOf(name);
+        return placeIn(world.imageOf(name));
+    };
+    /** @param {{ number: number, desc: any }} one */
+    const placeIn = ({ number, desc })=>{
         const level = roll(desc.MipLevels);
         return { number, at: level + roll(desc.ArraySize) * desc.MipLevels,
             sides: [desc.Width, desc.Height].map(side=>Math.max(1, side >> level)) };
+    };
+    /** @param {{ sides: number[] }} from @param {number} edge @param {number} [most] */
+    const someBox = ({ sides }, edge, most = 8)=>{
+        const [left, top] = sides.map(side=>roll(Math.ceil(side / edge)) * edge);
+        return once(2) ? null : { left, top, front: 0, back: 1,
+            right: Math.min(sides[0], left + (1 + roll(most)) * edge),
+            bottom: Math.min(sides[1], top + (1 + roll(most)) * edge) };
+    };
+    /** A texture the program maps written in its own memory, all of it or a part. */
+    const mapTexture = ()=>{
+        const { number, place } = world.dynamic;
+        const from = once(2) ? 0 : 4 * roll(200);
+        const bytes = world.bytes(from ? 4 * (1 + roll(56)) : SIDE * SIDE * 4);
+        return both(side=>side.rewritten(number, place, from, bytes));
+    };
+    /** Texels into what the program maps, out of it, or from one such into another. */
+    const stage = ()=>{
+        const staged = pick(world.staged);
+        const edge = staged.edge ?? 1;
+        const there = placeIn(staged);
+        const one = once(4) ? placeIn(staged) : somewhere(pick(staged.of));
+        const inward = one.number === staged.number || once(2);
+        const [from, to] = inward ? [one, there] : [there, one];
+        if (from.number === to.number && from.at === to.at)
+        {
+            return [];
+        }
+        const at = to.sides.map(side=>roll(Math.ceil(side / edge)) * edge);
+        const box = someBox(from, edge);
+        came[inward ? 'brought' : 'sent']++;
+        return both(side=>side.copy(to.number, to.at, [...at, 0], from.number, from.at, box));
+    };
+    /** The same of a buffer's bytes: into it any of them, and out of it whole words. */
+    const stageBytes = ()=>{
+        const { stagedBytes: staged } = world;
+        const inward = once(2);
+        const [vertices, grain] = [world.vertices[roll(4)], inward ? 1 : 4];
+        const start = grain * roll(160 / grain);
+        const box = { left: start, right: start + grain * (1 + roll(40 / grain)), top: 0,
+            bottom: 1, front: 0, back: 1 };
+        const at = grain * roll(160 / grain);
+        return both(side=>(inward ? side.copy(staged.number, 0, [at, 0, 0], vertices, 0, box)
+            : side.copy(vertices, 0, [at, 0, 0], staged.number, 0, box)));
     };
     const copyTexels = ()=>{
         came.copied++;
@@ -435,8 +505,7 @@ function callsOf(dice, world, update, store, both){
         const box = once(2) ? null : { left, top, front: 0, back: 1,
             right: Math.min(from.sides[0], left + (1 + roll(8)) * edge),
             bottom: Math.min(from.sides[1], top + (1 + roll(8)) * edge) };
-        both(side=>side.copy(to.number, to.at, [...at, 0], from.number, from.at, box));
-        return [];
+        return both(side=>side.copy(to.number, to.at, [...at, 0], from.number, from.at, box));
     };
     /** A buffer's bytes, levels made or samples made one: what the GPU works out. */
     const filter = ()=>{
@@ -455,8 +524,7 @@ function callsOf(dice, world, update, store, both){
             ways.push(side=>side.copy(world.vertices[to], 0, [offset, 0, 0], world.vertices[from],
                 0, box));
         }
-        both(pick(ways));
-        return [];
+        return both(pick(ways));
     };
     /** A shader of Direct3D 11's own, and what it reads by structures or by bytes. */
     const readWords = ()=>[...record('PSSetShader', pick(world.pixel.slice(PIXEL.length))),
@@ -466,9 +534,8 @@ function callsOf(dice, world, update, store, both){
         const number = pick(world.queries);
         const open = world.open.delete(number);
         open || world.open.add(number);
-        both(side=>(open ? side.end(number) : side.begin(number)));
         open ? world.ended.add(number) : world.ended.delete(number);
-        return [];
+        return both(side=>(open ? side.end(number) : side.begin(number)));
     };
     const draws = [
         ()=>record('Draw', 3 + roll(6), roll(3)),
@@ -503,7 +570,7 @@ function callsOf(dice, world, update, store, both){
         ()=>{
             const four = once(6);
             const colours = some(four ? 1 : roll(4), ()=>(four ? world.colours[4]
-                : maybe([...world.colours.slice(0, 4), ...world.colours.slice(5)])));
+                : maybe(flatColours)));
             return record('OMSetRenderTargets', colours.length, maybe(four
                 ? [world.depthViews[2]] : world.depthViews.slice(0, 2)), ...colours);
         },
@@ -537,6 +604,8 @@ function callsOf(dice, world, update, store, both){
         ...[writeTexels, writeTexels],
         ...world.inWords.length > 0 ? [readWords, readWords] : [],
         ...[copyTexels, copyTexels, counting, counting, filter],
+        ...[stage, stage, stageBytes, mapTexture],
+        ()=>both(side=>side.flush()),
     ];
 }
 
@@ -545,6 +614,7 @@ const OF_BINDING = /read as (?:an empty texture|zeros)|sampler/;
 /** What came of the rounds, for the gate to know what it compared. */
 const came = { draws: 0, clears: 0, lost: 0, said: new Set(), textures: 0, blended: 0,
     stencil: 0, indexed: 0, pulled: 0, mapped: 0, elements: 0,
+    brought: 0, sent: 0, found: 0,
     words: 0, copied: 0, counted: 0, layers: 0, standIns: 0, filtered: 0 };
 
 test('a program draws alike on both, whatever it sets, writes and clears', async()=>{
@@ -552,7 +622,9 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
     {
         const dice = diceOf(seed);
         const can = { features: dice.once(2) ? ['dual-source-blending', 'float32-blendable'] : [],
-            unclips: dice.once(2), samples: dice.pick([0, 1, 7]), eleven: dice.once(2) };
+            unclips: dice.once(2), samples: dice.pick([0, 1, 7]), eleven: dice.once(2),
+            // Frames that stand behind one another, some of them.
+            delay: seed % 3 === 0 ? 1 : undefined };
         can.features.push('texture-compression-bc');
         const sides = [inJavaScript(can), inRust(can)];
         const seen = sides.map(()=>clearsAsSeen());
@@ -570,21 +642,28 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
             // The records before are played with the memory as they left it.
             play();
             sides.forEach(side=>side.store(address, bytes));
-        }, make=>{
+        }, async make=>{
             play();
-            sides.forEach(make);
+            for (const side of sides)
+            {
+                await make(side);
+            }
+            return [];
         });
         // A program sets everything once; what follows is in any order.
-        calls.slice(8).forEach(call=>records.push(...call()));
+        for (const call of calls.slice(8))
+        {
+            records.push(...await call());
+        }
         records.push(...record('VSSetShader', dice.pick(world.vertex)),
             ...record('IASetInputLayout', dice.pick(world.layouts)),
             ...record('OMSetRenderTargets', 1, world.depthViews[0], world.colours[0]),
             ...record('RSSetViewports', 1, 0, 0, SIDE, SIDE, bits(0), bits(1)));
         for (let frame = 0; frame < 3; frame++)
         {
-            for (let at = 0; at < 40; at++)
+            for (let at = 0; at < 48; at++)
             {
-                records.push(...dice.pick(calls)());
+                records.push(...await dice.pick(calls)());
             }
             play();
             const [asked, drawn] = [seen[0](await sides[0].frame()),
@@ -593,6 +672,7 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
                 `seed ${seed}, frame ${frame}, ${at} of ${asked.length}`));
             assert.equal(drawn.length, asked.length, `seed ${seed}, frame ${frame}`);
             tally(drawn);
+            await compareStaged(dice, sides, world, `seed ${seed}, frame ${frame}`);
             for (const number of world.ended)
             {
                 const [count, own] = sides.map(side=>side.counted(number));
@@ -600,6 +680,11 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
                 assert.equal(own, count, `seed ${seed}, frame ${frame}: query ${number}`);
                 came.counted += count > 0 ? 1 : 0;
             }
+        }
+        // A query still open when the program ends has its answers said some tasks later.
+        for (let turn = 0; turn < 5; turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve));
         }
         sides.forEach(side=>assert.deepEqual(side.gpu.errors, [], `seed ${seed}`));
         const [lines, own] = sides.map(({ said })=>[...new Set(said)].sort());
@@ -610,6 +695,37 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
         own.forEach(line=>came.said.add(line.replace(/\d+|:.*/g, '')));
     }
 });
+
+/**
+ * What the program finds in all it maps and nothing draws with, alike on both sides; and some of it
+ * written for what follows.
+ *
+ * @param {Dice} dice @param {readonly Side[]} sides @param {ReturnType<typeof worldOf>} world
+ * @param {string} when
+ */
+async function compareStaged(dice, sides, world, when){
+    const bytes = { ...world.stagedBytes, desc: { Width: STAGED_BYTES, Height: 1, MipLevels: 1,
+        ArraySize: 1 }, bytes: 1 };
+    for (const one of [...world.staged, bytes])
+    {
+        for (let at = 0; at < one.desc.MipLevels * one.desc.ArraySize; at++)
+        {
+            const { at: from, length } = placeOf(one.desc, at, one);
+            const place = one.place + from;
+            const asked = await sides[0].found(one.number, at, place, length);
+            const own = await sides[1].found(one.number, at, place, length);
+            assert.deepEqual(own, asked, `${when}: subresource ${at} of ${one.number}`);
+            came.found += asked.some(Boolean) ? 1 : 0;
+            if (dice.once(3))
+            {
+                const first = dice.roll(length);
+                const stored = world.bytes(1 + dice.roll(length - first));
+                await sides[0].written(one.number, at, place, first, stored);
+                await sides[1].written(one.number, at, place, first, stored);
+            }
+        }
+    }
+}
 
 /** What is said of the elements of Direct3D 11's two views. */
 const WORDS = new Set(ELEVEN.map(({ format, first, count, bytes })=>hash(new Uint8Array(
@@ -646,8 +762,8 @@ function tally(drawn){
 test('the programs drew, and met every way a draw goes', ()=>{
     assert.ok(came.draws > ROUNDS * 5, `${came.draws} draws`);
     for (const way of /** @type {const} */ (['clears', 'textures', 'blended', 'stencil', 'indexed',
-        'pulled', 'mapped', 'elements', 'words', 'copied', 'counted', 'layers',
-        'standIns', 'filtered']))
+        'pulled', 'mapped', 'brought', 'sent', 'found', 'elements', 'words', 'copied', 'counted',
+        'layers', 'standIns', 'filtered']))
     {
         assert.ok(came[way] > ROUNDS / 3, `${way}: ${came[way]}`);
     }

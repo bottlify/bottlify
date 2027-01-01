@@ -14,7 +14,9 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
-    describeCodeRoom, describeModuleFlow, describeModuleLives, describeRegionPace, describeRounds,
+    describeCodeRoom, describeBrief, describeMetCode,
+    describeModuleFlow, describeModuleLives, describeRegionPace,
+    describeRounds, describeTinyFloats,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces,
     describeStanding, describeBottle, describeEntryHash,
@@ -110,13 +112,22 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
         segmentBytesPeak: 48 * MIB, placedBytes: 20 * MIB, placedBytesPeak: 40 * MIB,
         hot: 3, hotBytes: 20 * MIB, cold: 1, coldBytes: 6 * MIB, written: 1,
         writtenBytes: 6 * MIB, cooled: 1, raised: 2, gone: 4, refusedRoom: 0, refusedLarge: 0,
-        roomAsked: 5, gaveForDemand: 70 });
+        roomAsked: 5, gaveForDemand: 70, placesAsked: 36, placesStayed: 34, heldWeighed: 2,
+        cooledForPlace: 1, held: {
+            shaders: { holds: 9, bytes: 9 * 4096, placedBytes: MIB, mostBytes: 2 * MIB },
+            uniforms: { holds: 3, bytes: 3 * MIB, placedBytes: 3 * MIB, mostBytes: 5 * MIB } } });
     for (const part of ['budget 160.0 MiB', 'segments 2 (32.0 MiB, at most 48.0)',
         'placed 20.0 MiB (at most 40.0)', 'hot 3', 'cold 1 (6.0 MiB)', 'written 1', 'gone 4',
-        'room asked 5', 'pages given to the run\'s memory 70'])
+        'room asked 5', 'pages given to the run\'s memory 70',
+        'homes of frames asked of it 36 times, kept 34; held memory weighed 2 times,'
+            + ' bodies let go of for a home 1',
+        'held memory uniforms 3 of 3.0 MiB in 3.0, at most 5.0; shaders 9 of 0.0 MiB in 1.0,'
+            + ' at most 2.0'])
     {
         assert.ok(line.includes(part), `${part} in ${line}`);
     }
+    assert.match(describeRunCache({ budget: 0, segments: 0, gone: 0 }),
+        /homes of frames asked of it not measured/);
 });
 
 test('a memory dump taken beside a profile or after a snapshot is said to be spoiled', ()=>{
@@ -491,7 +502,7 @@ test('the module lives line says what is alive past what is held, and an engine 
         + ' this executor made 60.0 MB in 700 modules and holds 1.0 MB; its regions left:'
         + ' cold 30, moved 2');
     assert.equal(describeCodeRoom({}), 'room for code: not measured');
-    assert.equal(describeRounds({ rounds: { slices: 5, calls: 9, regions: 20, stretches: 11,
+    assert.equal(describeRounds({ turnsInWasm: 20, rounds: { slices: 5, calls: 9, stretches: 11,
         host: 2, asked: { 'x87 top': 1, budget: 4 } } }), 'rounds of 5 slices: in wasm 20 regions'
         + ' and 11 stretches interpreted, by 9 calls; the host\'s 2; asked for: budget 4,'
         + ' x87 top 1');
@@ -504,6 +515,14 @@ test('the module lives line says what is alive past what is held, and an engine 
         '  0x00401000 25.0 % 5.00 ns (2.5 of the mean), module made at 31 s',
         '  0x00402000 75.0 % 1.00 ns (0.5 of the mean), module made at no time told: let go']);
     assert.match(describeRegionPace({})[0], /not measured/);
+});
+
+test('a mode of SSE the program asked for and did not get is told, and so is none', ()=>{
+    assert.equal(describeTinyFloats({}), 'FTZ and DAZ: not measured');
+    assert.match(describeTinyFloats({ tinyFloats: { executor: 0, slices: 0, modes: '', at: 0 } }),
+        /not asked for/);
+    assert.match(describeTinyFloats({ tinyFloats: { executor: 1, slices: 3, modes: 'FTZ and DAZ',
+        at: 0x401000 } }), /FTZ and DAZ asked for and not done, 3 slices of executor 1 .* 0x401000/);
 });
 
 test('the store modules line says what the run keeps and what relinks replaced, or why none', ()=>{
@@ -809,4 +828,35 @@ test('whose the program\'s pages are is said by kind and by its largest areas', 
         + ' the guest heap\'s 64 slabs: 0.5 MB live, 0.1 MB in its caches, 0.3 MB free, 0.1 MB no'
         + ' cell\'s, 3 slabs less than a quarter live; the largest'));
     assert.match(describeGuestHeld(null), /not measured/);
+});
+
+test('what was interpreted is told by why, and by where; nothing where it was not counted', ()=>{
+    assert.deepEqual(describeMetCode({}), []);
+    const said = describeMetCode({ metCode: { ran: 4_000_000, stretches: 9, leftOut: 0,
+        forMs: 2500, read: { first: 5, pushedOut: 6, rewritten: 7 },
+        asItRan: { cold: 3_000_000, 'asked for': 1_000_000 },
+        byWhy: { 'asked for and none made': { ran: 1_000_000, starts: 2 },
+            'cold: seldom, for long': { ran: 3_000_000, starts: 7 } },
+        // Infinity comes over a link as it is, out of a file as null.
+        often: [{ most: 1, ran: 0, starts: 0 }, { most: null, ran: 4_000_000, starts: 9 }],
+        top: [{ address: 0x401000, ran: 3_000_000, times: 40, halvings: 9,
+            why: 'cold: seldom, for long' }] } });
+    assert.match(said[0], /for 2\.5 s: 4\.00 M instructions in 9 stretches, 0 of them/);
+    assert.match(said[1], /5 for the first time, 6 again, pushed out .*, 7 again, other/);
+    assert.match(said[2], /: cold: seldom, for long 75\.0 % \(7 starts\), asked for and none/);
+    assert.match(said[4], /to 1 0\.0 % \(0\), more 100\.0 % \(9\)/);
+    assert.match(said[5], /0x00401000 75\.0 %, 3000000 instructions in 40 over 9 halvings: cold/);
+});
+
+test('an executor at work is told by what it said itself, one that said nothing by no line', ()=>{
+    assert.deepEqual(describeBrief({ index: 1, brief: null }), []);
+    const said = describeBrief({ index: 1, brief: { agoMs: 1200, retired: 50, allRetired: 100,
+        translatedShare: 0.5, interpreted: 50, metCode: null, regionPace: null,
+        knownCode: { listed: 3, asked: 2, met: 5, came: 1, alike: 1 },
+        spent: { wallMs: 9000, slicesMs: 7000, answerWaitMs: 1500, inChainYieldMs: 300,
+            idleMs: 1000 } } });
+    assert.match(said[0], /^e1 at work, 1\.2 s before this: share 50\.0% .*interpreted 50/);
+    assert.match(said[1], /of 9\.0 s: in slices 7\.0 s .* 1\.5 s, .* 0\.3 s\), between them 1\.0 s/);
+    assert.match(said[1], /forming there not measured/);
+    assert.match(said[2], /known code: 3 regions/);
 });

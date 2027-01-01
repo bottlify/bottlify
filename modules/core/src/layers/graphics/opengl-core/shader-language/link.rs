@@ -18,6 +18,7 @@ use super::builtins::limits;
 use super::feedback::Feedback;
 use super::fold;
 use super::layout::{self, Laid};
+use super::link_stages::{self, Fed, Geometry, Tessellated};
 use super::prelude::*;
 use super::qualifiers::image_format;
 use super::shader::*;
@@ -247,6 +248,9 @@ pub struct Program {
     pub feedback: Option<Feedback>,
     /// A compute stage's work group.
     pub local_size: Option<[u32; 3]>,
+    pub geometry: Option<Geometry>,
+    pub geometry_inputs: Vec<Fed>,
+    pub tessellated: Tessellated,
 }
 
 impl Program {
@@ -305,20 +309,44 @@ pub fn link(shaders: &[Rc<Shader>], asked: &Asked) -> Result<Program, String> {
             shaders.iter().filter(|one| one.stage == stage).cloned().collect();
         if own.is_empty() { None } else { merge(stage, own, &mut errors) }
     });
-    let compute = &stages[Stage::Compute as usize];
+    let [vertex, control, evaluation, geometry, fragment, compute] =
+        stages.each_ref().map(Option::as_ref);
+    let geometry_layout = geometry.and_then(|stage| link_stages::geometry(stage, &mut errors));
+    let tessellated = link_stages::tessellation(vertex, control, evaluation, &mut errors);
     if compute.is_some() && stages.iter().flatten().count() > 1 {
         error!(errors, "a compute shader is linked with shaders of other stages");
     }
-    let local_size = compute.as_ref().map(|stage| local_size(stage, &mut errors));
+    let local_size = compute.map(|stage| local_size(stage, &mut errors));
+    if geometry.is_some() && vertex.is_none() {
+        error!(errors, "a geometry shader is attached with no vertex shader");
+    }
     if !errors.0.is_empty() {
         return Err(errors.log());
     }
-    let [vertex, .., fragment, _] = &stages;
-    let varyings = match (vertex, fragment) {
-        (Some(vertex), Some(fragment)) => varyings(vertex, fragment, &mut errors),
+    let made = evaluation.or(vertex);
+    let geometry_inputs = match (made, geometry) {
+        (Some(made), Some(stage)) => link_stages::geometry_inputs(made, stage, &mut errors),
         _ => Vec::new(),
     };
-    let feedback = vertex.as_ref().and_then(|stage| Feedback::of(stage, asked, &mut errors));
+    // The last stage before the rasterizer.
+    let last = geometry.or(made);
+    let varyings = match (last, fragment) {
+        (Some(last), Some(fragment)) => varyings(last, fragment, &mut errors),
+        _ => Vec::new(),
+    };
+    let feedback = last.and_then(|stage| Feedback::of(stage, asked, &mut errors));
+    // What is emitted to a stream past 0 is written to no buffer here (decisions.md A182).
+    let stream = geometry.and_then(|stage| {
+        stage.functions.iter().chain(&stage.subroutine_functions)
+            .flat_map(|&at| &stage.function(at).streams).min()
+    });
+    if let Some(stream) = stream.filter(|_| feedback.is_some()) {
+        error!(
+            errors,
+            "geometry shader: transform feedback with vertices emitted to stream {stream} is not \
+             supported"
+        );
+    }
     let (attributes, builtin_attributes) = match vertex {
         Some(vertex) => attributes(vertex, asked, &mut errors),
         None => Default::default(),
@@ -341,6 +369,9 @@ pub fn link(shaders: &[Rc<Shader>], asked: &Asked) -> Result<Program, String> {
         subroutines: Default::default(),
         feedback,
         local_size,
+        geometry: geometry_layout,
+        geometry_inputs,
+        tessellated,
         stages,
     };
     program.place_uniforms(&mut errors);
@@ -397,7 +428,7 @@ fn local_size(stage: &LinkedStage, errors: &mut Errors) -> [u32; 3] {
 
 /// Whether two shaders mean one type: a structure's by its name and its members, as each shader
 /// declares its own.
-fn same(a: &Type, b: &Type) -> bool {
+pub fn same(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (Type::Array(a), Type::Array(b)) => a.1 == b.1 && same(&a.0, &b.0),
         (Type::Struct(a), Type::Struct(b)) => {
@@ -570,9 +601,19 @@ pub struct Passed {
     pub interpolation: Option<Interpolation>,
     pub centroid: bool,
     pub sample: bool,
+    /// A patch's, not a vertex's.
+    pub patch: bool,
 }
 
-pub fn interface(stage: &LinkedStage, side: Storage, errors: &mut Errors) -> Vec<Passed> {
+/// A stage's inputs or outputs; `each` where they are arrays by vertex, which then are told by
+/// their element, `[]` in the path. An array of blocks by anything else is an error, or is
+/// listed where no errors are taken.
+pub fn interface(
+    stage: &LinkedStage,
+    side: Storage,
+    each: bool,
+    mut errors: Option<&mut Errors>,
+) -> Vec<Passed> {
     let mut all = Vec::new();
     for (shader, symbol) in stage.globals() {
         if symbol.storage != side && symbol.storage != Storage::Varying {
@@ -582,6 +623,10 @@ pub fn interface(stage: &LinkedStage, side: Storage, errors: &mut Errors) -> Vec
         let own = symbol.qualifiers.as_ref().unwrap_or(&none);
         let used = stage.uses(&symbol.name);
         let block = symbol.block.map(|id| &shader.blocks[id]);
+        let (ty, vertex) = match &symbol.ty {
+            Type::Array(made) if each && !own.patch => (&made.0, "[]"),
+            ty => (ty, ""),
+        };
         let passed = |name, ty: &Type, path, q: &Qualifiers| Passed {
             name,
             ty: ty.clone(),
@@ -591,18 +636,20 @@ pub fn interface(stage: &LinkedStage, side: Storage, errors: &mut Errors) -> Vec
             interpolation: q.interpolation.or(own.interpolation),
             centroid: q.centroid || own.centroid,
             sample: q.sample || own.sample,
+            patch: own.patch,
         };
         let name = &symbol.name;
+        let path = format!("g_{name}{vertex}");
         let Some(block) = block else {
-            all.push(passed(format!("{name}"), &symbol.ty, format!("g_{name}"), own));
+            all.push(passed(format!("{name}"), ty, path, own));
             continue;
         };
         if block.instance.as_ref() != Some(name) {
             let full = format!("{}.{name}", block.name);
-            all.push(passed(full, &symbol.ty, format!("g_{name}"), own));
+            all.push(passed(full, ty, path, own));
             continue;
         }
-        if symbol.ty.is_array() {
+        if let Some(errors) = errors.as_deref_mut().filter(|_| symbol.ty.is_array() && !each) {
             error!(
                 errors,
                 "{} shader: an array of blocks '{}' is passed between stages, which this \
@@ -614,7 +661,7 @@ pub fn interface(stage: &LinkedStage, side: Storage, errors: &mut Errors) -> Vec
         }
         for member in &block.members {
             let full = format!("{}.{}", block.name, member.name);
-            let path = format!("g_{name}.m_{}", member.name);
+            let path = format!("{path}.m_{}", member.name);
             all.push(passed(full, &member.ty, path, &member.qualifiers));
         }
     }
@@ -623,12 +670,12 @@ pub fn interface(stage: &LinkedStage, side: Storage, errors: &mut Errors) -> Vec
 
 /// What the stage before gives and the fragment stage reads.
 fn varyings(before: &LinkedStage, fragment: &LinkedStage, errors: &mut Errors) -> Vec<Varying> {
-    let given = interface(before, Storage::Out, errors);
+    let given = interface(before, Storage::Out, false, Some(errors));
     let stage = before.stage.name();
     // Before 4.30 both stages say the same interpolation; from it the fragment stage's decides.
     let late = before.version.min(fragment.version) >= 430;
     let mut all = Vec::new();
-    for input in interface(fragment, Storage::In, errors) {
+    for input in interface(fragment, Storage::In, false, Some(errors)) {
         if !input.used {
             continue;
         }

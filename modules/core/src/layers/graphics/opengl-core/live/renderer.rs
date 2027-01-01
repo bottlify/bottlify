@@ -92,7 +92,7 @@ const ATTR: usize = 4880;
 const PIPE: usize = 5024;
 // The first eight units retain their shader ABI. The other eight image
 // units have state, matrices and texture-coordinate generation of their own.
-const HIGH_UNITS: usize = 264256;
+const HIGH_UNITS: usize = 264320;
 const HIGH_COLOURS: usize = HIGH_UNITS + 256;
 const HIGH_GENERATED: usize = HIGH_COLOURS + 64;
 const HIGH_TEXTURES: usize = HIGH_GENERATED + 1;
@@ -163,6 +163,7 @@ mod glsl;
 mod vao;
 mod instances;
 mod texture;
+mod texels;
 mod sampler;
 mod sync;
 mod debug;
@@ -378,6 +379,13 @@ fn blend_component(plan: u32, op: u32) -> (u32, u32) {
     }
 }
 
+// A target with no alpha has one of one, whatever lies in its storage (OpenGL 3.0, 4.1.8).
+fn by_whole_alpha(plan: u32) -> u32 {
+    if plan == u32::MAX { return plan; }
+    let factor = |code| match code { 6 => 1, 7 | 10 => 0, _ => code };
+    (plan & !255) | factor(plan & 15) | factor(plan >> 4 & 15) << 4
+}
+
 fn blend_targets(s: &mut State, mut enabled: u32) {
     let (mut rgb, mut alpha, mut ops, mut constant) = (0, 0, 0, 0);
     let mut alpha_constant = false;
@@ -392,6 +400,9 @@ fn blend_targets(s: &mut State, mut enabled: u32) {
             let [sr, dr, sa, da] = slot_factors(s, slot);
             (factors(sr, dr, false), factors(sa, da, true))
         };
+        let (color_plan, alpha_plan) = if framebuffer::opaque_target(s, k) {
+            (by_whole_alpha(color_plan), by_whole_alpha(alpha_plan))
+        } else { (color_plan, alpha_plan) };
         let (color, co) = blend_component(color_plan, color_op);
         let (opacity, ao) = blend_component(alpha_plan, alpha_op);
         // WebGPU has one blend constant across all targets. Reject conflicting
@@ -555,7 +566,8 @@ unsafe fn pipeline(s: &mut State) -> Option<usize> {
         let mask = s[at+2];
         if mask == 0 { continue; }
         let cube = mask & 2 != 0;
-        if !encoder::complete(s, s[at+cube as usize] as usize, cube) {
+        let id = s[at+cube as usize] as usize;
+        if texture::numbers(s, id) != texels::FLOATS || !encoder::complete(s, id, cube) {
             skipped |= mask << (unit*2);
             s[at+2] = 0;
         }
@@ -633,6 +645,11 @@ unsafe fn pipeline_for_draw(s: &mut State) -> Option<usize> {
         s[end+1]=generation::key(s,2);
         end+=2;
     }
+    // Colours kept in more than eight bits, told from a word of the same place by its top bit.
+    if s[framebuffer::FORMATS] != 0 {
+        s[end] = s[framebuffer::FORMATS] | 1 << 31;
+        end += 1;
+    }
     if glsl::running(s) {
         end = glsl::choice_key(s, end);
     }
@@ -686,7 +703,12 @@ unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, us
     {
         raster::report(s, 1 << 13, 0x884c, 0);
     }
-    if fed || (shader::shadow(word) && !texture::holds_depth(s, id))
+    let other = texture::numbers(s, id) != shader::numbers(word);
+    if other { raster::report(s, 1 << 17, 0x1004, 0); }
+    if slot == texture::BUFFER_SLOT && !other {
+        return texture::buffer_image(s, id).map(|image| (logical, id, image));
+    }
+    if fed || other || (shader::shadow(word) && !texture::holds_depth(s, id))
         || (s[PROGRAM_F] != 0 && !encoder::complete(s, id, slot == 1))
     {
         return None;
@@ -896,6 +918,10 @@ unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool 
 
 unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source: u32) -> Option<()> {
     if !framebuffer::ready(s) || !framebuffer::has(s,7) {return Some(());}
+    if framebuffer::takes_whole(s) && !glsl::gives_colours(s) {
+        raster::report(s, 1 << 18, 0x1005, 0);
+        return Some(());
+    }
     if glsl::running(s) {
         // Polygon CPU clipping only knows fixed positions.
         if polygon::needed(s,primitive) { return None; }
@@ -1883,8 +1909,10 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         glMultiTexCoord4f | glMultiTexCoord4fARB => return coordinates(s, a, p, 1, 4),
         glMultiTexCoord4fv | glMultiTexCoord4fvARB => return coordinates(s, a, p, 2, 4),
         glClearColor | glClearAccum => {
-            let at = if op == glClearAccum { ACCUM_CLEAR } else { CLEAR };
-            s[at..at+4].copy_from_slice(&[a,b,c,d].map(|v| f32::from_bits(v).clamp(0.,1.).to_bits()));
+            // A colour is its target's to hold: one of floats takes it whole.
+            if op == glClearColor { s[CLEAR..CLEAR+4].copy_from_slice(&[a,b,c,d]); }
+            else { s[ACCUM_CLEAR..ACCUM_CLEAR+4].copy_from_slice(
+                &[a,b,c,d].map(|v| f32::from_bits(v).clamp(0.,1.).to_bits())); }
         }
         glClearStencil => s[CLEARS] = a,
         glClearDepth => set_clear_depth(s, matrix::double(p, 0)),
@@ -2054,6 +2082,8 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             s[UNIT_TEX] = id as u32;
             emit(if update { 19 } else { 8 }, args.as_ptr(), 9, mode);
         }
+        1000 | 1008 if matches!(a, 0x8c18) || (op == 1000 && a == 0x8c19) =>
+            return texture::rows_image(s, p, op == 1008),
         1000 | 1001 => {
             if matches!(a, 0xde0 | 0x8063) { return fail(s, 0x500); }
             s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
@@ -2274,8 +2304,7 @@ pub unsafe extern "C" fn mirror(state: *mut State) {
         s[BOUND + 4 + stack + 4 * (stack > 1) as usize] = matrix::depth(s, stack) as u32;
     }
     // Dense Rust texture slots -> seam/block.js GL_TEXTURE_SLOTS.
-    // The block reserves slot 6 for 1D arrays.
-    const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10, 4];
+    const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10, 4, 6];
     for unit in 0..16 {
         for (slot, &word) in SLOTS.iter().enumerate() {
             s[BOUND + 26 + 16 * unit + word] = texture::bound_name(s, unit, slot);

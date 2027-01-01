@@ -243,9 +243,10 @@
  *     nothing. `handleWords: false` leaves out the table of handle words that
  *     WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent
  *     answer from in the guest, so every such call is the host's: the second path
- *     of their gates. `userWords: true` has user32's GetCursorPos, ShowCursor,
- *     GetForegroundWindow and PeekMessage answered in the guest from words of
- *     their own, a list of those names the ones in it; off by default.
+ *     of their gates. `userWords` says which of user32's GetCursorPos, ShowCursor,
+ *     GetForegroundWindow and PeekMessage are answered in the guest from words of
+ *     their own: all (`true`), none (`false`) or a list of names; all but
+ *     PeekMessage by default.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's
@@ -413,7 +414,7 @@
  *           `maxFrameLatency` is how many frames the device may
  *           still be working on when a present answers (three; zero for no
  *           bound), a bound the run's presenter keeps. `rust` names what is drawn
- *           in Rust in the graphics worker; unset, all that can be.
+ *           in Rust in the graphics worker (docs/core/configuration.md).
  *           `graphics.presenter` is
  *           the run's presenter -- the canvas, its configured format, the pacer
  *           and the texture the primary is copied into. Absent, one is made

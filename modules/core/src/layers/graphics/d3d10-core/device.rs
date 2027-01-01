@@ -7,13 +7,15 @@
 //! A device: the objects of a program, what it has bound, and its draws made into a frame's
 //! commands. This is the one owner of that state; nobody outside keeps a second.
 use crate::bindings::{Bound, Groups, Pulls};
-use crate::blits::{Blits, Level, Way};
+use crate::blits::Blits;
 use crate::counts::Counts;
 use crate::frame::{any_usage, Frame};
 use crate::link::Pass;
 use crate::making::{Can, Pipelines, State, DEFAULT_DEPTH};
 use crate::objects::{self, Object, Program, Range, Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
 use crate::said::{cannot, Said};
+use crate::returns::{Returned, Returns, What};
+use crate::shown::Shown;
 use crate::standins::StandIns;
 use crate::table::*;
 use crate::textures;
@@ -56,17 +58,6 @@ const RECTANGLES: usize = 16;
 const SLOTS: usize = 32;
 const TARGETS: usize = 8;
 const FIRST_PATCH_LIST: u32 = 33;
-/// D3D10_MAP_WRITE_NO_OVERWRITE.
-const WRITE_NO_OVERWRITE: u32 = 5;
-/// The most spans of a buffer's writes told apart: more are told as fewer.
-const SPANS: usize = 16;
-
-#[link(wasm_import_module = "host")]
-extern "C" {
-    /// The program's writes at `place` since the last look, each byte where it lies in the buffer:
-    /// how many spans, whole words, from and to. The first look is of all of it.
-    fn guest_writes(place: u32, bytes: u32, into: *mut u8, spans: *mut u32, most: u32) -> u32;
-}
 
 #[derive(Clone, Copy)]
 struct Viewport {
@@ -76,7 +67,7 @@ struct Viewport {
 }
 
 pub struct Device {
-    objects: Vec<Held>,
+    pub objects: Vec<Held>,
     serials: u32,
     vertex: Bound,
     pixel: Bound,
@@ -98,20 +89,18 @@ pub struct Device {
     stencil: u32,
     viewports: Vec<Viewport>,
     scissors: Vec<[i32; 4]>,
-    can: Can,
-    pipelines: Pipelines,
-    groups: Groups,
-    frame: Frame,
-    blits: Blits,
+    pub can: Can,
+    pub pipelines: Pipelines,
+    pub groups: Groups,
+    pub frame: Frame,
+    pub blits: Blits,
     pub counts: Counts,
+    pub returns: Returns,
     stand_ins: StandIns,
-    said: Said,
+    shown: Shown,
+    pub said: Said,
     /// What was last read of the program's memory.
-    taken: Vec<u8>,
-    /// What a frame that waits for its pipelines is to show.
-    ending: Option<Number>,
-    /// Whether that frame has counts to be read.
-    asks: bool,
+    pub taken: Vec<u8>,
 }
 
 impl Device {
@@ -145,11 +134,11 @@ impl Device {
             frame: Frame::new(),
             blits: Blits::default(),
             counts: Counts::default(),
+            returns: Returns::default(),
             stand_ins: StandIns::default(),
+            shown: Shown::default(),
             said: Said::default(),
             taken: Vec::new(),
-            ending: None,
-            asks: false,
         }
     }
 
@@ -161,6 +150,7 @@ impl Device {
             objects::TEXTURE | objects::TEXTURE_VIEW | objects::TEXTURE_TARGET => {
                 self.read_texture(kind, request)
             }
+            objects::STAGED => Some(Object::Staged(textures::staged(request, &self.can))),
             _ => objects::read(kind, request),
         };
         let Some(mut object) = object else { return false };
@@ -184,9 +174,10 @@ impl Device {
     fn read_texture(&mut self, kind: u32, request: &mut Request) -> Option<Object> {
         let numbers = &mut self.frame.numbers;
         if kind == objects::TEXTURE {
-            // Apart from the numbers a texture made outside has.
+            // Apart from the numbers the core's own textures have.
             let serial = (self.serials + 1) | 1 << 31;
-            return Some(Object::Image(textures::image(request, serial, &self.can, numbers)));
+            return Some(Object::Image(textures::image(request, serial, &self.can, numbers,
+                &mut self.said)));
         }
         let number = request.word();
         let Object::Image(image) = &self.objects.get(number as usize)?.object else {
@@ -213,14 +204,16 @@ impl Device {
             Object::Buffer(buffer) if buffer.gpu != NONE => {
                 self.frame.leave(Kind::Buffer, buffer.gpu);
             }
+            Object::Staged(staged) if staged.waits > 0 && self.frame.holds(staged.read) => {
+                self.said.lose("a copy out of a staging resource let go of before its bytes came");
+            }
             Object::Sampler(state) => {
                 for made in state.made.into_iter().filter(|&made| made != NONE) {
                     self.frame.leave(Kind::Sampler, made);
                 }
             }
-            Object::View(view) if view.own => self.frame.leave(Kind::View, view.image),
-            Object::View(view) => self.groups.leave(view.image),
-            Object::Target(target, rest) if target.own => {
+            Object::View(view) => self.frame.leave(Kind::View, view.image),
+            Object::Target(target, rest) => {
                 for image in rest.into_iter().chain([target.image]) {
                     self.frame.leave(Kind::View, image);
                 }
@@ -229,6 +222,7 @@ impl Device {
                 self.blits.forget(image.serial, &mut self.frame);
                 self.frame.leave(Kind::Texture, image.gpu);
                 self.stand_ins.forget(image.serial, &mut self.frame);
+                self.shown.forget(image.serial, &mut self.blits, &mut self.frame);
             }
             Object::BufferView(view) if view.told != NONE => {
                 self.frame.leave(Kind::Buffer, view.told);
@@ -239,271 +233,10 @@ impl Device {
         }
     }
 
-    /// A buffer the program wrote into in its own memory, at `place`: what it wrote there since it
-    /// was last asked.
-    fn unmap(&mut self, number: u32, place: u32, how: u32) {
-        let Some(Held { object: Object::Buffer(buffer), .. }) =
-            self.objects.get(number as usize) else { return };
-        // One that overwrites nothing in use needs no turn among the draws. A DISCARD of a part keeps
-        // the rest, as one of the whole has none (decision A52).
-        let ahead = how == WRITE_NO_OVERWRITE;
-        let size = buffer.size as usize;
-        let mut taken = core::mem::take(&mut self.taken);
-        taken.resize(taken.len().max(size.next_multiple_of(4)), 0);
-        let mut spans = [[0; 2]; SPANS];
-        let count = unsafe { guest_writes(place, buffer.size, taken.as_mut_ptr(),
-            spans.as_mut_ptr().cast(), SPANS as u32) };
-        for &[from, to] in spans.iter().take(count as usize) {
-            self.put(number, from, &taken[from as usize..to as usize], ahead);
-        }
-        self.taken = taken;
-    }
-
-    /// A program's bytes into a buffer, in their turn among its draws.
-    pub fn update(&mut self, number: u32, offset: u32, bytes: &[u8]) {
-        self.put(number, offset, bytes, false);
-    }
-    fn put(&mut self, number: u32, offset: u32, bytes: &[u8], ahead: bool) {
-        let Object::Buffer(buffer) = &mut self.objects[number as usize].object else { return };
-        let bytes = &bytes[..bytes.len().min(buffer.size.saturating_sub(offset) as usize)];
-        if bytes.is_empty() {
-            return;
-        }
-        if buffer.constant {
-            buffer.kept[offset as usize..][..bytes.len()].copy_from_slice(bytes);
-            buffer.laid.frame = 0;
-            return;
-        }
-        // A queue takes whole words. Past a buffer's end there is nobody's byte.
-        let ends = offset + bytes.len() as u32 == buffer.size;
-        let mut padded = Vec::new();
-        let whole = if bytes.len() % 4 == 0 {
-            bytes
-        } else if ends {
-            padded.extend_from_slice(bytes);
-            padded.resize(bytes.len().next_multiple_of(4), 0);
-            &padded
-        } else {
-            cannot("a write into a buffer that ends inside a word");
-        };
-        if offset % 4 != 0 {
-            cannot("a write into a buffer that begins inside a word");
-        }
-        let frame = &mut self.frame;
-        if ahead || buffer.touched != frame.number {
-            write_buffer(buffer.gpu, offset, whole);
-            return;
-        }
-        // A draw of the frame reads it as it was.
-        if offset == 0 && ends {
-            frame.rest(buffer.gpu, buffer.room);
-            buffer.gpu = frame.buffer(buffer.room);
-            buffer.touched = 0;
-            write_buffer(buffer.gpu, 0, whole);
-            return;
-        }
-        self.rename_indices(number);
-        if let Object::Buffer(buffer) = &self.objects[number as usize].object {
-            self.frame.write_after(buffer.gpu, offset, whole);
-        }
-    }
-
-    /// A program's texels into a subresource of a texture, or a box of it, in their turn among its
-    /// draws. `pitches`: the bytes from a row to the next, and from a slice.
-    pub fn update_texture(&mut self, number: u32, subresource: u32, area: Option<[u32; 6]>,
-        [pitch, slice]: [u32; 2], bytes: &[u8])
-    {
-        let Object::Image(image) = &mut self.objects[number as usize].object else { return };
-        let Some(part) = textures::part(image, subresource, area) else { return };
-        if image.kept.depth() {
-            cannot("bytes written into a depth texture");
-        }
-        let (block, edge) = (image.kept.bytes, image.kept.edge);
-        let row = part.size[0] / edge * block;
-        let lines = part.size[1] / edge;
-        let frame = &mut self.frame;
-        if frame.clears(image.serial) {
-            frame.settle(image.serial, &mut self.said);
-            image.touched = frame.number;
-        }
-        let mut packed = Vec::new();
-        for z in 0..part.size[2] {
-            // Bytes the program did not give are nobody's: what would read them is not sent.
-            let Some(from) = bytes.get((z * slice) as usize..) else { return };
-            let reach = pitch as usize * (lines as usize - 1) + row as usize;
-            if from.len() < reach {
-                self.said.lose("UpdateSubresource of fewer bytes than its rows have");
-                return;
-            }
-            // Rows closer than they are long, or apart by no whole block, a queue takes only
-            // gathered.
-            let (from, pitch) = if pitch < row || pitch % block != 0 {
-                packed.clear();
-                for line in 0..lines {
-                    packed.extend_from_slice(&from[(line * pitch) as usize..][..row as usize]);
-                }
-                (&packed[..], row)
-            } else {
-                (from, pitch)
-            };
-            let to = Place { texture: image.gpu, level: part.level, x: part.corner[0],
-                y: part.corner[1], z: part.corner[2] + z, aspect: Aspect::All };
-            let size = [part.size[0], part.size[1], 1];
-            let rows = Rows { offset: 0, bytes: pitch, rows: lines };
-            if image.touched == frame.number {
-                frame.write_texels_after(&to, size, (block, edge), &rows, from);
-            } else {
-                let end = pitch as usize * (lines as usize - 1) + row as usize;
-                write_texels(&to, &rows, size, &from[..end]);
-            }
-        }
-    }
-    /// Safari loses the draws of a buffer whose indices are written in their own submit: what was
-    /// drawn with goes on as another, its bytes carried over.
-    fn rename_indices(&mut self, number: u32) {
-        let Object::Buffer(buffer) = &mut self.objects[number as usize].object else { return };
-        let frame = &mut self.frame;
-        if buffer.indices && buffer.touched == frame.number {
-            let other = frame.buffer(buffer.room);
-            frame.copy_part((buffer.gpu, 0), (other, 0), buffer.room);
-            frame.rest(buffer.gpu, buffer.room);
-            buffer.gpu = other;
-        }
-    }
-
-    /// A texture or a buffer a command of the frame names.
-    fn touch(&mut self, number: u32) {
-        match &mut self.objects[number as usize].object {
-            Object::Image(image) => image.touched = self.frame.number,
-            Object::Buffer(buffer) => buffer.touched = self.frame.number,
-            _ => (),
-        }
-    }
-
-    /// A part of a subresource into another, in its turn among the draws.
-    pub fn copy(&mut self, from: (u32, u32, Option<[u32; 6]>), to: (u32, u32, [u32; 3])) {
-        if matches!(self.objects[from.0 as usize].object, Object::Buffer(_)) {
-            let (left, right) = from.2.map_or((0, u32::MAX), |area| (area[0], area[3]));
-            self.copy_bytes(from.0, left, right, to.0, to.2[0]);
-            return;
-        }
-        let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
-            &self.objects[to.0 as usize].object) else { return };
-        let Some(copied) = textures::copied((source, from.1, from.2), (image, to.1, to.2)) else {
-            return;
-        };
-        let place = |image: &textures::Image, part: &textures::Part| Place { texture: image.gpu,
-            level: part.level, x: part.corner[0], y: part.corner[1], z: part.corner[2],
-            aspect: Aspect::All };
-        let (source_place, place) = (place(source, &copied.from), place(image, &copied.to));
-        let [width, height, _] = copied.from.size;
-        let kept = source.kept;
-        for serial in [source.serial, image.serial] {
-            self.frame.settle(serial, &mut self.said);
-        }
-        if copied.alike {
-            self.frame.copy_image(&source_place, &place, copied.from.size);
-        } else {
-            self.frame.copy_bytes(&source_place, &place,
-                (width / kept.edge * kept.bytes, height / kept.edge),
-                [copied.from.size, copied.to.size]);
-        }
-        self.touch(from.0);
-        self.touch(to.0);
-    }
-    pub fn copy_all(&mut self, to: u32, from: u32) {
-        let count = match &self.objects[from as usize].object {
-            Object::Image(image) if image.volume => image.levels,
-            Object::Image(image) => image.levels * image.size[2],
-            _ => 1,
-        };
-        for at in 0..count {
-            self.copy((from, at, None), (to, at, [0; 3]));
-        }
-    }
-    /// A buffer's bytes from one place to another into a buffer, as far as both have them.
-    fn copy_bytes(&mut self, from: u32, left: u32, right: u32, to: u32, offset: u32) {
-        let (Object::Buffer(source), Object::Buffer(buffer)) =
-            (&self.objects[from as usize].object, &self.objects[to as usize].object) else { return };
-        let bytes = right.min(source.size).saturating_sub(left)
-            .min(buffer.size.saturating_sub(offset));
-        if bytes == 0 {
-            return;
-        }
-        if source.constant {
-            let held = source.kept[left as usize..][..bytes as usize].to_vec();
-            self.update(to, offset, &held);
-            return;
-        }
-        if buffer.constant {
-            cannot("constants copied from what only the GPU has");
-        }
-        // A copy is of whole words. Past both ends there is nobody's byte.
-        let ends = left + bytes == source.size && offset + bytes == buffer.size;
-        if (left | offset) % 4 != 0 || (bytes % 4 != 0 && !ends) {
-            cannot("a copy between buffers that begins or ends inside a word");
-        }
-        let source = (source.gpu, left);
-        self.touch(from);
-        self.rename_indices(to);
-        let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
-        buffer.touched = self.frame.number;
-        self.frame.copy_part(source, (buffer.gpu, offset), bytes.next_multiple_of(4));
-    }
-
-    /// The levels below a view's first, each out of the one above.
-    pub fn make_levels(&mut self, view: u32) {
-        let Object::View(view) = self.objects[view as usize].object else { return };
-        let Object::Image(image) = &self.objects[view.from as usize].object else {
-            cannot("levels of a texture made outside");
-        };
-        let format = image.kept.format;
-        if !textures::filtered(format) || image.samples > 1 {
-            self.said.diverge(&format!("GenerateMips on a {} texture is not generated: only \
-                eight-bit four-channel formats are filtered", Format::NAMES[format as usize]));
-            return;
-        }
-        if !image.drawn {
-            cannot("levels made of a texture that is no target");
-        }
-        self.frame.settle(image.serial, &mut self.said);
-        let way = if image.volume { Way::MipOfVolume } else { Way::Mip };
-        let (first, count) = view.of.layers;
-        for layer in first..first + count {
-            for level in view.of.levels.0 + 1..view.of.levels.0 + view.of.levels.1 {
-                self.blits.draw(way, (image, Level { level: level - 1, layer, format }),
-                    (image, Level { level, layer, format }),
-                    (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
-            }
-        }
-        self.touch(view.from);
-    }
-    /// The samples of each pixel made one, as the format given.
-    pub fn resolve(&mut self, from: (u32, u32), to: (u32, u32), format: u32) {
-        let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
-            &self.objects[to.0 as usize].object) else { return };
-        let format = textures::seen(source, format).0;
-        if format == Format::None || textures::whole(format) || !image.drawn {
-            self.said.lose(&format!("a resolve as {} is not made", Format::NAMES[format as usize]));
-            return;
-        }
-        for serial in [source.serial, image.serial] {
-            self.frame.settle(serial, &mut self.said);
-        }
-        self.blits.draw(Way::Resolve, (source, Level { level: 0, layer: from.1 / source.levels,
-            format }), (image, Level { level: to.1 % image.levels, layer: to.1 / image.levels,
-            format }), (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
-        self.touch(from.0);
-        self.touch(to.0);
-    }
-
     // Its records.
 
     /// Calls of a command ring, in order, the objects in them by number. Whether each was whole.
     pub fn play(&mut self, mut records: &[u32]) -> bool {
-        if self.ending.is_some() {
-            cannot("calls given while a frame waits for its pipelines");
-        }
         while let [slot, bytes, ..] = *records {
             let length = bytes as usize / 4;
             if length < 2 || length > records.len() {
@@ -1000,36 +733,80 @@ impl Device {
     // Its frames.
 
     /// The frame is whole, and `show` of it is to be seen, or none. It goes to the GPU now, or as
-    /// the last pipeline it waits for is there; no call is given till then.
+    /// the last of what it waits for is there; what is called till then is of the next.
     pub fn finish(&mut self, show: Number) {
         self.frame.end(&mut self.said);
-        self.asks = self.counts.resolve(&mut self.frame);
-        self.ending = Some(show);
+        self.counts.resolve(&mut self.returns, &mut self.frame);
+        self.frame.stand(show);
         self.go();
     }
-    pub fn waits(&self) -> bool {
-        self.ending.is_some()
+    /// The same, and a back buffer is to be seen of it.
+    pub fn present(&mut self, number: u32) {
+        let show = match &self.objects[number as usize].object {
+            Object::Image(image) => self.shown.of(image, (&mut self.blits, &mut self.pipelines,
+                &mut self.groups, &mut self.frame), &mut self.said),
+            _ => NONE,
+        };
+        self.finish(show);
     }
     /// The bytes of a buffer asked for are there, or never will be.
     pub fn read(&mut self, buffer: Number, whether: bool) {
-        self.counts.answered(buffer, whether, &mut self.said);
+        self.returns.came(buffer, whether);
+        self.go();
     }
     /// A pipeline asked for is there, or never will be.
     pub fn compiled(&mut self, number: Number, made: bool) {
         self.pipelines.compiled(number, made, &mut self.frame);
         self.go();
     }
+    /// The frames whose turn it is, and what came back between them, each in the order of the calls.
     fn go(&mut self) {
-        let Some(show) = self.ending.filter(|_| !self.pipelines.waits()) else { return };
-        self.ending = None;
-        let gone = self.frame.run(|number| self.pipelines.refused(number));
-        self.groups.forget(&gone, &mut self.frame);
-        if core::mem::take(&mut self.asks) {
-            self.counts.ask(|number| self.pipelines.refused(number));
+        loop {
+            while self.frame.ready(|number| self.pipelines.asked(number),
+                |frame| self.returns.comes_before(frame))
+            {
+                self.run();
+            }
+            let Some(one) = self.returns.next(self.frame.first_to_read()) else { return };
+            self.give(one);
         }
+    }
+    fn run(&mut self) {
+        let refused = |number| self.pipelines.refused(number);
+        let Some((number, show, gone)) = self.frame.run(refused) else { return };
+        for one in self.returns.of_frame(number) {
+            if let What::Counts(draws) = &mut one.what {
+                self.counts.drop_refused(draws, refused);
+            }
+        }
+        self.returns.ask(number);
+        self.groups.forget(&gone, &mut self.frame);
         if show != NONE {
             show_image(show);
         }
+    }
+    /// What came back, to who asked for it.
+    fn give(&mut self, mut one: Returned) {
+        let came = one.came == Some(true);
+        match &one.what {
+            What::Counts(draws) => self.counts.answered(draws, &one.bytes, came, &mut self.said),
+            What::Landing(landing) => {
+                let held = &mut self.objects[landing.number as usize];
+                // Where one let go of lay is somebody else's.
+                if let (true, Object::Staged(staged)) = (held.serial == landing.serial,
+                    &mut held.object)
+                {
+                    staged.waits -= 1;
+                    if came {
+                        landing.land(&mut one.bytes);
+                    } else {
+                        self.said.lose("a read back that did not arrive leaves the staging \
+                            resource as it was");
+                    }
+                }
+            }
+        }
+        self.returns.spare(one);
     }
 }
 

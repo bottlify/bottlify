@@ -436,6 +436,77 @@ export function describeModuleFlow(cork){
 }
 
 /**
+ * What the last run of the program translated, and how much of it this one asked for ahead and
+ * came to (cork's `known-code.js`).
+ * @param {any} cork
+ */
+export function describeKnownCode(cork){
+    const known = cork?.knownCode;
+    if (known === undefined)
+    {
+        return 'known code: not measured';
+    }
+    return `known code: ${known.listed} regions of the last run, ${known.asked} asked for ahead;`
+        + ` of this run's ${known.met}, ${known.came} were on the list, ${known.alike} of the same`
+        + ` bytes`;
+}
+
+/**
+ * What was interpreted by why it was not translated, and where the most of it ran (cork's
+ * `met-code.js`), with `interpretedBy`; no line without it.
+ * @param {any} cork
+ * @returns {string[]}
+ */
+export function describeMetCode(cork){
+    const met = cork?.metCode;
+    if (!met)
+    {
+        return [];
+    }
+    const share = (/** @type {number} */ ran)=>`${(100 * ran / Math.max(1, met.ran)).toFixed(1)} %`;
+    const why = Object.entries(met.byWhy).sort(([, a], [, b])=>b.ran - a.ran)
+        .map(([name, { ran, starts }])=>`${name} ${share(ran)} (${starts} starts)`);
+    const asItRan = Object.entries(met.asItRan).map(([name, ran])=>`${name} ${share(ran)}`);
+    const often = met.often.map((/** @type {any} */ { most, ran, starts })=>
+        `${Number.isFinite(most ?? Infinity) ? `to ${most}` : 'more'} ${share(ran)} (${starts})`);
+    return [`interpreted for ${(met.forMs / 1000).toFixed(1)} s: ${(met.ran / 1e6).toFixed(2)} M`
+        + ` instructions in ${met.stretches} stretches, ${met.leftOut} of them from starts there`
+        + ' was no row for',
+    `  read, having no record: ${met.read.first} for the first time, ${met.read.pushedOut} again,`
+        + ` pushed out by others or too long to keep, ${met.read.rewritten} again, other bytes`
+        + ' there',
+    `  why, as it stands now: ${why.join(', ')}`,
+    `  as it ran: ${asItRan.join(', ')}`,
+    `  by how often a start was come to: ${often.join(', ')}`,
+    ...met.top.map((/** @type {any} */ one)=>`  0x${one.address.toString(16).padStart(8, '0')}`
+        + ` ${share(one.ran)}, ${one.ran} instructions in ${one.times} over ${one.halvings}`
+        + ` halvings: ${one.why}`)];
+}
+
+/** Where an executor's time went, all of it from its start. @param {any} spent */
+const describeSpent = spent=>{
+    const seconds = (/** @type {number | undefined} */ ms)=>(ms === undefined ? 'not measured'
+        : `${(ms / 1000).toFixed(1)} s`);
+    return `of ${seconds(spent?.wallMs)}: in slices ${seconds(spent?.slicesMs)} (answers waited for`
+        + ` ${seconds(spent?.answerWaitMs)}, turns of its queue ${seconds(spent?.inChainYieldMs)}),`
+        + ` between them ${seconds(spent?.idleMs)}, forming there ${seconds(spent?.feedMs)}`;
+};
+
+/**
+ * What an executor said of itself as it worked (`interpretedBy`), unasked and so there though its
+ * report is not: what it interpreted and why, and its regions' pace.
+ * @param {any} one  its row
+ * @returns {string[]}
+ */
+export function describeBrief({ index, brief }){
+    return !brief ? [] : [`e${index} at work, ${(brief.agoMs / 1000).toFixed(1)} s before this:`
+        + ` ${describeShare(brief)}`, `  ${describeSpent(brief.spent)}`,
+    `  ${describeKnownCode(brief)}`,
+    ...describeMetCode(brief).map(line=>`  ${line}`),
+    ...describeRegionPace(brief).map(line=>`  ${line}`)];
+}
+
+/**
  * Who made the rounds of the slices: a region entered or code without one interpreted up to the
  * next, in wasm, and what of them was the host's, by why it was asked.
  * @param {any} cork
@@ -448,9 +519,25 @@ export function describeRounds(cork){
     }
     const asked = Object.entries(made.asked).sort(([, a], [, b])=>Number(b) - Number(a))
         .map(([why, n])=>`${why} ${n}`).join(', ');
-    return `rounds of ${made.slices} slices: in wasm ${made.regions} regions and ${made.stretches
-    } stretches interpreted, by ${made.calls} calls; the host's ${made.host}; asked for: ${
-        asked || 'nothing'}`;
+    return `rounds of ${made.slices} slices: in wasm ${cork.turnsInWasm} regions and`
+        + ` ${made.stretches} stretches interpreted, by ${made.calls} calls; the host's`
+        + ` ${made.host}; asked for: ${asked || 'nothing'}`;
+}
+
+/**
+ * Whether the program had SSE take the smallest numbers for zero, which is not done
+ * (`tiny-floats.js`): its tails of sound are then computed slowly and to another answer.
+ * @param {any} cork
+ */
+export function describeTinyFloats(cork){
+    const met = cork?.tinyFloats;
+    if (met === undefined)
+    {
+        return 'FTZ and DAZ: not measured';
+    }
+    return met.slices === 0 ? 'FTZ and DAZ: not asked for as a slice ended'
+        : `FTZ and DAZ: ${met.modes} asked for and not done, ${met.slices} slices of executor ${
+            met.executor} ended so, the first at 0x${met.at.toString(16)}`;
 }
 
 /**
@@ -1128,6 +1215,11 @@ export function describeRunCache(figures){
         + ` refused for room ${figures.refusedRoom ?? 0}, too large ${figures.refusedLarge ?? 0},`
         + ` room asked ${figures.roomAsked ?? 'not measured'},`
         + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'},`
+        + ` homes of frames asked of it ${figures.placesAsked === undefined ? 'not measured'
+            : `${figures.placesAsked} times, kept ${figures.placesStayed}; held memory weighed`
+                + ` ${figures.heldWeighed} times, bodies let go of for a home`
+                + ` ${figures.cooledForPlace ?? 'not measured'}`},`
+        + ` ${describeHeld(figures.held)},`
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
             : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
                 holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`
@@ -1148,6 +1240,24 @@ export function describeRunCache(figures){
                     || figures.spacesPeakAt === figures.placedBytesPeak ? ''
                     : `, the spaces weighed at ${mib(figures.spacesPeakAt)} MiB`)
                 + describeSpaces(figures.spacesPeak));
+}
+
+/**
+ * The memory held in the cache, which nothing moves: by the first part of its names, the largest
+ * first.
+ *
+ * @param {Record<string, { holds: number, bytes: number, placedBytes: number,
+ *     mostBytes: number }> | undefined} held
+ */
+function describeHeld(held){
+    if (held === undefined)
+    {
+        return 'held memory not measured';
+    }
+    const all = Object.entries(held).sort(([, one], [, other])=>other.mostBytes - one.mostBytes);
+    return `held memory ${all.length === 0 ? 'none' : all.map(([name, one])=>`${name} ${one.holds}`
+        + ` of ${mib(one.bytes)} MiB in ${mib(one.placedBytes)}, at most ${mib(one.mostBytes)}`)
+        .join('; ')}`;
 }
 
 /** What rounding to blocks costs a space: a share of the blocks it holds. */

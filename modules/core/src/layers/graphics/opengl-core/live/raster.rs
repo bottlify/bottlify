@@ -246,8 +246,25 @@ pub unsafe fn clear(s: &mut State, p: &[u32]) -> bool {
         return true;
     }
     scissors(s);
+    if s[RECT + 6] == 0 || s[RECT + 7] == 0 { return true; }
     drain(s);
+    let whole: [u32; 4] = core::array::from_fn(|k| s[CLEAR + k]);
+    // A target of whole numbers takes them so, and every other as floats.
+    let given = s[framebuffer::CLEARS_WHOLE];
+    let takes = framebuffer::takes_whole(s);
+    if (given != 0) != takes {
+        for k in CLEAR..CLEAR + 4 {
+            s[k] = if takes { f32::from_bits(s[k]) as i32 as u32 }
+                else if given == 1 { (s[k] as i32 as f32).to_bits() } else { (s[k] as f32).to_bits() };
+        }
+    }
+    let held: [f32; 4] = core::array::from_fn(|k| f32::from_bits(s[CLEAR + k]).clamp(0., 1.));
+    s[framebuffer::CLEAR_WORD] = if color == 0 { 0 } else {
+        held.iter().rev().fold(0, |word, v| word << 8 | (v * 255. + 0.5) as u32)
+    };
+    if s[framebuffer::FORMATS] == 0 { s[CLEAR..CLEAR + 4].copy_from_slice(&held.map(f32::to_bits)); }
     framebuffer::clear(s, p, mask | ((color & 15) << 16) | (stencil << 20));
+    s[CLEAR..CLEAR + 4].copy_from_slice(&whole);
     true
 }
 

@@ -33,9 +33,12 @@ const CORPUS = new URL('../../modules/core/src/layers/graphics/opengl-core/shade
     + 'corpus.json.gz', import.meta.url);
 /** A component of eight bits passes within this. */
 const TOLERANCE = 2;
+/** What hangs on the texture bound, not on the program. */
+const NUMBERS = /a sampler reads a texture of other numbers than its own/;
 /** Why the renderer in Rust may say it does not draw a program. */
 const LEFT = [/is a \w+, whose textures are not drawn/, /has an image or an atomic counter/,
-    /is written, or its length asked for/, /ends where its buffer/, /reads \d+ textures, more than/];
+    /is written, or its length asked for/,
+    NUMBERS, /ends where its buffer/, /reads \d+ textures, more than/];
 
 const PLAIN_VERTEX = `#version 120
 void main() {
@@ -107,15 +110,15 @@ function formatCases(){
     const wide = 'fract(texel * 0.25 + 0.3)';
     return /** @type {[string, number[], number[], string, boolean?][]} */ ([
         ['RGBA8', [SAMPLER_2D, 0x8058, RGBA, 0x1401], BYTES.byte, 'texel'],
-        ['SRGB8_ALPHA8', [SAMPLER_2D, 0x8c43, RGBA, 0x1401], BYTES.byte, 'texel', true],
-        // Of eight bits in the JavaScript as well.
-        ['RGBA16', [SAMPLER_2D, 0x805b, RGBA, 0x1403], BYTES.short, 'texel'],
-        ['RGBA16F', [SAMPLER_2D, 0x881a, RGBA, 0x140b], BYTES.half, wide, true],
-        ['RGBA32F', [SAMPLER_2D, 0x8814, RGBA, 0x1406], BYTES.float(4), wide, true],
-        ['R32F', [SAMPLER_2D, 0x822e, RED, 0x1406], BYTES.float(1), wide, true],
-        ['RGBA8UI', [UNSIGNED_2D, 0x8d7c, RGBA_INTEGER, 0x1401], BYTES.byte, 'texel / 255.0', true],
+        ['SRGB8_ALPHA8', [SAMPLER_2D, 0x8c43, RGBA, 0x1401], BYTES.byte, 'texel'],
+        // Of eight bits in both, and Rust says so.
+        ['RGBA16', [SAMPLER_2D, 0x805b, RGBA, 0x1403], BYTES.short, 'texel', true],
+        ['RGBA16F', [SAMPLER_2D, 0x881a, RGBA, 0x140b], BYTES.half, wide],
+        ['RGBA32F', [SAMPLER_2D, 0x8814, RGBA, 0x1406], BYTES.float(4), wide],
+        ['R32F', [SAMPLER_2D, 0x822e, RED, 0x1406], BYTES.float(1), wide],
+        ['RGBA8UI', [UNSIGNED_2D, 0x8d7c, RGBA_INTEGER, 0x1401], BYTES.byte, 'texel / 255.0'],
         ['RGBA8I', [INT_2D, 0x8d8e, RGBA_INTEGER, 0x1400], BYTES.byte,
-            'texel / 255.0 + 0.5', true],
+            'texel / 255.0 + 0.5'],
     ]).map(([name, [sampler, internal, format, type], bytes, value, awaited])=>({
         name: `a texture of ${name}`, seed: 5, vertex: PLAIN_VERTEX, awaited,
         texture: { sampler, internal, format, type, bytes },
@@ -126,10 +129,112 @@ function formatCases(){
     }));
 }
 
+/**
+ * Whole numbers written into a target of them, and read back as they are.
+ *
+ * @returns {Case[]}
+ */
+function targetCases(){
+    return /** @type {[string, number, number, string, string?][]} */ ([
+        ['RGBA8UI', 0x8d7c, 0x1401, 'uvec4(gl_FragCoord.xy * 9.0, 200.0, 7.0)'],
+        ['RGBA8I', 0x8d8e, 0x1400, 'ivec4(gl_FragCoord.xy * 7.0 - 50.0, -128.0, 127.0)'],
+        ['RGBA32UI', 0x8d70, 0x1405, 'uvec4(gl_FragCoord.xy * 90000.0, 4.0e9, 1.0)'],
+        ['RGBA16I', 0x8d88, 0x1404, 'ivec4(gl_FragCoord.xy * 900.0 - 7000.0, 5.0, -1.0)'],
+        ['RGBA32UI of three numbers', 0x8d70, 0x1405, 'uvec3(gl_FragCoord.xy, 3.0)', 'uvec3'],
+        ['RGBA32I of one', 0x8d82, 0x1404, 'int(gl_FragCoord.x) - 8', 'int'],
+    ]).map(([name, internal, type, value, given = /^u/.test(value) ? 'uvec4' : 'ivec4'])=>({
+        name: `a target of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
+        target: { internal, type, signed: !/^u/.test(value) },
+        fragment: `#version 130
+            out ${given} made; void main() { made = ${value}; }`,
+    }));
+}
+
+/**
+ * A multisample texture, drawn into and then read a sample at a time.
+ *
+ * @returns {Case[]}
+ */
+function sampleCases(){
+    return /** @type {[string, number, number, number, string, boolean?][]} */ ([
+        ['RGBA8', 0x9108, 0x8058, 0, 'texelFetch(own, at, 2)'],
+        ['RGBA16F', 0x9108, 0x881a, 0, 'texelFetch(own, at, 0)'],
+        ['an array of RGBA8', 0x910b, 0x8058, 2, 'texelFetch(own, ivec3(at, at.x & 1), 1)'],
+        ['its size', 0x9108, 0x8058, 0, 'vec4(vec2(textureSize(own)) / 8.0, 0.25, 1.0)'],
+        ['a depth', 0x9108, 0x81a6, 0, 'vec4(texelFetch(own, at, 3).r)', true],
+    ]).map(([name, sampler, internal, layers, value, depth = false])=>({
+        name: `samples of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
+        samples: { sampler, internal, layers, depth },
+        fragment: `#version 150 compatibility
+            uniform sampler2DMS${layers ? 'Array' : ''} own; void main() {
+            ivec2 at = ivec2(gl_FragCoord.xy) & 3; gl_FragColor = ${value}; }`,
+    }));
+}
+
+/**
+ * A buffer's texels read by their number, past a row of the texture they are kept in too.
+ *
+ * @returns {Case[]}
+ */
+function storeCases(){
+    const bytes = (/** @type {number} */ count)=>Array.from({ length: count }, (_, k)=>k * 37 & 255);
+    const floats = [...new Uint8Array(Float32Array.from({ length: 96 }, (_, k)=>k / 50 - 0.5)
+        .buffer)];
+    return /** @type {[string, string, number, number[], string, number?][]} */ ([
+        ['RGBA8', '', 0x8058, bytes(1024), 'texelFetch(own, at)'],
+        ['R32F from a place past its start', '', 0x822e, floats, 'texelFetch(own, at)', 64],
+        ['RGB32F', '', 0x8815, floats, 'texelFetch(own, at & 15)'],
+        ['R16', '', 0x822a, bytes(512), 'texelFetch(own, at)'],
+        ['RG16I', 'i', 0x8239, bytes(1024), 'vec4(texelFetch(own, at)) / 65536.0 + 0.5'],
+        ['RGB32UI', 'u', 0x8d71, bytes(384), 'vec4(texelFetch(own, at & 15) >> 24u) / 255.0'],
+        ['RGBA8 of more than a row', '', 0x8058, bytes(40000), 'texelFetch(own, at + 8100)'],
+        ['its size', '', 0x8230, bytes(1024), 'vec4(float(textureSize(own)) / 256.0)'],
+    ]).map(([name, kind, internal, given, value, offset = 0])=>({
+        name: `a buffer of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
+        store: { sampler: { '': 0x8dc2, i: 0x8dd0, u: 0x8dd8 }[kind] ?? 0, internal, bytes: given,
+            offset },
+        fragment: `#version 140
+            #extension GL_ARB_compatibility : enable
+            uniform ${kind}samplerBuffer own; void main() {
+            int at = int(gl_FragCoord.x) + int(gl_FragCoord.y) * 11; gl_FragColor = ${value}; }`,
+    }));
+}
+
+/** A 1D array's layers and levels. @returns {Case[]} */
+function rowCases(){
+    return /** @type {[string, number, string, boolean?, boolean?][]} */ ([
+        ['RGBA8', 0x8058, 'texture(own, vec2(float(at.x) / 11.0, float(at.y & 3)))'],
+        ['sRGB, texel by texel', 0x8c43, 'texelFetch(own, ivec2(at) & ivec2(7, 3), 0)'],
+        ['its levels', 0x8058, 'textureLod(own, vec2(float(at.x) / 11.0, 1.0),'
+            + ' float(at.y & 3))', true],
+        ['levels made of it', 0x8058, 'textureLod(own, vec2(float(at.x) / 11.0,'
+            + ' float(at.x & 3)), float(at.y & 3))', true, true],
+        ['its size', 0x8058, 'vec4(vec2(textureSize(own, 0)) / 16.0, 0.0, 1.0)'],
+    ]).map(([name, internal, value, mips = false, made = false])=>({
+        name: `a 1D array of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
+        rows: { sampler: 0x8dc0, internal, mips, made },
+        fragment: `#version 130
+            uniform sampler1DArray own; void main() {
+            ivec2 at = ivec2(gl_FragCoord.xy); gl_FragColor = ${value}; }`,
+    })).concat([0x8058, 0x881a].map(internal=>({
+        name: `a 2D array of 0x${internal.toString(16)}, levels made of it`, seed: 5,
+        vertex: PLAIN_VERTEX,
+        rows: { sampler: 0x8dc1, internal, mips: true, made: true, tall: 8 },
+        fragment: `#version 130
+            uniform sampler2DArray own; void main() { ivec2 at = ivec2(gl_FragCoord.xy);
+            gl_FragColor = textureLod(own, vec3(vec2(at) / 11.0, float(at.x & 3)),
+                float(at.y & 3)); }`,
+    })));
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
  *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
- *     type: number, bytes: number[] } }} Case */
+ *     type: number, bytes: number[] }, target?: { internal: number, type: number,
+ *     signed: boolean }, samples?: { sampler: number, internal: number, layers: number,
+ *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
+ *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
+ *     made?: boolean, tall?: number } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -302,7 +407,9 @@ async function main(){
         const at = process.argv.indexOf(name);
         return at < 0 ? fallback : Number(process.argv[at + 1]);
     };
-    const sets = { state: stateCases(), formats: formatCases(),
+    const sets = { state: stateCases(),
+        formats: [...formatCases(), ...targetCases(), ...sampleCases(),
+            ...storeCases(), ...rowCases()],
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
@@ -314,6 +421,8 @@ async function main(){
         }
     }
     let failed = 0;
+    /** Programs given to the JavaScript that Rust draws. */
+    let careful = 0;
     await onGatePage([pageRunner], async call=>{
         for (const [set, cases] of Object.entries(sets))
         {
@@ -326,7 +435,16 @@ async function main(){
                 const some = cases.slice(first, first + 50);
                 const { results } = sound(await call('languageRun', some));
                 some.forEach((c, k)=>{
-                    const [js, rust] = results[k];
+                    const [js, rust, left] = results[k];
+                    const lost = rust.said.some((/** @type {string} */ one)=>
+                        LEFT.some(re=>re.test(one) && !NUMBERS.test(one)));
+                    if (left === null && lost)
+                    {
+                        // The choice of who draws would have sent it to Rust (`left-by-rust.js`).
+                        failed++;
+                        console.log(`${c.name}: said to be drawn whole, and lost in Rust`);
+                    }
+                    careful += Number(left !== null && !lost && rust.linked);
                     if (c.awaited)
                     {
                         const sure = js ? !js.refused && js.linked && js.said.length === 0 : true;
@@ -399,6 +517,7 @@ async function main(){
             }
         }
     });
+    console.log(`who draws: ${careful} programs go to the JavaScript that Rust draws too`);
     process.exitCode = failed === 0 ? 0 : 1;
 }
 

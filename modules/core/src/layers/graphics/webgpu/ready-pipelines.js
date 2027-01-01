@@ -12,6 +12,7 @@
  */
 
 import { fnv1aString } from '../../../system/hash.js';
+import { keptLater } from '../../../system/kept-later.js';
 import { utf8 } from '../../../system/text.js';
 
 /**
@@ -28,10 +29,6 @@ import { utf8 } from '../../../system/text.js';
 export const MOST = Object.freeze({ pipelines: 1024, text: 4 << 20 });
 const FORMAT = 1;
 const NOTHING_ASKED = Object.freeze({});
-/** How long none is asked for before they are kept: writing them out is no part of a busy frame. */
-const QUIET_MS = 2500;
-/** And how long the first of them waits at most: a page is closed when it is closed. */
-const KEPT_IN_MS = 10_000;
 /** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
 const IDLE_RUNS = 1;
 
@@ -80,9 +77,6 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     const used = new Set();
     let changed = false;
     let closed = false;
-    let askedAt = 0, firstAt = 0;
-    /** @type {ReturnType<typeof setTimeout> | null} */
-    let later = null;
     /** @type {ReadyFigures} */
     const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0, unkept: 0,
         store: 'open', modules: 0, shared: 0 };
@@ -179,12 +173,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         }
         recipes.set(recipe.key, one ??= { pipeline: null, making: null, idle: 0 });
         used.add(recipe.key);
-        askedAt = now();
-        if (later === null && keep)
-        {
-            firstAt = askedAt;
-            later = laterOn();
-        }
+        keep && later.came();
         changed = true;
         return one;
     };
@@ -347,20 +336,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             figures.unkept++;
         }
     };
-    /** Once the asking is over for now. */
-    const laterOn = ()=>{
-        const timer = setTimeout(()=>{
-            later = null;
-            if (now() - askedAt < QUIET_MS && now() - firstAt + QUIET_MS <= KEPT_IN_MS)
-            {
-                later = laterOn();
-                return;
-            }
-            keepNow();
-        }, QUIET_MS);
-        /** @type {any} */ (timer).unref?.();
-        return timer;
-    };
+    const later = keptLater(()=>void keepNow(), now);
 
     return {
         kept,
@@ -403,7 +379,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         close(why = 'closed'){
             closed = true;
             figures.store = why;
-            later !== null && clearTimeout(later);
+            later.end();
             keep = null;
             recipes.clear();
             used.clear();

@@ -16,8 +16,8 @@ import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/cha
 
 /** What can be made, by `objects.rs`. */
 export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, RASTER: 5,
-    SAMPLER: 6, BUFFER: 7, VIEW: 8, TARGET: 9, BUFFER_VIEW: 10,
-    TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13 });
+    SAMPLER: 6, BUFFER: 7, BUFFER_VIEW: 10,
+    TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14 });
 
 /** What the core says of a draw: otherwise than asked, lost, or that it cannot and stops. */
 export const SAID = Object.freeze({ DIVERGED: 0, LOST: 1, CANNOT: 2 });
@@ -37,7 +37,7 @@ const WHERE = 9;
 
 /**
  * @param {WebAssembly.Module} module @param {any} device  a GPUDevice
- * @param {{ say: (detail: string, what: number) => void, show?: (image: any) => void,
+ * @param {{ say: (detail: string, what: number) => void, show?: (texture: any) => void,
  *     guest?: import('../d3d10/render.js').GuestStorage, unclips?: boolean,
  *     floors?: boolean }} host  `guest`: where the buffers a program maps lie; `unclips`: the
  *     device has depth-clip-control;
@@ -63,8 +63,16 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
     };
     /** @type {any} */
     let core = null;
-    /** What to do once the frame has gone. @type {(() => void) | null} */
-    let gone = null;
+    /** Who waits for what the GPU answers next. @type {((value?: any) => void)[]} */
+    let waiting = [];
+    const answered = ()=>new Promise(tell=>waiting.push(tell));
+    const memoryOf = ()=>{
+        if (!guest)
+        {
+            throw new Error('a resource is mapped in no memory');
+        }
+        return guest.memory;
+    };
     core = new WebAssembly.Instance(module, { gpu: player.table, host: {
         /** @param {number} what @param {number} at @param {number} bytes */
         say(what, at, bytes){
@@ -76,12 +84,9 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             say(detail, what);
         },
         /** @param {number} at @param {number} bytes @param {number} into @param {number} spans
-         * @param {number} most */
-        guest_writes(at, bytes, into, spans, most){
-            if (!guest)
-            {
-                throw new Error('a buffer is mapped in no memory');
-            }
+         * @param {number} most @param {number} grain */
+        guest_writes(at, bytes, into, spans, most, grain){
+            const memory = memoryOf();
             const place = at >>> 0;
             const count = spansOf(place, bytes);
             const words = new Uint32Array(core.memory.buffer, spans >>> 0, most * 2);
@@ -90,27 +95,34 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             for (let span = 0; span < told; span++)
             {
                 const last = span === told - 1 ? count - 1 : span * 2 + 1;
-                const from = WRITTEN_SPANS[span * 2] & ~3;
-                const to = Math.min(WRITTEN_SPANS[last] + 3 & ~3, bytes);
-                guest.memory.snapshot(place + from, to - from, held, from);
+                const from = Math.floor(WRITTEN_SPANS[span * 2] / grain) * grain;
+                const to = Math.min(Math.ceil(WRITTEN_SPANS[last] / grain) * grain, bytes);
+                memory.snapshot(place + from, to - from, held, from);
                 words[span * 2] = from;
                 words[span * 2 + 1] = to;
             }
             return told;
+        },
+        /** @param {number} place @param {number} into @param {number} bytes */
+        guest_read(place, into, bytes){
+            memoryOf().snapshot(place >>> 0, bytes,
+                new Uint8Array(core.memory.buffer, into >>> 0, bytes));
+        },
+        /** @param {number} place @param {number} from @param {number} bytes */
+        guest_store(place, from, bytes){
+            memoryOf().setBytes(place >>> 0, new Uint8Array(core.memory.buffer, from >>> 0, bytes));
         } } }).exports;
     player.connect({ memory: core.memory, done(kind, number, whether, why){
         // Said here, in the GPU's words; the core leaves out what would be drawn by it.
         if (!whether)
         {
-            say(`${kind === KIND.PIPELINE ? 'a draw was skipped' : 'samples counted are lost'}: ${
-                why}`, SAID.LOST);
+            say(`${kind === KIND.PIPELINE ? 'a draw was skipped'
+                : 'what the GPU was to send back is lost'}: ${why}`, SAID.LOST);
         }
         core.done(kind, number, whether);
-        if (gone && !core.waits())
-        {
-            gone();
-            gone = null;
-        }
+        const all = waiting;
+        waiting = [];
+        all.forEach(tell=>tell());
     } });
     core.begin(FEATURES.reduce((bits, name, at)=>bits | Number(device.features.has(name)) << at,
         Number(unclips) << UNCLIPS | Number(floors) << FLOORS),
@@ -121,6 +133,15 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         const at = core.room(Math.ceil(bytes.length / 4)) >>> 0;
         new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes);
     };
+    /** Once the GPU has answered what there is to wait for. @param {() => boolean} waits */
+    const until = async waits=>{
+        while (waits())
+        {
+            await answered();
+        }
+    };
+    /** @param {number} number */
+    const landed = number=>until(()=>core.lands(number));
     return {
         /**
          * An object by the program's number, of its description: words, and a text or a program
@@ -163,8 +184,6 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         },
         /** @param {number} place */
         unwatch: place=>watched.delete(place),
-        /** A view made outside, by a number the core names it by. */
-        adopt: player.adopt,
         /** @param {number} number @param {number} offset @param {Uint8Array} bytes */
         update(number, offset, bytes){
             put(bytes);
@@ -187,6 +206,13 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             new Uint8Array(room.buffer, (at + WHERE) * 4, bytes.length).set(bytes);
             core.update_texture(number, subresource, bytes.length);
         },
+        /** A subresource of a texture the program maps, as its unmap leaves it at a place.
+         * @param {number} number @param {number} subresource @param {number} place */
+        unmapTexture: (number, subresource, place)=>
+            core.unmap_texture(number, subresource, place),
+        /** The bytes on their way into a resource the program maps are there: what a map waits for.
+         * @param {number} number */
+        landed,
         /** A part of a subresource into another. @param {number} to @param {number} into
          * @param {readonly number[]} at @param {number} from @param {number} of
          * @param {Box | null} box */
@@ -222,13 +248,13 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             }
         },
         /**
-         * The frame is whole, and `image`, one adopted, is to be seen of it; 0 is none. Nothing
-         * is played before it has gone, which a pipeline still being made delays.
+         * The frame is whole: what is called from here on is of the next. Until all that are have
+         * gone, which a pipeline still being made delays.
          *
-         * @param {number} image @returns {Promise<void> | undefined}
+         * @returns {Promise<void> | undefined}
          */
-        finish: image=>(core.finish(image) ? new Promise(done=>{
-            gone = done;
-        }) : undefined),
+        finish: ()=>(core.finish() ? until(core.waits) : undefined),
+        /** The same, and `show` is given the texture a back buffer is seen as. @param {number} number */
+        present: number=>(core.present(number) ? until(core.waits) : undefined),
     };
 }

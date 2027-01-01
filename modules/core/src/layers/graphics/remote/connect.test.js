@@ -1067,14 +1067,15 @@ test('an OpenGL root is told of with the first that has to go, and with whether 
                 given = services;
                 return { Enable: ()=>0 };
             }, { guest: portOver(new Uint8Array(0x10000)),
-                keepsVertices: (/** @type {boolean} */ shaders)=>shaders }, null);
+                keepsVertices: (/** @type {any} */ glsl)=>glsl.shaders }, null);
             const told = ()=>worker.posted.filter(posted=>posted.type === 'root');
             root.Enable();
             const coming = names.map(name=>root.procAsked(name)).filter(Boolean);
             assert.equal(coming.length, names.some(name=>/Shader/.test(name)) ? 1 : 0,
                 'what draws GLSL is waited for, once');
             assert.deepEqual(worker.posted.filter(({ type })=>type === 'bring')
-                .map(({ args })=>args), coming.length === 0 ? [] : [['opengl', 4, true]]);
+                .map(({ args })=>args), coming.length === 0 ? [] :
+                [['opengl', { shaders: true, left: null }]]);
             // Turns and a timer pass, and what was set waits for the one who is to draw it.
             await new Promise(done=>setTimeout(done, 20));
             assert.equal(told().length, 0);
@@ -1097,6 +1098,35 @@ test('an OpenGL root is told of with the first that has to go, and with whether 
             openRingIn(calls, ()=>true).close();
         }
     });
+
+test('the first thing linked that Rust leaves goes with its OpenGL root, and none after', ()=>{
+    for (const draws of [false, true])
+    {
+        const worker = fakeWorker();
+        const end = connectIn({ worker });
+        /** @type {any} */
+        let given;
+        const root = end.root('opengl', (/** @type {any} */ services)=>{
+            given = services;
+            return { Enable: ()=>0 };
+        }, { guest: portOver(new Uint8Array(0x10000)), keepsVertices: ()=>true }, null);
+        const program = (/** @type {any} */ more)=>({ storeWords: 4, blocks: [], outputs: [],
+            samplers: [], ...more });
+        root.Enable();
+        given.linked(program({}), false);
+        draws && given.keepsVertices();
+        given.linked(program({ images: [{}] }), false);
+        given.linked(program({ geometry: {} }), false);
+        sendersOf(end)[0].flush();
+        const told = worker.posted.filter(posted=>posted.type === 'root');
+        assert.deepEqual(told.map(one=>one.options.left), [draws ? null : 'an image']);
+        // No worker is here to end the root: both its ends are closed by hand.
+        const { calls, replies } = ringsAt(testRun.run.memory, told[0].places);
+        openRingOut(replies).close();
+        sendersOf(end)[0].close();
+        openRingIn(calls, ()=>true).close();
+    }
+});
 
 test('a root that keeps something in the run\'s cache owns names of its own there and lets go of '
     + 'its join with its process; each root its own', async()=>{

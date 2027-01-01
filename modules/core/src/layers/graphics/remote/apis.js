@@ -34,7 +34,7 @@ export const PLAYED_APIS = Object.freeze({
     opengl: ()=>import('./plays-opengl.js'),
 });
 
-/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'opengl'} RustAsked
+/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'opengl' | 'glsl'} RustAsked
  *     `graphics.rust` */
 
 /**
@@ -53,20 +53,32 @@ export const RUST_APIS = Object.freeze({
 /** What each name asks for. @type {Readonly<Record<string, readonly string[]>>} */
 const ASKED = Object.freeze({ direct3d: ['d3d7', 'd3d8', 'd3d9'], direct3d9: ['d3d9'],
     direct3d10: ['d3d10'], opengl: ['opengl'] });
-/** Those whose Rust takes a 64-bit process's addresses, or is given none. */
-const OF_ANY_WIDTH = Object.freeze(['d3d10', 'opengl']);
+
+/** @typedef {import('../opengl/left-by-rust.js').GlslSeen} GlslSeen */
+/** @type {GlslSeen} */
+export const NO_GLSL = Object.freeze({ shaders: false, left: null });
 
 /**
- * Whether a process draws an API in Rust. OpenGL's takes a 64-bit process's pointer in two parts
- * (`opengl-core/live/far.mjs`), Direct3D 9's takes none yet, and such a process draws it in
- * JavaScript; Direct3D 10 and 11's is its shaders so far, which hold no address. A run that says
- * nothing draws all in Rust but those, and OpenGL for a program that asked for GLSL before it drew
- * (roadmap/opengl-rust-default.md).
+ * Whether a process draws an API in Rust, of either width of pointer. A run that says nothing draws
+ * all there is so but Direct3D 10 and 11, whose Rust is their shaders alone, and OpenGL for a
+ * program that asked for GLSL before it drew; `'glsl'` is the same, but Rust draws OpenGL unless a
+ * program linked by then has what it leaves undrawn (roadmap/opengl-rust-default.md).
  *
  * @param {RustAsked | undefined} asked  `graphics.rust`
- * @param {string} api @param {number} pointerSize @param {boolean} [shaders]  GLSL was asked for
+ * @param {string} api @param {GlslSeen} [glsl]
  */
-export const drawnInRust = (asked, api, pointerSize, shaders = false)=>
-    (pointerSize === 4 || OF_ANY_WIDTH.includes(api)) && Object.hasOwn(RUST_APIS, api)
-    && (asked === undefined ? api !== 'd3d10' && (api !== 'opengl' || !shaders)
+export const drawnInRust = (asked, api, { shaders, left } = NO_GLSL)=>
+    Object.hasOwn(RUST_APIS, api)
+    && (asked === undefined || asked === 'glsl' ? api !== 'd3d10' && (api !== 'opengl'
+        || (asked === 'glsl' ? left === null : !shaders))
         : asked === true || (asked !== false && ASKED[asked]?.includes(api) === true));
+
+/**
+ * Why OpenGL is drawn by who draws it, for a report; nothing where the run chose by name.
+ *
+ * @param {RustAsked | undefined} asked @param {GlslSeen} glsl @returns {string}
+ */
+export const whyDrawn = (asked, { shaders, left })=>(!shaders && left === null ? ''
+    : asked === undefined ? ', as it asked for GLSL' : asked !== 'glsl' ? ''
+        : left === null ? ', as no program it linked before it drew has what Rust leaves'
+            : `, as a program it linked has ${left}`);

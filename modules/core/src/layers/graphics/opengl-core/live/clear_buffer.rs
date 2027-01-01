@@ -65,6 +65,23 @@ fn layout(format: u32) -> Option<Layout> {
     })
 }
 
+/// How a buffer texture's texels lie in its store: the bytes of each, and the format and type an
+/// upload would name them by.
+pub(crate) fn texels_of(internal: u32) -> Option<(u32, u32, u32)> {
+    let Layout { count, width, kind } = layout(internal)?;
+    let whole = matches!(kind, Signed | Unsigned);
+    let format = if whole { [0x8d94, 0x8228, 0x8d98, 0x8d99] }
+        else { [0x1903, 0x8227, 0x1907, 0x1908] }[count - 1];
+    let wide = width.ilog2();
+    let ty = match kind {
+        Float if width == 2 => 0x140b,
+        Float => 0x1406,
+        Signed => 0x1400 + 2 * wide,
+        Unorm | Unsigned => 0x1401 + 2 * wide,
+    };
+    Some(((count * width) as u32, format, ty))
+}
+
 // Both binary16 and the packed unsigned 11/10-bit components use bias 15.
 fn mini_float(field: u32, bits: u32) -> f64 {
     let exp = field >> bits;
@@ -86,7 +103,7 @@ fn mini_float(field: u32, bits: u32) -> f64 {
 
 // Shared by client texture uploads and glClearBufferData. RGB9_E5 has
 // one exponent in the top five bits; R11F_G11F_B10F has one per field.
-pub(super) fn packed_float(word: u32, ty: u32, field: u32, bits: u32) -> f64 {
+pub(crate) fn packed_float(word: u32, ty: u32, field: u32, bits: u32) -> f64 {
     match ty {
         0x8c3b => mini_float(field, bits - 5),
         0x8c3e => field as f64 * f64::from_bits(((1023 + (word >> 27) - 24) as u64) << 52),
@@ -94,7 +111,7 @@ pub(super) fn packed_float(word: u32, ty: u32, field: u32, bits: u32) -> f64 {
     }
 }
 
-pub(super) fn half(v: f32) -> u32 {
+pub(crate) fn half(v: f32) -> u32 {
     if v.is_nan() {
         return 0x7e00;
     }
@@ -114,7 +131,7 @@ pub(super) fn half(v: f32) -> u32 {
     sign | ((((exp - 1).max(0) as u32) << 10) + mantissa)
 }
 
-pub(super) fn scalar(v: u32, ty: u32, integer: bool) -> f64 {
+pub(crate) fn scalar(v: u32, ty: u32, integer: bool) -> f64 {
     if ty == 0x1406 {
         return f32::from_bits(v) as f64;
     }
@@ -138,7 +155,7 @@ pub(super) fn scalar(v: u32, ty: u32, integer: bool) -> f64 {
 }
 
 // Packed components in client order, including their bit positions.
-pub(super) fn fields(ty: u32) -> Option<(usize, &'static [(u32, u32)])> {
+pub(crate) fn fields(ty: u32) -> Option<(usize, &'static [(u32, u32)])> {
     Some(match ty {
         0x8032 => (1, &[(5, 3), (2, 3), (0, 2)]),
         0x8362 => (1, &[(0, 3), (3, 3), (6, 2)]),

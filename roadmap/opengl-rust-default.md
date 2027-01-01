@@ -13,14 +13,17 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
   takes. A depth texture is made, attached, sampled, given bytes, copied or blitted from a
   depth buffer and compared (`cdp:glsl`, `cdp:depths`); not a one-dimensional one, one of a display list, a stencil
   copied with it, nor a comparison an ARB program asks for. What else is not, a run says.
+- A colour is kept in what its format holds - halves, floats, signed, sRGB, one channel or two - and
+  given, cleared, copied, blitted, averaged, sampled and read back in it (`cdp:formats`). Whole
+  numbers are too, and a multisample texture has one sample a texel, as JavaScript's (A150). Sixteen
+  bits from nought to one are kept in halves, as JavaScript's are on a device without more.
 - **Nor are vertex, fragment and compute shaders, since step 1.** Every GLSL source of our tests is
   taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
   (`opengl-core/shader-language`, its gate); before, Rust compiled 60 of 134. What it draws is the
-  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 458 programs alike and
-  none not). What is left, each a loss that says so: integer, buffer, multisample and 1D array
-  textures, a comparison of a cube or an array, images, atomic counters and written storage blocks in
-  a draw, geometry and tessellation shaders.
-- The module grew from 761 to 1334 KB. A program of two short shaders compiles
+  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 498 programs alike and
+  none not). What is left, each a loss that says so: a comparison of a cube or an array, images, atomic counters and written storage blocks
+  in a draw, geometry and tessellation shaders.
+- The module grew from 761 to 1373 KB. A program of two short shaders compiles
   and links in 0.17 ms, one of skinning and four lights in 0.41; the JavaScript takes 0.23 and 0.60
   (medians of 299, three runs, Node 24, this cloud's machine).
 

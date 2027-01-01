@@ -209,6 +209,10 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
  *     it is interpreted, on the calling thread and with no store, and what the translator refuses
  *     is counted by why. Default false.
+ * @property {number | false} [interpretedBy]  Milliseconds after which what is interpreted is
+ *     counted by why it is not translated (cork's `settings.js`).
+ * @property {boolean} [checkEmitter]  With `emitRust: 'alone'`, each batch made by the
+ *     JavaScript too, and a difference told (cork's `settings.js`).
  * @property {boolean | 'counted' | 'layers' | 'alone'} [emitRust]  Test-only: the emitter in
  *     Rust asked first on the translation workers (`modules/cork/src/emit-rust`), or the JavaScript
  *     counted as it is, or what is left counted by layer too, or the Rust with no JavaScript
@@ -518,7 +522,8 @@ export function engineContractProblem(engineModule, url){
 
 /**
  * @typedef {{ enter: (label: number, budget: number, index: number) => number, at: number,
- *     rounds: () => number, words: Int32Array }} RegionTurns  what enters the region at a place in
+ *     rounds: () => number, words: Int32Array, slices: Int32Array }}
+ *     RegionTurns  what enters the region at a place in
  *     the functions' table, answering its way out, and where its words lie (`Turn` in cork's
  *     interp-wasm.js); what makes the rounds of a slice, answering a `Round`, and the words the
  *     two tell each other (`Rounds`)
@@ -567,6 +572,8 @@ export function engineContractProblem(engineModule, url){
  * @property {Uint8Array} hotCounts     the counts, a slot per `(address >>> 2) & (HOT_SLOTS - 1)`
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
+ * @property {(...pages: number[]) => void} [configureMet]  where it counts what it runs, for a
+ *     report: five places, or five 0 for nowhere (cork's `met_code.rs`)
  * @property {(value: number) => void} setStartIndex
  */
 
@@ -1062,6 +1069,9 @@ export function engineContractProblem(engineModule, url){
  * @property {() => number} takeCodeWrites  The writes into code the process's other executors
  *     met since this one last looked: its translations of those pages go.
  * @property {() => boolean} [codeWaits]  Whether there are such writes to look at.
+ * @property {[number, number] | null} [codeWaitsAt]  Where the two words lie that say so: the
+ *     switches, which read `switchesTaken` where there are none, and 0 in the other.
+ * @property {() => number} [switchesTaken]
  * @property {() => WebAssembly.Table | null} [functionTable]  the one every region is in
  * @property {(entry: (budget: number) => number, entered: () => number,
  *     turnsOf?: WasmInterpreter['turnsOf'], interrupt?: number, runsFrom?: number) => boolean}
@@ -1069,10 +1079,18 @@ export function engineContractProblem(engineModule, url){
  *     code then runs at an untranslated exit whose target has no region, going on at the
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
- * @property {(left: number, jumped: boolean, work: number, stacks: boolean, until: number,
- *     stretches: number) => number} [rounds]  Rounds of a slice made in the tier's module, where
- *     `roundWords` has words for them: a `Round`, and `roundLeft` the exit it stopped at.
+ * @property {(stacks: boolean, until: number, stretches: number, noted: boolean, due: number)
+ *     => void} [readyRounds]  What the next rounds of a slice made in the tier's module go by,
+ *     where `roundWords` has words for them.
+ * @property {(left: number, jumped: boolean, work: number, putOff: boolean) => number} [rounds]
+ *     The rounds: a `Round`, and `roundLeft` the exit it stopped at.
+ * @property {() => void} [roundsOver]  rounds ended that `rounds` did not make
+ * @property {(waiting?: number) => number} [callsWaiting]  how many calls of translated code wait
+ *     in wasm, put back as an error left them
+ * @property {() => Int32Array | null} [sliceWords]  where a loop that runs slices itself and the
+ *     host tell each other of them (`Slices` of cork's `interp-wasm.js`)
  * @property {() => Int32Array | null} [roundWords]  @property {() => ExitRecord} [roundLeft]
+ * @property {() => void} [roundEnded]  told where a region spent the slice's budget
  * @property {(seen: (address: number) => boolean,
  *     place?: { at: number, mask: number } | null) => void} [seenWith]  Whether the
  *     interpreters have jumped to an address: a region is formed of code that ran, the rest
@@ -1085,6 +1103,14 @@ export function engineContractProblem(engineModule, url){
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
  * @property {() => number} [codeRoom]  The bytes of machine code the engine has room for.
+ * @property {{ begin: (body: Uint8Array) => void, kept: () => Uint8Array | null,
+ *     heard: (tell: () => void) => void, figures: () => Record<string, number> }} [knownCode]
+ *     What the last run translated, to be translated in this one before it is asked for, and what
+ *     the next one is to begin with, null where nothing came since (cork's `known-code.js`).
+ * @property {(configure: (...pages: number[]) => void,
+ *     tell?: (brief: Record<string, any>) => void) => void} [countInterpreted]  With
+ *     `interpretedBy`, what the interpreter runs is counted by why it is not translated, and told
+ *     every so often.
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.

@@ -92,13 +92,14 @@ export function rustPlayer(services, module, createDevice){
 /** What is accepted and not all of it done, by what says so (`renderer.rs`, 91).
  * @type {Record<number, string>} */
 const DEPARTS = {
+    0x1004: 'a sampler reads a texture of other numbers than its own: as a missing one',
+    0x1005: 'a draw without a program of GLSL is not made into a target of whole numbers: lost',
     0x0200: 'the accumulation buffer is accepted and empty: glAccum has no effect',
     0xc40: 'selection and feedback modes are accepted and record nothing: a program that picks'
         + ' objects with them finds no hits',
     0x884c: 'a draw sampled a depth texture with its comparison on: the depth is read as a value,'
         + ' not compared',
-    0x1003: 'a texture of internal format 0x% is kept in eight bits a channel, nought to one: a'
-        + ' finer step, a value past one or below nought, or the curve of sRGB is lost',
+    0x1003: 'a texture of internal format 0x% is kept in eight bits a channel',
     0x84f9: 'a depth was copied, or given in part, into a texture that has a stencil too: the'
         + ' stencil there is left as it was',
     0x8d40: 'a draw sampled a texture its framebuffer draws into, and sampled black instead',
@@ -216,7 +217,7 @@ export function createRustRoot(given, module, createDevice, local){
         const extensions = omitCompatibility
             ? names.filter((/** @type {any} */ n)=>n !== 'GL_ARB_compatibility') : [...names];
         const memory = run.memory;
-        const stateBytes = 1040 * KB + 368;
+        const stateBytes = 1040 * KB + 624;
         const size = STATE_AT + stateBytes + 64 * KB;
         const base = run.place(size, { name: 'gl' });
         const state = base + STATE_AT;

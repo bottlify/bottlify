@@ -143,7 +143,9 @@ value where it lies, `f32s` a fixed count of floats into an array the caller kee
 matrix, a shader's constants: their span checked once) and `i32s` as many dwords, signed (a ring
 record's words, none made a heap number on the way), `set8` to `setPtr` and `set32s` write
 one (a quadword in one store, so one that faults on its second half writes nothing of its
-first), `snapshot` copies a block into a
+first), `setWords` up to four dwords in a row (a RECT, a POINT), which the memory looks at once, in
+Rust, as it does at any dword ([`word-stores.js`](../../modules/core/src/layers/cpu/internal/word-stores.js)):
+what is out of the ordinary there goes the long way, `snapshot` copies a block into a
 buffer it is given (at an offset in it, no view made on the way) or one it makes, `view` is the block in place until anything else runs,
 `setBytes`, `fill` and `copy` (as memmove) write one, and `load32` and `compareExchange32` are
 the memory's ordered read and indivisible swap of a dword, against the guest's threads on other
@@ -302,11 +304,11 @@ sequenceDiagram
   An alertable wait asks the host while any thread has a routine queued (QueueUserAPC), as it
   runs before the object is looked at. All of these run in 32-bit and
   64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
-  keeps. With `win32.userWords` user32 has words of its own there, off by default as a game
-  drew fewer frames with them. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
+  keeps. user32 has words of its own there (`win32.userWords` says which calls they answer, all
+  below but PeekMessage by default). GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
-  changes its count there, the host called only as the count crosses zero and the cursor shows or
-  hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
+  changes its count there, and the host sees whether the cursor shows by it as its next turn begins, before
+  the page goes on: a cursor hidden and shown again in between is told of to no one. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
   written with the run's own as the foreground moves. PeekMessage that names no window answers there while the thread's word says the queue
   is empty: the host says so after a look that found nothing or took the last message, and takes it back at anything that may
   be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown.
@@ -322,6 +324,12 @@ sequenceDiagram
   are made ([`guest-code.js`](../../modules/core/src/system/guest-code.js)), and code asked for at
   a width not loaded is an error naming it. D3DX's vector, matrix and quaternion math and
   its effect setters, msvcrt's string, float and math functions and GLU are written so.
+- **What a call into the host costs.** In a loop that does nothing else under a microsecond and a
+  half ([`call-cost.mjs`](../../tools/bench/call-cost.mjs)). In a game several times more, as its own
+  data has put the engine's code and tables out of the processor's cache by the next call: with
+  16 MB stored into between two calls IsWindow took 7.0 us in the host and GetCursorPos 13.5, medians,
+  against 0.5 and 0.9 in a loop (node 24.24, a 4-core VM at 2.1 GHz, 2027-01-01). So what counts there
+  is how much a call touches. A thread on another executor waits for the engine's thread besides.
 - **When a function is missing.** Each name has a stub of its own. If it is known how many bytes of
   arguments to take off (an `@N` decoration, a C++ name, a cdecl library, or a library the program
   brought), it simply returns 0. Otherwise the program stops with `unimplemented import`, and the

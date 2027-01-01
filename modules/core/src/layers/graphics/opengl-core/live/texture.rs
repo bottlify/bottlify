@@ -27,6 +27,7 @@ const LINE_FLAGS: usize = RETAINED + 1;
 const LINES: usize = LINE_FLAGS + 2;
 const VOLUME: usize = LINE + 1;
 const BUFFER_DEFAULT: usize = VOLUME + 6; // after three volume targets and their proxies
+const ROWS_PROXY: usize = BUFFER_DEFAULT + 5;
 const VOLUMES: usize = HIGH_MATRICES + 512;
 const VOLUME_FLAGS: usize = VOLUMES + 3 * 16;
 pub const VOLUME_END: usize = VOLUME_FLAGS + 6;
@@ -37,13 +38,13 @@ const UNBOUND: [u32; 6] = [0, 0, 0, 0, 0x88b8, 0x8229];
 const BUFFERS: usize = IMAGES + IMAGE_UNITS * UNBOUND.len();
 const BUFFER_FLAGS: usize = BUFFERS + 16;
 const MS_BINDINGS: usize = BUFFER_FLAGS + 2;
-const MS_FLAGS: usize = MS_BINDINGS + 3 * 16; // rectangles go last
-pub const END: usize = MS_FLAGS + 6;
+const MS_FLAGS: usize = MS_BINDINGS + 4 * 16; // rectangles and 1D arrays go last
+pub const END: usize = MS_FLAGS + 10; // the latter with a proxy
 pub fn orphan(s: &State, id: usize) -> bool {
     word(s, SAMPLERS + id) & HELD != 0
 }
 pub fn array(s: &State, id: usize) -> bool {
-    matches!(kind(s, id), ARRAY | CUBE_ARRAY | MS_ARRAY)
+    matches!(kind(s, id), ARRAY | CUBE_ARRAY | MS_ARRAY | ROWS)
 }
 pub fn cube(s: &State, id: usize) -> bool {
     kind(s, id) == SIX
@@ -62,10 +63,13 @@ pub const BUFFER_ALIGNMENT: i32 = 4;
 const MS: u32 = 10 << 28;
 const MS_ARRAY: u32 = 11 << 28;
 const RECTANGLE: u32 = 12 << 28;
+const ROWS: u32 = 13 << 28;
 pub const MS_SLOT: usize = 7;
 pub const RECTANGLE_SLOT: usize = 9;
-const KINDS: [u32; 10] =
-    [TWO, SIX, ONE, THREE, ARRAY, CUBE_ARRAY, BUFFER, MS, MS_ARRAY, RECTANGLE];
+/// A 1D array: held as a 2D one a texel high, and given by calls of two dimensions.
+pub const ROWS_SLOT: usize = 10;
+const KINDS: [u32; 11] =
+    [TWO, SIX, ONE, THREE, ARRAY, CUBE_ARRAY, BUFFER, MS, MS_ARRAY, RECTANGLE, ROWS];
 
 pub const TARGET_COUNT: usize = KINDS.len();
 
@@ -362,6 +366,7 @@ pub fn slot(s: &State, id: usize) -> usize {
         MS => MS_SLOT,
         MS_ARRAY => MS_SLOT + 1,
         RECTANGLE => RECTANGLE_SLOT,
+        ROWS => ROWS_SLOT,
         _ => 0,
     }
 }
@@ -437,6 +442,7 @@ fn target(t: u32) -> Option<usize> {
         0x9100 => Some(MS_SLOT),
         0x9102 => Some(MS_SLOT + 1),
         0x84f5 => Some(RECTANGLE_SLOT),
+        0x8c18 => Some(ROWS_SLOT),
         0xde1 => Some(0),
         0x8513 => Some(1),
         _ => None,
@@ -444,7 +450,7 @@ fn target(t: u32) -> Option<usize> {
 }
 pub fn default_id(k: usize) -> u32 {
     [0, CUBE, LINE, VOLUME, VOLUME + 1, VOLUME + 2, BUFFER_DEFAULT,
-        BUFFER_DEFAULT + 1, BUFFER_DEFAULT + 2, BUFFER_DEFAULT + 3][k] as u32
+        BUFFER_DEFAULT + 1, BUFFER_DEFAULT + 2, BUFFER_DEFAULT + 3, BUFFER_DEFAULT + 4][k] as u32
 }
 
 fn find(s: &State, n: u32) -> Option<usize> {
@@ -766,7 +772,7 @@ pub unsafe fn release(s: &mut State, i: usize) {
     }
     let d = read(s, i);
     if d.views != 0 { return; }
-    if layered(s, i) { release_layers(i, &d); }
+    if layered(s, i) || is_buffer(s, i) { release_layers(i, &d); }
     if line(s, i) { release_lines(s, i); }
     if orphan(s, i) {
         *field(s, RETAINED) -= 1;
@@ -829,6 +835,7 @@ struct Detail {
     whole: u16, // the level that is every level in one storage (`whole`), or zero
     gathered: u16, // how many it holds, none once one of them was made anew
     unheld: bool, // blocks the device has no format for
+    seen: u32, // the write of its store a buffer texture's image was made after, or zero
 }
 const INITIAL: Detail = Detail {
     store: DETACHED,
@@ -856,6 +863,7 @@ const INITIAL: Detail = Detail {
     whole: 0,
     gathered: 0,
     unheld: false,
+    seen: 0,
 };
 unsafe fn detail(s: &State, i: usize) -> *mut Detail {
     (word(s, page(i)) as *mut Detail).add(detail_slot(i) % PAGE)
@@ -994,6 +1002,14 @@ pub(super) fn sampling(old: u32, key: u32, x: f64) -> Option<u32> {
     })
 }
 
+/// What numbers a texture holds (`texels::numbers`).
+pub(super) fn numbers(s: &State, id: usize) -> u32 {
+    unsafe {
+        let base = read(s, id).levels[2] as u32;
+        texels::numbers(texels::stored(extent(s, id, base)[3]))
+    }
+}
+
 // Resolve the sampled channels, independently of the sampler object. WebGPU
 // has just one BC1 format: its transparent fourth colour is opaque black in
 // RGB DXT1. Restore that alpha before applying the texture's own swizzle.
@@ -1008,12 +1024,19 @@ pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) ->
         let d = unsafe { &*detail(s, id) };
         (d.swizzle, d.levels[2] as u32)
     };
-    let internal = unsafe { encoder::image_level(s, id, 0, base).2 };
-    let opaque = internal == 0x83f0;
+    let internal = unsafe { extent(s, id, base)[3] };
+    let blocks = internal == 0x83f0;
+    let opaque = blocks || unsafe { encoder::drawn_opaque(s, id, internal) };
     let depth = depth_format(internal);
-    if !opaque && !depth && channels == INITIAL.swizzle { return 0; }
+    let kept = texels::stored(internal);
+    // Whole numbers no filter takes either, and are read as what they are.
+    let unfiltered = !texels::filtered(kept) && !texels::whole_numbers(kept) && !blocks && !depth
+        && SIZED_LEVELS.binary_search_by_key(&internal, |row| row[0] as u32).is_ok()
+        && block_bytes(internal) == 0;
+    if !opaque && !depth && !unfiltered && channels == INITIAL.swizzle { return 0; }
     // An incomplete programmable texture uses the unmodified black fallback.
-    if s[PROGRAM_F] != 0 && !unsafe { encoder::complete(s, id, cube) } { return 0; }
+    if s[PROGRAM_F] != 0 && slot != BUFFER_SLOT
+        && !unsafe { encoder::complete(s, id, cube) } { return 0; }
     let mut key = 0;
     for (i, source) in channels.into_iter().enumerate() {
         let code = match source {
@@ -1032,14 +1055,14 @@ pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) ->
         key |= (code as u32) << (3 * i);
     }
     let compared = depth && compares && sampler::comparison(s, unit, id, false) != 0;
-    (key + 1) | if depth { DEPTH_KEY } else { 0 } | if compared { COMPARE_KEY } else { 0 }
+    (key + 1) | if depth || unfiltered { DEPTH_KEY } else { 0 } | if compared { COMPARE_KEY } else { 0 }
 }
 /// Of a unit's key: its texture is bound as a depth, which no filter takes.
 pub(super) const DEPTH_KEY: u32 = 1 << 13;
 /// Of one more: the depth is compared with the coordinate as it is read.
 pub(super) const COMPARE_KEY: u32 = 1 << 14;
 /// All a key may have: a slot's word has its target above (`shader::TARGET`).
-pub(super) const KEY_BITS: u32 = (1 << 20) - 1;
+pub(super) const KEY_BITS: u32 = (1 << 18) - 1;
 
 fn swizzle_source(x: f64) -> bool {
     let v = x as u16;
@@ -1190,6 +1213,7 @@ pub unsafe extern "C" fn tex_buffer(
     };
     let mut d = read(s, id);
     d.store = store;
+    d.seen = 0;
     save(s, id, d);
 }
 
@@ -1210,7 +1234,7 @@ fn query_target(s: &mut State, target_id: u32, named: bool, level: bool) -> Opti
     }
     let unit = unit_at(s[UNIT] as usize);
     match target_id {
-        0x806f | 0x8c1a | 0x9009 => Some((volume_id(s, target_id).unwrap(), 0)),
+        0x806f | 0x8c18 | 0x8c1a | 0x9009 => Some((volume_id(s, target_id).unwrap(), 0)),
         0x8c2a | 0x9100 | 0x9102 => {
             let at = binding(s[UNIT] as usize, target(target_id).unwrap());
             Some((s[at] as usize, 0))
@@ -1369,6 +1393,7 @@ pub unsafe extern "C" fn get_texture_level(
     } else if let Some(id) = volume_proxy {
         if !checked(s) { return 0; }
         let [w, h, d, fmt] = volume_level(s, id, level);
+        let (h, d) = if id == ROWS_PROXY { (d, (fmt != 0) as u32) } else { (h, d) };
         depth = Some(d);
         [w, h, fmt, 0]
     } else if proxy {
@@ -1419,6 +1444,7 @@ pub unsafe extern "C" fn get_texture_level(
             let [w, h, d, fmt] = detail.volumes.get(level as usize)
                 .copied().unwrap_or_default().map(u32::from);
             if fmt != 0 { samples = detail.samples; }
+            let (h, d) = if rows(s, id) { (d, (fmt != 0) as u32) } else { (h, d) };
             depth = Some(d);
             [w, h, fmt, 0]
         } else if line(s, id) && encoder::immutable(s, id) == 0 {
@@ -1557,6 +1583,12 @@ fn line_key(id: usize, level: u32) -> u32 {
 }
 const _: () = assert!(14 * (LINE + 1) < 1 << 17);
 
+/// The format of a level of a 1D texture, by `line_key` without its high bit.
+pub unsafe fn line_of(s: &State, key: u32) -> u32 {
+    let each = LINE as u32 + 1;
+    line_level(s, (key % each) as usize, key / each)[2]
+}
+
 pub unsafe fn physical(s: &State, id: usize, level: u32) -> (u32, u32) {
     if line(s, id) && encoder::immutable(s, id) == 0 {
         (line_key(id, level), 0)
@@ -1658,12 +1690,16 @@ pub(super) unsafe fn define_cube(s: &mut State, id: usize, mask: u16) -> bool {
 // objects and proxy levels. The last page already includes the default objects.
 pub fn layered(s: &State, id: usize) -> bool {
     if id >= VOLUME { return !matches!(kind(s, id), BUFFER | RECTANGLE); }
-    matches!(kind(s, id), THREE | ARRAY | CUBE_ARRAY | MS | MS_ARRAY)
+    matches!(kind(s, id), THREE | ARRAY | CUBE_ARRAY | MS | MS_ARRAY | ROWS)
+}
+
+pub fn rows(s: &State, id: usize) -> bool {
+    kind(s, id) == ROWS
 }
 
 pub fn volume_id(s: &State, t: u32) -> Option<usize> {
     let k = target(t)?;
-    (3..BUFFER_SLOT).contains(&k).then(|| s[binding(s[UNIT] as usize, k)] as usize)
+    ((3..BUFFER_SLOT).contains(&k) || k == ROWS_SLOT).then(|| s[binding(s[UNIT] as usize, k)] as usize)
 }
 
 fn proxy_volume(t: u32) -> Option<usize> {
@@ -1671,6 +1707,7 @@ fn proxy_volume(t: u32) -> Option<usize> {
         0x8070 => Some(VOLUME + 3),
         0x8c1b => Some(VOLUME + 4),
         0x900b => Some(VOLUME + 5),
+        0x8c19 => Some(ROWS_PROXY),
         _ => None,
     }
 }
@@ -1734,11 +1771,13 @@ pub(super) fn depth_or_stencil(fmt: u32) -> bool {
 fn volume_transfer(s: &mut State, fmt: u32, format: u32, ty: u32) -> bool {
     let integer = SIZED_LEVELS.binary_search_by_key(&fmt, |row| row[0] as u32)
         .is_ok_and(|i| matches!(SIZED_LEVELS[i][8], 0x1404 | 0x1405));
-    if depth_or_stencil(fmt) || integer || matches!(format, 0x1901 | 0x1902 | 0x84f9 | 0x8d94..=0x8d9b | 0x8228) {
+    let (colour, whole) = buffer::pixels::colour_of(format);
+    if depth_or_stencil(fmt) || integer != whole || matches!(format, 0x1901 | 0x1902 | 0x84f9)
+        || (whole && matches!(ty, 0x1406 | 0x140b | 0x8c3b | 0x8c3e)) {
         fail(s, 0x502);
         return false;
     }
-    if let Err(code) = buffer::pixels::texel_layout(format, ty) {
+    if let Err(code) = buffer::pixels::texel_layout(colour, ty) {
         fail(s, code);
         return false;
     }
@@ -1753,34 +1792,32 @@ fn fits_volume(t: u32, w: u32, h: u32, d: u32) -> bool {
     }
 }
 
-// Every colour is kept in eight bits a channel from nought to one. Said of the first format that
-// has more: a value past one, a negative one, a finer step or the curve of sRGB is lost.
+// Said of the first format that has more than the eight bits a channel it is kept in: ten, twelve
+// or sixteen of RGB and RGBA.
 pub(super) fn say_coarse(s: &mut State, fmt: u32) {
-    let Ok(at) = SIZED_LEVELS.binary_search_by_key(&fmt, |row| row[0] as u32) else { return; };
-    let row = &SIZED_LEVELS[at];
-    let fine = row[1..5].iter().any(|&bits| bits > 8) || !matches!(row[8], 0 | 0x8c17)
-        || matches!(fmt, 0x8c40..=0x8c43);
-    if fine && block_bytes(fmt) == 0 { raster::report(s, 1 << 16, 0x1003, fmt); }
+    if matches!(fmt, 0x8052..=0x8054 | 0x8059..=0x805b) { raster::report(s, 1 << 16, 0x1003, fmt); }
 }
 
-unsafe fn allocate_volume(key: u32, w: u32, h: u32, d: u32, solid: bool) {
+unsafe fn allocate_volume(key: u32, fmt: u32, w: u32, h: u32, d: u32, solid: bool) {
     if w == 0 || h == 0 || d == 0 {
         emit(50, core::ptr::null(), key, 0);
     } else {
-        emit(59, [key, w, h, d, 1].as_ptr(), 5, solid as u32);
+        allocate_storage(key, fmt, [w, h, d], 1, solid);
     }
 }
 
 // So many levels in one storage.
 unsafe fn allocate_storage(key: u32, fmt: u32, [w, h, d]: [u32; 3], levels: u32, solid: bool) {
     if block_bytes(fmt) != 0 {
-        emit(59, [key, w.next_multiple_of(4), h.next_multiple_of(4), d, levels].as_ptr(), 5,
-            block_mode(fmt));
+        let (w, h) = (w.next_multiple_of(4), h.next_multiple_of(4));
+        emit(59, [key, w, h, d, levels, texels::named(BLOCK_ARRAYS + block_format(fmt))].as_ptr(), 6, 0);
     } else {
-        emit(59, [key, w, h, d, levels].as_ptr(), 5, solid as u32);
+        emit(59, [key, w, h, d, levels, texels::named(texels::stored(fmt))].as_ptr(), 6, solid as u32);
     }
 }
 
+/// GL_MAX_TEXTURE_BUFFER_SIZE, as JavaScript has it.
+const MOST_TEXELS: u32 = 1 << 23;
 pub const MAX_SAMPLES: i32 = 4;
 
 // Like the reference, keep the declared samples on a single blank level.
@@ -1825,7 +1862,7 @@ pub unsafe extern "C" fn multisample(
     if save(s, id, next) {
         drain(s);
         framebuffer::invalidate(s);
-        allocate_volume(volume_key(id, 0), w, h, d, false);
+        allocate_volume(volume_key(id, 0), fmt, w, h, d, false);
     }
 }
 
@@ -1835,6 +1872,8 @@ pub unsafe extern "C" fn storage_3d(s: &mut State, target_or_name: u32, levels: 
     if !checked(s) { return; }
     let (t, id, proxy) = if named {
         let Some(id) = live(s, target_or_name) else { fail(s, 0x502); return; };
+        // A 1D array is given its storage by the call of two dimensions.
+        if rows(s, id) { fail(s, 0x502); return; }
         let t = match kind(s, id) {
             THREE => 0x806f,
             ARRAY => 0x8c1a,
@@ -1846,11 +1885,27 @@ pub unsafe extern "C" fn storage_3d(s: &mut State, target_or_name: u32, levels: 
         (t, id, None)
     } else {
         let proxy = proxy_volume(target_or_name);
-        let Some(id) = proxy.or_else(|| volume_id(s, target_or_name)) else {
+        let Some(id) = proxy.or_else(|| volume_id(s, target_or_name))
+            .filter(|_| !matches!(target_or_name, 0x8c18 | 0x8c19)) else {
             fail(s, 0x500); return;
         };
         (target_or_name, id, proxy)
     };
+    volume_storage(s, t, id, proxy, levels, fmt, [w, h, d], native);
+}
+
+/// A 1D array's, of a name or the target's own; false for any other texture.
+pub unsafe fn rows_storage(s: &mut State, named: bool, target: u32, levels: u32, fmt: u32, w: u32, h: u32,
+    native: bool) -> bool {
+    let proxy = if named { None } else { proxy_volume(target).filter(|&id| id == ROWS_PROXY) };
+    let id = if named { live(s, target) } else { proxy.or_else(|| volume_id(s, target)) };
+    let Some(id) = id.filter(|&id| proxy.is_some() || rows(s, id)) else { return false; };
+    volume_storage(s, 0x8c18, id, proxy, levels, fmt, [w, 1, h], native);
+    true
+}
+
+unsafe fn volume_storage(s: &mut State, t: u32, id: usize, proxy: Option<usize>, levels: u32, fmt: u32,
+    [w, h, d]: [u32; 3], native: bool) {
     if STORAGE_FORMATS.binary_search(&fmt).is_err() { fail(s, 0x500); return; }
     if [levels, w, h, d].iter().any(|&v| v as i32 <= 0) { fail(s, 0x501); return; }
     let solid = matches!(t, 0x806f | 0x8070);
@@ -1899,7 +1954,7 @@ pub unsafe extern "C" fn storage_3d(s: &mut State, target_or_name: u32, levels: 
         if block_bytes(fmt) != 0 {
             allocate_blocks(volume_key(id, l), fmt, w, h, d, native);
         } else {
-            allocate_volume(volume_key(id, l), w, h, d, solid);
+            allocate_volume(volume_key(id, l), fmt, w, h, d, solid);
         }
     }
 }
@@ -1925,12 +1980,11 @@ unsafe fn allocate_blocks(key: u32, fmt: u32, w: u32, h: u32, d: u32, native: bo
     allocate_storage(key, fmt, [w, h, d], 1, false);
 }
 
-// Modes 0 and 1 are ordinary RGBA arrays and volumes.
-fn block_mode(fmt: u32) -> u32 {
+fn block_format(fmt: u32) -> u32 {
     match fmt {
-        0x8dbb..=0x8dbe => 2 + fmt - 0x8dbb,
-        0x8e8c..=0x8e8f => 6 + fmt - 0x8e8c,
-        _ => 10 + fmt - 0x8c4c,
+        0x8dbb..=0x8dbe => fmt - 0x8dbb,
+        0x8e8c..=0x8e8f => 4 + fmt - 0x8e8c,
+        _ => 8 + fmt - 0x8c4c,
     }
 }
 
@@ -2077,6 +2131,12 @@ pub(crate) unsafe fn read_array_blocks(s: &mut State, id: usize, level: u32,
 pub unsafe extern "C" fn image_3d(s: &mut State, t: u32, l: u32, fmt: u32, border: u32,
     w: u32, h: u32, d: u32, format: u32, ty: u32, pixels: u32) {
     if !checked(s) { return; }
+    if matches!(t, 0x8c18 | 0x8c19) { fail(s, 0x500); return; }
+    define_volume(s, t, l, fmt, border, w, h, d, format, ty, pixels);
+}
+
+unsafe fn define_volume(s: &mut State, t: u32, l: u32, fmt: u32, border: u32,
+    w: u32, h: u32, d: u32, format: u32, ty: u32, pixels: u32) {
     let proxy = proxy_volume(t);
     let Some(id) = proxy.or_else(|| volume_id(s, t)) else { fail(s, 0x500); return; };
     let mut detail = read(s, id);
@@ -2098,8 +2158,66 @@ pub unsafe extern "C" fn image_3d(s: &mut State, t: u32, l: u32, fmt: u32, borde
 pub unsafe extern "C" fn sub_image_3d(s: &mut State, t: u32, l: u32, x: u32, y: u32, z: u32,
     w: u32, h: u32, d: u32, format: u32, ty: u32, pixels: u32) {
     if !checked(s) { return; }
-    let Some(id) = volume_id(s, t) else { fail(s, 0x500); return; };
+    let Some(id) = volume_id(s, t).filter(|&id| !rows(s, id)) else { fail(s, 0x500); return; };
     sub_image_volume(s, id, l, x, y, z, w, h, d, format, ty, pixels);
+}
+
+/// glTexImage2D and glTexSubImage2D of a 1D array, whose height is its layers.
+pub unsafe fn rows_image(s: &mut State, p: &[u32], update: bool) -> bool {
+    if s[immediate::ACTIVE] != 0 { return fail(s, 0x502); }
+    if update {
+        let id = volume_id(s, p[0]).unwrap();
+        sub_image_volume(s, id, p[1], p[2], 0, p[3], p[4], 1, p[5], p[6], p[7], p[8]);
+    } else {
+        define_volume(s, p[0], p[1], p[2], p[5], p[3], 1, p[4], p[6], p[7], p[8]);
+    }
+    true
+}
+
+/// glGenerateMipmap of an array or a volume: each layer's levels from the one before, and a
+/// volume's slices from two of its.
+pub unsafe fn array_mipmap(s: &mut State, id: usize) -> bool {
+    let mut d = read(s, id);
+    let [_, _, base, max] = d.levels;
+    let first = base as usize;
+    if first as f64 != base || first >= d.volumes.len() { return true; }
+    let [w, h, layers, fmt] = d.volumes[first].map(u32::from);
+    if w == 0 { return true; }
+    let solid = is_solid(s, id);
+    let kept = texels::stored(fmt);
+    if block_bytes(fmt) != 0 || depth_or_stencil(fmt) || texels::whole_numbers(kept) || !texels::drawn(kept) {
+        return fail(s, 0x502);
+    }
+    let most = if d.immutable != 0 { d.immutable as u32 - 1 } else { d.volumes.len() as u32 - 1 };
+    let most_side = w.max(h).max(if solid { layers } else { 1 });
+    let last = (max as u32).min(first as u32 + most_side.ilog2()).min(most);
+    let size = |level: u32| {
+        let by = level - first as u32;
+        [(w >> by).max(1), (h >> by).max(1), if solid { (layers >> by).max(1) } else { layers }]
+    };
+    if d.immutable == 0 && last > first as u32 {
+        for level in first as u32 + 1..=last {
+            let [w, h, layers] = size(level);
+            d.volumes[level as usize] = [w, h, layers, fmt].map(|v| v as u16);
+            release_blocks(core::mem::take(&mut d.blocks[level as usize]));
+            allocate_volume(volume_key(id, level), fmt, w, h, layers, solid);
+        }
+        d.gathered = 0;
+        if !save(s, id, d) { return true; }
+        *field(s, revision(id)) = serial(s);
+    }
+    framebuffer::invalidate(s);
+    let how = if solid { framebuffer::AVERAGED_DEEP } else if texels::filtered(kept) { 1 }
+        else { framebuffer::AVERAGED };
+    for level in first as u32 + 1..=last {
+        let [w, h, layers] = size(level);
+        for layer in 0..layers {
+            let (from, z) = if solid { (0, 2. * layer as f32) } else { (layer, 0.) };
+            framebuffer::transfer(s, volume_key(id, level - 1) | from << 20, volume_key(id, level) | layer << 20,
+                [0, 0, w, h], [1. / w as f32, 1. / h as f32, z, 0.], how);
+        }
+    }
+    true
 }
 
 pub fn volume_update_target(s: &State, id: usize) -> bool {
@@ -2109,24 +2227,25 @@ pub fn volume_update_target(s: &State, id: usize) -> bool {
 pub unsafe fn sub_image_volume(s: &mut State, id: usize, l: u32, x: u32, y: u32, z: u32,
     w: u32, h: u32, d: u32, format: u32, ty: u32, pixels: u32) {
     let [cols, rows, layers, fmt] = volume_level(s, id, l);
-    let bytes = buffer::pixels::rgba_bytes(fmt, format, ty);
-    if bytes == format && !volume_transfer(s, fmt, format, ty) { return; }
+    if !volume_transfer(s, fmt, format, ty) { return; }
     if fmt == 0 || block_bytes(fmt) != 0 { fail(s, 0x502); return; }
     if w > cols || h > rows || d > layers || x > cols - w || y > rows - h || z > layers - d {
         fail(s, 0x501); return;
     }
-    upload_volume(s, id, l, [x, y, z], [w, h, d], fmt, bytes, ty, pixels, None);
+    upload_volume(s, id, l, [x, y, z], [w, h, d], fmt, format, ty, pixels, None);
 }
 
 unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3],
     [w, h, d]: [u32; 3], fmt: u32, format: u32, ty: u32, pixels: u32, define: Option<Detail>) {
     if s[buffer::PLAN] == 0 { fail(s, 0x505); return; }
-    let (source, rows, stride) = match buffer::pixels::volume_upload(s, w, h, d, format, ty, pixels) {
+    let flat = rows(s, id);
+    let (source, rows, stride) = match buffer::pixels::volume_upload(s, w, h, d, flat, format, ty, pixels) {
         Ok(v) => v,
         Err(code) => { fail(s, code); return; }
     };
     let store = s[buffer::pixels::UNPACK] != 0;
-    let bytes = rows.bytes - rows.first;
+    // One layer's, of which a 1D array's is one row of them all.
+    let bytes = rows.bytes - rows.first - if flat && source != 0 { stride * (d - 1) } else { 0 };
     if !store && bytes > 0x7fff_fffc - w * h * 4 { fail(s, 0x505); return; }
     let key = volume_key(id, level);
     drain(s);
@@ -2138,15 +2257,54 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
         framebuffer::invalidate(s);
         release_blocks(old);
         say_coarse(s, fmt);
-        allocate_volume(key, w, h, d, kind(s, id) == THREE);
+        allocate_volume(key, fmt, w, h, d, kind(s, id) == THREE);
     }
     if source == 0 { return; }
     let colour = buffer::pixels::Colour::capture(s, fmt);
+    let kept = texels::stored(fmt);
+    let (row, how, more) = if !texels::four_bytes(kept) { (w * texels::bytes(kept), encoder::AS_KEPT, kept) }
+        else { (w * 4, 1, colour.as_ref().map_or(0, |c| c as *const _ as u32)) };
     for layer in 0..d {
-        emit(41, [key, 0, z + layer, w, h, w * 4, source + layer * stride, bytes, 1,
-            fmt, format, x, y, store as u32, rows.stride, ty, rows.swap as u32,
-            colour.as_ref().map_or(0, |c| c as *const _ as u32)].as_ptr(), 0, 0);
+        emit(41, [key, 0, z + layer, w, h, row, source + layer * stride, bytes, how,
+            fmt, format, x, y, store as u32, rows.stride, ty, rows.swap as u32, more].as_ptr(), 0, 0);
     }
+}
+
+/// The image a draw reads of a buffer's texels: as many a row as the shader takes there to be,
+/// made again when the store was written since (A151).
+pub unsafe fn buffer_image(s: &mut State, id: usize) -> Option<u32> {
+    const ROW: u32 = 8192;
+    let mut d = read(s, id);
+    let BufferView { name, internal, offset, size } = d.store;
+    let length = buffer::store_length(s, name as usize)?.checked_sub(offset)?;
+    let (texel, format, ty) = buffer::clear_buffer::texels_of(internal)?;
+    let count = (if size == 0 { length } else { size.min(length) } / texel).min(MOST_TEXELS);
+    if count == 0 { return None; }
+    let (from, version) = buffer::texels(s, name as usize, offset, count * texel)?;
+    let key = volume_key(id, 0);
+    if d.seen == version { return Some(key); }
+    drain(s);
+    let (w, h) = (count.min(ROW), count.div_ceil(ROW));
+    let shape = [w, h, 1, internal].map(|v| v as u16);
+    d.seen = version;
+    if d.volumes[0] != shape {
+        d.volumes[0] = shape;
+        allocate_volume(key, internal, w, h, 1, false);
+        *field(s, revision(id)) = serial(s);
+    }
+    if !save(s, id, d) { return None; }
+    let kept = texels::stored(internal);
+    // Sixteen bits from nought to one, and three numbers, lie otherwise in the image.
+    let parts = ty == 0x1403 && matches!(format, 0x1903 | 0x8227 | 0x1907 | 0x1908);
+    let as_given = texels::bytes(kept) == texel && !parts;
+    let how = if as_given { 0 } else if kept == 0 { 1 } else { encoder::AS_KEPT };
+    // The last row may be a part of one.
+    for (y, w, h) in [(0, w, count / ROW), (count / ROW, count % ROW, 1)] {
+        if w == 0 || h == 0 { continue; }
+        emit(41, [key, 0, 0, w, h, w * texels::bytes(kept), from + y * ROW * texel, w * texel * h, how,
+            internal, format, 0, y, 1, w * texel, ty, 0, if how == 1 { 0 } else { kept }].as_ptr(), 0, 0);
+    }
+    Some(key)
 }
 
 // COPY_FORMATS is generated from the same view classes. Class zero
@@ -2158,6 +2316,10 @@ fn view_class(fmt: u32) -> u16 {
 
 unsafe fn extent(s: &State, id: usize, level: u32) -> [u32; 4] {
     if layered(s, id) { return volume_level(s, id, level); }
+    if is_buffer(s, id) {
+        let [w, h, _, _] = volume_level(s, id, level);
+        return [w, h, 1, read(s, id).store.internal];
+    }
     let (w, h, fmt) = encoder::image_level(s, id, 0, level);
     [w, h, if cube(s, id) { 6 } else { 1 }, fmt]
 }

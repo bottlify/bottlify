@@ -92,6 +92,33 @@ pub unsafe fn still(at: u32) -> bool {
     false
 }
 
+/// How often the counts were halved.
+pub static mut HALVED: u32 = 0;
+
+/// Of a start the interpreter runs from: 0, cold; 1, hot once, it waits for another slice; 2, it
+/// was asked for; 3, hot, and the engine's room for code wants it hotter; 4, hot once before the
+/// counts were halved, which forgot it.
+pub unsafe fn class_of(at: u32) -> u32 {
+    let m = machine();
+    if m.hot_threshold < LEAST {
+        return if *count_of(at) as u32 >= m.hot_threshold { 2 } else { 0 };
+    }
+    let hot = &*core::ptr::addr_of!(HOT);
+    let of = &*hot.waiting;
+    let k = place_of(at);
+    if of.times[k] == 0 || of.starts[k] != at {
+        0
+    } else if of.times[k] == PASSED {
+        2
+    } else if of.slices[k] < hot.since {
+        4
+    } else if (of.times[k] as u32) < hot.wanted {
+        3
+    } else {
+        1
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn configureHot(at: Place) {
     HOT = Hot { waiting: at as *mut Waiting, taken: 0, slice: 1, since: 0, wanted: 1 };
@@ -128,6 +155,7 @@ pub unsafe extern "C" fn hotSlice() {
 /// The counts were halved: what became hot before is told of as anew.
 #[no_mangle]
 pub unsafe extern "C" fn hotForget() {
+    HALVED += 1;
     let hot = &mut *core::ptr::addr_of_mut!(HOT);
     hot.slice += 1;
     hot.since = hot.slice;

@@ -438,17 +438,13 @@ export function writeRect(memory, address, rect){
  * @param {number} bottom
  */
 export function writeSides(memory, address, left, top, right, bottom){
-    memory.set32(address, left);
-    memory.set32(address + 4, top);
-    memory.set32(address + 8, right);
-    memory.set32(address + 12, bottom);
+    memory.setWords(address, 4, left, top, right, bottom);
 }
 
 /** A POINT. @param {StructMemory} memory @param {number} address @param {number} x
  * @param {number} y */
 export function writePoint(memory, address, x, y){
-    memory.set32(address, x);
-    memory.set32(address + 4, y);
+    memory.setWords(address, 2, x, y, 0, 0);
 }
 
 /** MONITORINFO. cbSize is written by the caller and tells us which it wants. */

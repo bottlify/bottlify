@@ -1035,7 +1035,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 invalid();
             }
-            const words = new Uint32Array(core.memory.buffer, core.texture_update_words(),
+            const words = new Float64Array(core.memory.buffer, core.texture_update_numbers(),
                 4 * (slots + moves.length));
             for (let i = 0; i < slots; i++)
             {

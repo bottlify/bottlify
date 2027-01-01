@@ -21,6 +21,7 @@
 import '../../../system/last-words.js';
 import { watchSleeps } from '../../../system/sleeps.js';
 import { joinedSpace } from '../../cache/module.js';
+import { readWaited } from '../../../system/waited.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { answersInParts } from '../../../system/answer-parts.js';
@@ -56,6 +57,8 @@ import { tellOpen } from '../../../system/link-tell.js';
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
  * @property {boolean} [paged]  the process has a page file, which its frames go out to as well
+ * @property {{ space: string, key: string } | null} [known]  the body of the run's cache that
+ *     says what it translated in the program's last run
  * @property {string} [records]  its record prefix when held in the same cache
  * @property {import('../../cache/module.js').Joined | null} [cache]  the run's cache as
  *     the process joined this executor to it, where it reads the records put there
@@ -156,14 +159,18 @@ const executorAccount = cork=>{
     return account;
 };
 
+/** Where its time went. */
+// cold: for a report
+const spentNow = ()=>({ ...spent, wallMs: performance.now() - spent.startedAt,
+    waits: waits?.figures() ?? null });
+
 /** What its translator did and where its time went, for the process's account.
  * @param {boolean} [whole]  with what the regions are walked for */
 const report = whole=>(running === null ? null : {
     ...executorAccount(whole ? running.corkDiagnostics() : running.corkFigures()),
     interpreterReused,
     leftInstructions: running.leftInstructions(),
-    spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-        waits: waits?.figures() ?? null },
+    spent: spentNow(),
     storeRecords: { ...storeRelay?.counts } });
 
 /**
@@ -235,7 +242,7 @@ function framesAcross(link){
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken,
     awaitedAnswers: awaitedPlaced, posts: postsPlaced, store, paged, cache, records,
-    interpreter }, here)
+    interpreter, known = null }, here)
 {
     const link = side.open(here.parent);
     opened = link;
@@ -266,6 +273,15 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         onLoss: (/** @type {string} */ detail)=>{
             across('lost', [detail]);
         },
+        onDeparture: (/** @type {string} */ detail)=>{
+            across('departs', [detail]);
+        },
+        keepKnown: (/** @type {Uint8Array} */ body)=>{
+            across('known', [body]);
+        },
+        tellInterpreted: (/** @type {Record<string, any>} */ brief)=>{
+            across('brief', [JSON.stringify(Object.assign(brief, { spent: spentNow() }))]);
+        },
         // The images its process mapped are read here, where their files lie in the run's
         // cache; a cold body is brought back by the process, which reaches the keeper.
         cacheSpace: cache ? (/** @type {string} */ name)=>joinedSpace(cache, name).space : null,
@@ -281,6 +297,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         here.extra.interpreter = null;
     }
     running = host;
+    // cold: once an executor
+    known && cache && readWaited(joinedSpace(cache, known.space).space, known.key, body=>
+        host.knownCode(body));
     /** @type {Map<number, ReturnType<typeof portTranslator>>} */
     const lent = new Map();
     loans.start({

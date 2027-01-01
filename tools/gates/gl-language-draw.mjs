@@ -11,9 +11,11 @@
  * maps `/src/`).
  */
 
+import { leftByRust } from '/src/layers/graphics/opengl/left-by-rust.js';
 import { createGlContext } from '/src/layers/graphics/opengl/context.js';
 import { createGpuRenderer } from '/src/layers/graphics/opengl/gpu.js';
 import { GL } from '/src/layers/graphics/opengl/constants.js';
+import { TEX } from '/src/layers/graphics/opengl/formats.js';
 import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
 import { deviceRooms } from '/src/layers/cache/testing.fixture.js';
@@ -25,6 +27,7 @@ const SIDE = 16;
 const TEXTURE_2D_ARRAY = 0x8c1a;
 const SAMPLER_2D_ARRAY = 0x8dc1;
 const SAMPLER_2D_RECT = 0x8b63;
+const RGBA_INTEGER = 0x8d99;
 
 /**
  * The unit each type of sampler reads, one of its own: two types on one are no program to draw.
@@ -37,6 +40,12 @@ const UNITS = new Map([[GL.SAMPLER_2D, 1], [GL.SAMPLER_CUBE, 2],
     [SAMPLER_2D_RECT, 7]]);
 /** @param {number} type */
 const unitOf = type=>{
+    // There are sixteen: the multisample ones and a buffer's share the first, as no program here
+    // reads two.
+    if (type >= 0x9108 && type <= 0x910d || type === 0x8dc2 || type === 0x8dd0 || type === 0x8dd8)
+    {
+        return 0;
+    }
     const { size } = UNITS;
     UNITS.has(type) || UNITS.set(type, size + 1);
     return /** @type {number} */ (UNITS.get(type));
@@ -65,6 +74,9 @@ const randomOf = seed=>{
  * @property {() => void} close
  */
 
+/** What of the program linked last Rust is said to leave undrawn. @type {string | null} */
+let left = null;
+
 /** @param {any} gpu @param {string[]} said @returns {Side} */
 function inJavaScript(gpu, said){
     const { scratches, holds, texelCache } = deviceRooms();
@@ -76,6 +88,7 @@ function inJavaScript(gpu, said){
         divergence }));
     /** @type {any} */
     const gl = createGlContext(/** @type {any} */ ({ run: glRun, holds, gpu: renderer,
+        linked: (/** @type {any} */ program)=>{ left = leftByRust(program); },
         memory: { guest: portOver(new Uint8Array(0x10000)) }, divergence }));
     return { gl,
         texels: (/** @type {Uint8Array} */ bytes)=>bytes,
@@ -333,6 +346,143 @@ function bindOwn({ gl, texels }, { sampler, internal, format, type, bytes }){
     };
 }
 
+/**
+ * The same of a multisample texture, which only a framebuffer fills: a row of it at a time.
+ *
+ * @param {Side} side @param {{ sampler: number, internal: number, layers: number,
+ *     depth: boolean }} of  `layers` of an array, 0 of none
+ */
+function bindSamples({ gl }, { sampler, internal, layers, depth }){
+    const target = layers ? GL.TEXTURE_2D_MULTISAMPLE_ARRAY : GL.TEXTURE_2D_MULTISAMPLE;
+    const point = depth ? GL.DEPTH_ATTACHMENT : GL.COLOR_ATTACHMENT0;
+    const [own] = gl.glGenTextures(1);
+    const [buffer] = gl.glGenFramebuffers(1);
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    gl.glBindTexture(target, own);
+    gl.glTexImageMultisample(target, 4, internal, 4, 4, layers || 1, 1);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, buffer, false);
+    gl.glEnable(GL.SCISSOR_TEST);
+    for (let layer = 0; layer < (layers || 1); layer++)
+    {
+        layers ? gl.glFramebufferTextureLayer(GL.FRAMEBUFFER, point, own, 0, layer)
+            : gl.framebufferTexture(GL.FRAMEBUFFER, point, target, own, 0);
+        depth && gl.glDrawBuffer(GL.NONE);
+        for (let y = 0; y < 4; y++)
+        {
+            gl.glScissor(0, y, 4, 1);
+            gl.glClearColor(y / 4, layer / 2, 1 - y / 4, 0.5);
+            gl.glClearDepth(y / 5 + 0.1);
+            gl.glClear(depth ? GL.DEPTH_BUFFER_BIT : GL.COLOR_BUFFER_BIT);
+        }
+    }
+    gl.glDisable(GL.SCISSOR_TEST);
+    gl.glClearDepth(1);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+    return ()=>{
+        gl.glDeleteFramebuffers([buffer]);
+        gl.glDeleteTextures([own]);
+    };
+}
+
+/**
+ * The same of a buffer's texels: read from a place past its start, and written again after it.
+ *
+ * @param {Side} side @param {{ sampler: number, internal: number, bytes: number[],
+ *     offset: number }} of
+ */
+function bindStore({ gl, texels }, { sampler, internal, bytes, offset }){
+    const [own] = gl.glGenTextures(1);
+    const [buffer] = gl.glGenBuffersARB(1);
+    const given = (/** @type {number[]} */ of)=>texels(Uint8Array.from(of));
+    gl.glBindBufferARB(GL.TEXTURE_BUFFER, buffer);
+    gl.glBufferDataARB(GL.TEXTURE_BUFFER, bytes.length, given(bytes.map(()=>0)), GL.DYNAMIC_DRAW);
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    gl.glBindTexture(GL.TEXTURE_BUFFER, own);
+    offset ? gl.glTexBufferRange(GL.TEXTURE_BUFFER, internal, buffer, offset, bytes.length - offset)
+        : gl.glTexBuffer(GL.TEXTURE_BUFFER, internal, buffer);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    // Drawn with what it had, then with what it is given.
+    gl.glRectf(-1, -1, 1, 1);
+    gl.glBufferSubDataARB(GL.TEXTURE_BUFFER, 0, bytes.length, given(bytes));
+    return ()=>{
+        gl.glDeleteTextures([own]);
+        gl.glDeleteBuffersARB([buffer]);
+    };
+}
+
+/**
+ * The same of a 1D array: given whole, by a part, and by what the window shows.
+ *
+ * @param {Side} side @param {{ sampler: number, internal: number, mips: boolean,
+ *     made?: boolean, tall?: number }} of  `made`: its levels by glGenerateMipmap; `tall`: of a 2D
+ *     array with so many rows a layer
+ */
+function bindRows({ gl, texels }, { sampler, internal, mips, made, tall }){
+    const target = tall ? TEX.TEXTURE_2D_ARRAY : TEX.TEXTURE_1D_ARRAY;
+    const [own] = gl.glGenTextures(1);
+    const given = (/** @type {number} */ count, /** @type {number} */ step)=>texels(Uint8Array.from(
+        { length: count * 4 }, (_, k)=>k * step & 255));
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    gl.glBindTexture(target, own);
+    gl.glTexParameteri(target, GL.TEXTURE_MIN_FILTER, mips
+        ? GL.NEAREST_MIPMAP_NEAREST : GL.NEAREST);
+    gl.glTexParameteri(target, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    if (tall)
+    {
+        gl.glTexImage3D(target, 0, internal, 8, tall, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            given(32 * tall, 11));
+    }
+    const given1D = tall ? 0 : mips && !made ? 4 : 1;
+    for (let level = 0; level < given1D; level++)
+    {
+        const width = 8 >> level;
+        gl.glTexImage2D(TEX.TEXTURE_1D_ARRAY, level, internal, width, 4, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, given(width * 4, 7 + level * 4));
+    }
+    tall || gl.glTexSubImage2D(TEX.TEXTURE_1D_ARRAY, 0, 1, 2, 3, 1, GL.RGBA, GL.UNSIGNED_BYTE,
+        given(3, 61));
+    // A row of the window a layer.
+    tall || gl.glCopyTexSubImage2D(target, 0, 4, 1, 2, 2, 3, 2);
+    made && gl.glGenerateMipmap(target);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    return ()=>gl.glDeleteTextures([own]);
+}
+
+/**
+ * Has a case drawn into a texture of whole numbers. @param {any} gl
+ * @param {{ internal: number, type: number, signed: boolean }} of
+ * @returns {() => void} what shows that texture in the window: the JavaScript gives a program
+ *     nothing of such a target by glReadPixels
+ */
+function aimAt(gl, { internal, type, signed }){
+    const [texture] = gl.glGenTextures(1);
+    const [buffer] = gl.glGenFramebuffers(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, internal, SIDE, SIDE, 0, RGBA_INTEGER, type, null);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, buffer, false);
+    gl.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, texture, 0);
+    gl.glDisable(GL.DEPTH_TEST);
+    return ()=>{
+        gl.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+        // Every byte of a number tells in the one shown.
+        const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
+            fragment: `#version 130
+                uniform ${signed ? 'i' : 'u'}sampler2D of; void main() {
+                uvec4 v = uvec4(texelFetch(of, ivec2(gl_FragCoord.xy), 0));
+                gl_FragColor = vec4((v ^ v >> 8u ^ v >> 16u ^ v >> 24u) & 255u) / 255.0; }` });
+        gl.glUseProgram(shows);
+        gl.glRectf(-1, -1, 1, 1);
+        gl.glUseProgram(0);
+        gl.glDeleteProgram(shows);
+        gl.glDeleteFramebuffers([buffer]);
+        gl.glBindTexture(GL.TEXTURE_2D, 0);
+        gl.glDeleteTextures([texture]);
+    };
+}
+
 /** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
 async function drawn(side, c){
     const { gl } = side;
@@ -344,7 +494,9 @@ async function drawn(side, c){
     }
     gl.glUseProgram(program);
     fill(gl, c, program);
-    const unbind = c.texture ? bindOwn(side, c.texture) : null;
+    const unbind = c.texture ? bindOwn(side, c.texture)
+        : c.samples ? bindSamples(side, c.samples)
+            : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
         (asked ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);
@@ -361,6 +513,7 @@ async function drawn(side, c){
     gl.glEnable(GL.DEPTH_TEST);
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
+    const show = c.target ? aimAt(gl, c.target) : null;
     const corner = gl.glGetAttribLocation(program, 'corner');
     gl.glBegin(c.points ? GL.POINTS : GL.TRIANGLES);
     // A triangle facing away after one that faces.
@@ -377,6 +530,7 @@ async function drawn(side, c){
         gl.glVertex4f(x, y, (x + y) / 4, 1);
     }
     gl.glEnd();
+    show?.();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
     unbind?.();
     gl.glUseProgram(0);
@@ -407,7 +561,13 @@ export async function drawBoth(gpu, cases){
         /** @type {any[]} */
         const answers = [null, null];
         // What the Rust says it does not draw is not asked of the JavaScript, whose own way of it
-        // may take the page's device.
+        // may take the page's device; who would have drawn it is.
+        left = null;
+        const { gl: asked } = sides[0];
+        const named = link(asked, c);
+        named !== null && asked.glDeleteProgram(named);
+        asked.glGetError();
+        const choice = left;
         for (const k of [1, 0])
         {
             if (answers[1]?.said.length > 0)
@@ -423,7 +583,7 @@ export async function drawBoth(gpu, cases){
             answers[k] = { ...answer, error: gl.glGetError(), said: said[k].splice(0),
                 refused: refused?.message ?? null };
         }
-        results.push(answers);
+        results.push([...answers, choice]);
     }
     sides.forEach(({ close })=>close());
     return results;

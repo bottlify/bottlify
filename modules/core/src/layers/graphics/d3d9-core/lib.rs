@@ -858,7 +858,7 @@ impl Batch<'_> {
                 return Ok(slot);
             }
         }
-        self.buffers.storage(owner, 0)
+        self.buffers.storage(owner, 0.)
     }
     fn reserve(&mut self, count: usize, align: usize) -> Checked<usize> {
         let start = (self.cursor + align - 1) & !(align - 1);
@@ -2273,7 +2273,7 @@ impl Batch<'_> {
             (BUFFER_RENAME, [id, address]) if *address != 0 => {
                 let owner = self.buffers.lookup(resolve(*id)?)?;
                 self.buffers.bound(self.physical(owner)?)?;
-                let target = self.buffers.storage(owner, *address)?;
+                let target = self.buffers.storage(owner, *address as f64)?;
                 self.buffers.bound(target)?;
                 *self.renames.get_mut(self.renamed).ok_or(FULL)? = (owner, target);
                 self.renamed += 1;

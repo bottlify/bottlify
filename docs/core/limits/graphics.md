@@ -171,8 +171,9 @@
     selected where the coordinate lies outside [0, 1], so a filtered read does not blend the
     edge texels into it over the last half texel, and a cube map's faces take neither.
 - Direct3D 9's 32-bit float formats keep their 32 bits only on a GPU that both filters and
-  blends them (`float32-filterable` and `float32-blendable`), and are half floats elsewhere, said
-  once a format; A16B16G16R16 and G16R16 are half floats of their value everywhere.
+  blends them (`float32-filterable` and `float32-blendable`), and are half floats elsewhere; A16B16G16R16,
+  G16R16 and L16 are half floats of their value everywhere, and A2R10G10B10 keeps eight bits of a
+  channel's ten. Each is said once a format, whichever renderer draws.
 - The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images; `D3DXCreateTeapot`,
   `D3DXCreateTextA`, `D3DXSimplifyMesh`, `D3DXUVAtlasPartition` and `D3DXComputeNormalMap` answer
   `E_NOTIMPL`.

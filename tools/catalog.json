@@ -903,9 +903,9 @@
    "question": "What machine code, wasm text or wasm bytes does a region become, weighed by how often it ran?",
    "command": "node tools/translator/cork-asm.mjs --image DLL@BASE | --bin FILE --at A --entry A [--blocks FILE] [--classes|--wat|--expansion]",
    "tests": [],
-   "sample": "     entry  blocks  x86  wasm B  machine  bytes  per x86  ran x86  weighted\n0x00401160      43  229   11492     3297  15122    14.40       9M      2.94\nran: 0.01 G guest instructions in these blocks, 2.940 machine instructions an executed one\nby kind, an executed guest instruction: other 0.935 (31.8%), branch 0.606 (20.6%), memory 0.444 (15.1%), compare 0.395",
+   "sample": "     entry  blocks  x86  wasm B  machine  bytes  per x86  ran x86  weighted\n0x00401160      43  229   12206     3898  18808    17.02     366M      3.91\nran: 0.37 G guest instructions in these blocks, 3.914 machine instructions an executed one\nby kind, an executed guest instruction: other 1.383 (35.3%), move 0.686 (17.5%), branch 0.528 (13.5%), frame 0.523 (13.4%)",
    "source": "cork-asm.mjs --bin modules/cork/bench/micro/images/crc-x87.bin --at 0x401000 --entry 0x401160 --blocks crc-x87.blocks.json --classes",
-   "read": "\"per x86\" is machine instructions a guest instruction becomes in the code as compiled; \"weighted\" the same over what ran. The kinds line says where the instructions go besides the guest's own work (branch, memory, frame spills). The host here is arm64 (this VM).",
+   "read": "\"per x86\" is machine instructions a guest instruction becomes in the code as compiled; \"weighted\" the same over what ran. The kinds line says where the instructions go besides the guest's own work (branch, memory, frame spills). A block is weighed by the shortest way from its mark to the next block's, which no cold path is on; what really ran is run-count.mjs --causes. The host here is x86-64, node 24.24.0.",
    "kind": "instrument"
   },
   {
@@ -925,11 +925,11 @@
    "category": "translator",
    "browser": false,
    "question": "What does translated code cost to run, to the instruction an iteration and for each of the guest's own instructions, workload by workload and arm against arm?",
-   "command": "node tools/translator/run-count.mjs --qemu DIR [--root DIR[@space=GIB,hot=GIB]]... [--bits 32|64|both] [--warm N] [--iters N] [--space 8|16|32|64] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] [workload...]",
+   "command": "node tools/translator/run-count.mjs --qemu DIR [--root DIR[@space=GIB,hot=GIB]]... [--bits 32|64|both] [--warm N] [--iters N] [--space 8|16|32|64] [--causes [--hottest N]] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] [workload...]",
    "tests": [],
    "sample": "instructions an iteration (100 warm, 20 counted), in square brackets a guest instruction's cost in them, arms: <657107ac>, <657107ac>\n  str-32                   2555529 [2.549]  2555529 [2.549] (1.0000)\n  switch-32                545575 [2.209]  545575 [2.209] (1.0000)\n  vcall-32                 2076236 [4.414]  2076236 [4.414] (1.0000)\n<657107ac>: geomean 1.0000 of the first\ndearest first (the last arm): vcall-32 4.41, str-32 2.55, switch-32 2.21",
    "source": "run-count.mjs --bits 32 str switch vcall under qemu 8.2.2 with tools/lib/qemu-count.c, node 26.13.1, one tree (cork 657107ac, 2026-11-15) as both arms of one run. Two runs started together agree to the instruction; separate runs of a tree agree to a few hundredths of a per cent on these and differ by a few per cent on load (V8's optimising compiles land when the machine has them done). The calls512 and calls4096 workloads call each callee 64 times an iteration, and V8 leaves a callee in its baseline code for some nine thousand calls: at the default --warm 100 their count is of baseline callees (calls512 on arm64 28.5 a guest instruction at warm 400, 9.4 at warm 2000) - give them --warm 2000. An arm64 host is counted with --arm64 (an arm64 node 26.13.1 under qemu-aarch64 8.2.2, --node-flags --no-wasm-bounds-checks for V8 as on macOS, --warm 400): str-32 2.270, switch-32 2.343, vcall-32 3.735 a guest instruction on cork 14eff061 (2026-11-17)",
-   "read": "Each cell is the instructions an iteration of the counted ones took, the whole process but V8's optimising compiles; the square bracket is that count over the guest's own instructions in the iteration - a processor running the image takes 1 - and the round bracket the arm's count against the first. A tree counts the same in every run, so a ratio off 1.0000 is the change's - except on a workload that keeps translating (load), which varies by a few per cent between separate runs: read it over several. The geomean is over the workloads shown; the last line orders them by a guest instruction's cost, the dearest first.",
+   "read": "Each cell is the instructions an iteration of the counted ones took, the whole process but V8's optimising compiles; the square bracket is that count over the guest's own instructions in the iteration - a processor running the image takes 1 - and the round bracket the arm's count against the first. A tree counts the same in every run, so a ratio off 1.0000 is the change's - except on a workload that keeps translating (load), which varies by a few per cent between separate runs: read it over several. The geomean is over the workloads shown; the last line orders them by a guest instruction's cost, the dearest first. With --causes the translated code that ran is taken apart as pe-count's is, the four dearest regions a column each, and --hottest N prints the N stretches of machine code executed most. V8 moves a region's spills by some 4 % at any change to its cold edges: judge a change of a few per cent over several programs or several builds of one.",
    "kind": "instrument"
   },
   {
@@ -1208,6 +1208,35 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/wasm-names.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "Whose is a function a CPU profile of Chrome names by its number alone, as 000f386a[84]: which module of ours, and which function of its Rust?",
+   "command": "node tools/translator/wasm-names.mjs [MODULE[INDEX,...]]...",
+   "tests": [
+    "tools/translator/wasm-names.test.js"
+   ],
+   "parts": [
+    "tools/translator/wasm-functions.mjs"
+   ],
+   "sample": "000f386a: modules/cork/src/interp-run.bytes.js, over a shared memory\n  [84] run::run_step::run_loop\n  [66] run::run_integer::one\n  [139] turn",
+   "source": "a profile of Call of Duty 4's battle on 69335180c5, node 24.24.0, Linux x64",
+   "read": "Run it in the tree the build came from: a large module is known by its length alone, and another tree's has another. With nothing asked it lists the modules. One it does not know is a run's own: a batch of regions, whose functions are named by their addresses, the helpers, or Cellar's.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/translator/island.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What does code that runs once a frame cost: by the rule of hot code, all of it translated, and none?",
+   "command": "node tools/translator/island.mjs [--places 1000,4000,16000] [--pieces N] [--rest M] [--executors 1|2] [--changing] [--bits 32|64] [--warm 200] [--frames 20] [--reps 3] [--arms by,all,none]",
+   "tests": [],
+   "sample": "32-bit, 1 executor(s), 0 M of a loop a frame (0.0 ms), 260 frames before, 20 timed, median of 3 [least, most], node v24.24.0\n  places  translated      ms a frame  of 33 ms  ns/instr  interpreted  anew  regions   wasm MB\n     200  by rule      0.16 [0.15, 0.16]    0 %      12.2         0 %     -      202       0.8\n     200  all of it    0.16 [0.15, 0.17]    0 %      12.0         0 %     -      202       0.8\n     200  none of it   0.14 [0.13, 0.14]    0 %      10.7       100 %   0 %        0       0.0\n    4000  by rule    10.46 [10.38, 10.77]   31 %      40.2        92 % 100 %       98       0.5\n    4000  all of it    3.22 [3.12, 3.22]   10 %      12.4         0 %     -     4002      15.6\n    4000  none of it 10.04 [9.83, 10.23]   30 %      38.6       100 %  94 %        0       0.0",
+   "source": "island.mjs --pieces 8 --places 200,4000 --warm 260 --reps 3, node 24.24.0, 4 cores at 2.3 GHz, nothing else at work, 2027-01-01",
+   "read": "A place is a function of its own called once a frame, each piece of it some eight instructions. The three arms are the rule as it stands, a threshold of two, and no translation. \"interpreted\" is the share of the places' instructions the interpreter ran, \"anew\" how much of that it read again, having no record of it any more: an instruction with a record costs about what one translated does here, as V8 keeps code that runs once a frame in its baseline. Give --warm more than the 128 frames a start needs to be hot, or the timed frames are those that translate. A spread of more than a tenth is the machine: run it again.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/bench/turn-bench.mjs",
    "category": "bench",
    "browser": false,
@@ -1217,6 +1246,18 @@
    "sample": "a turn, executors 1: 10 threads 1.66 us, 100 threads 1.99 us, 1000 threads 1.95 us\na turn, executors 2: 10 threads 2.58 us, 100 threads 2.84 us, 1000 threads 2.66 us",
    "source": "node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24",
    "read": "Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/bench/call-cost.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What does a call into the host cost a program, and each structure the host reads or writes in it?",
+   "command": "node tools/bench/call-cost.mjs [--calls 400000] [--runs 5] [--bits 32,64] [--dist DIR]",
+   "tests": [],
+   "sample": "IsWindow                        nothing             32-bit   715 (695-916)  64-bit   960 (924-1119)\nIsRectEmpty   stack             reads 4             32-bit   944 (905-1089)  64-bit  1192 (1160-1224)\nSetRectEmpty  stack             writes 4            32-bit  1347 (1064-1645)  64-bit  1480 (1310-1571)\nSetRectEmpty  data              writes 4            32-bit  1154 (1088-1732)  64-bit  1375 (1347-1519)\nIntersectRect stack, data, data reads 8, writes 4   32-bit  1938 (1746-2984)  64-bit  2195 (2123-2536)",
+   "source": "node tools/bench/call-cost.mjs, Node 24.24.0, a 4-core VM at 2.1 GHz with no other work, 2027-01-01",
+   "read": "Nanoseconds a call: the median, the least and the most of the runs. IsWindow of no window touches no memory, so it is the crossing itself; what another function costs over it is its structures. The loop does nothing else, so the engine's code stays in the processor's cache. A game works through megabytes of its own between two calls, and then a call costs several times more: with 16 MB stored into between them, IsWindow took 7.0 us in the host and GetCursorPos 13.5, against 0.5 and 0.9 in a loop (medians, the same VM). So judge a change meant for games by what a call touches, not by this loop alone.",
    "kind": "instrument"
   },
   {
@@ -1675,6 +1716,17 @@
    "tests": []
   },
   {
+   "path": "tools/gates/fixed-image-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does a 64-bit program that may not be moved from its base past 4 GiB draw in the graphics worker, by each API?",
+   "command": "npm run cdp:fixed",
+   "tests": [
+    "tools/gates/fixed-image-gate.test.js"
+   ]
+  },
+  {
    "path": "tools/gates/tess-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1837,6 +1889,18 @@
    "browser": true,
    "question": "Does the OpenGL renderer in Rust hold a depth texture as the specification has it: given by the program, copied or blitted from a depth buffer, compared as it is read?",
    "command": "npm run cdp:depths",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
+   "path": "tools/gates/gl-format-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL renderer in Rust keep a texel as its format has it, read back as floats: past one, below nought, in finer steps than eight bits - given, cleared, copied, blitted, averaged and sampled, on a device of every feature and one of none?",
+   "command": "npm run cdp:formats",
    "tests": [],
    "parts": [
     "tools/gates/gl-depth-draw.mjs"
@@ -2285,6 +2349,17 @@
    "sample": "quantum    20011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    30011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    50021  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    70001  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum   100003  100308593 instructions  exit 0, ^wrong (\\d+): 2\nquantum   130003  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   170003  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum   250007  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   500009  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum  1000003  100308575 instructions  exit 0, ^wrong (\\d+): 0\n\n10 runs, outcomes: 3\n  7 x exit 0, ^wrong (\\d+): 0: --quantum 20011 repeats it\n  1 x exit 0, ^wrong (\\d+): 2: --quantum 100003 repeats it\n  2 x exit 0, ^wrong (\\d+): 1: --quantum 130003 repeats it",
    "source": "node tools/run/quantum-sweep.mjs modules/core/test/fixtures/archive.exe --args '|opens 500 20000 1' --file archive.iwd='C:\\Game\\archive.iwd' --count '^wrong (\\d+)' (the archive as repeatable-run.itest.js makes it)",
    "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
+  },
+  {
+   "path": "tools/lib/cellar-numbers.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The numbers of Cellar's layouts a module in Rust has written down, held to Cellar's own sources",
+   "command": "",
+   "tests": [
+    "tools/lib/cellar-numbers.test.js"
+   ]
   },
   {
    "path": "tools/lib/bundle-page.mjs",
@@ -2825,6 +2900,15 @@
    "tests": [
     "tools/checks/check-doorbell-places.test.js"
    ]
+  },
+  {
+   "path": "tools/checks/check-cellar-numbers.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Each number of Cellar's layouts written down in a small module of ours in Rust is Cellar's own still: one that moved with a version had a store look at other words, and go by where it might not",
+   "command": "npm run check:boundaries",
+   "tests": []
   },
   {
    "path": "tools/checks/check-rust-atomics.mjs",
@@ -3596,11 +3680,23 @@
    ]
   },
   {
+   "path": "tools/lib/machine-blocks.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Which machine instructions a run of a guest block executes, from V8's listing (cork-asm's --blocks)",
+   "command": "",
+   "tests": [
+    "tools/lib/machine-blocks.test.js"
+   ],
+   "parts": []
+  },
+  {
    "path": "tools/lib/machine-causes.mjs",
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "What each machine instruction of translated code is for, by its shape and its neighbours' (pe-count's --causes)",
+   "question": "What each machine instruction of translated code is for, by its shape and its neighbours' (--causes of pe-count and run-count)",
    "command": "",
    "tests": [
     "tools/lib/machine-causes.test.js"

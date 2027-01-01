@@ -81,6 +81,8 @@ two reps of each, take about a minute and a half. The browser is `CDP_TEST_CHROM
   long-mode translator on the same programs as the 32-bit one;
 - `calls8|512|4096-order|scatter`: calls through a table of 8, 512 or 4096 small functions, in
   order or scattered, where only the number of distinct targets changes;
+- `inflate`: an archive's unpacking, its fast loop holding more values than i386 has registers, as
+  a game's load spends its time;
 - `patch`: a loop calling a routine that patches its own code, which crosses from translated code
   into the interpreter and back on every call.
 

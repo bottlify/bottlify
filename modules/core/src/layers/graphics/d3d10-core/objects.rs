@@ -10,6 +10,7 @@ use crate::pipeline::{Blend, Depth, Element, Face, Raster};
 use crate::shader::{ConstantBuffer, Sampler, Shader, Texture};
 use crate::table::{Address, Compare, Filter, Format, Number, Sampled, ViewDimension, Words, NONE};
 use crate::dxbc::{system, Container, Stage};
+use crate::staged::Staged;
 use crate::textures::Image;
 use crate::wire::Request;
 use crate::{dxbc, table, translate};
@@ -97,8 +98,7 @@ impl Range {
 #[derive(Clone, Copy)]
 pub struct View {
     pub image: Number,
-    /// Whether the image is the core's, and the texture it is of, where it is.
-    pub own: bool,
+    /// The texture it is of.
     pub from: u32,
     pub sampled: Sampled,
     pub shape: ViewDimension,
@@ -130,7 +130,6 @@ pub const READ_ONLY_STENCIL: u32 = 2;
 #[derive(Clone, Copy)]
 pub struct Target {
     pub image: Number,
-    pub own: bool,
     pub from: u32,
     pub format: Format,
     pub width: u32,
@@ -167,6 +166,7 @@ pub enum Object {
     /// The first of its layers, and the images of the rest.
     Target(Target, Vec<Number>),
     Image(Image),
+    Staged(Staged),
 }
 
 /// What `make` is asked for, by its place: `OBJECT` of `drawing.mjs`.
@@ -177,13 +177,12 @@ const DEPTH: u32 = 4;
 const RASTER: u32 = 5;
 const SAMPLER: u32 = 6;
 const BUFFER: u32 = 7;
-const VIEW: u32 = 8;
-const TARGET: u32 = 9;
 const BUFFER_VIEW: u32 = 10;
 /// These a device reads, as they are of its GPU's making.
 pub const TEXTURE: u32 = 11;
 pub const TEXTURE_VIEW: u32 = 12;
 pub const TEXTURE_TARGET: u32 = 13;
+pub const STAGED: u32 = 14;
 
 /// D3D10_BIND_FLAG.
 const BIND_INDEX: u32 = 2;
@@ -262,12 +261,6 @@ fn layout(request: &mut Request) -> Layout {
     Layout { elements, slots }
 }
 
-/// A subresource range's words: the texture, its levels, its layers.
-fn range(request: &mut Request) -> Range {
-    let [texture, level, levels, layer, layers] = request.some();
-    Range { texture, volume: false, levels: (level, levels), layers: (layer, layers) }
-}
-
 /// An object of a description, or none of a program that is damaged or a word no side writes.
 pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
     Some(match kind {
@@ -285,31 +278,8 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
                 kept: if constant { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
                 laid: Laid::default(), touched: 0 })
         }
-        VIEW => Object::View(View {
-            image: request.word(),
-            own: false,
-            from: 0,
-            sampled: Sampled::at(request.word())?,
-            shape: ViewDimension::at(request.word())?,
-            multisampled: request.flag(),
-            stencil: request.flag(),
-            of: range(request),
-        }),
         BUFFER_VIEW => Object::BufferView(BufferView { buffer: request.word(),
             elements: request.some(), told: NONE }),
-        TARGET => Object::Target(Target {
-            image: request.word(),
-            own: false,
-            from: 0,
-            format: Format::at(request.word())?,
-            width: request.word(),
-            height: request.word(),
-            samples: request.word(),
-            slice: None,
-            mask: request.word(),
-            of: range(request),
-            read_only: request.word(),
-        }, Vec::new()),
         _ => return None,
     })
 }

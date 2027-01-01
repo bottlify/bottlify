@@ -326,6 +326,7 @@ const EMPTY_BYTES = new Uint8Array(0);
  * @property {boolean} [twinCounts]
  *           What a query counts is told by a twin elsewhere (`countTold`).
  * @property {() => void} [occlusionCounted]
+ * @property {NonNullable<import('./kernel.js').ContextKernel['programLinked']>} [linked]
  *           Told whenever a query's count is known, for a twin elsewhere (`countsKnown`).
  * @property {import('./processor-levels.js').ProcessorLevels} [levels]
  *           Where the processor path hands the levels no draw samples to the texel
@@ -842,6 +843,7 @@ export function createGlContext(options = {}){
             : null,
         twinCounts: options.twinCounts === true,
         countKnown: options.occlusionCounted ?? null,
+        programLinked: options.linked ?? null,
         queries: gpu?.beginQuery
             ? {
                 begin: query=>gpu.beginQuery(context, query),
@@ -1332,8 +1334,7 @@ export function createGlContext(options = {}){
         glClearColor(red, green, blue, alpha){
             if (enter('glClearColor', red, green, blue, alpha))
             {
-                setNumbers(GL.COLOR_CLEAR_VALUE, 4, clamp01(red), clamp01(green), clamp01(blue),
-                    clamp01(alpha));
+                setNumbers(GL.COLOR_CLEAR_VALUE, 4, red, green, blue, alpha);
             }
         },
 
@@ -1346,8 +1347,7 @@ export function createGlContext(options = {}){
         glClearColorv(v){
             if (plain() || enter('glClearColor', v[0], v[1], v[2], v[3]))
             {
-                setNumbers(GL.COLOR_CLEAR_VALUE, 4, clamp01(v[0]), clamp01(v[1]), clamp01(v[2]),
-                    clamp01(v[3]));
+                setNumbers(GL.COLOR_CLEAR_VALUE, 4, v[0], v[1], v[2], v[3]);
             }
         },
 
