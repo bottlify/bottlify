@@ -29,6 +29,8 @@ const FORMAT = 1;
 const NOTHING_ASKED = Object.freeze({});
 /** How long none is asked for before they are kept: writing them out is no part of a busy frame. */
 const QUIET_MS = 10_000;
+/** And how many times that is waited for: a program that asks for ever has its own kept too. */
+const QUIET_TRIES = 3;
 /** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
 const IDLE_RUNS = 1;
 
@@ -319,12 +321,12 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         }
     };
     /** Once the asking is over for now. */
-    const laterOn = ()=>{
+    const laterOn = (tries = QUIET_TRIES)=>{
         const timer = setTimeout(()=>{
             later = null;
-            if (now() - askedAt < QUIET_MS / 2)
+            if (tries > 1 && now() - askedAt < QUIET_MS / 2)
             {
-                later = laterOn();
+                later = laterOn(tries - 1);
                 return;
             }
             keepNow();

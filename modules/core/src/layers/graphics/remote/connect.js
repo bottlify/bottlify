@@ -327,14 +327,13 @@ function cachePlace(joined, { channel, prefix }){
 }
 
 /**
- * Wait for the worker to switch its scratches before a process can draw,
- * including a client whose roots arrive independently of the run's link.
+ * The worker's scratches switched before a process can draw, a client's own too.
  *
  * @param {WorkerLink} worker
  * @param {{ join: import('../../cache/module.js').Join,
- *     serve: import('../../cache/module.js').Serve }} cache
- * @param {string | null} bottle  whose pipelines are kept there for its next run, null where
- *     nothing there is the next run's
+ *     serve: import('../../cache/module.js').Serve, persist?: () => void }} cache
+ *     `persist`: what is kept is written out soon
+ * @param {string | null} bottle  whose pipelines are kept there, null where there is no disk
  */
 export async function lendBackend(worker, cache, bottle){
     const served = cache.serve('scratch');
@@ -343,6 +342,8 @@ export async function lendBackend(worker, cache, bottle){
     {
         return null;
     }
+    // What the worker kept for the next run is on the disk soon, however this one ends.
+    worker.handlers.cache = { kept: ()=>cache.persist?.() };
     // cold: once a run.
     await worker.link.call('graphics', 'backend', [{ ...cachePlace(joined, served), bottle }]);
     return { prefix: served.prefix };

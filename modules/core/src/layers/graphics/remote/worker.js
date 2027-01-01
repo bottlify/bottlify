@@ -906,8 +906,13 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
-        ready = readyPipelines(device, { keep: bytes=>
-            backendCache?.putLater(pipelinesIn, featuresOf, bytes, KEPT) });
+        ready = readyPipelines(device, { keep: async bytes=>{
+            // cold: once the asking for pipelines is over.
+            const put = await backendCache?.putLater(pipelinesIn, featuresOf, bytes, KEPT);
+            // A page is closed with no end of its run: the index naming them is written now.
+            put && tellDisplay('kept', [], 'cache');
+            return put === true;
+        } });
         // cold: once a device.
         featuresOf = `of ${[...device.features ?? []].sort().join()}`;
         beginReady();
