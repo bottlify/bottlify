@@ -49,8 +49,8 @@ test('a record put is read back, at once and later; another key misses', async()
     run.close();
 });
 
-test('what a lookup reads its record by is held no longer than the lookup, and is its own again after'
-    + ' another inside it', async()=>{
+test('what a lookup reads its record by is held no longer than the lookup, and is its own again'
+    + ' after another inside it', async()=>{
     v8.setFlagsFromString('--expose-gc');
     const gc = vm.runInNewContext('gc');
     const run = await runOn(fakeOpfs().root);
