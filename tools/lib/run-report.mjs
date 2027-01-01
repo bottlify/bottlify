@@ -47,10 +47,11 @@ export function describeRelinked(cork){
  */
 export function describeShare(cork){
     const { translatedShare: share, retired = 0, allRetired = 'not measured', interpreted = 0,
-        instructionsRead } = cork;
+        instructionsRead, lentRecords: lent } = cork;
     const byInterpreter = interpreted > 0 ? `, interpreted ${interpreted}${
         instructionsRead === undefined ? '' : `, read anew ${instructionsRead} (${
-            (100 * instructionsRead / interpreted).toFixed(1)}%)`}` : '';
+            (100 * instructionsRead / interpreted).toFixed(1)}%)`}${lent?.lent > 0
+        ? `, room for more records lent ${lent.lent} times, back ${lent.back}` : ''}` : '';
     return (share >= 0 && share <= 1 && allRetired > 0
         ? `share ${(share * 100).toFixed(1)}% (retired ${retired})`
         : `share not measured (retired ${retired} of ${allRetired})`) + byInterpreter;
@@ -514,7 +515,9 @@ const describeSpent = spent=>{
     const seconds = (/** @type {number | undefined} */ ms)=>(ms === undefined ? 'not measured'
         : `${(ms / 1000).toFixed(1)} s`);
     return `of ${seconds(spent?.wallMs)}: in slices ${seconds(spent?.slicesMs)} (answers waited for`
-        + ` ${seconds(spent?.answerWaitMs)}, turns of its queue ${seconds(spent?.inChainYieldMs)}),`
+        + ` ${seconds(spent?.answerWaitMs)},`
+        + ` ${spent?.inChainYields ?? 'not measured'} turns of its queue`
+        + ` ${seconds(spent?.inChainYieldMs)}),`
         + ` between them ${seconds(spent?.idleMs)}, forming there ${seconds(spent?.feedMs)}`;
 };
 

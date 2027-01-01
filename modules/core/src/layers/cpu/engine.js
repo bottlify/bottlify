@@ -552,6 +552,9 @@ export function engineContractProblem(engineModule, url){
  *     the module is instantiated if it was not
  * @property {() => number} entered     instructions those calls have retired, all told
  * @property {() => number} [instructionsRead]  read anew, having no record of them
+ * @property {() => number} readAgain  of these, the ones it had a record of that was pushed out
+ * @property {(at: number) => void} useRecords  between runs: the instructions it reads are kept
+ *     from now on at `at`, `MANY_RECORDS_BYTES` of zeros, or where they are kept always, for 0
  * @property {(read: (address: number) => number, address: number) => any} instructionAt  what the
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not
@@ -1110,6 +1113,8 @@ export function engineContractProblem(engineModule, url){
  *     `interpretedBy`, what the interpreter runs is counted by why it is not translated, and told
  *     every so often.
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
+ * @property {() => boolean} [awaitsTurn]  Whether something it waits for comes by a turn of this
+ *     thread's event loop. Without it every turn may bring something.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
  * @property {(took: Float64Array, ran: number, interpreted: number, crossings: number,

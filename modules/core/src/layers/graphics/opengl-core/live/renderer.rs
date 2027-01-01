@@ -344,7 +344,8 @@ fn set_factors(s: &mut State, slot: Option<usize>, values: [u32; 4]) -> bool {
 }
 
 // Cache the shared factors in the low byte. The high byte selects the
-// dynamic constant. Dual-source factors require a second shader output.
+// dynamic constant. The factors of a second source, 13 to 16, have their fifth bit in bits 8 and 9:
+// such a blend has one target, whose word has no others beside it.
 fn factors(src: u32, dst: u32, alpha: bool) -> u32 {
     let factor = |v| match v {
         0 | 1 => v,
@@ -352,6 +353,9 @@ fn factors(src: u32, dst: u32, alpha: bool) -> u32 {
         0x308 if alpha => 1,
         0x308 => 10,
         0x8001..=0x8004 => 11+((v-0x8001)&1),
+        0x88f9 | 0x88fa => 13 + (v - 0x88f9),
+        0x8589 => 15,
+        0x88fb => 16,
         _ => 255,
     };
     let constant = |v| match v {
@@ -361,7 +365,20 @@ fn factors(src: u32, dst: u32, alpha: bool) -> u32 {
     let from = factor(src);
     let to = factor(dst);
     if kind==3 || from==255 || to==255 { return u32::MAX; }
-    from | (to << 4) | (kind << 24)
+    (from & 15) | ((to & 15) << 4) | (from >> 4 << 8) | (to >> 4 << 9) | (kind << 24)
+}
+
+/// A draw's blend that its device or its targets cannot do, told from one that is refused.
+const LEFT: u32 = u32::MAX - 1;
+
+fn of_second(plan: u32) -> bool {
+    plan & 0x300 != 0 || plan & 15 >= 13 || plan >> 4 & 15 >= 13
+}
+
+/// Whether the one target of a draw is blended by the shader's second output (GL_SRC1_*).
+pub fn second_source(s: &State) -> bool {
+    s[framebuffer::OUTPUTS] <= 1 && s[PIPE] >> 16 & 1 != 0
+        && (of_second(s[PIPE + 4]) || of_second(s[PIPE + 15]))
 }
 
 fn blend_plan(s: &mut State) {
@@ -410,12 +427,17 @@ fn blend_targets(s: &mut State, mut enabled: u32) {
         // WebGPU has one blend constant across all targets. Reject conflicting
         // RGB requirements just as for conflicting factors on one target.
         constant |= color >> 24;
+        let second = color != u32::MAX && opacity != u32::MAX && (of_second(color) || of_second(opacity));
+        if second && (s[framebuffer::OUTPUTS] > 1 || !texels::blends_second() || !glsl::gives_colours(s)) {
+            s[PIPE + 4] = LEFT;
+            return;
+        }
         if color == u32::MAX || opacity == u32::MAX || constant == 3 {
             s[PIPE + 4] = u32::MAX;
             return;
         }
-        alpha_constant |= (opacity & 15) >= 11 || (opacity >> 4) >= 11;
-        rgb |= (color & 255) << (8 * k);
+        alpha_constant |= matches!(opacity & 15, 11 | 12) || matches!(opacity >> 4 & 15, 11 | 12);
+        rgb |= (color & 0x3ff) << (8 * k);
         alpha |= opacity << (8 * k);
         ops |= (co | (ao << 3)) << (1 + 6 * k);
     }
@@ -698,7 +720,7 @@ unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
 unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, usize, u32)> {
     let (logical, slot) = (shader::unit_of(k, word), shader::target(word));
     let id = s[texture::binding(logical, slot)] as usize;
-    let fed = framebuffer::feeds_back(s, id);
+    let fed = s[PIPE + 7] & raster::COMPUTES == 0 && framebuffer::feeds_back(s, id);
     if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
     if word >> 8 & (texture::DEPTH_KEY | texture::COMPARE_KEY) == texture::DEPTH_KEY
         && sampler::comparison(s, logical, id, false) != 0
@@ -945,6 +967,10 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
     if raster::discard(s) { return Some(()); }
     let clients=prepare(s);
     // Pipeline key and adapter both use 0 for triangle lists.
+    if s[PIPE+4]==LEFT {
+        glsl::lose("a draw blending by the fragment shader's second output (GL_SRC1_*): it has more than one draw buffer, no program of GLSL or a device without dual-source-blending");
+        return Some(());
+    }
     if s[PIPE+4]==u32::MAX || s[PIPE+15]==u32::MAX { return None; }
     s[PIPE+7] = (if (s[WINDING]==0x900)!=framebuffer::offscreen(s) { 4 } else { 0 })
         | match primitive { 0 => 1, 1 => 2, _ => 0 };
@@ -1006,15 +1032,9 @@ unsafe fn alone(s: &mut State) {
     emit(45, core::ptr::null(), 0, 0);
 }
 
-unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
-    let slots = s[PIPELINES+pipe*256+255] as *const u32;
-    let vectors = *slots.add(shader::COUNT_AT);
-    if vectors == 0 || vectors > 128 { return None; }
-    // A program of GLSL has its own before them.
-    let lead = *slots.add(shader::LEAD_AT);
-    let whole = lead + vectors;
-    let stride = (whole*16 + 255) & !255;
-    let end = s[BATCH] + stride;
+// Where a draw's uniforms go in the parameters, and where the next one's do.
+unsafe fn uniform_room(s: &mut State, bytes: u32) -> (u32, u32) {
+    let end = s[BATCH] + ((bytes + 255) & !255);
     if end > s[UNIFORM_CAPACITY] {
         // Every native bind group captures the exact parameter buffer.
         // Consume queued packets before the old bindings disappear.
@@ -1025,6 +1045,18 @@ unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,sour
         emit(93, s.as_ptr(), capacity, 0);
         s[UNIFORM_CAPACITY] = capacity;
     }
+    (s[BATCH], end)
+}
+
+unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
+    let slots = s[PIPELINES+pipe*256+255] as *const u32;
+    let vectors = *slots.add(shader::COUNT_AT);
+    if vectors == 0 || vectors > 128 { return None; }
+    // A program of GLSL has its own before them.
+    let lead = *slots.add(shader::LEAD_AT);
+    let whole = lead + vectors;
+    let (_, end) = uniform_room(s, whole*16);
+    let stride = end - s[BATCH];
     let mut group = bindings(s,pipe,slots.add(shader::TEXTURES_AT))?;
     let reference = s[PIPE+9];
     let other = if split {
@@ -1341,9 +1373,6 @@ mod lists {
     pub unsafe fn save_volume(s: &mut State, args: [u32; 11], pixels: u32) -> bool {
         if s[INDEX] == 0 || playing(s) { return false; }
         let [_, t, _, _, _, _, w, h, d, format, ty] = args;
-        if pixels != 0 && matches!(format, 0x1902 | 0x84f9) {
-            glsl::lose("depths given to an array of depth textures in a display list are not taken");
-        }
         // What the call has wrong it is refused for when the list is called.
         let (source, rows, stride) = buffer::pixels::volume_upload(s, w, h, d, t == 0x8c18, format, ty, pixels)
             .unwrap_or_default();
@@ -1373,13 +1402,6 @@ mod lists {
             s[DEPTH] -= 1;
         }
         true
-    }
-
-    /// Says of a call that a list should have and has not: it is done as it is made, and only then.
-    pub fn not_kept(s: &State, name: &str) {
-        if s[INDEX] != 0 && !playing(s) {
-            glsl::lose(&alloc::format!("{name} in a display list is done at once, and not again when the list is called"));
-        }
     }
 
     unsafe fn save_image(s: &mut State, op: u32, p: &[u32]) -> Result<bool, u32> {

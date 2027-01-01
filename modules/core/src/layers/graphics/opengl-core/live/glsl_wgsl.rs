@@ -8,16 +8,26 @@
 // functions; what is here stands between them and the renderer's entry points: fetched
 // attributes, what passes from stage to stage, built-in variables, and the textures' slots. A
 // stage the program has not is the renderer's own.
-use crate::glsl::{Executable, MEMBERS};
+use crate::glsl::{Executable, WRITTEN};
 use crate::shader_language::link::fixed_location;
 use crate::shader_language::types::{Base, Dim, Type};
 use crate::shader_language::versions::Stage;
 use crate::shader_language::wgsl::{passed, Passed, StageText};
 
+/// An input of a compute stage and WGSL's built-in value of it.
+const COMPUTED: [(&str, &str, &str); 5] = [
+    ("gl_GlobalInvocationID", "global_invocation_id", "vec3u"),
+    ("gl_LocalInvocationID", "local_invocation_id", "vec3u"),
+    ("gl_WorkGroupID", "workgroup_id", "vec3u"),
+    ("gl_NumWorkGroups", "num_workgroups", "vec3u"),
+    ("gl_LocalInvocationIndex", "local_invocation_index", "u32"),
+];
+
 struct Language<'a> {
     exe: &'a Executable,
     vertex: Option<StageText>,
     fragment: Option<StageText>,
+    compute: Option<StageText>,
     /// What passes between two stages of the program.
     fields: Vec<Passed>,
     two_side: bool,
@@ -63,8 +73,8 @@ impl<'a> Shader<'a> {
         };
         let layout = exe.layout.as_ref()?;
         self.uniforms = "u.a[";
-        let mut texts = [None, None];
-        for (k, stage) in [Stage::Vertex, Stage::Fragment].into_iter().enumerate() {
+        let mut texts = [None, None, None];
+        for (k, (stage, ..)) in WRITTEN.into_iter().enumerate() {
             if !exe.has(stage) {
                 continue;
             }
@@ -72,19 +82,19 @@ impl<'a> Shader<'a> {
             let swizzles = self.samplers(exe, &plain.samplers)?;
             let swizzle =
                 |sampler: usize| swizzles.iter().find(|one| one.0 == sampler).map(|one| one.1);
-            texts[k] = Some(exe.text(stage, &swizzle, k == 1 && !layout.kept.is_empty()).ok()?);
+            texts[k] = Some(exe.text(stage, &swizzle, layout.bound(stage)).ok()?);
         }
-        let [vertex, fragment] = texts;
+        let [vertex, fragment, compute] = texts;
         let two_side = glsl::two_sided(state);
         let fields = passed(&exe.linked, state[FLAGS] & FLAT != 0, two_side);
         let mut head = String::from("struct Draw{");
-        for (k, text) in [&vertex, &fragment].into_iter().enumerate() {
+        for (k, text) in [&vertex, &fragment, &compute].into_iter().enumerate() {
             let Some(text) = text else { continue };
             self.code.push_str(&text.code);
             self.code.push('\n');
             if text.plan.is_some() {
-                let block = ["VertexBlock", "FragmentBlock"][k];
-                head += &format!("{}:{block},", &MEMBERS[k][2..]);
+                let (_, member, block) = WRITTEN[k];
+                head += &format!("{}:{block},", &member[2..]);
             }
         }
         for (kind, block, vectors) in layout.blocks() {
@@ -96,7 +106,7 @@ impl<'a> Shader<'a> {
             add!(self, "struct Scene{misc:vec4f,modelViewProjection:mat4x4f}\n",
                 "var<private> uniforms:Scene;\n");
         }
-        Some(Some(Language { exe, vertex, fragment, fields, two_side }))
+        Some(Some(Language { exe, vertex, fragment, compute, fields, two_side }))
     }
 
     /// Gives each sampler a stage reads a slot of its own, and answers the swizzles of their
@@ -166,6 +176,29 @@ impl<'a> Shader<'a> {
         for line in &text.initial {
             add!(self, &**line, "\n");
         }
+        Some(())
+    }
+
+    /// A compute stage whole: its entry point is given what it reads, and nothing is left of it.
+    fn language_compute(&mut self, language: &Language) -> Option<()> {
+        let text = language.compute.as_ref()?;
+        let exe = language.exe;
+        let [x, y, z] = exe.linked.local_size.unwrap_or([1; 3]);
+        add!(self, "@compute @workgroup_size(", x as usize, ",", y as usize, ",", z as usize,
+            ") fn computeMain(");
+        let read = COMPUTED.iter().filter(|one| exe.reads(Stage::Compute, one.0));
+        for (name, builtin, ty) in read.clone() {
+            add!(self, "@builtin(", *builtin, ") ", *name, ":", *ty, ",");
+        }
+        add!(self, "){\n");
+        for (name, ..) in read {
+            add!(self, "c", *name, "=", *name, ";");
+        }
+        self.scene(text)?;
+        self.start(text)?;
+        add!(self, "cmain();}\n");
+        // A structure has a member at the least.
+        self.count = self.count.max(1);
         Some(())
     }
 
@@ -309,17 +342,19 @@ impl<'a> Shader<'a> {
         }
         self.start(text)?;
         add!(self, "fmain();\ncol=");
-        self.fragment_color(language.exe, 0, texels::FLOATS)?;
+        self.fragment_color(language.exe, 0, 0, texels::FLOATS)?;
         add!(self, ";");
         Some(())
     }
 
-    /// What the program writes to a draw buffer that takes some numbers: what has fewer components
+    /// What the program writes to a draw buffer that takes some numbers, `index` 1 the blend's second
+    /// source: what has fewer components
     /// has zeros for the others and is opaque. Whole ones of another kind, or of none, are zeros,
     /// as GL leaves them open.
-    fn fragment_color(&mut self, exe: &Executable, location: usize, numbers: u32) -> Option<()> {
+    fn fragment_color(&mut self, exe: &Executable, location: usize, index: u32, numbers: u32)
+        -> Option<()> {
         let program = &exe.linked;
-        if program.outputs.is_empty() && numbers == texels::FLOATS {
+        if index == 0 && program.outputs.is_empty() && numbers == texels::FLOATS {
             if program.writes_data {
                 add!(self, "fgl_FragData[", location, "]");
             } else {
@@ -327,7 +362,7 @@ impl<'a> Shader<'a> {
             }
             return Some(());
         }
-        let found = program.outputs.iter().filter(|one| one.index == 0).find_map(|one| {
+        let found = program.outputs.iter().filter(|one| one.index == index).find_map(|one| {
             let k = (location as u32).checked_sub(one.location)?;
             let name = format!("fg_{}", one.name);
             match &one.ty {

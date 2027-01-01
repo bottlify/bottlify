@@ -112,7 +112,8 @@ import {
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
-import { COMMANDS, commandObjects, commandSlot } from '../d3d9/commands.js';
+import { COMMANDS, D3D9_COMMANDS, commandSlot } from '../d3d9/commands.js';
+import { createRingNames } from './ring-names.js';
 import { ringTally } from './ring-tally.js';
 import { loudRefusals } from './refusals.js';
 import { createPresentWindows } from './present-window.js';
@@ -306,6 +307,8 @@ const MAX_SHADER_DWORDS = 1 << 16;
  * @param {import('./lock-touches.js').Progress | null} [deps.lockTouches]
  *     What is touched of a locked target is counted
  *     (`lock-touches.js`).
+ * @param {ReturnType<typeof import('./ring-names.js').createRingNames>} [deps.ringNames]
+ *     The objects a run of the ring names.
  */
 export function createDirect3D9Seam(
     { focus: focusWindows = null, publisher, memory, screen, divergence, cursor, placeCursor,
@@ -316,7 +319,8 @@ export function createDirect3D9Seam(
         presented,
         refresh = ()=>REFRESH_HZ, onModeSet,
         allocate, free, allocateCode, ringBytes,
-        traps = new Set(), phases, pointerSize = 4, floatResult, lockTouches = null },
+        traps = new Set(), phases, pointerSize = 4, floatResult, lockTouches = null,
+        ringNames = createRingNames({ publisher }) },
 )
 {
     /** The getters a device answers in the guest, as against the calls its ring carries. */
@@ -3818,7 +3822,7 @@ export function createDirect3D9Seam(
         if (allocate)
         {
             /**
-             * The lists the objects each run names go into, the device's own (`commandObjects`).
+             * The lists the objects each run names go into, the device's own (`ring-names.js`).
              */
             const runObjects = /** @type {any[][]} */ ([]);
             // Made before the interface is published, because publishing is
@@ -3848,8 +3852,7 @@ export function createDirect3D9Seam(
                 name: 'IDirect3DDevice9',
                 commands: { take: records=>{
                     ringTally.finding();
-                    const objects = commandObjects(records, publisher.objectAt, null,
-                        runObjects);
+                    const objects = ringNames.of(D3D9_COMMANDS, records, runObjects);
                     ringTally.making();
                     let made;
                     try
