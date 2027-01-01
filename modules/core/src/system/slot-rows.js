@@ -262,10 +262,11 @@ const field = (column, encoding, told)=>({
  * record's id. Optional and nullable DWORD fields reserve -2^53 for absence.
  * @param {Record<string, Encoding>} fields
  * @param {string[]} [fractions]  Local double columns in slot order.
+ * @param {readonly string[]} [absent]  Those of them that may hold nothing, null as it is read.
  * @param {Record<string, (record: any, value: any) => void>} [told]  By field, who is told of
  *     each write to it, whoever writes.
  */
-export function slotLayout(fields, fractions = [], told = {}){
+export function slotLayout(fields, fractions = [], told = {}, absent = []){
     const columns = Object.keys(fields);
     /** @type {PropertyDescriptorMap} */
     const properties = { id: field(1, 'number') };
@@ -278,7 +279,16 @@ export function slotLayout(fields, fractions = [], told = {}){
     for (let i = 0; i < fractions.length; i++)
     {
         index[fractions[i]] = i;
-        properties[fractions[i]] = {
+        properties[fractions[i]] = absent.includes(fractions[i]) ? {
+            enumerable: true,
+            /** @this {any} */
+            get(){
+                const value = this[LEASE].fractions[i];
+                return value === ABSENT ? null : value;
+            },
+            /** @this {any} @param {number | null | undefined} value */
+            set(value){ this[LEASE].fractions[i] = value ?? ABSENT; },
+        } : {
             enumerable: true,
             /** @this {any} */
             get(){ return this[LEASE].fractions[i]; },
@@ -310,7 +320,8 @@ export function slotLayout(fields, fractions = [], told = {}){
                 {
                     for (let i = 0; i < fractions.length; i++)
                     {
-                        row.fractions[i] = record[fractions[i]];
+                        const value = record[fractions[i]];
+                        row.fractions[i] = absent.includes(fractions[i]) ? value ?? ABSENT : value;
                     }
                 }
                 Object.defineProperty(record, LEASE, { value: row });

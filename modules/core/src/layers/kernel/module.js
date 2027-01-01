@@ -862,7 +862,10 @@ export function createKernelModule(){
                     thread.parkedReturn = eip;
                     thread.parkedInStub = false;
                     thread.resumeStack = esp ?? null;
-                    thread.waitResult = registers?.eax ?? returnValue;
+                    const answer = registers?.eax ?? returnValue;
+                    thread.waitWhole = typeof answer === 'bigint' ? answer : null;
+                    thread.waitResult = typeof answer === 'bigint'
+                        ? Number(BigInt.asUintN(32, answer)) : answer;
                     thread.resumeRegisters = registers ?? null;
                 },
                 currentThread: ()=>live() ? state.scheduler.current() : null,
