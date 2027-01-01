@@ -329,7 +329,7 @@ export async function run(batchSubmits, reference, post, feedback, oracle, seque
         }
     }
     const stats = { ...probe?.stats, reports };
-    played?.root.closeRust();
+    played?.root.close();
     direct?.closeAll();
     prototype.copyTextureToTexture = original;
     const error = await gpu.popErrorScope();

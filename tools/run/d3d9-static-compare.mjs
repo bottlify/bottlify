@@ -18,6 +18,7 @@ const run =
         + [batchSubmits, process.argv.includes('--js'), process.argv.includes('--check')].join(',')
             + '))';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
+    external: ['node:fs/promises'],
     entryPoints: [fileURLToPath(new URL('./d3d9-static-page.mjs', import.meta.url))] });
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
@@ -97,7 +98,8 @@ async function safari(url, port){
 let browser, /** @type {any} */ cdp;
 /** @param {string} url */
 async function chrome(url){
-    browser = await launchWithGpu({ headed: false, hardware: true });
+    browser = await launchWithGpu({ headed: false,
+        hardware: !process.argv.includes('--software') });
     cdp = new CdpEndpoint(browser.browserWs);
     await cdp.open();
     const { sessionId } = await openPage(cdp, url);

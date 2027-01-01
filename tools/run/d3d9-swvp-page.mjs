@@ -190,7 +190,7 @@ export async function run(batchSubmits, reference, check){
         await frame('state-after', null, '00ffff');
     }
     const stats = { ...probe?.stats, reports };
-    played?.root.closeRust();
+    played?.root.close();
     direct?.closeAll();
     const error = await gpu.popErrorScope();
     if (error)

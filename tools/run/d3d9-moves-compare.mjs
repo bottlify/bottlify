@@ -17,6 +17,7 @@ const run =
     "import('/compare.js').then(m=>m.run("
         + [batchSubmits, process.argv.includes('--js')].join(',') + '))';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
+    external: ['node:fs/promises'],
     entryPoints: [fileURLToPath(new URL('./d3d9-moves-page.mjs', import.meta.url))] });
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));

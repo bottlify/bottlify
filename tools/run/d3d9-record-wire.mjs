@@ -199,5 +199,5 @@ console.log(
 close();
 if (!jsMode)
 {
-    played.root.closeRust();
+    played.root.close();
 }

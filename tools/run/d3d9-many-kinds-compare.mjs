@@ -21,6 +21,7 @@ const run =
         + [batchSubmits, process.argv.includes('--js'), process.argv.includes('--post'),
             process.argv.includes('--bump')].join(',') + '))';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
+    external: ['node:fs/promises'],
     entryPoints: [fileURLToPath(new URL('./d3d9-many-kinds-page.mjs', import.meta.url))] });
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));

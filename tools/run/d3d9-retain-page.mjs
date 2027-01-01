@@ -95,7 +95,7 @@ export async function run(batchSubmits){
             stats.push({ remote, rust, waits, ...rust?{ ...probe.stats }:{} });
             if (rust)
             {
-                remote ? played.root.closeRust() : direct.closeAll();
+                remote ? played.root.close() : direct.closeAll();
             }
         }
     }

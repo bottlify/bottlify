@@ -15,6 +15,7 @@ import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 const batchSubmits = process.argv.includes('--batch-submits');
 const run = "import('/compare.js').then(m=>m.run(" + batchSubmits + '))';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
+    external: ['node:fs/promises'],
     entryPoints: [fileURLToPath(new URL('./d3d9-clip-page.mjs', import.meta.url))] });
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
@@ -83,7 +84,7 @@ let browser, /** @type {any} */ cdp;
 async function chrome(url){
     browser =
         await launchWithGpu(
-            { headed: false, hardware: true,
+            { headed: false, hardware: !process.argv.includes('--software'),
                 extraFlags: ['--mute-audio', '--disable-background-networking'] });
     cdp = new CdpEndpoint(browser.browserWs);
     await cdp.open();

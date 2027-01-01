@@ -226,7 +226,7 @@ export async function run(batchSubmits){
     {
         throw new Error('Missing calls');
     }
-    played.root.closeRust();
+    played.root.close();
     const time = ()=>performance.now();
     const begin = time();
     const small = new WebAssembly.Module(binary);

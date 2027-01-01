@@ -22,6 +22,7 @@ const run =
             process.argv.includes('--feedback'), process.argv.includes('--oracle'),
             process.argv.includes('--sequence')].join(',') + '))';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
+    external: ['node:fs/promises'],
     entryPoints: [fileURLToPath(new URL('./d3d9-intz-chain-page.mjs', import.meta.url))] });
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));

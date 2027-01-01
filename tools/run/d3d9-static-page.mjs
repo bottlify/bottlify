@@ -196,7 +196,7 @@ export async function run(batchSubmits, reference, check){
         for (const i of [3, 7, 11, 15]) new Uint32Array(quad.buffer)[i] = 0xffff0000;
     }
     const stats = { ...probe?.stats, reports };
-    played?.root.closeRust();
+    played?.root.close();
     direct?.closeAll();
     const error = await gpu.popErrorScope();
     if (error)

@@ -95,7 +95,7 @@ export async function run(batchSubmits, reference, controls, point){
     {
         await pointTest(tests, elements, ok, config, results);
         const stats = { ...probe?.stats, reports };
-        played?.root.closeRust();
+        played?.root.close();
         direct?.closeAll();
         const error = await gpu.popErrorScope();
         if (error)
@@ -298,7 +298,7 @@ export async function run(batchSubmits, reference, controls, point){
     }
     cube.destroy();data.destroy();buf.destroy();img.destroy();
     const stats = { ...probe?.stats, reports };
-    played?.root.closeRust();
+    played?.root.close();
     direct?.closeAll();
     const error = await gpu.popErrorScope();
     if (error)

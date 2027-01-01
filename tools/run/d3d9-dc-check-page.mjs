@@ -177,7 +177,7 @@ export async function run(batchSubmits, reference){
     }
     WebAssembly.Instance = Native;
     const stats = { ...probe?.stats, reports };
-    played?.root.closeRust();
+    played?.root.close();
     direct?.closeAll();
     const error = await gpu.popErrorScope();
     if (error)
