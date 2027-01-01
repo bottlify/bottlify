@@ -326,6 +326,11 @@ export function createRustRoot(given, module, createDevice, local){
                         length).slice()), 'loss');
                     return 0;
                 }
+                // What walks a shader in a call that was not known to.
+                if (op === 98)
+                {
+                    return deep(wasm.glsl_walk, address);
+                }
                 const answer = device.issue(op, packets, address >>> 2, length, mode);
                 if (op === 12)
                 {

@@ -10,6 +10,7 @@ use super::prelude::*;
 use super::shader::*;
 use super::tree::Direction;
 use super::types::*;
+use super::versions::Stage;
 use super::wgsl::{base_of, joined, note, Lines, UsedImage, Writer, Written, LANES};
 use super::wgsl_blocks::{BlockRef, Named};
 
@@ -436,7 +437,7 @@ impl Writer<'_> {
         if name == "atomicCompSwap" {
             let r = self.temp_name();
             out.push(format!("var {r}: {kept};"));
-            out.push("loop {".into());
+            out.push(self.retries(&r));
             out.push(format!(
                 "    let {r}r = atomicCompareExchangeWeak(&{target}, {}, {});",
                 given[0], given[1]
@@ -452,7 +453,7 @@ impl Writer<'_> {
             let r = self.temp_name();
             let least = if name == "atomicMin" { "min" } else { "max" };
             out.push(format!("var {r}: u32;"));
-            out.push("loop {".into());
+            out.push(self.retries(&r));
             out.push(format!("    let {r}o = atomicLoad(&{target});"));
             out.push(format!(
                 "    let {r}r = atomicCompareExchangeWeak(&{target}, {r}o, \
@@ -466,6 +467,13 @@ impl Writer<'_> {
         let code = format!("{name}(&{target}, {})", given[0]);
         let made = self.temp(out, &code, kept);
         Ok(cast(&made, "i32"))
+    }
+
+    /// The loop an exchange is asked again in. A fragment's helper invocations write nothing, so
+    /// theirs never succeeds: without an end they hold the GPU for good.
+    fn retries(&self, name: &str) -> String {
+        if self.linked.stage != Stage::Fragment { return "loop {".into(); }
+        format!("for (var {name}n = 0u; {name}n < 4096u; {name}n++) {{")
     }
 
     /// An atomic counter's function: an atomic on its word of the buffer at its binding.

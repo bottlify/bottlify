@@ -38,7 +38,7 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
-const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [640, 656, 660];
+const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [640, 656, 660, 677];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
 const DEPTH_KEY = 1 << 21;
@@ -952,7 +952,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         wasm.link_over(owner);
         const sampled = [...words.subarray(TEXTURES_AT, COUNT_AT)]
             .map((encoded, unit)=>({ unit, encoded, target: VIEWS[encoded >>> 28] }));
-        return { code, textures: sampled.filter(one=>one.encoded), bytes: (count + lead)*16 };
+        return { code, textures: sampled.filter(one=>one.encoded), bytes: (count + lead)*16,
+            written: [...words.subarray(KEPT_AT+1, KEPT_AT+1+words[KEPT_AT])] };
     }
     /** @type {any} */
     let pixelLayout;
@@ -1040,6 +1041,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             return into;
         });
         const bindGroupLayouts = [group];
+        const written = linked.written.length ? storeLayout(linked.written, 2) : null;
+        written && bindGroupLayouts.push(written);
         const copyPixels = !!(s[P+7] & 1024);
         if (copyPixels)
         {
@@ -1065,7 +1068,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         });
         wasm.layout(plan, id, buffers.length, linked.bytes);
         pipelines.set(id, { group, handle, slot, points, copyPixels, streams: buffers.length,
-            constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes });
+            constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes, written });
         return slot;
     }
 
@@ -1428,6 +1431,36 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     // Compute uses GL's own store objects. Upgrade vertex/index-only buffers
     // on first use, copying on the queue to preserve earlier GPU writes.
     const kernels = new Map();
+    /** The layout of a group of buffers a stage writes. @param {number[]} bindings
+     * @param {number} visibility @param {any[]} [more] */
+    const storeLayout = (bindings, visibility, more = [])=>gpu.createBindGroupLayout({
+        entries: [...bindings.map(binding=>({ binding, visibility,
+            buffer: { type: 'storage' } })), ...more] });
+    /** One a shader may write, for no name a sink. @param {any} id @param {any} [size] */
+    function writable(id, size){
+        const old = id ? storeOf(id) : gpu.createBuffer({ size, usage: 128 });
+        if ((old.usage & 384) === 384)
+        {
+            return old;
+        }
+        retired.push(old);
+        if (!id)
+        {
+            return old;
+        }
+        const next = gpu.createBuffer({ size: old.size, usage: 444 });
+        commands().copyBufferToBuffer(old, 0, next, 0, old.size);
+        storesFor(id).set(id, next);
+        return next;
+    }
+    /** What a packet names of them (`glsl_compute.rs` stored).
+     * @param {any} w @param {number} at @param {number} count @returns {any[]} */
+    const storeEntries = (w, at, count)=>Array.from({ length: count }, (_, k)=>{
+        const [binding, id, offset, size] = w.subarray(at+4*k, at+4*k+4);
+        return { binding, resource: { buffer: writable(id, size), offset, size } };
+    });
+    /** Those of the one draw that waits. @type {any} */
+    let writtenHere = null;
     /** @param {any} w @param {number} i @param {any} indirect */
     function compute(w, i, indirect){
         early('before compute');
@@ -1437,16 +1470,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         {
             const code = utf8.decode(new Uint8Array(run.memory.buffer, w[i+3], w[i+4]).slice());
             const module = gpu.createShaderModule({ code, label: 'gl-rust:compute' });
-            const entries = [];
-            for (let k=0; k<w[i+8]; k++)
-            {
-                entries.push({ binding: k, visibility: 4, buffer: { type: 'storage' } });
-            }
-            if (w[i+7])
-            {
-                entries.push({ binding: 8, visibility: 4, buffer: { type: 'uniform' } });
-            }
-            const group = gpu.createBindGroupLayout({ entries });
+            const group = storeLayout([...Array(w[i+8]).keys()], 4, w[i+7]
+                ? [{ binding: 8, visibility: 4, buffer: { type: 'uniform' } }] : []);
             const layout = gpu.createPipelineLayout({ bindGroupLayouts: [group] });
             pipeline = { group, native: gpu.createComputePipeline({ label: 'gl:compute', layout,
                 compute: { module, entryPoint: 'computeMain' } }) };
@@ -1456,47 +1481,19 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             }
             kernels.set(key, pipeline);
         }
-        const entries = [];
-        const temporary = [];
-        /** @param {any} id @param {any} [size] */
-        function buffer(id, size){
-            if (!id)
-            {
-                const sink = gpu.createBuffer({ size, usage: 128 });
-                temporary.push(sink);
-                return sink;
-            }
-            const map = storesFor(id);
-            const old = storeOf(id);
-            if ((old.usage & 384) === 384)
-            {
-                return old;
-            }
-            const next = gpu.createBuffer({ size: old.size, usage: 444 });
-            commands().copyBufferToBuffer(old, 0, next, 0, old.size);
-            temporary.push(old);
-            map.set(id, next);
-            return next;
-        }
-        for (let k=0; k<w[i+8]; k++)
-        {
-            const at=i+9+4*k, id=w[at], offset=w[at+1], size=w[at+2];
-            const storage=buffer(id, size);
-            entries.push({ binding: k, resource: { buffer: storage, offset, size } });
-        }
+        const entries = storeEntries(w, i+9, w[i+8]);
         if (w[i+7])
         {
             const size=w[i+7];
             const data=gpu.createBuffer({ size, usage: 72 });
             queue.writeBuffer(data, 0, new Uint8Array(run.memory.buffer, w[i+6], size));
-            temporary.push(data);
+            retired.push(data);
             entries.push({ binding: 8, resource: { buffer: data } });
         }
-        const group=gpu.createBindGroup({ layout: pipeline.group, entries });
-        const grid=indirect ? buffer(w[i]) : null;
+        const grid=indirect ? writable(w[i]) : null;
         const computePass=commands().beginComputePass();
         computePass.setPipeline(pipeline.native);
-        computePass.setBindGroup(0, group);
+        computePass.setBindGroup(0, gpu.createBindGroup({ layout: pipeline.group, entries }));
         if (grid)
         {
             computePass.dispatchWorkgroupsIndirect(grid, w[i+1]);
@@ -1507,7 +1504,6 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         }
         computePass.end();
         early('after compute');
-        for (const native of temporary) native.destroy();
     }
     // WebGPU copies whole words. Keep both windows in one scratch buffer
     // so GL's byte ranges work on unaligned addresses and on the same store.
@@ -1801,6 +1797,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 case 95: transferBytes(w[i], w[i+1], w[i+2], w[i+3], w[i+4]); break;
                 case 94: compute(w, i, mode); break;
+                case 97:
+                    writtenHere = gpu.createBindGroup({ layout: pipelines.get(mode).written,
+                        entries: storeEntries(w, i, length) });
+                    break;
                 case 93:
                     if (params)
                     {
@@ -1886,6 +1886,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 26:
                     offsets[0] = w[i+2];
                     pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
+                    last.written && pass.setBindGroup(1, writtenHere);
                     if (mode)
                     {
                         const args = mode >>> 2;

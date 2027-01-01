@@ -25,9 +25,9 @@ const FIXED = ()=>glFramesProgram({ frames: 30, draws: 4 });
 const eleven = (bits, geometry = true)=>()=>
     d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry });
 /** A shader Rust leaves undrawn. */
-const STORES = `#version 430 compatibility
-layout(std430) buffer Kept { vec4 colour; };
-void main() { gl_FragColor = colour; }`;
+const READS_IMAGE = `#version 430 compatibility
+layout(rgba8) uniform image2D kept;
+void main() { gl_FragColor = imageLoad(kept, ivec2(0)); }`;
 const SHADERS = 'JavaScript, its shaders by Rust';
 // Unsaid, what draws OpenGL is by what the program asked for before it drew.
 /** @type {[() => Uint8Array, any, string, string?][]} */
@@ -36,7 +36,7 @@ const RUNS = [
     [glslProgram, undefined, 'JavaScript, as it asked for GLSL'],
     [glslProgram, 'glsl',
         'Rust, as no program it linked before it drew has what Rust leaves'],
-    [()=>glslProgram(STORES), 'glsl', 'JavaScript, as a program it linked has a storage block'],
+    [()=>glslProgram(READS_IMAGE), 'glsl', 'JavaScript, as a program it linked has an image'],
     [FIXED, 'glsl', 'Rust'],
     [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), true, SHADERS, 'd3d10'],
     [eleven(32, false), 'direct3d10', 'Rust', 'd3d10'],
@@ -108,9 +108,9 @@ for (const worker of [true, false])
 {
     test(`a program Rust leaves, linked after the first picture, is counted, ${
         worker ? 'with' : 'without'} a graphics worker`, { timeout: 120000 },
-    ()=>reported(glslProgram(STORES, true), 'glsl', worker, told=>{
+    ()=>reported(glslProgram(READS_IMAGE, true), 'glsl', worker, told=>{
         assert.match(told.drawnBy, /opengl in Rust, as no program/);
-        assert.match(told.glslLate, /^a storage block \d+$/);
+        assert.match(told.glslLate, /^an image \d+$/);
     }));
 }
 
