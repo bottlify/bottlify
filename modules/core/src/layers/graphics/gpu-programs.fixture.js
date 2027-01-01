@@ -113,6 +113,8 @@ async function guestInRun(){
         ramStart: ()=>0,
         ramInRun: ()=>true,
         holdPages: ()=>({ lend: -1 }),
+        // Not watched: what a draw reads is read at each.
+        watchWrites: ()=>null,
         onGrow: ()=>{},
         adopt: ()=>{},
     });
@@ -202,8 +204,9 @@ function neverAsleep(){
  *
  * @param {ReturnType<typeof createFakeDevice>} gpu
  * @param {Awaited<ReturnType<typeof lendingOver>>} lent
+ * @param {'direct3d' | undefined} rust  `graphics.rust`
  */
-async function graphicsWorker(gpu, lent){
+async function graphicsWorker(gpu, lent, rust){
     const awake = neverAsleep();
     const linking = linkedGraphics(lent);
     const spaces = ['gpu-worker-0', 'gpu-worker-1'].map(name=>roomy.api.space(name));
@@ -219,18 +222,23 @@ async function graphicsWorker(gpu, lent){
             transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
     });
     await linking.shows.call('graphics', 'open', [{ frames: 'count' }]);
+    if (rust)
+    {
+        await linking.shows.call('graphics', 'rust', [rust]);
+    }
     let clients = 0;
     return {
         /** A process joins; `close` as it ends. */
         async join(){
             const place = await placeGraphicsClient(lent.run, linking.shows, ++clients);
             const client = joinGraphicsClient(lent.run, place.at, message=>assert.fail(message));
-            return { config: { worker: client, clientLink: client, processId: clients },
-                async close(){
-                    await client.close();
-                    await place.forget();
-                    place.release();
-                } };
+            return { config: { worker: client, clientLink: client, processId: clients,
+                ...rust ? { rust } : {} },
+            async close(){
+                await client.close();
+                await place.forget();
+                place.release();
+            } };
         },
         async close(){
             awake();
@@ -243,6 +251,9 @@ async function graphicsWorker(gpu, lent){
 
 /** Where a device draws: the run's own thread, and the launcher's way. */
 export const PLACES = /** @type {const} */ (['engine thread', 'graphics worker']);
+/** And OpenGL's: in the worker in Rust, as where nothing is said, and in JavaScript, as a program
+ * with GLSL is. */
+export const GL_PLACES = /** @type {const} */ ([...PLACES, 'graphics worker in JavaScript']);
 
 /**
  * A run's one GPU device and the processes that draw on it, each the graphics layer of a
@@ -252,7 +263,7 @@ export const PLACES = /** @type {const} */ (['engine thread', 'graphics worker']
  * before it would leave the worker's ring and the device's timers open and the
  * run would never end.
  *
- * @param {import('node:test').TestContext} test @param {typeof PLACES[number]} where
+ * @param {import('node:test').TestContext} test @param {typeof GL_PLACES[number]} where
  * @param {Parameters<typeof createFakeDevice>[0]} [options]  the device's
  */
 export async function runOn(test, where, options){
@@ -261,7 +272,8 @@ export async function runOn(test, where, options){
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const held = heldOn(gpu);
     const guest = await guestInRun();
-    const worker = where === 'graphics worker' ? await graphicsWorker(gpu, guest.lent) : null;
+    const worker = where === 'engine thread' ? null : await graphicsWorker(gpu, guest.lent,
+        where === 'graphics worker' ? undefined : 'direct3d');
     /** @type {(() => Promise<void>)[]} */
     const ends = [];
     /** @type {Promise<void> | undefined} */

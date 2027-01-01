@@ -33,7 +33,7 @@ const DOUBT = 16;
 const PRIMITIVE = 64;
 const NO_ERROR_KEPT = 92;
 /** `GL_POINTERS.AT`, the bytes of an array's words, and where in them its buffer is. */
-const POINTERS = 1244;
+const POINTERS = 1256;
 const POINTER_BYTES = 32;
 const POINTER_BUFFER = 28;
 /** `GL_POINTERS.KIND`. */
@@ -48,6 +48,13 @@ const HEADER = 28;
 /** The same of glDrawElementsCopied, and where its indices begin. */
 const COPIED_SLOT = 49;
 const LIST = 24;
+/** And of glTexSubImage2D, the words of `GL_BOUND` it reads, and the widest it takes. */
+const IMAGE_SLOT = 58;
+const IMAGE_HEADER = 44;
+const UNPACK_ALIGNMENT = 156;
+const UNPACK_ROW = 160;
+const UNPACK_OTHER = 164;
+const MOST_EDGE = 1024;
 /** The most it takes of each: a record's limit is the ring's own (`GL_RECORD_BYTES`). */
 const MOST_INDICES = 8192;
 const MOST_BYTES = 73728;
@@ -455,6 +462,108 @@ export function glDrawElements({ u8, u16, u32, setU32, copyUp, compareExchange, 
     const length = (LIST + list + 4 + (runs << 3) + bytes) >>> 0;
     // The record's length last, as above: what was copied ends where it does.
     compareExchange(into - length + 4, 0, length);
+}
+
+/**
+ * void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height,
+ *     GLenum format, GLenum type, const void *pixels): a small image of the program's, copied
+ * into the record as its rows lie there, where the host would play the ring first.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} target @param {u32} level @param {u32} x @param {u32} y
+ * @param {u32} width @param {u32} height @param {u32} format @param {u32} type @param {ptr} pixels
+ * @returns {void | number}
+ */
+export function glTexSubImage2D({ u8, u32, setU32, copyUp, compareExchange, teb, host,
+    pointerBytes }, target, level, x, y, width, height, format, type, pixels)
+{
+    const context = u32(teb() + (pointerBytes === 8 ? TEB64_CONTEXT : TEB_CONTEXT));
+    if (context === 0)
+    {
+        return host();
+    }
+    if (target !== 0x0de1 || pixels === 0 || width === 0 || height === 0 || width > MOST_EDGE
+        || height > MOST_EDGE || u32(context + UNPACK_OTHER) !== 0
+        || u32(context + PRIMITIVE) !== 0)
+    {
+        return host();
+    }
+    /** @type {u32} */
+    let wide = 0;
+    if (type === 0x1401)
+    {
+        if (format === 0x1908 || format === 0x80e1)
+        {
+            wide = 4;
+        }
+        else if (format === 0x1907 || format === 0x80e0)
+        {
+            wide = 3;
+        }
+        else if (format === 0x190a)
+        {
+            wide = 2;
+        }
+        else if (format === 0x1906 || format === 0x1909)
+        {
+            wide = 1;
+        }
+    }
+    else if (type === 0x8035 || type === 0x8367)
+    {
+        wide = 4;
+    }
+    else if (type === 0x8033 || type === 0x8034 || type === 0x8363 || type === 0x8365
+        || type === 0x8366)
+    {
+        wide = 2;
+    }
+    const align = u32(context + UNPACK_ALIGNMENT);
+    let row = u32(context + UNPACK_ROW);
+    if (wide === 0 || (align !== 1 && align !== 2 && align !== 4 && align !== 8)
+        || row > MOST_EDGE)
+    {
+        return host();
+    }
+    if (row === 0)
+    {
+        row = width;
+    }
+    const stride = ((Math.imul(row, wide) + align - 1) & -align) >>> 0;
+    const bytes = (Math.imul(stride, height - 1) + Math.imul(width, wide)) >>> 0;
+    const length = (IMAGE_HEADER + ((bytes + 3) & -4)) >>> 0;
+    if (length > MOST_BYTES)
+    {
+        return host();
+    }
+    // Every page before a record is begun, which a fault would leave open.
+    /** @type {u32} */
+    let touched = u8(pixels + bytes - 1);
+    /** @type {u32} */
+    let at = 0;
+    for (; at < bytes; at = (at + 4096) >>> 0)
+    {
+        touched = (touched + u8(pixels + at)) >>> 0;
+    }
+    const head = u32(context + COMMAND_HEAD);
+    if (touched === 0xffffffff || (head + length) >>> 0 > u32(context + COMMAND_BYTES)
+        || compareExchange(context + COMMAND_HEAD, head, (head + length) >>> 0) !== head)
+    {
+        return host();
+    }
+    const record = (u32(context + COMMANDS) + head) >>> 0;
+    setU32(record, IMAGE_SLOT);
+    setU32(record + 8, target);
+    setU32(record + 12, level);
+    setU32(record + 16, x);
+    setU32(record + 20, y);
+    setU32(record + 24, width);
+    setU32(record + 28, height);
+    setU32(record + 32, format);
+    setU32(record + 36, type);
+    setU32(record + 40, bytes);
+    copyUp(record + IMAGE_HEADER, pixels, bytes);
+    compareExchange(record + 4, 0, length);
 }
 
 /**

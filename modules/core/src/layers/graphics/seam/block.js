@@ -408,10 +408,16 @@ export const GL_BOUND = Object.freeze({
     PROJECTION_DEPTH: 148,
     /** Whether the arrays are locked (glLockArraysEXT). */
     LOCKED: 152,
-    TEXTURE_DEPTHS: 156,
+    /** How the program's pixels lie, as glPixelStorei says: each row's alignment and length in
+     * pixels, 0 for the image's own; and whether anything else is said, a buffer bound to unpack
+     * from among it. */
+    UNPACK_ALIGNMENT: 156,
+    UNPACK_ROW: 160,
+    UNPACK_OTHER: 164,
+    TEXTURE_DEPTHS: 168,
     /** Each unit's texture of each of `GL_TEXTURE_SLOTS`. */
-    TEXTURES: 156 + GL_UNITS * 4,
-    END: 156 + GL_UNITS * 4 + GL_UNITS * GL_UNIT_WORDS * 4,
+    TEXTURES: 168 + GL_UNITS * 4,
+    END: 168 + GL_UNITS * 4 + GL_UNITS * GL_UNIT_WORDS * 4,
 });
 
 /**

@@ -1374,7 +1374,11 @@ const _: () = assert!(ONLY < HIGH_UNITS);
 const ATTACHED: usize = raster::BOXES + raster::EXTRA_WORDS;
 /// Whether the pass holds its depth to be read alone, as a draw samples it.
 const READS: usize = ATTACHED + 5;
-const _: () = assert!(READS < HIGH_UNITS);
+/// Whether the image a call gives lies in this memory, in its record, and not in the program's.
+pub(super) const IMAGE_HERE: usize = READS + 1;
+/// The last command left out, and its error for the host to say (`renderer.rs` left_out).
+pub(super) const LEFT_OUT: usize = IMAGE_HERE + 1;
+const _: () = assert!(LEFT_OUT < HIGH_UNITS);
 
 // A texture a draw samples that its pass draws into: GL has it undefined, and
 // WebGPU refuses the pass. None of it is read, but the depth of a draw that
