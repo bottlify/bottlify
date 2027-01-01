@@ -1527,7 +1527,7 @@
   },
   "src/layers/win32/msvcrt/mbstring.js": {
    "block copied (.slice)": 1,
-   "guest -> host, string": 11,
+   "guest -> host, string": 9,
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/msvcrt/msvcp60-streams.js": {
@@ -1574,7 +1574,7 @@
   },
   "src/layers/win32/msvcrt/strings.js": {
    "block copied (new TypedArray)": 1,
-   "guest -> host, string": 4,
+   "guest -> host, string": 2,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/msvcrt/text-forms.js": {

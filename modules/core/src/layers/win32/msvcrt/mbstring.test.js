@@ -11,6 +11,7 @@ import {
 } from './mbstring.js';
 import { createMsvcrtFunctions } from './functions.js';
 import { fakeMemory } from './harness.test.js';
+import { oneThread } from './thread-words.fixture.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -19,7 +20,8 @@ const build = ()=>{
     const memory = fakeMemory();
     return {
         memory,
-        table: /** @type {Record<string, any>} */ (createWideFunctions(memory)),
+        table: /** @type {Record<string, any>} */ ({ ...createWideFunctions(memory),
+            ...oneThread(memory).functions }),
     };
 };
 
@@ -330,6 +332,7 @@ const multiByte = ()=>{
     }));
     const table = /** @type {Record<string, any>} */ (createMultiByteFunctions(narrow, {
         ...memory,
+        words: oneThread(memory).words,
         errno: code=>void errno.push(code),
     }));
     /** @param {number[]} bytes */
@@ -822,11 +825,13 @@ test('at 64 bits past 4 GiB: the walks keep their addresses whole, *src a whole 
     const io = {
         guest: guestWindow(bytes, { base, pointerSize: 8 }),
     };
-    const multi = /** @type {Record<string, any>} */ (createMultiByteFunctions({}, io));
+    const multi = /** @type {Record<string, any>} */ (createMultiByteFunctions({}, { ...io,
+        words: oneThread({ guest: io.guest, allocate: ()=>base + 0x800 }).words }));
     bytes.set([...'ab cd\0 \0'].map(c=>c.charCodeAt(0)), 0x100);
     const space = base + 0x106;
-    assert.equal(multi._mbstok.handler([base + 0x100, space]), base + 0x100);
-    assert.equal(multi._mbstok.handler([0, space]), base + 0x103, 'carried on from where it was');
+    assert.equal(Number(multi._mbstok.handler([base + 0x100, space])), base + 0x100);
+    assert.equal(Number(multi._mbstok.handler([0, space])), base + 0x103,
+        'carried on from where it was');
     assert.equal(multi._mbstok.handler([0, space]), 0);
     assert.equal(multi._mbsninc.handler([base + 0x100, 1]), base + 0x101);
 

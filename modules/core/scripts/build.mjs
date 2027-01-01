@@ -240,11 +240,12 @@ const wasmFile = async(from, name, dir)=>{
 };
 // The renderers in Rust, which no run fetches but one that asks for them.
 const GRAPHICS = join(SRC, 'layers', 'graphics');
-const [d3d7Cpu, openglRust, d3d9Rust] = [
+const [d3d7Cpu, openglRust, d3d9Rust, d3d10Rust] = [
     await wasmFile(join(GRAPHICS, 'd3d9-core', 'processor.wasm'), 'core-d3d7-cpu', DIST),
     await wasmFile(join(GRAPHICS, 'opengl-core', 'live', 'renderer.wasm'), 'core-opengl-rust',
         DIST),
-    await wasmFile(join(GRAPHICS, 'd3d9-core', 'd3d9.wasm'), 'core-d3d9-rust', DIST)];
+    await wasmFile(join(GRAPHICS, 'd3d9-core', 'd3d9.wasm'), 'core-d3d9-rust', DIST),
+    await wasmFile(join(GRAPHICS, 'd3d10-core', 'd3d10.wasm'), 'core-d3d10-rust', DIST)];
 /** The bytes written of each module, in all the families. @type {Map<string, number>} */
 const written = new Map();
 /**
@@ -268,7 +269,8 @@ const writeFamilies = async(dir, from, options, families)=>{
 await writeFamilies(DIST, SRC, { ...ENGINE_BUILD, define: { ...ENGINE_BUILD.define,
     'import.meta.BOTTLIFY_OPENGL_RUST': openglRust,
     'import.meta.BOTTLIFY_D3D7_CPU': d3d7Cpu,
-    'import.meta.BOTTLIFY_D3D9_RUST': d3d9Rust } }, {
+    'import.meta.BOTTLIFY_D3D9_RUST': d3d9Rust,
+    'import.meta.BOTTLIFY_D3D10_RUST': d3d10Rust } }, {
     core: {
         page: ['index.js'],
         // A process's thread, the run's first or a child's: a machine's layers and libraries.

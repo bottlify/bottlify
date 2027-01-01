@@ -161,6 +161,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  *     Where a call that succeeded without doing all it promises is reported.
  * @property {() => number} [now]  Milliseconds, for a timestamp query.
+ * @property {import('../d3d10-core/shaders.mjs').Shaders} [shaders]  What translates and links its
+ *     shaders, where it is not `wgsl.js`.
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *     without it a block-compressed texture is decoded on the processor.
  * @property {boolean} [astcTextures]  Whether it samples ASTC and not BC: BC1 to BC3 are kept as
@@ -814,6 +816,7 @@ function createDevice(options = {}){
     const sharing = sharingOf(options);
     const renderer = createRenderer({
         backend: options.backend ?? null,
+        shaders: options.shaders,
         sharing,
         createSampler: options.createSampler ?? (()=>null),
         divergence: options.divergence,
