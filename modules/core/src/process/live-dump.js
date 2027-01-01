@@ -287,7 +287,7 @@ export function liveDumpOf(worker, control){
          * @param {string} [name]
          */
         divide: async(name = '')=>{
-            await request({ divide: name });
+            await request({ divide: name }); // cold: a person asks
             return name;
         },
         dumped: ()=>last,

@@ -4,24 +4,29 @@
  * See LICENSE for details
  */
 
+/**
+ * The render pipelines a run asked for, made again while the next one loads
+ * (`roadmap/ready-pipelines.md`): kept as the GPU was told of them, so the renderer whose they are
+ * does not matter and what is handed over is what was asked for.
+ * cold: once a pipeline, a module or a layout is made, and once a run.
+ */
+
 import { fnv1aString } from '../../../system/hash.js';
 import { utf8 } from '../../../system/text.js';
 
 /**
- * The render pipelines a run asked for, made again while the next one loads
- * (`roadmap/ready-pipelines.md`): a hundred asked for in one frame are two seconds of the GPU's
- * process, and their shaders were there a minute before. Kept as the GPU was told of them, so the
- * renderer whose they are does not matter and what is handed over is what was asked for.
+ * Pipelines asked for, those handed over made, those of the last run not made yet, the ms in which
+ * the rest were asked for, recipes kept, those the device refused, and how often they could not be
+ * kept.
  *
  * @typedef {{ asked: number, ready: number, making: number, took: number, kept: number,
- *     refused: number, unkept: number }} ReadyFigures  pipelines asked for, those handed over
- *     made, those of the last run not made yet, the ms in which the rest were asked for, recipes
- *     kept, those the device refused, and how often they could not be kept
+ *     refused: number, unkept: number }} ReadyFigures
  */
 
 /** Recipes and characters of WGSL kept: this run's first, as it came to them. */
 export const MOST = Object.freeze({ pipelines: 1024, text: 4 << 20 });
 const FORMAT = 1;
+const NOTHING_ASKED = Object.freeze({});
 /** How long none is asked for before they are kept: writing them out is no part of a busy frame. */
 const QUIET_MS = 10_000;
 /** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
@@ -55,7 +60,7 @@ const aFrame = ()=>new Promise(go=>{
  *     run is to begin with, a while after the last was asked for and as the program's last device
  *     goes
  */
-export function readyPipelines(device, options = {}){
+export function readyPipelines(device, options = NOTHING_ASKED){
     const { most = MOST, now = ()=>performance.now(), turn = aFrame } = options;
     /** Let go of at the end: the canvas keeps the device, and this with it, past the run. */
     let keep = options.keep ?? null;
@@ -267,20 +272,28 @@ export function readyPipelines(device, options = {}){
         /** @type {[string, number][]} */
         const pipelines = [];
         let length = 0;
-        const others = [...recipes].filter(([name, { idle }])=>
-            !used.has(name) && idle < IDLE_RUNS);
         /** @type {[string, number][]} */
-        const all = [...used].map(name=>[name, 0]);
-        others.forEach(([name, one])=>all.push([name, one.idle + 1]));
+        const all = [];
+        for (const key of used)
+        {
+            all.push([key, 0]);
+        }
+        for (const [key, { idle }] of recipes)
+        {
+            used.has(key) || idle >= IDLE_RUNS || all.push([key, idle + 1]);
+        }
         for (const [key, idle] of all)
         {
-            const fresh = textsOf(key).filter(name=>!named[name]);
-            length += fresh.reduce((sum, name)=>sum + (texts.get(name)?.text.length ?? 0), 0);
+            const names = textsOf(key);
+            for (const name of names)
+            {
+                length += named[name] ? 0 : texts.get(name)?.text.length ?? 0;
+            }
             if (pipelines.length === most.pipelines || length > most.text)
             {
                 break;
             }
-            for (const name of fresh)
+            for (const name of names)
             {
                 named[name] = texts.get(name)?.text ?? '';
             }

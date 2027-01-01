@@ -342,6 +342,7 @@ export async function lendBackend(worker, cache, bottle){
     {
         return null;
     }
+    // cold: once a run.
     await worker.link.call('graphics', 'backend', [{ ...cachePlace(joined, served), bottle }]);
     return { prefix: served.prefix };
 }
