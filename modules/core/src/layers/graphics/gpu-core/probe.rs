@@ -71,11 +71,11 @@ fn size(w: &[u32]) -> Size {
 /// A pass's words read back into what `Commands::pass` is given; where they end.
 fn pass(w: &[u32], commands: &mut Commands) -> usize {
     let count = w[1] as usize;
-    let colours: Vec<Option<Colour>> = w[2..2 + 8 * count].chunks(8).map(|w| {
+    let colours: Vec<Option<Colour>> = w[2..2 + 9 * count].chunks(9).map(|w| {
         (w[0] != NONE).then(|| Colour { view: w[0], resolve: w[1], begin: begin(w[2]),
-            keep: keep(w[3]), clear: [float(w[4]), float(w[5]), float(w[6]), float(w[7])] })
+            keep: keep(w[3]), clear: [float(w[4]), float(w[5]), float(w[6]), float(w[7])], slice: w[8].checked_sub(1) })
     }).collect();
-    let d = &w[2 + 8 * count..];
+    let d = &w[2 + 9 * count..];
     let image = DepthImage {
         view: d[0],
         depth: (d[1] == 2).then(|| (begin(d[2]), keep(d[3]), float(d[4]))),
@@ -84,7 +84,7 @@ fn pass(w: &[u32], commands: &mut Commands) -> usize {
         has_stencil: d[5] != 0,
     };
     commands.pass(&colours, (d[0] != NONE).then_some(&image), w[0]);
-    2 + 8 * count + 9
+    2 + 9 * count + 9
 }
 
 /// Commands in the table's own words, each given again by the function that writes it, and run.
@@ -251,7 +251,7 @@ pub extern "C" fn triangle(view: Number, texture: Number, back: Number, side: u3
 
     let mut commands = Commands::default();
     let colour = Colour { view, resolve: NONE, begin: Begin::Clear, keep: Keep::Store,
-        clear: [1.0, 0.0, 0.0, 1.0] };
+        clear: [1.0, 0.0, 0.0, 1.0], slice: None };
     commands.pass(&[Some(colour)], None, NONE);
     commands.pipeline(PIPELINE);
     commands.group(0, GROUP, &[256]);

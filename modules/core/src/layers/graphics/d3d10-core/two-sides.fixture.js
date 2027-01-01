@@ -17,8 +17,8 @@ import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import {
-    D3D10_CPU_ACCESS, D3D10_DRIVER_TYPE, D3D10_SDK_VERSION, D3D10_SRV_DIMENSION, D3D10_USAGE,
-    S_OK,
+    D3D10_CPU_ACCESS, D3D10_DRIVER_TYPE, D3D10_QUERY, D3D10_SDK_VERSION, D3D10_SRV_DIMENSION,
+    D3D10_USAGE, S_OK,
 } from '../d3d10/constants.js';
 import { D3D10CreateDevice } from '../d3d10/device.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -122,9 +122,11 @@ function watched(options){
         } };
 }
 
-/** @param {{ features: string[], unclips: boolean }} can */
+/** @param {{ features: string[], unclips: boolean, samples?: number }} can
+ *     `samples`: what the GPU answers for every draw counted */
 export function inJavaScript(can){
-    const { gpu, named, drawn } = watched({ features: can.features });
+    const { gpu, named, drawn } = watched({ features: can.features,
+        occlusionSamples: ()=>can.samples ?? 0 });
     /** @type {string[]} */
     const said = [];
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
@@ -169,8 +171,8 @@ export function inJavaScript(can){
          * @param {Image[] | null} [images]  each subresource's first bytes */
         texture(number, name, desc, images = null){
             const from = gpu.calls.length;
-            made(number, 'CreateTexture2D', desc, images?.map(({ bytes, pitch })=>({
-                pSysMem: bytes, SysMemPitch: pitch })) ?? null);
+            made(number, desc.Depth ? 'CreateTexture3D' : 'CreateTexture2D', desc,
+                images?.map(({ bytes, pitch })=>({ pSysMem: bytes, SysMemPitch: pitch })) ?? null);
             named(from, name);
         },
         /** @param {number} number @param {ViewSpec} spec */
@@ -194,6 +196,42 @@ export function inJavaScript(can){
         raster: (number, desc)=>made(number, 'CreateRasterizerState', desc),
         /** @param {number} number @param {any} desc */
         sampler: (number, desc)=>made(number, 'CreateSamplerState', desc),
+        /** @param {number} to @param {number} into @param {readonly number[]} at
+         * @param {number} from @param {number} of @param {Box | null} box */
+        copy(to, into, at, from, of, box){
+            device.CopySubresourceRegion(objects[to], into, ...at, objects[from], of, box);
+        },
+        /** @param {number} to @param {number} from */
+        copyAll(to, from){
+            device.CopyResource(objects[to], objects[from]);
+        },
+        /** @param {number} view */
+        mips(view){
+            device.GenerateMips(objects[view]);
+        },
+        /** @param {number} to @param {number} into @param {number} from @param {number} of
+         * @param {number} format */
+        resolve(to, into, from, of, format){
+            device.ResolveSubresource(objects[to], into, objects[from], of, format);
+        },
+        /** A query of the samples that pass. @param {number} number */
+        query(number){
+            const held = /** @type {any} */ ({});
+            assert.equal(device.CreateQuery({ Query: D3D10_QUERY.OCCLUSION, MiscFlags: 0 }, held),
+                S_OK);
+            objects[number] = held.query;
+        },
+        /** @param {number} number */
+        begin: number=>objects[number].Begin(),
+        /** @param {number} number */
+        end: number=>objects[number].End(),
+        /** What one that ended counted. @param {number} number @returns {number | null} */
+        counted(number){
+            const held = /** @type {any} */ ({});
+            return objects[number].GetData(true, 8, 0, held) === S_OK
+                ? Number(new DataView(held.data.buffer, held.data.byteOffset).getBigUint64(0, true))
+                : null;
+        },
         /** A part of a buffer written. @param {number} number @param {number} offset
          * @param {Uint8Array} bytes */
         update(number, offset, bytes){
@@ -220,11 +258,12 @@ export function inJavaScript(can){
     };
 }
 
-/** @param {{ features: string[], unclips: boolean, floors?: boolean, delay?: number }} can
+/** @param {{ features: string[], unclips: boolean, floors?: boolean, delay?: number,
+ *     samples?: number }} can
  * @returns {Side & { drawing: ReturnType<typeof createDrawing> }} */
 export function inRust(can){
     const { gpu, named, drawn } = watched({ features: can.features,
-        pipelineDelayMs: can.delay });
+        pipelineDelayMs: can.delay, occlusionSamples: ()=>can.samples ?? 0 });
     /** @type {string[]} */
     const said = [];
     const device = Object.assign(gpu.device, { queue: gpu.queue,
@@ -250,9 +289,10 @@ export function inRust(can){
          * @param {Image[] | null} [images] */
         texture(number, name, desc, images = null){
             const from = gpu.calls.length;
-            // D3D10_RESOURCE_DIMENSION_TEXTURE2D, and a depth of one.
-            drawing.make(OBJECT.TEXTURE, number, 3, desc.Width, desc.Height, 1, desc.MipLevels,
-                desc.ArraySize, desc.Format, desc.SampleDesc.Count, desc.BindFlags);
+            // D3D10_RESOURCE_DIMENSION_TEXTURE3D or 2D.
+            drawing.make(OBJECT.TEXTURE, number, desc.Depth ? 4 : 3, desc.Width, desc.Height,
+                desc.Depth ?? 1, desc.MipLevels, desc.ArraySize ?? 1, desc.Format,
+                desc.SampleDesc?.Count ?? 1, desc.BindFlags);
             images?.forEach(({ bytes, pitch }, at)=>
                 drawing.updateTexture(number, at, null, bytes, pitch, 0));
             named(from, name);
@@ -263,16 +303,17 @@ export function inRust(can){
             const { Format, ViewDimension, MostDetailedMip = 0, MipLevels = -1,
                 FirstArraySlice = 0, ArraySize = -1 } = desc ?? { Format: whole.Format,
                 ViewDimension: whole.MiscFlags & CUBE ? SHAPE.TEXTURECUBE
-                    : whole.ArraySize > 1 ? SHAPE.TEXTURE2DARRAY : SHAPE.TEXTURE2D };
+                    : whole.Depth ? SHAPE.TEXTURE3D : whole.ArraySize > 1 ? SHAPE.TEXTURE2DARRAY
+                        : SHAPE.TEXTURE2D };
             drawing.make(OBJECT.TEXTURE_VIEW, number, of, Format, ViewDimension, MostDetailedMip,
                 MipLevels >>> 0, FirstArraySlice, ArraySize >>> 0);
         },
         /** @param {number} number @param {TargetSpec} spec */
         target(number, { of, desc, whole }){
-            const { Format, MipSlice = 0, FirstArraySlice = 0, ArraySize = 1, Flags = 0 }
-                = desc ?? whole;
-            drawing.make(OBJECT.TEXTURE_TARGET, number, of, Format, MipSlice, FirstArraySlice,
-                desc ? ArraySize : whole.ArraySize, Flags);
+            const { Format, MipSlice = 0, Flags = 0 } = desc ?? whole;
+            const first = desc?.FirstArraySlice ?? desc?.FirstWSlice ?? 0;
+            const count = desc ? desc.ArraySize ?? desc.WSize ?? 1 : whole.Depth ?? whole.ArraySize;
+            drawing.make(OBJECT.TEXTURE_TARGET, number, of, Format, MipSlice, first, count, Flags);
         },
         /** @param {number} number @param {Uint8Array} bytes @param {number} bind */
         buffer(number, bytes, bind){
@@ -301,10 +342,30 @@ export function inRust(can){
          * @param {Image} image */
         updateTexture: (number, subresource, box, { bytes, pitch })=>
             drawing.updateTexture(number, subresource, box, bytes, pitch, 0),
+        /** @param {number} to @param {number} into @param {readonly number[]} at
+         * @param {number} from @param {number} of @param {Box | null} box */
+        copy: (to, into, at, from, of, box)=>drawing.copy(to, into, at, from, of, box),
+        /** @param {number} to @param {number} from */
+        copyAll: (to, from)=>drawing.copyAll(to, from),
+        /** @param {number} view */
+        mips: view=>drawing.mips(view),
+        /** @param {number} to @param {number} into @param {number} from @param {number} of
+         * @param {number} format */
+        resolve: (to, into, from, of, format)=>drawing.resolve(to, into, from, of, format),
+        query: ()=>{},
+        /** @param {number} number */
+        begin: number=>drawing.countFrom(number),
+        /** @param {number} number */
+        end: number=>drawing.countTo(number),
+        /** @param {number} number */
+        counted: number=>drawing.counted(number),
         /** @param {Uint32Array} records */
         play: records=>drawing.play(records),
         async frame(){
             await drawing.finish(0);
+            // What was counted comes in a task of its own.
+            await new Promise(resolve=>setTimeout(resolve));
+            await new Promise(resolve=>setImmediate(resolve));
             return drawn();
         },
         drawing,

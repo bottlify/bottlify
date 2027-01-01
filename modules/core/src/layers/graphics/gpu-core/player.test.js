@@ -102,17 +102,19 @@ function cases({ roll, once, pick, word }){
         const colours = Array.from({ length: roll(9) }, ()=>{
             if (once(4))
             {
-                words.push(0, 0, 0, 0, 0, 0, 0, 0);
+                words.push(0, 0, 0, 0, 0, 0, 0, 0, 0);
                 return null;
             }
             const [number, view] = named();
             const [other, resolveTarget] = once(2) ? [0, undefined] : named();
             const [load, store] = [roll(2), roll(2)];
             const [r, g, b, a] = floats(4);
-            words.push(number, other, load, store, bits(r), bits(g), bits(b), bits(a));
+            // A slice of a volume, one more than its number.
+            const slice = roll(3);
+            words.push(number, other, load, store, bits(r), bits(g), bits(b), bits(a), slice);
             return { view, ...resolveTarget ? { resolveTarget } : {},
                 loadOp: ['load', 'clear'][load], storeOp: ['store', 'discard'][store],
-                clearValue: { r, g, b, a } };
+                clearValue: { r, g, b, a }, ...slice ? { depthSlice: slice - 1 } : {} };
         });
         words.splice(1, 0, colours.length);
         const descriptor = { colorAttachments: colours,

@@ -7,11 +7,14 @@
 //! A device: the objects of a program, what it has bound, and its draws made into a frame's
 //! commands. This is the one owner of that state; nobody outside keeps a second.
 use crate::bindings::{Bound, Groups, Pulls};
+use crate::blits::{Blits, Level, Way};
+use crate::counts::Counts;
 use crate::frame::{any_usage, Frame};
 use crate::link::Pass;
 use crate::making::{Can, Pipelines, State, DEFAULT_DEPTH};
 use crate::objects::{self, Object, Program, Range, Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
 use crate::said::{cannot, Said};
+use crate::standins::StandIns;
 use crate::table::*;
 use crate::textures;
 use crate::wire::Request;
@@ -99,11 +102,16 @@ pub struct Device {
     pipelines: Pipelines,
     groups: Groups,
     frame: Frame,
+    blits: Blits,
+    pub counts: Counts,
+    stand_ins: StandIns,
     said: Said,
     /// What was last read of the program's memory.
     taken: Vec<u8>,
     /// What a frame that waits for its pipelines is to show.
     ending: Option<Number>,
+    /// Whether that frame has counts to be read.
+    asks: bool,
 }
 
 impl Device {
@@ -135,9 +143,13 @@ impl Device {
             pipelines: Pipelines::default(),
             groups: Groups::default(),
             frame: Frame::new(),
+            blits: Blits::default(),
+            counts: Counts::default(),
+            stand_ins: StandIns::default(),
             said: Said::default(),
             taken: Vec::new(),
             ending: None,
+            asks: false,
         }
     }
 
@@ -184,7 +196,7 @@ impl Device {
             return Some(Object::View(textures::view(number, image, request, &self.can, numbers)));
         }
         Some(match textures::target(number, image, request, &self.can, numbers) {
-            Ok(target) => Object::Target(target),
+            Ok((target, rest)) => Object::Target(target, rest),
             Err(format) => {
                 self.said.lose(&format!("a draw into a {format} target: this GPU draws into none \
                     (texture-formats-tier1 or rg11b10ufloat-renderable missing)"));
@@ -208,8 +220,16 @@ impl Device {
             }
             Object::View(view) if view.own => self.frame.leave(Kind::View, view.image),
             Object::View(view) => self.groups.leave(view.image),
-            Object::Target(target) if target.own => self.frame.leave(Kind::View, target.image),
-            Object::Image(image) => self.frame.leave(Kind::Texture, image.gpu),
+            Object::Target(target, rest) if target.own => {
+                for image in rest.into_iter().chain([target.image]) {
+                    self.frame.leave(Kind::View, image);
+                }
+            }
+            Object::Image(image) => {
+                self.blits.forget(image.serial, &mut self.frame);
+                self.frame.leave(Kind::Texture, image.gpu);
+                self.stand_ins.forget(image.serial, &mut self.frame);
+            }
             Object::BufferView(view) if view.told != NONE => {
                 self.frame.leave(Kind::Buffer, view.told);
             }
@@ -282,14 +302,10 @@ impl Device {
             write_buffer(buffer.gpu, 0, whole);
             return;
         }
-        if buffer.indices {
-            // Safari loses the draws of a buffer whose indices are written in their own submit.
-            let other = frame.buffer(buffer.room);
-            frame.copy(buffer.gpu, other, buffer.room);
-            frame.rest(buffer.gpu, buffer.room);
-            buffer.gpu = other;
+        self.rename_indices(number);
+        if let Object::Buffer(buffer) = &self.objects[number as usize].object {
+            self.frame.write_after(buffer.gpu, offset, whole);
         }
-        frame.write_after(buffer.gpu, offset, whole);
     }
 
     /// A program's texels into a subresource of a texture, or a box of it, in their turn among its
@@ -342,11 +358,143 @@ impl Device {
             }
         }
     }
-    /// A texture a command of the frame names.
-    fn touch(&mut self, number: u32) {
-        if let Object::Image(image) = &mut self.objects[number as usize].object {
-            image.touched = self.frame.number;
+    /// Safari loses the draws of a buffer whose indices are written in their own submit: what was
+    /// drawn with goes on as another, its bytes carried over.
+    fn rename_indices(&mut self, number: u32) {
+        let Object::Buffer(buffer) = &mut self.objects[number as usize].object else { return };
+        let frame = &mut self.frame;
+        if buffer.indices && buffer.touched == frame.number {
+            let other = frame.buffer(buffer.room);
+            frame.copy_part((buffer.gpu, 0), (other, 0), buffer.room);
+            frame.rest(buffer.gpu, buffer.room);
+            buffer.gpu = other;
         }
+    }
+
+    /// A texture or a buffer a command of the frame names.
+    fn touch(&mut self, number: u32) {
+        match &mut self.objects[number as usize].object {
+            Object::Image(image) => image.touched = self.frame.number,
+            Object::Buffer(buffer) => buffer.touched = self.frame.number,
+            _ => (),
+        }
+    }
+
+    /// A part of a subresource into another, in its turn among the draws.
+    pub fn copy(&mut self, from: (u32, u32, Option<[u32; 6]>), to: (u32, u32, [u32; 3])) {
+        if matches!(self.objects[from.0 as usize].object, Object::Buffer(_)) {
+            let (left, right) = from.2.map_or((0, u32::MAX), |area| (area[0], area[3]));
+            self.copy_bytes(from.0, left, right, to.0, to.2[0]);
+            return;
+        }
+        let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
+            &self.objects[to.0 as usize].object) else { return };
+        let Some(copied) = textures::copied((source, from.1, from.2), (image, to.1, to.2)) else {
+            return;
+        };
+        let place = |image: &textures::Image, part: &textures::Part| Place { texture: image.gpu,
+            level: part.level, x: part.corner[0], y: part.corner[1], z: part.corner[2],
+            aspect: Aspect::All };
+        let (source_place, place) = (place(source, &copied.from), place(image, &copied.to));
+        let [width, height, _] = copied.from.size;
+        let kept = source.kept;
+        for serial in [source.serial, image.serial] {
+            self.frame.settle(serial, &mut self.said);
+        }
+        if copied.alike {
+            self.frame.copy_image(&source_place, &place, copied.from.size);
+        } else {
+            self.frame.copy_bytes(&source_place, &place,
+                (width / kept.edge * kept.bytes, height / kept.edge),
+                [copied.from.size, copied.to.size]);
+        }
+        self.touch(from.0);
+        self.touch(to.0);
+    }
+    pub fn copy_all(&mut self, to: u32, from: u32) {
+        let count = match &self.objects[from as usize].object {
+            Object::Image(image) if image.volume => image.levels,
+            Object::Image(image) => image.levels * image.size[2],
+            _ => 1,
+        };
+        for at in 0..count {
+            self.copy((from, at, None), (to, at, [0; 3]));
+        }
+    }
+    /// A buffer's bytes from one place to another into a buffer, as far as both have them.
+    fn copy_bytes(&mut self, from: u32, left: u32, right: u32, to: u32, offset: u32) {
+        let (Object::Buffer(source), Object::Buffer(buffer)) =
+            (&self.objects[from as usize].object, &self.objects[to as usize].object) else { return };
+        let bytes = right.min(source.size).saturating_sub(left)
+            .min(buffer.size.saturating_sub(offset));
+        if bytes == 0 {
+            return;
+        }
+        if source.constant {
+            let held = source.kept[left as usize..][..bytes as usize].to_vec();
+            self.update(to, offset, &held);
+            return;
+        }
+        if buffer.constant {
+            cannot("constants copied from what only the GPU has");
+        }
+        // A copy is of whole words. Past both ends there is nobody's byte.
+        let ends = left + bytes == source.size && offset + bytes == buffer.size;
+        if (left | offset) % 4 != 0 || (bytes % 4 != 0 && !ends) {
+            cannot("a copy between buffers that begins or ends inside a word");
+        }
+        let source = (source.gpu, left);
+        self.touch(from);
+        self.rename_indices(to);
+        let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
+        buffer.touched = self.frame.number;
+        self.frame.copy_part(source, (buffer.gpu, offset), bytes.next_multiple_of(4));
+    }
+
+    /// The levels below a view's first, each out of the one above.
+    pub fn make_levels(&mut self, view: u32) {
+        let Object::View(view) = self.objects[view as usize].object else { return };
+        let Object::Image(image) = &self.objects[view.from as usize].object else {
+            cannot("levels of a texture made outside");
+        };
+        let format = image.kept.format;
+        if !textures::filtered(format) || image.samples > 1 {
+            self.said.diverge(&format!("GenerateMips on a {} texture is not generated: only \
+                eight-bit four-channel formats are filtered", Format::NAMES[format as usize]));
+            return;
+        }
+        if !image.drawn {
+            cannot("levels made of a texture that is no target");
+        }
+        self.frame.settle(image.serial, &mut self.said);
+        let way = if image.volume { Way::MipOfVolume } else { Way::Mip };
+        let (first, count) = view.of.layers;
+        for layer in first..first + count {
+            for level in view.of.levels.0 + 1..view.of.levels.0 + view.of.levels.1 {
+                self.blits.draw(way, (image, Level { level: level - 1, layer, format }),
+                    (image, Level { level, layer, format }),
+                    (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
+            }
+        }
+        self.touch(view.from);
+    }
+    /// The samples of each pixel made one, as the format given.
+    pub fn resolve(&mut self, from: (u32, u32), to: (u32, u32), format: u32) {
+        let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
+            &self.objects[to.0 as usize].object) else { return };
+        let format = textures::seen(source, format).0;
+        if format == Format::None || textures::whole(format) || !image.drawn {
+            self.said.lose(&format!("a resolve as {} is not made", Format::NAMES[format as usize]));
+            return;
+        }
+        for serial in [source.serial, image.serial] {
+            self.frame.settle(serial, &mut self.said);
+        }
+        self.blits.draw(Way::Resolve, (source, Level { level: 0, layer: from.1 / source.levels,
+            format }), (image, Level { level: to.1 % image.levels, layer: to.1 / image.levels,
+            format }), (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
+        self.touch(from.0);
+        self.touch(to.0);
     }
 
     // Its records.
@@ -437,16 +585,17 @@ impl Device {
             call::SCISSORS => rectangles(&mut self.scissors, w, 4, |w| {
                 core::array::from_fn(|at| w[at] as i32)
             }),
-            call::CLEAR_COLOUR => match self.target(w[0]) {
-                Some(target) if target.of.layers.1 > 1 => cannot("a clear of several layers"),
-                Some(target) => {
+            // Of every layer a view has.
+            call::CLEAR_COLOUR => {
+                for layer in 0.. {
+                    let Some(target) = self.layer(w[0], layer) else { break };
                     self.frame.clear_colour(target, floats(&w[1..]));
                     self.touch(target.from);
                 }
-                None => (),
-            },
+            }
             call::CLEAR_DEPTH => {
-                if let Some(target) = self.target(w[0]) {
+                for layer in 0.. {
+                    let Some(target) = self.layer(w[0], layer) else { break };
                     self.frame.clear_depth(target, w[1], f32::from_bits(w[2]), w[3] & 255);
                     self.touch(target.from);
                 }
@@ -467,9 +616,24 @@ impl Device {
 
     fn target(&self, number: u32) -> Option<Target> {
         match self.objects.get(number as usize)?.object {
-            Object::Target(target) => Some(target),
+            Object::Target(target, _) => Some(target),
             _ => None,
         }
+    }
+    /// The one of its layers, or none past them.
+    fn layer(&self, number: u32, layer: u32) -> Option<Target> {
+        let Object::Target(mut target, rest) = &self.objects.get(number as usize)?.object else {
+            return None;
+        };
+        if layer >= target.of.layers.1 {
+            return None;
+        }
+        if layer > 0 && !target.of.volume {
+            target.image = *rest.get(layer as usize - 1)?;
+        }
+        target.slice = target.slice.map(|slice| slice + layer);
+        target.of.layers = (target.of.layers.0 + layer, 1);
+        Some(target)
     }
 
     fn set_streams(&mut self, w: &[u32]) {
@@ -571,18 +735,18 @@ impl Device {
             }
             return;
         }
-        if layered && self.targets.iter().chain([&self.depth_target])
-            .any(|&one| self.target(one).is_some_and(|one| one.of.layers.1 > 1))
-        {
-            cannot("a draw into several layers");
-        }
-        if !routed {
-            self.rasterize(&draw, format, None);
-            return;
-        }
-        let count = self.viewports.len().max(1) as u32;
-        for index in 0..count {
-            self.rasterize(&draw, format, Some((index, count)));
+        let layers = if layered {
+            self.targets.iter().chain([&self.depth_target])
+                .filter_map(|&one| Some(self.target(one)?.of.layers.1)).max().unwrap_or(1)
+        } else {
+            1
+        };
+        let viewports = if routed { self.viewports.len().max(1) as u32 } else { 1 };
+        for layer in 0..layers {
+            for index in 0..viewports {
+                self.rasterize(&draw, format, (layers > 1).then_some((layer, layers)),
+                    routed.then_some((index, viewports)));
+            }
         }
     }
 
@@ -604,12 +768,15 @@ impl Device {
         }
     }
 
-    fn rasterize(&mut self, draw: &Draw, format: IndexFormat, route: Option<(u32, u32)>) {
+    fn rasterize(&mut self, draw: &Draw, format: IndexFormat, layer: Option<(u32, u32)>,
+        route: Option<(u32, u32)>)
+    {
+        let at = layer.map_or(0, |one| one.0);
         let mut colours = [None; TARGETS];
         for (colour, &number) in colours.iter_mut().zip(&self.targets[..self.target_count]) {
-            *colour = self.target(number);
+            *colour = self.layer(number, at);
         }
-        let mut depth = self.target(self.depth_target);
+        let mut depth = self.layer(self.depth_target, at);
         // The first of them sizes the pass: a draw with no colour writes depth alone.
         let Some(sizing) = colours.iter().flatten().next().copied().or(depth) else { return };
         let size = |one: &Target| (one.width, one.height);
@@ -626,6 +793,7 @@ impl Device {
             }
         }
         let colours = &colours[..count];
+        let mut stands = false;
         let first = colours.iter().flatten().next();
         let tests = match &self.objects[self.depth as usize].object {
             Object::Depth(depth) => depth,
@@ -641,7 +809,7 @@ impl Device {
                         its targets is skipped");
                     return;
                 } else {
-                    cannot("a draw with a depth buffer of another size than its targets");
+                    stands = true;
                 }
             }
         }
@@ -685,6 +853,7 @@ impl Device {
             over: depth.as_ref(),
             samples: sizing.samples,
             sample_mask: self.sample_mask,
+            layer: layer.map(|(index, count)| Pass { index, count }),
             viewport: route.map(|(index, count)| Pass { index, count }),
         }, &self.can, &mut self.groups, &mut self.frame, &mut self.said);
         let pipeline = match pipeline {
@@ -694,7 +863,22 @@ impl Device {
                 return;
             }
         };
-        self.frame.pass(colours, depth.as_ref(), &mut self.said);
+        // What is drawn into may be as large as the depth image, and only their overlap a target's.
+        let (standing, back);
+        let (colours, over) = match &depth {
+            Some(depth) if stands => {
+                (standing, back) = self.stand_ins.enter(&self.objects, colours, depth,
+                    &mut self.frame, &mut self.said);
+                let size = [sizing.width.min(depth.width), sizing.height.min(depth.height)];
+                (&standing[..colours.len()], Some((size, &back)))
+            }
+            _ => (colours, None),
+        };
+        let counts = self.counts.set(&mut self.frame.numbers);
+        self.frame.pass(colours, depth.as_ref(), counts, &mut self.said);
+        if let Some((_, back)) = over {
+            self.frame.owe(back);
+        }
         self.frame.pipeline(pipeline.number);
 
         let corner = viewport.corner.map(|one| {
@@ -708,7 +892,16 @@ impl Device {
                 bottom as f32],
             None => [corner[0], corner[1], corner[0] + width, corner[1] + height],
         };
-        self.frame.scissor(&within(cut, size(&sizing)));
+        // Nothing is drawn past the overlap, which is what is copied back.
+        let cut = match over {
+            Some(([right, bottom], _)) => match scissor {
+                Some(_) => [cut[0], cut[1], cut[2].min(right as f32), cut[3].min(bottom as f32)],
+                None => [0.0, 0.0, right as f32, bottom as f32],
+            },
+            None => cut,
+        };
+        let drawn_into = colours.iter().flatten().next().copied().or(depth).unwrap_or(sizing);
+        self.frame.scissor(&within(cut, size(&drawn_into)));
         self.frame.stencil(self.stencil);
         self.frame.blend(&self.factor);
 
@@ -778,11 +971,28 @@ impl Device {
             self.frame.indices(buffer.gpu, format, offset, buffer.room - offset);
         }
         let number = pipeline.number;
+        let counted = (counts != NONE).then(|| {
+            let [x, y, right, bottom] = [corner[0], corner[1], corner[0] + width,
+                corner[1] + height];
+            let all = if scissor.is_some() || over.is_some() {
+                [x.max(cut[0]), y.max(cut[1]), right.min(cut[2]), bottom.min(cut[3])]
+            } else {
+                [x, y, right, bottom]
+            };
+            let side = |from: f32, to: f32| floor(to - from + 0.5).max(0.0) as u32;
+            self.counts.place(number, side(all[0], all[2]).saturating_mul(side(all[1], all[3])))
+        });
         self.frame.draw(number, |commands| {
+            if let Some(place) = counted {
+                commands.count(place);
+            }
             if draw.indexed {
                 commands.draw_indexed(draw.count, draw.instances, draw.first, draw.base, 0);
             } else {
                 commands.draw(draw.count, draw.instances, draw.first, 0);
+            }
+            if counted.is_some() {
+                commands.count_end();
             }
         });
     }
@@ -793,11 +1003,16 @@ impl Device {
     /// the last pipeline it waits for is there; no call is given till then.
     pub fn finish(&mut self, show: Number) {
         self.frame.end(&mut self.said);
+        self.asks = self.counts.resolve(&mut self.frame);
         self.ending = Some(show);
         self.go();
     }
     pub fn waits(&self) -> bool {
         self.ending.is_some()
+    }
+    /// The bytes of a buffer asked for are there, or never will be.
+    pub fn read(&mut self, buffer: Number, whether: bool) {
+        self.counts.answered(buffer, whether, &mut self.said);
     }
     /// A pipeline asked for is there, or never will be.
     pub fn compiled(&mut self, number: Number, made: bool) {
@@ -809,6 +1024,9 @@ impl Device {
         self.ending = None;
         let gone = self.frame.run(|number| self.pipelines.refused(number));
         self.groups.forget(&gone, &mut self.frame);
+        if core::mem::take(&mut self.asks) {
+            self.counts.ask(|number| self.pipelines.refused(number));
+        }
         if show != NONE {
             show_image(show);
         }

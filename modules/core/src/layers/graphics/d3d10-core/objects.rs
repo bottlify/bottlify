@@ -81,6 +81,8 @@ pub struct Buffer {
 #[derive(Clone, Copy)]
 pub struct Range {
     pub texture: u32,
+    /// Its slices are no layers: any of them is all there is of a level.
+    pub volume: bool,
     pub levels: (u32, u32),
     pub layers: (u32, u32),
 }
@@ -88,7 +90,7 @@ impl Range {
     pub fn meets(&self, other: &Self) -> bool {
         let meet = |a: (u32, u32), b: (u32, u32)| a.0 < b.0 + b.1 && b.0 < a.0 + a.1;
         self.texture == other.texture && meet(self.levels, other.levels)
-            && meet(self.layers, other.layers)
+            && (self.volume || meet(self.layers, other.layers))
     }
 }
 
@@ -134,6 +136,8 @@ pub struct Target {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
+    /// Of a volume, the slice drawn into.
+    pub slice: Option<u32>,
     /// The channels it has.
     pub mask: u32,
     pub of: Range,
@@ -160,7 +164,8 @@ pub enum Object {
     Buffer(Buffer),
     View(View),
     BufferView(BufferView),
-    Target(Target),
+    /// The first of its layers, and the images of the rest.
+    Target(Target, Vec<Number>),
     Image(Image),
 }
 
@@ -260,7 +265,7 @@ fn layout(request: &mut Request) -> Layout {
 /// A subresource range's words: the texture, its levels, its layers.
 fn range(request: &mut Request) -> Range {
     let [texture, level, levels, layer, layers] = request.some();
-    Range { texture, levels: (level, levels), layers: (layer, layers) }
+    Range { texture, volume: false, levels: (level, levels), layers: (layer, layers) }
 }
 
 /// An object of a description, or none of a program that is damaged or a word no side writes.
@@ -300,10 +305,11 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
             width: request.word(),
             height: request.word(),
             samples: request.word(),
+            slice: None,
             mask: request.word(),
             of: range(request),
             read_only: request.word(),
-        }),
+        }, Vec::new()),
         _ => return None,
     })
 }
