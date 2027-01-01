@@ -1189,7 +1189,7 @@ impl<'a> Emitter<'a> {
         self.bit_local = -1;
         self.lazy = [-1; lazy::COUNT];
         self.byte_locals = [-1; 4];
-        self.controls = self.arena.list(4 * count + 64 + self.region.table_entries.n);
+        self.controls = self.arena.list(5 * count + 64 + self.region.table_entries.n);
         self.guard_at = -1;
         self.deferred = self.arena.list(units + units / 4);
         self.exits = self.arena.list((units + units / 8 + 32).min(EXITS_MOST));

@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 213,
-  "made": 17418,
+  "made": 17285,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -43,9 +43,9 @@
    "emit/simd.js emitForm": 156,
    "emit/simd.js scalarToInt": 6,
    "emit/workspace.js bytesAt": 412,
-   "emit/workspace.js doublesAt": 214,
+   "emit/workspace.js doublesAt": 220,
    "emit/workspace.js u16Table": 2,
-   "emit/workspace.js wordsAt": 1561,
+   "emit/workspace.js wordsAt": 1422,
    "emit/x87-track.js successorTable": 32,
    "emit/x87-track.js trackTables": 160,
    "emit/x87.js analyseX87": 16,
@@ -122,7 +122,7 @@
  },
  "64": {
   "regions": 196,
-  "made": 13172,
+  "made": 13168,
   "by": {
    "decode/decoder.js decodeAt": 351,
    "decode/decoder.js imm": 7,
@@ -169,7 +169,7 @@
    "emit/simd.js unpackPattern": 24,
    "emit/workspace.js bytesAt": 265,
    "emit/workspace.js doublesAt": 97,
-   "emit/workspace.js wordsAt": 782,
+   "emit/workspace.js wordsAt": 778,
    "emit/x87.js instructionFacts": 588,
    "hash.js hexOf": 591,
    "kept-list.js items": 36,

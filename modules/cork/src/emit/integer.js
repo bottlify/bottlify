@@ -667,12 +667,11 @@ export function emitInstruction(e, instruction, flagsLive){
         case 'rdtsc':
             // The time-stamp counter, read through the host's import (the
             // host's clock): the low word to eax, the high word to edx. The host is
-            // told what is left of the budget, this one charged and all before it: what ran
-            // between two reads, which would be none in the middle of a charged path.
-            e.charge();
+            // told what is left of the budget less what ran and is not charged yet, so that two
+            // reads find between them what ran. Not charged here: a hoisted loop's turn is one.
             e.countMechanism(Mechanism.RDTSC);
             // i64.trunc_sat_f64_u: the host's count is a whole double.
-            b.localGet(Local.budget).call(e.context.rdtsc);
+            b.localGet(Local.budget).i32const(e.blockRetired).op(I32.sub).call(e.context.rdtsc);
             atState(e.context, b).loadAt('f64', e.layout.tsc);
             b.op(0xfc, [0x07]).localSet(Local.t64);
             b.localGet(Local.t64).op(I64.wrap);

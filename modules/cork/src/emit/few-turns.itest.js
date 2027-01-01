@@ -310,6 +310,26 @@ test('the clock is told what ran to the instruction, in the middle of a charged 
     }
 });
 
+test('the clock is told what ran in a loop hoisted for its stores, two turns written as one', ()=>{
+    /** @type {number[]} */
+    const told = [];
+    const m = createTestMachine({ precise: false, rdtsc: left=>{
+        told.push(1_000_000 - left);
+        return 0;
+    } });
+    // L: mov [edi], ebx; rdtsc; add edi, 4; dec ecx; jnz L; hlt
+    m.write(CODE, [0x89, 0x1f, 0x0f, 0x31, 0x83, 0xc7, 4, 0x49, 0x75, 0xf6, 0xf4]);
+    const unit = m.translate(CODE, {});
+    for (const turns of [1, 2, 3, 40])
+    {
+        told.length = 0;
+        m.setReg('ecx', turns);
+        m.setReg('edi', 0x20000);
+        assert.equal(unit.run(CODE).kind, Exit.HALT);
+        assert.deepEqual(told, Array.from({ length: turns }, (_, k)=>5 * k + 2));
+    }
+});
+
 test('a shift by cl whose flags another block reads keeps them', async()=>{
     let translated = 0;
     for (let seed = 1; seed <= 80; seed++)

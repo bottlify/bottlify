@@ -2377,7 +2377,15 @@ export class RegionEmitter extends Reused {
         }
         if (!this.copyFunction)
         {
-            this.planCounts();
+            openTables();
+            try
+            {
+                this.planCounts();
+            }
+            finally
+            {
+                closeTables();
+            }
         }
         this.ranges = this.kept.ranges;
         this.open('lost', EMPTY);

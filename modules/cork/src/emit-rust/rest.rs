@@ -257,10 +257,9 @@ impl Emitter<'_> {
                 self.b.set(local::FLAGS);
             }
             RDTSC => {
-                // The clock is told of this one and all before it.
-                self.charge();
+                // The clock is told of what ran and is not charged yet too.
                 self.count(mechanism::RDTSC);
-                self.b.get(local::BUDGET).call(self.cfg.rdtsc);
+                self.b.get(local::BUDGET).i32(self.block_retired).op(op::SUB).call(self.cfg.rdtsc);
                 let counter = self.cfg.state + self.cfg.at().tsc;
                 self.push_state().at(LOAD_F64, counter);
                 // i64.trunc_sat_f64_u: the host's count is a whole double.

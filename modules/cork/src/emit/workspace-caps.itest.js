@@ -209,7 +209,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const { code, targets } = predictedCaps([0x89, 0x10, 0x8b, 0x00]);
         const program = { code, calls: new Map([[AT, targets]]) };
         const whole = await translateInWorker(program, bits);
-        assert.ok(whole.peak <= 430_000, `${whole.peak} bytes`);
+        assert.ok(whole.peak <= 432_000, `${whole.peak} bytes`);
         const roomier = await translateInWorker(program, bits, WORKER_WORKSPACE_BYTES + 0x40000);
         assert.equal(roomier.wasm, whole.wasm);
     });
@@ -237,7 +237,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.equal(blocks, length + 1);
             assert.equal(instructions, 13 * length + 1);
             // Forming sizes its tables once from the caps: a floor of 50 KB.
-            assert.ok(peak <= Math.max(51_200, 16_384 + 512 * length),
+            assert.ok(peak <= Math.max(51_200, 16_384 + 528 * length),
                 `${length} blocks, ${peak} bytes`);
         }
     });
@@ -264,7 +264,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const { peak, instructions, blocks } = await translateInWorker(
             { code, calls: new Map([[AT, targets]]) }, bits);
         assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
-        assert.ok(peak <= 326_000, `${peak} bytes`);
+        assert.ok(peak <= 330_000, `${peak} bytes`);
     });
 
     test(`four full switches fit while forming, ${bits}-bit`, async()=>{
