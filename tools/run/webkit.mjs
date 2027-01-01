@@ -46,8 +46,8 @@ import { workersOf } from '../lib/webkit-threads.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { diskScript, openDisk } from '../lib/webkit-disk.mjs';
 import { describeOpening, openingOf } from '../lib/run-opening.mjs';
-import { describeModuleFlow, describeRegionPace } from '../lib/run-report.mjs';
-import { serveStatic } from '../lib/server.mjs';
+import { describeCodeRoom, describeMade, describeModuleFlow, describeRegionPace } from '../lib/run-report.mjs';
+import { BEFORE_WORKERS, serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 
@@ -88,7 +88,8 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
             ...prefix === null ? {}
                 : { bundle: { url: '/program/bundle.btl', id: 'program', prefix } },
             ...memory ? { memorySize: memory * 2 ** 20 } : {},
-            device: { graphicsWorker: 'pixels' } });
+            // The stand-in card draws on no canvas, so there is no picture of one to send.
+            device: { graphicsWorker: 'pixels', shownBy: 'canvas' } });
         app.on('loss', (/** @type {any} */ loss)=>say({ loss: `${loss.api}: ${loss.detail}` }));
         app.run({ timeoutMs: 3_600_000 }).then((/** @type {number} */ code)=>
             say({ ended: `exit ${code}` }), (/** @type {any} */ error)=>
@@ -128,6 +129,8 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
             say({ wasm: { modules: sum('heldModules'), held: sum('heldBytes'),
                 regions: sum('regions'), alive: lives.bytes - lives.bytesCollected,
                 code: all.map(one=>({ moduleFlow: one?.moduleFlow,
+                    codeRoom: one?.codeRoom, moduleLives: one?.moduleLives,
+                    heldBytes: one?.heldBytes, regionsGone: one?.regionsGone, madeLog: one?.madeLog,
                     regionPace: one?.regionPace })),
                 rows: cork.regionRows ? (await app.debug.tables('cpu', true))
                     .find((/** @type {any} */ one)=>one.name === 'cpu')
@@ -405,7 +408,7 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
             { prefix: '/dist/', root: dist }],
         receive: [{ path: '/said', file: said, pieces: true }],
         script: (path, code)=>(path.startsWith('/dist/') && path.endsWith('worker.js')
-            ? `import '/sandbox/before.js';${code}` : code) });
+            ? `${BEFORE_WORKERS}${code}` : code) });
     const page = await openPage(`http://127.0.0.1:${server.port}/sandbox/index.html`, home, gc,
         browser, simdInterpreted ? AS_SAFARI : {});
     const machine = watchMachine();
@@ -553,7 +556,9 @@ if (isMain(import.meta.url))
             run.wasm.modules} modules, ${run.wasm.regions} regions; with what is let go of and not`
             + ` yet collected ${(run.wasm.alive / MB).toFixed(1)}` : 'wasm held: not measured');
         (run.wasm?.code ?? []).forEach((/** @type {any} */ one, /** @type {number} */ k)=>{
-            console.log([`e${k}: ${describeModuleFlow(one)}`, ...describeRegionPace(one)]
+            console.log([`e${k}: ${describeModuleFlow(one)}`, describeCodeRoom(one),
+                ...one.madeLog ? describeMade(one.madeLog) : [],
+                ...describeRegionPace(one)]
                 .join('\n  '));
         });
         for (const heap of argv.includes('--gc') ? collectionsOf(run.log) : [])

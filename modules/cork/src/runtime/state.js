@@ -370,8 +370,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     registers (`Region.bases`), which forming it again is told
  * @property {Map<number, number[]>} [unformed]  by indirect call, the callees forming it
  *     again did not take in (the region full): not asked of it again
- * @property {number} [reformed]  how often it was formed again for its calls
- * @property {number} [reformAfter]  what is retired (`corkRetired`) before it may be again
+ * @property {boolean} [reformed]  whether it was formed again for its calls
  * @property {Map<number, number>} [reforms]  by indirect call, times it was formed again
  *     for that call: a site's own budget, which its region's other sites do not spend
  */
