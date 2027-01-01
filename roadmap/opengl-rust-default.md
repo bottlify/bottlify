@@ -62,7 +62,8 @@ report's `gpuWork` line counts them: a game run once in Rust says what it wants 
 2. **No worker, the same renderer.** The direct way of `bridge.mjs` as the product's. *Gate:* the
    player gate on `'pixels'` and without a worker.
 3. **The engine's thread asks Rust.** One core twice: with a device where it draws, without where
-   it answers. *Gate:* `gl-ring-contract.itest.js` over it, both widths.
+   it answers. *Gate:* `gl-threads-contract.itest.js` over it. Written out, with what a second core
+   in Rust (`opengl/context-rust`) is for it, in [opengl-one-core.md](opengl-one-core.md).
 4. **The default moves**, after step 2, when on each of the owner's OpenGL games and the stands'
    Doom 3 and Warcraft 3 Rust is no worse in frames, the 99th percentile, passes, the tab's memory
    and garbage a frame, three runs each. JavaScript stays one release behind an option.
