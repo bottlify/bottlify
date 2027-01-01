@@ -144,9 +144,7 @@ the width costs the 32-bit road anything, the number is shown before the step la
    only the host knows, so it is a word the crossing call will have to write. State blocks are not in
    it: an Apply sends the draws after it to the host. What the gate finds is mended in the
    routines, and then the host's entries that bind write their own words and no others.
-2. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
-   goes, and the work of making it.
-3. **Draws over buffers nobody has written since the last draw from them** are not made on the
+2. **Draws over buffers nobody has written since the last draw from them** are not made on the
    engine's device. They need no lend; the target's mark is the ring's place at its last draw, kept
    by the routine in the surface's block. Not written is both: no lock since (a mark in the buffer's
    block) and no page of it written, as a program may write through a pointer it kept. How many of
@@ -155,6 +153,17 @@ the width costs the 32-bit road anything, the number is shown before the step la
    64.4 % of the draws - with no buffer that can be written 33.8 | 33.9, indices 22.9 | 19.7, both
    8.5 | 7.4, vertices 3.9 | 3.4. **Two thirds, not one.** Of the draws with both written a third
    is untouched: a lock counts for the whole buffer, so by its range there may be more.
+   **Done first, 2027-01-01 in another form than the block's marks**: a walk in Rust answers the next
+   record the device must play (`remote/walk-rust/lib.rs`), with what is known of the buffers beside
+   the run; the other kinds of records go into the same function one by one. On the bench of 2,400
+   draws (`d3d9-ring-draws.mjs --rust`, `--whole` for the ring played whole; node 24.24.0, a 4-core
+   Linux VM, medians of 90 frames, three runs of each by turns) the engine's frame is
+   3.44 -> 2.01 ms (mixed: 3.46 3.44 3.21, 2.24 2.01 1.96), 3.11 -> 2.10 (shader: 3.05 3.11 3.16, 2.01 2.10
+   2.10), 3.01 -> 1.84 (still: 3.01 2.95 3.05, 1.84 1.90 1.82) and no different where each draw is of
+   bytes just written (appended: 5.06 5.14 5.08, 4.88 4.81 5.47). In a
+   game it is not measured yet.
+3. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
+   goes, and the work of making it.
 4. **The range as a record, storages by the worker's place.** The most of the draws, so the main
    step. What waits for the worker is bounded as the stash is, 16 MB or a share of the bottle if that
    is less: an Unlock or a DISCARD past it waits until there is room for its own bytes, not until all
@@ -162,6 +171,13 @@ the width costs the 32-bit road anything, the number is shown before the step la
    found by the pages written, as now, and that buffer goes back to being lent.
 5. **The worker reads the guest's ring itself.** A call that crosses says after which place of the
    ring it comes. The second writing goes.
+
+**Beside these, the device's lock** (read in the code, not tried). A routine that finds the lock held by
+the engine leaves for the host and waits for the whole play: 19,533 times in 400 s of Crysis, about 1 ms
+each, against 432 for a full ring. If the walk leaves much of it, the ring is played in pieces of 0.1 to
+0.2 ms with the lock let go of between, at the end of a record in `take` (`seam/shadow.js`).
+`DRAWS_PENDING` then stays raised to the last piece, or the guest writes under a draw not played; each
+piece settles what was unlocked and is held first; and the end is the one seen as the play began.
 
 ## How the graphics thread waits
 
