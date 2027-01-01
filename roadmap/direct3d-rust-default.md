@@ -16,7 +16,7 @@ Each wants three runs an arm. JavaScript | Rust.
 | Call of Duty 4 | 9 | stand | 093b045086 | 2 \| 2 | 28.2 29.1 \| 29.4 27.9 | 67.0 66.6 \| 73.1 61.4 | 127 123 \| 162 159 | none | whole, by one shot of the Rust arm on 145cdc481 |
 | Warcraft 3 | 8 | stand | 093b045086 | 2 \| 2 | 30.3 29.5 \| 33.9 33.3 | 43.9 42.4 \| 37.4 39.1 | 90 94 \| 84 84 | none | the same |
 | Call of Duty 4 | 9 | stand | 3847f1208 | - \| 1 | - \| 29.1 | - \| 62.7 | - | not told | the movie and the fight whole |
-| Warcraft 3 | 8 | stand | 3847f1208 | - \| 1 | - \| 35.5 | - \| 36.8 | - \| 86 | none | portrait, panel and selection as JavaScript's |
+| Warcraft 3 | 8 | stand | 3847f1208 | 3 \| 3 | 32.5 32.6 31.9 \| 35.5 35.3 36.2 | 39.6 39.2 39.6 \| 36.8 36.5 35.5 | 88 90 93 \| 86 85 86 | none | the same |
 | Dead Space | 9 | Mac | - | - | - | - | - | - | - |
 | The Sims 2 | 9 | Mac | - | - | - | - | - | - | - |
 | Don't Starve | - | Mac | - | - | - | - | - | - | - |
@@ -26,6 +26,14 @@ power plan not recorded. Call of Duty 4 is `bog_a` for 240 s with 1024 MB, frame
 75th. Its graphics thread was busy 70 71 | 48 46 %. No program of Direct3D 7 is in the list, and none
 was measured.
 
+**Warcraft 3 on 3847f1208 has its three runs an arm**, by turns, with Cellar 7dcf5c2 and the rest of the
+stand as above. JavaScript | Rust: p50 30.8 30.6 31.1 | 27.6 27.8 27.1 ms; the graphics thread 41 41 40 |
+29 29 29 % busy; the most the GPU was held for 40.4 40.4 41.0 | 35.6 35.7 35.2 MB; the tab 678 697 675 |
+689 679 687 MB; 2.0 passes and 4.0 submits a frame in both. Against Rust: the engine's thread 72 | 79 %
+busy and the GPU 17 16 17 | 19 19 21 %, with 10 % more frames drawn. Nearly all of the gain is less
+waiting for the back buffer, 9.1 | 6.1 ms a frame, so it is to be run again once a lock waits only for
+what is touched.
+
 ## What was behind, and stands now
 
 | What | JavaScript | Rust then | Rust now |
@@ -34,7 +42,7 @@ was measured.
 | Call of Duty 4, first frame of a fight, ms | 1457 1422 | 1762 1894 (093b045086) | 1732 (3847f1208) |
 | Call of Duty 4, textures of the movies, MB | 14 | 42 (093b045086) | 42 (3847f1208); 6f80e6685 not run in the game |
 | Call of Duty 4, fences of a level's load, ms | 340 331 | 807 808 (093b045086), 686 (145cdc481) | 454 (3847f1208) |
-| Warcraft 3, a lock of the back buffer, ms | 11.6 | 8.6-9.3 (093b045086) | 6.8 (3847f1208) |
+| Warcraft 3, a lock of the back buffer, ms | 9.8 10.7 10.8 (3847f1208) | 8.6-9.3 (093b045086) | 6.8 7.0 7.8 (3847f1208) |
 
 ## What stands in the way beside the table
 
