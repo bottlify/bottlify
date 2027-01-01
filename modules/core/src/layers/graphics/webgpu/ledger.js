@@ -41,7 +41,7 @@ export const GPU_HOLDERS = Object.freeze(['guest texture', 'render target', 'swa
 const LABELLED = [
     [/stand-in|placeholder|unbound|:blind|spare|zero|:twin:|depth-floats/, 'stand-in'],
     [/^uniforms#/, 'uniform ring'],
-    [/^swapchain|back-buffer|:presented|^gl-(colour|shown)|^(layer|desktop|windows) .*process|^composed|^ddraw-primary|^graphics-worker-(frame|newest)/,
+    [/^swapchain|back-buffer|:presented|^gl-(colour|shown)|^(layer|desktop|windows|picture) .*process|^composed|^ddraw-primary|^graphics-worker-(frame|newest)/,
         'swap chain'],
     // A GL texture may always be copied into by a draw: its usage says nothing.
     [/^gl-texture:/, 'guest texture'],
