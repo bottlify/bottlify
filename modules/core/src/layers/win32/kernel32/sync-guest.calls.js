@@ -34,6 +34,13 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
+    waitAny: {
+        convention: 'stdcall',
+        params: ['u32', 'ptr', 'u32', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'pointerBytes'],
+        wide: true,
+    },
     WaitForMultipleObjects: {
         convention: 'stdcall',
         sig: 'DWORD WaitForMultipleObjects(DWORD, const HANDLE *, BOOL bWaitAll, DWORD)',

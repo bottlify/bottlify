@@ -510,6 +510,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./table-room.js').createTableRoom>
  *     & { translateSoon: () => void }
  *     & ReturnType<typeof import('./relink.js').createRelink>
+ *     & { foldExits: () => void }
+ *     & { knownCode: ReturnType<typeof import('./known-code.js').createKnownCode> }
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
  *     & ReturnType<typeof import('./forming.js').createForming>
  *     & Lent} State

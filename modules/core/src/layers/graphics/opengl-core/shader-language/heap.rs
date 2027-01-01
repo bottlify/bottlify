@@ -6,6 +6,9 @@
 
 //! Small memory for what compiles shaders, cut from blocks of the run's own memory: nothing is
 //! held while no shader is, and nothing waits for a collector.
+//!
+//! What one instance of a module makes another may let go of, as the contexts of a run share its
+//! objects: then they share one heap too (`share`).
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
@@ -32,18 +35,38 @@ struct State {
 }
 
 pub struct Heap<B> {
-    state: UnsafeCell<State>,
+    own: UnsafeCell<State>,
+    /// The heap of every instance of a run, null for one alone.
+    shared: UnsafeCell<*mut State>,
     from: core::marker::PhantomData<B>,
 }
 
-/// An instance of the module is one thread's.
+/// The bytes of a heap's state; zeros are an empty one's.
+pub const STATE_BYTES: usize = core::mem::size_of::<State>().next_multiple_of(16);
+
+/// The instances of a run are one thread's.
 unsafe impl<B> Sync for Heap<B> {}
 
 impl<B: Blocks> Heap<B> {
     pub const fn new() -> Self {
         let free = [null_mut(); SIZES];
         let state = State { free, at: null_mut(), left: 0, blocks: null_mut(), alive: 0 };
-        Heap { state: UnsafeCell::new(state), from: core::marker::PhantomData }
+        Heap {
+            own: UnsafeCell::new(state),
+            shared: UnsafeCell::new(null_mut()),
+            from: core::marker::PhantomData,
+        }
+    }
+
+    /// Goes over to a heap others have, before anything is made of its own.
+    pub unsafe fn share(&self, state: *mut u8) {
+        *self.shared.get() = state.cast();
+    }
+
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn state(&self) -> &mut State {
+        let shared = *self.shared.get();
+        &mut *if shared.is_null() { self.own.get() } else { shared }
     }
 }
 
@@ -61,7 +84,7 @@ unsafe impl<B: Blocks> GlobalAlloc for Heap<B> {
         if class(size) >= SIZES {
             return B::take(layout.size());
         }
-        let state = &mut *self.state.get();
+        let state = self.state();
         let free = state.free[class(size)];
         if !free.is_null() {
             state.free[class(size)] = *(free as *mut *mut u8);
@@ -90,7 +113,7 @@ unsafe impl<B: Blocks> GlobalAlloc for Heap<B> {
         if class(size) >= SIZES {
             return B::give(at);
         }
-        let state = &mut *self.state.get();
+        let state = self.state();
         *(at as *mut *mut u8) = state.free[class(size)];
         state.free[class(size)] = at;
         state.alive -= 1;
@@ -101,7 +124,7 @@ unsafe impl<B: Blocks> GlobalAlloc for Heap<B> {
                 B::give(block);
                 block = before;
             }
-            *state = Heap::<B>::new().state.into_inner();
+            *state = Heap::<B>::new().own.into_inner();
         }
     }
 

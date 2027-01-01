@@ -4948,6 +4948,7 @@ export function createWin32Module(){
                         resize: (address, bytes)=>allocator.resize(address, bytes),
                         guestHeap,
                         heapHandle: ()=>crtHeap(),
+                        heapHanded,
                         allocateCode: bytes=>heap.allocateCode(bytes),
                         sharedPart: config?.sharedPart,
                         systemTimeMs: ()=>kernel.wallNow(),

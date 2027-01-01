@@ -155,7 +155,8 @@ async function compile(source, options){
         for (;;)
         {
             const b = createSm4Builder(profile);
-            const target = createTarget(b, profile, layout, module, fail);
+            const target = createTarget(b, profile, layout, module, fail,
+                ((options.flags ?? 0) & D3DCOMPILE.ENABLE_BACKWARDS_COMPATIBILITY) !== 0);
             try
             {
                 lower(module, entry, /** @type {any} */ (profile), { loops, target });

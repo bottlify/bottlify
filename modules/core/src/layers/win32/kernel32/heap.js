@@ -30,12 +30,13 @@ import { guestEntry } from '../msvcrt/guest-code.js';
 import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
 import {
-    CONTROL, GUEST_HEAP, globalAllocCode, globalFreeCode, heapAllocCode, heapFreeCode,
-    heapReAllocCode, heapSizeCode, zeroedTo,
+    CONTROL, GUEST_HEAP, beforeLong, globalAllocCode, globalFreeCode, heapAllocCode,
+    heapFreeCode, heapReAllocCode, heapSizeCode, zeroedTo,
 } from './guest-heap.js';
+import { CALL, countedCall } from './heap-handed.js';
 import {
-    bindLong, globalAllocLongCode, globalFreeLongCode, heapAllocLongCode, heapFreeLongCode,
-    heapReAllocLongCode, heapSizeLongCode,
+    beforeLong as longAfter, bindLong, globalAllocLongCode, globalFreeLongCode, heapAllocLongCode,
+    heapFreeLongCode, heapReAllocLongCode, heapSizeLongCode,
 } from './guest-heap-long.js';
 import { createPageRuns, firstEndingAfter } from './page-runs.js';
 import { PageRun, createPageRun } from './process-memory.js';
@@ -2360,12 +2361,20 @@ export function createHeapFunctions(host){
     /**
      * Whether the guest may be given the pages [from, to): its memory made to hold
      * them and they taken from the machine's (`back`). A commit with no room is
-     * refused before anything of it is made, as at Windows's commit limit.
+     * refused before anything of it is made, as at Windows's commit limit, once what the heaps
+     * keep for their next blocks is given back.
      *
      * @param {number} from @param {number} to
      * @param {number[]} [given]  filled with the spans of frames given for it now
      */
-    const roomTo = (from, to, given)=>host.back?.(from, to, 'virtual', given) !== false;
+    const roomTo = (from, to, given)=>{
+        if (host.back?.(from, to, 'virtual', given) !== false)
+        {
+            return true;
+        }
+        allocator.giveBackKept?.();
+        return host.back?.(from, to, 'virtual', given) !== false;
+    };
 
     /**
      * Gives back the frames of a reservation at [base, end) about [from, to) that
@@ -2864,13 +2873,14 @@ export function createHeapFunctions(host){
             guest.setBytes(at, code(placement, at, trap));
             return at;
         };
-        const alloc = place('<heap-alloc>', 'HeapAlloc', heapAllocCode);
-        const free = place('<heap-free>', 'HeapFree', heapFreeCode);
+        const alloc = place('<heap-alloc>', 'HeapAlloc', beforeLong(heapAllocCode, 'longAlloc'));
+        const free = place('<heap-free>', 'HeapFree', beforeLong(heapFreeCode, 'longFree'));
         routines = {
             alloc,
             free,
-            size: place('<heap-size>', 'HeapSize', heapSizeCode),
-            reAlloc: place('<heap-realloc>', 'HeapReAlloc', heapReAllocCode),
+            size: place('<heap-size>', 'HeapSize', beforeLong(heapSizeCode, 'longSize')),
+            reAlloc: place('<heap-realloc>', 'HeapReAlloc',
+                beforeLong(heapReAllocCode, 'longReAlloc')),
             // The global family over the same routines, on the process heap.
             globalAlloc: place('KERNEL32.dll!GlobalAlloc', 'GlobalAlloc',
                 (_, at, trap)=>globalAllocCode(at, trap, processHeap, alloc)),
@@ -2886,38 +2896,34 @@ export function createHeapFunctions(host){
      *
      * @type {Record<'alloc' | 'free' | 'size' | 'reAlloc' | 'globalAlloc' | 'globalFree',
      *     ['HeapAlloc' | 'HeapFree' | 'HeapSize' | 'HeapReAlloc' | 'GlobalAlloc' | 'GlobalFree',
-     *     (p: import('./guest-heap.js').Placement)
+     *     (p: import('./guest-heap.js').Placement, heap: number)
      *         => import('./guest-heap-long.js').LongRoutine]>}
      */
     const longRoutines = {
-        alloc: ['HeapAlloc', heapAllocLongCode],
-        free: ['HeapFree', heapFreeLongCode],
-        size: ['HeapSize', heapSizeLongCode],
-        reAlloc: ['HeapReAlloc', heapReAllocLongCode],
-        globalAlloc: ['GlobalAlloc', p=>globalAllocLongCode(p, processHeap)],
-        globalFree: ['GlobalFree', p=>globalFreeLongCode(p, processHeap)],
+        alloc: ['HeapAlloc', longAfter(heapAllocLongCode, 'longAlloc')],
+        free: ['HeapFree', longAfter(heapFreeLongCode, 'longFree')],
+        size: ['HeapSize', longAfter(heapSizeLongCode, 'longSize')],
+        reAlloc: ['HeapReAlloc', longAfter(heapReAllocLongCode, 'longReAlloc')],
+        globalAlloc: ['GlobalAlloc', globalAllocLongCode],
+        globalFree: ['GlobalFree', globalFreeLongCode],
     };
+    /** By the export, why its guest routine hands a call over (`heap-handed.js`).
+     * @type {Record<string, [number, (args: number[]) => number]>} */
+    const reasons = guestHeap && host.handed ? {
+        HeapAlloc: [CALL.HEAP_ALLOC, ([of, flags, bytes])=>
+            guestHeap.whyHanded(false, of >>> 0, flags, bytes)],
+        HeapFree: [CALL.HEAP_FREE, ([of, flags, block])=>
+            guestHeap.whyHanded(true, of >>> 0, flags, wholeAddress(block))],
+        HeapReAlloc: [CALL.HEAP_REALLOC, ([of, , block, bytes])=>
+            guestHeap.whyResized(of >>> 0, wholeAddress(block), bytes)],
+    } : {};
     /** An export's handler as its guest routine hands over to it. @param {keyof typeof table} name
      * @returns {(args: number[]) => any} */
     const handedOver = name=>{
         const { handler } = /** @type {any} */ (table)[name];
-        const call = ['HeapAlloc', 'HeapFree'].indexOf(name);
-        return call >= 0 && host.handed && guestHeap
-            ? timed(handler, /** @type {0 | 1} */ (call), host.handed, guestHeap) : handler;
-    };
-    /**
-     * HeapAlloc's or HeapFree's, counted by why it came and timed (`heap-handed.js`).
-     *
-     * @param {(args: number[]) => any} handler @param {0 | 1} call
-     * @param {NonNullable<typeof host.handed>} handed @param {NonNullable<typeof guestHeap>} small
-     */
-    const timed = (handler, call, handed, small)=>(/** @type {number[]} */ args)=>{
-        const why = small.whyHanded(call === 1, args[0] >>> 0, args[1], wholeAddress(args[2]));
-        const bytes = small.handedBytes();
-        const from = performance.now();
-        const answer = handler(args);
-        handed.note(call, why, bytes, performance.now() - from);
-        return answer;
+        const reason = reasons[name];
+        return reason && guestHeap && host.handed
+            ? countedCall(handler, reason[0], reason[1], guestHeap, host.handed) : handler;
     };
     /**
      * An export's guest routine where the small blocks are the guest's, and
@@ -2935,7 +2941,7 @@ export function createHeapFunctions(host){
                 const placement = guestHeap.placement();
                 // The trap is the export's as the bridge reads it: its shape the
                 // signature's (`shapeOf`), an address answered widened with zeros.
-                return bindLong(builder, placement === null ? null : make(placement), {
+                return bindLong(builder, placement === null ? null : make(placement, processHeap), {
                     ...shapeOf(/** @type {Record<string, any>} */ (table)[name]),
                     handler: handedOver(name),
                 });

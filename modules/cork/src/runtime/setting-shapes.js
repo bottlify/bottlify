@@ -18,6 +18,7 @@
 const SHAPE = {
     openAhead: 'function',
     translateFirst: 'boolean',
+    checkEmitter: 'boolean',
     emitRust: '"alone"|"counted"|"layers"|boolean',
     hotThreshold: 'number',
     moduleBytes: 'number',

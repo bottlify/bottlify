@@ -27,7 +27,8 @@ const busy = ms=>{
 };
 
 test('a slice\'s time is the program\'s, its calls\' the host\'s, and guest code in one the'
-    + ' program\'s', ()=>{
+    + ' program\'s', { skip: !process.env.BOTTLIFY_REALTIME
+    && 'timed against a clock, it runs alone: npm run test:realtime' }, ()=>{
     const h = /** @type {any} */ (createCorkHost({ memoryBudget: testAccount(), engine,
         memorySize: 16 << 20, trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x300000,
         cork: { sliceMs: Infinity, clock: 'virtual', worker: false } }));

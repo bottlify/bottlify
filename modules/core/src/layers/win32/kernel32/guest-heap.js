@@ -44,10 +44,18 @@
  * knows of beyond that cache itself: those it takes when a cache runs dry, and
  * those a full cache hands back, from which a slab whose cells are all back
  * goes back to the arena.
+ *
+ * A block past those sizes, to a megabyte, is the arena's own, and one freed waits on a shelf of
+ * its heap's for the next of about its size (`long-blocks-guest.js`): what the routines here do
+ * not take goes there first, and to the host from there.
  */
 
 import { wholeAddress } from '../../../system/address.js';
 import { assembleTo } from './code-arena.js';
+import { compiledAt } from '../../../system/guest-code.js';
+import { COMPILED as LONG_CODE } from './long-blocks-guest.calls.js';
+import { CONTROL_BYTES } from './long-blocks-guest.js';
+import { ROWS_BYTES, createLongBlocks } from './long-blocks.js';
 import { CACHE, ROW, SLAB, SLAB_SHIFT, createSlabRows } from './slab-rows.js';
 import { imm32 } from '../../../system/x86.js';
 
@@ -98,7 +106,8 @@ export const CONTROL = Object.freeze({
     COUNT: 0,
     CELL: 4,
     ENTRIES: 8,
-    SIZE: 0x40 + CELL_SIZES.length * 0x400,
+    /** The caches, and past them the shelves of `long-blocks-guest.js`. */
+    SIZE: CONTROL_BYTES,
 });
 
 /** How many a dry cache is given, and a full one gives back, at once; of cells past a kilobyte, as
@@ -112,7 +121,7 @@ const REFILLS = CELL_SIZES.map(size=>(size > 1024 ? Math.floor(SLAB / size) : RE
 const SLABS_AT_ONCE = 4;
 
 /** `HANDED`'s places (`heap-handed.js`). */
-const WHY = Object.freeze({ LOCKED: 0, CACHE: 1, FLAGS: 2, NO_BLOCK: 3, RACED: 4 });
+const WHY = Object.freeze({ LOCKED: 0, CACHE: 1, FLAGS: 2, NO_BLOCK: 3, RACED: 4, CELL: 5 });
 
 /** Where a heap's handle is aligned, as HeapCreate's are on Windows. */
 const HEAP_ALIGNMENT = 0x10000;
@@ -134,6 +143,8 @@ export const RECORD = Object.freeze({
 /** The owner of what this file takes from the arena for itself: a heap's, as a handle is. */
 export const GUEST_HEAP = Symbol('guest heap');
 const OWN = GUEST_HEAP;
+/** Whose a freed block on a shelf is, for a report: nobody's. */
+const ON_SHELF = Symbol('freed, on a shelf');
 
 /**
  * The guest memory the host side reads and writes.
@@ -166,6 +177,7 @@ const OWN = GUEST_HEAP;
  * @property {number} capacity
  * @property {any} owner
  * @property {boolean} fresh
+ * @property {number} [recycledTo]
  */
 
 /**
@@ -221,6 +233,8 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
     let directory = 0;
     let classMap = 0;
     let ready = false;
+    /** The blocks past the cells' sizes that the guest frees and takes again. */
+    const long = createLongBlocks({ allocator, memory, heaps: ()=>heaps.keys() });
     const counts = { slabs: 0, released: 0, refills: 0, drains: 0, hostAllocations: 0,
         hostFrees: 0 };
 
@@ -266,6 +280,12 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
         }
         zeroed(directory, granules * 4);
         memory.writeBytes(classMap, CLASS_OF);
+        const longRows = allocator.allocate(ROWS_BYTES, { owner: OWN });
+        if (longRows !== 0)
+        {
+            zeroed(longRows, ROWS_BYTES);
+            long.begin(longRows);
+        }
         for (const hcb of unwritten.splice(0))
         {
             writeControl(hcb);
@@ -643,6 +663,12 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
         return held;
     };
 
+    /** A block of the arena's, as the guest left it. @param {number} address */
+    const blockOfArena = address=>{
+        const known = long.block(address);
+        return known === undefined ? allocator.block(address) : known;
+    };
+
     /** What `whyHanded` found the size of. */
     let handedBytes = 0;
     const guestHeap = {
@@ -651,12 +677,14 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
          * place of the reason in `HANDED` (`heap-handed.js`), or -1 for a block past its sizes.
          * Its bytes are `handedBytes`'s until the next.
          *
-         * @param {boolean} freed @param {number} heap @param {number} flags
+         * @param {boolean} freed @param {number} of  the heap, or 0 for a free that takes a block
+         *     of any @param {number} flags
          * @param {number} value  the bytes asked for, or the block
          */
-        whyHanded(freed, heap, flags, value){
+        whyHanded(freed, of, flags, value){
             const slab = freed ? slabAt(value) : 0;
-            handedBytes = freed ? slab === 0 ? allocator.block(value)?.size ?? 0 : 0 : value;
+            const heap = of === 0 && slab !== 0 ? rows.get(slab + ROW.HEAP) : of;
+            handedBytes = freed ? slab === 0 ? blockOfArena(value)?.size ?? 0 : 0 : value;
             if (handedBytes > SMALL_LIMIT)
             {
                 return -1;
@@ -673,6 +701,22 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
             const count = memory.readU32(classArea(heap, cls) + CONTROL.COUNT);
             return memory.readU32(heap + CONTROL.LOCK) !== 0 ? WHY.LOCKED
                 : count === (freed ? CACHE : 0) ? WHY.CACHE : WHY.RACED;
+        },
+        /**
+         * The same of a block made another size, of no block and of no bytes: those are an
+         * allocation's and a free's. Its bytes are the larger of the two sizes.
+         *
+         * @param {number} heap @param {number} block @param {number} bytes
+         */
+        whyResized(heap, block, bytes){
+            if (block === 0 || bytes === 0)
+            {
+                return guestHeap.whyHanded(block !== 0, heap, 0, block === 0 ? bytes : block);
+            }
+            const slab = slabAt(block);
+            handedBytes = Math.max(bytes, slab === 0 ? blockOfArena(block)?.size ?? 0 : 0);
+            return handedBytes > SMALL_LIMIT ? -1 : slab === 0 ? WHY.NO_BLOCK
+                : bytes > rows.get(slab + ROW.CELL) ? WHY.CELL : WHY.RACED;
         },
         handedBytes: ()=>handedBytes,
         /**
@@ -714,6 +758,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
                 }
             }
             heap.kinds !== 0 && rows.giveKinds(heap.kinds);
+            long.drop(hcb);
             if (ready)
             {
                 memory.writeU32(hcb + CONTROL.MAGIC, 0);
@@ -760,32 +805,53 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
                             return address;
                         }
                     }
-                    return allocator.allocate(bytes, options);
+                    let address = allocator.allocate(bytes, options);
+                    if (address === 0 && long.clear())
+                    {
+                        address = allocator.allocate(bytes, options);
+                    }
+                    if (address !== 0 && ready && heaps.has(owner))
+                    {
+                        long.placed(owner, address, bytes);
+                    }
+                    return address;
                 },
                 allocateAt: (address, bytes, options)=>
-                    allocator.allocateAt(address, bytes, options),
+                    allocator.allocateAt(address, bytes, options)
+                    || long.clear() && allocator.allocateAt(address, bytes, options),
                 free(address){
                     const at = wholeAddress(address);
                     const slab = slabAt(at);
                     return slab !== 0 ? freeSmall(slab, rows.indexOf(slab, at))
-                        : allocator.free(at);
+                        : long.take(at) && allocator.free(at);
                 },
                 block(address){
                     const at = wholeAddress(address);
                     const slab = slabAt(at);
                     return slab !== 0 ? blockOfCell(slab, rows.indexOf(slab, at))
-                        : allocator.block(at);
+                        : blockOfArena(at);
                 },
                 blockContaining: address=>allocator.blockContaining(address),
                 blockAtOrBefore: address=>allocator.blockAtOrBefore(address),
-                blockAbove: address=>allocator.blockAbove(address),
+                blockAbove(address){
+                    const block = allocator.blockAbove(address);
+                    return block !== null && long.isFree(block.address)
+                        ? { ...block, owner: ON_SHELF } : block; // cold: the same
+                },
                 nextBlock: ()=>allocator.nextBlock(),
                 resize(address, bytes, trim = false){
                     const at = wholeAddress(address);
                     const slab = slabAt(at);
                     if (slab === 0)
                     {
-                        return allocator.resize(at, bytes, trim);
+                        const block = blockOfArena(at);
+                        if (block === null || !long.take(at))
+                        {
+                            return false;
+                        }
+                        const isDone = allocator.resize(at, bytes, trim);
+                        heaps.has(block.owner) && long.placed(block.owner, at, block.size);
+                        return isDone;
                     }
                     const slot = slotOf(slab, rows.indexOf(slab, at));
                     if (bytes > rows.get(slab + ROW.CELL) || memory.readU16(slot) === 0)
@@ -797,20 +863,35 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
                 },
                 freeSpans: ()=>allocator.freeSpans(),
                 owned(owner){
+                    long.settle(owner);
                     const own = allocator.owned(owner);
                     scanCells(owner, 0, own);
                     return own;
                 },
-                ownedBytes: (owner, header)=>allocator.ownedBytes(owner, header)
-                    + scanCells(owner, header),
-                freeTotal: ()=>allocator.freeTotal(),
+                ownedBytes(owner, header){
+                    long.settle(owner);
+                    return allocator.ownedBytes(owner, header) + scanCells(owner, header);
+                },
+                freeTotal: ()=>allocator.freeTotal() + long.freeBytes(),
                 handedTo: ()=>allocator.handedTo(),
                 dirtyTo: ()=>allocator.dirtyTo?.() ?? arena.base,
-                diagnostics: ()=>({ ...allocator.diagnostics(), byKernel: rows.byKernel,
-                    refills: counts.refills, drains: counts.drains }),
+                diagnostics(){
+                    const arenas = allocator.diagnostics();
+                    const shelves = long.diagnostics();
+                    return { ...arenas, blocks: arenas.blocks - shelves.onShelves,
+                        used: arenas.used - shelves.bytesOnShelves,
+                        free: arenas.free + shelves.bytesOnShelves, byKernel: rows.byKernel,
+                        refills: counts.refills, drains: counts.drains, long: shelves };
+                },
                 owners: count=>allocator.owners?.(count) ?? [],
-                giveBackKept: ()=>allocator.giveBackKept?.(),
-                giveBackOld: ()=>allocator.giveBackOld?.(),
+                giveBackKept(){
+                    long.clear();
+                    allocator.giveBackKept?.();
+                },
+                giveBackOld(){
+                    long.rested();
+                    allocator.giveBackOld?.();
+                },
                 reserve: ()=>allocator.reserve?.() ?? null,
                 cells: ()=>cellsHeld(),
             };
@@ -823,7 +904,8 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
          * @returns {Placement | null}
          */
         placement(){
-            return ensure() ? { dirBase, dirSpan, directory, classMap } : null;
+            return ensure() ? { dirBase, dirSpan, directory, classMap, longRows: long.rows() }
+                : null;
         },
 
         cells: ()=>cellsHeld(),
@@ -854,7 +936,49 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
  * @property {number} dirSpan    The bytes it covers from there.
  * @property {number} directory  The directory: a record's address a granule, or 0.
  * @property {number} classMap   A size's class, at its size in eighths rounded up.
+ * @property {number} longRows   The rows of `long-blocks-guest.js`, or 0 with no room for them.
  */
+
+/** @typedef {'longAlloc' | 'longFree' | 'longSize' | 'longReAlloc' | 'longMalloc' | 'longCalloc'
+ *     | 'longFreeOfC' | 'longMsize' | 'longRealloc'} LongName */
+
+/**
+ * The code of `long-blocks-guest.js` a routine here goes to with what it does not take.
+ *
+ * @param {Placement} p @param {LongName} name @param {32 | 64} bits @param {number} at
+ * @param {number} trap @param {number} [heap]  the C runtime's
+ */
+export function longBlockCode(p, name, bits, at, trap, heap = 0){
+    const compiled = /** @type {import('../../../system/guest-code.js').CompiledGuestCode} */ (
+        LONG_CODE[name].at(bits));
+    /** @type {Record<string, number>} */
+    const held = { ROWS: p.longRows, ARENA_FROM: p.dirBase, ARENA_BYTES: p.dirSpan,
+        DIRECTORY: p.directory, CLASS_MAP: p.classMap, RUNTIME_HEAP: heap };
+    const code = compiledAt(compiled, at, trap, Object.fromEntries(
+        Object.keys(compiled.tables ?? {}).map(table=>[table, held[table]]))); // cold: once placed
+    return { code, jump: /** @type {number} */ (compiled.host) }; // cold: once placed
+}
+
+/**
+ * A routine of this file and after it the code for what it hands over, whose own way out is the
+ * trap: the i386, laid at `at`.
+ *
+ * @param {(p: Placement, at: number, trap: number) => Uint8Array} front
+ * @param {LongName} name @param {number} [heap]
+ * @returns {(p: Placement, at: number, trap: number) => Uint8Array}
+ */
+export const beforeLong = (front, name, heap)=>(p, at, trap)=>{
+    if (p.longRows === 0)
+    {
+        return front(p, at, trap);
+    }
+    const bytes = front(p, at, trap).length;
+    const { code } = longBlockCode(p, name, 32, at + bytes, trap, heap);
+    const both = new Uint8Array(bytes + code.length); // cold: once placed
+    both.set(front(p, at, at + bytes));
+    both.set(code, bytes);
+    return both;
+};
 
 
 const JZ = [0x0f, 0x84];

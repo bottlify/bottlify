@@ -431,6 +431,9 @@
   "src/layers/graphics/remote/connect.js": {
    "host -> guest (writeMemory)": 1
   },
+  "src/layers/graphics/remote/here.js": {
+   "host -> guest (writeMemory)": 1
+  },
   "src/layers/graphics/remote/in-place.js": {
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 1
@@ -1209,7 +1212,11 @@
    "guest -> new host destination": 2,
    "host -> guest (writeMemory)": 2
   },
+  "src/layers/win32/kernel32/guest-heap-long.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/win32/kernel32/guest-heap.js": {
+   "block into block (.set)": 2,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/heap.js": {

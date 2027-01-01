@@ -35,11 +35,12 @@ import { bindTextMemory } from '../../../system/text-kernel.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
-    framesBytes, isUnmapped, mapFrame,
+    TOLD_BYTES, framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
+import { keptLater } from '../../../system/kept-later.js';
 import { createCodeReckoning } from './code-reckoning.js';
 import { createCompiledBytes } from './compiled-bytes.js';
 import { exceptionName, hostFault, toldWhere } from './faults.js';
@@ -500,6 +501,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @property {import('@bottlify/cellar').PageFile | null} [pageFile]  Where a space's cold
  *     frames go and come back from (the run's cache's keeper, here or across its link);
  *     none: no frame of this thread's goes out or comes back
+ * @property {(body: Uint8Array) => void} [keepKnown]  Takes what the next run of the program is
+ *     to translate before it is asked for (`knownCode`), a while after the last of it came.
  * @property {((name: string, options?: { disk?: 'kept' | 'run' | 'never',
  *     idle?: 'go' | 'stay' }) => {
  *     with: <T>(key: string, read: (body: Uint8Array) => T,
@@ -1376,6 +1379,15 @@ export function createCorkHost(config){
         // memory under it told translated code by a flag.
         window: corkConfig?.flatSpace !== false && entryWords === 1
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_AWAY } } : false });
+    /** Where this thread's opening of the space is told of to what is in Rust, which holds its
+     * frames from there; 0 once it is given back. */
+    let toldAt = frames === null ? 0 : /** @type {NonNullable<typeof runMemory>} */ (runMemory)
+        .place(TOLD_BYTES, { name: 'told' });
+    frames?.pinByCrate(toldAt);
+    const forgetTold = ()=>{
+        toldAt && /** @type {NonNullable<typeof runMemory>} */ (runMemory).give(toldAt);
+        toldAt = 0;
+    };
     if (frames !== null && executor === 0)
     {
         config.onSpace?.(framesAt, /** @type {number} */ (stateAt) / 65536, slotBytes / 65536);
@@ -2626,6 +2638,7 @@ export function createCorkHost(config){
         {
             return false;
         }
+        forgetTold();
         section?.close();
         [...executorsAt.keys()].forEach(giveRoomOf);
         for (let page = stateAt / 65536; page < (stateAt + slotBytes) / 65536; page++)
@@ -2651,6 +2664,7 @@ export function createCorkHost(config){
         }
         frames?.settle();
         frames?.close();
+        forgetTold();
         section?.close();
     };
     /**
@@ -3858,6 +3872,14 @@ export function createCorkHost(config){
         }
         return true;
     };
+    /** Keeps what this run translates for the next one, where somebody takes it. */
+    const knownLater = config.keepKnown === undefined || !runtime.knownCode ? null
+        : keptLater(()=>{
+            const body = /** @type {NonNullable<typeof runtime.knownCode>} */ (runtime.knownCode)
+                .kept();
+            body && config.keepKnown?.(body);
+        });
+    knownLater && runtime.knownCode?.heard(knownLater.came);
     /** An idle translator returns the same promise. One handler sees its answer.
      * @type {Promise<number> | undefined} */
     let observed;
@@ -4933,9 +4955,9 @@ export function createCorkHost(config){
     /** @typedef {ReturnType<typeof newSlice>} Slice */
     /** @type {Slice[]} */
     const slicesUnderWay = [];
-    /** The rounds of every slice: made in wasm, regions entered and stretches interpreted, and the
-     * host's, by why it was asked; and how often wasm was called for them. */
-    const roundsMade = { slices: 0, calls: 0, regions: 0, stretches: 0, host: 0 };
+    /** The rounds of every slice: the stretches interpreted by those made in wasm, and the host's
+     * own, by why it was asked; and how often wasm was called for them. */
+    const roundsMade = { slices: 0, calls: 0, stretches: 0, host: 0 };
     /** @type {Record<string, number>} */
     const roundsAsked = {};
     /** @param {string} why */
@@ -5265,7 +5287,7 @@ export function createCorkHost(config){
      */
     const roundsThere = one=>{
         const loose = looseOnRun();
-        if (loose && runSeen === RUN_AWAY && !stackHeld() || one.jumped && notedSinceFeed)
+        if (loose && runSeen === RUN_AWAY && !stackHeld())
         {
             return roundHere(one, false);
         }
@@ -5275,17 +5297,19 @@ export function createCorkHost(config){
         // Where a candidate waits, back after the feed's spacing, to feed it.
         const until = notedSinceFeed ? FEED_MIN_STEPS : INTERPRET_CHUNK;
         const tierBefore = timings ? tier.entered() : 0;
-        const most = timings || notedSinceFeed ? 1 : STRETCHES;
+        const most = timings ? 1 : STRETCHES;
         const why = /** @type {NonNullable<typeof runtime.rounds>} */ (runtime.rounds)(one.left,
-            one.jumped, one.work, loose, until, most);
+            one.jumped, one.work, loose, until, most, notedSinceFeed,
+            notedSinceFeed ? Math.max(0, FEED_MIN_STEPS - interpretedSoFar() + cells[FED_AT]) : 0,
+            one.putOff);
         roundsMade.calls++;
-        roundsMade.regions += words[Rounds.WENT_ON] + (why === Round.LEFT ? 1 : 0);
         roundsMade.stretches += most - words[Rounds.STRETCHES];
         const stepped = words[Rounds.INTERPRETED];
         one.left = words[Rounds.LEFT];
         one.ran += words[Rounds.RAN] >>> 0;
         one.work = words[Rounds.WORK];
         one.jumped = words[Rounds.JUMPED] !== 0;
+        one.putOff = words[Rounds.PUT_OFF] !== 0;
         one.interpreted += stepped;
         sliceWork += words[Rounds.UNITS] >>> 0;
         wasmRetired += stepped;
@@ -5303,6 +5327,9 @@ export function createCorkHost(config){
         switch (why)
         {
             case Round.SPENT:
+                return true;
+            case Round.ENDED:
+                runtime.roundEnded?.();
                 return true;
             case Round.LEFT:
             {
@@ -5694,11 +5721,15 @@ export function createCorkHost(config){
                 }
             }
         },
+        /** What the last run translated (`keepKnown`), to be translated before it is asked for.
+         * @param {Uint8Array} body */
+        knownCode: body=>runtime.knownCode?.begin(body),
         /**
          * What the translator took of the tab's memory given back, as the
          * process or the executor goes (its modules go with it, unlet).
          */
         release(){
+            knownLater?.end();
             runtime.releaseModules?.();
             const bytes = translationCharge.held();
             if (bytes > 0)
@@ -7482,6 +7513,7 @@ function twoBlockRuntime(image, low){
             image.noteStack(base, size);
             low.noteStack(base, size);
         },
+        knownCode: image.knownCode,
         // The image's follow it (`onStackChecks`).
         checkStackStores: low.checkStackStores,
         /** @param {(address: number) => boolean} seen

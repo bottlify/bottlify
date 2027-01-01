@@ -18,8 +18,8 @@ import { gunzipSync } from 'node:zlib';
 import { languageDigest } from '../../../../../scripts/build-shader-language.mjs';
 import { RUST_OUT, rustCatalog } from '../../../../../../../tools/generators/glsl-functions.mjs';
 import { GLSL_CATALOG } from '../../opengl/glsl-catalog.js';
-import { STAGES, compiledInJavaScript, linkedInJavaScript, plain,
-    rustLanguage } from './gate.fixture.js';
+import { STAGES, compiledInJavaScript, linkedInJavaScript, plain, rustLanguage, structuresDiffer,
+} from './gate.fixture.js';
 import { randomOf, randomProgram, spoilt } from './random.fixture.js';
 
 const here = (/** @type {string} */ name)=>readFileSync(new URL(name, import.meta.url));
@@ -50,6 +50,13 @@ function assertLinked(shaders, asked){
         return expected.ok;
     }
     const answer = rust.link(shaders, asked);
+    // It takes two structures of one name for one type, and reads the one's values as the other's.
+    if (!answer.ok && structuresDiffer(shaders.map(one=>one.sources.join('')))
+        && /has a different type in the two shaders|has type (\w+)\S* in the \w+ shader and \1/
+            .test(answer.text))
+    {
+        return false;
+    }
     const text = shaders.map(one=>one.sources.join('')).join('\n~~~\n');
     assert.equal(answer.ok, expected.ok, `${answer.text}\n${text}`);
     assert.equal(plain(answer.text), plain(expected.text), text);
@@ -69,12 +76,14 @@ test('every shader of the tests is taken or refused alike, with the same log', (
 
 test('every shader of the tests links alone alike, and with every eighth of the other stage', ()=>{
     const good = CORPUS.filter(one=>compiledInJavaScript(one).ok);
-    const [vertex, fragment] = ['vertex', 'fragment'].map(stage=>
+    const [vertex, fragment, compute] = ['vertex', 'fragment', 'compute'].map(stage=>
         good.filter(one=>one.stage === stage));
     for (const one of [...vertex, ...fragment])
     {
         assertLinked([one]);
     }
+    assert.ok(compute.filter(one=>assertLinked([one])).length > 10);
+    assertLinked([compute[0], vertex[0]]);
     const random = randomOf(1);
     let linked = 0;
     for (const v of vertex)

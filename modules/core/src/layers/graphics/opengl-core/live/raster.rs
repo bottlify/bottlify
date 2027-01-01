@@ -463,6 +463,10 @@ fn flag(key: u32) -> Option<u32> {
         _ => return None,
     })
 }
+/// Whether a switch kept as a bit here is on.
+pub fn switched(s: &State, key: u32) -> bool {
+    flag(key).is_some_and(|bit| s[BITS] & bit != 0)
+}
 pub fn set_enabled(s: &mut State, key: u32, on: bool) -> bool {
     if let Some(mask) = texture_flag(key, s[UNIT]) {
         toggle(s, extra_bits(s[UNIT]), mask, on);
@@ -674,7 +678,7 @@ pub fn last(s: &State) -> bool {
 pub fn large(s: &State) -> bool {
     f32::from_bits(s[SIZE]) >= 1.5
         || f32::from_bits(s[POINT + 3]) >= 1.5
-        || s[BITS] & 32 != 0 && s[FLAGS] & VERT != 0
+        || s[BITS] & 32 != 0 && (s[FLAGS] & VERT != 0 || glsl::sizes_points(s))
         || s[DISTANCE..DISTANCE + 3] != [1f32.to_bits(), 0, 0]
 }
 
@@ -699,7 +703,7 @@ pub fn primitive(s: &mut State, mode: u32) {
                 s[POINT] = (s[RECT + 2] as f32).to_bits();
                 s[POINT + 1] = (s[RECT + 3] as f32).to_bits();
                 s[POINT + 2] = s[SIZE];
-                if flags & 32 != 0 && s[FLAGS] & VERT != 0 {
+                if flags & 32 != 0 && (s[FLAGS] & VERT != 0 || glsl::sizes_points(s)) {
                     s[PIPE + 7] |= 16;
                 }
                 if s[DISTANCE..DISTANCE + 3] != [1f32.to_bits(), 0, 0] && s[FLAGS] & VERT == 0 {
