@@ -1062,11 +1062,15 @@ test('pages of a frame on the disk are held for their reader, brought back, thou
     assert.equal(h.holdPages(0x40000000, 0x20000, true), true);
     frames.pin = pin;
     assert.ok(asked > 32, `${asked} asks: a pin a page, and one again`);
-    frames.evictNow(0x40000000, 0x20000);
+    const written = pageFile.out.size;
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 0, 'held, none goes');
     frames.settle();
+    assert.equal(pageFile.out.size, written);
     assert.deepEqual([0, 1].map(k=>h.readPhysical(0x40000000 + k * 0x10000,
         1)[0]), [0x50, 0x51]);
     assert.equal(h.holdPages(0x40000000, 0x20000, false), true);
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 2, 'let go of, both may');
+    frames.settle();
 });
 
 // A frame with no page (on the disk, or its contents let go of) looks as one at home; its home

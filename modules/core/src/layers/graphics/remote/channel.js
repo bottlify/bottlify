@@ -974,11 +974,12 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 const number = ++serial;
                 writer.u32(number);
                 recordEnded();
-                if (into && grants?.offer(into.address, into.length))
+                flush();
+                // Once it is sent: the pages are closed while the worker plays what comes before.
+                if (into && !failure && grants?.offer(into.address, into.length))
                 {
                     offeredFor = number;
                 }
-                flush();
                 return answerTo(number, name, arrived);
             }
             recordEnded();
