@@ -34,6 +34,7 @@ function instance(run){
     }
     // Only a host capability crosses here. Rust selects and installs the case tables.
     const upper = String.fromCharCode(numbers.CASE_PROBE).toUpperCase().charCodeAt(0);
+    // cold: the caller unpacks this object once at wasm instance setup.
     return { kernel, numbers: Object.freeze(numbers), upper };
 }
 
@@ -178,6 +179,7 @@ export function openFileTree(run, { word, slots }){
         return kernel.tree(word, slots, local, ticket, op, arg, ms, msHigh, size, sizeHigh,
             a, ah, units, ready, b, bh, more, present, out, high, capacity, room);
     };
+    // cold: one object per worker attachment, reused for all tree calls until disposal.
     return {
         numbers, local, bytes, call,
         dispose(){

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { rustModule } from '../../../../system/rust-module.js';
 import { TESSELLATOR_32, TESSELLATOR_64 } from './tessellator.bytes.js';
 
@@ -77,7 +78,8 @@ export function createTessellator(run, onUnsupported){
     let released = false;
     return {
         word, bytes,
-        counts: new Uint32Array(run.memory.buffer, at + kernel.counts_offset(), 2),
+        counts: new Uint32Array(bufferReaching(run.memory, at + bytes),
+            at + kernel.counts_offset(), 2),
         count: query.proxy,
         tessellate: emit.proxy,
         release(){

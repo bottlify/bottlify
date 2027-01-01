@@ -136,6 +136,7 @@ export function openGlContexts(run, report){
     kernel.attach = (id, width, height, double, depth)=>
         root && count(id) && count(width) && count(height) && count(double) && count(depth)
             ? raw.attach(root, id, width, height, double, depth) : -1;
+    // cold: one context owner per engine thread, created at setup and kept until close().
     return {
         kernel,
         bytes,
