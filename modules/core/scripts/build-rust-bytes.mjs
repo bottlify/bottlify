@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { withSharedMemoryImport } from '../../cork/src/wasm/shared-import.js';
 import { sectionsOf } from '../../cork/src/runtime/module-bytes.js';
 import { isMain } from '../../../tools/lib/common.mjs';
+import { cellarFile, cellarNumbers } from '../../../tools/lib/cellar-numbers.mjs';
 import { narrowModule, rustCompiler, wideModule } from '../../../tools/lib/rust-wasm.mjs';
 import { sourcesOfRoot } from '../../../tools/lib/wasm-atomics.mjs';
 
@@ -93,6 +94,12 @@ const rows = (name, bytes)=>['', `export const ${name} = new Uint8Array([`,
 
 /** The text of a part's bytes. @param {Part} part */
 export function buildPart(part){
+    const { problems } = cellarNumbers(readFileSync(new URL(part.source, SRC), 'utf8'),
+        cellarFile);
+    if (problems.length > 0)
+    {
+        throw new Error(`build-rust-bytes: ${part.source}: ${problems.join('; ')}`);
+    }
     rustCompiler('build-rust-bytes');
     const dir = mkdtempSync(join(tmpdir(), 'rust-bytes-'));
     try

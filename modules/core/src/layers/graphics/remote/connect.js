@@ -702,12 +702,12 @@ export function connectGraphicsWorker(options){
     const ending = new Map();
     /** Ends the reading of each root's answers by turns. @type {WeakMap<object, () => void>} */
     const unheard = new WeakMap();
-    /** The rooms of the roots' walks.
-     * @type {Map<object, ReturnType<typeof import('./ring-walk.js').walkRooms>>} */
+    /** The walks of Direct3D 8's and 9's rings, and each root's rooms of them.
+     * @typedef {ReturnType<typeof import('./ring-walk.js').ringWalks>} RingWalks */
+    /** @type {RingWalks | null} */
+    let walks = null;
+    /** @type {Map<object, ReturnType<RingWalks['root']>>} */
     const walked = new Map();
-    /** Of the root made last that has one, which stays in the reports as it ends.
-     * @type {(() => string) | null} */
-    let walkTold = null;
     /** @param {ReturnType<typeof createSender>} sender */
     const finish = async sender=>{
         // cold: once a root, as it ends.
@@ -938,12 +938,8 @@ export function connectGraphicsWorker(options){
             }
             // Where the walk of a Direct3D 8 or 9 ring works, for as long as the root records.
             const rooms = lending && (api === 'd3d8' || api === 'd3d9')
-                ? apiCode.get('direct3d').walkRooms(run) : null;
-            if (rooms)
-            {
-                walked.set(sender, rooms);
-                walkTold = rooms.told;
-            }
+                ? (walks ??= apiCode.get('direct3d').ringWalks(run)).root() : null;
+            rooms && walked.set(sender, rooms);
             const letGo = ()=>void ending.set(sender, end(sender));
             switch (api)
             {
@@ -1016,7 +1012,7 @@ export function connectGraphicsWorker(options){
             }
             const { calls, promiseCalls } = link.link.figures();
             return { roots, frames: presentation.frames(), dropped, waits,
-                ringWalk: walkTold?.() ?? 'none: no Direct3D 8 or 9 root has lent its memory',
+                ringWalk: walks?.told() ?? 'none: no Direct3D 8 or 9 root has lent its memory',
                 link: { calls, promiseCalls },
                 handoff: handoff.frames === 0 ? null : {
                     frames: handoff.frames,

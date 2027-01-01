@@ -63,7 +63,7 @@ import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-import { ROOM, walkRooms } from './ring-walk.js';
+import { ROOM, ringWalks } from './ring-walk.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
@@ -310,7 +310,7 @@ async function rig(version, way, caps = {}){
         free: memory.free,
     };
     /** Where the walk in Rust works: told of each room, `walks` false for a ring played whole. */
-    const rooms = walks && memory.over ? walkRooms(memory.over.run) : null;
+    const rooms = walks && memory.over ? ringWalks(memory.over.run).root() : null;
     /** @type {Int32Array[]} */
     const walked = [];
     const walkRoom = rooms ? (/** @type {number} */ words)=>{
@@ -557,7 +557,8 @@ function plain(value, depth = 0){
     const out = {};
     for (const key of Object.keys(value).sort())
     {
-        if (typeof value[key] !== 'function')
+        // A declaration's number is its place among all of this process.
+        if (typeof value[key] !== 'function' && !(key === 'id' && 'reportedFvf' in value))
         {
             out[key] = key === 'label' && typeof value[key] === 'string'
                 ? value[key].replace(SHADER_NUMBERS, '$1:#/#/#')
@@ -5104,10 +5105,57 @@ const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
                 { words: record(slot('Buffer.Rename'), [named(one), spare.at]), objects: [one] },
                 from(two), byVertex, byVertex, from(one), byVertex], `${label} another storage`);
         }
+        // And between two draws from it, bound once: the second reads the new one.
+        const third = { at: 0 };
+        await run.call(`AddStorage again ${label}`, ()=>{
+            third.at = two.AddStorage();
+            return third.at;
+        });
+        if (third.at !== 0)
+        {
+            write(two, third.at, 0, 12);
+            await play([from(two), byVertex, byVertex, byVertex,
+                { words: record(slot('Buffer.Rename'), [named(two), third.at]), objects: [two] },
+                byVertex, byVertex], `${label} another storage, bound once`);
+        }
         // One written only under a lock, locked between two runs.
         await play([from(vertices), byVertex, byVertex], `${label} still`);
         await filled(vertices);
         await play([from(two), byVertex, from(vertices), byVertex], `${label} still, written`);
+        // Found unchanged among draws that are not asked about, and written at once after.
+        write(one, one.base, 0, 90);
+        await play([from(one), ...Array.from({ length: 24 }, (_, k)=>({
+            words: record(slot('DrawPrimitive'), [4, 3 * k, 1]) })), from(vertices), byVertex,
+        byVertex], `${label} unchanged`);
+        await filled(vertices);
+        await play([from(one), byVertex, from(vertices), byVertex], `${label} written at once`);
+        // A layout first met where draws are not asked about, which reads a second stream.
+        if (nine)
+        {
+            /** @type {{ declaration?: any }} */
+            const layout = {};
+            await run.call(`CreateVertexDeclaration ${label}`, ()=>device.CreateVertexDeclaration([
+                { Stream: 0, Offset: 0, Type: D3DDECLTYPE.FLOAT3, Method: 0,
+                    Usage: D3DDECLUSAGE.POSITION, UsageIndex: 0 },
+                { Stream: 0, Offset: 12, Type: D3DDECLTYPE.D3DCOLOR, Method: 0,
+                    Usage: D3DDECLUSAGE.COLOR, UsageIndex: 0 },
+                { Stream: 1, Offset: 16, Type: D3DDECLTYPE.FLOAT2, Method: 0,
+                    Usage: D3DDECLUSAGE.TEXCOORD, UsageIndex: 0 },
+            ], layout), [layout]);
+            write(one, one.base, 0, 90);
+            write(two, two.base, 0, 90);
+            const draw = (/** @type {number} */ k)=>({ words: record(slot('DrawPrimitive'),
+                [4, 3 * k, 1]) });
+            await play([from(vertices), byVertex, from(one),
+                ...Array.from({ length: 24 }, (_, k)=>draw(k)),
+                { words: record(slot('SetVertexDeclaration'), [NAMED_AT - 32]),
+                    objects: [layout.declaration] },
+                { words: record(slot('SetStreamSource'), [1, named(two), 0, STRIDE]),
+                    objects: [two] },
+                draw(25), from(vertices), draw(0), draw(1),
+                { words: record(slot('SetStreamSource'), [1, 0, 0, 0]), objects: [null] },
+                { words: record(slot('SetFVF'), [FVF_LIT]) }], `${label} a layout of two streams`);
+        }
         // Drawn from while it is locked, written since.
         /** @type {{ pBits?: number }} */
         const locked = {};

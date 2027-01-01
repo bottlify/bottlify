@@ -162,7 +162,10 @@ the width costs the 32-bit road anything, the number is shown before the step la
    2.10), 3.01 -> 1.84 (still: 3.01 2.95 3.05, 1.84 1.90 1.82) and no different where each draw is of
    bytes just written (appended, eight pairs
    with the order swapped, 240 frames: medians 4.78 and 4.68, the pairs' differences -0.30 to 0.20). In a
-   game it is not measured yet.
+   game it changed nothing at first (69335180c, Call of Duty 4 and Crysis): a program that writes some of
+   its buffers and not others had 7 draws of 77,000 passed over, as the walk ceased to know the others
+   where it ceased to ask about the first. Since then 42 of a hundred are in such a program
+   (`ring-walk.itest.js`); the games are not measured again yet.
 3. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
    goes, and the work of making it.
 4. **The range as a record, storages by the worker's place.** The most of the draws, so the main
@@ -171,7 +174,7 @@ the width costs the 32-bit road anything, the number is shown before the step la
    is read. A write outside a lock, and one under NOOVERWRITE over what a waiting draw reads, are
    found by the pages written, as now, and that buffer goes back to being lent.
 5. **The worker reads the guest's ring itself.** A call that crosses says after which place of the
-   ring it comes. The second writing goes.
+   ring it comes. The second writing goes. [Below](#the-last-step-the-worker-reads-the-ring).
 
 **Beside these, the device's lock** (read in the code, not tried). A routine that finds the lock held by
 the engine leaves for the host and waits for the whole play: 19,533 times in 400 s of Crysis, about 1 ms
@@ -179,6 +182,62 @@ each, against 432 for a full ring. If the walk leaves much of it, the ring is pl
 0.2 ms with the lock let go of between, at the end of a record in `take` (`seam/shadow.js`).
 `DRAWS_PENDING` then stays raised to the last piece, or the guest writes under a draw not played; each
 piece settles what was unlocked and is held first; and the end is the one seen as the play began.
+
+## The last step: the worker reads the ring
+
+Status: plan, no code, 2027-01-01. By reading alone: no number here was measured but where it says so.
+
+Why: in a fight of Call of Duty 4 graphics is 16.2 % of the engine's thread (69335180c, 25 s, one run),
+spread over a dozen functions of 70 to 250 ms. Most of them are the second playing and what it is fed.
+
+**What the worker reads by itself**
+
+| what | where it lies | what has to be made |
+| --- | --- | --- |
+| the records, up to the last one whole | the ring, as the routines write it | its own place, `READ`, a word of the block that the guest sees |
+| the object of a pointer | a table by pointer in the run's memory, written where an object is published and let go of | the table, in Rust: the next piece, read by the walk first |
+| the bytes of a buffer | its storage, in place | a record of each Unlock: the storage, the range, the flags |
+| which calls of the host come between | the ring of calls there is | each says the place of the guest's ring it comes after |
+
+A texture's levels, targets read back, state blocks and every call with an answer stay with the host.
+
+**How bytes written again are known of before they are read**
+
+| the program | today | then |
+| --- | --- | --- |
+| DISCARD | moves to a storage the host let go of | the same, let go of once `READ` is past its last draw; none free, the lock is the host's and waits |
+| NOOVERWRITE | the host lends at the draw | nothing to do: it promised. A breach is looked for, below |
+| a lock with neither, over what is not read | the host claims: a copy of what was lent | the same copy, made of the range not read, and the record pointed at it; the program does not wait for the worker |
+| a write with no lock, or a promise broken | found by the page's stamp at the next draw | by stamps and ranges together, below |
+
+**The weak place.** A page's stamp says it was written since somebody last looked, and only a look moves
+the clock (Cellar's `stamps.js`). So it says nothing of before or after a record unless the routine that
+writes the record moves the clock, an atomic addition that has every page stamped anew at its next write.
+And a page is 4 KiB: a program that appends writes beside what a draw not read yet needs, and breaks no
+promise. So a page newer than a record is no breach by itself. It is one where no Unlock after the record
+and no lock held now covers those bytes. Two things are to be measured before any code: what moving the
+clock costs at each Unlock, and how many buffers of Call of Duty 4, Crysis and Warcraft 3 break the rule.
+
+**What the gate holds.** A way of its own in `replay-contract.itest.js`: the seeded programs of both
+versions and widths through the device that draws itself, through today's ring and through the worker that
+reads, everything the GPU is asked compared. The worker is stopped at any record, and the program goes on
+writing past it - by each row above, and by breaking each. Sabotages: a storage let go of a record too
+soon, an object's pointer given to another while a record names the first, a host call played before its
+place, the clock not moved, a range one byte short.
+
+**Where it stops**
+
+- A breach found: the draw is a loss, said and counted, and that buffer is lent for the rest of the run.
+- A pointer that is in no table, or a record that is not whole: the worker reads no further, and the
+  engine plays the root from `READ` on as today. So the playing there stays until the games have run with
+  none of it, and goes with the JavaScript renderer, not before.
+- The ring full: the program waits for `READ`, not for a playing. That wait is counted beside the lock's.
+- The step is given up if the buffers that go back to being lent carry most of the draws in either game.
+
+**In what order.** The table by pointer, with the walk its first reader, and the records' lengths checked
+by the walk: no JavaScript goes over each record then. `READ` and the records of Unlock, while the engine
+still sends all, so that both are compared in a game. The worker reading, and the engine sending only what
+crosses. Each can be the last.
 
 ## How the graphics thread waits
 

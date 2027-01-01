@@ -21,30 +21,32 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 /// Where a space's words lie, as Cellar tells them (`Frames.tell`), each the number of a word.
-const TABLE: u32 = 1;
+const TABLE: u32 = 1; // Cellar: rust/src/space.rs TABLE
 /// The words of an entry of the table: 1, or 2.
-const ENTRY: u32 = 2;
-const COUNT: u32 = 3;
-const DIRECTORY: u32 = 4;
+const ENTRY: u32 = 2; // Cellar: rust/src/space.rs ENTRY
+const COUNT: u32 = 3; // Cellar: rust/src/space.rs COUNT
+const DIRECTORY: u32 = 4; // Cellar: rust/src/space.rs DIRECTORY
 /// Before what Cellar tells, which grows with it (`word-stores.js`): the word the pages' flags
 /// begin at, and the low half of the entry frame 0 has while no one's.
 const FLAGS: u32 = 2;
 const NO_ONES: u32 = 1;
 
 /// An entry's flags: a page of it is closed, the next frame lies elsewhere, and out or trimmed.
-const CHECK: i32 = 1;
-const SEAM: i32 = 2;
-const AWAY: i32 = 8 | 16;
+const CHECK: i32 = 1; // Cellar: src/frame-table.js FRAME_CHECK
+const SEAM: i32 = 2; // Cellar: src/frame-table.js FRAME_SEAM
+const OUT: i32 = 8; // Cellar: src/frame-table.js FRAME_OUT
+const TRIMMED: i32 = 16; // Cellar: src/frame-table.js FRAME_TRIMMED
+const AWAY: i32 = OUT | TRIMMED;
 /// A page's flags a store does not go by: closed, code there, a watch to mark.
 const ASKED: u8 = 1 | 2 | 4;
 /// A frame's state: a file's or another source's, written since, its program's own.
-const SOURCE: i32 = 64;
-const DIRTY: i32 = 128;
-const OWN: i32 = 256;
+const SOURCE: i32 = 64; // Cellar: src/frame-words.js SOURCE
+const DIRTY: i32 = 128; // Cellar: src/frame-words.js DIRTY
+const OWN: i32 = 256; // Cellar: src/frames.js OWN
 /// Frames in a chunk of states, and the words of a state and of a page of the memory.
-const CHUNK_SHIFT: u32 = 12;
-const FRAME_WORDS: u32 = 4;
-const PAGE_WORDS: u32 = 16384;
+const CHUNK_SHIFT: u32 = 12; // Cellar: rust/src/space.rs CHUNK_SHIFT
+const FRAME_WORDS: u32 = 4; // Cellar: rust/src/space.rs FRAME_WORDS
+const PAGE_WORDS: u32 = 16384; // Cellar: rust/src/space.rs PAGE_WORDS
 
 #[inline(always)]
 fn place(word: u32) -> usize {
