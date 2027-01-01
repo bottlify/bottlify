@@ -33,6 +33,18 @@ const NEED_BOX: i32 = 3;
 const NEED_OUTPUT: i32 = 4;
 const NEED_TABLE: i32 = 5;
 const NEED_SOURCE: i32 = 6;
+const WAIT_READBACK: i32 = 7;
+const WAIT_READER: i32 = 8;
+const WAIT_MAP: i32 = 9;
+const NEED_RESOLVE: i32 = 10;
+const NEED_MIPS: i32 = 11;
+const NO_CLEAR: i32 = 12;
+const NEED_IMAGE: i32 = 16;
+const STALE: i32 = -4;
+const STILL_DRAWING: i32 = 0x887a_000au32 as i32;
+const BAD_CALL: i32 = 0x887a_0001u32 as i32;
+const NO_DISCARD: i32 = 0x887c_0004u32 as i32;
+const FAIL: i32 = 0x8000_4005u32 as i32;
 
 const BUFFER: u32 = 1;
 const LINE: u32 = 2;
@@ -243,7 +255,7 @@ unsafe fn move_bytes(dst: usize, src: usize, n: u32) {
     copy_nonoverlapping(src as *const u8, dst as *mut u8, n as usize);
 }
 
-const VERSION: u32 = 0x5231_0001;
+const VERSION: u32 = 0x5231_0002;
 const TAG: usize = 0;
 const CAP: usize = 1;
 const API: usize = 2;
@@ -255,7 +267,9 @@ const POOL: usize = 7;
 const LAST: usize = 8;
 const CHILDREN: usize = 9;
 const HELD: usize = 10;
-const HEADER: usize = HELD + 9 * 3 + 1;
+const TICKET: usize = HELD + 9 * 3;
+const USED: usize = TICKET + 1;
+const HEADER: usize = USED + 2;
 
 // Both kinds share the same slots. A view's first and count are faces even for cube arrays.
 const ID: usize = 0;
@@ -274,11 +288,37 @@ const FIRST: usize = 12;
 const COUNT: usize = 13;
 const ELEMENT: usize = 14;
 const DESC: usize = 15;
-const WORDS: usize = DESC + 11 + 1;
+const REVISION: usize = DESC + 11;
+const ACTIVE: usize = REVISION + 1;
+const PENDING: usize = ACTIVE + 1;
+const DESTINATION: usize = PENDING + 1;
+const MIN_LOD: usize = DESTINATION + 1;
+const HIDDEN: usize = MIN_LOD + 1;
+const COUNTER_STATE: usize = HIDDEN + 1;
+const SHARE: usize = COUNTER_STATE + 1;
+const HOLDER: usize = SHARE + 1;
+const KEY_LO: usize = HOLDER + 1;
+const KEY_HI: usize = KEY_LO + 1;
+const WORDS: usize = KEY_HI + 2;
+
+// Maps and readers share a dense tail. Unmap can hand its row to a reader in place.
+const OWNER: usize = 0;
+const INDEX: usize = 1;
+const MODE: usize = 2;
+const OFFSET: usize = 3;
+const LENGTH: usize = 4;
+const TOKEN: usize = 5;
+const LEASE: usize = 7;
+const READ: u32 = 1;
+const DISCARD: u32 = 4;
+const NO_OVERWRITE: u32 = 5;
+const DC: u32 = 6;
+const READER: u32 = 7;
+const DEFERRED: u32 = 8;
 
 #[no_mangle]
 pub extern "C" fn room_bytes(slots: u32) -> u32 {
-    let size = (HEADER as u64 + slots as u64 * WORDS as u64) * 4;
+    let size = (HEADER as u64 + slots as u64 * (WORDS + LEASE) as u64) * 4;
     if slots == 0 || size > i32::MAX as u64 { 0 } else { size as u32 }
 }
 
@@ -308,9 +348,12 @@ unsafe fn head(word: u32) -> usize {
     }
     let n = room_bytes(get(h, CAP));
     let pool = get(h, POOL);
-    if n == 0 || pool == 0 || !fits(p, n) || !fits(arena(h), pool)
+    if n == 0 || pool == 0 || !matches!(get(h, API), 10 | 11) || get(h, OPTIONS) & !31 != 0
+        || !matches!(get(h, LEVEL), 0xa000 | LEVEL_10_1 | LEVEL_11)
+        || !fits(p, n) || !fits(arena(h), pool)
         || overlaps(p, n, arena(h), pool) || get(h, CHILDREN) > get(h, CAP)
-        || get(h, LAST) > i32::MAX as u32 {
+        || get(h, LAST) > i32::MAX as u32 || get(h, USED) > get(h, CAP)
+        || get(h, TICKET) > i32::MAX as u32 {
         return 0;
     }
     h
@@ -371,7 +414,9 @@ unsafe fn resource(h: usize, id: u32) -> usize {
     let d = desc(p);
     let bytes = total(d);
     if bytes == 0 || get(p, SIZE) != bytes || bytes > get(h, POOL)
-        || get(p, BASE) > get(h, POOL) - bytes || get(p, CLASS) >= 9 {
+        || get(p, BASE) > get(h, POOL) - bytes || get(p, CLASS) >= 9
+        || get(p, ACTIVE) > get(h, USED) || get(p, PENDING) > get(h, TICKET)
+        || get(p, REVISION) == 0 || !valid(h, d, d.usage() == 1) {
         return 0;
     }
     p
@@ -673,6 +718,15 @@ unsafe fn available(h: usize, slots: NonZeroU32, base: u32, len: u32) -> i32 {
     if base > pool || len > pool - base {
         return INVALID;
     }
+    for i in 0..get(h, USED) {
+        let a = lease(h, i);
+        if a == 0 {
+            return STATE;
+        }
+        if overlaps(base as u64, len, get(a, OFFSET) as u64, get(a, LENGTH)) {
+            return INVALID;
+        }
+    }
     for i in 1..=slots.get().min(get(h, LAST)) {
         let s = slot(h, i, slots);
         let id = get(s, ID);
@@ -812,6 +866,7 @@ pub unsafe extern "C" fn create(word: u32, dim: u32, lo: u32, hi: u32, len: u32,
     set(p, BASE, base);
     set(p, SIZE, size);
     set(p, CLASS, d.class(h, count != 0));
+    set(p, REVISION, 1);
     account(h, p, true);
     publish(h, p, id, dim);
     0
@@ -929,10 +984,8 @@ unsafe fn texture_view(h: usize, p: usize, d: Desc, kind: u32, raw: usize) -> bo
     if !suits {
         return false;
     }
-    let requested = member(raw, 0, 0);
-    let f = if requested == 0 { d.format() } else { requested };
-    if typeless(f) || family(f) != family(d.format())
-        || (f != d.format() && !typeless(d.format())) {
+    let f = view_format(d.format(), member(raw, 0, 0), 0);
+    if f == 0 {
         return false;
     }
     let flagged = kind == DSV && eleven;
@@ -1019,6 +1072,9 @@ pub unsafe extern "C" fn view(word: u32, id: u32, kind: u32, lo: u32, hi: u32, l
     set(r, VIEWS, get(r, VIEWS) + 1);
     seal(r, WORDS);
     set(p, PARENT, id);
+    if kind == UAV {
+        set(p, REVISION, 1);
+    }
     publish(h, p, number, kind);
     0
 }
@@ -1032,6 +1088,7 @@ unsafe fn erase(h: usize, p: usize) {
 
 unsafe fn reachable(p: usize) -> bool {
     get(p, REFS) != 0 || get(p, PINS) != 0 || get(p, VIEWS) != 0
+        || get(p, ACTIVE) != 0 || get(p, PENDING) != 0
 }
 
 // A binding holds the object, a view holds its backing. Only a public 0 <-> 1 transition
@@ -1046,12 +1103,16 @@ unsafe fn change(h: usize, p: usize, field: usize, take: bool) -> i32 {
     }
     let parent = get(p, PARENT);
     let r = if parent != 0 { resource(h, parent) } else { resource(h, get(p, ID)) };
-    if r == 0 || (parent != 0 && get(r, VIEWS) == 0) {
+    if r == 0 || (parent != 0 && get(r, VIEWS) == 0)
+        || (get(r, ACTIVE) != 0 && !checked(h, r)) {
         return STATE;
     }
     let now = if take { old + 1 } else { old - 1 };
     if field == REFS && (now == 0 || old == 0) {
         let n = get(h, CHILDREN);
+        if now == 0 && n == 0 {
+            return STATE;
+        }
         set(h, CHILDREN, if take { n + 1 } else { n - 1 });
     }
     set(p, field, now);
@@ -1285,15 +1346,77 @@ unsafe fn empty(b: usize) -> bool {
     b != 0 && (get(b, 3) <= get(b, 0) || get(b, 4) <= get(b, 1) || get(b, 5) <= get(b, 2))
 }
 
+const UPDATE: u32 = 0;
+const MEASURE: u32 = 1;
+const EXPORT: u32 = 2;
+const DELIVER: u32 = 3;
+const PLAY: u32 = 4;
+const UPLOAD: u32 = 5;
+
+// Zero is a direct transfer, ALL needs a decoder or a separate GPU pass.
+unsafe fn image_format(h: usize, d: Desc, upload: bool) -> u32 {
+    if d.dim == BUFFER {
+        return 0;
+    }
+    let options = d.options(h);
+    let f = typed(d.format(), d.bind());
+    let kept = storage(d.format(), d.bind(), options);
+    if kept == 0 || d.samples() != 1 || (depth(kept) && texel_bytes(kept) != d.unit()) {
+        return ALL;
+    }
+    if conversion(f, options) {
+        return if compressed(f) { ALL } else { f };
+    }
+    if upload && matches!(f, 88 | 93) { 88 } else { 0 }
+}
+
+fn image_bytes(format: u32, bytes: u32) -> u32 {
+    match format {
+        0 | 88 => bytes,
+        6..=8 => bytes / 12 * 16,
+        65 => bytes * 4,
+        _ => bytes * 2,
+    }
+}
+
+unsafe fn upload_row(to: usize, from: usize, bytes: u32, format: u32) {
+    let n = bytes as usize;
+    if format == 88 {
+        for i in 0..n / 4 {
+            set(to, i, get(from, i) | 0xff00_0000);
+        }
+    } else if format == 65 {
+        for i in 0..n {
+            set(to, i, (*((from + i) as *const u8) as u32) << 24);
+        }
+    } else if (6..=8).contains(&format) {
+        for i in 0..n / 12 {
+            move_bytes(to + i * 16, from + i * 12, 12);
+            set(to, i * 4 + 3, if format == 6 { 0x3f80_0000 } else { 1 });
+        }
+    } else {
+        let ty = channel_type(format);
+        for i in 0..n / 2 {
+            let bits = read_unaligned((from + i * 2) as *const u16);
+            set(to, i, shader_word(bits as u32, ty, 16));
+        }
+    }
+}
+
 // Keep a size query unsigned over the whole u32 range. Its errors map to zero.
-unsafe fn update_rows(word: u32, id: u32, index: u32, box_lo: u32, box_hi: u32, box_len: u32,
-    lo: u32, hi: u32, len: u32, pitch: u32, slice: u32, measure: bool) -> i64 {
+unsafe fn rows(word: u32, id: u32, index: u32, box_lo: u32, box_hi: u32, box_len: u32,
+    lo: u32, hi: u32, len: u32, pitch: u32, slice: u32, op: u32, number: u32) -> i64 {
     let h = head(word);
     if h == 0 {
         return STATE as i64;
     }
     let r = resource(h, id);
-    if r == 0 || desc(r).usage() != 0 {
+    if op == DELIVER && (r == 0 || number == 0 || get(r, PENDING) != number
+        || get(r, DESTINATION) != index) {
+        return STALE as i64;
+    }
+    if r == 0 || (op <= MEASURE && desc(r).usage() != 0)
+        || (op == PLAY && (get(h, API) != 11 || desc(r).dim != BUFFER)) {
         return ARG as i64;
     }
     let d = desc(r);
@@ -1301,14 +1424,14 @@ unsafe fn update_rows(word: u32, id: u32, index: u32, box_lo: u32, box_hi: u32, 
     let raw = address(box_lo, box_hi);
     let status = box_status(h, raw, box_len);
     if status != 0 {
-        return if measure { 0 } else { status as i64 };
+        return if op == MEASURE { 0 } else { status as i64 };
     }
     if !external(h, source, len) || overlaps(raw, box_len, source, len) {
         return INVALID as i64;
     }
     let b = raw as usize;
     if empty(b) {
-        return 0;
+        return if op == DELIVER { ARG as i64 } else { 0 };
     }
     let Some(levels) = chain(d, index) else { return ARG as i64 };
     let g = geometry(d, index, levels);
@@ -1316,18 +1439,61 @@ unsafe fn update_rows(word: u32, id: u32, index: u32, box_lo: u32, box_hi: u32, 
         return ARG as i64;
     }
     let into = g.boxed(b);
-    let need = needed(into.row, into.rows, into.depth, pitch, slice);
+    let export = op == EXPORT || op == UPLOAD;
+    let format = if op == UPLOAD { image_format(h, d, true) } else { 0 };
+    if format == ALL {
+        return UNSUPPORTED as i64;
+    }
+    let row = image_bytes(format, into.row);
+    let need = needed(row, into.rows, into.depth, pitch, slice);
     if need > u32::MAX as u64 {
         return INVALID as i64;
     }
-    if measure {
+    if op == MEASURE {
         return need as i64;
     }
-    if need > len as u64 {
-        return NEED_SOURCE as i64;
+    if export && ((into.rows > 1 && pitch < row)
+        || (into.depth > 1 && (slice as u64) < needed(row, into.rows, 1, pitch, 0))) {
+        return INVALID as i64;
     }
-    transfer(data(h, r) + into.offset as usize, g.row, g.plane, source as usize, pitch, slice,
+    if need > len as u64 {
+        return if export { NEED_OUTPUT as i64 } else { NEED_SOURCE as i64 };
+    }
+    let start = data(h, r) + into.offset as usize;
+    if export {
+        let status = busy(h, r, index, false);
+        if status != 0 {
+            return status as i64;
+        }
+        if format == 0 {
+            transfer(source as usize, pitch, slice, start, g.row, g.plane,
+                into.row, into.rows, into.depth);
+        } else {
+            for z in 0..into.depth {
+                for y in 0..into.rows {
+                    upload_row(source as usize + (z * slice + y * pitch) as usize,
+                        start + (z * g.plane + y * g.row) as usize, into.row, format);
+                }
+            }
+        }
+        return 0;
+    }
+    if op != DELIVER {
+        let status = changing(h, r, index);
+        if status != 0 {
+            return status as i64;
+        }
+    } else if get(r, REVISION) == u32::MAX || !checked(h, r) {
+        return STATE as i64;
+    }
+    transfer(start, g.row, g.plane, source as usize, pitch, slice,
         into.row, into.rows, into.depth);
+    changed(r);
+    if op == DELIVER {
+        set(r, PENDING, 0);
+        set(r, DESTINATION, 0);
+        retire(h, r);
+    }
     0
 }
 
@@ -1335,14 +1501,46 @@ unsafe fn update_rows(word: u32, id: u32, index: u32, box_lo: u32, box_hi: u32, 
 pub unsafe extern "C" fn update(word: u32, id: u32, index: u32,
     box_lo: u32, box_hi: u32, box_len: u32, lo: u32, hi: u32, len: u32,
     pitch: u32, slice: u32) -> i32 {
-    update_rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, false) as i32
+    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, UPDATE, 0) as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn update_bytes(word: u32, id: u32, index: u32,
     box_lo: u32, box_hi: u32, box_len: u32, pitch: u32, slice: u32) -> u32 {
-    update_rows(word, id, index, box_lo, box_hi, box_len, 0, 0, 0, pitch, slice, true)
+    rows(word, id, index, box_lo, box_hi, box_len, 0, 0, 0, pitch, slice, MEASURE, 0)
         .max(0) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn read_rows(word: u32, id: u32, index: u32,
+    box_lo: u32, box_hi: u32, box_len: u32, lo: u32, hi: u32, len: u32,
+    pitch: u32, slice: u32) -> i32 {
+    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, EXPORT, 0) as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn upload_rows(word: u32, id: u32, index: u32,
+    box_lo: u32, box_hi: u32, box_len: u32, lo: u32, hi: u32, len: u32,
+    pitch: u32, slice: u32) -> i32 {
+    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, UPLOAD, 0) as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn readback(word: u32, id: u32, index: u32,
+    box_lo: u32, box_hi: u32, box_len: u32, lo: u32, hi: u32, len: u32,
+    pitch: u32, slice: u32, number: u32) -> i32 {
+    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice,
+        DELIVER, number) as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn write_mapped(word: u32, id: u32, lo: u32, hi: u32, len: u32) -> i32 {
+    rows(word, id, 0, 0, 0, 0, lo, hi, len, 0, 0, PLAY, 0) as i32
+}
+
+unsafe fn copy_status(h: usize, dst: usize, to: u32, src: usize, from: u32) -> i32 {
+    let status = busy(h, src, from, false);
+    if status != 0 { status } else { changing(h, dst, to) }
 }
 
 unsafe fn copyable(h: usize, dst: usize, src: usize, whole: bool) -> bool {
@@ -1390,8 +1588,13 @@ pub unsafe extern "C" fn copy_resource(word: u32, destination: u32, source: u32)
         || first.row != other.row || first.rows != other.rows {
         return ARG;
     }
+    let status = copy_status(h, dst, ALL, src, ALL);
+    if status != 0 {
+        return status;
+    }
     // Equal top-level block counts need not give equal lengths at every lower mip.
     move_bytes(data(h, dst), data(h, src), get(dst, SIZE).min(get(src, SIZE)));
+    changed(dst);
     0
 }
 
@@ -1402,13 +1605,62 @@ unsafe fn whole_only(d: Desc) -> bool {
 #[no_mangle]
 pub unsafe extern "C" fn copy_region(word: u32, destination: u32, to: u32,
     x: u32, y: u32, z: u32, source: u32, from: u32, lo: u32, hi: u32, len: u32) -> i32 {
+    region_copy(word, destination, to, x, y, z, source, from, lo, hi, len, 0, 0, 0, 0, 0, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn copy_from_gpu(word: u32, destination: u32, to: u32,
+    x: u32, y: u32, z: u32, source: u32, from: u32, lo: u32, hi: u32, len: u32,
+    number: u32, version: u32, src_lo: u32, src_hi: u32, bytes: u32, pitch: u32,
+    slice: u32) -> i32 {
+    if number == 0 {
+        return STALE;
+    }
+    region_copy(word, destination, to, x, y, z, source, from, lo, hi, len, number, version,
+        address(src_lo, src_hi), bytes, pitch, slice)
+}
+
+// Convert only the clipped rows. The reply may have padding between rows and planes.
+unsafe fn from_image(dst: usize, stride: u32, plane: u32, src: usize, pitch: u32,
+    slice: u32, row: u32, rows: u32, depth: u32, format: u32) {
+    if format == 0 {
+        transfer(dst, stride, plane, src, pitch, slice, row, rows, depth);
+        return;
+    }
+    for z in 0..depth {
+        for y in 0..rows {
+            let to = dst + (z * plane + y * stride) as usize;
+            let from = src + (z * slice + y * pitch) as usize;
+            if format == 65 {
+                for x in 0..row as usize {
+                    *((to + x) as *mut u8) = *((from + x * 4 + 3) as *const u8);
+                }
+            } else if (6..=8).contains(&format) {
+                for x in 0..(row / 12) as usize {
+                    move_bytes(to + x * 12, from + x * 16, 12);
+                }
+            } else {
+                let ty = channel_type(format);
+                for x in 0..(row / 2) as usize {
+                    let bits = encoded(get(from, x), ty, 16, true);
+                    write_unaligned((to + x * 2) as *mut u16, bits as u16);
+                }
+            }
+        }
+    }
+}
+
+unsafe fn region_copy(word: u32, destination: u32, to: u32, x: u32, y: u32, z: u32,
+    source: u32, from: u32, lo: u32, hi: u32, len: u32, number: u32, version: u32,
+    image: u64, bytes: u32, pitch: u32, slice: u32) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
     }
     let dst = resource(h, destination);
     let src = resource(h, source);
-    if !copyable(h, dst, src, false) || (dst == src && from == to) {
+    let refresh = number != 0 && dst != 0 && dst == src && from == to;
+    if !refresh && (!copyable(h, dst, src, false) || (dst == src && from == to)) {
         return ARG;
     }
     let raw = address(lo, hi);
@@ -1417,7 +1669,19 @@ pub unsafe extern "C" fn copy_region(word: u32, destination: u32, to: u32,
         return status;
     }
     let b = raw as usize;
-    if empty(b) {
+    if number != 0 {
+        if get(dst, PENDING) != number || get(dst, DESTINATION) != to
+            || get(src, REVISION) != version {
+            return STALE;
+        }
+        if !external(h, image, bytes) || overlaps(raw, len, image, bytes) {
+            return INVALID;
+        }
+        if (src == dst && (!refresh || b != 0 || x != 0 || y != 0 || z != 0))
+            || desc(src).samples() != 1 || desc(dst).samples() != 1 || empty(b) {
+            return ARG;
+        }
+    } else if empty(b) {
         return 0;
     }
     let a = desc(dst);
@@ -1438,16 +1702,79 @@ pub unsafe extern "C" fn copy_region(word: u32, destination: u32, to: u32,
         origin.boxed(b)
     };
     let row = place.row.min(part.row);
+    if number != 0 {
+        let status = if refresh { 0 } else { busy(h, src, from, false) };
+        if status != 0 {
+            return status;
+        }
+        if !checked(h, dst) || get(dst, REVISION) == u32::MAX {
+            return STATE;
+        }
+        if row != 0 {
+            let format = image_format(h, d, false);
+            if format == ALL {
+                return UNSUPPORTED;
+            }
+            let full = image_bytes(format, origin.row);
+            if full == 0 {
+                return STATE;
+            }
+            if image == 0 {
+                return NEED_IMAGE;
+            }
+            // The delivery describes the source level, including its row and plane padding.
+            let stride = if pitch == 0 { full } else { pitch };
+            let plane = if slice == 0 { stride.saturating_mul(origin.rows) } else { slice };
+            let need = needed(full, origin.rows, origin.z, stride, plane);
+            let minimum = needed(full, origin.rows, 1, stride, 0);
+            if stride < full || need > u32::MAX as u64
+                || (origin.z > 1 && (plane as u64) < minimum) {
+                return INVALID;
+            }
+            if need > bytes as u64 {
+                return NEED_SOURCE;
+            }
+            let offset = part.offset - origin.at;
+            let Some(depth_pitch) = NonZeroU32::new(origin.plane) else { return STATE };
+            let Some(row_pitch) = NonZeroU32::new(origin.row) else { return STATE };
+            let inside = offset % depth_pitch;
+            let start = offset / depth_pitch * plane + inside / row_pitch * stride
+                + image_bytes(format, inside % row_pitch);
+            from_image(data(h, dst) + place.offset as usize, target.row, target.plane,
+                image as usize + start as usize, stride, plane, row,
+                place.rows.min(part.rows), place.depth.min(part.depth), format);
+            changed(dst);
+        }
+        set(dst, PENDING, 0);
+        set(dst, DESTINATION, 0);
+        retire(h, dst);
+        return 0;
+    }
     if row != 0 {
+        let status = copy_status(h, dst, to, src, from);
+        if status != 0 {
+            return status;
+        }
         transfer(data(h, dst) + place.offset as usize, target.row, target.plane,
             data(h, src) + part.offset as usize, origin.row, origin.plane,
             row, place.rows.min(part.rows), place.depth.min(part.depth));
+        changed(dst);
     }
     0
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn generate_mips(word: u32, id: u32) -> i32 {
+    mips(word, id, 0, 0, 0, false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gpu_mips(word: u32, id: u32, version: u32, lo: u32,
+    hi: u32, len: u32) -> i32 {
+    mips(word, id, version, address(lo, hi), len, true)
+}
+
+unsafe fn mips(word: u32, id: u32, version: u32, raw: u64, len: u32, gpu: bool) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
@@ -1464,7 +1791,17 @@ pub unsafe extern "C" fn generate_mips(word: u32, id: u32) -> i32 {
     if d.misc() & 1 == 0 {
         return ARG;
     }
-    if !matches!(d.format(), 27..=32 | 87 | 88 | 90..=93) {
+    if gpu {
+        if !external(h, raw, len) {
+            return INVALID;
+        }
+        if get(p, REVISION) != version {
+            return STALE;
+        }
+        if d.samples() != 1 || gpu_filter(storage(d.format(), d.bind(), d.options(h))) == 0 {
+            return UNSUPPORTED;
+        }
+    } else if !matches!(d.format(), 27..=32 | 87 | 88 | 90..=93) {
         return UNSUPPORTED;
     }
     let mip = get(v, MIP);
@@ -1477,7 +1814,31 @@ pub unsafe extern "C" fn generate_mips(word: u32, id: u32) -> i32 {
         || first >= d.slices() || count == 0 || count > d.slices() - first {
         return STATE;
     }
+    if levels == 1 {
+        return 0;
+    }
+    let status = changing(h, p, ALL);
+    if status != 0 {
+        return status;
+    }
     let base = data(h, p);
+    if gpu {
+        if raw == 0 {
+            return NEED_MIPS;
+        }
+        let start = prefix(d, mip + 1) as u32;
+        let bytes = prefix(d, mip + levels) as u32 - start;
+        if len < bytes * count {
+            return NEED_SOURCE;
+        }
+        let step = prefix(d, stride.get()) as u32;
+        for i in 0..count {
+            move_bytes(base + ((first + i) * step + start) as usize,
+                raw as usize + (i * bytes) as usize, bytes);
+        }
+        changed(p);
+        return 0;
+    }
     for slice in first..first + count {
         for level in mip + 1..mip + levels {
             let index = slice * stride.get() + level;
@@ -1500,6 +1861,1462 @@ pub unsafe extern "C" fn generate_mips(word: u32, id: u32) -> i32 {
                     }
                 }
             }
+        }
+    }
+    changed(p);
+    0
+}
+
+// There is no second registry for retired storage. A loan names its actual pool offset,
+// and the last loan at an old offset releases that backing.
+unsafe fn entry(h: usize, i: u32) -> usize {
+    h + 4 * (HEADER + get(h, CAP) as usize * WORDS + i as usize * LEASE)
+}
+
+unsafe fn lease(h: usize, i: u32) -> usize {
+    let a = entry(h, i);
+    if check(a, LEASE) != get(a, LEASE - 1) || !(READ..=DEFERRED).contains(&get(a, MODE))
+        || get(a, LENGTH) == 0 || get(a, LENGTH) > get(h, POOL)
+        || get(a, OFFSET) > get(h, POOL) - get(a, LENGTH) {
+        return 0;
+    }
+    a
+}
+
+unsafe fn find(h: usize, r: usize, index: u32, mode: u32) -> usize {
+    for i in 0..get(h, USED) {
+        let a = entry(h, i);
+        if get(a, OWNER) == get(r, ID) && get(a, INDEX) == index
+            && (get(a, MODE) == mode || (mode == 0 && get(a, MODE) <= DC)) {
+            return a;
+        }
+    }
+    0
+}
+
+// Validate every row over this resource before trusting a negative search result.
+unsafe fn checked(h: usize, r: usize) -> bool {
+    let mut count = 0;
+    for i in 0..get(h, USED) {
+        let a = lease(h, i);
+        if a == 0 {
+            return false;
+        }
+        if get(a, OWNER) == get(r, ID) {
+            let mode = get(a, MODE);
+            if get(a, LENGTH) != get(r, SIZE)
+                || (mode <= DC && get(a, OFFSET) != get(r, BASE))
+                || (mode == READER && (get(a, TOKEN) == 0 || get(a, TOKEN) > get(h, TICKET)))
+                || (mode != DEFERRED && chain(desc(r), get(a, INDEX)).is_none()) {
+                return false;
+            }
+            count += 1;
+        }
+    }
+    count == get(r, ACTIVE)
+}
+
+const ALL: u32 = u32::MAX;
+
+unsafe fn busy(h: usize, r: usize, index: u32, write: bool) -> i32 {
+    if get(r, PENDING) != 0 {
+        return WAIT_READBACK;
+    }
+    if get(r, ACTIVE) == 0 {
+        return 0;
+    }
+    if !checked(h, r) {
+        return STATE;
+    }
+    for i in 0..get(h, USED) {
+        let a = entry(h, i);
+        if get(a, OWNER) == get(r, ID) && get(a, OFFSET) == get(r, BASE)
+            && (index == ALL || get(a, INDEX) == index) {
+            if get(a, MODE) <= DC {
+                return WAIT_MAP;
+            }
+            if write && get(a, MODE) == READER {
+                return WAIT_READER;
+            }
+        }
+    }
+    0
+}
+
+unsafe fn changing(h: usize, r: usize, index: u32) -> i32 {
+    // Reserve room for the eventual Unmap of every active write.
+    if get(r, REVISION) >= u32::MAX - get(r, ACTIVE) {
+        return FULL;
+    }
+    busy(h, r, index, true)
+}
+
+unsafe fn changed(r: usize) {
+    set(r, REVISION, get(r, REVISION) + 1);
+    seal(r, WORDS);
+}
+
+unsafe fn add_lease(h: usize, r: usize, index: u32, mode: u32, base: u32) -> usize {
+    let n = get(h, USED);
+    let a = entry(h, n);
+    set(h, USED, n + 1);
+    set(r, ACTIVE, get(r, ACTIVE) + 1);
+    set(a, OWNER, get(r, ID));
+    set(a, INDEX, index);
+    set(a, MODE, mode);
+    set(a, OFFSET, base);
+    set(a, LENGTH, get(r, SIZE));
+    set(a, TOKEN, 0);
+    seal(a, LEASE);
+    a
+}
+
+unsafe fn retire(h: usize, r: usize) {
+    if reachable(r) {
+        seal(r, WORDS);
+    } else {
+        erase(h, r);
+    }
+    seal(h, HEADER);
+}
+
+unsafe fn remove_lease(h: usize, r: usize, a: usize) {
+    let last = get(h, USED) - 1;
+    let tail = entry(h, last);
+    if tail != a {
+        move_bytes(a, tail, (LEASE * 4) as u32);
+        seal(a, LEASE);
+    }
+    write_bytes(tail as *mut u8, 0, LEASE * 4);
+    set(h, USED, last);
+    set(r, ACTIVE, get(r, ACTIVE) - 1);
+    retire(h, r);
+}
+
+unsafe fn ticket(h: usize) -> u32 {
+    let number = get(h, TICKET) + 1;
+    set(h, TICKET, number);
+    number
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn revision(word: u32, id: u32) -> u32 {
+    let r = lookup(head(word), id);
+    if r == 0 { 0 } else { get(r, REVISION) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn priority(word: u32, id: u32) -> u32 {
+    let r = resource(head(word), id);
+    if r == 0 { 0 } else { get(r, PRIORITY) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn set_min_lod(word: u32, id: u32, value: f32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || get(h, API) != 11 {
+        return ARG;
+    }
+    set(r, MIN_LOD, value.to_bits());
+    seal(r, WORDS);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn min_lod(word: u32, id: u32) -> f32 {
+    let r = resource(head(word), id);
+    if r == 0 { 0.0 } else { f32::from_bits(get(r, MIN_LOD)) }
+}
+
+unsafe fn allowed(d: Desc, mode: u32) -> bool {
+    let read = d.cpu() & 0x20000 != 0;
+    let write = d.cpu() & 0x10000 != 0;
+    let dynamic = d.usage() == 2;
+    match mode {
+        READ => read,
+        2 => write && !dynamic,
+        3 => read && write,
+        DISCARD => dynamic,
+        NO_OVERWRITE => dynamic && d.dim == BUFFER,
+        _ => false,
+    }
+}
+
+const RECT: u32 = 1;
+const POINTER: u32 = core::mem::size_of::<usize>() as u32;
+
+#[no_mangle]
+pub extern "C" fn mapped_bytes(api: u32, dim: u32) -> u32 {
+    if !(BUFFER..=VOLUME).contains(&dim) {
+        return 0;
+    }
+    match api {
+        RECT => POINTER * 2,
+        10 => POINTER + 4 * dim.saturating_sub(LINE),
+        11 => POINTER + 8,
+        _ => 0,
+    }
+}
+
+unsafe fn pointer(out: usize, at: u64) {
+    set(out, 0, at as u32);
+    if POINTER == 8 {
+        set(out, 1, (at >> 32) as u32);
+    }
+}
+
+unsafe fn map_answer(api: u32, dim: u32, out: usize, at: u64, row: u32, plane: u32) {
+    if out == 0 {
+        return;
+    }
+    let next = out + POINTER as usize;
+    if api == RECT {
+        set(out, 0, row);
+        pointer(next, at);
+        return;
+    }
+    pointer(out, at);
+    if api == 11 || dim >= IMAGE {
+        set(next, 0, row);
+    }
+    if api == 11 || dim == VOLUME {
+        set(next, 1, plane);
+    }
+}
+
+unsafe fn map_error(api: u32, out: usize, hr: i32) -> i32 {
+    // ID3D11DeviceContext clears pData alone. D3D10 leaves the output untouched.
+    if api == 11 {
+        pointer(out, 0);
+    }
+    hr
+}
+
+unsafe fn spare(h: usize, base: u32, capacity: u32, size: u32) -> i32 {
+    let Some(slots) = NonZeroU32::new(get(h, CAP)) else { return STATE };
+    let status = available(h, slots, base, capacity);
+    if status != 0 { status } else if capacity < size { NEED_STORAGE } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn map(word: u32, id: u32, index: u32, mode: u32, flags: u32,
+    lo: u32, hi: u32, len: u32, base: u32, capacity: u32, face: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 {
+        return ARG;
+    }
+    let d = desc(r);
+    let api = if face == 0 { get(h, API) } else { face };
+    let raw = address(lo, hi);
+    if !external(h, raw, len) {
+        return INVALID;
+    }
+    if !matches!(api, RECT | 10 | 11) || (api == 11 && get(h, API) != 11)
+        || (raw == 0 && api != 10) {
+        return ARG;
+    }
+    if raw != 0 && len < mapped_bytes(api, d.dim) {
+        return NEED_OUTPUT;
+    }
+    if !checked(h, r) {
+        return STATE;
+    }
+    let out = raw as usize;
+    let access = if api == RECT {
+        if index != 0 || !matches!(d.dim, LINE | IMAGE) || d.levels() != 1 || d.slices() != 1 {
+            return ARG;
+        }
+        if mode & 4 == 0 { mode & 3 } else if mode & 1 == 0 { DISCARD } else { 0 }
+    } else {
+        mode
+    };
+    let Some(levels) = chain(d, index) else { return map_error(api, out, ARG) };
+    if !allowed(d, access) {
+        return map_error(api, out, ARG);
+    }
+    let rename = base != 0 || capacity != 0;
+    if rename {
+        if access != DISCARD {
+            return INVALID;
+        }
+        let status = spare(h, base, capacity, get(r, SIZE));
+        if status != 0 {
+            return status;
+        }
+    }
+    let mut previous = 0;
+    let mut reading = false;
+    let mut backing_held = false;
+    for i in 0..get(h, USED) {
+        let a = entry(h, i);
+        if get(a, OWNER) != id || get(a, OFFSET) != get(r, BASE) {
+            continue;
+        }
+        if get(a, MODE) == READER {
+            backing_held = true;
+            reading |= get(a, INDEX) == index;
+        } else if get(a, MODE) <= DC {
+            if rename || get(a, MODE) == DC {
+                return WAIT_MAP;
+            }
+            if get(a, INDEX) == index {
+                previous = a;
+            }
+        }
+    }
+    let waiting = get(r, PENDING) != 0;
+    if waiting || (reading && !rename) {
+        if api != RECT && flags & 0x100000 != 0 {
+            return map_error(api, out, STILL_DRAWING);
+        }
+        return if waiting { WAIT_READBACK } else { WAIT_READER };
+    }
+    if previous == 0 && get(h, USED) == get(h, CAP) {
+        return map_error(api, out, FULL);
+    }
+    if get(r, REVISION) >= u32::MAX - get(r, ACTIVE) && access != READ {
+        return map_error(api, out, FULL);
+    }
+    if rename {
+        // Preserve the other levels and unwritten bytes, as a tracked DISCARD does.
+        move_bytes(arena(h) as usize + base as usize, data(h, r), get(r, SIZE));
+        if backing_held {
+            account(h, r, true);
+        }
+        set(r, BASE, base);
+    }
+    if previous == 0 {
+        add_lease(h, r, index, access, get(r, BASE));
+    } else {
+        set(previous, MODE, access);
+        seal(previous, LEASE);
+    }
+    let g = geometry(d, index, levels);
+    map_answer(api, d.dim, out, data(h, r) as u64 + g.at as u64, g.row, g.plane);
+    seal(r, WORDS);
+    seal(h, HEADER);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mapped(word: u32, id: u32, index: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || chain(desc(r), index).is_none() {
+        return ARG;
+    }
+    if !checked(h, r) {
+        return STATE;
+    }
+    let a = find(h, r, index, 0);
+    if a == 0 { 0 } else { get(a, MODE) as i32 }
+}
+
+#[no_mangle]
+pub extern "C" fn span_bytes() -> u32 { 40 }
+
+// A write can be consumed synchronously, or passed to the ring with its own lifetime.
+// A read-only Unmap and a repeated Unmap never publish a span.
+unsafe fn publish_span(word: u32, id: u32, index: u32, lo: u32, hi: u32, len: u32,
+    lend: u32, operation: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || lend > 1 {
+        return ARG;
+    }
+    let raw = address(lo, hi);
+    if !external(h, raw, len) {
+        return INVALID;
+    }
+    if (lend != 0 || raw != 0) && len < span_bytes() {
+        return NEED_OUTPUT;
+    }
+    let d = desc(r);
+    let Some(levels) = chain(d, index) else {
+        return if operation == 0 { 0 } else { ARG };
+    };
+    if !checked(h, r) {
+        return STATE;
+    }
+    let mut a = find(h, r, index, 0);
+    let mode = if operation == READER {
+        let status = busy(h, r, index, false);
+        if status != 0 {
+            return status;
+        }
+        if get(h, USED) == get(h, CAP) {
+            return FULL;
+        }
+        0
+    } else {
+        if a == 0 || (get(a, MODE) == DC) != (operation == DC) {
+            return if operation == DC { BAD_CALL } else { 0 };
+        }
+        let m = get(a, MODE);
+        if m == READ {
+            remove_lease(h, r, a);
+            return 0;
+        }
+        if get(r, REVISION) == u32::MAX {
+            return FULL;
+        }
+        m
+    };
+    if lend != 0 && get(h, TICKET) == i32::MAX as u32 {
+        return FULL;
+    }
+    if operation == READER {
+        a = add_lease(h, r, index, READER, get(r, BASE));
+    } else {
+        changed(r);
+    }
+    let token = if lend != 0 { ticket(h) } else { 0 };
+    if raw != 0 {
+        let g = geometry(d, index, levels);
+        let at = data(h, r) as u64 + g.at as u64;
+        let out = raw as usize;
+        set(out, 0, at as u32);
+        set(out, 1, (at >> 32) as u32);
+        set(out, 2, g.plane * g.z);
+        set(out, 3, g.row);
+        set(out, 4, g.plane);
+        set(out, 5, mode);
+        set(out, 6, get(r, REVISION));
+        set(out, 7, token);
+        set(out, 8, id);
+        set(out, 9, index);
+    }
+    if token == 0 {
+        remove_lease(h, r, a);
+    } else {
+        set(a, MODE, READER);
+        set(a, TOKEN, token);
+        seal(a, LEASE);
+        seal(r, WORDS);
+        seal(h, HEADER);
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn unmap(word: u32, id: u32, index: u32, lo: u32, hi: u32, len: u32,
+    lend: u32) -> i32 {
+    publish_span(word, id, index, lo, hi, len, lend, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hold(word: u32, id: u32, index: u32, lo: u32, hi: u32, len: u32) -> i32 {
+    publish_span(word, id, index, lo, hi, len, 1, READER)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn done(word: u32, number: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    if number == 0 || number > get(h, TICKET) {
+        return STALE;
+    }
+    for i in 0..get(h, USED) {
+        let a = lease(h, i);
+        if a == 0 {
+            return STATE;
+        }
+        if get(a, MODE) != READER || get(a, TOKEN) != number {
+            continue;
+        }
+        let r = resource(h, get(a, OWNER));
+        if r == 0 || !checked(h, r) {
+            return STATE;
+        }
+        let base = get(a, OFFSET);
+        if base != get(r, BASE) {
+            let mut last = true;
+            for j in 0..get(h, USED) {
+                let b = entry(h, j);
+                if b != a && get(b, OFFSET) == base {
+                    last = false;
+                }
+            }
+            if last {
+                account(h, r, false);
+            }
+        }
+        remove_lease(h, r, a);
+        return 0;
+    }
+    STALE
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn open_dc(word: u32, id: u32, discard: u32,
+    lo: u32, hi: u32, len: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || discard > 1 {
+        return ARG;
+    }
+    let d = desc(r);
+    let flag = if get(h, API) == 11 { 0x200 } else { 0x20 };
+    if d.misc() & flag == 0 || d.levels() != 1 || d.slices() != 1 || d.samples() != 1
+        || !matches!(d.format(), 87 | 88 | 90..=93) {
+        return BAD_CALL;
+    }
+    let raw = address(lo, hi);
+    if !external(h, raw, len) {
+        return INVALID;
+    }
+    if len < mapped_bytes(RECT, d.dim) {
+        return NEED_OUTPUT;
+    }
+    let status = changing(h, r, 0);
+    if status != 0 {
+        return if status == WAIT_MAP { BAD_CALL } else { status };
+    }
+    if get(h, USED) == get(h, CAP) {
+        return FULL;
+    }
+    add_lease(h, r, 0, DC, get(r, BASE));
+    map_answer(RECT, d.dim, raw as usize, data(h, r) as u64, d.width() * 4, 0);
+    seal(r, WORDS);
+    seal(h, HEADER);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn close_dc(word: u32, id: u32, lo: u32, hi: u32, len: u32,
+    lend: u32) -> i32 {
+    publish_span(word, id, 0, lo, hi, len, lend, DC)
+}
+
+// Readback is ordered for the whole resource, even for a map of another mip.
+// The ticket owns the destination until delivery or explicit cancellation.
+#[no_mangle]
+pub unsafe extern "C" fn begin_readback(word: u32, id: u32, index: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || desc(r).usage() == 1 || chain(desc(r), index).is_none() {
+        return ARG;
+    }
+    let status = changing(h, r, ALL);
+    if status != 0 {
+        return status;
+    }
+    if get(h, TICKET) == i32::MAX as u32 {
+        return FULL;
+    }
+    set(r, PENDING, ticket(h));
+    set(r, DESTINATION, index);
+    seal(r, WORDS);
+    seal(h, HEADER);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pending(word: u32, id: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 { ARG } else { get(r, PENDING) as i32 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cancel_readback(word: u32, id: u32, number: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || number == 0 || get(r, PENDING) != number {
+        return STALE;
+    }
+    if !checked(h, r) {
+        return STATE;
+    }
+    set(r, PENDING, 0);
+    set(r, DESTINATION, 0);
+    retire(h, r);
+    0
+}
+
+// A deferred context owns a separate writable buffer. The list takes its own bounded
+// snapshot at Unmap. Replaying a list never consults this live context row.
+#[no_mangle]
+pub unsafe extern "C" fn map_deferred(word: u32, context: u32, id: u32, mode: u32,
+    lo: u32, hi: u32, len: u32, base: u32, capacity: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    let raw = address(lo, hi);
+    if r == 0 || get(h, API) != 11 || get(r, KIND) != BUFFER || context == 0 || raw == 0 {
+        return ARG;
+    }
+    if !external(h, raw, len) {
+        return INVALID;
+    }
+    if len < mapped_bytes(11, BUFFER) {
+        return NEED_OUTPUT;
+    }
+    if !checked(h, r) {
+        return STATE;
+    }
+    let out = raw as usize;
+    let size = get(r, SIZE);
+    let old = find(h, r, context, DEFERRED);
+    let offset = if mode == DISCARD {
+        let status = spare(h, base, capacity, size);
+        if status != 0 {
+            return status;
+        }
+        if old == 0 {
+            if get(h, USED) == get(h, CAP) {
+                return FULL;
+            }
+            add_lease(h, r, context, DEFERRED, base);
+            account(h, r, true);
+            seal(h, HEADER);
+            seal(r, WORDS);
+        } else {
+            set(old, OFFSET, base);
+            seal(old, LEASE);
+        }
+        write_bytes((arena(h) + base as u64) as *mut u8, 0, size as usize);
+        base
+    } else if mode == NO_OVERWRITE {
+        if old == 0 {
+            return map_error(11, out, NO_DISCARD);
+        }
+        if base != 0 || capacity != 0 {
+            return INVALID;
+        }
+        get(old, OFFSET)
+    } else {
+        return map_error(11, out, ARG);
+    };
+    map_answer(11, BUFFER, out, arena(h) + offset as u64, size, size);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn unmap_deferred(word: u32, context: u32, id: u32,
+    lo: u32, hi: u32, len: u32, release: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || get(h, API) != 11 || get(r, KIND) != BUFFER || context == 0 || release > 1 {
+        return ARG;
+    }
+    if !checked(h, r) {
+        return STATE;
+    }
+    let out = address(lo, hi);
+    if !external(h, out, len) {
+        return INVALID;
+    }
+    let a = find(h, r, context, DEFERRED);
+    if a == 0 {
+        return 0;
+    }
+    if release == 0 || out != 0 {
+        if len < get(r, SIZE) {
+            return NEED_OUTPUT;
+        }
+        move_bytes(out as usize, (arena(h) + get(a, OFFSET) as u64) as usize, get(r, SIZE));
+    }
+    if release != 0 {
+        account(h, r, false);
+        remove_lease(h, r, a);
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn check_quality(word: u32, f: u32, samples: u32,
+    lo: u32, hi: u32, len: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let out = address(lo, hi);
+    if out == 0 || (f != 0 && family(f) == 0) {
+        return ARG;
+    }
+    if !external(h, out, len) {
+        return INVALID;
+    }
+    if len < 4 {
+        return NEED_OUTPUT;
+    }
+    set(out as usize, 0, if f == 0 { 0 } else { quality_levels(f, samples) });
+    if samples == 0 || samples > 32 { FAIL } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn vertex_bytes(f: u32) -> u32 {
+    if matches!(f, 2..=4 | 6..=8 | 10..=14 | 16..=18 | 24 | 26 | 28 | 30..=32
+        | 34..=38 | 41..=43 | 49..=52 | 54 | 56..=59 | 61..=64 | 87) {
+        unit_bytes(f)
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn index_bytes(f: u32) -> u32 {
+    if matches!(f, 42 | 57) { unit_bytes(f) } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn view_format(f: u32, requested: u32, swap: u32) -> u32 {
+    let v = if requested == 0 { f } else { requested };
+    let pair = swap == 1 && ((matches!(f, 28 | 29) && matches!(v, 28 | 29))
+        || (matches!(f, 87 | 91) && matches!(v, 87 | 91))
+        || (matches!(f, 88 | 93) && matches!(v, 88 | 93)));
+    if family(f) == 0 || family(v) != family(f) || typeless(v)
+        || (v != f && !typeless(f) && !pair) {
+        return 0;
+    }
+    v
+}
+
+unsafe fn resolves_as(h: usize, d: Desc, f: u32) -> bool {
+    let kept = storage(d.format(), d.bind(), d.options(h));
+    let own = storage(f, 0, get(h, OPTIONS));
+    resolvable(own) != 0 && (own == kept || own == twin(d.format(), kept))
+}
+
+// The GPU supplies the resolved pixels. Neither a request nor a stale answer can copy
+// the CPU placeholder for a multisampled image into the destination.
+#[no_mangle]
+pub unsafe extern "C" fn resolve(word: u32, destination: u32, to: u32, source: u32,
+    from: u32, f: u32, dst_revision: u32, src_revision: u32, lo: u32, hi: u32, len: u32,
+    pitch: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let dst = resource(h, destination);
+    let src = resource(h, source);
+    if dst == 0 || src == 0 || get(dst, KIND) != IMAGE || get(src, KIND) != IMAGE {
+        return ARG;
+    }
+    let d = desc(dst);
+    let s = desc(src);
+    let Some(levels) = chain(d, to) else { return ARG };
+    let g = geometry(d, to, levels);
+    if d.samples() != 1 || s.samples() < 2 || d.usage() != 0 || chain(s, from).is_none()
+        || g.w != s.width() || g.h != s.height() || f == 0
+        || view_format(d.format(), f, 0) != f || view_format(s.format(), f, 0) != f {
+        return ARG;
+    }
+    if !resolves_as(h, d, f) || !resolves_as(h, s, f) {
+        return UNSUPPORTED;
+    }
+    if get(dst, REVISION) != dst_revision || get(src, REVISION) != src_revision {
+        return STALE;
+    }
+    let raw = address(lo, hi);
+    if !external(h, raw, len) {
+        return INVALID;
+    }
+    let status = copy_status(h, dst, to, src, from);
+    if status != 0 {
+        return status;
+    }
+    if raw == 0 {
+        return NEED_RESOLVE;
+    }
+    let row = if pitch == 0 { g.row } else { pitch };
+    let need = needed(g.row, g.rows, 1, row, 0);
+    if row < g.row || need > u32::MAX as u64 {
+        return INVALID;
+    }
+    if need > len as u64 {
+        return NEED_SOURCE;
+    }
+    transfer(data(h, dst) + g.at as usize, g.row, 0, raw as usize, row, 0, g.row, g.rows, 1);
+    changed(dst);
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn gpu_filter(code: u32) -> u32 {
+    resolvable(code)
+}
+
+#[no_mangle]
+pub extern "C" fn texel_bytes(code: u32) -> u32 {
+    if matches!(code, 2..=4 | 10..=14 | 16..=18 | 20 | 24..=26 | 28..=32 | 34..=38
+        | 40..=43 | 45 | 49..=52 | 54..=59 | 61..=64 | 67 | 87 | 91) {
+        unit_bytes(code)
+    } else {
+        0
+    }
+}
+
+// DXGI channel order is also the order of the packed bits, low first.
+const FLOAT: u32 = 1;
+const UNORM: u32 = 2;
+const SNORM: u32 = 3;
+const UINT: u32 = 4;
+const SINT: u32 = 5;
+
+fn channel_type(f: u32) -> u32 {
+    if matches!(f, 2 | 6 | 10 | 16 | 26 | 34 | 41 | 54) {
+        return FLOAT;
+    }
+    if matches!(f, 11 | 24 | 28 | 35 | 49 | 56 | 61 | 65 | 66 | 85..=87) {
+        return UNORM;
+    }
+    if matches!(f, 13 | 31 | 37 | 51 | 58 | 63) {
+        return SNORM;
+    }
+    if matches!(f, 3 | 7 | 12 | 17 | 25 | 30 | 36 | 42 | 50 | 57 | 62) {
+        return UINT;
+    }
+    if matches!(f, 4 | 8 | 14 | 18 | 32 | 38 | 43 | 52 | 59 | 64) { SINT } else { 0 }
+}
+
+fn channels(f: u32) -> u32 {
+    if matches!(f, 6..=8 | 26 | 85) {
+        return 3;
+    }
+    if matches!(f, 16..=18 | 34..=38 | 49..=52) {
+        return 2;
+    }
+    if matches!(f, 41..=43 | 54..=66) { 1 } else { 4 }
+}
+
+fn width(f: u32, i: u32) -> u32 {
+    if matches!(f, 24 | 25) {
+        return if i == 3 { 2 } else { 10 };
+    }
+    if f == 26 {
+        return 11 - (i == 2) as u32;
+    }
+    if f == 85 || f == 86 {
+        return if i == 3 { 1 } else { 5 + (f == 85 && i == 1) as u32 };
+    }
+    if f == 66 {
+        return 1;
+    }
+    if matches!(f, 2..=8 | 16..=18 | 41..=43) {
+        return 32;
+    }
+    if matches!(f, 10..=14 | 34..=38 | 54..=59) { 16 } else { 8 }
+}
+
+fn channel(f: u32, i: u32) -> u32 {
+    if f == 65 {
+        return 3;
+    }
+    if (85..=87).contains(&f) && i < 3 { 2 - i } else { i }
+}
+
+fn element_size(f: u32) -> u32 {
+    if f == 66 { 1 } else if matches!(f, 85 | 86) { 2 } else { unit_bytes(f) }
+}
+
+fn nearest_even(full: u32, shift: u32) -> u32 {
+    let high = full >> shift;
+    let rest = full & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    high + (rest > half || (rest == half && high & 1 != 0)) as u32
+}
+
+fn half_bits(bits: u32) -> u32 {
+    let sign = (bits >> 16) & 0x8000;
+    let exp = ((bits >> 23) & 255) as i32 - 112;
+    let mantissa = bits & 0x7f_ffff;
+    if exp >= 31 {
+        return if exp == 143 && mantissa != 0 { 0x7e00 } else { sign | 0x7c00 };
+    }
+    if exp < -10 {
+        return sign;
+    }
+    let drop = if exp <= 0 { 14 - exp } else { 13 };
+    let rounded = nearest_even(mantissa | 0x80_0000, drop as u32);
+    sign | ((((exp - 1).max(0) as u32) << 10) + rounded)
+}
+
+fn expand_half(bits: u32) -> u32 {
+    let sign = (bits & 0x8000) << 16;
+    let magnitude = bits & 0x7fff;
+    if magnitude >= 0x7c00 {
+        return if magnitude > 0x7c00 { 0x7fc0_0000 } else { sign | 0x7f80_0000 };
+    }
+    if magnitude < 1024 {
+        return sign | (magnitude as f32 * (1.0 / 16777216.0)).to_bits();
+    }
+    sign | ((magnitude + (112 << 10)) << 13)
+}
+
+fn encoded(bits: u32, ty: u32, n: u32, float: bool) -> u32 {
+    let top = u32::MAX >> (32 - n);
+    if !float {
+        return bits & top;
+    }
+    let value = f32::from_bits(bits);
+    if ty == FLOAT {
+        if n == 32 {
+            return if value.is_nan() { 0x7fc0_0000 } else { bits };
+        }
+        if n == 16 {
+            return half_bits(bits);
+        }
+        let infinity = 31 << (n - 5);
+        if value.is_nan() {
+            return infinity | 1;
+        }
+        if value <= 0.0 {
+            return 0;
+        }
+        return nearest_even(half_bits(bits), 15 - n).min(infinity);
+    }
+    if value.is_nan() {
+        return 0;
+    }
+    let x = if ty == UNORM {
+        (value as f64).max(0.0).min(1.0) * top as f64
+    } else {
+        (value as f64).max(-1.0).min(1.0) * (top >> 1) as f64
+    };
+    // Math.round chooses the higher integer on a tie, even for a negative input.
+    let whole = x as i32;
+    let rest = x - whole as f64;
+    (whole + (rest >= 0.5) as i32 - (rest < -0.5) as i32) as u32 & top
+}
+
+fn shader_word(bits: u32, ty: u32, n: u32) -> u32 {
+    if ty == FLOAT {
+        if n == 32 {
+            return bits;
+        }
+        return expand_half(if n == 16 { bits } else { bits << (15 - n) });
+    }
+    let top = u32::MAX >> (32 - n);
+    let signed = ((bits << (32 - n)) as i32) >> (32 - n);
+    if ty == UNORM {
+        return ((bits as f64 / top as f64) as f32).to_bits();
+    }
+    if ty == SNORM {
+        return ((signed as f64 / (top >> 1) as f64).max(-1.0) as f32).to_bits();
+    }
+    if ty == SINT { signed as u32 } else { bits }
+}
+
+unsafe fn element(out: usize, f: u32, ty: u32, values: usize, float: bool, texel: bool) {
+    if texel {
+        write_bytes(out as *mut u8, 0, 16);
+    }
+    let mut packed = 0u32;
+    let mut shift = 0;
+    let mut slot = 0;
+    for i in 0..channels(f) {
+        let c = channel(f, i) as usize;
+        let n = width(f, i);
+        let bits = encoded(get(values, c), ty, n, float);
+        if texel {
+            set(out, c, shader_word(bits, ty, n));
+        } else {
+            packed |= bits << shift;
+            shift += n;
+            if shift == 32 {
+                set(out, slot, packed);
+                slot += 1;
+                packed = 0;
+                shift = 0;
+            }
+        }
+    }
+    if shift == 16 {
+        write_unaligned(out as *mut u16, packed as u16);
+    } else if shift != 0 {
+        *(out as *mut u8) = packed as u8;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn clear_value(word: u32, f: u32, float: u32, texel: u32,
+    lo: u32, hi: u32, len: u32, out_lo: u32, out_hi: u32, bytes: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    if float > 1 || texel > 1 {
+        return ARG;
+    }
+    let values = address(lo, hi);
+    let out = address(out_lo, out_hi);
+    if !external(h, values, len) || !external(h, out, bytes) || overlaps(values, len, out, bytes) {
+        return INVALID;
+    }
+    if len < 16 {
+        return NEED_SOURCE;
+    }
+    let ty = channel_type(f);
+    if ty == 0 || (float != 0 && ty >= UINT) {
+        return NO_CLEAR;
+    }
+    if bytes < (if texel == 0 { element_size(f) } else { 16 }) {
+        return NEED_OUTPUT;
+    }
+    element(out as usize, f, ty, values as usize, float != 0, texel != 0);
+    0
+}
+
+unsafe fn fill_elements(at: usize, bytes: u32, f: u32, ty: u32, values: usize, float: bool) {
+    element(at, f, ty, values, float, false);
+    let mut used = element_size(f);
+    while used < bytes {
+        let n = used.min(bytes - used);
+        move_bytes(at + used as usize, at, n);
+        used += n;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn clear_uav(word: u32, id: u32, float: u32,
+    lo: u32, hi: u32, len: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let v = lookup(h, id);
+    if v == 0 || get(v, KIND) != UAV || float > 1 {
+        return ARG;
+    }
+    let r = resource(h, get(v, PARENT));
+    if r == 0 {
+        return STATE;
+    }
+    let raw = address(lo, hi);
+    if !external(h, raw, len) {
+        return INVALID;
+    }
+    if len < 16 {
+        return NEED_SOURCE;
+    }
+    let d = desc(r);
+    let words = d.dim == BUFFER && (get(v, DESC) == 0 || get(v, DESC + 4) & 1 != 0);
+    let f = if words { 42 } else { get(v, DESC) };
+    let ty = channel_type(f);
+    if ty == 0 || (float != 0 && ty >= UINT) {
+        return NO_CLEAR;
+    }
+    let status = changing(h, r, ALL);
+    if status != 0 {
+        return status;
+    }
+    let first = get(v, FIRST);
+    let count = get(v, COUNT);
+    let base = data(h, r);
+    if d.dim == BUFFER {
+        let stride = get(v, ELEMENT);
+        let Some(size) = NonZeroU32::new(element_size(f)) else { return STATE };
+        if stride == 0 || count == 0 || first >= d.width() / stride
+            || count > d.width() / stride - first || stride % size != 0 {
+            return STATE;
+        }
+        fill_elements(base + (first * stride) as usize, count * stride, f, ty,
+            raw as usize, float != 0);
+    } else {
+        let mip = get(v, MIP);
+        let Some(levels) = chain(d, mip) else { return STATE };
+        let g = geometry(d, mip, levels);
+        let limit = if d.dim == VOLUME { g.z } else { d.slices() };
+        if mip >= levels.get() || first >= limit || count == 0 || count > limit - first
+            || g.unit != element_size(f) || g.block != 1 {
+            return STATE;
+        }
+        let step = if d.dim == VOLUME { g.plane } else { prefix(d, levels.get()) as u32 };
+        for i in first..first + count {
+            fill_elements(base + (g.at + i * step) as usize, g.plane, f, ty,
+                raw as usize, float != 0);
+        }
+    }
+    changed(r);
+    0
+}
+
+// An initial count belongs to its view. A dispatch can make the GPU count newer
+// without writing a single byte of the structured resource.
+const INITIAL_COUNT: u32 = 1;
+const GPU_COUNT: u32 = 2;
+const NEED_COUNT: i32 = 13;
+
+#[no_mangle]
+pub unsafe extern "C" fn counter(word: u32, id: u32, op: u32, value: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let v = lookup(h, id);
+    if v == 0 || get(v, KIND) != UAV || op > GPU_COUNT {
+        return ARG;
+    }
+    if op == 0 {
+        return get(v, COUNTER_STATE) as i32;
+    }
+    if op == INITIAL_COUNT && value == ALL {
+        return 0;
+    }
+    if get(v, REVISION) == u32::MAX {
+        return FULL;
+    }
+    if op == INITIAL_COUNT {
+        set(v, HIDDEN, value);
+    }
+    set(v, COUNTER_STATE, op);
+    changed(v);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hidden_count(word: u32, id: u32) -> u32 {
+    let v = lookup(head(word), id);
+    if v == 0 || get(v, KIND) != UAV { 0 } else { get(v, HIDDEN) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn copy_count(word: u32, id: u32, offset: u32, view_id: u32,
+    version: u32, lo: u32, hi: u32, len: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let dst = resource(h, id);
+    let v = lookup(h, view_id);
+    if dst == 0 || get(dst, KIND) != BUFFER || desc(dst).usage() == 1
+        || offset >= get(dst, SIZE)
+        || v == 0 || get(v, KIND) != UAV || get(v, DESC + 1) != 1
+        || get(v, DESC + 4) & 6 == 0 {
+        return ARG;
+    }
+    // The staging readback returns the requested bytes. A GPU copy needs a whole word.
+    let room = (get(dst, SIZE) - offset).min(4);
+    if desc(dst).usage() != 3 && (offset & 3 != 0 || room != 4) {
+        return ARG;
+    }
+    let raw = address(lo, hi);
+    if !external(h, raw, len) {
+        return INVALID;
+    }
+    if get(v, REVISION) != version {
+        return STALE;
+    }
+    let status = changing(h, dst, 0);
+    if status != 0 {
+        return status;
+    }
+    let at = data(h, dst) + offset as usize;
+    if get(v, COUNTER_STATE) == GPU_COUNT {
+        if raw == 0 {
+            return NEED_COUNT;
+        }
+        if len < room {
+            return NEED_SOURCE;
+        }
+        move_bytes(at, raw as usize, room);
+    } else {
+        move_bytes(at, v + HIDDEN * 4, room);
+    }
+    changed(dst);
+    0
+}
+
+// The process registry supplies the stable key. Only the creating owner changes the
+// mutex. Other devices use their numbers at that owner and pin its resource.
+const NEED_SHARE: i32 = 14;
+const WAIT_KEY: i32 = 15;
+const TIMEOUT: i32 = 0x102;
+const ABANDONED: i32 = 0x80;
+
+unsafe fn share_flags(h: usize, r: usize) -> u32 {
+    let d = desc(r);
+    if d.dim == BUFFER {
+        return 0;
+    }
+    let raw = d.misc();
+    if get(h, API) == 11 {
+        raw & 0x902
+    } else {
+        (raw & 2) | ((raw & 16) << 4)
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn attach_share(word: u32, id: u32, key: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || key == 0 || share_flags(h, r) == 0 {
+        return ARG;
+    }
+    if get(r, SHARE) != 0 {
+        return if get(r, SHARE) == key { 0 } else { BAD_CALL };
+    }
+    let Some(slots) = NonZeroU32::new(get(h, CAP)) else { return STATE };
+    for i in 1..=slots.get().min(get(h, LAST)) {
+        let p = slot(h, i, slots);
+        if get(p, ID) != 0 && lookup(h, get(p, ID)) != p {
+            return STATE;
+        }
+        if get(p, SHARE) == key {
+            return BAD_CALL;
+        }
+    }
+    set(r, SHARE, key);
+    seal(r, WORDS);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn share_key(word: u32, id: u32, nt: u32,
+    lo: u32, hi: u32, len: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || nt > 1 {
+        return ARG;
+    }
+    let flags = share_flags(h, r);
+    if (flags & 0x800 != 0) != (nt != 0) {
+        return ARG;
+    }
+    let out = address(lo, hi);
+    if !external(h, out, len) {
+        return INVALID;
+    }
+    if len < POINTER {
+        return NEED_OUTPUT;
+    }
+    if flags != 0 && get(r, SHARE) == 0 {
+        return NEED_SHARE;
+    }
+    pointer(out as usize, get(r, SHARE) as u64);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sync_key(word: u32, id: u32, device: u32, op: u32,
+    lo: u32, hi: u32, milliseconds: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 || device == 0 || device == ALL || !(1..=3).contains(&op) {
+        return ARG;
+    }
+    if share_flags(h, r) & 0x100 == 0 {
+        return BAD_CALL;
+    }
+    if get(r, SHARE) == 0 {
+        return NEED_SHARE;
+    }
+    let holder = get(r, HOLDER);
+    if op == 1 {
+        if holder == ALL {
+            return ABANDONED;
+        }
+        if holder == device {
+            return BAD_CALL;
+        }
+        if holder != 0 || get(r, KEY_LO) != lo || get(r, KEY_HI) != hi {
+            return if milliseconds == 0 { TIMEOUT } else { WAIT_KEY };
+        }
+        set(r, HOLDER, device);
+    } else if holder != device {
+        return BAD_CALL;
+    } else if op == 2 {
+        set(r, KEY_LO, lo);
+        set(r, KEY_HI, hi);
+        set(r, HOLDER, 0);
+    } else {
+        set(r, HOLDER, ALL);
+    }
+    seal(r, WORDS);
+    0
+}
+
+// CheckFormatSupport uses the device's texture capabilities, before any per-resource
+// volume or shared-storage substitutions.
+#[no_mangle]
+pub unsafe extern "C" fn check_format(word: u32, f: u32, tier: u32, rg11: u32,
+    lo: u32, hi: u32, len: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let raw = address(lo, hi);
+    if raw == 0 || tier > 2 || rg11 > 1 {
+        return ARG;
+    }
+    if !external(h, raw, len) {
+        return INVALID;
+    }
+    if len < 4 {
+        return NEED_OUTPUT;
+    }
+    let level = get(h, LEVEL);
+    if family(f) == 0 || (f >= 94 && level < LEVEL_11) {
+        set(raw as usize, 0, 0);
+        return FAIL;
+    }
+    let flags = (get(h, OPTIONS) & BC) | if tier == 0 { FLOAT_FOR_16 } else { 0 };
+    let code = storage(f, if depth(f) { DSV } else { 0 }, flags);
+    let comparison = matches!(f, 21 | 41 | 46 | 56);
+    let is_depth = depth(f) || (code == 0 && comparison);
+    let block = compressed(f);
+    let mut support = 0x20000 | (!block && !depth(f)) as u32
+        | 2 * (vertex_bytes(f) != 0) as u32 | 4 * (index_bytes(f) != 0) as u32;
+    if code != 0 || is_depth {
+        support |= 0x10a0 | 0x10 * (!block) as u32 | 0x40 * (!block && !is_depth) as u32;
+    }
+    if code != 0 && !is_depth && !typeless(f) {
+        let converted = conversion(f, flags);
+        let sixteen = converted && matches!(f, 11 | 13 | 35 | 37 | 56 | 58);
+        let filter = sixteen || (!matches!(code, 2 | 16 | 41) && channel_type(code) < UINT);
+        support |= 0x100 | 0x200 * filter as u32;
+        if allows(f, RTV) && (!converted || f == 65 || sixteen)
+            && renderable(code, tier, rg11) != 0 {
+            let blend = filter && (channel_type(f) != SNORM || level >= LEVEL_10_1);
+            support |= 0x4000 | 0x8000 * blend as u32;
+        }
+        if !converted && gpu_filter(code) != 0 {
+            support |= 0x2000;
+        }
+    }
+    if matches!(f, 10 | 24 | 28 | 29 | 87 | 89 | 91) {
+        support |= 0x80000;
+    }
+    if depth(f) {
+        support |= 0x10000;
+    }
+    if comparison {
+        support |= 0x400;
+    }
+    if quality_levels(f, 4) != 0 {
+        support |= if is_depth { 0x200000 } else { 0x640000 };
+    }
+    set(raw as usize, 0, support);
+    0
+}
+
+// Split watched writes into the tail of a row, whole rows of one plane and a last
+// partial row. The same walk sizes the complete record before publishing any part.
+#[no_mangle]
+pub unsafe extern "C" fn write_spans(word: u32, id: u32, index: u32,
+    lo: u32, hi: u32, len: u32, count: u32, out_lo: u32, out_hi: u32, bytes: u32) -> i32 {
+    let h = head(word);
+    if h == 0 {
+        return STATE;
+    }
+    let r = resource(h, id);
+    if r == 0 {
+        return ARG;
+    }
+    let d = desc(r);
+    let Some(levels) = chain(d, index) else { return ARG };
+    let raw = address(lo, hi);
+    let out = address(out_lo, out_hi);
+    if !external(h, raw, len) || !external(h, out, bytes) || overlaps(raw, len, out, bytes)
+        || count > u32::MAX / 8 {
+        return INVALID;
+    }
+    if len < count * 8 {
+        return NEED_TABLE;
+    }
+    if !checked(h, r) {
+        return STATE;
+    }
+    let a = find(h, r, index, 0);
+    if a == 0 || get(a, MODE) == READ {
+        return ARG;
+    }
+    let g = geometry(d, index, levels);
+    let Some(plane) = NonZeroU32::new(g.plane) else { return STATE };
+    let Some(pitch) = NonZeroU32::new(g.row) else { return STATE };
+    let Some(unit) = NonZeroU32::new(g.unit) else { return STATE };
+    let base = data(h, r) as u64 + g.at as u64;
+    for pass in 0..2 {
+        let mut previous = 0;
+        let mut n = 0u32;
+        for i in 0..count {
+            let at = raw as usize + i as usize * 8;
+            let mut start = get(at, 0);
+            let end = get(at, 1);
+            if pass == 0 && (start < previous || start >= end || end > g.plane * g.z
+                || start % unit != 0 || end % unit != 0) {
+                return INVALID;
+            }
+            previous = end;
+            while start < end {
+                let z = start / plane;
+                let row = start % plane / pitch;
+                let x = start % pitch;
+                let whole = if x == 0 { (g.rows - row).min((end - start) / pitch) } else { 0 };
+                let take = if whole == 0 { (end - start).min(g.row - x) } else { whole * g.row };
+                if pass != 0 {
+                    let p = out as usize + 4 + n as usize * span_bytes() as usize;
+                    let address = base + start as u64;
+                    set(p, 0, address as u32);
+                    set(p, 1, (address >> 32) as u32);
+                    set(p, 2, take);
+                    set(p, 3, g.row);
+                    set(p, 4, x / unit * g.block);
+                    set(p, 5, row * g.block);
+                    set(p, 6, z);
+                    let right = if whole == 0 { x + take } else { g.row };
+                    set(p, 7, (right / unit * g.block).min(g.w));
+                    set(p, 8, ((row + whole.max(1)) * g.block).min(g.h));
+                    set(p, 9, z + 1);
+                }
+                n += 1;
+                start += take;
+            }
+        }
+        if pass == 0 {
+            if n > (u32::MAX - 4) / span_bytes() {
+                return INVALID;
+            }
+            if bytes < 4 + n * span_bytes() {
+                return NEED_OUTPUT;
+            }
+        } else {
+            set(out as usize, 0, n);
         }
     }
     0
