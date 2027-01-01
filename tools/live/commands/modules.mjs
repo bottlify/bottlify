@@ -21,7 +21,7 @@
  */
 
 import { describeCodeRoom, describeModuleFlow, describeRegionPace, describeRounds,
-    describeTinyFloats }
+    describeTinyFloats, describeX87 }
     from '../../lib/run-report.mjs';
 
 /** Every process's executors as each answered last: `ageMs` ago, null for its own thread's. */
@@ -55,6 +55,7 @@ export const linesOf = processes=>processes.flatMap(({ id, image, executors })=>
             `    ${describeModuleFlow(cork)}`,
             `    ${describeCodeRoom(cork)}`, `    ${describeRounds(cork)}`,
             `    ${describeTinyFloats(cork)}`,
+            `    ${describeX87(cork)}`,
             ...describeRegionPace(cork).map(line=>`    ${line}`)]))]);
 
 /** @param {string[]} args */

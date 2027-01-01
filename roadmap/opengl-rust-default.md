@@ -27,7 +27,7 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
   such a draw has a pass of its own (`glsl_kept.rs`). What WebGPU refuses a whole frame for is not
   bound, a loss: one part of a buffer or an image through two bindings, an image the same draw
   samples or draws into. A texture is made one a shader may store into by the first draw that does.
-- The module grew from 761 to 1398 KB. A program of two short shaders compiles
+- The module grew from 761 to 1404 KB. A program of two short shaders compiles
   and links in 0.17 ms, one of skinning and four lights in 0.41; the JavaScript takes 0.23 and 0.60
   (medians of 299, three runs, Node 24, this cloud's machine).
 

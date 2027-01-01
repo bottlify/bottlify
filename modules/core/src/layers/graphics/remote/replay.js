@@ -30,6 +30,7 @@ import {
 import {
     SENT, WRITTEN_SPANS, pageMarksOf, sentFrom, writtenSpans,
 } from '../webgpu/internal/changed.js';
+import { bufferRules } from '../seam/buffer-rules.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
@@ -3254,7 +3255,7 @@ export function createRecording(options){
                 {
                     sendMade();
                 }
-                name === 'Present' && depth === 0 && sendQuiet();
+                name === 'Present' && depth === 0 && (bufferRules.presented(), sendQuiet());
                 return result;
             }
             finally
@@ -3750,6 +3751,7 @@ export function createRecording(options){
             {
                 return true;
             }
+            bufferRules.on && bufferRules.drew(buffer, from, to, guest, watchWrites);
             const sent = sentTo(buffer);
             if (!sent)
             {
@@ -3802,7 +3804,8 @@ export function createRecording(options){
         },
         // The bytes of it from one on that a draw of this run may read with none to send.
         sentFrom(buffer, at){
-            if (runNow === 0 || typeof buffer?.base !== 'number' || checking() !== null)
+            if (runNow === 0 || typeof buffer?.base !== 'number' || checking() !== null
+                || bufferRules.on)
             {
                 return null;
             }

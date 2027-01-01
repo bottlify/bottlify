@@ -21,13 +21,13 @@ export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, 
     TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14 });
 
 /** What the core says of a draw: otherwise than asked, lost, or that it cannot and stops. */
-export const SAID = Object.freeze({ DIVERGED: 0, LOST: 1, CANNOT: 2 });
+export const SAID = Object.freeze({ DIVERGED: 0, LOST: 1, CANNOT: 2, LACKS: 3 });
 
 /** What the GPU can do, a bit each, as `begin` takes them. @type {readonly string[]} */
 const FEATURES = ['dual-source-blending', 'clip-distances', 'float32-blendable',
     'texture-compression-bc', 'depth32float-stencil8', 'texture-formats-tier1',
     'rg11b10ufloat-renderable', 'float32-filterable'];
-const UNCLIPS = 8, FLOORS = 9, KEEPS = 10;
+const UNCLIPS = 8, FLOORS = 9, KEEPS = 10, COUNTED = 11;
 /** @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
  *     back: number }} Box */
 /** Whether there is a box, and its words. @param {Box | null} box */
@@ -40,13 +40,14 @@ const WHERE = 9;
  * @param {WebAssembly.Module} module @param {any} device  a GPUDevice
  * @param {{ say: (detail: string, what: number) => void, show?: (texture: any) => void,
  *     guest?: import('../d3d10/render.js').GuestStorage, unclips?: boolean,
- *     floors?: boolean, keeps?: boolean, submitting?: () => void,
+ *     floors?: boolean, keeps?: boolean, counted?: boolean, submitting?: () => void,
  *     answered?: () => void }} host  `guest`: where what a program maps lies; `floors`: a viewport
  *     begins at a whole pixel past the edge, as at feature level 11; `keeps`: what is bound is kept
- *     by that alone; `submitting`, `answered`: told before a submit, and after the GPU's answer
+ *     by that alone; `counted`: what the core has not is said and left out (`census.mjs`);
+ *     `submitting`, `answered`: told before a submit, and after the GPU's answer
  */
 export function createDrawing(module, device, { say, show, guest, unclips = false,
-    floors = false, keeps = false, submitting, answered: hears })
+    floors = false, keeps = false, counted = false, submitting, answered: hears })
 {
     const player = createPlayer(device, show);
     const table = { ...player.table, run(/** @type {number} */ at, /** @type {number} */ count){
@@ -151,7 +152,8 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         wake();
     } });
     core.begin(FEATURES.reduce((bits, name, at)=>bits | Number(device.features.has(name)) << at,
-        Number(unclips) << UNCLIPS | Number(floors) << FLOORS | Number(keeps) << KEEPS),
+        Number(unclips) << UNCLIPS | Number(floors) << FLOORS | Number(keeps) << KEEPS
+            | Number(counted) << COUNTED),
     device.limits.maxSampledTexturesPerShaderStage ?? 16);
 
     /** Bytes where the core is to read them, and those words of it.

@@ -23,10 +23,10 @@ import { testRun } from '../../../system/byte-run.fixture.js';
 import { placeWords, runWords, wordsAt } from '../../../system/placed-words.js';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
-import { schedKernelOf } from './sched-kernel.js';
 import { HANDLE_CHANGE } from './handles.js';
 import { SyncKind, WaitResult, createSyncObjects } from './sync.js';
-import { EVENT_WORD, MUTEX_WORD, SEMAPHORE_WORD, createSyncWords } from './sync-words.js';
+import { EVENT_WORD, MUTEX_WORD, SEMAPHORE_WORD, KEEPS, createSyncWords, pinWords }
+    from './sync-words.js';
 import { createEventWords, createMutexWords, createSemaphoreWords }
     from './sync-words.before.fixture.js';
 
@@ -127,18 +127,20 @@ parentPort.on('message', step=>{
 const RAM = placeWords(testRun, 0x100, 'ram');
 /** As the kernel's `placeTables` has them: the events', the mutexes' and the semaphores' words. */
 const pin = (/** @type {any} */ table)=>{
-    const count = (SEMAPHORES - EVENTS) / 4 + SLOTS * 2;
-    const placed = placeWords(testRun, 10 + count * 2, 'owned');
-    const tables = placed.at / 4;
-    const at = (RAM.at + EVENTS) / 4;
-    wordsAt(placed).fill(0).set([0, at, EVENTS, tables + 10, count, (SEMAPHORES - EVENTS) / 4,
-        tables + 10 + count]);
+    /** @type {number[]} */
+    const rows = [];
+    const placed = pinWords(testRun, { pin(kind, where){
+        rows.push(where.row);
+        table.pin(kind, where);
+    } }, 0, [{ from: EVENTS, at: (RAM.at + EVENTS) / 4,
+        count: (SEMAPHORES - EVENTS) / 4 + SLOTS * 2,
+        kinds: [[SyncKind.EVENT, SLOTS], [SyncKind.SEMAPHORE, SLOTS]] },
+    { from: MUTEXES, at: (RAM.at + MUTEXES) / 4, count: SLOTS,
+        kinds: [[SyncKind.MUTEX, SLOTS]] }]);
     const reach = runWords(testRun);
-    table.pin({ from: EVENTS, at, places: tables + 10, count, tables,
-        kernel: schedKernelOf(testRun.memory), read: (/** @type {number} */ index)=>
-            reach(index)[index] >>> 0 });
-    /** How many words the list of the host's has. */
-    return { listed: ()=>wordsAt(placed)[7], give: ()=>testRun.give(placed.at) };
+    /** How many words the lists of the host's have. */
+    return { listed: ()=>rows.reduce((sum, row)=>sum + reach(row)[row + KEEPS], 0),
+        give: ()=>testRun.give(placed.at) };
 };
 
 /** @param {number} seed */
@@ -204,6 +206,9 @@ async function run(seed, which, guests, buffer){
     const threadById = (/** @type {number} */ id)=>threads.find(one=>one.id === id) ?? null;
     const table = which === 'before' ? before(memory, threadById)
         : createSyncWords(memory, threadById);
+    /** Whether the host has its word. @param {any} object */
+    const kept = object=>(object.wordAt > 0 ? /** @type {any} */ (table).keeps(object)
+        : object.hostKeeps);
     /** @type {((thread: any) => void) | null} */
     let stopWaiting = null;
     const scheduler = {
@@ -305,13 +310,18 @@ async function run(seed, which, guests, buffer){
             // Its mutexes the host saw it take are abandoned now; those in
             // their words, when the host next reads them.
             const thread = pick(free);
-            thread.state = 'dead';
-            threads[threads.indexOf(thread)] = birth(guests.indexOf(thread.guest));
-            const seen = next() < 0.5;
+            // One whose mutex the host has is never unseen: the reference would wait for it for
+            // good, where an owner that is gone has abandoned it.
+            const holds = objects.some((/** @type {any} */ object)=>
+                object.kind === SyncKind.MUTEX && kept(object) && object.owner === thread);
+            const seen = next() < 0.5 || holds;
             if (seen)
             {
+                // While it still has its id, as `exitThread` does.
                 sync.abandonMutexesOwnedBy(thread);
             }
+            thread.state = 'dead';
+            threads[threads.indexOf(thread)] = birth(guests.indexOf(thread.guest));
             trace.push(`${thread.name} died${seen ? ', seen' : ''}`);
         }
         else if (roll < 0.48)
@@ -367,15 +377,16 @@ async function run(seed, which, guests, buffer){
             }
         }
     }
+    // A mutex the host has said nothing of its owner before.
     trace.push(`words ${Array.from(words.subarray(EVENTS >>> 2, (SEMAPHORES >>> 2) + SLOTS * 2))
-        .map(one=>one.toString(16)).join(' ')}`);
+        .map((one, k)=>(k >= (MUTEXES - EVENTS) / 4 && k < (SEMAPHORES - EVENTS) / 4
+            && (one & MUTEX_WORD.HOST) !== 0 ? MUTEX_WORD.HOST : one).toString(16)).join(' ')}`);
     for (const object of objects)
     {
         trace.push(`${object.name}: ${JSON.stringify({ signalled: object.signalled,
             owner: object.owner?.name, recursion: object.recursion, abandoned: object.abandoned,
             count: object.count, waiters: object.waiters?.list().map((/** @type {any} */ one)=>one.name),
-            word: object.word, hostKeeps: object.stateAt > 0
-                ? /** @type {any} */ (table).keeps(object) : object.hostKeeps })}`);
+            word: object.word, hostKeeps: kept(object) })}`);
     }
     return trace;
 }
@@ -447,3 +458,89 @@ test('an object closed while the host has its word leaves the list of them, howe
         }
         own.give();
     });
+
+test('a mutex\'s word says who has it while the host keeps it, and goes back to the guest but where'
+    + ' it was abandoned or has no room for its owner', ()=>{
+    const words = new Uint32Array(wordsAt(RAM).buffer, RAM.at, RAM.count).fill(0);
+    const at = (/** @type {number} */ address)=>address >>> 2;
+    /** @type {any[]} */
+    const threads = [{ id: 0x2c, name: 'a' }, { id: 0x30, name: 'b' }];
+    const table = createSyncWords({
+        readU32: address=>words[at(address)],
+        writeU32: (address, value)=>void (words[at(address)] = value),
+        compareExchangeU32: (address, was, value)=>
+            Atomics.compareExchange(words, at(address), was, value),
+    }, id=>threads.find(thread=>thread.id === id) ?? null);
+    const own = pin(table);
+    table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
+    const sync = createSyncObjects({ run: testRun, words: table,
+        scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    const [a, b] = threads;
+    const mutex = /** @type {any} */ (sync.createMutex({}));
+    const word = ()=>words[at(mutex.word)];
+    const { HOST, LOCAL, ABANDONED, RECURSION } = MUTEX_WORD;
+    const { owner, recursion } = mutex;
+    assert.deepEqual([owner, recursion, word()], [null, 0, HOST], 'read, the host has it');
+    table.settle();
+    assert.equal(word(), 0, 'free, the guest\'s');
+    sync.poll(mutex, a);
+    sync.poll(mutex, a);
+    assert.equal(word(), (0x2c << 8 | 2) >>> 0, 'taken twice, and the guest\'s as the call ends');
+    assert.deepEqual([mutex.owner, mutex.recursion], [a, 2]);
+    assert.equal(word(), (0x2c << 8 | HOST | 2) >>> 0, 'looked at, the host\'s, and the same');
+    mutex.recursion = RECURSION + 1;
+    assert.equal(word(), (LOCAL << 8 | HOST) >>> 0, 'more often than it has room for');
+    table.settle();
+    assert.deepEqual([word(), mutex.owner, mutex.recursion],
+        [(LOCAL << 8 | HOST) >>> 0, a, RECURSION + 1], 'kept, and known');
+    sync.releaseMutex(mutex, a);
+    assert.equal(word(), (0x2c << 8 | RECURSION) >>> 0, 'and in its word again');
+    sync.abandonMutexesOwnedBy(a);
+    table.settle();
+    assert.equal(word(), HOST | ABANDONED, 'abandoned, the next to take it is told by the host');
+    assert.equal(sync.poll(mutex, b), WaitResult.ABANDONED);
+    table.settle();
+    assert.equal(word(), (0x30 << 8 | 1) >>> 0);
+    for (const whose of ['the guest\'s', 'the host\'s'])
+    {
+        whose === 'the host\'s' && assert.equal(mutex.owner, threads[1]);
+        threads.pop();
+        assert.equal(mutex.owner, null, `gone with nobody told, the word ${whose}`);
+        assert.equal(word(), HOST | ABANDONED);
+        threads.push({ id: 0x34, name: 'c' });
+        assert.equal(sync.poll(mutex, threads[1]), WaitResult.ABANDONED);
+    }
+    const { taken, givenBack, hostKeeps } = table.diagnostics().mutex;
+    assert.ok(givenBack >= 4, `${givenBack} given back`);
+    assert.equal(taken - givenBack, hostKeeps);
+    assert.equal(hostKeeps, Number(table.keeps(mutex)));
+    own.give();
+});
+
+test('a mutex another process holds on to is plain once its maker is gone, its owner told', ()=>{
+    const words = new Uint32Array(wordsAt(RAM).buffer, RAM.at, RAM.count).fill(0);
+    const at = (/** @type {number} */ address)=>address >>> 2;
+    const mine = { id: 0x2c, name: 'mine' };
+    const table = createSyncWords({
+        readU32: address=>words[at(address)],
+        writeU32: (address, value)=>void (words[at(address)] = value),
+        compareExchangeU32: (address, was, value)=>
+            Atomics.compareExchange(words, at(address), was, value),
+    }, id=>(id === mine.id ? mine : null));
+    const own = pin(table);
+    table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
+    const scheduler = { block(){}, wake(){}, onTimeout(){} };
+    const sync = createSyncObjects({ run: testRun, words: table, scheduler });
+    const mutex = /** @type {any} */ (sync.createMutex({}));
+    sync.poll(mutex, mine);
+    sync.settleAll(thread=>thread === mine, [mine]);
+    words.fill(0xffffffff);
+    assert.deepEqual([mutex.owner, mutex.recursion, mutex.abandoned, mutex.held],
+        [null, 0, true, undefined], 'none of it read in the memory that is gone');
+    const other = { id: 0x40, name: 'other' };
+    const theirs = createSyncObjects({ run: testRun, scheduler });
+    assert.equal(theirs.poll(mutex, other), WaitResult.ABANDONED);
+    assert.deepEqual([mutex.owner, mutex.recursion], [other, 1]);
+    assert.ok(theirs.releaseMutex(mutex, other));
+    own.give();
+});

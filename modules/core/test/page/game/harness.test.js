@@ -19,7 +19,7 @@ import { describeGuestHeld } from '../../../../../tools/lib/run-report.mjs';
 import {
     listen, scheduleKeyTimes, schedulePresses, presentFrame, recordSample, resetSamples, profile,
     byModule, guestSamples, seedFiles, bundleStoreOptions, presentingProcess, scalars,
-    executorsAnswered, asPlayed, showsLive,
+    executorKept, executorsAnswered, asPlayed, showsLive,
 } from './harness.js';
 import { createMemory } from '@bottlify/cellar';
 import { drainOutput } from './sound-drain.js';
@@ -27,6 +27,7 @@ import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundDirectory } from '../../../src/layers/audio/output/directory.js';
 import { soundMemory, soundRun } from '../../../src/layers/audio/output/sound.fixture.js';
 import { createApp } from '../../../src/app.js';
+import { executorRow } from '../../../src/layers/cpu/module.js';
 import { buildExe } from '../../../../../tools/fixtures/make-pe.mjs';
 import { waitingParent } from '../../../../../tools/fixtures/spawn-program.mjs';
 import { describeAway } from '../../../../../tools/lib/run-report.mjs';
@@ -591,4 +592,16 @@ test('a report keeps what the engine says of the calls guest code hands to the h
     {
         await app.dispose();
     }
+});
+
+test('the report keeps what an executor said of itself, the one that answered nothing too', ()=>{
+    const remote = { index: 1, retired: ()=>5, waits: ()=>null, brief: ()=>({ agoMs: 9 }),
+        // At work: its answer never comes.
+        diagnostics: ()=>new Promise(()=>{}) };
+    const instance = { figures: null, remoteFigures: new Map(), remoteAnswered: new Map(),
+        remoteUnanswered: new Map(), remoteAsked: new Map() };
+    const kept = executorKept(executorRow(instance, remote));
+    assert.equal(kept.cork, null);
+    assert.match(String(kept.answer), /^not answered yet/);
+    assert.deepEqual(kept.brief, { agoMs: 9 });
 });

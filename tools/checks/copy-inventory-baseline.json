@@ -1190,6 +1190,9 @@
    "guest -> host, string": 8,
    "host -> guest (writeMemory)": 1
   },
+  "src/layers/win32/kernel32/fault-watch.js": {
+   "guest -> host, string": 1
+  },
   "src/layers/win32/kernel32/files.js": {
    "block into block (.set)": 1,
    "guest -> host (readMemory)": 1,

@@ -197,7 +197,7 @@ export function createRuntimeBy(emitter, env){
         frameMissed, watchable, untestedFrom
     } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
-        codeWritten, tellOthers,
+        codeWritten, tellOthers, pageAsked,
         takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits, codeWaitsAt, switchesTaken,
         noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
@@ -567,6 +567,11 @@ export function createRuntimeBy(emitter, env){
         {
             counts.sliceEnds[rt.mapped || (endedIn.frameFallback ?? 0) & FrameFallback.TABLE
                 ? 'table' : 'flat']++;
+            if (endedIn.anyTop !== true)
+            {
+                counts.x87Ends[endedIn.floats ? 'floats' : endedIn.narrow ? 'single'
+                    : endedIn.wide ? 'wide' : 'tested']++;
+            }
         }
     };
     /** Rounds ended, whoever called for them. */
@@ -1023,6 +1028,7 @@ export function createRuntimeBy(emitter, env){
             endedIn = null;
         },
         seenWith,
+        pageAsked,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,
         /**

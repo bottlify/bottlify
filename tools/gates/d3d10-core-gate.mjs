@@ -7,12 +7,12 @@
 /**
  * A triangle of Direct3D 10 drawn by the core in Rust alone (`graphics/d3d10-core/drawing.rs`) on a
  * real device: its shaders from bytecode, its vertices, indices, constants, texture and depth
- * test, and the pixels of the image it shows.
+ * test, and the pixels of the image it shows; and its depth texture read back, a word a texel.
  *
  *   node tools/gates/d3d10-core-gate.mjs [--headed] [--chrome-flag FLAG]...
  *
  * `--chrome-flag --use-webgpu-adapter=swiftshader` runs it on the software adapter. Exits 1 where
- * a pixel is another or the GPU refused anything.
+ * a pixel or a word is another or the GPU refused anything.
  */
 
 import { onGatePage, sound } from './gate-page.mjs';
@@ -35,7 +35,7 @@ function pageRunner(){
         const { drawTriangle } = await import(`${at}triangle.fixture.js`);
         const module = await WebAssembly.compile(
             await (await fetch(`${at}drawing.wasm`)).arrayBuffer());
-        const texture = await drawTriangle(module, device, side);
+        const { shown: texture, depths } = await drawTriangle(module, device, side);
         const back = device.createBuffer({ size: 256 * side, usage: 0x9 });
         const encoder = device.createCommandEncoder();
         encoder.copyTextureToBuffer({ texture }, { buffer: back, bytesPerRow: 256 }, [side, side]);
@@ -44,16 +44,37 @@ function pageRunner(){
         const texels = [...new Uint8Array(back.getMappedRange())];
         const refused = await device.popErrorScope();
         device.destroy();
-        return refused ? { error: refused.message } : { texels };
+        return refused ? { error: refused.message } : { texels, depths: [...depths] };
     };
+}
+
+/** DXGI_FORMAT_D24_UNORM_S8_UINT: the near triangle's depth or the clear's, under the stencil.
+ * @param {number[]} depths @returns {string[]} the words that are others */
+export function wrongDepths(depths){
+    const [NEAR, FAR, STENCIL] = [0.25 * 0xffffff, 0xffffff, 7];
+    /** @type {string[]} */
+    const wrong = [];
+    for (let at = 0; at < SIDE * SIDE; at++)
+    {
+        const [x, y] = [at % SIDE, Math.floor(at / SIDE)];
+        const word = depths[at] ?? 0;
+        // A GPU may keep 24 bits or a float: the last bit is its own.
+        if (x !== y && (word >>> 24 !== STENCIL
+            || Math.abs((word & 0xffffff) - (x < y ? NEAR : FAR)) > 1))
+        {
+            wrong.push(`the depth of ${x},${y} is ${word.toString(16)}`);
+        }
+    }
+    return wrong;
 }
 
 if (isMain(import.meta.url))
 {
-    const { texels } = sound(await onGatePage([pageRunner], call=>
+    const { texels, depths } = sound(await onGatePage([pageRunner], call=>
         call('drawTriangle', SIDE)));
-    const wrong = wrongPixels(texels);
-    console.log(wrong.length === 0 ? `d3d10 core: a triangle of ${SIDE} by ${SIDE} as asked`
-        : `d3d10 core: ${wrong.length} pixels differ: ${wrong.slice(0, 5).join('; ')}`);
+    const wrong = [...wrongPixels(texels), ...wrongDepths(depths)];
+    console.log(wrong.length === 0 ? `d3d10 core: a triangle of ${SIDE} by ${SIDE} as asked,`
+        + ' and its depths'
+        : `d3d10 core: ${wrong.length} texels differ: ${wrong.slice(0, 5).join('; ')}`);
     process.exitCode = wrong.length === 0 ? 0 : 1;
 }

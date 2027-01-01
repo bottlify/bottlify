@@ -19,6 +19,7 @@
 
 import { fieldsOf, read, struct, write } from '../../../system/layout.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
+import { createMinidump } from './minidump.js';
 
 const ERROR_INVALID_ADDRESS = 487;
 /** The signatures an image begins with: MZ, and PE with two zero bytes. */
@@ -86,6 +87,9 @@ const WALK_STARTED = 0x4b4c4157;
  * @property {() => { base: number, size: number, name?: string, path?: string }[]} modules
  *           The modules of the process, as Toolhelp lists them.
  * @property {(code: number) => void} setLastError
+ * @property {Pick<import('./minidump.js').MinidumpHost, 'asCaller' | 'modulePath' | 'threads'
+ *     | 'isOwn' | 'now' | 'system' | 'divergence'>} [dumps]
+ *           What a dump is made of; absent, none is.
  * @property {(entry: number, args: (number | bigint)[], thread?: unknown)
  *     => number | Promise<number>} [call]
  * @property {() => unknown} [callerThread]
@@ -109,6 +113,10 @@ const stem = name=>name.replace(/^.*\\/, '').replace(/\.[^.]*$/, '');
  */
 export function createDbghelpFunctions(host){
     let options = SYMOPT_UNDNAME;
+    const minidump = host.dumps && host.allocate && host.release && host.callerThread
+        ? createMinidump({ ...host.dumps, guest: host.guest, modules: host.modules,
+            setLastError: host.setLastError, allocate: host.allocate, release: host.release,
+            callerThread: host.callerThread }) : null;
     /** The symbol search path SymSetSearchPathW was given. */
     let searchPath = '';
 
@@ -539,19 +547,17 @@ export function createDbghelpFunctions(host){
 
         SymCleanup: { sig: 'BOOL SymCleanup(HANDLE hProcess)', handler: ()=>1 },
 
-        /**
-         * No minidump is written here: FALSE, as a dump that could not be
-         * made answers, which a crash handler reports and goes on from. Called
-         * only once a program has crashed, and the engine's own record of the
-         * fault is the one that says what happened.
-         */
+        /** The small dump of this process (`minidump.js`); another's is refused. */
         MiniDumpWriteDump: {
             sig: 'BOOL MiniDumpWriteDump(HANDLE hProcess, DWORD ProcessId, '
                 + 'HANDLE hFile, MINIDUMP_TYPE DumpType, '
                 + 'PMINIDUMP_EXCEPTION_INFORMATION, '
                 + 'PMINIDUMP_USER_STREAM_INFORMATION, '
                 + 'PMINIDUMP_CALLBACK_INFORMATION)',
-            handler: ()=>fail(0, ERROR_NOT_SUPPORTED),
+            /** @param {number[]} args */
+            handler: ([process, , file, kind, exception, streams, callback])=>(minidump
+                ? minidump.dump(process, file, kind, exception, streams, callback)
+                : fail(0, ERROR_NOT_SUPPORTED)),
         },
 
         /**

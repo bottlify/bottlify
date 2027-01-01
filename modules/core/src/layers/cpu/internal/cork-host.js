@@ -6309,7 +6309,11 @@ export function createCorkHost(config){
          * @param {number} a @param {number} b @param {number} c @param {number} d
          */
         storeWords: (at, count, a, b, c, d)=>{
-            if (wordStores === null || !wordStores.store(hostAt(at), count, a, b, c, d))
+            const address = hostAt(at);
+            // Code asked for and not translated yet has no flag: the long way judges the store.
+            if (wordStores === null || runtime.pageAsked(Math.floor(address / 4096))
+                || runtime.pageAsked(Math.floor((address + count * 4 - 1) / 4096))
+                || !wordStores.store(address, count, a, b, c, d))
             {
                 return false;
             }
@@ -7679,6 +7683,8 @@ function twoBlockRuntime(image, low){
             low.stackOff(said);
         },
         storesTested,
+        /** @param {number} page */
+        pageAsked: page=>image.pageAsked(page) || low.pageAsked(page),
         untestedFrom,
         // Both blocks can write the same low stack. Arm the shared flags once
         // and trust the mark only when stores from both blocks would set it.

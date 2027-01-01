@@ -1122,6 +1122,8 @@ export function engineContractProblem(engineModule, url){
  * @property {() => PaceOver | null} [paceOver]  What was run since the last asking; from then on
  *     slices are timed anew.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
+ * @property {(page: number) => boolean} pageAsked  Whether code on a page of the space is
+ *     translated or asked for: a host's store there is told (`stored`).
  * @property {CheckStackStores} [checkStackStores]  Retire unchecked translations
  *     and test future stack stores, even when the lower block switched first.
  * @property {(page: number) => boolean} [storesTested]  Whether stores test the flags of

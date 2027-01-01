@@ -8,7 +8,8 @@
  * A program of Direct3D 10 drawn by the core in Rust from its first call to its last, on whatever
  * device it is given: the image cleared to red, a triangle below the diagonal whose green comes
  * out of a texture, a constant and its vertices' colour, and behind it a red one the depth test
- * hides. The gate of the picture is `tools/gates/d3d10-core-gate.mjs`.
+ * hides. Then the program reads the depth and the stencil back. The gate of both is
+ * `tools/gates/d3d10-core-gate.mjs`.
  */
 
 import { utf8 } from '../../../system/text.js';
@@ -22,10 +23,12 @@ import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { OBJECT, createDrawing } from './drawing.mjs';
 
 const [VERTEX, PIXEL, LAYOUT, NEAR, FAR, INDICES, TINT, TEXTURE, COLOUR, DEPTH, SAMPLER,
-    IMAGE, BACK, DEPTH_IMAGE] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+    IMAGE, BACK, DEPTH_IMAGE, READ] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 /** DXGI_FORMAT_R32G32B32A32_FLOAT, R8G8B8A8_UNORM, D24_UNORM_S8_UINT and R16_UINT;
  * D3D10_BIND_VERTEX_BUFFER and its like. */
 const FLOATS = 2, RGBA = 28, DEPTHS = 45, SHORTS = 57;
+/** Where the program keeps what it reads back. */
+const PLACE = 256;
 const BIND = { VERTEX: 1, INDEX: 2, CONSTANT: 4, TARGET: 32, DEPTH: 64 };
 
 const bits = (/** @type {number} */ value)=>new Uint32Array(Float32Array.of(value).buffer)[0];
@@ -52,12 +55,18 @@ const corners = (depth, colour)=>bytesOf(Float32Array.from([[-1, 1], [1, -1], [-
 /**
  * @param {WebAssembly.Module} module  `drawing.wasm` @param {any} device  a GPUDevice
  * @param {number} side  the image's, in pixels
- * @returns {Promise<any>} the texture it drew and showed
+ * @returns {Promise<{ shown: any, depths: Uint32Array }>} the texture it drew and showed, and the
+ *     words of its depth texture
  */
 export async function drawTriangle(module, device, side){
     /** @type {any} */
     let shown = null;
+    const memory = new Uint8Array(PLACE + 4 * side * side);
     const drawing = createDrawing(module, device, {
+        // All a read back asks of the program's memory.
+        guest: /** @type {any} */ ({ memory: {
+            setBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
+                memory.set(bytes, at) } }),
         say(detail){
             throw new Error(detail);
         },
@@ -102,7 +111,7 @@ export async function drawTriangle(module, device, side){
         ...record('OMSetRenderTargets', 1, DEPTH, COLOUR),
         ...record('RSSetViewports', 1, 0, 0, side, side, bits(0), bits(1)),
         ...record('ClearRenderTargetView', COLOUR, bits(1), bits(0), bits(0), bits(1)),
-        ...record('ClearDepthStencilView', DEPTH, 3, bits(1), 0),
+        ...record('ClearDepthStencilView', DEPTH, 3, bits(1), 7),
         ...record('VSSetShader', VERTEX), ...record('PSSetShader', PIXEL),
         ...record('IASetInputLayout', LAYOUT), ...record('IASetPrimitiveTopology', 4),
         ...record('IASetIndexBuffer', INDICES, SHORTS, 0),
@@ -114,5 +123,8 @@ export async function drawTriangle(module, device, side){
     drawing.update(TINT, 0, bytesOf(Float32Array.of(1, 0, 0, 1)));
     drawing.play(Uint32Array.from(draw(FAR)));
     await drawing.present(BACK);
-    return shown;
+    drawing.make(OBJECT.STAGED, READ, 3, side, side, 1, 1, 1, DEPTHS, PLACE, 0);
+    drawing.copyAll(READ, DEPTH_IMAGE);
+    await drawing.landed(READ);
+    return { shown, depths: new Uint32Array(memory.buffer, PLACE) };
 }

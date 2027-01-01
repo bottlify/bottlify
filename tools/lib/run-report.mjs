@@ -541,6 +541,25 @@ export function describeTinyFloats(cork){
 }
 
 /**
+ * How much of its time a program spends in code with x87 arithmetic, and at which precision, by
+ * the regions its slices ended in: Direct3D 7 to 9 set single on the thread that made the device,
+ * and single is the dearer here. @param {any} cork
+ */
+export function describeX87(cork){
+    const ends = cork?.x87Ends, of = cork?.sliceEnds;
+    const all = (of?.flat ?? 0) + (of?.table ?? 0);
+    if (ends === undefined || all === 0)
+    {
+        return 'x87 precision: not measured';
+    }
+    const share = (/** @type {number} */ n)=>`${(100 * n / all).toFixed(0)}%`;
+    return `x87 precision: of ${all} slices that ended in translated code ${
+        share(ends.floats + ends.single)} did in code at single (${
+        share(ends.single)} of them all rounded from doubles), ${share(ends.wide)} at double or`
+        + ` extended, ${share(ends.tested)} where it changes`;
+}
+
+/**
  * What the engine was given to compile against the room it has for it, and what of it turns over:
  * code held back for want of room (`codeRoom`) is told from a program that needs none.
  * @param {any} cork

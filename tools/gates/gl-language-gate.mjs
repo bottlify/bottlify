@@ -34,10 +34,10 @@ const CORPUS = new URL('../../modules/core/src/layers/graphics/opengl-core/shade
 /** A component of eight bits passes within this. */
 const TOLERANCE = 2;
 /** What hangs on the texture bound, not on the program. */
-const NUMBERS = /a sampler reads a texture of other numbers than its own/;
+const BOUND = /a sampler reads a texture of other numbers than its own|its unit has no texture/;
 /** Why the renderer in Rust may say it does not draw a program. */
 const LEFT = [/is a \w+, whose textures are not drawn/, /an image of/,
-    /a shader's image: its unit has no texture/, NUMBERS, /ends where its buffer/,
+    BOUND, /ends where its buffer/,
     /reads \d+ textures, more than/];
 
 const PLAIN_VERTEX = `#version 120
@@ -565,7 +565,7 @@ async function main(){
                     const [js, rust, left] = c.expected ? [{ linked: true, pixels: c.expected,
                         said: [], refused: null, error: 0 }, ...results[k].slice(1)] : results[k];
                     const lost = rust.said.some((/** @type {string} */ one)=>
-                        LEFT.some(re=>re.test(one) && !NUMBERS.test(one)));
+                        LEFT.some(re=>re.test(one) && !BOUND.test(one)));
                     if (left === null && lost)
                     {
                         // The choice of who draws would have sent it to Rust (`left-by-rust.js`).

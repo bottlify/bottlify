@@ -366,6 +366,14 @@ impl Words {
         words.words(&[of.samples, of.sample_mask, of.alpha_to_coverage as u32]);
         words
     }
+    /// A pipeline of a compute stage: its layouts, and its module.
+    pub fn compute(layouts: &[Number], module: Number) -> Self {
+        let mut words = Self::default();
+        words.list(layouts, |words, &layout| {
+            words.word(layout);
+        }).word(module);
+        words
+    }
     /// A buffer's bytes, and what it is used for, by WebGPU's bits.
     pub fn buffer(bytes: u32, usage: u32) -> Self {
         Self([bytes, usage].into())
@@ -406,8 +414,8 @@ pub fn make_object(kind: Kind, number: Number, words: &Words) {
 }
 /// A pipeline made aside: the core's `done(kind, number, whether)` is called as it can be named, or
 /// as it never can. Until then nothing names it and it is not let go of.
-pub fn compile_pipeline(number: Number, words: &Words) {
-    unsafe { compile(Kind::Pipeline as u32, number, words.0.as_ptr()) };
+pub fn compile_pipeline(kind: Kind, number: Number, words: &Words) {
+    unsafe { compile(kind as u32, number, words.0.as_ptr()) };
 }
 /// A picture, as the runs before left it, put where it is seen.
 pub fn show_image(image: Number) {

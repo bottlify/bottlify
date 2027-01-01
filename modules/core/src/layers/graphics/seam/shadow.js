@@ -66,6 +66,7 @@ import {
 import { D3DCREATE_MIXED_VERTEXPROCESSING, RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
 import { APART } from './apart.js';
+import { bufferRules } from './buffer-rules.js';
 import { ringTally } from './ring-tally.js';
 import { TEB64_GL_CONTEXT, TEB_GL_CONTEXT } from './routines/assemble.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
@@ -2016,6 +2017,25 @@ export function createShadow(deps){
         }
     };
 
+    /** Whether every buffer's locks, and every call the ring takes, come to the host as they are
+     * made (`buffer-rules.js`). */
+    let slowed = false;
+    /** One locked in the guest now keeps its way until a later sync. */
+    const slowBuffers = ()=>{
+        const { on } = bufferRules;
+        // The ring full, which a routine on another thread looks at as it takes its place there.
+        guest.set32(address + SHADOW.COMMAND_BYTES, on ? 0 : ringBytes);
+        let left = false;
+        // cold: as a debugging switch is turned.
+        for (const block of blocks.keys())
+        {
+            const held = guest.u32(block + BUFFER.LOCKED) !== 0;
+            left ||= held;
+            held || guest.set32(block + BUFFER.FLAGS, on ? FLAG_SLOW_PATH : 0);
+        }
+        slowed = left ? slowed : on;
+    };
+
     /** `sync`'s work, once the block is made. */
     const syncAll = ()=>{
         if (address === 0)
@@ -2024,6 +2044,10 @@ export function createShadow(deps){
         }
         const why = asking;
         asking = UNNAMED;
+        if (bufferRules.on !== slowed)
+        {
+            slowBuffers();
+        }
         if (ringTally.on && !taking)
         {
             ringTally.crossed(why);
@@ -2425,6 +2449,7 @@ export function createShadow(deps){
             guest.set32(block + BUFFER.BASE, buffer.base);
             guest.set32(block + BUFFER.LENGTH, buffer.length);
             guest.set32(block + BUFFER.DEVICE, owner);
+            bufferRules.on && guest.set32(block + BUFFER.FLAGS, FLAG_SLOW_PATH);
             describe?.(block + BUFFER.DESC);
             blocks.set(block, { buffer, hostLocked: false, free: false });
             // The kind that moves between storages, and that a program holds locked while it
