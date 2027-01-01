@@ -549,22 +549,39 @@ async function lentKeeper(linking){
         runCache: new URL('../../../process/run-cache.js', import.meta.url).href, memory } });
     try
     {
-        const { root, prefix, at, length } = await new Promise((resolve, reject)=>{
-            keeper.once('message', resolve);
-            keeper.once('error', reject);
-        });
-        await lendBackend(linking.bridge, {
-            join: ()=>({ shared: { memory, root } }),
-            serve: ()=>({ channel: new Uint8Array(memory.buffer, at, length), prefix }),
-        });
+        /** The next channel the keeper serves, to the worker of a run.
+         * @param {ReturnType<typeof linked>} to */
+        const lend = async to=>{
+            const { root, prefix, at, length } = await new Promise((resolve, reject)=>{
+                keeper.once('message', resolve);
+                keeper.once('error', reject);
+            });
+            await lendBackend(to.bridge, {
+                join: ()=>({ shared: { memory, root } }),
+                serve: ()=>({ channel: new Uint8Array(memory.buffer, at, length), prefix }),
+            }, 'a bottle');
+            return prefix;
+        };
+        const prefix = await lend(linking);
         return {
             prefix,
+            lend: (/** @type {ReturnType<typeof linked>} */ to)=>{
+                keeper.postMessage('serve');
+                return lend(to);
+            },
             under: ()=>/** @type {Promise<{ bodies: number, hotBytes: number }>} */ (
                 new Promise(resolve=>{
                     keeper.once('message', resolve);
                     keeper.postMessage('under');
                 })),
-            close: ()=>keeper.terminate(),
+            async close(){
+                const closed = new Promise(resolve=>{
+                    keeper.once('message', resolve);
+                });
+                keeper.postMessage('close');
+                await closed;
+                await keeper.terminate();
+            },
         };
     }
     catch (e){
@@ -1771,11 +1788,78 @@ const KEEPER = `
     Promise.all([import(workerData.runCache), import(workerData.cellar)])
         .then(async([{ openRunCache }, { openMemory }])=>{
             const run = await openRunCache({ memory: openMemory(workerData.memory).arena });
-            const { channel, prefix } = run.serve('scratch');
-            parentPort.postMessage({ root: run.join().shared.root, prefix,
-                at: channel.byteOffset, length: channel.byteLength });
-            parentPort.on('message', ()=>parentPort.postMessage(run.under(prefix)));
+            let prefix;
+            const serve = ()=>{
+                const served = run.serve('scratch');
+                prefix = served.prefix;
+                parentPort.postMessage({ root: run.join().shared.root, prefix,
+                    at: served.channel.byteOffset, length: served.channel.byteLength });
+            };
+            serve();
+            // Closed, its channels wake who still waits for an answer: a run that left just now.
+            parentPort.on('message', async asked=>(asked === 'serve' ? serve()
+                : parentPort.postMessage(asked === 'close' ? await run.close()
+                    : run.under(prefix))));
         });`;
+
+test('a bottle\'s pipelines are made as its next run loads, and its draws ask for no other',
+    { timeout: 60_000 }, async()=>{
+        /** @type {Awaited<ReturnType<typeof lentKeeper>> | null} */
+        let keeper = null;
+        /** A run's pipelines: made before it drew, made in all, handed over. @param {boolean} rust */
+        const drawn = async rust=>{
+            const { gpu, scope, served, linking } = await openedWorker();
+            linking.handlers.graphics.rust(rust);
+            await (keeper ? keeper.lend(linking) : lentKeeper(linking).then(made=>{
+                keeper = made;
+            }));
+            const made = ()=>gpu.count('createRenderPipeline')
+                + gpu.count('createRenderPipelineAsync');
+            for (let turn = 0; turn < 40 && served.ready()?.making !== 0; turn++)
+            {
+                await new Promise(go=>{
+                    setTimeout(go, 10);
+                });
+            }
+            const before = made();
+            const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+            const { device } = deviceOn(sender);
+            device.BeginScene();
+            assert.equal(device.SetFVF(0x004 | 0x040), D3D_OK);
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(20 * 3),
+                20), D3D_OK);
+            device.EndScene();
+            device.Present();
+            sender.flush();
+            // A root that leaves before its renderer came would leave its frame unplayed.
+            for (let turn = 0; turn < 500 && (sender.behind() > 0
+                || served.ready()?.asked === 0); turn++)
+            {
+                await settle();
+            }
+            const ready = served.ready()?.ready ?? -1;
+            sender.close();
+            await served.leave();
+            await linking.close();
+            assert.deepEqual(gpu.errors, []);
+            return { before, asked: made() - before, ready };
+        };
+        try
+        {
+            for (const rust of [false, true])
+            {
+                const first = await drawn(rust);
+                assert.ok(first.asked > 0 && first.ready === 0, JSON.stringify(first));
+                const second = await drawn(rust);
+                assert.ok(second.before >= first.asked && second.ready > 0
+                    && second.asked === 0, JSON.stringify([first, second]));
+            }
+        }
+        finally
+        {
+            await /** @type {any} */ (keeper)?.close();
+        }
+    });
 
 // The renderer's in JavaScript: the core in Rust keeps what these hold in its own memory.
 test('the backend\'s scratches are held in the run\'s cache under names the run hands it, '

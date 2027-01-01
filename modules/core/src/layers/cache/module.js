@@ -277,6 +277,13 @@ export function channelSpace(joined, { channel, prefix }, { pages, identity } = 
         space,
         /** This owner's names' prefix in the run's cache. */
         prefix,
+        /**
+         * Names of the run's that are no owner's, read and written through this channel: what
+         * any of its threads makes for the others, or for the next run (`disk: 'kept'`).
+         *
+         * @param {string} name @param {Parameters<typeof cacheSpace>[2]} [options]
+         */
+        named: (name, options)=>cacheSpace(reader, name, options),
         /** The bodies this owner holds, as it counts them. */
         held: ()=>held.size,
         /** Its calls the keeper's thread was a second and more to answer (Cellar's). */

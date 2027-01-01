@@ -1,0 +1,319 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { fnv1aString } from '../../../system/hash.js';
+import { utf8 } from '../../../system/text.js';
+
+/**
+ * The render pipelines a run asked for, made again while the next one loads
+ * (`roadmap/ready-pipelines.md`): a hundred asked for in one frame are two seconds of the GPU's
+ * process, and their shaders were there a minute before. Kept as the GPU was told of them, so the
+ * renderer whose they are does not matter and what is handed over is what was asked for.
+ *
+ * @typedef {{ asked: number, ready: number, making: number, took: number, kept: number,
+ *     refused: number }} ReadyFigures  pipelines asked for, those handed over made, those of the
+ *     last run not made yet, the ms in which the rest were asked for, recipes kept, and those the
+ *     device refused
+ */
+
+/** Recipes and characters of WGSL kept: this run's first, as it came to them. */
+export const MOST = Object.freeze({ pipelines: 1024, text: 4 << 20 });
+const FORMAT = 1;
+/** How long none is asked for before they are kept: writing them out is no part of a busy frame. */
+const QUIET_MS = 10_000;
+/** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
+const IDLE_RUNS = 1;
+
+/** Two hashes, so that two texts of one length are told apart. @param {string} text */
+const nameOf = text=>`${text.length}-${fnv1aString(text)}-${fnv1aString(`${text.length}${text}`)}`;
+
+/** What is no part of what a pipeline is. @param {string} name @param {any} value */
+const plain = (name, value)=>(name === 'label' || value === null && name === 'constants'
+    ? undefined : value);
+
+/** @returns {Promise<void>} */
+const aFrame = ()=>new Promise(go=>{
+    setTimeout(go, 16);
+});
+
+/**
+ * @param {any} device  its pipelines are made through this from now on
+ * @param {{ keep?: (bytes: Uint8Array) => void,
+ *     most?: { pipelines: number, text: number }, now?: () => number,
+ *     turn?: () => Promise<void> }} [options]  `turn`: settled when the next may be made, a frame
+ *     later: loading has the GPU's process to itself between them; `keep`: takes what the next
+ *     run is to begin with, a while after the last was asked for and at the run's end (`close`)
+ */
+export function readyPipelines(device, options = {}){
+    const { keep = null, most = MOST, now = ()=>performance.now(), turn = aFrame } = options;
+    /** What each object of the device's was made of: a module's text, a layout's JSON.
+     * @type {WeakMap<object, string>} */
+    const madeOf = new WeakMap();
+    /** The texts of the recipes by name, and the modules made of them here.
+     * @type {Map<string, { text: string, module: any }>} */
+    const texts = new Map();
+    /** By recipe: made, being made or neither, the runs since one asked for it.
+     * @type {Map<string, { pipeline: any, making: Promise<any> | null, idle: number }>} */
+    const recipes = new Map();
+    /** Those this run asked for, in that order. @type {Set<string>} */
+    const used = new Set();
+    let changed = false;
+    let closed = false;
+    let askedAt = 0;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let later = null;
+    /** @type {ReadyFigures} */
+    const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0 };
+    const make = device.createRenderPipeline.bind(device);
+    const makeLater = device.createRenderPipelineAsync.bind(device);
+    const module = device.createShaderModule.bind(device);
+    const group = device.createBindGroupLayout.bind(device);
+    const layout = device.createPipelineLayout.bind(device);
+
+    /** @param {any} made @param {string} of */
+    const noted = (made, of)=>{
+        madeOf.set(made, of);
+        return made;
+    };
+    device.createShaderModule = (/** @type {any} */ asked)=>noted(module(asked), asked.code);
+    device.createBindGroupLayout = (/** @type {any} */ asked)=>
+        noted(group(asked), JSON.stringify(asked.entries, plain));
+    device.createPipelineLayout = (/** @type {any} */ asked)=>
+        noted(layout(asked), `[${asked.bindGroupLayouts.map((/** @type {any} */ one)=>
+            (one ? madeOf.get(one) : 'null')).join()}]`);
+
+    /**
+     * A pipeline as it is kept: its modules by name, its layout as what it is of. Null for one of
+     * an object not made here.
+     *
+     * @param {any} asked
+     */
+    const recipeOf = asked=>{
+        const stages = [asked.vertex, asked.fragment].map(stage=>
+            (stage ? madeOf.get(stage.module) : ''));
+        const places = asked.layout === 'auto' ? '"auto"' : madeOf.get(asked.layout);
+        if (places === undefined || stages.includes(undefined))
+        {
+            return null;
+        }
+        const [vertex, fragment] = stages.map(text=>(text ? nameOf(text) : undefined));
+        return { texts: stages, names: [vertex, fragment], key: JSON.stringify({ ...asked,
+            layout: places, vertex: { ...asked.vertex, module: vertex },
+            fragment: asked.fragment && { ...asked.fragment, module: fragment } }, plain) };
+    };
+    /**
+     * A pipeline asked for, as what this has of it, kept for the next run.
+     *
+     * @param {any} asked
+     */
+    const ask = asked=>{
+        figures.asked++;
+        const recipe = recipeOf(asked);
+        if (recipe === null)
+        {
+            return null;
+        }
+        for (const [i, name] of recipe.names.entries())
+        {
+            const text = /** @type {string} */ (recipe.texts[i]);
+            const held = name && texts.get(name);
+            // Another text by the same hashes: this pipeline is made as ever.
+            if (held && held.text !== text)
+            {
+                return null;
+            }
+            name && !held && texts.set(name, { text, module: null });
+        }
+        let one = recipes.get(recipe.key);
+        if (one && used.has(recipe.key))
+        {
+            return one;
+        }
+        recipes.set(recipe.key, one ??= { pipeline: null, making: null, idle: 0 });
+        used.add(recipe.key);
+        askedAt = now();
+        later ??= keep && laterOn();
+        changed = true;
+        return one;
+    };
+    device.createRenderPipeline = (/** @type {any} */ asked)=>{
+        const one = ask(asked);
+        if (one?.pipeline)
+        {
+            figures.ready++;
+            return one.pipeline;
+        }
+        const from = now();
+        const made = make(asked);
+        figures.took += now() - from;
+        return made;
+    };
+    device.createRenderPipelineAsync = (/** @type {any} */ asked)=>{
+        const one = ask(asked);
+        if (one?.pipeline || one?.making)
+        {
+            figures.ready++;
+            return one.making ?? Promise.resolve(one.pipeline);
+        }
+        return makeLater(asked);
+    };
+
+    /** A kept text's module, one for all its pipelines. @param {string} name */
+    const moduleOf = name=>{
+        const one = texts.get(name);
+        if (!one)
+        {
+            throw new Error(`no text ${name}`);
+        }
+        return one.module ??= module({ code: one.text });
+    };
+    /** @param {string} key */
+    const madeAgain = key=>{
+        const { layout: kept, vertex, fragment, ...rest } = JSON.parse(key);
+        const places = JSON.parse(kept);
+        return makeLater({ ...rest,
+            layout: places === 'auto' ? places : layout({ bindGroupLayouts: places.map(
+                (/** @type {any} */ entries)=>entries && group({ entries })) }),
+            vertex: { ...vertex, module: moduleOf(vertex.module) },
+            fragment: fragment && { ...fragment, module: moduleOf(fragment.module) } });
+    };
+    /** The last run's, one at a time: the GPU's process has the program's own work as well.
+     * @param {string[]} waiting */
+    const makeWaiting = async waiting=>{
+        // As the last run came to them: a menu's before a battle's.
+        for (const [i, key] of waiting.entries())
+        {
+            figures.making = waiting.length - i;
+            await turn();
+            if (closed)
+            {
+                return;
+            }
+            const one = recipes.get(key);
+            // Asked for by now, and made in the asking.
+            if (!one || used.has(key))
+            {
+                continue;
+            }
+            device.pushErrorScope?.('validation');
+            try
+            {
+                one.making = madeAgain(key);
+            }
+            catch (e){
+                one.making = Promise.reject(e);
+            }
+            const scope = device.popErrorScope?.();
+            try
+            {
+                one.pipeline = await one.making;
+                if (await scope)
+                {
+                    throw new Error('refused');
+                }
+            }
+            catch {
+                // Of another browser's version, or another GPU's: the next one is asked for anew.
+                recipes.delete(key);
+                used.delete(key);
+                figures.refused++;
+                changed = true;
+            }
+            one.making = null;
+        }
+        figures.making = 0;
+    };
+
+    /** What the next run is to begin with, null where nothing was asked for since. */
+    const kept = ()=>{
+        if (!changed)
+        {
+            return null;
+        }
+        changed = false;
+        /** @type {Record<string, string>} */
+        const named = {};
+        /** @type {[string, number][]} */
+        const pipelines = [];
+        let length = 0;
+        const others = [...recipes].filter(([name, { idle }])=>
+            !used.has(name) && idle < IDLE_RUNS);
+        /** @type {[string, number][]} */
+        const all = [...used].map(name=>[name, 0]);
+        others.forEach(([name, one])=>all.push([name, one.idle + 1]));
+        for (const [key, idle] of all)
+        {
+            const { vertex, fragment } = JSON.parse(key);
+            const fresh = [vertex.module, fragment?.module].filter(name=>name && !named[name]);
+            length += fresh.reduce((sum, name)=>sum + (texts.get(name)?.text.length ?? 0), 0);
+            if (pipelines.length === most.pipelines || length > most.text)
+            {
+                break;
+            }
+            for (const name of fresh)
+            {
+                named[name] = texts.get(name)?.text ?? '';
+            }
+            pipelines.push([key, idle]);
+        }
+        figures.kept = pipelines.length;
+        return utf8.encode(JSON.stringify({ format: FORMAT, pipelines, texts: named }));
+    };
+    /** Once the asking is over for now. */
+    const laterOn = ()=>{
+        const timer = setTimeout(()=>{
+            later = null;
+            if (now() - askedAt < QUIET_MS / 2)
+            {
+                later = laterOn();
+                return;
+            }
+            const bytes = kept();
+            bytes && keep?.(bytes);
+        }, QUIET_MS);
+        /** @type {any} */ (timer).unref?.();
+        return timer;
+    };
+
+    return {
+        kept,
+        /**
+         * Begins to make what the last run kept (`kept`): what is no such body is nothing.
+         *
+         * @param {Uint8Array | null} bytes
+         * @returns {Promise<void>}  once all of them are made
+         */
+        begin(bytes){
+            /** @type {string[]} */
+            const waiting = [];
+            try
+            {
+                const last = bytes ? JSON.parse(utf8.decode(bytes)) : null;
+                const own = last?.format === FORMAT;
+                for (const [key, idle] of own ? last.pipelines : [])
+                {
+                    recipes.has(key) || recipes.set(key, { pipeline: null, making: null, idle })
+                        && waiting.push(key);
+                }
+                for (const [name, text] of Object.entries(own ? last.texts : {}))
+                {
+                    texts.has(name) || texts.set(name, { text, module: null });
+                }
+            }
+            catch {
+                // A body cut short: this run keeps a new one.
+            }
+            return makeWaiting(waiting);
+        },
+        figures: ()=>({ ...figures }),
+        close(){
+            closed = true;
+            later !== null && clearTimeout(later);
+            const bytes = kept();
+            bytes && keep?.(bytes);
+        },
+    };
+}
