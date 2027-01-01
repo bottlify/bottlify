@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
-import { bodiesIn, emitterCheck } from '../../cork/src/runtime/emitter-check.js';
+import { emitterCheck, functionsIn } from '../../cork/src/runtime/emitter-check.js';
 import { emitBatch } from '../../cork/src/runtime/emit-built.js';
 import { formRegion } from '../../cork/src/region.js';
 import { ownLayout } from '../../cork/src/runtime/layout.js';
@@ -77,12 +77,13 @@ test('a byte of a function or a word told of it that is another is a difference'
     };
     assert.deepEqual(come(()=>{}).counts, { batches: 1, regions: 1, changed: 0, wrong: 0 });
     const byte = come(({ module })=>{
-        const [body] = bodiesIn(module);
+        const [{ body, name }] = functionsIn(module);
+        assert.equal(name, 'r00001000');
         const at = Buffer.from(module).indexOf(Buffer.from(body));
         module[at + (body.length >> 1)] ^= 1;
     });
     assert.equal(byte.counts.wrong, 1);
-    assert.match(byte.differ[0], /^the code of 0x1000 top 0/);
+    assert.match(byte.differ[0], /^the code of r00001000, 0 of 1/);
     const word = come(({ rows })=>{
         rows.words[rows.words[0] + 1]++;
     });
