@@ -84,6 +84,41 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     high: number, ...Span]) => number,
  *     load7: (...args: [...Owner, dst: number, src: number, keep: number, ...Span,
  *     ...Span]) => number }} Images7 */
+/** @typedef {{ record7: (...args: [...Owner, slot: number, a: number, b: number, c: number,
+ *     x: number, y: number, z: number, ...Span, ...Span, ...Span, ...Span]) => number,
+ *     load_granted7: (...args: [...Owner, dst: number, src: number, keep: number,
+ *     ...Span, ...Span, ...Span, ...Span]) => number,
+ *     join7: (head: number, draw: number) => number,
+ *     make_root_buffer7: (...args: [...Owner, caps: number, fvf: number, count: number,
+ *     ...Span, ...Span]) => number,
+ *     image_record7: (...args: [...Owned, epoch: number, ...Span, ...Span]) => number,
+ * }} JoinedCalls */
+/** @typedef {{ share9: (...args: [...Owned, root: number, ...Span]) => number,
+ *     open_share9: (...args: [...Owner, key: number, width: number, height: number,
+ *     levels: number, usage: number, format: number, target: number,
+ *     ...Span, ...Span]) => number }} Shares9 */
+/** @typedef {{ root89: (head: number, number: number, op: number, value: number) => number,
+ *     copy_blocks8: Draw8['copy_rects8'],
+ *     upload89: (...args: [...Owned, op: number, revision: number, resident: number,
+ *     ...Span]) => number,
+ *     dc9: (...args: [...Owned, face: number, level: number, slot: number, handle: number,
+ *     resident: number, ...Span]) => number }} StorageCalls */
+/** @typedef {{ private89: (...args: [...Owned, view: number, face: number, level: number,
+ *     slot: number, flags: number, length: number, ...Span, ...Span, ...Span]) => number,
+ *     stretch9: (...args: [...Owned, sf: number, sl: number, dst: number, df: number,
+ *     dl: number, filter: number, ...Span, ...Span, read: number, write: number,
+ *     ...Span]) => number,
+ *     process_vertices: (...args: [...Owner, start: number, index: number, count: number,
+ *     dst: number, declaration: number, flags: number, read: number, write: number,
+ *     ...Span]) => number }} ResourceCalls */
+/** @typedef {{ reset_storage89: (...args: [...Owner, width: number, height: number,
+ *     refused: number, ...Span, ...Span]) => number,
+ *     lock89: (...args: [...Owned, a: number, b: number, flags: number, view: number,
+ *     rename: number, revision: number, ...Span, ...Span, ...Span]) => number,
+ *     record89: (...args: [...Owner, slot: number, type: number, count: number,
+ *     start: number, min: number, vertices: number, base: number, stride: number,
+ *     format: number, current: number, ...Span, ...Span, resident: number,
+ *     ...Span]) => number }} RecordCalls */
 /** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry,
  *     create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
@@ -92,7 +127,8 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     update_surface: Entry, target_data: Entry, format_conversion: Entry,
  *     update_texture: Entry, color_fill: Entry, write_pixels: Entry,
  *     front_pixels: Entry } & State9 & State8 & Draw8 & State7
- *     & Buffers7 & Draw7 & Images7} Kernel */
+ *     & Buffers7 & Draw7 & Images7 & JoinedCalls & StorageCalls & ResourceCalls
+ *     & RecordCalls & Shares9} Kernel */
 
 // An implicit ToInt32 can turn an oversized address or object number into a valid one.
 /** @param {number} value */

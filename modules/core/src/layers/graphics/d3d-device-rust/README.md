@@ -13,7 +13,7 @@ The cold entry links the appropriate width through `system/rust-module.js`. Rust
 the placement, `open` initializes its versioned header, and subsequent calls check that header.
 The raw wasm entries take the placement's first **word** as their first argument. The JS entry
 supplies that word. All state, recording masks, object numbers and counts live in that placement.
-The engine thread alone may access it. A future graphics record must carry its own values.
+The engine thread alone may access it. Wave 9 adds independent records and a DirectDraw link.
 
 ## Guest pointers and Cellar storage
 
@@ -23,8 +23,9 @@ An x86 guest on memory64 needs 4. Omitting it keeps the original matched-width
 The explicit raw initializer is
 `open_guest(head, bytes, devices, blocks, pointerSize, hostLo, hostHi, guestLo,
 guestHi, sizeLo, sizeHi)`. Use a fresh placement for either initializer. Layout
-0x44334409 appends eleven words to the root for shared handles and guest addressing.
-Obtain the size from `bytes` again. Device, block and object offsets are unchanged.
+0x4433440a extends the previous guest layout with two words per device, eight per
+object, a DirectDraw link, CPU work area, sorted lights, 64 roots and 255 share counters.
+Obtain the size from `bytes` again. Reopen fresh placements with matching module bytes.
 
 All grants, stream tables, resource storage, `resourceInfo` bases and command
 addresses retain Cellar coordinates, including high words. Only published Lock
@@ -125,7 +126,7 @@ counts that share bits with diagnostic codes through `count_result`.
 
 Numbers belong to one arena. Device and block numbers keep the low bits of `number - 1`
 as a row index, devices first. The generation step is the next power of two covering the
-combined capacity. With one of each the step is two. Layout 0x44334409 reserves bit 31
+combined capacity. With one of each the step is two. Layout 0x4433440a reserves bit 31
 for bindable objects and includes two cursor dimension words per device. A row retires
 before its generation would leave its range.
 
@@ -269,8 +270,8 @@ Surface priority is zero. Filter starts at linear and rejects NONE.
 GenerateMipSubLevels is a no-op without a hidden chain. The reference creates one
 for AUTOGENMIPMAP with a side above one and a format that is neither compressed,
 depth nor signed. That case needs the renderer. So does PreLoad on textures outside
-system memory. Both return E_NOTIMPL in wasm, preserve storage and state, and raise
-an unsupported-call error through the JS entry. PreLoad otherwise does nothing.
+system memory. Both preserve the E_NOTIMPL contract on the original `payload`
+entry. Use `upload89` for the engine records. PreLoad otherwise does nothing.
 Slots 1 and 2 on `payload` also raise that error. Only `device`, `block` and
 `object` can return a reference count with the same bits.
 
@@ -284,7 +285,10 @@ valid arguments clears just the pointer. A refused rectangle or D3D8 buffer lock
 preserves the output. Invalid memory, invalid identity and shortage write nothing.
 Image locks are exclusive per face and level. A second unlock succeeds on lockable
 2D levels and through a valid cube texture slot, but fails through the cube face
-surface, a standalone surface or a volume. A render target must be lockable, a depth
+surface, a standalone surface or a volume. A forgiven unlock repeats the JS
+whole-level upload notice with the last lock flags. If that upload is already
+pending, the revision and all other bytes stay unchanged. Once consumed, a
+new notice can mark the level dirty again. A render target must be lockable, a depth
 stencil never is. A default-pool texture requires DYNAMIC except for ATI1 and ATI2.
 For the D3D9 slots, the D3D8 cube option `strictFaces` is absent from D3D9. Its malformed rectangle
 checks in every pool and its cleared failure output do not apply here.
@@ -442,13 +446,15 @@ Standalone surfaces use two zeros after the number.
 
 | Device slot | Method | Inputs and result |
 | --- | --- | --- |
-| 5 | EvictManagedResources | Headless success, no upload cache |
+| 5 | EvictManagedResources | Invalidate managed uploads and keep guest bytes |
+| 6 | GetDirect3D | Retained DWORD after root association |
 | 7 | GetDeviceCaps | 304 bytes, including shader limits and device type |
 | 8 | GetDisplayMode | Chain 0, 16 bytes |
 | 9 | GetCreationParameters | 16 or 24 bytes, signed HWND extension, padding preserved |
 | 10 | SetCursorProperties | Hot x, y, view. A8R8G8B8, powers of two within display |
 | 11 | SetCursorPosition | x, y, observed, old x, old y. Optional POINT for a move |
 | 12 | ShowCursor | BOOL, returns previous visibility |
+| 13 | CreateAdditionalSwapChain | Measured width, height, parameters then output ID |
 | 14, 15 | GetSwapChain, GetNumberOfSwapChains | Chain 0 retained, count one |
 | 16, 132 | Reset, ResetEx | As above. Ex takes a second span for the mode |
 | 17, 121 | Present, PresentEx | Loss response or explicit headless present |
@@ -634,7 +640,8 @@ A view is three DWORDs (resource number, face, level). A null view is three zero
 
 | Device slots | Arguments and outputs |
 | --- | --- |
-| 1..5 | AddRef, Release, cooperative HRESULT, available bytes, headless discard |
+| 1..5 | AddRef, Release, cooperative HRESULT, available bytes, managed discard |
+| 6 | GetDirect3D returns a retained root number after association |
 | 7..9 | Caps, display mode or 16-byte creation parameters in first |
 | 10 | Cursor hot x, y, bitmap view. Keeps the shape and ID without a binding hold |
 | 11, 12 | Move x, y, known, observed x, y with optional POINT output. Show returns prior BOOL |
@@ -679,9 +686,12 @@ must both be windowed.
 A chain has one hold on each child independent of the child's public count.
 Use `backing9` to attach bytes to an implicit or additional buffer.
 
-Feature 16 in `profile9` selects headless operation. Use `loss` for restorable or
-permanent loss. Reset checks the supplied modes for fullscreen, preserves a pending
-recording, handles, blocks, palettes, cursor and ramp, and recreates the views.
+Feature 16 in `profile9` selects headless operation. In this mode D3D8 slot 5
+returns D3D_OK without changing upload state. Otherwise it uses the shared
+managed eviction path. The byte count is ignored in both modes. Use `loss` for
+restorable or permanent loss. Reset checks the supplied fullscreen modes.
+It keeps pending recording, handles, blocks, palettes, cursor and ramp
+and recreates the views.
 Outstanding public default-pool references make Reset return DEVICELOST and leave
 DEVICENOTRESET. A device already lost stays lost. There is no IDirect3DQuery8.
 GetInfo does not write query bytes. `inspect9(head, id, 0, out)` reads device observations.
@@ -764,8 +774,11 @@ or different cube faces and mips. Execute rectangles in order. When both pitches
 equal the row byte count, use one memmove across all rows. Otherwise move one row
 at a time in increasing order, so a later row sees earlier writes.
 
-Valid DXT1..5 and ATI1..2 CopyRects requests return E_NOTIMPL before any move or
-dirty update. The reference uses zero bytes per pixel for explicit rectangles and
+The original `copy_rects8` keeps E_NOTIMPL for DXT1..5 and ATI1..2. Use
+`copy_blocks8` with exactly the same arguments for these formats. Both starts
+must be block aligned. Ends may also be at the level edge. Rows are counted
+in groups of four, including the last partial group. Whole copies move the
+encoded level. The reference uses zero bytes per pixel for explicit rectangles and
 pixel height times block pitch for whole levels. The latter can exceed the allocation.
 UpdateTexture uses its separate transfer rules. It takes the overlap after aligning
 by largest extent. For identical compressed formats it rounds the dirty area out
@@ -798,8 +811,9 @@ Slot 74 uses the first length as the common resident prefix for each input buffe
 and the second for the destination. It reads FVF or fixed declaration streams, uses
 world, view, projection and viewport, supports copying normals, colours and texture
 coordinates, DONOTCOPYDATA, ambient and directional diffuse lighting, and the final
-reciprocal w after XYZ. Source and destination buffers must be distinct. Every member
-must fit its stride. Unsupported lighting and blending stop before any writes.
+reciprocal w after XYZ. Wave 9 shares the D3D7 CPU arithmetic, including inverse
+normals, point and spot lights, blending, highlights and fog. Every member must fit
+its stride. Pass scratch in the first address with byte length in f for in-place use.
 
 ## Wave 7 · Direct3D 7
 
@@ -856,6 +870,7 @@ first request. State blocks use the shared block pool. Exhaustion can give E_OUT
 | 1, 2 | AddRef, Release | count returned directly |
 | 3 | GetCaps by GUID | D3DDEVICEDESC7, 236 |
 | 5, 6 | BeginScene, EndScene | none |
+| 7 | GetDirect3D with a joined root | 4 on Get |
 | 8, 9 | Set, GetRenderTarget | 4 on Get |
 | 11, 12, 14 | Set, Get, MultiplyTransform | 64 |
 | 13, 15 | Set, GetViewport | 24 |
@@ -880,8 +895,9 @@ first request. State blocks use the shared block pool. Exhaustion can give E_OUT
 - `make_buffer7(id, execute, caps, fvf, count, storage, out)` takes a fixed FVF and
   1..65536 vertices for execute 0. For execute 1 pass FVF zero and a positive DWORD
   byte count. Storage is granted by the caller and preserved. A zero base requests
-  the size. Out takes a DWORD number. Unlike the DD-owned JS VB, each buffer retains
-  one device reference and belongs to precisely that device until final release.
+  the size. Out takes a DWORD number. Standalone buffers retain the device.
+  Joined VBs retain the DirectDraw root and can be used by any device of that
+  root. Execute buffers stay local.
 - `buffer7(id, number, slot, flags, data, size)` handles 1 and 2 for both kinds. VB
   slots 3, 4, 6 and 7 lock, unlock, return the 16-byte descriptor and optimize.
   Lock returns a pointer and an optional DWORD size in separate spans. Repeated lock
@@ -991,8 +1007,8 @@ copies, successful draws and stats then remain committed.
 
 `direct-draw.js` exports `createDirectDrawState(run, { rows, pointerSize, guestRange })`.
 Use one per process on the engine thread. This is a separate Cellar placement named
-`ddraw` in the same memory, using the same two device builds. The earlier Direct3D
-placement, signatures and layout stay unchanged. No runtime registration. Setup returns
+`ddraw` in the same memory, using the same two device builds. Use `join7` below
+to enable direct cross-placement access. No runtime registration. Setup returns
 `head`, `bytes`, `native` and `dispose()`. All calls below are direct wasm exports on
 `native`. Pass the current **word** head first. Disconnect imports before disposal.
 The object numbers are valid only within this placement and never reused here.
@@ -1022,11 +1038,12 @@ All slots and scalar operands are i32. Pass zero for unused fields.
 
 - `dd_bytes(rows)` accepts 1..4096 object rows. `dd_open(head, bytes, rows, width,
   hostLo, hostHi, guestLo, guestHi, sizeLo, sizeHi)` takes a fresh placement. Layout
-  0x44440001 reserves 12 words and 532 per row, including locks and gamma for a
+  0x44440002 adds a footer of 1 + 2 × capacity words to the original 12-word
+  header and 532 words per row. The original rows include locks and gamma for a
   surface, both palette representations for a palette, or the clip list for a clipper.
   A surface holds the low and high base at words 26..27, byte length at 28 and
   exclusive end at 530..531. The three must agree before a call uses the row.
-  At most 1048575 numbers can be issued over the placement's lifetime. Capacity
+  At most 1048575 numbers can be issued, or 524287 after joining. Capacity
   exhaustion gives E_OUTOFMEMORY. There is no global allocator.
 - `dd_root(head, id, op, a, b, c, d, out)` op 0 with id zero creates a root and
   writes its DWORD number. Pass generation 1, 2, 4 or 7, native width, height,
@@ -1196,7 +1213,237 @@ empty-row success. Other compressed BltFast pairs are refused.
   sublevel refuses SetPalette and SetColorKey. Its getters report its own bindings.
   The counters in inspection stand for write and present notifications only.
 
+## Wave 9 · Joined devices and independent records
+
+These are direct exports of the same two modules. Every signature below starts with
+the D3D word head. The device JS entry adds only types for the raw exports. Spans are
+low, high and resident bytes. Use three zeros for absence. A shortage is 0x40000000
+plus the required size. Keep state, grants, inputs and outputs stable during a call.
+Commands are bounded by 0x3fffffff bytes. Storage for the result belongs to the
+caller until the command has played. The engine neither reserves nor reuses that space.
+
+### DirectDraw and D3D7
+
+- `join7(head, drawHead)` pairs two live placements once. Both guest widths and
+  all six mapping words must agree. Neither placement nor its live allocations
+  may intersect the other's. Each side checks the reciprocal link and excludes
+  the other side's intervals on subsequent calls. Disconnect both at teardown.
+- Pass the original `dd_create` number straight to `create7`, SetRenderTarget,
+  SetTexture, GetHandle, SwapTextureHandles, Load and colour key calls. No
+  registration, second pixel binding or palette copy at bind time. Low numbers
+  address DD rows. High-bit numbers keep the standalone registration API. A
+  texture load cannot mix the two kinds. Slot 7 on a joined device returns its
+  creating DD root. Use `dd_ref` via 7 to drop this public reference.
+- Strong target and texture bindings retain the surface's creation group
+  (1 for DD1 or DD2, 4 for DD4, 7 for DD7). GetRenderTarget and GetTexture
+  publish one additional Surface7 reference as the seam does via `handedAs`.
+  With one explicit Surface7 reference on a DD4 surface, releasing the getter
+  returns 1 regardless of how many bindings retain it through group 4. Public
+  releases and transfers cannot consume protected counts. Device teardown
+  drops targets, textures and the DirectDraw7 root reference. Mips or faces
+  losing their parent keep binding pins. The DD footer holds the D3D head,
+  then a handle and storage epoch per row. Flip, replacement and loss
+  invalidate pixel grants.
+  Lock, current palette, source key, mip and depth links come from the DD row.
+  A joined VB keeps its original number, bytes and lock state. It holds the DD
+  root via group 7 until its final release. A second device of that root can
+  use or release it after the first device dies. DD has no separate VB row.
+  Use `make_root_buffer7(head,root,caps,fvf,count,storage,out)` without a device.
+  With a joined device, `make_buffer7` uses that same allocator. Device ID zero
+  on `buffer7` selects device-independent operations on a root-owned VB only.
+  Standalone VBs and execute buffers retain the original creating device.
+- `image_record7(head,id,n,epoch,storage,out)` with absent storage writes 96
+  bytes. Words 0..7 are ID, epoch, low, high, length, width, height, pitch.
+  Words 8..15 are DDPIXELFORMAT. Words 16..23 are palette ID, entry count,
+  next mip, depth attachment, source-key bit, key value, uniqueness and caps.
+  Repeat with the matching base, epoch and resident prefix to append palette
+  DWORDs and the full physical pixel interval. The image may have changed since
+  the probe. A stale base or epoch fails, even after Restore at the same address.
+- `load_granted7(head,id,dst,src,keep,point,rect,reads,writes)` takes a table
+  of five DWORDs per mip on each side, in chain order. These are ID, epoch,
+  low, high and resident length. The original `load7` assumes resident storage.
+  Both validate all participating levels before the first move. DD copies raw
+  byte-addressable rows with signed pitch and propagates palette entries when
+  both surfaces have palettes. Different overlapping DD allocations are refused.
+- `record7(head,id,slot,a,b,c,x,y,z,input,index,grants,out)` uses the arguments
+  of `prepare7` for 25, 26, 29..32, or count, flags, colour, depth bits, stencil,
+  zero and a RECT span for 10. Only joined version 7 with DD surfaces. Absent
+  grants write the five-word rows above to out, in target, bound texture stages
+  then depth order, skipping empty stages and including each mip. Clear skips
+  textures. A short probe gives the table size. Supply that table to record.
+  For VB draws input must give the original VB allocation base and a resident
+  prefix covering the requested vertices including the start offset.
+  Header words are 0x44370001, bytes, device, slot, geometry offset in bytes,
+  state word count, enabled light count, image count, then nine binding IDs.
+  Next come state through the lighting power, enabled 29-word light rows, image
+  records with packet-relative byte offsets, and the original draw or clear
+  record. No mutable device, palette, VB or pixel storage is needed for replay.
+
+### D3D8 and D3D9 resource entries
+
+- `root89(head,n,op,value)` registers a creator-assigned number with op 0,
+  value 8, 9 or 19 for Ex. Ops 1 and 2 change public references. Op 3 takes a
+  matching device ID once, retaining the root until device destruction.
+  Use state slot 6 to retrieve a retained root number. The old unassociated
+  device keeps E_NOTIMPL. The register has 64 rows. Supply fresh numbers.
+- `reset_storage89(head,id,width,height,refused,parameters,storage)` uses
+  Reset arguments. The second span must cover all new back buffers followed
+  by optional automatic depth. Zero address and zero length price the allocation.
+  The old and new ranges must be disjoint, including on Ex. Reserve one free
+  page and one interval per surface before the old state is dropped. It checks
+  formats as `backing9` does. The original Reset calls retain deferred attachment.
+  Normal Reset HRESULTs that change cooperative status retain those effects.
+  Short grants leave status, parameters, references and all bytes unchanged.
+- `state9` slot 13 uses the same measured size and two spans as `state8` 13.
+  An additional chain retains its own children. It does not enter the device's
+  indexed swap chains. Its back buffers can return that chain until detached.
+  Both widths preserve Win32 padding in the returned parameter structure.
+- `private89(head,id,n,view,face,level,slot,flags,length,guid,data,size)`
+  implements 4 Set, 5 Get and 6 Free for ordinary byte values, keyed separately
+  by resource or face and level. GUID is 16 bytes. Get takes a DWORD size and
+  optional data. Small declared capacity updates size and returns MOREDATA.
+  Short residency changes neither. Replacement needs room beside the old value.
+  Data and size must be disjoint from each other and the GUID.
+- `dc9(head,id,n,face,level,slot,handle,resident,out)` takes a nonzero external
+  GDI handle. Slot 15 returns it at guest width after checking format, lockability,
+  all sibling locks and residency. Slot 16 requires the matching handle and level
+  and runs writable unlock semantics. The DC excludes all locks in this family.
+- `lock89(head,id,n,a,b,c,view,rename,revision,storage,out,area)` routes to
+  the matching Lock, LockRect or LockBox. Scalars and view bits follow `payload`.
+  Supply the exact base and revision returned by `upload89` op 0. Buffer lock
+  residency and explicit renaming follow the original contract.
+- `share9(head,id,n,rootOrdinal,out)` publishes a default-pool object's legacy
+  handle using the reference namespace 0xc0000100 + 4 × ((rootOrdinal mod 255)
+  × 1048576 + serial). One share per object. The counter refuses exhaustion.
+  `open_share9(head,id,key,width,height,levels,usage,format,target,storage,out)`
+  opens a matching 2D texture or target on a device in this placement. Target
+  is 0 for texture, 1 for render target. As in JS, each open has its own object,
+  count and guest bytes. Its GPU identity is the common key carried in packets.
+  The last public holder reaching zero closes the key even with a binding hold.
+- `stretch9(head,id,src,sf,sl,dst,df,dl,filter,rect,to,read,write,out)` accepts
+  default-pool views. Equal extents in RAM use row moves or packed colour conversion
+  between 21..26 and 30. Contiguous in-place copies move once. Narrower copies
+  run top to bottom. Depth, scaling and renderer copies use a value record with
+  magic, byte length, device, version, 34, filter, both view triples, both RECTs
+  then two resource items. This entry has no GPU side effects.
+- `process_vertices(head,id,start,index,count,dst,declaration,flags,read,write,scratch)`
+  handles 8 slot 74 and 9 slot 85. Pass a zero declaration for the destination
+  buffer FVF. Read and write cover complete allocations. Aliased input requires
+  a disjoint scratch span of count times destination stride plus the trailing RHW
+  if written. Unwritten destination fields survive. The short state9 form uses
+  a..e through declaration, flags in lo, and both span lengths for residency.
+  Use the full form when scratch is required.
+
+### Value packets for 8 and 9
+
+`upload89(head,id,n,op,revision,resident,out)` op 0 returns six words, current
+revision, last sent revision, low and high base, allocation bytes and active spare.
+Ops 1, 9 and 16 record explicit upload, PreLoad and GenerateMipSubLevels. Supply
+the current revision and full resident byte count. PreLoad skips nontextures
+and system memory. Generation only records an eligible hidden chain on 9. A
+no-op writes nothing. The six-word header contains 0x44390001, byte length,
+device, D3D version, op and palette key. One resource item follows. Recording
+consumes upload dirt separately from UpdateTexture dirt. `dirty8` works on both
+versions. Managed eviction invalidates revisions without overwriting storage.
+
+`record89(head,id,slot,type,count,start,min,vertices,base,stride,format,current,
+vertex,index,resident,out)` records draw slots 70..73 or 81..84. UP data uses
+the two input spans. Other draws use bound resources. Resident is a common
+prefix available for each referenced allocation. As for `prepare8`, current
+selects the pixel shader rule. For Clear 36 or 43 use flags, count, colour,
+depth bits and stencil in the first five scalars and optional rectangles in
+vertex. Present uses 15, 17 or 121, or chain slot 3 with chain ID in type.
+Vertex and index then carry optional source and destination RECTs.
+
+- Header DWORDs 0..7 are magic, bytes, ID, version, slot, type, count and start.
+  Words 8..15 are min, vertices, base, stride, index format, element count,
+  drawable and effective pixel shader. Words 16..23 are software processing,
+  state words, palette key, palette present, item count, offset of inline data,
+  vertex bytes and index bytes.
+- Five target triples precede state through the last light row. Present captures
+  the actual first back buffer, 14 presentation words, gamma flag and 384 ramp
+  words. An existing current palette adds 256 DWORDs. Inline data and all items
+  follow, with no padding. Data offsets are in bytes from the packet start.
+- Each item has 15 DWORDs, byte length, number, kind, format, pool, revision,
+  sent revision, body words, storage bytes, four detail words, hidden level count
+  and share key. The body contains metadata, declaration elements or program words.
+  Resource bases become packet offsets. Only the active buffer copy is serialized.
+  An unattached implicit surface has shape and identity alone. The values in a
+  record remain valid after unbinding, resource destruction or another Reset.
+- UP success unbinds stream zero and indexed UP also unbinds indices. D3D9
+  invalid UP calls can drop bindings as in JS. A grant shortage never does.
+  A missing stream or index can yield a nondrawing packet. The first draw through
+  a software-only mixed vertex shader in hardware mode returns INVALIDCALL.
+
+### Method support checklist
+
+The earlier slot tables specify arguments per method. This index covers the union
+of the old and new entry points. **Record** means an engine output for later work.
+**External** means a caller must supply data or perform the platform operation.
+**Open** means there is no corresponding implementation here.
+
+| Interface | Slots | Engine support |
+| --- | --- | --- |
+| All | 0 QueryInterface | Open, COM-owned |
+| Roots 8, 9, Ex | 1..2 | Numeric lifetime via root89 |
+| Root 8 | 3..14, 15 | adapter8, create8 |
+| Root 9 and Ex | 3..15, 17..19, 21, 16 and 20 | adapter9, create9 |
+| Devices 8 and 9 | 1..9 | Counts, status, budget, managed eviction, root, caps and creation |
+| Both | 10..12 | Cursor state and move result, external cursor |
+| Device 8 | 13..19 | Chain, Reset, Present record, back buffer, clock and ramp |
+| Device 9 | 13..22 | Chains, Reset, Present record, buffers, clock, dialog and ramp |
+| Device 8 | 20..27 | make_resource |
+| Device 8 | 28, 29, 30 | copy_blocks8, update_texture, external pixels via front_pixels |
+| Device 9 | 23..29, 36 | make_resource |
+| Device 9 | 30..35 | update_surface, update_texture, target_data, front_pixels, stretch9, color_fill |
+| Device 8 | 31..35, 36 | Targets, scene and Clear record |
+| Device 9 | 37..42, 43 | Targets, scene and Clear record |
+| Device 8 | 37..69 | State, blocks, validation, GetInfo and palettes as listed above |
+| Device 9 | 44..80 | State, blocks, validation, palettes, software processing and patches mode |
+| Devices 8 and 9 | 70..73 or 81..84 | Four draw records each |
+| Devices 8 and 9 | 74 or 85 | Fixed-function ProcessVertices |
+| Device 8 | 75..93 | Shader handles, constants, streams, indices and program reads |
+| Device 8 | 94..96 | Open, no patch handlers in the JS device |
+| Device 9 | 86..114 | Declarations, FVF, shaders, constants, streams and indices |
+| Device 9 | 115..117, 118 | Three INVALIDCALL patch stubs as in JS, CreateQuery |
+| Ex | 119, 120 | Open, no convolution or ComposeRects handlers in the JS device |
+| Ex | 121..128 | Present record, priority, vblank answer, residency count, latency and state |
+| Ex | 129..133 | Ex surfaces, ResetEx and display |
+| Chain 8 | 1..4 | Counts, Present record, GetBackBuffer |
+| Chain 9 and Ex | 1..12 | chain9, Present record, external front pixels and clock |
+| Block 9 | 1..5 | Counts, GetDevice, Capture and Apply |
+| Query 9 | 1..7 | query9, external completion via counted9 |
+| Shaders and declaration 9 | 1..4 | Counts, GetDevice and function or element bytes |
+| Resources and levels | 1..6 | Counts, GetDevice, plain private data |
+| Resources | 7..10 | Priority, PreLoad record and type where published |
+| Buffers | 11..13 | Lock, Unlock and descriptor |
+| Texture families 8 | 11..18 | LOD, levels, descriptors, views, locks and dirt |
+| Texture families 9 | 11..21 | Same plus filter and generation record |
+| Surfaces 8 and volume levels | 7..10 | Container, descriptor, Lock and Unlock |
+| Surfaces 9 | 11..16 | Container, descriptor, Lock, Unlock and external DC association |
+
 ## Gates
+
+`wave.itest.js` is separate from all earlier gates. It uses `world` and real Cellar
+at both widths with a 256 KiB frame at the end of the reached 4 GiB reservation
+on memory64. It compares seeded palettes, in-place ProcessVertices, locks and
+StretchRect with the JS devices. It checks chain navigation, sharing, stale
+revisions, private bytes, DC exclusion, eager Reset, Win32 padding, DD lifetimes,
+cross-device VB use and packet isolation. Short grants are repeated against
+snapshots of both arenas and the frame. The compressed gate compares aligned
+CopyRects HRESULTs with JS. It uses encoded block expectations and canaries
+for bytes because the JS whole-copy length exceeds storage. LockRect and
+LockBox comparisons cover both D3D8 and D3D9. DrawPrimitiveUP packets are
+checked on both versions, including D3D8 scene transitions. The gate checks
+slot 5 with feature 16 set and clear and repeated D3D9 cube unlocks before
+and after upload. The joined cases compare per-interface counts against
+`ddraw/objects.js` and `d3d7/device.js` with two devices and explicit Surface7
+references. They also create a VB without a device and drop the public root
+before the VB.
+Two expected failures are using pixel rows for the DXT1 move in `rects8` and
+removing the epoch comparison in `image_record7` after same-address Restore.
+Regenerate the two device modules centrally before running. The generated
+file has not been changed or tested for this wave.
 
 The separate wave 8 gate `ddraw.itest.js` requires regenerated `PARTS.d3dDevice`
 bytes and the workspace preload. It uses real Cellar memory32 and memory64, with
@@ -1372,7 +1619,7 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
   GetAvailableTextureMem charges explicit default-pool bodies, excluding implicit storage.
   Target reads assume the caller has supplied current guest bytes. A readback source
   is separate, never packed over itself as JS may do. GPU-only operations remain off.
-- Every resource number belongs to one device. Bindings, views and both endpoints
+- Every D3D8/9 resource number belongs to one device. Bindings, views and both endpoints
   of a transfer must belong to the calling device. The interval table covers every
   device in this arena. Separate engine placements cannot see one another's tables.
   Their caller must provide disjoint storage.
@@ -1382,8 +1629,8 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
   Capacity is 64 distinct palette keys per device. A further key gives E_OUTOFMEMORY.
   The mode table holds 256 triples per arena. Object IDs are always DWORDs. Surface
   outputs add face and mip when needed, even for memory64 callers.
-- Implicit surface creation reserves identities and shape. Storage is attached on
-  demand, so a failed pixel allocation is observed separately from Create or Reset.
+- Implicit surface creation reserves identities and shape. The original Create and
+  Reset attach storage on demand. Use `reset_storage89` for eager allocation on Reset.
   W4 creation still preserves its output on invalid formats where the COM seam
   clears a pointer. The Ex output clear requires structurally valid storage options,
   depth and levels of one, and a valid range for any supplied capacity.
@@ -1399,9 +1646,8 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
   release still needs a live legacy device to invoke op 23.
 
 - DirectDraw COM creation, IID mapping, identity and vtables, aggregation plumbing,
-  callback enumeration, private data, guest routines and dispatch. No joining of
-  DirectDraw numbers, palette data, attachments or lifetime to the earlier D3D7
-  surface registrations. No guest heap grant provider, page faults, pinning, write
+  callback enumeration, DD private data, guest routines and dispatch. No guest
+  heap grant provider, page faults, pinning, write
   watch, freeing or return notifications. No decoding the guest DDBLTFX union,
   RGNDATA, COM pointer outputs or legacy pointer-based Unlock by the guest seam.
 - DirectDraw window and focus management, cooperative level planning and arbitration,
@@ -1410,10 +1656,10 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
   discovery, render-target readback, accelerated fills, depth or pixel watchers,
   texture upload, command records, wait scheduling or activation. No overlay
   service, caps enumeration, device identification or reporting glue.
-- IDirect3D7 root 0..2 identity and shared DD references, 3 EnumDevices strings and
+- IDirect3D7 root 0 COM identity, 3 EnumDevices strings and
   callbacks, 4..5 guest creation/publication, 6 EnumZBufferFormats callbacks and
   7 actual GPU eviction. Device 0 QueryInterface, 4 EnumTextureFormats callbacks
-  and 7 GetDirect3D. VB and execute
+  and 7 GetDirect3D on standalone registrations. VB and execute
   buffer 0 QueryInterface, execute 8 Validate and 9 Optimize. No COM pointer lookup,
   guest method dispatch or binding of the raw exports to old or new interfaces.
 - Older root and device vtables, enumeration and FindDevice, guest caps versions,
@@ -1422,60 +1668,35 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
   viewport Clear/Clear2 and background depth copies. No independent COM light, texture,
   material or viewport lifetimes, Pick/GetPickRecords
   or unheld Device2 depth target. Legacy methods use the explicit normalized calls above.
-- No renderer-side device adapters, target writeback, GPU view creation,
-  fills, depth readbacks, renderer locks, clip-code notifications, dynamic renaming,
-  presentation, cache ownership, guest routines, ring generation or replay. Draw and
-  clear records carry CPU inputs only. They omit the render state snapshots and fences
-  needed by the graphics thread. No command submission, divergence reporting or activation.
-- D3D8 root 0..2, device 0 and 6 (QueryInterface and GetDirect3D), chain 0,
-  child 0 and 4..6 (IID lookup and Set/Get/FreePrivateData), IID selection and
-  COM publication for GetDevice, GetContainer, returned objects and level views.
-  The root owner must supply its own lifetime. No guest vtable has been switched.
-- D3D8 device 5 managed GPU eviction, 10..12 host cursor notifications, 13..16
-  window hooks, actual Present, mode changes, frame pacing and buffer rotation,
-  chain 3 display and 18..19 hardware gamma. Raster timing requires a clock sample.
-  Creation and Reset require measured client or screen extents. FPU setup, focus
-  loss wiring, emergency allocations and immediate implicit pixel storage are absent.
-- D3D8 device 28 GPU copies and compressed CopyRects, 29 GPU-only transfers,
-  30 GetFrontBuffer renderer readback, 36 Clear submission, 70..73 draw submission,
-  94..96 DrawRectPatch, DrawTriPatch and DeletePatch. No rendering, ownership
-  transfer to the ring, retention until completion, or dynamic read tracking.
-  Stale shader handles restored by a block are readable but draw preparation refuses
-  them. The JS headless device can accept a draw with no executable program.
-- D3D8 slot 74 in-place copies, vertex blending, point and spot lights, directional
-  light normal transforms beyond identity linear parts, lit specular highlights,
-  vertex fog, renderer buffer notifications and a guest shader interpreter.
-  The current directional path normalizes in f64 with six Newton steps. Extreme
-  inputs and rounding boundaries may differ from JS Math.sqrt. No renderer shader
-  compilation or complete malformed instruction diagnosis for 75 and 87.
-- D3D8 resource 9 GPU PreLoad, asynchronous image locks, level upload and release
-  notifications, automatic spare selection and buffer invalidation. An escaping
-  pointer from a malformed non-default 2D lock is refused. Other malformed
-  accepted 2D regions are treated as whole on unlock. The engine requires lock
-  outputs and positive extents, rejects unknown pools, declarations with byte
-  offsets over 65535, and UP spans too large or empty on a nonempty draw.
-  Additional chain storage follows surviving references after final chain release.
-  The reference frees that storage immediately. Graphics-side dirty consumption is unwired.
-- All D3D8 guest-call translations into these exports, including address splitting,
-  object lookup, import binding, device and resource guest routines, shadow
-  replacement and divergence reporting. The gate uses the existing seam as oracle.
-- D3D9 and 9Ex root slots 0..2 and device 0 and 6 require COM identity, publication
-  and root lifetime. Slot 13 CreateAdditionalSwapChain is outstanding. Device 17 and
-  121 and chain 3 lack renderer presents, flip, pacing and window effects. Chain 4
-  GetFrontBufferData lacks a renderer. Device 5 lacks managed GPU eviction. Device
-  19 and chain 6 use the separate clock entry. Slot 124 has no display wait.
-- Device 34 StretchRect, 43 Clear, 81..85 draw calls and ProcessVertices, 115..117
-  DrawRectPatch, DrawTriPatch and DeletePatch, Ex 119 SetConvolutionMonoKernel
-  and 120 ComposeRects. Drawing, mixed-device draw guards and renderer version marks.
-- COM slot 0 on child interfaces, publication of view triples, IID lookup, private
-  data, GetDC and ReleaseDC. Eager Reset storage and memory pressure. Shared handles,
-  cross-device resource access, copies, synchronization and shared lifetime tracking.
-- Renderer PreLoad uploads, hidden mip generation, surface stretching, GPU conversion,
-  asynchronous readback and target writeback. Upload notifications for locks and dirt,
-  including forgiven unlocks, buffer strip invalidation and divergence reporting.
-  Storage in flight needs command records, completion fences, automatic rename
-  scheduling and retirement callbacks. Display, windows and the presentation chain.
-- Growth beyond fixed table and payload capacities. Shader translation and declaration
-  layouts for drawing. Renderer query submission, polling and completion transport.
-- COM and guest address translation, device activation, command recording for the graphics
-  thread and run report wiring.
+- D3D7 standalone registrations and legacy immediate and execute paths still emit
+  the earlier geometry records. The full state and DD image packet covers joined
+  version 7 draws and clears. No compressed or sub-byte conversion in DD Load.
+  No cross-root VB use or separate DD guest method dispatch for VBs.
+- D3D8 and 9 guest COM lookup and publication, QueryInterface, private IUnknown
+  values, IID-dependent GetContainer results, aggregation, import binding, guest
+  routines, dispatch, divergence reporting, shadow replacement and activation.
+  A root must be registered and associated explicitly. No cross-process sharing,
+  D3D10 interop, NT handles, GPU share synchronization or keyed mutex.
+- D3D8 94..96 and Ex 119..120 have no JS device methods to port. The old
+  compressed CopyRects entry intentionally retains its refusal. Stale shaders
+  restored by a block are readable but draw preparation refuses them. The JS
+  headless device can accept a draw with no executable program. No guest shader
+  interpreter, renderer shader compilation or full malformed instruction diagnosis.
+  CPU processing accepts FVF-compatible layouts. It refuses fields crossing the
+  stride and layouts outside the fixed-function decoder. The D3D7 math rounding
+  differences also apply to 8 and 9.
+- D3D8/9 external cursor and gamma notifications, HWND, focus and FPU handling,
+  mode changes, pacing, display wait and buffer rotation. Measured dimensions
+  and clock samples come from outside. No emergency allocations, automatic growth,
+  automatic spares or buffer strip invalidation. Additional chain bytes survive
+  through the last view or binding. JS can free them at final chain release.
+  D3D8 extra-chain Present uses device presentation settings with the child
+  shape, count and lockable flag. No present dirty-region or window dispatch.
+- The records do not run GPU work. No GPU eviction, texture or view creation,
+  hardware mip generation, asynchronous readback, depth transfer, target writeback,
+  query submission, dynamic read tracking, renderer version tracking, completion
+  fences, release notifications, remote ring or replay. Device 8 slot 30, device
+  9 slot 33 and chain 9 slot 4 require completed pixels. The caller must supply
+  current CPU bytes for RAM copies, loads, locks and recorded inputs. Upload and
+  draw records copy entire allocations and have no partial-stream transport.
+  No graphics-side cache invalidation or command submission has been enabled.
