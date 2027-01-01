@@ -103,7 +103,7 @@ async function run(seed, base, by){
         screen: ()=>({ width: 16, height: 16 }), present: ()=>{},
         backend: ()=>backend,
         createRenderer: createGpuRenderer,
-        keepsVertices: by !== 'rust',
+        keepsVertices: ()=>by !== 'rust',
         createSampler,
         frameQueued: (/** @type {any} */ settled)=>{
             queued.push(settled);

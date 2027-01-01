@@ -3832,3 +3832,15 @@ call, by a word in memory, sees what the memory held before. So does a pointer k
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
+**A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
+renderer in Rust compiles 60 of the 134 shaders of our tests that JavaScript does
+(roadmap/opengl-rust-default.md), and a program of the fixed pipeline or ARB programs wants none of
+them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
+with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
+present, an answer, 64 KB of calls. Until then the worker is not told of the root
+(`graphics/remote/channel.js` `opens`), so nothing waits on the choice.
+
+What is left: a program that looks up every name there is, as GLEW does, is drawn in JavaScript
+whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
+shader the Rust refuses is a loss in the journal. Stands in for the front end of GLSL in Rust, and
+goes when that compiles all JavaScript does. *2027-01-01.*

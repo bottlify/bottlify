@@ -332,9 +332,11 @@ export function wordsInPlace(memory, address, length){
  * @param {(address: number, length: number) => number} [deps.placedRun]  where a span lies
  *     whole until `unpinRun`, or -1 for a split range or one that cannot be held
  * @param {(address: number, length: number) => void} [deps.unpinRun]
+ * @param {number} [deps.plays]  a word of the block that counts the plays with draws in them
+ *     (`SHADOW.PLAYS`): other APIs' blocks have words of their own there
  */
 export function createCommandReader(deps){
-    const { block, ring, guest, take, refuse,
+    const { block, ring, guest, take, refuse, plays,
         bytes = COMMAND_RING_BYTES, slack = COMMAND_SLACK } = deps;
     /**
      * Where the block and the ring lie in shared memory, each whole and held there, or both are
@@ -460,7 +462,10 @@ export function createCommandReader(deps){
                 // Lowered before the head is read: a draw written after this
                 // raises it again, and one before it is read now.
                 guest.set32(block + SHADOW.DRAWS_PENDING, 0);
-                guest.set32(block + SHADOW.PLAYS, blockWord(SHADOW.PLAYS) + 1);
+                if (plays !== undefined)
+                {
+                    guest.set32(block + plays, blockWord(plays) + 1);
+                }
             }
             const head = blockWord(SHADOW.COMMAND_HEAD);
             if (head === tail)
@@ -2095,6 +2100,7 @@ export function createShadow(deps){
                 {
                     placeCommandRing(address, commands, guest, ringBytes);
                     commandReader = createCommandReader({ block: address, ring: commands,
+                        plays: SHADOW.PLAYS,
                         guest, shared: deps.shared, placedRun: deps.placedRun,
                         unpinRun: deps.unpinRun,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
