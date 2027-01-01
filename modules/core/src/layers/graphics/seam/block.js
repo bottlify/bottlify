@@ -488,7 +488,11 @@ export const BUFFER = {
     SPARES: 40,
     SPARE_FREE: 48,
     SPARE_COUNT: 2,
-    SIZE: 56,
+    /** D3DVERTEXBUFFER_DESC, which nothing changes while it lives, its type zero where the host
+     * did not write it; an index buffer's is all of it but the last word. */
+    DESC: 56,
+    DESC_WORDS: 6,
+    SIZE: 80,
 };
 
 /**

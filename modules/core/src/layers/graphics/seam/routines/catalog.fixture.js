@@ -22,7 +22,8 @@ import { I386 } from './assemble.js';
 import { commandCode } from './command.js';
 import { laidCode } from './gl-command.js';
 import {
-    getLevelDescCode, getRenderStateCode, getSamplerStateCode, getShaderCode, getSurfaceDescCode,
+    getLevelDescCode,
+    getTypeCode, getRenderStateCode, getSamplerStateCode, getShaderCode, getSurfaceDescCode,
     getDeviceCode,
     getSurfaceLevelCode, getTargetCode, getTextureStageStateCode, getTransformCode, getViewportCode,
 } from './getters.js';
@@ -98,6 +99,7 @@ function allFor(width){
         ['GetSamplerState', w=>/** @type {any} */ (getSamplerStateCode)(AT, TRAP, w)],
         ['GetSurfaceLevel', w=>/** @type {any} */ (getSurfaceLevelCode)(AT, TRAP, w)],
         ['GetDevice', w=>/** @type {any} */ (getDeviceCode)(AT, TRAP, w)],
+        ['GetType', w=>/** @type {any} */ (getTypeCode)(AT, TRAP, 3, w)],
         ['GetLevelDesc', w=>/** @type {any} */ (getLevelDescCode)(AT, TRAP, w)],
     ];
     /** @type {CatalogRoutine[]} */
