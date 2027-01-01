@@ -14268,9 +14268,9 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.INVALID_ENUM);
         await call('glFinish');
         assert.deepEqual(said, []);
-        // A texture it does not draw with, which JavaScript does.
-        const source = '#version 130\nuniform samplerCubeShadow sky;'
-            + 'void main(){ gl_FragColor = vec4(texture(sky, vec4(0.5))); }\0';
+        // A store it does not write in a draw, which JavaScript does.
+        const source = '#version 430\nlayout(std430) buffer Kept { vec4 last; };'
+            + 'out vec4 colour; void main(){ last = vec4(0.5); colour = last; }\0';
         bytes.set(new TextEncoder().encode(source), text);
         bytes.set([text & 255, text >> 8, 0, 0], out);
         const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
@@ -14284,7 +14284,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.NO_ERROR);
         await call('glFinish');
         assert.equal(said.length, 1, said.join('\n'));
-        assert.match(said[0], /a draw with a program of GLSL: 'sky' is a samplerCubeShadow/);
+        assert.match(said[0], /a draw with a program of GLSL: the storage block 'Kept' is written/);
     });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{
