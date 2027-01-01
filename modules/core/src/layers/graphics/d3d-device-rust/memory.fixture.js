@@ -1,0 +1,36 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
+import { createD3DDevices } from './device.js';
+
+const HIGH = 2 ** 32;
+
+/** @param {boolean} wide @param {{ devices: number, blocks: number }} [capacity] */
+export async function world(wide, capacity = { devices: 2, blocks: 12 }){
+    const run = await createMemory({ memory: { hot: 64 << 20, reserve: wide ? HIGH : 0 },
+        threads: 2 });
+    assert.equal(run.address, wide ? 'i64' : 'i32');
+    const engine = createD3DDevices(run, capacity);
+    // Reach only the last page. Real memory64 writes have a nonzero high word.
+    const place = wide ? run.place(HIGH, { reaching: true }) : run.place(16);
+    if (wide)
+    {
+        run.reach(place, HIGH - 16, HIGH);
+    }
+    const at = wide ? place + HIGH - 16 : place;
+    const out = new DataView(run.memory.buffer, at, 16);
+    const arena = new Uint8Array(run.memory.buffer, engine.head * 4, engine.bytes);
+    const lo = (at + 5) >>> 0;
+    const hi = Math.floor((at + 5) / HIGH);
+    assert.equal(hi, Number(wide));
+    return { engine, arena, out, lo, hi, run, close(){
+        engine.dispose();
+        run.give(place);
+        run.close();
+    } };
+}

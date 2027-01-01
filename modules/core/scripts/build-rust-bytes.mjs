@@ -37,6 +37,8 @@ export const PARTS = Object.freeze({
     layer3: { source: 'layers/audio/asi/layer3-rust/lib.rs',
         target: 'layers/audio/asi/layer3.bytes.js', name: 'LAYER3',
         own: ['-C', 'target-feature=+simd128'] },
+    d3dDevice: { source: 'layers/graphics/d3d-device-rust/lib.rs',
+        target: 'layers/graphics/d3d-device-rust/device.bytes.js', name: 'D3D_DEVICE' },
     mix: { source: 'layers/audio/output/mix-rust/lib.rs',
         target: 'layers/audio/output/mix.bytes.js', name: 'MIX' },
     // The same, which calls a test before every word it shares with the engine.
