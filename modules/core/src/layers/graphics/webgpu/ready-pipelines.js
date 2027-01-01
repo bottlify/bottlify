@@ -53,7 +53,7 @@ const aFrame = ()=>new Promise(go=>{
 
 /**
  * @param {any} device  its pipelines are made through this from now on
- * @param {{ keep?: (bytes: Uint8Array) => void,
+ * @param {{ keep?: (bytes: Uint8Array) => Promise<boolean> | undefined,
  *     most?: { pipelines: number, text: number }, now?: () => number,
  *     turn?: () => Promise<void> }} [options]  `turn`: settled when the next may be made, a frame
  *     later: loading has the GPU's process to itself between them; `keep`: takes what the next
@@ -302,11 +302,11 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         figures.kept = pipelines.length;
         return utf8.encode(JSON.stringify({ format: FORMAT, pipelines, texts: named }));
     };
-    const keepNow = ()=>{
+    const keepNow = async()=>{
         const bytes = closed ? null : kept();
         try
         {
-            bytes && keep?.(bytes);
+            bytes && await keep?.(bytes) === false && figures.unkept++;
         }
         catch {
             // The cache went first: the next run makes them as its draws ask.

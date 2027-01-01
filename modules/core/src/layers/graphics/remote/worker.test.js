@@ -596,6 +596,8 @@ async function lentKeeper(linking){
                     keeper.once('message', resolve);
                     keeper.postMessage('under');
                 })),
+            /** Its thread answers nothing for a while, as the run's waiting for this one. */
+            busy: ()=>keeper.postMessage('busy'),
             async close(){
                 const closed = new Promise(resolve=>{
                     keeper.once('message', resolve);
@@ -1819,7 +1821,9 @@ const KEEPER = `
             };
             serve();
             // Closed, its channels wake who still waits for an answer: a run that left just now.
+            const still = new Int32Array(new SharedArrayBuffer(4));
             parentPort.on('message', async asked=>(asked === 'serve' ? serve()
+                : asked === 'busy' ? Atomics.wait(still, 0, 0, 4000)
                 : parentPort.postMessage(asked === 'close' ? await run.close()
                     : run.under(prefix))));
         });`;
@@ -1883,12 +1887,14 @@ test('a bottle\'s pipelines are made as its next run loads, and its draws ask fo
         }
     });
 
-test('a run whose cache closed before its graphics worker left still lets the device go',
-    { timeout: 60_000 }, async()=>{
+for (const how of /** @type {const} */ (['close', 'busy']))
+{
+    test(`a run lets its GPU device go at once where its cache is ${how === 'close' ? 'closed'
+        : 'busy, as with waiting for it'}`, { timeout: 60_000 }, async()=>{
         const { gpu, scope, served, linking } = await openedWorker();
-        let destroyed = 0;
+        const gone = { times: 0 };
         Object.assign(gpu.device, { destroy: ()=>{
-            destroyed++;
+            gone.times++;
         } });
         const keeper = await lentKeeper(linking);
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
@@ -1904,12 +1910,21 @@ test('a run whose cache closed before its graphics worker left still lets the de
         {
             await settle();
         }
-        await keeper.close();
+        await keeper[how]();
+        const from = performance.now();
         sender.close();
-        await served.leave();
+        const left = served.leave();
+        for (let turn = 0; turn < 500 && gone.times === 0; turn++)
+        {
+            await settle();
+        }
+        assert.equal(gone.times, 1);
+        assert.ok(performance.now() - from < 2000, 'with no wait for the cache');
+        how === 'busy' && await keeper.close();
+        await left;
         await linking.close();
-        assert.equal(destroyed, 1);
     });
+}
 
 // The renderer's in JavaScript: the core in Rust keeps what these hold in its own memory.
 test('the backend\'s scratches are held in the run\'s cache under names the run hands it, '

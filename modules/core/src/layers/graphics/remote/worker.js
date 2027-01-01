@@ -124,6 +124,8 @@ import { bitmapMaker } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
 
+/** What of the cache is the next run's too. */
+const KEPT = Object.freeze({ disk: /** @type {const} */ ('kept') });
 /** A body of the cache that went cold is waited for. */
 const WAITED = Object.freeze({ wait: true });
 
@@ -237,6 +239,7 @@ export function serveGraphics(scope, deps){
     /** Where they are kept, and under what: a device of other features is asked for others.
      * @type {import('../../cache/module.js').CacheSpace | null} */
     let pipelinesKept = null;
+    let pipelinesIn = '';
     let featuresOf = '';
     /** Once there are both the device and the cache. */
     const beginReady = ()=>{
@@ -879,9 +882,8 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
-        ready = readyPipelines(device, { keep: bytes=>{
-            pipelinesKept?.put(featuresOf, bytes);
-        } });
+        ready = readyPipelines(device, { keep: bytes=>
+            backendCache?.putLater(pipelinesIn, featuresOf, bytes, KEPT) });
         // cold: once a device.
         featuresOf = `of ${[...device.features ?? []].sort().join()}`;
         beginReady();
@@ -1509,7 +1511,8 @@ export function serveGraphics(scope, deps){
             letGoHeld();
             backendCache?.close();
             backendCache = channelSpace(space, space, { pages: runPages });
-            pipelinesKept = backendCache.named(`pipelines/${cache.bottle}`, { disk: 'kept' });
+            pipelinesIn = `pipelines/${cache.bottle}`;
+            pipelinesKept = backendCache.named(pipelinesIn, KEPT);
             beginReady();
         },
         ...controls(own),
