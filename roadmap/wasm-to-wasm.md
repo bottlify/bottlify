@@ -127,6 +127,32 @@ unsafe extern "C" fn run_slice(head: u32, thread: u32, asked: i32, out: u32) -> 
 - **Told to stop** is a word in memory, which the regions read at their back edges, as now. Who looks
   at it between slices where there are several executors is not settled.
 
+## A wait: what cork calls of the scheduler
+
+Agreed 2027-01-01, no code yet on either side of the border. A loop over slices that end by their
+length is not built ([scheduler-in-rust.md](scheduler-in-rust.md)).
+
+```rust
+unsafe extern "C" fn trap_waits(head: u32, thread: u32, trap: u32, regs: u32, call: u32) -> i32;
+```
+
+- **Cork's import for a trap** looks at a table of the kernel's: a trap's number, what it is
+  (`WaitForSingleObject`, `Sleep`) and how many bytes its 32-bit call pops. One that is there is
+  asked of `trap_waits`, the registers and the instruction pointer written in the block `regs`;
+  `call` has its first two arguments, where it returns to and its stack after that, as the scheduler
+  reads no memory of the program's.
+- **0**: not the scheduler's, and nothing was touched: JavaScript is called as now. So it is for a
+  wait an APC may end, one for several objects, an object with no word, and under a debugger.
+- **1**: the thread sleeps. The region leaves and `run_slice` answers 1. The scheduler takes the
+  next, `switch_to(from, to)`, and asks for its slice. An object that is free never comes here: the
+  guest's own code took it.
+- **Who wakes** has its instruction pointer, stack and answer written into its saved block before it
+  is switched to, whole at 64 bits. `hlt`'s flag is not among them: this way has none.
+- **With nobody ready** the loop ends, and the slices are closed (`closeSlices`) before JavaScript
+  sleeps: a section of the frames held asleep keeps them from every other executor.
+- `openSlices` may refuse: a run partly in its file whose code reads its stack untested. The way of
+  now is taken there.
+
 ## What was measured
 
 2027-01-01, a 4-core VM, Chrome 158 and WebKitGTK 2.52.6: two modules of Rust over one shared memory of

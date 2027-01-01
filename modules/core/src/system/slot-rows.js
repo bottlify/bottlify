@@ -210,6 +210,9 @@ export class SlotRecord {
 const LEASE = Symbol('row');
 const ABSENT = -(2 ** 53);
 
+/** @type {readonly string[]} */
+const NONE = Object.freeze([]);
+
 /** @typedef {'number' | 'boolean' | 'nullable' | 'optional' | string[]} Encoding */
 
 /** @param {Encoding} encoding @param {any} value */
@@ -266,7 +269,7 @@ const field = (column, encoding, told)=>({
  * @param {Record<string, (record: any, value: any) => void>} [told]  By field, who is told of
  *     each write to it, whoever writes.
  */
-export function slotLayout(fields, fractions = [], told = {}, absent = []){
+export function slotLayout(fields, fractions = [], told = {}, absent = NONE){
     const columns = Object.keys(fields);
     /** @type {PropertyDescriptorMap} */
     const properties = { id: field(1, 'number') };
