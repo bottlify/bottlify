@@ -236,7 +236,7 @@ pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> O
     let (pipe, program) = (s[PIPE + 7], s[PROGRAM_F]);
     s[PIPE + 7] = raster::COMPUTES | raster::CAPTURES;
     s[PROGRAM_F] = s[PROGRAM_V];
-    let own = Own { numbers: &numbers, scratch: [0, SCRATCH, 0, (room as u32).next_multiple_of(4)] };
+    let own = Own { numbers: &numbers, scratch: [Kept::OURS, SCRATCH, 0, (room as u32).next_multiple_of(4)] };
     if computes(s, [n.div_ceil(GROUP), 1, 1], false, Some(own)).is_none() {
         lose("what transform feedback captures of a draw: no room for its pipeline");
     }

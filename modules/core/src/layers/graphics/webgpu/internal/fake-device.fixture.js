@@ -312,6 +312,35 @@ export function pipelineRefusal(descriptor, features){
 /** A copy's origin as it is at the call, a dictionary or a sequence. @param {any} origin */
 const cornerOf = origin=>(Array.isArray(origin) ? [...origin] : { ...origin });
 
+const STORED = /@group\((\d+)\)\s*@binding\((\d+)\)\s*var<storage(?:,\s*(read_write|read))?>/g;
+
+/**
+ * Why WebGPU refuses a pipeline for a storage buffer its shaders declare: they write through a
+ * binding its layout has for reading alone, or the other way round. A node test sees nothing else
+ * of it, and in a browser the frame is lost whole.
+ *
+ * @param {any} descriptor @returns {string | null}
+ */
+function storedRefusal({ layout, vertex, fragment, compute }){
+    const groups = layout?.descriptor?.bindGroupLayouts;
+    for (const stage of groups ? [vertex, fragment, compute] : [])
+    {
+        for (const [, group, binding, access] of (stage?.module?.descriptor?.code ?? '')
+            .matchAll(STORED))
+        {
+            const type = groups[group]?.descriptor?.entries?.find(
+                (/** @type {any} */ one)=>one.binding === Number(binding))?.buffer?.type;
+            const wanted = access === 'read_write' ? 'storage' : 'read-only-storage';
+            if (type && type !== wanted)
+            {
+                return `a shader has group ${group} binding ${binding} as ${wanted}, and its`
+                    + ` layout as ${type}`;
+            }
+        }
+    }
+    return null;
+}
+
 /**
  * @param {{ compilationMessages?: Record<string, any[]>,
  *           refusePipeline?: (descriptor: any) => string | null | undefined,
@@ -1287,7 +1316,7 @@ export function createFakeDevice(options = {}){
         },
         /** @param {any} descriptor */
         createRenderPipeline: descriptor=>{
-            const refused = pipelineRefusal(descriptor, features);
+            const refused = pipelineRefusal(descriptor, features) ?? storedRefusal(descriptor);
             if (refused)
             {
                 refuse(`createRenderPipeline: ${refused}`);
@@ -1296,6 +1325,8 @@ export function createFakeDevice(options = {}){
         },
         /** @param {any} descriptor */
         createComputePipeline: descriptor=>{
+            const refused = storedRefusal(descriptor);
+            refused && refuse(`createComputePipeline: ${refused}`);
             const made = object('createComputePipeline', { descriptor });
             calls.push({ op: 'createComputePipeline', createComputePipeline: made, descriptor });
             return made;
@@ -1310,7 +1341,7 @@ export function createFakeDevice(options = {}){
         /** @param {any} descriptor */
         createRenderPipelineAsync: descriptor=>{
             const refused = options.refusePipeline?.(descriptor)
-                ?? pipelineRefusal(descriptor, features);
+                ?? pipelineRefusal(descriptor, features) ?? storedRefusal(descriptor);
             if (refused)
             {
                 return Promise.reject(new Error(refused));
