@@ -2063,8 +2063,7 @@ for (const pointerSize of /** @type {const} */ ([4, 8]))
     // Wine's kernel32:loader (test_section_access): a write to a writable
     // section of a loaded DLL turns its page from PAGE_WRITECOPY to
     // PAGE_READWRITE, that page only; the loader's own writes before the
-    // image is mapped are its making. A collector of an old Mono (libgc's dyn_load.c) takes the
-    // pages of an image that read PAGE_READWRITE for its roots, and no others.
+    // image is mapped are its making.
     /** @type {Set<number>} */
         const marks = new Set();
         /** @type {number[][]} */
