@@ -65,7 +65,9 @@ for (const [[which, parts], executors, timed] of Object.entries(KEPT).flatMap(qu
         {
             // By need, which a run does, the choice looks at no list of its own.
             const how = { executors, timed, ends: seed % 2 === 0, byNeed: seed % 3 !== 0,
-                calls: executors > 1 && seed % 4 === 3, pins: executors > 2 && seed % 4 === 1 };
+                calls: executors > 1 && seed % 4 === 3, pins: executors > 2 && seed % 4 === 1,
+                // Past the wait after which an idle executor calls a thread back.
+                holds: seed % 8 === 3 ? 60 : 5 };
             const placement = PLACEMENTS[seed % PLACEMENTS.length];
             const kept = runProgram(options=>scheduled(
                 { ...options, ...parts, placement }), random(seed), how);
