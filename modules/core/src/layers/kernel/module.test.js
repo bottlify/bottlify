@@ -115,7 +115,7 @@ async function letGo(ref, gc){
 async function makeKernel(esp){
     const memory = fakeMemory();
     const kernel = await kernelModule.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE } },
+        { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu(esp) : memory)),
@@ -242,7 +242,7 @@ async function makeRunningKernel(slots, size = STACK_SIZE){
         eip: ()=>0,
     };
     const kernel = await kernelModule.create(
-        { stacks: { base: STACK_BASE, size, limit: STACK_BASE + slots * size } },
+        { run: testRun, stacks: { base: STACK_BASE, size, limit: STACK_BASE + slots * size } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? cpu : memory)),
@@ -386,7 +386,7 @@ function fakeLog(){
 test('a kernel is made over a log with tables to publish in, and one without is an error',
     async()=>{
         await assert.rejects(()=>kernelModule.create(
-            { stacks: { base: STACK_BASE, size: STACK_SIZE } },
+            { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE } },
             /** @type {any} */ ({
                 /** @param {string} name */
                 requireApi: name=>(name === 'cpu' ? fakeCpu() : name === 'log' ? {} : fakeMemory()),
@@ -399,7 +399,7 @@ test('the kernel publishes its figures as tables and keeps the object tables col
     const log = fakeLog();
     const memory = fakeMemory();
     const kernel = await kernelModule.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE } },
+        { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: name=>(name === 'cpu' ? { ...fakeCpu(), layout: { memorySize: 0x100000 },
@@ -542,7 +542,7 @@ test('a thread parked with another thread\'s registers on the processor is a los
         const said = [];
         const cpu = { ...fakeCpu(0x2ffed0), threadBase: ()=>teb };
         const kernel = await kernelModule.create(
-            { stacks: { base: STACK_BASE, size: STACK_SIZE },
+            { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE },
                 divergence: (/** @type {string} */ api, /** @type {string} */ detail,
                     /** @type {string} */ kind)=>said.push([api, detail, kind]) },
             /** @type {any} */ ({
@@ -578,7 +578,7 @@ test('a thread parked or held in its call ends its turn there', async()=>{
         stops++;
     } };
     const kernel = await kernelModule.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE } },
+        { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? cpu : memory)),
@@ -622,7 +622,7 @@ test('a parked thread resumes on the stack it was told, however far the stub got
         eip: ()=>0,
     };
     const kernel = await kernelModule.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE } },
+        { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? cpu
@@ -757,7 +757,7 @@ test('the clock is not moved to a deadline while another process of the run may 
     const cpu = { ...fakeCpu(), captureContext: ()=>({}), restoreContext: ()=>{},
         runSlice: (/** @type {number} */ max)=>max };
     const kernel = await kernelModule.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE } },
+        { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? cpu : memory)),
@@ -791,7 +791,7 @@ test('the cpu layer is given the guest\'s clock, for the time-stamp counter', as
         given = readMs;
     } };
     const kernel = await kernelModule.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE } },
+        { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? cpu : fakeMemory())),
@@ -862,7 +862,7 @@ test('a process is found by id in the run\'s directory, whichever process starte
     const directory = new Map();
     /** @param {any} config */
     const kernelWith = async config=>/** @type {any} */ (await kernelModule.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE }, ...config },
+        { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE }, ...config },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),
@@ -892,7 +892,8 @@ test('a child that outlives the process that made it sets its exit when it ends,
     const ids = { thread: 1, process: 0x5000 };
     /** @param {any} module */
     const machine = async module=>/** @type {any} */ (await module.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE }, processDirectory: directory, ids },
+        { run: testRun,
+            stacks: { base: STACK_BASE, size: STACK_SIZE }, processDirectory: directory, ids },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),
@@ -923,7 +924,8 @@ test('a thread of another process that waits on a child\'s exit before its maker
     const ids = { thread: 1, process: 0x6000 };
     /** @param {any} module */
     const machine = async module=>/** @type {any} */ (await module.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE }, processDirectory: directory, ids },
+        { run: testRun,
+            stacks: { base: STACK_BASE, size: STACK_SIZE }, processDirectory: directory, ids },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),
@@ -955,7 +957,8 @@ test('a gone process\'s record in the run\'s directory keeps its exit, not its m
         const memory = fakeMemory();
         memoryOfGone = new WeakRef(memory);
         const kernel = /** @type {any} */ (await module.create(
-            { stacks: { base: STACK_BASE, size: STACK_SIZE }, processDirectory: directory, ids },
+            { run: testRun,
+                stacks: { base: STACK_BASE, size: STACK_SIZE }, processDirectory: directory, ids },
             /** @type {any} */ ({
                 /** @param {string} name */
                 requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : memory)),
@@ -993,7 +996,7 @@ test('a gone process on this thread gives its names back, and a name another pro
     const machine = async memory=>{
         const module = createKernelModule();
         const kernel = /** @type {any} */ (await module.create(
-            { stacks: { base: STACK_BASE, size: STACK_SIZE }, ids },
+            { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE }, ids },
             /** @type {any} */ ({
                 /** @param {string} name */
                 requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : memory)),
@@ -1149,7 +1152,7 @@ test('a 64-bit thread parked or held keeps a return past 4 GiB whole, and the pa
         // it leaves no high dword of the caller's beside it.
         const memory = fakeMemory();
         const kernel = await kernelModule.create(
-            { stacks: { base: STACK_BASE, size: STACK_SIZE } },
+            { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE } },
             /** @type {any} */ ({
                 /** @param {string} name */
                 requireApi: await withLog(name=>(name === 'cpu'
@@ -1179,7 +1182,7 @@ test('a 64-bit thread starts with a parameter and a routine past 4 GiB whole', a
     /** @type {{ gpr: bigint[] }[]} */
     const set = [];
     const kernel = await kernelModule.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE } },
+        { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? {
@@ -1235,7 +1238,7 @@ test('a remote process record lives with its handles, never with the observing m
         },
     } };
     const kernel = /** @type {any} */ (await kernelModule.create(
-        { stacks: { base: STACK_BASE, size: STACK_SIZE }, remoteObjects },
+        { run: testRun, stacks: { base: STACK_BASE, size: STACK_SIZE }, remoteObjects },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),

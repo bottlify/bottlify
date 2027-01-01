@@ -5,10 +5,13 @@
  */
 
 /**
+ * The reference of the slices in `sched-rust/lib.rs`, in JavaScript, as the product had it.
+ *
  * How long a thread's slice is, and what it is counted as in the thread's row once it ended: its
  * rate, its calls into the host, what it has had, and how long it runs between its waits.
  */
 
+import { CLEAR, ENDED, HELD } from './scheduling.js';
 import { ThreadState } from './thread-state.js';
 
 /**
@@ -28,14 +31,13 @@ const CROSS_HALF = 1_000_000;
 const DEADLINE_SLICE = 1000;
 
 /** How far off, in guest ms, the soonest deadline must be for a turn to be a solo one. */
-export const SOLO_CLEAR_MS = 16;
+const SOLO_CLEAR_MS = 16;
 
 /** How many turns of `turnMs` a deadline must be beyond for a turn to take one. */
 const TURN_CLEAR = 4;
 
-/** What `of` holds, host ms: to the soonest deadline, how long the slice took, when the last of
- * any ended; and the rate of the last thread measured, for one not measured yet. */
-export const [CLEAR, HELD, ENDED] = [0, 1, 2];
+/** In `of` past what the product names there: the rate of the last thread measured, for one not
+ * measured yet. */
 const LAST_RATE = 3;
 
 /** The terms of `halved`: the next is under a number's last digit. */
@@ -65,8 +67,9 @@ export function halved(x){
 }
 
 /**
- * @param {{ queue: import('./run-queue.js').RunQueue,
- *     choice: import('./turn-choice.js').TurnChoice, numbers: (thread: any) => Float64Array,
+ * @param {{ queue: import('./run-queue.reference.fixture.js').RunQueue,
+ *     choice: import('./turn-choice.reference.fixture.js').TurnChoice,
+ *     numbers: (thread: any) => Float64Array,
  *     columns: Record<'used' | 'sinceWait' | 'betweenWaits' | 'rate' | 'cpu' | 'crossed'
  *         | 'retired' | 'elsewhere' | 'had' | 'lastRan', number>, quantum: number,
  *     soloQuantum: number, turnMs: number, quantumMs: number }} how  the numbers of a thread's row

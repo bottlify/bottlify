@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { testRun } from '../../../system/byte-run.fixture.js';
 import { createTableMemory, openTable } from '@bottlify/cellar';
 import { SCHEDULER_COUNTERS, SCHEDULER_COUNTING, createScheduler } from './threads.js';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
@@ -63,7 +64,8 @@ export const schedulerTables = ()=>({
 /**
  * A scheduler over `schedulerTables`, the rest of its options the test's.
  *
- * @param {Omit<Parameters<typeof createScheduler>[0], 'pages' | 'counters'>
+ * @param {Omit<Parameters<typeof createScheduler>[0], 'run' | 'pages' | 'counters'>
  *     & Partial<Parameters<typeof createScheduler>[0]>} options
  */
-export const scheduled = options=>createScheduler({ ...schedulerTables(), ...options });
+export const scheduled = options=>
+    createScheduler({ run: testRun, ...schedulerTables(), ...options });

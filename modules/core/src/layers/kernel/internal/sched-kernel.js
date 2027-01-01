@@ -23,9 +23,9 @@ export const CHOICE = Object.freeze({ BOOSTS: 145, USED: 146, WAITED: 147, REPLA
     CONTINUED: 149, OUTRANKED: 150, STARVED: 151, LATE: 152, STARVATION: 154, QUANTUM_MS: 156,
     LEAD_MS: 158, BOOST_MS: 160, BOOST_LEFT: 162, RAISED_MS: 164,
     QUANTUM: 166, SOLO_QUANTUM: 168, TURN_MS: 170, SLICE: 172 });
-/** A row's numbers that it reads. */
-export const ROW = Object.freeze({ LAST_RAN: 0, READY_SINCE: 1, USED: 2, SINCE_WAIT: 3,
-    BETWEEN_WAITS: 4, RATE: 5, CPU: 6, CROSSED: 7, RETIRED: 8, ELSEWHERE: 9, HAD: 14 });
+/** A row's numbers that it reads, by their names there (`threadFields`). */
+export const ROW = Object.freeze({ lastRanAt: 0, readySince: 1, quantumUsed: 2, sinceWait: 3,
+    betweenWaits: 4, perMs: 5, cpuMs: 6, crossRate: 7, instructions: 8, elsewhere: 9, had: 14 });
 /** Where a place has its next in each list. */
 export const NEXT = Object.freeze({ TAKING: 11, HELD: 13, PASSED: 15 });
 /** A place's flags. */

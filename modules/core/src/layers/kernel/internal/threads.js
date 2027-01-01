@@ -24,9 +24,7 @@ import { createExecutorNeed } from './executor-need.js';
 import { NOBODY, signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
-import { createRunQueue } from './run-queue.js';
-import { createTurnChoice } from './turn-choice.js';
-import { CLEAR, ENDED, HELD, createSliceAccount } from './slice-account.js';
+import { CLEAR, ENDED, HELD, createScheduling } from './scheduling.js';
 import { createDeadlines } from '../../../system/deadlines.js';
 import { UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
@@ -99,13 +97,11 @@ const threadFields = slotLayout({
             thread.waits.remove(thread.waitId);
         }
     } });
-const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
-    sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
-    crossRate: CROSS, instructions: RETIRED, elsewhere: ELSEWHERE, hostTotal: HOST_TOTAL,
-    blockedAt: BLOCKED_AT, wokenAt: WOKEN_AT, publishedAt: PUBLISHED_AT, had: HAD,
-    readyMs: READY_MS, windowCpu: WINDOW_CPU,
-    windowCrossed: WINDOW_CROSSED, wokeHereAt: WOKE_HERE,
-    besideAt: BESIDE_AT } = threadFields.index;
+const { lastRanAt: LAST_RAN, readySince: READY_SINCE, sinceWait: SINCE_WAIT, betweenWaits:
+    BETWEEN_WAITS, perMs: RATE, cpuMs: CPU, crossRate: CROSS, instructions: RETIRED, hostTotal:
+    HOST_TOTAL, blockedAt: BLOCKED_AT, wokenAt: WOKEN_AT, publishedAt: PUBLISHED_AT, readyMs:
+    READY_MS, windowCpu: WINDOW_CPU, windowCrossed: WINDOW_CROSSED, wokeHereAt: WOKE_HERE,
+besideAt: BESIDE_AT } = threadFields.index;
 
 /**
  * What `times` holds: when the last slice ended; the processor time the threads took;
@@ -377,7 +373,8 @@ function isOpen(remotes, index){
 
 /**
  * @param {Object} options
- * @param {import('@bottlify/cellar').MemoryHandle} [options.run]
+ * @param {import('../../../system/slot-rows.js').Run} options.run  Where its threads' numbers and
+ *        its queue lie.
  * @param {any} options.cpu        The cpu layer's API.
  * @param {any} options.switcher   The single switch primitive.
  * @param {Float64Array} [options.guestTimes]  Where the guest's time lies (`UPTIME_MS`), read in
@@ -441,10 +438,8 @@ function isOpen(remotes, index){
  * @param {(address: number) => ({ kind: string, access: string } | undefined)} [options.regionAt]
  *        The guest memory's region holding an address: where a stack pointer past its
  *        thread's stack lies (`leftItsStack`). Without it no overflow is told.
- * @param {typeof createRunQueue} [options.runQueue]  The queue of its threads: a gate's own.
- * @param {typeof createTurnChoice} [options.turnChoice]  Who of them runs: a gate's own.
- * @param {typeof createSliceAccount} [options.sliceAccount]  How long it runs, and what its slice
- *        is counted as: a gate's own.
+ * @param {(how: any) => import('./scheduling.js').Scheduling} [options.scheduling]  Who of its
+ *        threads runs and for how long: a gate's own.
  * @param {(address: number) => boolean} [options.backed]  Whether memory lies behind an address
  *        of a region, whose frames come and go within it.
  */
@@ -634,9 +629,13 @@ export function createScheduler(options){
     /** Every thread made, in that order, for a report and for teardown: no turn walks it.
      * @type {any[]} */
     const threads = [];
-    /** The threads by what a turn asks of them: who can run, in the queue's order. */
-    const queue = (options.runQueue ?? createRunQueue)(
-        threadFields.numbers, HAD);
+    const quantumMs = options.quantumMs ?? 0;
+    /** The threads by what a turn asks of them, who of them runs, and its slices. */
+    const { queue, choice, slices } = (options.scheduling ?? createScheduling)({
+        run: options.run, numbers: threadFields.numbers,
+        columns: threadFields.index, clock: guestMs, starvation, quantum,
+        soloQuantum, turnMs, quantumMs, leadMs: options.leadMs ?? quantumMs,
+        boostMs: options.boostMs ?? 0 });
     const { isReady } = queue;
     const threadRows = new SlotRows(options.run, threadFields.columns, 32, threadFields.fractions);
     /** @type {any} */
@@ -741,7 +740,7 @@ export function createScheduler(options){
     /** The ready threads, into a list the caller keeps. @param {any[]} into */
     const ready = into=>{
         emptied(into);
-        const { taking } = queue;
+        const taking = queue.taking();
         for (let at = 0; at < taking.count; at++)
         {
             if (isReady(taking.items[at]))
@@ -1009,12 +1008,6 @@ export function createScheduler(options){
         waits.takeDue(at, expireWait);
     };
 
-    const quantumMs = options.quantumMs ?? 0;
-    const leadMs = options.leadMs ?? quantumMs;
-    const choice = (options.turnChoice ?? createTurnChoice)({ queue, numbers: threadFields.numbers,
-        clock: guestMs,
-        columns: { had: HAD, used: QUANTUM_USED, readySince: READY_SINCE },
-        starvation, quantumMs, leadMs, boostMs: options.boostMs ?? 0 });
     /**
      * The thread to run of the ready `candidates`, in the queue's order, as it is now.
      * @param {any[]} candidates
@@ -1027,12 +1020,6 @@ export function createScheduler(options){
         }
         return choice.pick(candidates);
     };
-
-    const slices = (options.sliceAccount ?? createSliceAccount)({ queue, choice,
-        numbers: threadFields.numbers, columns: { used: QUANTUM_USED, sinceWait: SINCE_WAIT,
-            betweenWaits: BETWEEN_WAITS, rate: RATE, cpu: CPU, crossed: CROSS, retired: RETIRED,
-            elsewhere: ELSEWHERE, had: HAD, lastRan: LAST_RAN },
-        quantum, soloQuantum, turnMs, quantumMs });
 
     /** What `resumeOf` answers: one record, read by the switch it is handed to at once. */
     const resumed = { eip: 0, esp: /** @type {number | null} */ (null),
@@ -1158,7 +1145,7 @@ export function createScheduler(options){
         // choice it could have had (`resume`).
         next.passedSuspended = 0;
         queue.resumed(next, false);
-        const { passedOver } = queue;
+        const passedOver = queue.passedOver();
         for (let i = 0; i < passedOver.count; i++)
         {
             passedOver.items[i].passedSuspended = (passedOver.items[i].passedSuspended ?? 0) + 1;
@@ -2013,7 +2000,7 @@ export function createScheduler(options){
     const runnable = (/** @type {any[]} */ into = [])=>{
         // Asked at every turn: into a list the caller keeps.
         emptied(into);
-        const { taking } = queue;
+        const taking = queue.taking();
         for (let at = 0; at < taking.count; at++)
         {
             if (isReady(taking.items[at]) && !placedElsewhere(taking.items[at]))
@@ -2025,7 +2012,7 @@ export function createScheduler(options){
     };
     /** Whether `runnable` has any thread: one question of the run loop's, with no list. */
     const threadReady = ()=>{
-        const { taking } = queue;
+        const taking = queue.taking();
         for (let at = 0; at < taking.count; at++)
         {
             if (isReady(taking.items[at]) && !placedElsewhere(taking.items[at]))
@@ -2581,7 +2568,7 @@ export function createScheduler(options){
         // `next` runs by now, and is none of them.
         readyAtSlice = queue.standing();
         emptied(standing);
-        const { taking } = queue;
+        const taking = queue.taking();
         for (let at = 0; at < taking.count; at++)
         {
             if (isReady(taking.items[at]) && !taking.items[at].gaveTurn)
@@ -3208,7 +3195,7 @@ export function createScheduler(options){
     };
     /** Whether no thread but those just woken stands ready to go before it. @param {any} thread */
     const noneBefore = thread=>{
-        const { taking } = queue;
+        const taking = queue.taking();
         for (let at = 0; at < taking.count; at++)
         {
             const other = taking.items[at];
@@ -3316,7 +3303,7 @@ export function createScheduler(options){
             }
             current = null;
             threads.length = 0;
-            queue.clear();
+            queue.dispose();
             waitingThreads.length = 0;
             threadRows.dispose();
         },

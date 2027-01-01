@@ -28,8 +28,8 @@ const isPrefix = (one, long)=>PREFIXES.has(one) || long && (one & 0xf0) === 0x40
 /**
  * Whether an instruction moves what its memory holds where no general register shows it.
  *
- * @param {(index: number) => number} byte  of the instruction, by its place in it: an address handed
- *     over is an object made where the engine keeps no more than 30 bits without one
+ * @param {(index: number) => number} byte  of the instruction, by its place in it: an address
+ *     handed over is an object made where the engine keeps no more than 30 bits without one
  * @param {boolean} long
  */
 export function movesUnseen(byte, long){
