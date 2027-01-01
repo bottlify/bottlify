@@ -197,7 +197,7 @@ export function createRuntimeBy(emitter, env){
         frameMissed, watchable, untestedFrom
     } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
-        codeWritten, tellOthers,
+        codeWritten, tellOthers, pageAsked,
         takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits, codeWaitsAt, switchesTaken,
         noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
@@ -1023,6 +1023,7 @@ export function createRuntimeBy(emitter, env){
             endedIn = null;
         },
         seenWith,
+        pageAsked,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,
         /**

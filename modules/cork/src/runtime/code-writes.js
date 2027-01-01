@@ -23,6 +23,9 @@ import { PAGES } from './region-words.js';
 import { sourcesOf as readBySummary } from './standing-region.js';
 import { hashOfSources, ownPageAt, pagesFrom } from './summary-words.js';
 
+/** The pages of the 4 GiB a runtime's code lies in. */
+const BLOCK_PAGES = 2 ** 20;
+
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
 /**
@@ -567,6 +570,12 @@ export function createCodeWrites(state){
         stored(address, size, true);
         tellOthers(address, size);
     };
+    const codePage = codeBase / GUEST_PAGE;
+    /** Whether code on a page of the space is translated or asked for: a host's store there is one
+     * to judge (`storedInto`), the page's flag telling of the translated alone.
+     * @param {number} page */
+    const pageAsked = page=>page >= codePage && page - codePage < BLOCK_PAGES
+        && watched(page - codePage);
     const pageLimit = (layout.space ?? 2 ** 32) / GUEST_PAGE;
     const lastPage = pageOf(pageLimit * GUEST_PAGE - 1);
     /**
@@ -738,6 +747,7 @@ export function createCodeWrites(state){
         formableAt,
         stored,
         codeWritten,
+        pageAsked,
         tellOthers,
         codeGranules: ()=>granules?.report(),
         codeDrops: ()=>(granules === null ? undefined : drops),

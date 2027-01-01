@@ -207,6 +207,14 @@ for (const [name, kind] of Object.entries(KINDS))
                 assert.ok(!atOnce(page + PAGE - 8), 'code on either page');
                 host.cork().pages.clear(at / PAGE, HAS_CODE);
             }
+            if (base < 2 ** 32)
+            {
+                host.cork().noteHot(page, 0, 256);
+                assert.ok(!atOnce(page), 'code asked for there, and not translated yet');
+                assert.ok(atOnce(page), 'asked for no more: what it was is written over');
+                host.cork().noteHot(page + PAGE, 0, 256);
+                assert.ok(!atOnce(page + PAGE - 8), 'on the second page');
+            }
             host.pageAccess(page, PAGE, false);
             assert.ok(!atOnce(page), 'closed');
             assert.ok(atOnce(page + PAGE), 'the page beside a closed one');
