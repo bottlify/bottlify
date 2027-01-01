@@ -129,3 +129,63 @@ for (const bits of /** @type {const} */ ([32, 64]))
             });
     }
 }
+
+/**
+ * A managed array of 275 elements with one that is no pointer, a row of numbers, which lie in
+ * another place too; the program writes through it with its length in R12 and its number on the
+ * stack, no byte of its code changed.
+ */
+const broken = ()=>buildExe({ bits: 64, codeSize: 0x200,
+    imports: { 'KERNEL32.dll': ['VirtualAlloc', 'ExitProcess'] },
+    code: ({ iat, code })=>{
+        /** @type {number[]} */
+        const bytes = [0x48, 0x83, 0xec, 0x38];
+        const call = (/** @type {string} */ name)=>bytes.push(0xff, 0x15,
+            ...u32(iat(name) - (code(bytes.length) + 6)));
+        const store = (/** @type {number} */ at, /** @type {number} */ value)=>
+            bytes.push(0xc7, 0x80, ...u32(at), ...u32(value)); //        mov dword [rax + at], value
+        bytes.push(0x31, 0xc9, 0xba, ...u32(0x10000), 0x41, 0xb8, ...u32(0x3000), 0x41, 0xb9, ...u32(4));
+        call('VirtualAlloc');
+        store(0x1000, 0x401000); //                                      its type
+        store(0x1018, 275); //                                           its length
+        for (const row of [0x1020 + 75 * 8, 0x5104])
+        {
+            [0xb2d2, 0xb2d4, 0xb2d6].forEach((value, k)=>store(row + 4 * k, k === 1 ? 0 : value));
+        }
+        bytes.push(0x49, 0xc7, 0xc4, ...u32(275)); //                    mov r12, 275
+        bytes.push(0x48, 0x8b, 0x80, ...u32(0x1020 + 75 * 8)); //        mov rax, [rax + its place]
+        bytes.push(0x89, 0xc0, 0x48, 0x89, 0x48, 0x10); //               mov eax, eax; mov [rax+16], rcx
+        bytes.push(0x31, 0xc9);
+        call('ExitProcess');
+        return bytes;
+    } });
+
+test('a fault with no probe: the array that held the bad pointer is found and told, and where its'
+    + ' numbers lie too', { timeout: 60_000 }, async t=>{
+    /** @type {string[]} */
+    const said = [];
+    const { log } = console;
+    console.log = (/** @type {any[]} */ ...args)=>{
+        String(args[0]).startsWith('gc-trace ') ? said.push(String(args[0]).slice(9)) : log(...args);
+    };
+    t.after(()=>{
+        console.log = log;
+    });
+    const app = await createApp({ executable: broken(), imagePath: 'C:\\App\\broken.exe',
+        win32: { memoryReport: { faults: true, standsIn: 'Broken.exe', array: 'r12' } } });
+    try
+    {
+        await assert.rejects(app.run({ timeoutMs: 3000 }));
+        const all = said.join('\n');
+        process.env.SHOW && log(all);
+        assert.match(all, /an array at 0x[0-9a-f]+1000, 275 elements, the bad one 75, 0x278 from/u);
+        assert.match(all, /elements 75\.\.76 not zero: b2d2 b2d6/u);
+        assert.match(all, /the row b2d2 elsewhere/u);
+        assert.match(all, /the row b2d2 0 b2d6 0 0 0 0 0 elsewhere/u);
+        assert.match(all, /===== end of memory report 1/u);
+    }
+    finally
+    {
+        await app.dispose();
+    }
+});

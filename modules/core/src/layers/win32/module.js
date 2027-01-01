@@ -8281,7 +8281,7 @@ export function createWin32Module(){
                  * @returns {Promise<any> | null}
                  */
                 dispatchFault(fault){
-                    if (memoryReport?.stopped(fault))
+                    if (memoryReport?.stopped(fault) || memoryReport?.faulted(fault))
                     {
                         // It stands, every thread of it, for whoever looks at it.
                         const own = kernel.currentThread();
@@ -8291,7 +8291,6 @@ export function createWin32Module(){
                         }
                         return new Promise(()=>{});
                     }
-                    memoryReport?.faulted(fault);
                     // A 64-bit process's handlers are found through its images'
                     // unwind tables, not the chain at FS:[0]: the registers at
                     // the fault are the block's whole 64-bit state, RIP the

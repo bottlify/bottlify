@@ -70,9 +70,12 @@ const hex = (/** @type {number | bigint} */ value)=>`0x${value.toString(16)}`;
  * @param {() => bigint[]} host.registers  the running thread's
  * @param {(read: (at: number) => number, at: number) => { length: number, op: string }} host.decode
  * @param {(line: string) => void} host.say
- * @param {{ probes?: Probe[], events?: boolean, faults?: boolean }} asked  `events`: memory given
+ * @param {{ probes?: Probe[], events?: boolean, faults?: boolean, standsIn?: string,
+ *     value?: string, array?: string }} asked  `events`: memory given
  *     and taken and threads stopped are kept, for the report; `faults`: a fault the program may
- *     well catch is reported too
+ *     well catch is reported too; `standsIn`: a module's file, at a fault of whose code the
+ *     program stands once it was told; `array`: what a managed array that held the bad pointer
+ *     is known by, the register with its length
  */
 export function createMemoryReport(host, asked){
     const { word, say } = host;
@@ -193,8 +196,9 @@ export function createMemoryReport(host, asked){
      * Every place in `all` that holds a pointer into one of `blocks`, or the value `same`.
      *
      * @param {Region[]} all @param {number[]} blocks @param {bigint} same
+     * @param {number[]} [sizes]  how far past its start a pointer into each is its own
      */
-    const search = (all, blocks, same)=>{
+    const search = (all, blocks, same, sizes = blocks.map(()=>INSIDE))=>{
         const found = blocks.map(()=>/** @type {{ at: number, past: number, region: Region }[]} */ ([]));
         const counts = blocks.map(()=>0);
         /** @type {{ at: number, region: Region }[]} */
@@ -204,8 +208,8 @@ export function createMemoryReport(host, asked){
         let looked = 0;
         const highs = blocks.map(block=>Math.floor(block / 2 ** 32));
         const lows = blocks.map(block=>block >>> 0);
-        const least = Math.min(...lows);
-        const most = Math.max(...lows) + INSIDE;
+        const least = Math.min(...lows, Infinity);
+        const most = Math.max(...lows, -Infinity) + Math.max(...sizes, 0);
         const [sameLow, sameHigh] = [Number(same & 0xffffffffn), Number(same >> 32n)];
         const step = word === 8 ? 1 : 0;
         for (const region of all)
@@ -237,7 +241,7 @@ export function createMemoryReport(host, asked){
                     }
                     for (let n = 0; n < blocks.length; n++)
                     {
-                        if (low >= lows[n] && low < lows[n] + INSIDE
+                        if (low >= lows[n] && low < lows[n] + sizes[n]
                             && (step === 0 || fours[k + 1] === highs[n]))
                         {
                             counts[n]++;
@@ -249,6 +253,136 @@ export function createMemoryReport(host, asked){
             }
         }
         return { found, counts, equal, equals, unread, looked };
+    };
+
+    /**
+     * The managed arrays the places of `same` are elements of: a header of four words, its type,
+     * none, none and its length, which is `length`, then the elements, a word each.
+     *
+     * @param {number[]} places @param {number} length
+     */
+    const arraysOf = (places, length)=>{
+        /** @type {{ base: number, index: number }[]} */
+        const arrays = [];
+        for (const place of places)
+        {
+            const before = Math.min(length * word, 1 << 20);
+            const head = 4 * word;
+            const from = place - before - head;
+            const bytes = bytesAt(from, before + head);
+            if (bytes === null)
+            {
+                continue;
+            }
+            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const at = (/** @type {number} */ offset)=>(word === 8
+                ? Number(view.getBigUint64(offset, true)) : view.getUint32(offset, true));
+            for (let start = before; start >= 0; start -= word)
+            {
+                if (at(start + 3 * word) === length && at(start + word) === 0
+                    && at(start + 2 * word) === 0 && at(start) > 0xffff)
+                {
+                    arrays.push({ base: from + start, index: (before - start) / word });
+                }
+            }
+        }
+        return arrays;
+    };
+    /**
+     * An array told whole: the elements that are not zero, run by run, and whose its pages are.
+     *
+     * @param {{ base: number, index: number }} array @param {number} length
+     * @param {(address: number) => string} where
+     */
+    const tellArray = ({ base, index }, length, where)=>{
+        say(`=== an array at ${hex(base)}, ${length} elements, the bad one ${index}, ${
+            hex(4 * word + index * word)} from its start, ${hex((base + (4 + index) * word) % PAGE)
+        } in its page: ${where(base)}`);
+        words(base, 4, base + 3 * word);
+        const first = base + 4 * word;
+        let run = -1;
+        for (let k = 0; k <= length; k++)
+        {
+            const filled = k < length && (wordAt(first + k * word) ?? 0n) !== 0n;
+            if (filled && run < 0)
+            {
+                run = k;
+            }
+            if (!filled && run >= 0)
+            {
+                const told = Array.from({ length: Math.min(k - run, 16) }, (_, n)=>
+                    wordAt(first + (run + n) * word)?.toString(16));
+                say(`  elements ${run}..${k - 1} not zero: ${told.join(' ')}${
+                    k - run > 16 ? ' ...' : ''}`);
+                run = -1;
+            }
+        }
+        say('  its memory past its end:');
+        words(first + length * word, 32, 0);
+        hostWritesOf(base, first + length * word).forEach(line=>say(`  host: ${line}`));
+    };
+    /**
+     * The fours from `place` on, as far as they are not zero, 32 bytes at most: what is looked for
+     * elsewhere, where it was copied from or who writes such.
+     *
+     * @param {number} place
+     */
+    const rowAt = place=>{
+        const bytes = bytesAt(place - 16, 48);
+        if (bytes === null)
+        {
+            return null;
+        }
+        const fours = Array.from({ length: 12 }, (_, k)=>new DataView(bytes.buffer,
+            bytes.byteOffset).getUint32(k * 4, true));
+        let [from, to] = [4, 5];
+        while (from > 0 && fours[from - 1] !== 0)
+        {
+            from--;
+        }
+        while (to < 12 && fours[to] !== 0)
+        {
+            to++;
+        }
+        return fours.slice(from, to);
+    };
+    /**
+     * Where else a row of fours lies, and one that goes on as it does: each four as much past the
+     * one before.
+     *
+     * @param {Region[]} all @param {number[]} row @param {(address: number) => string} where
+     */
+    const tellRow = (all, row, where)=>{
+        say(`=== the row ${row.map(four=>four.toString(16)).join(' ')} elsewhere in the memory:`);
+        let count = 0;
+        for (const region of all)
+        {
+            for (let from = region.base; from < region.base + region.size; from += CHUNK)
+            {
+                const length = Math.min(CHUNK, region.base + region.size - from);
+                const bytes = bytesAt(from, length);
+                if (bytes === null)
+                {
+                    continue;
+                }
+                const view = bytes.byteOffset % 4 === 0 ? bytes : bytes.slice();
+                const fours = new Uint32Array(view.buffer, view.byteOffset, length >>> 2);
+                for (let k = fours.indexOf(row[0]); k >= 0; k = fours.indexOf(row[0], k + 1))
+                {
+                    if (row.every((four, n)=>fours[k + n] === four))
+                    {
+                        count++;
+                        if (count <= PLACES)
+                        {
+                            const at = from + k * 4;
+                            say(`  ${hex(at)}: ${where(at)}`);
+                            count <= 8 && words(at - at % word - 4 * word, 12, at - at % word);
+                        }
+                    }
+                }
+            }
+        }
+        say(`  ${count} places in all`);
     };
 
     /**
@@ -298,9 +432,37 @@ export function createMemoryReport(host, asked){
             const held = wordAt(sp + slot * word);
             held !== null && consider(held, `[sp+${hex(slot * word)}]`);
         }
-        const list = [...blocks.keys()];
-        const same = value ?? gpr[0] ?? 0n;
-        const { found, counts, equal, equals, unread, looked } = search(all, list, same);
+        const same = value ?? gpr[Math.max(0, NAMES.indexOf(asked.value ?? NAMES[0]))] ?? 0n;
+        const where = (/** @type {number} */ address)=>placeOf(address, regionOf(address), standing);
+        /** How long the blocks are whose length is known. @type {Map<number, number>} */
+        const sizeOf = new Map();
+        if (asked.array !== undefined && same !== 0n)
+        {
+            const length = Number(gpr[NAMES.indexOf(asked.array)] ?? 0n);
+            const places = search(all, [], same).equal.map(({ at })=>at);
+            say(`=== arrays of ${length} elements that hold ${hex(same)}:`);
+            const arrays = length > 0 && length < 1 << 24 ? arraysOf(places, length) : [];
+            arrays.length === 0 && say('  none found');
+            for (const array of arrays.slice(0, 4))
+            {
+                tellArray(array, length, where);
+                blocks.set(array.base, 'an array that holds the value');
+                sizeOf.set(array.base, (4 + length) * word);
+                const row = rowAt(array.base + (4 + array.index) * word);
+                row !== null && tellRow(all, row, where);
+                // And with the zeros between them, as numbers of 64 bits lie.
+                const bytes = bytesAt(array.base + (4 + array.index) * word, 32);
+                const whole = bytes === null ? [] : Array.from({ length: 8 }, (_, k)=>
+                    new DataView(bytes.buffer, bytes.byteOffset).getUint32(k * 4, true));
+                (row?.length ?? 0) < 3 && whole.filter(four=>four !== 0).length > 1
+                    && tellRow(all, whole, where);
+            }
+        }
+        /** The arrays first. */
+        const list = [...blocks.keys()].sort((one, other)=>
+            Number(blocks.get(other)?.startsWith('an array')) - Number(blocks.get(one)?.startsWith('an array')));
+        const { found, counts, equal, equals, unread, looked } = search(all, list, same,
+            list.map(address=>sizeOf.get(address) ?? INSIDE));
         say(`looked through ${(looked / 2 ** 20).toFixed(0)} MiB of the program's memory, ${
             (unread / 2 ** 20).toFixed(1)} MiB not read`);
         say(`the value ${hex(same)} itself lies in ${equals} places`);
@@ -308,14 +470,14 @@ export function createMemoryReport(host, asked){
         list.forEach((address, n)=>{
             const region = regionOf(address);
             say(`--- block ${hex(address)} (from ${blocks.get(address)}): ${
-                placeOf(address, region, standing)}; ${counts[n]} pointers into its first ${INSIDE
-            } bytes`);
+                placeOf(address, region, standing)}; ${counts[n]} pointers into its first ${
+                sizeOf.get(address) ?? INSIDE} bytes`);
             words(address - AROUND * word, 2 * AROUND, address);
             found[n].forEach(({ at, past, region: its })=>say(`  ${hex(at)} holds it+${hex(past)}${
                 at % word === 0 ? '' : ', NOT aligned'}: ${placeOf(at, its, standing)}`));
             const registers = standing.flatMap(({ thread, gpr: held })=>held.flatMap((each, index)=>{
                 const past = Number(each) - address;
-                return past >= 0 && past < INSIDE
+                return past >= 0 && past < (sizeOf.get(address) ?? INSIDE)
                     ? [`${NAMES[index]} of thread ${thread.id}+${hex(past)}`] : [];
             }));
             registers.length > 0 && say(`  registers: ${registers.join(', ')}`);
@@ -602,7 +764,11 @@ export function createMemoryReport(host, asked){
             dirty(nameOf(probe), at, from, length);
             return true;
         },
-        /** @param {{ vector: number, eip: number, address?: number, errorCode: number | null }} fault */
+        /**
+         * A fault the program may catch: told, and whether it stands at it.
+         *
+         * @param {{ vector: number, eip: number, address?: number, errorCode: number | null }} fault
+         */
         faulted(fault){
             const module = host.moduleOf(fault.eip);
             // A null looked through is a program's own way to ask in code it made itself.
@@ -610,9 +776,13 @@ export function createMemoryReport(host, asked){
                 && (module !== null || (fault.address ?? 0) >= PAGE);
             if (told && reports < 4)
             {
+                const stands = module !== null && asked.standsIn !== undefined
+                    && module.name.toLowerCase() === asked.standsIn.toLowerCase();
                 report(`vector ${fault.vector} ${(fault.errorCode ?? 0) & 2 ? 'writing' : 'reading'
                 } ${hex(fault.address ?? 0)}`, fault.eip);
+                return stands;
             }
+            return false;
         },
     };
 }
