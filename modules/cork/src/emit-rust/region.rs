@@ -145,6 +145,9 @@ pub mod name {
     pub const STRING_STOPS: u32 = 15;
     pub const STRING_PASS: u32 = 16;
     pub const COPY_LOOP: u32 = 17;
+    /// A hoisted loop's pages not asked about yet, and found clean.
+    pub const TESTED: u32 = 18;
+    pub const CLEAN: u32 = 19;
     const EACH: u32 = 1024;
     pub const ENTRY: u32 = EACH;
     /// A block's code, and its entry's tests before it.
@@ -1137,7 +1140,7 @@ impl<'a> Emitter<'a> {
             mem_plan: MemPlan::None,
             slot: 0,
             access_used: false,
-            streams: LoopPlan { slots: T::none(), streams: Vek::none(), ranges: Vek::none(), turns: 0,
+            streams: LoopPlan { slots: T::none(), streams: Vek::none(), ranges: Vek::none(), turns: 0, short: None,
                 forward: false },
             x87,
             simd,
@@ -3806,9 +3809,15 @@ impl<'a> Emitter<'a> {
         self.open(name::SELF_DONE + at, EMPTY);
         self.copy_at_once(block, index);
         self.open_loop(name::SELF + at);
+        self.open(name::CLEAN, EMPTY);
+        self.open(name::TESTED, EMPTY);
+        if let Some(short) = self.streams.short {
+            self.push_short(short);
+            self.branch_if(name::TESTED);
+        }
         self.emit_stream_window(many);
-        self.b.op(op::EQZ);
-        self.open_guard(name::ANY);
+        self.branch_if(name::CLEAN);
+        self.close();
         self.open_loop(name::CHECKED + at);
         self.block_depth = self.controls.n;
         self.block_retired = 0;
