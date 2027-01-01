@@ -100,6 +100,7 @@ export function createHandleWords(write, own){
         /**
          * A handle's word names a row of its open file's (`win32/kernel32/file-rows.js`), whose
          * address has no kind in its low bits. @param {number} handle @param {number} row
+         * @returns {number | null} where the word is
          */
         give(handle, row){
             const address = wordOf(handle);
@@ -107,6 +108,7 @@ export function createHandleWords(write, own){
             {
                 write(address, row);
             }
+            return address;
         },
 
         /** @param {number} handle */

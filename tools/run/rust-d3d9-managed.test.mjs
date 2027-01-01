@@ -91,11 +91,11 @@ function setup(t, batchSubmits = true){
     assert.deepEqual(send(draw), whole(1));
     fill(10);
     assert.deepEqual(send(draw), []);
-    device.rustQueries.flush();
+    device.countedBy.flush();
     events.length = 0;
     // What the kept commands write, once they are encoded.
     const copied = ()=>{
-        device.rustQueries.flush();
+        device.countedBy.flush();
         return staged.splice(0);
     };
     return { send, texture, device, fill, events, copied };

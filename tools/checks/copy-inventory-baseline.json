@@ -504,12 +504,6 @@
   "src/layers/graphics/seam/direct3d-libraries.js": {
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/graphics/seam/lock-touches.js": {
-   "block copied (.slice)": 1,
-   "guest -> host (readMemory)": 1,
-   "guest -> host, then copied again": 1,
-   "guest read use": 2
-  },
   "src/layers/graphics/seam/privatedata.js": {
    "guest -> host (readMemory)": 1,
    "guest read use": 1,
@@ -569,7 +563,7 @@
    "block copied (TypedArray.from)": 1
   },
   "src/layers/graphics/webgpu/internal/shown-bitmaps.js": {
-   "cloned to another thread (postMessage)": 2
+   "cloned to another thread (postMessage)": 4
   },
   "src/layers/graphics/webgpu/internal/textures.js": {
    "block into block (.set)": 2

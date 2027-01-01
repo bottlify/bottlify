@@ -220,33 +220,28 @@ pub unsafe extern "C" fn default_surfaces(color: u32, depth: u32) -> i32 {
     0
 }
 
-// Dimensions, WebGPU format token and backing allocation. The default
+// Dimensions and WebGPU format token. The default
 // backbuffer uses the same BGRA8 storage as D3DFMT_A8R8G8B8/X8R8G8B8.
-pub fn color(id: u32, source: bool) -> Checked<([u32; 2], u32, u32)> {
+pub fn color(id: u32, source: bool) -> Checked<([u32; 2], u32)> {
     if id == 0 {
         return Err(INVALID);
     }
     if id == unsafe { DEFAULTS[0] } {
-        return Ok((unsafe { SIZE }, 1, id));
+        return Ok((unsafe { SIZE }, 1));
     }
     if id == unsafe { DEFAULTS[1] } {
-        return Ok((unsafe { SIZE }, DEPTH | unsafe { DEPTH_FORMAT }, id));
+        return Ok((unsafe { SIZE }, DEPTH | unsafe { DEPTH_FORMAT }));
     }
     let img = crate::textures::lookup(id)?;
     if img.kind == 1 && crate::textures::depth_gpu(img.format) != 0 {
-        let handle = if img.parent == 0 { id } else { img.parent };
-        return Ok(([img.w, img.h], DEPTH | img.format, handle));
+        return Ok(([img.w, img.h], DEPTH | img.format));
     }
     // A non-target texture level is a valid StretchRect source. A scaled
     // destination still needs RENDER_ATTACHMENT usage.
     if img.kind != 1 || img.usage & 2 != 0 || !source && img.usage & 1 == 0 {
         return Err(UNSUPPORTED);
     }
-    Ok((
-        [img.w, img.h],
-        img.gpu,
-        if img.parent == 0 { id } else { img.parent },
-    ))
+    Ok(([img.w, img.h], img.gpu))
 }
 pub fn rect(size: [u32; 2], present: u32, words: &[u32]) -> Checked<[u32; 4]> {
     let [w, h] = size;

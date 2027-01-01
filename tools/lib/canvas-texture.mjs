@@ -63,6 +63,19 @@ function canvasOnTexture(){
         contexts.set(canvas, context);
         return context;
     };
+    const { transferToImageBitmap } = canvases;
+    /** Where the page is sent each picture: one of a single pixel, as a canvas of no true context
+     * has none to give, and a larger would be the tab's memory. @type {any} */
+    let blank = null;
+    canvases.transferToImageBitmap = function(){
+        if (!contexts.has(this))
+        {
+            return transferToImageBitmap.call(this);
+        }
+        blank ??= new (/** @type {any} */ (globalThis).OffscreenCanvas)(1, 1);
+        getContext.call(blank, '2d');
+        return transferToImageBitmap.call(blank);
+    };
 }
 
 export const CANVAS_ON_TEXTURE = `\n;(${canvasOnTexture})();\n`;

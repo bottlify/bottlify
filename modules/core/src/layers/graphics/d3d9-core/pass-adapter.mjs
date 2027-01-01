@@ -71,6 +71,8 @@ export function passState(stats){
             pipeline = next;
             stats.gpuSets++;
         },
+        /** Whether the pass was given a stencil reference that a new one has not. */
+        referenced: ()=>!!stencil,
         /** @param {number} value */
         setStencilReference(value){
             if (stencil === value)

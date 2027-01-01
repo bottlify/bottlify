@@ -137,10 +137,24 @@ test('a renamed buffer keeps what the write leaves alone, and the old one is giv
     const third = renames.rename(next, 0, 100);
     assert.deepEqual([third.name, copies.length], ['b2', 2]);
     renames.submitted();
-    assert.equal(renames.rename(third, 0, 100), old);
+    // The last freed, so that one more than is asked for grows old.
+    assert.equal(renames.rename(third, 0, 100), next);
     assert.deepEqual([stats.renamed, stats.renamedPast, gone], [3, 0, []]);
     renames.dispose();
-    assert.deepEqual(gone.sort(), ['b0', 'b1', 'b2'].filter(name=>name !== 'b0'));
+    assert.deepEqual(gone.sort(), ['b0', 'b2']);
+});
+
+test('an old buffer nobody asks for in sixty submits goes', ()=>{
+    const { renames, gone, buffer } = renaming();
+    const next = renames.rename(buffer({ size: 100, usage: 1 }), 0, 100);
+    for (let k = 0; k < 61; k++)
+    {
+        assert.deepEqual(gone, []);
+        renames.submitted();
+    }
+    renames.submitted();
+    assert.deepEqual(gone, ['b0']);
+    assert.notEqual(renames.rename(next, 0, 100), null);
 });
 
 test('a submit copies so much and no more, says so, and old buffers are kept to a limit', ()=>{

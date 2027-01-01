@@ -369,8 +369,9 @@ test('a count of draws tells which of their buffers the program may be writing',
     const kept = { usage: 0, length: 64, base: 0 };
     const written = { usage: DYNAMIC, length: 64, base: 0 };
     const locked = { usage: 0, length: 64, base: 0, locks: { count: 1 } };
+    let sends = true;
     /** @param {any[]} buffers @param {any} [indices] */
-    const drawn = (buffers, indices)=>reportDynamicReads(()=>{},
+    const drawn = (buffers, indices)=>reportDynamicReads(()=>sends,
         buffers.map(buffer=>({ buffer, stride: 16 })), 0, 1, indices, 0, 3);
     drawn([written]);
     ringPlay(true);
@@ -383,6 +384,11 @@ test('a count of draws tells which of their buffers the program may be writing',
         drawn([written], written);
         assert.deepEqual(ringTally.draws, { none: 2, vertices: 1, indices: 1,
             'vertices and indices': 1 });
+        assert.deepEqual(ringTally.unfed, { none: 2, vertices: 0, indices: 0,
+            'vertices and indices': 0 });
+        sends = false;
+        drawn([kept, written], kept);
+        assert.deepEqual([ringTally.draws.vertices, ringTally.unfed.vertices], [2, 1]);
     }
     finally
     {

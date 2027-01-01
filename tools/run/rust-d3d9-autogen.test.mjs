@@ -142,7 +142,7 @@ for (const mode of ['js', 'rust', 'rust-batch'])
             }
             else
             {
-                d.rustQueries.flush();
+                d.countedBy.flush();
             }
             const calls = gpu.calls.slice(start);
             const passes = calls.filter(c=>c.op === 'beginRenderPass'
@@ -157,7 +157,7 @@ for (const mode of ['js', 'rust', 'rust-batch'])
             total += scene.passes;
             if (mode !== 'js')
             {
-                assert.equal(d.rustQueries.stats.mipPasses, total);
+                assert.equal(d.countedBy.stats.mipPasses, total);
             }
         }
         assert.deepEqual(gpu.errors, []);

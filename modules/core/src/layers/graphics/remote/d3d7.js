@@ -270,7 +270,8 @@ export function recordedDirect3D7(ddraw, services, transport){
         /** @type {NonNullable<typeof recording>} */ (recording).freed(address,
             ()=>ddraw.freeStorage(address));
     };
-    const root = direct3D7Root(seen, { guest });
+    const root = direct3D7Root(seen, services.rust
+        ? { guest, rust: true, divergence: services.divergence } : { guest });
     recording = createRecording({
         root,
         guest,

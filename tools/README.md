@@ -93,10 +93,10 @@ From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-2
 
 ### Does the Rust Direct3D 9 draw the same bytes as the JavaScript device, scene by scene?
 
-[`run/d3d9-compare.mjs`](run/d3d9-compare.mjs): `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs`
+[`run/d3d9-compare.mjs`](run/d3d9-compare.mjs): `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] [--software]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs` and put what it prints here.
+machine's data. Run `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] [--software]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs` and put what it prints here.
 
 ### Where does a recorded Direct3D 9 frame part between the JavaScript device and the Rust one?
 
@@ -1653,7 +1653,7 @@ From `node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, n
 
 ### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, does the played frame ask the GPU what a device of its own asks, and how far is a draw by shader from the least it can cost?
 
-[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>]`
+[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>] [--rust] [--asks]`
 
 ```
 remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3
@@ -1680,6 +1680,17 @@ From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of e
 Objects from the first frame keep their ids. Later ids count from that boundary across
 all frames, so a copy encoder needed only for a partial first upload cannot shift every
 later id. --stream takes a frame of draws by shader alone: shader, states (six states more, a second texture, twenty registers of constants), still (three draws of four as the one before). With --floor it prints for one of them the least the same GPU calls cost, one pass over flat arrays that asks again only what a command changed (tools/lib/plain-draws.mjs), and the worker's time a draw with its replay: on 79ed1d448, 2,400 draws, 300 frames, node 24.24.0, 4-core VM, two runs, 216 and 5,100-5,180 ns (shader), 476 and 6,886-7,101 (states), 146 and 3,828-3,982 (still). The floor does only what these frames need - no fixed function, no buffer written between draws, no query - so it is a floor and no promise; it fails where one of its calls is not the engine's. --makes n adds n draws a frame, each from a vertex buffer made, filled through its lock and let go of a frame later: what a buffer costs is the difference from a run without, over n.
+
+### What do a level's Direct3D 9 textures cost the graphics worker where there is no room to lend them and the engine waits until it has taken their bytes, by the JavaScript and by the core in Rust?
+
+[`bench/d3d9-level-load.mjs`](bench/d3d9-level-load.mjs): `node tools/bench/d3d9-level-load.mjs [--rust] [--textures 400] [--size 256] [--parts 1] [--format DXT1|DXT5|A8R8G8B8|X8R8G8B8|R5G6B5] [--no-blocks]`
+
+```
+JavaScript, 2000 DXT1 of 256, 1 a level: 87.4 MB unlocked, worker 1304 ms of 1788; 0 texture writes, 0.0 MB
+Rust, 2000 DXT1 of 256, 1 a level: 87.4 MB unlocked, worker 721 ms of 1086; 18000 texture writes, 87.4 MB
+```
+
+From `node tools/bench/d3d9-level-load.mjs --textures 2000 --size 256, without and with --rust, on a752726 with the lends' lookup by address as of this change, node 24.24.0 on a 4-core Linux VM shared with a test run, 2026-12-31`. The worker's time is what the program's thread waits out while a level loads. It is to grow with the bytes: before the textures were found by address the second line took 101978 ms, as each of 18000 ranges looked at every level of every texture. The renderer in JavaScript sends BC blocks through a staging buffer, so its texture writes read 0. The fake GPU takes no time of its own, and a driver's is not in it.
 
 ### What do a translator's first thousand regions take, and the same once its own JavaScript is warm, in V8 and in Safari's engine?
 
@@ -2044,6 +2055,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-undefined-fill.mjs`](checks/check-undefined-fill.mjs) - No list that is kept is emptied by `fill(undefined)`, which makes a new array each time in Chrome (`node tools/checks/check-undefined-fill.mjs`)
 - [`checks/check-region-makes.mjs`](checks/check-region-makes.mjs) - What a translator makes for each region it forms and emits - objects, lists, closures, strings, views - and the room its lists take as they grow, did not grow in any function, at 32 and at 64 bits (against region-makes.json; --write keeps a gain, --list names the functions that make most) (`npm run check:boundaries`)
 - [`checks/check-rare-closures.mjs`](checks/check-rare-closures.mjs) - No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor makes a list to set variables from or an empty default; what is there already only shrinks (`node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]`)
+- [`checks/check-kept-arguments.mjs`](checks/check-kept-arguments.mjs) - No async function gives a parameter another value to let go of what it was handed where V8 keeps that through every wait: with a default, a rest or a pattern among the parameters, or where it asks `arguments` (`node tools/checks/check-kept-arguments.mjs`)
 - [`checks/check-caller-after-wait.mjs`](checks/check-caller-after-wait.mjs) - What a call goes on with after a wait does not ask whose call it is, nor call a handler that does; what is there already only shrinks (`node tools/checks/check-caller-after-wait.mjs [--write] [--list]`)
 - [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
 - [`checks/check-required-calls.mjs`](checks/check-required-calls.mjs) - No layer calls a method of a layer it requires as if it might be missing (`node tools/checks/check-required-calls.mjs`)
@@ -2164,6 +2176,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/garbage-scene.mjs`](lib/garbage-scene.mjs) - An endless program of the garbage gate at work, the same in node and in a page's worker: the fake GPU, a mark of how far it is, and garbage made on purpose for the window to find.
 - [`lib/jit-names.mjs`](lib/jit-names.mjs) - Which function's machine code lay at an address at a moment, by the JITDump JavaScriptCore writes?
 - [`lib/thread-time.mjs`](lib/thread-time.mjs) - What a thread did with its time by its CPU profile: worked, waited in a spin, slept in a wait, by who asked for it, or was idle. In every profile's report; a wait under a name it does not know fails its test.
+- [`lib/known-differences.mjs`](lib/known-differences.mjs) - Which scenes the Rust and the JavaScript Direct3D 9 are known to draw apart, on which adapter and by how much, so that `d3d9-compare.mjs` fails on any other
 - [`lib/draw-repeats.mjs`](lib/draw-repeats.mjs) - How much of a frame's drawing says again what the draw before it said, or the frame before: what joining draws or a recorded bundle could save, counted at the browser's own calls on any build (`/draws?seconds=10` of `game.mjs --control PORT`)
 - [`lib/threads-stand.mjs`](lib/threads-stand.mjs) - Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)
 - [`lib/run-opening.mjs`](lib/run-opening.mjs) - When did a program finish loading and begin to play, by general signs, and how many frames a second came after? In the reports of `game.mjs` and `webkit.mjs`, whose averages leave the load out

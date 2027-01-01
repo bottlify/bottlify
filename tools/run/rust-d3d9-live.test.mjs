@@ -300,3 +300,18 @@ test('partial mirrors stay range-sensitive until the entire storage is current',
     assert.deepEqual(read(0), { start: 8, end: 12 });
     assert.equal(status.complete, true);
 });
+
+test('overlapping buffer lends read each byte once without reading across a hole', ()=>{
+    const { storage, give, reads } = fixture();
+    const bytes = new Uint8Array(64);
+    give([0, 64]);
+    storage.readBuffer(12, 4096, 0, 64, bytes.buffer, 0, 64);
+    reads.length = 0;
+    bytes.fill(0);
+    give([16, 32, 8, 24, 24, 32, 28, 40, 48, 56]);
+    storage.readBuffer(12, 4096, 0, 64, bytes.buffer, 0, 64);
+    assert.deepEqual(reads, [[4104, 32], [4144, 8]]);
+    assert.equal(bytes[39], 40);
+    assert.equal(bytes[40], 0);
+    assert.equal(bytes[55], 56);
+});

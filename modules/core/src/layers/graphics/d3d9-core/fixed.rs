@@ -254,7 +254,14 @@ pub unsafe fn reset() {
 
 #[no_mangle]
 pub unsafe extern "C" fn fixed_words(kind: u32, index: u32) -> *const u32 {
-    let t = &(*addr_of!(TABLES))[LIVE];
+    read(&(*addr_of!(TABLES))[LIVE], kind, index)
+}
+impl Edit {
+    pub fn words(&self, kind: u32, index: u32) -> *const u32 {
+        read(self.current(), kind, index)
+    }
+}
+fn read(t: &Fixed, kind: u32, index: u32) -> *const u32 {
     match kind {
         0 => t
             .matrices

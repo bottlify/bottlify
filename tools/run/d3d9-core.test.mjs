@@ -16,6 +16,10 @@ import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/dev
 import { D3DFMT,
     D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { commandSlot, runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
+import { SECTION, stampOf }
+    from '../../modules/core/src/layers/graphics/internal/command-table.js';
+import { D3D7_COMMANDS } from '../../modules/core/src/layers/graphics/d3d7/commands.js';
+import { D3D8_COMMANDS } from '../../modules/core/src/layers/graphics/d3d8/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { resources } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
 import { imageAdapter } from '../../modules/core/src/layers/graphics/d3d9-core/image-adapter.mjs';
@@ -34,7 +38,7 @@ function probe(){
     /** @type {any[]} */
     const log = [];
     const gpu = Object.fromEntries(['upload', 'clear', 'draw', 'submit',
-        'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer',
+        'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer', 'idle_buffer',
         'read_buffer'].map(name=>
         [name, (/** @type {any[]} */ ...args)=>log.push([name, ...args])]));
     const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
@@ -161,7 +165,7 @@ test('nested locks merge dirty ranges and read-only locks never upload', ()=>{
     assert.equal(core.unlock(7), 0);
     assert.deepEqual(log, []);
     assert.equal(core.unlock(7), 0);
-    assert.deepEqual(log.shift(), ['write_buffer', 1, 12, ptr - 9, 28]);
+    assert.deepEqual(log.shift(), ['write_buffer', 1, 12, ptr - 9, 28, 1]);
     assert.equal(core.unlock(7), -1);
     assert.equal(core.lock(7, 21, 1, 16), ptr);
     assert.equal(new Uint8Array(core.memory.buffer)[ptr], 42);
@@ -231,7 +235,7 @@ test('bad object lists, locked draws and malformed ranges do not submit or rebin
     assert.equal(send(core, [record('DrawPrimitive', 4, 1, 1)]), -1);
     /** @param {number} base @param {number} start */
     const dip = (base, start)=>record('DrawIndexedPrimitive', 4, base, 2, 3, start, 1);
-    for (const bad of [dip(-3, 1), dip(-1, 1), dip(-2, 2), dip(0, 0xffffffff)])
+    for (const bad of [dip(-5, 1), dip(1, 1), dip(-2, 2), dip(0, 0xffffffff)])
     {
         assert.equal(send(core, [bad]), -1);
     }
@@ -1373,8 +1377,13 @@ test('matching StretchRect formats copy without uploading a uniform', ()=>{
     assert.deepEqual(log.map(c=>c[0]), ['stretch', 'submit']);
     assert.deepEqual(log[0].slice(-2), [3, 0]);
     log.length = 0;
-    assert.equal(send(core, [record('StretchRect', 9, 0, 10, 0, 0)]), -2);
+    // One level by two handles: onto itself is nothing to do, elsewhere in it goes by a copy.
+    assert.equal(send(core, [record('StretchRect', 9, 0, 10, 0, 0)]), 1);
     assert.deepEqual(log, []);
+    assert.equal(send(core, [record('StretchRect', 9, 1, 10, 1, 0, 0, 0, 4, 4, 4, 4, 8, 8)]), 1);
+    assert.deepEqual(log.map(c=>c[0]), ['stretch', 'submit']);
+    assert.deepEqual(/** @type {any[]} */ (log)[0].slice(-2), [7, 0]);
+    log.length = 0;
     const scale = record('StretchRect', 9, 1, 4, 1, 2, 0, 0, edge, edge, 0, 0, edge/2, edge/2);
     assert.equal(send(core, [scale]), 1);
     assert.deepEqual(log.map(c=>c[0]), ['upload', 'stretch', 'submit']);
@@ -1390,24 +1399,34 @@ test('indexed ranges include each SIMD lane and scalar tail, excluding neighbour
         const start = record('SetIndices', id);
         assert.equal(send(core, id === 18 ? [...setup, bind, start] : [start]), id === 18 ? 4 : 1);
         const indexed = record('DrawIndexedPrimitive', 4, -2, 2, 3, 1, 6);
-        /** @param {number} at @param {number} value */
-        function update(at, value){
+        /** @param {number} at @param {number} value @param {number} [others] */
+        function update(at, value, others = 3){
             const ptr = core.lock(id, 0, 0, 0);
             assert.ok(ptr > 0);
             const view = new /** @type {any} */ (Type)(core.memory.buffer, ptr, 20);
-            view.fill(3);
-            view[0] = view[19] = 65535;
+            view.fill(others);
+            view[0] = view[19] = 3;
             view[at] = value;
             assert.equal(core.unlock(id), 0);
             log.length = 0;
         }
-        for (let i = 1; i <= 18; i++)
+        /** How many indices the draw has. */
+        const drawn = ()=>{
+            assert.equal(send(core, [indexed]), 1);
+            return /** @type {any[]} */ (log).find(c=>c[0] === 'draw')[6];
+        };
+        // Before the first vertex, and past the last: its triangle is left out, wherever it is.
+        for (const outside of [1, 5])
         {
-            for (const invalid of [1, 5])
+            for (let i = 1; i <= 18; i++)
             {
-                update(i, invalid);
-                assert.equal(send(core, [indexed]), -1);
-                assert.deepEqual(log, []);
+                update(i, outside);
+                assert.equal(drawn(), 15, `index ${i} of ${outside}`);
+            }
+            for (const beside of [0, 19])
+            {
+                update(beside, outside);
+                assert.equal(drawn(), 18, `index ${beside}, which is not read`);
             }
         }
         update(2, 2);
@@ -2026,4 +2045,30 @@ test('masked SETP, predicated writes, IF p0 and BREAKP use per-component boolean
     assert.match(code, /if\(p0.w\)\{break;\}/);
     assert.ok(compile(0x01000060, 0xb0ff1000) < 0);
     assert.ok(compile(0x13000001, 0x800f0000, 0xb0e41001, 0xa0e40002) < 0);
+});
+
+test('both older rings reach GPU draw without a host command interpreter', ()=>{
+    assert.deepEqual(WebAssembly.Module.imports(wasm).map(m=>m.name).sort(), [
+        'clear', 'clear_rect', 'draw', 'drop_buffer', 'idle_buffer', 'make_buffer', 'read_buffer',
+        'stretch', 'submit', 'upload', 'write_buffer',
+    ]);
+    const vertices = new Array(15).fill(0);
+    for (const api of [7, 8])
+    {
+        const { core, input, log } = probe();
+        const slot = (api === 7 ? D3D7_COMMANDS : D3D8_COMMANDS).commandSlot;
+        const program = bytes([slot('BeginScene'), 8, slot('SetRenderState'), 16, 137, 0],
+            api === 7 ? [slot('DrawPrimitive'), 88, 4, 0x44, 1, 3, 0]
+                : [slot('SetVertexShader'), 12, 0x44, slot('DrawPrimitiveUP'), 84, 4, 1, 1, 20],
+            vertices, [slot('EndScene'), 8]);
+        input.set(program);
+        assert.equal(core.replay_legacy(api, program.length, 0), api === 7 ? 4 : 5);
+        assert.equal(log.filter(entry=>entry[0] === 'draw').length, 1);
+    }
+});
+
+test('both older command tables can be checked before the first device', ()=>{
+    const sections = WebAssembly.Module.customSections(wasm, SECTION);
+    assert.deepEqual(sections.slice(1).map(part=>new TextDecoder().decode(part)),
+        [stampOf(D3D7_COMMANDS), stampOf(D3D8_COMMANDS)]);
 });

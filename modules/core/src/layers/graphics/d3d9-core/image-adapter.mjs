@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { HANDED } from '../internal/handed.js';
+
 // Hardware-facing part only. Wasm owns format, conversion, sampler and target decisions.
 const formats = [null, 'bgra8unorm', 'rgba8unorm', 'depth24plus-stencil8', 'rg16float',
     'rgba16float', 'r32float', 'bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm',
@@ -102,7 +104,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
         const image = { id, width, height, d, gpu: null, view: null, kind, levels, faces,
             gpuLevels, autoGen, mipFilter,
-            usage, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
+            usage, pool, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
             none: fmt === 1280070990,
             gpuFormat: meta[8], outputUnit: meta[12] ? core.converted_unit(meta[12]) : 0,
             unit: meta[10], block: meta[9], convert: meta[12], refs: 1, lod: 0,
@@ -150,6 +152,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             }
         }
         const gpu = device.createTexture({ format: t.format, size: extent(t, base, 1),
+            label: t.kind === 1 ? 'surface' : t.kind === 3 ? 'cube'
+                : t.kind === 4 ? 'volume' : 'texture',
             mipLevelCount: t.gpuLevels - base, dimension: t.kind === 4 ? '3d' : '2d',
             usage: t.flags, viewFormats: twins[t.gpuFormat] });
         if (t.gpu)
@@ -198,12 +202,12 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     }
     /** @param {number} id @param {number} level @param {any} bytes @param {number} pitch */
     function write(id, level, bytes, pitch, face = 0, slicePitch = 0, t = get(id),
-        left = 0, top = 0, width = 0, height = 0)
+        left = 0, top = 0, width = 0, height = 0, slice = -1)
     {
         checkLevel(t, level, face);
         const w = width || Math.max(1, t.width >> level);
         const h = height || Math.max(1, t.height >> level);
-        const layers = Math.max(1, t.d >> level);
+        const layers = slice < 0 ? Math.max(1, t.d >> level) : 1;
         const cols = Math.ceil(w / t.block), rows = Math.ceil(h / t.block);
         const row = cols * t.unit;
         pitch ||= row;
@@ -217,7 +221,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         {
             allocate(t, Math.min(t.lod, level));
         }
-        const to = { texture: t.gpu, mipLevel: level - t.base, origin: [left, top, face] };
+        const to = { texture: t.gpu, mipLevel: level - t.base,
+            origin: [left, top, slice < 0 ? face : slice] };
         if (!t.convert && slicePitch % pitch === 0)
         {
             put(t, to, bytes, { bytesPerRow: pitch, rowsPerImage: slicePitch / pitch },
@@ -233,7 +238,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const input = new Uint8Array(core.memory.buffer, core.texels(), chunk);
             for (let z = 0; z < layers; z++)
             {
-                to.origin[2] = z + face;
+                to.origin[2] = z + (slice < 0 ? face : slice);
                 for (let y = 0; y < rows; y += step)
                 {
                     const count = Math.min(step, rows - y);
@@ -258,10 +263,128 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             }
         }
         t.pending[face * t.levels + level] = 0;
+        if (t.sent)
+        {
+            t.sent[face * t.levels + level] = 1;
+        }
         if (t.autoGen)
         {
             t.dirty = true;
         }
+    }
+    /** @param {any} t @param {number} level @param {number} x @param {number} y
+     * @param {number} w @param {number} h */
+    const partial = (t, level, x, y, w, h)=>x || y || w !== Math.max(1, t.width >> level)
+        || h !== Math.max(1, t.height >> level);
+    /**
+     * The GPU keeps the gaps. A later guest write there may already belong to another call.
+     *
+     * @param {any} t @param {number} level @param {number} face @param {any} source
+     * @param {number} x @param {number} y @param {number} w @param {number} h
+     */
+    function takeRows(t, level, face, source, x, y, w, h){
+        const { base, pitch, slicePitch, loans, reuse } = source;
+        const { handed, tookIn, guest } = loans;
+        const { block, unit } = t;
+        w ||= Math.max(1, t.width >> level);
+        h ||= Math.max(1, t.height >> level);
+        const row = Math.ceil(w / block) * unit;
+        const rows = Math.ceil(h / block);
+        const layers = Math.max(1, t.d >> level);
+        const start = base + y / block * pitch + x / block * unit;
+        const length = (layers - 1) * slicePitch + (rows - 1) * pitch + row;
+        const has = handed(start, length);
+        // An unwritten compressed block can decode to opaque black. Convert its
+        // initial zeros once, preserving resident texels on every later partial upload.
+        const place = face * t.levels + level;
+        const fresh = t.convert && (t.sent ??= new Uint8Array(t.pending.length))[place] === 0;
+        if (fresh && loans.readHanded && has !== HANDED.ALL)
+        {
+            const bytes = loans.readHanded(start, length, reuse(length));
+            write(t.id, level, bytes, pitch, face, slicePitch, t, x, y, w, h);
+            tookIn?.(start, length);
+            return true;
+        }
+        if (has === HANDED.NONE)
+        {
+            return false;
+        }
+        if (has === HANDED.ALL)
+        {
+            const bytes = guest.view(start, length, pitch, row, reuse);
+            write(t.id, level, bytes, pitch, face, slicePitch, t, x, y, w, h);
+        }
+        else
+        {
+            for (let z = 0; z < layers; z++)
+            {
+                for (let r = 0; r < rows; r++)
+                {
+                    const at = start + z * slicePitch + r * pitch;
+                    const whole = handed(at, row);
+                    if (whole === HANDED.NONE)
+                    {
+                        continue;
+                    }
+                    for (let i = 0; i < row;)
+                    {
+                        const first = i;
+                        if (whole === HANDED.ALL)
+                        {
+                            i = row;
+                        }
+                        else
+                        {
+                            while (i < row && handed(at + i, unit) === HANDED.ALL)
+                            {
+                                i += unit;
+                            }
+                        }
+                        if (i > first)
+                        {
+                            const n = i - first;
+                            write(t.id, level, guest.view(at + first, n, 0, 0, reuse), n, face,
+                                n, t, x + first / unit * block, y + r * block,
+                                Math.min(n / unit * block, w - first / unit * block),
+                                Math.min(block, h - r * block), t.kind === 4 ? z : -1);
+                        }
+                        i += unit;
+                    }
+                }
+            }
+        }
+        tookIn?.(start, length);
+        return true;
+    }
+    /**
+     * A level nobody wrote: zeros in its own format, which the GPU's zeros are not once it is
+     * stored in another (DXT1's are opaque black).
+     *
+     * @param {any} t @param {number} level @param {number} face
+     */
+    function blank(t, level, face){
+        const place = face * t.levels + level;
+        if (!t.convert || t.sent?.[place])
+        {
+            return;
+        }
+        const w = Math.max(1, t.width >> level), h = Math.max(1, t.height >> level);
+        const cols = Math.ceil(w / t.block), rows = Math.ceil(h / t.block);
+        const pitch = cols * t.unit, wide = cols * t.block * t.outputUnit;
+        const step = Math.min(rows, Math.floor(core.texel_capacity() / pitch));
+        new Uint8Array(core.memory.buffer, core.texels(), step * pitch).fill(0);
+        const offset = checked(core.convert_texels(t.convert, cols, step, pitch));
+        const texels = new Uint8Array(core.memory.buffer);
+        for (let z = 0; z < Math.max(1, t.d >> level); z++)
+        {
+            for (let y = 0; y < h; y += step * t.block)
+            {
+                const high = Math.min(h - y, step * t.block);
+                put(t, { texture: t.gpu, mipLevel: level - t.base, origin: [0, y, z + face] },
+                    texels, { offset, bytesPerRow: wide }, [w, high], wide, high);
+            }
+        }
+        (t.sent ??= new Uint8Array(t.pending.length))[place] = 1;
     }
     /** @type {any} */
     let regionWords;
@@ -274,9 +397,19 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         const w = part ? part[at + 2] : 0, h = part ? part[at + 3] : 0;
         const data = part ? options.readTexture?.(t.id, level, face, x, y, w, h)
             : options.readTexture?.(t.id, level, face);
+        if (data?.loans)
+        {
+            const sent = takeRows(t, level, face, data, x, y, w, h);
+            t.pending[place] = 0;
+            return sent;
+        }
         if (data)
         {
             write(t.id, level, data.bytes, data.pitch, face, data.slicePitch, t, x, y, w, h);
+        }
+        else
+        {
+            blank(t, level, face);
         }
         t.pending[face * t.levels + level] = 0;
         return !!data;
@@ -300,6 +433,11 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         t.dirty = false;
     }
     /** @param {any} t */
+    function destroyTexture(t){
+        options.onScreen?.overwriting(t);
+        t.destroy();
+    }
+    /** @param {any} t */
     function drop(t){
         if (!--t.refs)
         {
@@ -307,9 +445,9 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 superseded.push(t.gpu);
             }
-            else
+            else if (t.gpu)
             {
-                t.gpu?.destroy();
+                destroyTexture(t.gpu);
             }
             stats.liveImages--;
         }
@@ -436,7 +574,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         {
             const reads = [...ps.reads, ...vs.reads.map((/** @type {any} */ read)=>read + 16)];
             info = { reads, fixed: ps.fixed, base: ps.base, start: ps.reads.length,
-                explicit: ps.explicit | (vs.explicit << 16),
+                explicit: ps.explicit | (vs.explicit << 16), salt: ps.salt,
                 signature: ps.signature + '/vs/' + vs.signature };
             pairsHere.set(ps, info);
         }
@@ -470,7 +608,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         // The same texture may be used by a fixed stage, a texld and a texldl
         // in successive draws. Hash the shader layout too, avoiding eviction
         // of a still-valid group on every switch.
-        let key = (ps.explicit ?? 0) ^ (base << 16) ^ (ps.fixed && psLayout ? 1 << 20 : 0);
+        let key = (ps.explicit ?? 0) ^ (base << 16) ^ (ps.salt ?? 0)
+            ^ (ps.fixed && psLayout ? 1 << 20 : 0);
         for (let i = 0; i < reads.length; i++)
         {
             const slot = reads[i] & 255;
@@ -670,6 +809,32 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     }
     const api = {
         /** @param {number} id */
+        takeTexture(id){
+            const image = get(id);
+            // The same fence can carry other levels and cube faces. Their lends
+            // also end here, even when only one range was refused in advance.
+            for (let place = 0; place < image.pending.length; place++)
+            {
+                const pending = image.pending[place];
+                if (pending)
+                {
+                    readLevel(image, place % image.levels, Math.floor(place / image.levels));
+                    // A second lend may arrive before the first draw samples this region.
+                    image.pending[place] = pending;
+                    image.dirty = true;
+                }
+            }
+        },
+        /** @param {number} id */
+        takeMoves(id){
+            // A copy's destination is lent to this call. The next draw may have no lend.
+            const image = get(id);
+            if (image.dirty)
+            {
+                ready(image);
+            }
+        },
+        /** @param {number} id */
         generateMipSubLevels(id){
             const t = get(id);
             if (t.autoGen)
@@ -735,19 +900,45 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                     outputUnit: 4, d: 1, levels: 1, faces: 1, base: 0, inputFormat: format,
                     width: color.width, height: color.height, pending: new Uint8Array(1) });
             }
-            const partial = x || y || w !== Math.max(1, parent.width >> level)
-                || h !== Math.max(1, parent.height >> level);
-            if (partial && parent.pending[face * parent.levels + level])
+            // The COM copy is already reflected in this level's storage.
+            if (partial(parent, level, x, y, w, h)
+                && parent.pending[face * parent.levels + level] && readLevel(parent, level, face))
             {
-                // A first partial update must preserve the untouched texels.
-                // The COM copy is already reflected in this level's storage.
-                if (readLevel(parent, level, face))
-                {
-                    return;
-                }
+                return;
             }
             write(parent.id, level, guest.view(address, length), pitch, face, 0,
                 parent, x, y, w, h);
+        },
+        /**
+         * A rectangle of a texture with no storage of its own, from the memory it comes from.
+         *
+         * @param {number} id @param {number} level @param {number} face
+         * @param {{ left: number, top: number, right: number, bottom: number }} part
+         * @param {any} move  `LevelsUpdate`'s
+         * @param {any} guest @param {(length: number) => Uint8Array | undefined} reuse
+         */
+        takeFrom(id, level, face, part, move, guest, reuse){
+            const t = get(id);
+            checkLevel(t, level, face);
+            if (!t.gpu || t.base > level)
+            {
+                allocate(t, Math.min(t.lod, level));
+            }
+            const { block } = t;
+            const x = Math.floor(part.left / block) * block;
+            const y = Math.floor(part.top / block) * block;
+            const w = Math.min(Math.max(1, t.width >> level),
+                Math.ceil(part.right / block) * block) - x;
+            const h = Math.min(Math.max(1, t.height >> level),
+                Math.ceil(part.bottom / block) * block) - y;
+            if (partial(t, level, x, y, w, h))
+            {
+                blank(t, level, face);
+            }
+            const row = Math.ceil(w / block) * t.unit;
+            const length = (Math.ceil(h / block) - 1) * move.fromPitch + row;
+            write(id, level, guest.view(move.from, length, move.fromPitch, row, reuse),
+                move.fromPitch, face, 0, t, x, y, w, h);
         },
         /** @param {number} id @param {any} rect @param {number} value */
         colorFill(id, rect, value){
@@ -879,7 +1070,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const ptr = rect && t.pending[place] !== 1 && core.image_part(id, level,
                 Number(fromTop), rect.left, rect.top, rect.right, rect.bottom,
                 old ? old[at] : 0, old ? old[at + 1] : 0,
-                old ? old[at + 2] : 0, old ? old[at + 3] : 0);
+                old ? old[at + 2] : 0, old ? old[at + 3] : 0, Number(options.blockRows));
             if (ptr)
             {
                 if (regionWords?.buffer !== core.memory.buffer)
@@ -935,11 +1126,55 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             }
         },
     };
+    /**
+     * A surface's rectangle in a texture of its own, for a copy or a blit back into the surface.
+     *
+     * @param {any} from @param {number} x @param {number} y @param {number} w @param {number} h
+     */
+    function takenOut(from, x, y, w, h){
+        // cold: a program that copies a surface into itself.
+        const gpu = device.createTexture({ label: 'taken-out', size: [w, h],
+            format: from.gpu.format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
+                | GPUTextureUsage.TEXTURE_BINDING });
+        commands().copyTextureToTexture({ texture: from.gpu, mipLevel: from.level ?? 0,
+            origin: [x, y, from.face ?? 0] }, { texture: gpu }, [w, h]);
+        superseded.push(gpu);
+        return { gpu, view: gpu.createView() };
+    }
     /** @type {any[]} */
     const superseded = [];
     function submitted(){
         kept++;
-        while (superseded.length) superseded.pop().destroy();
+        while (superseded.length)
+        {
+            destroyTexture(superseded.pop());
+        }
+    }
+    /**
+     * A device's images on the GPU by their kind, for a report: how many, how many a command read
+     * in the last sixty submits, and how many have a surface of theirs held.
+     */
+    function held(){
+        /** @type {Map<string, number[]>} */
+        const kinds = new Map();
+        for (const t of [...images.values(), ...surfaces.values()])
+        {
+            if (!t.gpu || t.parent || t === fallback.color || t === fallback.depth)
+            {
+                continue;
+            }
+            const kind = `${t.format} ${t.gpu.width}x${t.gpu.height}m${t.gpuLevels - t.base}`
+                + ` pool ${t.pool} usage ${t.usage}`;
+            const counts = kinds.get(kind) ?? [0, 0, 0];
+            counts[0]++;
+            counts[1] += Number(kept - t.read <= 60);
+            counts[2] += Number(t.refs > 1);
+            kinds.set(kind, counts);
+        }
+        const most = [...kinds].sort((a, b)=>b[1][0] - a[1][0]).slice(0, 12);
+        return `a device holds ${most.map(([kind, [count, lately, surfaced]])=>
+            `${kind}: ${count}, read lately ${lately}, by a surface ${surfaced}`).join(', ')
+            || 'no image'}`;
     }
     function dispose(){
         submitted();
@@ -966,7 +1201,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         layouts.clear();
         samplers.clear();
     }
-    return { api, fixedBinding, binding, dispose, submitted,
+    return { api, fixedBinding, binding, dispose, held, submitted, takenOut,
         /** @param {any} next @param {any} z */
         reset(next, z){
             for (const [id, t] of surfaces)

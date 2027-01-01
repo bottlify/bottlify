@@ -61,7 +61,7 @@ test('live direct UP reaches the Rust pipeline for small draws and host fallback
                 gpu.calls.slice(start).filter(c=>['draw', 'drawIndexed'].includes(c.op)).length;
             const count=d.diagnostics().rustD3D9.draws;
             paint(d, scene, true);
-            d.rustQueries.flush();
+            d.countedBy.flush();
             results.push({ name: scene.name, js, rust: d.diagnostics().rustD3D9.draws-count });
         }
         t.diagnostic(JSON.stringify(results));
@@ -99,8 +99,8 @@ test('direct UP keeps guest offsets, odd index padding and COM unbinds', t=>{
     assert.equal(d.SetStreamSource(0, vb.buffer, 4, 20), 0);
     assert.equal(d.DrawIndexedPrimitiveUP(4, 1, 3, 1, indices, 101, vertices, 20), 0);
     assert.deepEqual(reads, [[7, 60], [7, 80]]);
-    assert.deepEqual([...d.rustQueries.input.slice(40, 48)], [1, 0, 2, 0, 3, 0, 0, 0]);
-    assert.deepEqual(d.rustQueries.input.slice(48, 128), input.slice(7, 87));
+    assert.deepEqual([...d.countedBy.input.slice(40, 48)], [1, 0, 2, 0, 3, 0, 0, 0]);
+    assert.deepEqual(d.countedBy.input.slice(48, 128), input.slice(7, 87));
     assert.equal(d.GetIndices(current), 0);
     assert.equal(current.buffer, null);
     assert.equal(d.GetStreamSource(0, bound), 0);

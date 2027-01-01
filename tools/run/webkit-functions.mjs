@@ -6,11 +6,11 @@
  */
 
 /**
- * What a running WebKit tab keeps for each of our functions its two optimising compilers have
- * compiled: read from the tab's own pages as webkit-heaps.mjs reads them, so the engine is asked
- * nothing. The heavy part is not machine code. For every place where FTL's code may leave for
- * slower code the engine keeps where each variable of the function is, so a function weighs its
- * exits times its variables.
+ * What a running WebKit tab keeps for each of our functions its three compilers have compiled:
+ * read from the tab's own pages as webkit-heaps.mjs reads them, so the engine is asked nothing.
+ * The heavy part is not machine code. For every place where FTL's code may leave for slower code
+ * the engine keeps where each variable of the function is, so a function weighs its exits times
+ * its variables.
  *
  *     Malloc=1 node tools/run/webkit.mjs <bundle-id> --dist DIR --seconds 330 ... &
  *     node tools/run/webkit-functions.mjs --pid N --symbols FILE.debug [--dist DIR] [--top 20]
@@ -41,13 +41,19 @@ const A_VALUE = 9;
 const EXIT_BESIDES = 107;
 /** A made file's text stands before the engine's place for a function by what it adds. */
 const [PLACE_BEFORE, PLACE_PAST] = [60, 16000];
+/** More than an exit has variables, a function's own list bytes, and its machine code: what is
+ * past that was read off a record being made or let go of, or is not one function's. */
+const [VARIABLES, A_LIST, A_CODE] = [2000, 64 * 1024, 200 * 1024];
 const NAMELESS = '(no name)';
 
 /**
- * @typedef {{ heap: string, tier: 'FTL' | 'DFG', name: string, at: number, used: boolean,
- *     exits: number, variables: number, bytes: number, file?: string }} Row
+ * @typedef {{ heap: string, tier: 'FTL' | 'DFG' | 'Baseline', name: string, at: number,
+ *     used: boolean, exits: number, variables: number, bytes: number, code: number, beside: number,
+ *     file?: string }} Row
  *     `at`: where the engine has it in its script; `used`: its function runs this code, not a
- *     newer; `variables`: over all exits; `bytes`: DFG's are 0 without `Malloc=1`
+ *     newer; `variables`: over all exits; `bytes`: DFG's and Baseline's are 0 without `Malloc=1`,
+ *     as is `beside`: what the function itself points at, its profiles and its calls' records;
+ *     `code`: machine code
  */
 
 /**
@@ -109,7 +115,8 @@ export function exitsOf(read, code){
             const segment = read.quad(segments + Math.floor(i / A_SEGMENT) * 8);
             variables += read.word(read.quad(segment + i % A_SEGMENT * DESCRIPTOR + VALUES_AT));
         }
-        return { exits, variables };
+        // One being made or let go of points at what is another's by now.
+        return variables > exits * VARIABLES ? { exits, variables: 0 } : { exits, variables };
     }
     return { exits: 0, variables: 0 };
 }
@@ -134,7 +141,7 @@ export function recordBytes(read, record, isCell, seen = new Set()){
             return 0;
         }
         const size = read.word(at - 8) & ~7;
-        return size >= 32 && size <= 4 * MB && size % 16 === 0 ? size : 0;
+        return size >= 32 && size <= A_LIST && size % 16 === 0 ? size : 0;
     };
     const own = chunk(record);
     seen.add(record);
@@ -153,10 +160,36 @@ export function recordBytes(read, record, isCell, seen = new Set()){
 }
 
 /**
- * Every optimised function of a process.
+ * The bytes of machine code of a compiler's record: its handle holds where the code begins and
+ * ends, about the place it is entered at.
+ *
+ * @param {Reader} read @param {number} record
+ */
+export function codeBytes(read, record){
+    let least = 0;
+    // FTL's lies past its record's lists; whatever else lies about the place is wider.
+    for (let at = record + 8; at < record + 720; at += 8)
+    {
+        const [entry, handle] = [read.quad(at), read.quad(at + 8)];
+        for (let field = handle; read.there(handle) && field < handle + 72; field += 8)
+        {
+            const [from, end] = [read.quad(field), read.quad(field + 8)];
+            if (entry > 0 && from <= entry && entry < end && end - from < A_CODE
+                && (least === 0 || end - from < least))
+            {
+                least = end - from;
+            }
+        }
+    }
+    return least;
+}
+
+/**
+ * Every compiled function of a process.
  *
  * @param {Map<number, Uint32Array>} pages @param {Map<number, string>} classes
- * @param {{ FTL: number, DFG: number }} tables  where each compiler's record has its functions
+ * @param {{ FTL: number, DFG: number, Baseline?: number }} tables  where each
+ *     compiler's record has its functions
  * @returns {Row[]}
  */
 export function functionsOf(pages, classes, tables){
@@ -194,6 +227,8 @@ export function functionsOf(pages, classes, tables){
     const met = new Set();
     /** @type {Set<number>} */
     const weighed = new Set();
+    /** @type {{ row: Row, block: number }[]} */
+    const besides = [];
     for (const [machine, blocks] of machines)
     {
         for (const { words, address = 0 } of blocks)
@@ -210,7 +245,8 @@ export function functionsOf(pages, classes, tables){
                     const code = read.quad(at);
                     const table = read.there(code) ? read.quad(code) : 0;
                     const tier = table === 0 ? null : table === tables.FTL ? 'FTL'
-                        : table === tables.DFG ? 'DFG' : null;
+                        : table === tables.DFG ? 'DFG'
+                            : table === tables.Baseline ? 'Baseline' : null;
                     if (tier === null || met.has(code))
                     {
                         continue;
@@ -220,10 +256,20 @@ export function functionsOf(pages, classes, tables){
                         : { exits: 0, variables: 0 };
                     rows.push({ heap: machine.toString(16), tier, ...describe(block), exits,
                         variables, bytes: tier === 'FTL' ? exitBytes(exits, variables)
-                            : recordBytes(read, code, isCell, weighed) });
+                            : recordBytes(read, code, isCell, weighed),
+                        code: codeBytes(read, code), beside: 0 });
+                    besides.push({ row: rows[rows.length - 1], block });
                     break;
                 }
             }
+        }
+    }
+    // Once every compiler's record is told: a function points at its own too.
+    for (const { row, block } of besides)
+    {
+        for (let at = block + 48; at < block + 272; at += 8)
+        {
+            row.beside += recordBytes(read, read.quad(at), isCell, weighed);
         }
     }
     return rows;
@@ -265,6 +311,9 @@ export function placerOf(texts){
 export const partOf = (/** @type {string | undefined} */ file)=>file === undefined ? '(no file)'
     : (/^(?:\.\.\/)*(?:src\/layers\/[^/]+\/[^/]+|[^/]+\/[^/]+)/.exec(file)?.[0] ?? file);
 
+/** All a function weighs. @param {Row} row */
+const weightOf = row=>row.bytes + row.beside + row.code;
+
 /**
  * Rows summed by a key, the heaviest first.
  *
@@ -276,7 +325,7 @@ export function summed(rows, key){
     for (const row of rows)
     {
         const sum = sums.get(key(row)) ?? { bytes: 0, count: 0, exits: 0, variables: 0 };
-        sums.set(key(row), { bytes: sum.bytes + row.bytes, count: sum.count + 1,
+        sums.set(key(row), { bytes: sum.bytes + weightOf(row), count: sum.count + 1,
             exits: sum.exits + row.exits, variables: sum.variables + row.variables });
     }
     return [...sums].sort((a, b)=>b[1].bytes - a[1].bytes);
@@ -285,15 +334,18 @@ export function summed(rows, key){
 /** @param {Row[]} rows @param {number} top @param {boolean} placed */
 export function report(rows, top, placed){
     const mb = (/** @type {number} */ bytes)=>(bytes / MB).toFixed(2).padStart(7);
-    const total = (/** @type {Row[]} */ some)=>some.reduce((all, row)=>all + row.bytes, 0);
+    const total = (/** @type {Row[]} */ some)=>some.reduce((all, row)=>all + weightOf(row), 0);
     const lines = [];
-    for (const tier of /** @type {const} */ (['FTL', 'DFG']))
+    for (const tier of /** @type {const} */ (['FTL', 'DFG', 'Baseline']))
     {
         const own = rows.filter(row=>row.tier === tier);
-        const weighed = total(own) > 0;
+        const weighed = own.some(row=>row.bytes > 0);
         lines.push(`${tier}: ${own.length} functions, ` + (weighed
-            ? `${mb(total(own)).trim()} MB, of replaced code ${
-                mb(total(own.filter(row=>!row.used))).trim()}`
+            ? `${mb(total(own)).trim()} MB, of it machine code ${
+                mb(own.reduce((all, row)=>all + row.code, 0)).trim()} and beside the functions ${
+                mb(own.reduce((all, row)=>all + row.beside, 0)).trim()}; of replaced code ${
+                mb(total(own.filter(row=>!row.used))).trim()} in ${
+                own.filter(row=>!row.used).length}`
             : 'bytes not measured (Malloc=1)')
             + (tier === 'FTL' ? `; ${own.reduce((all, row)=>all + row.exits, 0)} exits` : ''));
         const tables = /** @type {[string, (row: Row) => string][]} */ ([
@@ -323,13 +375,14 @@ function main(){
     const { pages, library } = readProcess(pid);
     const names = execFileSync('nm', ['-C', symbols], { encoding: 'utf8', maxBuffer: 1 << 28 });
     const table = (/** @type {string} */ tier)=>{
-        const at = new RegExp(`^([0-9a-f]+) \\w vtable for JSC::${tier}::JITCode$`, 'm')
+        const at = new RegExp(`^([0-9a-f]+) \\w vtable for JSC::${tier}$`, 'm')
             .exec(names);
         // Past the offset to the top and the type's own record.
         return at === null ? 0 : library + parseInt(at[1], 16) + 16;
     };
     const rows = functionsOf(pages, structuresOf(pages, classesIn(names, library)),
-        { FTL: table('FTL'), DFG: table('DFG') });
+        { FTL: table('FTL::JITCode'), DFG: table('DFG::JITCode'),
+            Baseline: table('BaselineJITCode') });
     if (rows.length === 0)
     {
         throw new Error(`process ${pid} has no optimised function this reads by ${symbols}`);

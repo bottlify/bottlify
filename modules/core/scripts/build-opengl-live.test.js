@@ -196,9 +196,10 @@ test('the fixed shader packs only live fields and respects dynamic offset alignm
 
 function recordingBackend(fake){
     const { device } = fake;
+    let open;
     return {
         beginFrame(){
-            const encoder = device.createCommandEncoder();
+            const encoder = open = device.createCommandEncoder();
             // The recording fixture only knows the three-argument overload.
             const begin = encoder.beginRenderPass.bind(encoder);
             encoder.beginRenderPass = descriptor=>{
@@ -216,6 +217,18 @@ function recordingBackend(fake){
             return { texture, view: texture.createView() };
         },
         destroyTexture(t){ t.destroy(); },
+        // Texels copied among the frame's commands, as `staging` asks.
+        uploadTexture({ texture, mipLevel, origin, data, bytesPerRow, width, height }){
+            const pitch = Math.ceil(bytesPerRow/256)*256;
+            const buffer = device.createBuffer({ size: pitch*height, usage: 12 });
+            for (let y = 0; y < height; y++)
+            {
+                device.queue.writeBuffer(buffer, y*pitch, data.slice(y*bytesPerRow,
+                    (y+1)*bytesPerRow));
+            }
+            open.copyBufferToTexture({ buffer, bytesPerRow: pitch }, { texture, mipLevel, origin },
+                [width, height, 1]);
+        },
     };
 }
 
@@ -13662,6 +13675,68 @@ test('JS, direct and worker GL validate framebuffer texture layers and whole lev
     attach(0, -1, -1);
     assert.equal(status(), 0x8cd7);
 });
+
+test('texels given to an image are copied among a frame that has it and written before any other',
+    async t=>{
+        const [, direct, worker] = await libraries(t);
+        for (const { call, bytes, fake } of [direct, worker])
+        {
+            const from = 0x2000, name = 0x3000, two = GL.TEXTURE_2D, fb = GL.FRAMEBUFFER;
+            bytes.fill(9, from, from+64);
+            for (const id of [1, 2, 3, 4, 5])
+            {
+                call('glBindTexture', two, id);
+                call('glTexParameteri', two, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+                call('glTexImage2D', two, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            }
+            call('glEnable', two);
+            call('glGenFramebuffers', 1, name);
+            const draw = id=>{
+                call('glBindTexture', two, id);
+                call('glBegin', GL.TRIANGLES);
+                for (const xy of [[-1, -1], [1, -1], [0, 1]]) call('glVertex2f', ...floats(...xy));
+                call('glEnd');
+            };
+            const patch = id=>{
+                call('glBindTexture', two, id);
+                call('glTexSubImage2D', two, 0, 0, 0, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            };
+            await call('glFinish');
+            for (let frame = 0; frame < 2; frame++)
+            {
+                const since = fake.calls.length;
+                /** How each patch went, by what the frame had of its image. */
+                const how = work=>{
+                    const before = fake.calls.length;
+                    work();
+                    const [one, ...more] = fake.calls.slice(before).map(({ op })=>op)
+                        .filter(op=>op === 'writeTexture' || op === 'copyBufferToTexture');
+                    assert.deepEqual(more, []);
+                    return one;
+                };
+                patch(1);
+                draw(1);
+                assert.equal(how(()=>patch(2)), 'writeTexture', 'not in the frame yet');
+                draw(2);
+                assert.equal(how(()=>patch(1)), 'copyBufferToTexture', 'sampled');
+                assert.equal(how(()=>patch(1)), 'copyBufferToTexture', 'and after a copy');
+                call('glBindTexture', two, 3);
+                call('glCopyTexSubImage2D', two, 0, 0, 0, 0, 0, 2, 2);
+                assert.equal(how(()=>patch(3)), 'copyBufferToTexture', 'copied into');
+                call('glBindFramebuffer', fb, 1);
+                call('glFramebufferTexture2D', fb, GL.COLOR_ATTACHMENT0, two, 4, 0);
+                call('glClear', GL.COLOR_BUFFER_BIT);
+                assert.equal(how(()=>patch(4)), 'copyBufferToTexture', 'drawn into');
+                call('glBindFramebuffer', fb, 0);
+                assert.equal(how(()=>patch(5)), 'writeTexture');
+                await call('glFinish');
+                assert.equal(how(()=>patch(1)), 'writeTexture', 'its frame is gone');
+                assert.ok(fake.calls.slice(since).some(({ op })=>op === 'submit'));
+            }
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(fake.errors, []);
+        }
+    });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{
     const [, direct, worker] = await libraries(t);

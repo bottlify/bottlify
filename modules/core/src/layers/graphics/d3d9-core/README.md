@@ -10,6 +10,8 @@ From the repository root, with the development dependencies installed, run
 node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs
 node tools/run/d3d9-compare.mjs --preview=d3d9.png
 node tools/run/d3d9-compare.mjs --batch-submits
+# On a machine with no graphics card: a minute, not seconds
+node tools/run/d3d9-compare.mjs --batch-submits --software
 # With safaridriver already listening on a local port, for example 56478
 node tools/run/d3d9-compare.mjs --safari=56478 --preview=safari.png
 ```
@@ -23,7 +25,8 @@ on a temporary loopback port. Each pair
 in the optional preview shows JS on the left and Rust on the right, in scene order.
 The test compares every RGBA byte read from both textures before drawing the preview.
 A mismatch, a blank non-clear reference, a rejected call or a GPU validation error
-fails the run. Three negative-base cases additionally check the equivalent unindexed
+fails the run, but for one known on this adapter and no larger
+(`tools/lib/known-differences.mjs`). Three negative-base cases additionally check the equivalent unindexed
 JS draw. In Safari 26.6.2 the indexed JS draw in these cases produced only the clear
 color. Rust rebases the indices to draw them correctly. The report retains the original
 differences and the independent result in `equivalent`. This still exits with code 1
@@ -320,6 +323,21 @@ slot. Partial mirrors keep per-range checks. An adapter that merely returns
 bytes, a dirty span or null without marking completion retains the original
 behaviour. Every draw still checks its requested bounds.
 
+Rust keeps the range of each buffer that the draws of the submit being gathered read, and tells
+`write_buffer` whether a write is free of it. A free write goes ahead of the passes, gathered with
+the ones it follows. One that is not has the host go on in another buffer (`rename`) or, past what
+a submit may copy, write between two passes; its answer says which. Of a changed span only what the
+batch's draws read is written, and bytes brought again unchanged are not (`merge_bytes`).
+
+A buffer has the GPU's memory once something is written into it or drawn from it. A storage a program
+discarded gives its own back (`idle_buffer`) for the next of that size, and one nobody asks for in
+sixty submits goes; drawn from again, it is written from the mirror.
+
+The GPU is given no index past the vertices of a stream: Safari loses the draws after it in the pass
+with it. The primitives that name one are left out and the others drawn as a list (`list` in lib.rs);
+a draw of none but such is left out and said. Triangles filled as lines or points are drawn as lists of
+their edges or corners.
+
 Vertex Shader 3.0 TEXLDL reads s0..s3 from D3D9 stages 257..260. Rust maps
 them to texture and sampler slots 16..19. WGSL uses bindings 32..39 in
 declaration order, leaving bindings 0..31 for the pixel shader. Both stages
@@ -360,3 +378,43 @@ resource is released. Dirty visible mips still upload on the next use.
 - GPU process footprint includes driver and compiler memory. Neither it
   nor logical texture sizes measure dedicated VRAM. A faster worker in
   synchronized replay does not establish a higher in-game frame rate.
+
+## Earlier command rings
+
+In a 32-bit process, `graphics.rust: true` selects the Rust renderer for Direct3D 7, 8 and 9.
+The narrower `direct3d9` option still selects only version 9. The default is off.
+A missing module or declined root keeps the JS player and reports the reason. The choice is
+fixed for the life of a root. A malformed record fails the batch before submission.
+
+The build derives the on-wire slots from the device tables. `replay_legacy` reads each
+record in the input arena. `Batch::legacy` adapts its arguments to `Batch::issue` in the
+same transaction as the version 9 commands. Rust maintains render state, resolves layouts,
+reads buffer ranges and prepares the GPU work. There is no host import for playing a record.
+The worker owns the COM lifetimes, memory port and WebGPU objects. It receives the surviving
+bindings once per batch. Immediate calls share the device and the GPU resources of the ring.
+
+A texture of video memory nobody can lock has no storage in the program's memory. `takeFrom` takes
+an update of it from the rows it comes from, lent for that call. A level nobody updated is drawn
+with as zeros in its own format (`blank`). A copy within one level goes by way of a texture of its
+own (`takenOut`): Rust tells by the parent, the level and the face, not by the handle.
+
+For D3D9, a refused advance lend can precede a texture's first binding. The worker takes up
+the affected faces and levels before releasing the writer. A later draw may have no lend.
+Partial coverage updates only the handed blocks and leaves the other texels intact.
+
+Run `node tools/run/d3d9-compare.mjs --legacy` with a hardware adapter to check seeded
+programs. A blank image, a different pixel, different return values, state or memory,
+a fallback or a validation error fails the comparison.
+
+Direct3D 7 surfaces follow the address of their pixels across flips. The old address
+remains presentable while the program draws into the next one.
+Only opening Direct3D 7 with the flag set requests the separate `processor.wasm` on the
+game thread. A synchronous call while loading, or a load failure, uses JS and reports it.
+The guest port keys the processor shared with Direct3D 8's fixed-function vertex processing.
+
+`execute` reads each header and branch when reached. It calls the existing device methods
+in order, within the current viewport. A storage failure preserves completed operations.
+`process` uses port reads and writes for individual words. The port resolves residency.
+Overlapping ranges defer stores in the module until all source vertices have been read.
+The JS side prepares matrices, material and lights and supplies the same fog function.
+The module computes vertex blending, projection, lighting, attributes and the final RHW.

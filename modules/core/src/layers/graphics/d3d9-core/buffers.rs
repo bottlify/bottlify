@@ -14,8 +14,12 @@ use core::ptr::{addr_of_mut, write_bytes};
 #[link(wasm_import_module = "gpu")]
 extern "C" {
     fn make_buffer(slot: usize, bytes: usize, index: u32);
-    pub fn write_buffer(slot: usize, offset: usize, ptr: usize, bytes: usize);
+    // `free` where no kept draw reads what is written. Answers KEPT, or what became of the
+    // storage where one does: FRESH, another that none reads, or FENCED, written between passes.
+    fn write_buffer(slot: usize, offset: usize, ptr: usize, bytes: usize, free: u32) -> u32;
     fn drop_buffer(slot: usize);
+    // No draw to come reads the storage until its bytes are written again.
+    fn idle_buffer(slot: usize);
     fn read_buffer(
         id: u32,
         address: u32,
@@ -31,10 +35,20 @@ const SLOTS: usize = 4096;
 const PAGE: usize = 65536;
 const LIMIT: usize = 256 << 20;
 const READONLY: u32 = 0x10;
+const FRESH: u32 = 1;
+const FENCED: u32 = 2;
+
+// The submit being gathered, told by the host as one goes: what an earlier one reads no later
+// write can reach.
+static mut SUBMIT: u32 = 0;
+#[no_mangle]
+pub extern "C" fn submit_number() -> *mut u32 {
+    addr_of_mut!(SUBMIT)
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Buffer {
-    id: u32,
+    pub id: u32,
     address: u32,
     active: usize,
     sibling: usize,
@@ -42,20 +56,102 @@ pub struct Buffer {
     start: usize,
     pub length: usize,
     pub format: u32,
+    pub fvf: u32,
     locks: u32,
     lo: usize,
     hi: usize,
     next: usize,
     queued: bool,
+    // The bytes the draws of a submit read, and of the batch being validated (empty: none).
+    read_in: u32,
+    read: [usize; 2],
+    reads: [usize; 2],
+}
+static mut CHANGED_END: usize = 0;
+/// Bytes brought for a mirror put over it from the first that differs to the last: where the first
+/// is, or -1 where none does. A program lends a buffer again for every draw that names it, and
+/// what it wrote once goes to the GPU once.
+#[no_mangle]
+pub unsafe extern "C" fn merge_bytes(to: *mut u8, from: *const u8, bytes: usize) -> i32 {
+    if !core::arch::wasm32::memory_size::<0>().checked_mul(PAGE)
+        .is_some_and(|end| to as usize + bytes <= end && from as usize + bytes <= end)
+    {
+        return INVALID;
+    }
+    merged(to, from, bytes)
+}
+#[target_feature(enable = "simd128")]
+unsafe fn merged(to: *mut u8, from: *const u8, bytes: usize) -> i32 {
+    use core::arch::wasm32::*;
+    let same = |at: usize| {
+        i8x16_all_true(i8x16_eq(v128_load(to.add(at).cast()), v128_load(from.add(at).cast())))
+    };
+    let (mut first, mut end) = (0, bytes);
+    while end - first >= 16 && same(first) {
+        first += 16;
+    }
+    while first < end && *to.add(first) == *from.add(first) {
+        first += 1;
+    }
+    if first == end {
+        return -1;
+    }
+    while end - first >= 16 && same(end - 16) {
+        end -= 16;
+    }
+    while *to.add(end - 1) == *from.add(end - 1) {
+        end -= 1;
+    }
+    core::ptr::copy_nonoverlapping(from.add(first), to.add(first), end - first);
+    CHANGED_END = end;
+    first as i32
+}
+#[no_mangle]
+pub unsafe extern "C" fn merged_end() -> usize {
+    CHANGED_END
+}
+// The bytes covered by two ranges, either of which can be empty.
+fn joined(a: [usize; 2], b: [usize; 2]) -> [usize; 2] {
+    if a[1] == 0 {
+        b
+    } else if b[1] == 0 {
+        a
+    } else {
+        [a[0].min(b[0]), a[1].max(b[1])]
+    }
 }
 impl Buffer {
+    // Of the span that changed what the batch's draws read goes up, all of it with no batch. The
+    // longer of what lies below and above waits for a draw that reads it.
     fn upload(&mut self, slot: usize) {
-        let offset = self.lo & !3;
-        let size = self.hi.next_multiple_of(4) - offset;
-        unsafe {
-            write_buffer(slot, offset, self.start + offset, size);
+        let (mut lo, mut hi) = (self.lo & !3, self.hi.next_multiple_of(4));
+        let mut rest = [0; 2];
+        if self.reads[1] != 0 {
+            let (first, end) = (self.reads[0] & !3, self.reads[1].next_multiple_of(4));
+            if hi <= first || lo >= end {
+                return;
+            }
+            if first.saturating_sub(lo) > hi.saturating_sub(end) {
+                rest = [lo, first];
+                lo = first;
+            } else if hi > end {
+                rest = [end, hi];
+                hi = end;
+            }
         }
-        self.hi = 0;
+        let (offset, size) = (lo, hi - lo);
+        [self.lo, self.hi] = rest;
+        let free = unsafe { self.read_in != SUBMIT }
+            || offset >= self.read[1]
+            || offset + size <= self.read[0];
+        match unsafe { write_buffer(slot, offset, self.start + offset, size, free as u32) } {
+            FRESH => self.read = [0; 2],
+            FENCED => {
+                self.read = [0, usize::MAX];
+                self.read_in = unsafe { SUBMIT };
+            }
+            _ => {}
+        }
     }
     // The caller has checked the range and fetched the current storage.
     // Scan complete, possibly unaligned vectors. Never touch padding or
@@ -116,8 +212,34 @@ pub struct Resources {
     last_len: usize,
     writes: [u16; SLOTS],
     count: usize,
+    // Slots with `reads` of the batch.
+    readers: [u16; SLOTS],
+    reading: usize,
 }
 impl Resources {
+    // A draw of the batch reads [lo, hi) of a storage.
+    pub fn note(&mut self, slot: usize, lo: usize, hi: usize) {
+        let b = &mut self.entries[slot];
+        if b.reads[1] == 0 {
+            self.readers[self.reading] = slot as u16;
+            self.reading += 1;
+        }
+        b.reads = joined(b.reads, [lo, hi]);
+    }
+    // The batch's draws are with the host. A submit made among them can only have taken some:
+    // all count as the present one's.
+    pub fn drawn(&mut self, kept: bool) {
+        let submit = unsafe { SUBMIT };
+        for &slot in &self.readers[..self.reading] {
+            let b = &mut self.entries[slot as usize];
+            if kept {
+                b.read = if b.read_in == submit { joined(b.read, b.reads) } else { b.reads };
+                b.read_in = submit;
+            }
+            b.reads = [0; 2];
+        }
+        self.reading = 0;
+    }
     pub fn read(
         &mut self,
         seen: &mut ReadSet,
@@ -285,8 +407,8 @@ impl Resources {
             }
         }
         self.high = self.high.max(end);
-        unsafe {
-            make_buffer(slot, size, (format != 0) as u32);
+        if format != u32::MAX {
+            unsafe { make_buffer(slot, size, (format != 0) as u32) }
         }
         self.entries[slot] = Buffer {
             id,
@@ -337,8 +459,21 @@ impl Resources {
         }
         Ok(())
     }
-    pub fn activate(&mut self, owner: usize, slot: usize) {
-        self.entries[owner].active = slot;
+    // Answers the storage left.
+    pub fn activate(&mut self, owner: usize, slot: usize) -> usize {
+        core::mem::replace(&mut self.entries[owner].active, slot)
+    }
+    // A storage a batch left for good has no GPU memory of its own while another is in use: a
+    // program that discards has several, and the mirror has the bytes should this one be drawn
+    // from again.
+    pub fn left(&mut self, owner: usize, slot: usize) {
+        if self.entries[owner].active != slot {
+            let b = &mut self.entries[slot];
+            b.lo = 0;
+            b.hi = b.length;
+            b.read = [0; 2];
+            unsafe { idle_buffer(slot) }
+        }
     }
     fn lock(
         &mut self,
@@ -376,16 +511,67 @@ impl Resources {
         }
         Ok(())
     }
+    // State blocks and declaration constants share the free list with mirrored
+    // buffers. They have no public buffer ID and need no matching GPU storage.
+    fn private_slot(&self, kind: u32, key: u32) -> Option<usize> {
+        let mut i = self.entries[0].next;
+        while i != 0 {
+            let b = &self.entries[i];
+            if b.format == u32::MAX && b.fvf == key && b.address == kind {
+                return Some(i);
+            }
+            i = b.next;
+        }
+        None
+    }
+    pub fn save(&mut self, kind: u32, key: u32, data: &[u32]) -> Checked<()> {
+        let old = self.private_slot(kind, key);
+        if !data.is_empty() {
+            let i = self.allocate(0, data.len() * 4, u32::MAX, false)?;
+            let b = &mut self.entries[i];
+            b.fvf = key;
+            b.address = kind;
+            unsafe {
+                core::ptr::copy_nonoverlapping(data.as_ptr(), b.start as *mut u32, data.len())
+            }
+        }
+        if let Some(i) = old {
+            self.free(i);
+        }
+        Ok(())
+    }
+    pub fn saved(&self, kind: u32, key: u32) -> Option<(*mut u32, usize)> {
+        let b = &self.entries[self.private_slot(kind, key)?];
+        Some((b.start as *mut u32, b.length / 4))
+    }
+    pub fn settle_blocks(&self, commit: bool) {
+        let mut i = self.entries[0].next;
+        while i != 0 {
+            let b = &self.entries[i];
+            if b.format == u32::MAX && b.address == 2 {
+                let words = unsafe {
+                    core::slice::from_raw_parts_mut(b.start as *mut u32, b.length / 4)
+                };
+                if words[0] != 0 {
+                    if commit {
+                        words.copy_within(1 + words.len() / 2.., 1);
+                    }
+                    words[0] = 0;
+                }
+            }
+            i = b.next;
+        }
+    }
     fn free(&mut self, slot: usize) {
         let mut prev = 0;
         while self.entries[prev].next != slot {
             prev = self.entries[prev].next;
         }
         self.entries[prev].next = self.entries[slot].next;
-        self.entries[slot] = Buffer::default();
-        unsafe {
-            drop_buffer(slot);
+        if self.entries[slot].format != u32::MAX {
+            unsafe { drop_buffer(slot) }
         }
+        self.entries[slot] = Buffer::default();
     }
     pub fn reset(&mut self) {
         while self.entries[0].next != 0 {
@@ -393,6 +579,7 @@ impl Resources {
         }
         self.locks = 0;
         self.count = 0;
+        self.reading = 0;
     }
     // A device binding owns its own reference until a successful rebind.
     pub fn unbound(&mut self, slot: usize, new: &State) {
@@ -436,11 +623,15 @@ pub static mut BUFFERS: Resources = Resources {
         start: 0,
         length: 0,
         format: 0,
+        fvf: 0,
         locks: 0,
         lo: 0,
         hi: 0,
         next: 0,
         queued: false,
+        read_in: 0,
+        read: [0; 2],
+        reads: [0; 2],
     }; SLOTS + 1],
     locks: 0,
     base: 0,
@@ -448,6 +639,8 @@ pub static mut BUFFERS: Resources = Resources {
     last_len: 0,
     writes: [0; SLOTS],
     count: 0,
+    readers: [0; SLOTS],
+    reading: 0,
 };
 fn status(r: Checked<()>) -> i32 {
     r.err().unwrap_or(0)
@@ -458,11 +651,16 @@ pub unsafe extern "C" fn create_vertex_buffer(
     id: u32,
     length: usize,
     usage: u32,
-    _fvf: u32,
+    fvf: u32,
     pool: u32,
 ) -> i32 {
-    // The device declaration, not a resource's creation-time FVF, specifies the draw layout.
-    status((*addr_of_mut!(BUFFERS)).create(id, length, usage, pool, 0))
+    // Direct3D 7 takes the declaration from the buffer on every VB draw.
+    let buffers = &mut *addr_of_mut!(BUFFERS);
+    status(buffers.create(id, length, usage, pool, 0).and_then(|_| {
+        let at = buffers.lookup(id)?;
+        buffers.entries[at].fvf = fvf;
+        Ok(())
+    }))
 }
 #[no_mangle]
 pub unsafe extern "C" fn create_index_buffer(

@@ -101,13 +101,58 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
         updated.end = end;
         return found;
     }
-    /** @param {number} address @param {any} dst @param {number} base @param {number} n */
-    function copy(address, dst, base, n){
-        for (let k = 0; k < n; k += 2)
+    /**
+     * One range brought into its mirror. A reader that lends its room (`readStatus` in
+     * adapter.mjs) is told by `updated` of what differs alone.
+     *
+     * @param {number} from @param {number} count @param {any} dst @param {number} base
+     * @param {number} lo @param {any} reader
+     */
+    function put(from, count, dst, base, lo, reader){
+        if (!reader?.merge)
         {
-            const lo = ranges[k], hi = ranges[k+1];
-            guest.snapshot(address+lo, hi-lo, dst, base+lo);
+            guest.snapshot(from, count, dst, base + lo);
+            return;
         }
+        for (let at = 0; at < count; at += reader.room)
+        {
+            const n = Math.min(reader.room, count - at);
+            guest.snapshot(from + at, n, dst, reader.at);
+            const first = reader.merge(base + lo + at, reader.at, n);
+            if (first >= 0)
+            {
+                updated.start = Math.min(updated.start, lo + at + first);
+                updated.end = Math.max(updated.end, lo + at + reader.end());
+            }
+        }
+    }
+    /** @param {number} address @param {any} dst @param {number} base @param {number} n
+     * @param {any} [reader] */
+    function copy(address, dst, base, n, reader){
+        if (reader?.merge)
+        {
+            updated.start = Infinity;
+            updated.end = 0;
+        }
+        // The borrower resolves each byte to its newest lend. Overlapping spans can be
+        // read together, but a gap might already belong to a later call.
+        let lo = ranges[0], hi = ranges[1];
+        for (let k = 2; k < n; k += 2)
+        {
+            const from = ranges[k], to = ranges[k + 1];
+            if (from < hi && to > lo)
+            {
+                lo = Math.min(lo, from);
+                hi = Math.max(hi, to);
+            }
+            else
+            {
+                put(address + lo, hi - lo, dst, base, lo, reader);
+                lo = from;
+                hi = to;
+            }
+        }
+        put(address + lo, hi - lo, dst, base, lo, reader);
     }
     /**
      * @param {number} id @param {number} address @param {number} offset @param {any} size
@@ -123,9 +168,9 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
         {
             bytes = new Uint8Array(memory);
         }
-        copy(address, bytes, base, count);
+        copy(address, bytes, base, count, status);
         tookIn?.(address, length);
-        return updated;
+        return updated.end === 0 ? null : updated;
     }
     /** @param {any} probe @param {any} owner @param {number} id */
     function attach(probe, owner, id){

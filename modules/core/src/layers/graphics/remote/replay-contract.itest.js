@@ -56,6 +56,9 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from '../d3d9/shader.js';
 import { COMMANDS, commandSlot } from '../d3d9/commands.js';
+import { ringPlay, ringTally } from '../seam/ring-tally.js';
+import { createHere, rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
+import { eightRoot } from '../d3d9-core/legacy.mjs';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
@@ -368,7 +371,13 @@ async function rig(version, way, caps = {}){
         };
         /** Told when the GPU has counted, as the worker tells its receiver. */
         let counted = ()=>{};
-        const played = playedDirect3D(factory, { ...deviceRooms(), ...caps,
+        const useRust = /** @type {any} */ (caps).rustTwin;
+        const playWith = useRust && version === 8
+            ? (/** @type {any} */ options)=>playedDirect3D(o=>eightRoot(o, createHere), options)
+            : useRust ? rustTwin
+                : (/** @type {any} */ options)=>playedDirect3D(factory, options);
+        const played = playWith({ ...deviceRooms(), ...caps,
+            ...useRust ? { gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }) } : {},
             backend: backendOf(gpu),
             divergence: (/** @type {string} */ api, /** @type {string} */ detail,
                 /** @type {string | undefined} */ severity)=>
@@ -2163,6 +2172,63 @@ test('Direct3D 9: a device context over a surface of every kind, drawn through a
  */
 const record = (slot, args, copy = [])=>[slot, (2 + args.length + copy.length) * 4, ...args,
     ...copy];
+
+test('seeded D3D8 rings retain vertices and refused texture writes through Rust', async()=>{
+    for (let seed = 1; seed <= 8; seed++)
+    {
+        /** @param {ReturnType<typeof runner>} run */
+        const scenario = async run=>{
+            const stop = serveWhileWaiting(run.on.meanwhile);
+            const pick = seeded(seed);
+            const { device, vertices, indices } = await device8(run);
+            const tex = await makeTexture(run, device, 'tex', { levels: 1, seed });
+            const slot = D3D8_COMMANDS.commandSlot;
+            for (let frame = 0; frame < 4; frame++)
+            {
+                const records = new Uint32Array([
+                    ...record(slot('BeginScene'), []),
+                    ...record(slot('SetTexture'), [0, 0x1000]),
+                    ...record(slot('SetStreamSource'), [0, 0x2000, STRIDE]),
+                    ...record(slot('SetIndices'), [0x3000, 0]),
+                    ...record(slot('SetVertexShader'), [FVF_LIT]),
+                    ...record(slot('SetRenderState'), [D3DRS.LIGHTING, pick(2)]),
+                    ...record(slot('DrawIndexedPrimitive'), [4 + pick(3), 0, 4, 0, 2]),
+                    ...record(slot('EndScene'), []),
+                ]);
+                await fillLevel(run, tex, 'tex', 0, pick(200));
+                await run.call('commands', ()=>device.commands(new Uint8Array(records.buffer),
+                    [tex, vertices, indices]));
+                await run.call('Present', ()=>device.Present(null, null, 0, null));
+                await run.call('idle', ()=>device.idle());
+                await run.look('frame ' + frame);
+            }
+            for (const object of [tex, vertices, indices, device])
+            {
+                await run.call('Release', ()=>object.release());
+            }
+            stop();
+        };
+        let played = 0;
+        const refuses = 1 + seed % 4;
+        const audit = (n = 0)=>{ played += n; };
+        const js = runner(await rig(8, 'direct'));
+        const rust = runner(await rig(8, 'ring', { rustTwin: true, audit, refuses }));
+        try
+        {
+            await scenario(js);
+            await scenario(rust);
+            assert.deepEqual(rust.seen, js.seen, 'seed ' + seed);
+            assert.deepEqual([...rust.on.losses, ...rust.on.memory.missed], []);
+            assert.deepEqual(rust.on.gpu.errors, []);
+            assert.equal(played, 32);
+        }
+        finally
+        {
+            js.on.close();
+            rust.on.close();
+        }
+    }
+});
 
 test('Direct3D 9 and 8: runs of the command ring that bind objects and draw play what the'
     + ' device drew itself', async()=>{
@@ -4687,6 +4753,17 @@ test('seeded Direct3D 9 and 8 programs whose textures and buffers come and go ov
 const heldBy = texture=>[...texture.levels ?? texture.blocks ?? []]
     .map(([place, held])=>[place, held.bytes ?? held])
     .filter(([, bytes])=>bytes.some((/** @type {number} */ byte)=>byte !== 0))
+    .map(([place, bytes])=>{
+        if (texture.format === 'rgba8unorm')
+        {
+            bytes = bytes.slice();
+            for (let i = 0; i < bytes.length; i += 4)
+            {
+                [bytes[i], bytes[i + 2]] = [bytes[i + 2], bytes[i]];
+            }
+        }
+        return [place, bytes];
+    })
     .map(([place, bytes])=>`${place} ${createHash('sha1').update(bytes).digest('hex')
         .slice(0, 12)}`).sort();
 
@@ -4992,6 +5069,15 @@ test('the program writes on after a refused lend, and what was drawn before is w
     }
 });
 
+test('Rust consumes refused D3D9 texture writes before the next unreported store', async()=>{
+    const expected = await writtenOn('direct');
+    for (const way of ['held', 'ring'])
+    {
+        const actual = await writtenOn(way, { rustTwin: true });
+        assert.deepEqual(actual, expected, way);
+    }
+});
+
 test('a refused lend whose page is out on the disk is said to be lost', async()=>{
     for (const way of ['held', 'ring'])
     {
@@ -5102,12 +5188,13 @@ test('a copy into a part of a texture lends the rows it wrote, whatever the text
  * A texture updated whole and then in part, over again, from one of another shape or size.
  *
  * @param {string} way @param {boolean} takesSources @param {{ cube?: boolean, usage?: number,
- *     from?: number, levels?: number[], format?: number }} shape
+ *     from?: number, levels?: number[], format?: number }} shape @param {boolean} [inRust]
  */
-async function carriedInto(way, takesSources, shape){
+async function carriedInto(way, takesSources, shape, inRust = false){
     const { cube = false, usage = 0, from = 32, levels = [3, 3],
         format = D3DFMT.A8R8G8B8 } = shape;
-    const run = runner(await rig(9, way, { putOut: true, takesSources }));
+    const run = runner(await rig(9, way, { putOut: true, takesSources,
+        rustTwin: inRust }));
     const stop = serveWhileWaiting(run.on.meanwhile);
     try
     {
@@ -5169,6 +5256,7 @@ async function carriedInto(way, takesSources, shape){
 test('a texture with no storage holds what one with it does, of every shape it is updated from',
     async()=>{
         for (const shape of [{}, { cube: true }, { format: D3DFMT.DXT1 },
+            { format: D3DFMT.DXT1, cube: true },
             { from: 64, levels: [4, 3] }, { from: 64, levels: [4, 3], format: D3DFMT.DXT1 },
             { levels: [1, 1] },
             { usage: D3DUSAGE.AUTOGENMIPMAP, levels: [1, 0] }])
@@ -5179,6 +5267,12 @@ test('a texture with no storage holds what one with it does, of every shape it i
             {
                 assert.deepEqual(await carriedInto(way, true, shape), expected,
                     `${way} ${JSON.stringify(shape)}`);
+                if (way !== 'direct' && !shape.usage)
+                {
+                    // The mips each core draws for itself are not of one shape.
+                    assert.deepEqual(await carriedInto(way, true, shape, true), expected,
+                        `Rust, ${way} ${JSON.stringify(shape)}`);
+                }
             }
         }
     });
@@ -5268,6 +5362,318 @@ test('copies out of a texture with no storage bring what they do out of one with
     for (const way of ['direct', 'held', 'ring'])
     {
         assert.deepEqual(await copied(way, true), expected, way);
+    }
+});
+
+/**
+ * Copies inside one texture and one surface: between faces, between levels, and a surface onto
+ * itself beside and over what it is copied from. What the two targets then hold.
+ *
+ * @param {string} way @param {boolean} [inRust]
+ */
+async function copiedWithin(way, inRust = false){
+    const run = runner(await rig(9, way, { rustTwin: inRust }));
+    /** @type {string[]} */
+    const refused = [];
+    run.on.gpu.device.addEventListener('uncapturederror', (/** @type {any} */ event)=>
+        void refused.push(event.error.message));
+    const stop = serveWhileWaiting(run.on.meanwhile);
+    /** @type {number[]} */
+    const answers = [];
+    try
+    {
+        const { device } = await device9(run);
+        /** @param {(out: any) => number} make */
+        const made = async make=>{
+            /** @type {any} */
+            const out = {};
+            await run.call('Create', ()=>make(out), [out]);
+            return out.surface ?? out.texture;
+        };
+        const target = [D3DUSAGE.RENDERTARGET, D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT];
+        const system = await made(out=>device.CreateTexture(32, 32, 2, 0, D3DFMT.A8R8G8B8,
+            D3DPOOL.SYSTEMMEM, out));
+        const flat = await made(out=>device.CreateTexture(32, 32, 2, ...target, out));
+        const cube = await made(out=>device.CreateCubeTexture(32, 1, ...target, out));
+        await fillLevel(run, system, 'system', 0, 7, { size: 32 });
+        await fillLevel(run, system, 'system', 1, 9, { size: 16 });
+        const levels = [];
+        for (const level of [0, 1])
+        {
+            const from = await made(out=>system.GetSurfaceLevel(level, out));
+            const into = await made(out=>flat.GetSurfaceLevel(level, out));
+            await run.call('UpdateSurface', ()=>device.UpdateSurface(from, null, into, null));
+            levels.push(into);
+        }
+        const faces = [];
+        for (const face of [0, 1])
+        {
+            faces.push(await made(out=>cube.GetCubeMapSurface(face, 0, out)));
+        }
+        const small = { left: 2, top: 3, right: 12, bottom: 11 };
+        const beside = { left: 14, top: 5, right: 24, bottom: 13 };
+        const over = { left: 5, top: 6, right: 15, bottom: 14 };
+        const within = { left: 1, top: 2, right: 11, bottom: 10 };
+        for (const [from, rect, into, at] of [[levels[0], null, faces[0], null],
+            [faces[0], small, faces[1], beside], [levels[0], small, levels[1], within],
+            [levels[0], small, levels[0], beside], [levels[0], small, levels[0], over],
+            [faces[1], beside, faces[1], small], [faces[1], null, faces[1], null]])
+        {
+            answers.push(await run.call('StretchRect', ()=>device.StretchRect(from, rect, into, at,
+                0)));
+        }
+        await run.call('Present', ()=>device.Present());
+        await run.look('end');
+    }
+    finally
+    {
+        stop();
+    }
+    await turns(12);
+    const held = run.on.textures.map(texture=>heldBy(texture).join(' ')).sort();
+    run.on.close();
+    assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+    assert.deepEqual(refused, [], `${way}: the GPU took it all`);
+    return { answers, held };
+}
+
+test('copies between the faces and levels of one texture, and of a surface into itself, leave the'
+    + ' same whoever draws', async()=>{
+    const expected = await copiedWithin('direct');
+    assert.ok(expected.answers.every(hr=>hr === D3D_OK), expected.answers.join());
+    assert.equal(expected.held.filter(lines=>lines.length > 0).length, 2);
+    for (const way of ['held', 'ring'])
+    {
+        for (const inRust of [false, true])
+        {
+            assert.deepEqual(await copiedWithin(way, inRust), expected,
+                `${way}${inRust ? ', Rust' : ''}`);
+        }
+    }
+});
+
+/**
+ * What a program reads of what the GPU drew, in every way there is: the back buffer and a target
+ * of its own locked after a clear and before the present, again with nothing drawn between, after
+ * it wrote there itself, and copied out to its memory. Each read's bytes, in order.
+ *
+ * @param {8 | 9} version @param {string} way @param {boolean} [inRust]
+ */
+async function readOfDrawn(version, way, inRust = false){
+    const run = runner(await rig(version, way, { rustTwin: inRust }));
+    const stop = serveWhileWaiting(run.on.meanwhile);
+    /** @type {string[]} */
+    const seen = [];
+    try
+    {
+        // As each version's seam says it.
+        const lockable = version === 9 ? { lockableBackBuffer: true }
+            : { flags: D3DPRESENTFLAG.LOCKABLE_BACKBUFFER };
+        const { device } = version === 9 ? await device9(run, lockable)
+            : await device8(run, lockable);
+        /** @param {(out: any) => number} make */
+        const surfaceOf = async make=>{
+            /** @type {any} */
+            const out = {};
+            await run.call('Create', ()=>make(out), [out]);
+            return out.surface;
+        };
+        const format = PARAMETERS.backBufferFormat;
+        const back = await surfaceOf(out=>(version === 9 ? device.GetBackBuffer(0, 0, 0, out)
+            : device.GetBackBuffer(0, 0, out)));
+        const own = await surfaceOf(out=>device.CreateRenderTarget(32, 32, format, true, out));
+        const level = await surfaceOf(out=>{
+            const hr = device.CreateTexture(32, 32, 1, D3DUSAGE.RENDERTARGET, format,
+                D3DPOOL.DEFAULT, out);
+            return hr === D3D_OK ? out.texture.GetSurfaceLevel(0, out) : hr;
+        });
+        const memory = await surfaceOf(out=>(version === 9
+            ? device.CreateOffscreenPlainSurface(32, 32, format, D3DPOOL.SYSTEMMEM, out)
+            : device.CreateImageSurface(32, 32, format, out)));
+        /** @param {string} name @param {any} surface @param {number} flags @param {any} [rect] */
+        const lock = async(name, surface, flags, rect = null)=>{
+            /** @type {{ pBits?: any, Pitch?: any }} */
+            const at = {};
+            const hr = await run.call(name, ()=>surface.LockRect(at, rect, flags), [at]);
+            seen.push(`${name} ${hr} ${hr !== D3D_OK || rect ? '' : createHash('sha1').update(run.on
+                .memory.guest.snapshot(at.pBits, 32 * at.Pitch)).digest('hex').slice(0, 12)}`);
+            return at;
+        };
+        /** @param {string} name @param {any} target */
+        const copied = async(name, target)=>{
+            const held = {};
+            const hr = await run.call(name, ()=>(version === 9
+                ? device.GetRenderTargetData(target, memory)
+                : device.CopyRects(target, null, 0, memory, null, held)), [held]);
+            applyMoves(run, held);
+            seen.push(`${name} answered ${hr}`);
+            await lock(name, memory, READONLY);
+            await run.call('UnlockRect', ()=>memory.UnlockRect());
+        };
+        for (const [at, target] of [back, own, level].entries())
+        {
+            const which = ['back', 'own', 'level'][at];
+            await run.call('SetRenderTarget', ()=>(version === 9 ? device.SetRenderTarget(0, target)
+                : device.SetRenderTarget(target, null)));
+            for (let frame = 0; frame < 2; frame++)
+            {
+                await run.call('BeginScene', ()=>device.BeginScene());
+                await run.call('Clear', ()=>device.Clear(0, null, D3DCLEAR.TARGET,
+                    0xff102030 + frame * 0x111111 + at, 1, 0));
+                await run.call('EndScene', ()=>device.EndScene());
+                await lock(`${which} drawn`, target, READONLY);
+                await run.call('UnlockRect', ()=>target.UnlockRect());
+                await lock(`${which} again`, target, READONLY);
+                await run.call('UnlockRect', ()=>target.UnlockRect());
+                const { pBits, Pitch } = await lock(`${which} to write`, target, 0,
+                    { left: 4, top: 4, right: 12, bottom: 12 });
+                // A target of the default pool that is a texture's cannot be locked at all.
+                if (pBits)
+                {
+                    fillRows(run, pBits, Pitch, 8, 32, 140 + frame);
+                }
+                await run.call('UnlockRect', ()=>target.UnlockRect());
+                await copied(`${which} copied`, target);
+                await lock(`${which} written`, target, READONLY);
+                await run.call('UnlockRect', ()=>target.UnlockRect());
+                await run.call('Present', ()=>device.Present());
+            }
+        }
+        await run.look('end');
+    }
+    finally
+    {
+        stop();
+    }
+    await turns(12);
+    run.on.close();
+    assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+    return seen;
+}
+
+test('what the GPU drew is what a program reads of it, locked or copied, whoever draws', async()=>{
+    for (const version of /** @type {const} */ ([8, 9]))
+    {
+        const expected = await readOfDrawn(version, 'direct');
+        assert.ok(new Set(expected).size > 8, expected.join('\n'));
+        for (const way of ['held', 'ring'])
+        {
+            for (const inRust of [false, true])
+            {
+                assert.deepEqual(await readOfDrawn(version, way, inRust), expected,
+                    `Direct3D ${version}, ${way}${inRust ? ', Rust' : ''}`);
+            }
+        }
+    }
+});
+
+test('Direct3D 8: a managed texture copied into in the program\'s memory is drawn with as it is'
+    + ' then, whoever draws', async()=>{
+    /** @param {string} way @param {boolean} [inRust] */
+    const drawn = async(way, inRust = false)=>{
+        const run = runner(await rig(8, way, { rustTwin: inRust }));
+        const stop = serveWhileWaiting(run.on.meanwhile);
+        try
+        {
+            const { device, vertices, indices } = await device8(run);
+            const texture = await makeTexture(run, device, 'managed', { levels: 1, seed: 3 });
+            /** @type {any} */
+            const from = {};
+            /** @type {any} */
+            const into = {};
+            await run.call('GetSurfaceLevel', ()=>texture.GetSurfaceLevel(0, into), [into]);
+            /** @type {any} */
+            const told = {};
+            into.surface.GetDesc(told);
+            const { desc } = told;
+            await run.call('CreateImageSurface', ()=>device.CreateImageSurface(desc.Width,
+                desc.Height, desc.Format, from), [from]);
+            await run.call('SetVertexShader', ()=>device.SetVertexShader(FVF_LIT));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, STRIDE));
+            await run.call('SetIndices', ()=>device.SetIndices(indices, 0));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            for (const [seed, rects, points] of /** @type {[number, any, any][]} */ ([
+                [0, null, null], [50, null, null],
+                [90, [{ left: 2, top: 1, right: 9, bottom: 7 }], [{ x: 3, y: 4 }]]]))
+            {
+                await drawQuad8(run, device, `before ${seed}`, texture, 0);
+                /** @type {{ pBits?: any, Pitch?: any }} */
+                const at = {};
+                await run.call('LockRect', ()=>from.surface.LockRect(at, null, 0), [at]);
+                fillRows(run, at.pBits, at.Pitch, desc.Height, desc.Width * 4, 7 + seed);
+                await run.call('UnlockRect', ()=>from.surface.UnlockRect());
+                const held = {};
+                await run.call('CopyRects', ()=>device.CopyRects(from.surface, rects,
+                    rects ? 1 : 0, into.surface, points, held), [held]);
+                applyMoves(run, held);
+            }
+            await drawQuad8(run, device, 'last', texture, 0);
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+            await run.look('end');
+        }
+        finally
+        {
+            stop();
+        }
+        await turns(12);
+        const held = run.on.textures.map(texture=>heldBy(texture).join(' ')).sort();
+        run.on.close();
+        assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+        return held;
+    };
+    const expected = await drawn('direct');
+    assert.ok(expected.some(lines=>lines.length > 0));
+    for (const way of ['held', 'ring'])
+    {
+        for (const inRust of [false, true])
+        {
+            assert.deepEqual(await drawn(way, inRust), expected, `${way}${inRust ? ', Rust' : ''}`);
+        }
+    }
+});
+
+test('ringPlay tells the draws from buffers nobody locked or wrote since the last', async()=>{
+    for (const version of /** @type {const} */ ([8, 9]))
+    {
+        const run = runner(await rig(version, 'ring'));
+        const { device } = version === 9 ? await device9(run) : await device8(run);
+        /** @type {any} */
+        const out = {};
+        await run.call('CreateVertexBuffer', ()=>device.CreateVertexBuffer(4 * STRIDE,
+            D3DUSAGE.DYNAMIC, FVF_LIT, D3DPOOL.DEFAULT, out), [out]);
+        const { buffer } = out;
+        const write = async()=>{
+            /** @type {{ pBits?: any }} */
+            const at = {};
+            await run.call('Lock', ()=>buffer.Lock(0, 0, at, 0), [at]);
+            writeVertices(run, at.pBits, 2);
+            await run.call('Unlock', ()=>buffer.Unlock());
+        };
+        await write();
+        await run.call('SetFVF', ()=>(version === 9 ? device.SetFVF(FVF_LIT)
+            : device.SetVertexShader(FVF_LIT)));
+        await run.call('SetStreamSource', ()=>(version === 9
+            ? device.SetStreamSource(0, buffer, 0, STRIDE)
+            : device.SetStreamSource(0, buffer, STRIDE)));
+        await run.call('BeginScene', ()=>device.BeginScene());
+        const draw = ()=>run.call('DrawPrimitive', ()=>device.DrawPrimitive(D3DPT.TRIANGLESTRIP,
+            0, 2));
+        ringPlay(true);
+        try
+        {
+            for (const [writes, unfed] of [[true, 0], [false, 1], [false, 2], [true, 2]])
+            {
+                writes && await write();
+                await draw();
+                assert.equal(ringTally.unfed.vertices, unfed, `Direct3D ${version}`);
+            }
+        }
+        finally
+        {
+            ringPlay(false);
+            run.on.close();
+        }
     }
 });
 
@@ -5368,5 +5774,13 @@ test('the rings carry addresses, not bytes: every record of every scenario above
         assert.ok(paths && paths.records > 0, `${way}: the ways through the rings ran before this`);
         assert.equal(paths.parts + paths.waited, 0,
             `${way}: none went as parts or waited for room`);
+    }
+});
+
+test('Rust seeded texture coverage', async()=>{
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        await sameTextures(seed, { rustTwin: true, refuses: 1 + seed % 4 });
+        await sameTextures(seed, { rustTwin: true, putOut: true });
     }
 });

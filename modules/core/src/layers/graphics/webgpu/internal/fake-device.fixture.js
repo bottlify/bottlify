@@ -302,6 +302,9 @@ export function pipelineRefusal(descriptor, features){
     return null;
 }
 
+/** A copy's origin as it is at the call, a dictionary or a sequence. @param {any} origin */
+const cornerOf = origin=>(Array.isArray(origin) ? [...origin] : { ...origin });
+
 /**
  * @param {{ compilationMessages?: Record<string, any[]>,
  *           refusePipeline?: (descriptor: any) => string | null | undefined,
@@ -469,7 +472,7 @@ export function createFakeDevice(options = {}){
         // What a GPUTexture says of itself, read by whoever decides how to use one.
         const texture = object('texture', { descriptor, usage: descriptor.usage ?? 0,
             label: descriptor.label ?? '', format: descriptor.format,
-            sampleCount: descriptor.sampleCount ?? 1 });
+            sampleCount: descriptor.sampleCount ?? 1, ...extentOf(descriptor.size) });
         const kept = KEPT_FORMATS[descriptor.format];
         const block = /^(bc\d|astc-)/.test(descriptor.format) ? blockInfo(descriptor.format) : null;
         if (block)
@@ -995,7 +998,7 @@ export function createFakeDevice(options = {}){
             // The dictionaries are read at the call, as a browser reads them: the caller may
             // fill them again for its next copy.
             const source = { ...from };
-            const destination = { ...to, ...to.origin ? { origin: { ...to.origin } } : {} };
+            const destination = { ...to, ...to.origin ? { origin: cornerOf(to.origin) } : {} };
             const size = Array.isArray(extent) ? [...extent] : { ...extent };
             copied('copyBufferToTexture', source.buffer, destination.texture,
                 options.refuseCopy?.({ source, destination, size })
@@ -1069,7 +1072,7 @@ export function createFakeDevice(options = {}){
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyTextureToBuffer = (from, to, extent)=>{
             // Read at the call, as WebGPU does: the caller may write them over for its next.
-            const source = { ...from, origin: from.origin && { ...from.origin } };
+            const source = { ...from, origin: from.origin && cornerOf(from.origin) };
             const destination = { ...to };
             const size = Array.isArray(extent) ? [...extent] : { ...extent };
             copied('copyTextureToBuffer', source.texture, destination.buffer,
@@ -1102,8 +1105,8 @@ export function createFakeDevice(options = {}){
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyTextureToTexture = (from, to, extent)=>{
             // Read at the call, as `copyBufferToTexture`'s.
-            const source = { ...from, ...from.origin ? { origin: { ...from.origin } } : {} };
-            const destination = { ...to, ...to.origin ? { origin: { ...to.origin } } : {} };
+            const source = { ...from, ...from.origin ? { origin: cornerOf(from.origin) } : {} };
+            const destination = { ...to, ...to.origin ? { origin: cornerOf(to.origin) } : {} };
             const size = Array.isArray(extent) ? [...extent] : { ...extent };
             copied('copyTextureToTexture', source.texture, destination.texture,
                 copyRefusal(source, destination, size));
@@ -1402,8 +1405,7 @@ export function createFakeDevice(options = {}){
             calls.push({
                 op: 'writeTexture',
                 destination: { ...destination, ...(destination.origin
-                    ? { origin: Array.isArray(destination.origin) ? [...destination.origin]
-                        : { ...destination.origin } } : {}) },
+                    ? { origin: cornerOf(destination.origin) } : {}) },
                 // Counted in what is kept; where the caller had them is `from`.
                 layout: { ...layout, ...layout.offset === undefined ? {} : { offset: 0 } },
                 from,

@@ -20,7 +20,7 @@
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--put-out]
  *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
- *       [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>]
+ *       [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>] [--rust] [--asks]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -41,6 +41,9 @@
  * a full bottle puts them out, and fails where the worker finds bytes nowhere.
  * `--makes` adds to a frame that many draws, each from a vertex buffer made for it, filled through
  * its lock and let go of a frame later.
+ * `--rust` has the worker play on the core in Rust (`d3d9-core`). `--asks` prints instead what a
+ * frame after the warm ones asks of the GPU, by call, the median over them: both cores of one
+ * stream side by side say which cuts passes, uploads in pieces or makes groups anew.
  * `--capture` writes instead what the worker was sent, the frames after the warm ones marked,
  * for `tools/read/graphics-replay.mjs`.
  * `--stream` takes another frame: `shader`, every draw through the shaders; `states`, each with
@@ -108,6 +111,14 @@ if (!['mixed', 'shader', 'states', 'still', 'appended'].includes(stream))
     throw new Error(`--stream ${stream}: mixed, shader, states, still or appended`);
 }
 const floor = args.includes('--floor');
+const rust = args.includes('--rust');
+const { rustTwin } = rust ? await import(inGraphics('d3d9-core/live/twin.fixture.mjs'))
+    : { rustTwin: null };
+const asks = args.includes('--asks');
+if (rust && (floor || !remote))
+{
+    throw new Error('--rust is a worker\'s renderer: --mode remote, no --floor');
+}
 if (floor && (stream === 'mixed' || stream === 'appended' || cases > 0 || !remote))
 {
     throw new Error('--floor plays draws by shader alone: --stream shader, states or still,'
@@ -244,7 +255,31 @@ async function run(profiler = null, capture = null, kept = null){
     const sizes = new Map();
     /** @type {Map<number, number[]>} */
     const freed = new Map();
-    const gpu = createFakeDevice({ quiet: !digest && !kept });
+    const gpu = createFakeDevice({ quiet: !digest && !kept && !asks });
+    /** Bytes of the buffers not destroyed, and of the textures by their texels. */
+    const held = { buffers: 0, buffersMost: 0, textures: 0 };
+    if (asks)
+    {
+        const { createBuffer, createTexture } = gpu.device;
+        /** @param {any} made @param {'buffers' | 'textures'} kind @param {number} size */
+        const count = (made, kind, size)=>{
+            held[kind] += size;
+            held.buffersMost = Math.max(held.buffersMost, held.buffers);
+            const { destroy } = made;
+            made.destroy = ()=>{
+                held[kind] -= made.destroyed ? 0 : size;
+                destroy.call(made);
+            };
+            return made;
+        };
+        gpu.device.createBuffer = (/** @type {any} */ given)=>
+            count(createBuffer(given), 'buffers', given.size);
+        gpu.device.createTexture = (/** @type {any} */ given)=>{
+            const [width, height] = Array.isArray(given.size) ? given.size
+                : [given.size.width, given.size.height];
+            return count(createTexture(given), 'textures', width * height * 4);
+        };
+    }
     const backend = createBackend({ scratches: (/** @type {string} */ name)=>
         cache.api.scratch(name), device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
     now: ()=>0 });
@@ -295,8 +330,10 @@ async function run(profiler = null, capture = null, kept = null){
         const { borrower } = shared;
         borrower.reading = capture
             ? (/** @type {any} */ inPlace)=>capture.reading(()=>captured, inPlace) : undefined;
-        const played = playedDirect3D(createDirect3D9, { ...services, borrower,
-            writeBack: shared.raw.setBytes });
+        const given = { ...services, borrower, writeBack: shared.raw.setBytes };
+        const played = rustTwin ? rustTwin({ ...given,
+            gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }) })
+            : playedDirect3D(createDirect3D9, given);
         captured = capture?.root({ api: 'd3d9', options: {}, lending: true,
             memory: bytes.length }) ?? 0;
         const receiver = createReceiver({ played, rings, run: shared.run,
@@ -779,6 +816,8 @@ async function run(profiler = null, capture = null, kept = null){
     const replayMs = [];
     /** @type {string[]} */
     const digests = [];
+    /** @type {Map<string, number>[]} */
+    const asked = [];
     const ids = { last: -1, start: Infinity };
     for (let f = 0; f < frames; f++)
     {
@@ -849,6 +888,11 @@ async function run(profiler = null, capture = null, kept = null){
             workerFrameMs.push(workerMs - worker0);
             replayMs.push(replayed);
         }
+        if (asks)
+        {
+            f >= warm && asked.push(askedOf(gpu.calls));
+            gpu.reset();
+        }
         if (digest)
         {
             const text = JSON.stringify(plain(gpu.calls, ids), null, 1);
@@ -878,8 +922,8 @@ async function run(profiler = null, capture = null, kept = null){
     {
         end();
     }
-    return { engineMs, workerFrameMs, replayMs, lent, digests, profile,
-        errors: digest ? gpu.errors : [], drawn: Math.floor(gpu.stats.draws / frames) };
+    return { engineMs, workerFrameMs, replayMs, lent, digests, asked, held, profile,
+        errors: digest || asks ? gpu.errors : [], drawn: Math.floor(gpu.stats.draws / frames) };
 }
 
 /**
@@ -940,6 +984,36 @@ function floorOf({ runs: rings, pointers, calls }){
 
 /** @param {number[]} values */
 const median = values=>[...values].sort((a, b)=>a - b)[values.length >> 1];
+
+/** A frame's calls by name, with the bytes its writes carried. @param {any[]} calls */
+function askedOf(calls){
+    /** @type {Map<string, number>} */
+    const counts = new Map();
+    for (const call of calls)
+    {
+        counts.set(call.op, (counts.get(call.op) ?? 0) + 1);
+        if (call.op === 'writeBuffer')
+        {
+            counts.set('bytes written', (counts.get('bytes written') ?? 0)
+                + (call.size ?? call.data?.byteLength ?? 0));
+        }
+    }
+    return counts;
+}
+if (asks)
+{
+    const { asked, held, errors } = await run();
+    console.log(`${rust ? 'Rust' : 'JavaScript'}, ${stream}, ${draws} draws, ${batch} a ring run,`
+        + ` ${cases} cases, ${makes} made, seed ${seed}: gpu errors ${errors.length}`);
+    for (const name of [...new Set(asked.flatMap(counts=>[...counts.keys()]))].sort())
+    {
+        console.log(`  ${name}: ${median(asked.map(counts=>counts.get(name) ?? 0))}`);
+    }
+    console.log(`  held at the end: buffers ${(held.buffers / 1e6).toFixed(1)} MB (${
+        (held.buffersMost / 1e6).toFixed(1)} at the most), textures ${
+        (held.textures / 1e6).toFixed(1)} MB`);
+    process.exit(errors.length > 0 ? 1 : 0);
+}
 if (digest)
 {
     const { digests, errors } = await run();

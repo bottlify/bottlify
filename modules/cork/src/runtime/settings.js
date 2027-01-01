@@ -421,9 +421,7 @@ export const SETTINGS = {
             + ' with `emitRust: \'alone\'`, and by Bottlify, which never runs so.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate. Past 128, which a count of a byte'
-            + ' still tells, one jump in 2, 4 or more is counted and stands for them all. From 64'
-            + ' on a start is waited for in one more slice: what was over within one is not worth'
-            + ' translating.' },
+            + ' still tells, one jump in 2, 4 or more is counted and stands for them all.' },
     moduleBytes: { kind: 'test', value: 16 << 10, shown: '16 KiB',
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
@@ -444,7 +442,7 @@ export const SETTINGS = {
             + ' a count a rate (0: counts only grow).' },
     // The slice sampler sees only where budgets run out, and a stub reached
     // through such exits alone never appears there.
-    missThreshold: { kind: 'test', value: 256,
+    missThreshold: { kind: 'test', value: 64,
         doc: 'Untranslated exits to one address before it is a candidate.' },
     maxQueued: { kind: 'test', value: 8192,
         doc: 'Candidates waiting; past it the coldest is dropped.' },

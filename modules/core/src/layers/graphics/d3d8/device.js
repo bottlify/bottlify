@@ -89,7 +89,7 @@ import { fullTarget } from '../webgpu/internal/viewport.js';
 import {
     constantsWithin, declaredShader, parseDeclaration, readableByFixedFunction, registerOf,
 } from './declaration.js';
-import { elementsOfFvf, fixedFunctionLayoutOf } from '../d3d9/declaration.js';
+import { MAX_STREAMS, elementsOfFvf, fixedFunctionLayoutOf } from '../d3d9/declaration.js';
 import {
     REGISTER, SHADER_KIND, ShaderFunction, createConstantFile, functionOf, readPassing,
 } from '../d3d9/shader.js';
@@ -366,7 +366,7 @@ function isTransformType(type){
  *     waits.
  * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
- * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
+ * @property {(buffer: any, from: number, to: number) => boolean | void} [drawsFrom]
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
  *     device that records for one drawing elsewhere, which has to be sent
  *     what the program wrote there after the unlock.
@@ -1703,6 +1703,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         get destroyed(){
             return count.destroyed;
         },
+        get vertexShaders(){
+            return vertexShaders;
+        },
+        get pixelShaders(){
+            return pixelShaders;
+        },
         /**
          * The state blocks by handle, for a caller that keeps a copy of the
          * device's state elsewhere and has to know what an apply changed. A
@@ -1955,8 +1961,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             textures.begin();
             try
             {
-                return D3D8_COMMANDS.runCommands(ringDevice, records, objects,
-                    refusedCommand, from, to, null, owed);
+                return D3D8_COMMANDS.runCommands(
+                    ringDevice, records, objects, refusedCommand, from, to, null, owed);
             }
             finally
             {
@@ -2944,6 +2950,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {number} stride
          */
         SetStreamSource(index, buffer, stride){
+            if (index < 0 || index >= MAX_STREAMS)
+            {
+                return D3DERR_INVALIDCALL;
+            }
             if (recording)
             {
                 const held = recording.streams.get(index) ?? { buffer: null, stride: 0 };
@@ -2971,9 +2981,13 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {{ buffer?: any, stride?: number }} out
          */
         GetStreamSource(index, out){
-            const record = stream(index);
-            out.buffer = handOut(record.buffer, 'GetStreamSource');
-            out.stride = record.stride;
+            if (index < 0 || index >= MAX_STREAMS)
+            {
+                return D3DERR_INVALIDCALL;
+            }
+            const record = streams.get(index);
+            out.buffer = handOut(record?.buffer ?? null, 'GetStreamSource');
+            out.stride = record?.stride ?? 0;
             return D3D_OK;
         },
 

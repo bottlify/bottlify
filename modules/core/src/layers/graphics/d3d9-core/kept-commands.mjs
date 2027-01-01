@@ -54,8 +54,9 @@ class KeptDescriptor {
         this.depthStencilAttachment = depth ? this.depth : undefined;
         if (depth)
         {
-            for (const name of DEPTH_FIELDS)
+            for (let k = 0; k < DEPTH_FIELDS.length; k++)
             {
+                const name = DEPTH_FIELDS[k];
                 this.depth[name] = depth[name];
             }
         }
@@ -79,9 +80,9 @@ class KeptDescriptor {
     clear(){
         this.occlusionQuerySet = undefined;
         this.depth.view = null;
-        for (const colour of this.colours)
+        for (let k = 0; k < this.colours.length; k++)
         {
-            colour.view = null;
+            this.colours[k].view = null;
         }
     }
 }
