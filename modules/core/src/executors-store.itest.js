@@ -131,11 +131,18 @@ test('a second run\'s other executors read the stored batch modules in the run\'
         recordFrames);
     const first = await run(store);
     assert.equal(first.code, 7);
-    const second = await run(store);
+    /** @param {Awaited<ReturnType<typeof run>>} of */
+    const putBy = of=>of.executors.reduce((sum, one)=>sum + (one.storeSent?.cached ?? 0), 0);
+    let second = await run(store);
+    // A run may end before its batch is stored: the next one stores it, and the one after reads.
+    for (let more = 0; more < 4 && putBy(second) === 0; more++)
+    {
+        second = await run(store);
+    }
     assert.equal(second.code, 7);
     t.diagnostic(JSON.stringify(second.executors.map(one=>({ index: one.index,
         records: one.storeRecords, sent: one.storeSent, hits: one.cacheHits }))));
-    const put = second.executors.reduce((sum, one)=>sum + (one.storeSent?.cached ?? 0), 0);
+    const put = putBy(second);
     const read = second.executors.reduce((sum, one)=>sum + (one.storeRecords?.cachePut ?? 0)
         + (one.storeRecords?.cacheHits ?? 0), 0);
     assert.ok(put > 0, 'the process put a stored batch module in the run\'s cache');
