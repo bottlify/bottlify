@@ -697,6 +697,50 @@ pub unsafe extern "C" fn pick(head: u32, at: f64) -> u32 {
     next
 }
 
+/// `next`'s answer where the choice is not the queue's alone: no place begins there.
+const ASK: u32 = 1;
+
+/// The thread to run of all that are ready, as `pick` has it, on `processor` where no other is
+/// open: 0 where none is ready, ASK where a mask keeps one of them from it, or with `asks` more
+/// than one is ready, one of which may have another executor asked for.
+#[no_mangle]
+pub unsafe extern "C" fn next(head: u32, processor: u32, asks: u32, at: f64) -> u32 {
+    let mut ready = 0;
+    let mut one = get(head + LISTS);
+    while one != 0 {
+        if get(one + STATE) == READY {
+            if is(one, MASKED) && get(one + MASK) >> processor & 1 == 0 {
+                offer_none(head);
+                return ASK;
+            }
+            put(one, OFFERED, true);
+            ready += 1;
+        }
+        one = get(one + TAKING + 1);
+    }
+    if asks != 0 && ready > 1 {
+        offer_none(head);
+        return ASK;
+    }
+    if ready == 0 {
+        // Chosen of none, a boost would end a turn early.
+        return 0;
+    }
+    let chosen = pick(head, at);
+    if ready > 1 {
+        offer_none(head);
+    }
+    chosen
+}
+
+unsafe fn offer_none(head: u32) {
+    let mut one = get(head + LISTS);
+    while one != 0 {
+        put(one, OFFERED, false);
+        one = get(one + TAKING + 1);
+    }
+}
+
 /// Of several, the first of the highest rank; one that starved is raised.
 unsafe fn ranked(head: u32, first: u32, at: f64) -> u32 {
     let mut next = first;

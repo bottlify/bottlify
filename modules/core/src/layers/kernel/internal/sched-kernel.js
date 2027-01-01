@@ -17,6 +17,8 @@ export const PLACE = Object.freeze({ STATE: 4, FLAGS: 5, LEVEL: 7, MASK: 8, ROW:
 /** The queue's head: where its lists begin, its counts, its processors, and its words. */
 export const HEAD = Object.freeze({ TAKING: 2, HELD: 4, PASSED: 6, READY: 8, STANDING: 9,
     NAMED: 80, PINNED: 112, RAISED: 144, WORDS: 2294 });
+/** `next`'s answer where the choice is not the queue's alone. */
+export const ASK = 1;
 /** What the choice counts, and the numbers of 64 bits, by word of the head: those of `SLICE` are
  * `of` of `slice-account.js`. */
 export const CHOICE = Object.freeze({ BOOSTS: 145, USED: 146, WAITED: 147, REPLACED: 148,
@@ -71,7 +73,9 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  * @typedef {OfQueue & OfSlice & OfDeadlines & { join: OfPlace, to_back: OfPlace, to_front: OfPlace,
  *     had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
- *     pick: (head: number, at: number) => number, ran: OfPlaceAndTime,
+ *     pick: (head: number, at: number) => number,
+ *     next: (head: number, processor: number, asks: number, at: number) => number,
+ *     ran: OfPlaceAndTime,
  *     outranked: OfPlaceAndTime }} SchedKernel
  */
 
