@@ -31,6 +31,7 @@
  * which pop them off the frame and jump to the routine.
  */
 
+import { createLaterCalls } from './later-calls.js';
 import { wholeAddress } from '../../../system/address.js';
 import { KeptList } from '../../../system/kept-list.js';
 
@@ -89,9 +90,10 @@ const LONG_FRAME_SLOTS = 10;
  *        deps.reserveTrap
  * @param {(address: number) => any} [deps.regionAt]  A region, none where nothing is to be called.
  * @param {(call: any) => void} [deps.release]  A suspended call answered and done with.
+ * @param {(api: string, detail: string, kind?: string) => void} [deps.divergence]
  */
 export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = undefined,
-    release = ()=>{} })
+    release = ()=>{}, divergence = undefined })
 {
     /** The stub every guest callback returns to. Taken on first use, once. */
     /** @type {number | null} */
@@ -232,6 +234,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      */
     const answeredAt = { eip: 0, esp: 0, returnValue: 0, registers: undefined };
 
+    const later = createLaterCalls({ hostCalls, callbackFrames, divergence });
+
     /** @param {any} thread */
     const finishCall = thread=>{
         const call = hostCalls(thread).pop();
@@ -350,7 +354,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             && wholeAddress(suspended.items[suspended.count - 1].restingStack) < stack
             && onStack(thread, wholeAddress(suspended.items[suspended.count - 1].restingStack)))
         {
-            suspended.pop();
+            later.left(thread, suspended.pop());
             pending--;
         }
     }
@@ -593,7 +597,30 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         return at >= 0 ? frames.items[at] : undefined;
     };
 
-    return {
+    /**
+     * A call made once its thread is back from where another sent it (`later-calls.js`), from
+     * where its stack rests then. @param {any} call  as `call` takes it
+     * @returns {Promise<number> & { high?: number }}
+     */
+    const callLater = call=>{
+        /** @type {Promise<number> & { high?: number }} */
+        const answer = new Promise((resolve, reject)=>later.call(call.thread, call.by, ()=>{
+            try
+            {
+                const made = calling.call({ ...call, inHand: true });
+                made.then((/** @type {number} */ value)=>{
+                    answer.high = made.high;
+                    resolve(value);
+                }, reject);
+            }
+            catch (e){
+                reject(e);
+            }
+        }));
+        return answer;
+    };
+
+    const calling = {
         /**
          * Takes the sentinel's slot in the stub table.
          *
@@ -823,10 +850,18 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *        What the routine finds in the registers besides its stack --
          *        a funclet reads its parent's frame through EBP before it has
          *        set anything.
+         * @param {boolean} [call.inHand]  The thread's host call still holds the processor, or
+         *        this is its answer being given: it is sent now, however deep.
          * @returns {Promise<number> & { high?: number }}  `high`, once resolved: the
          *     high half of a 64-bit routine's RAX
          */
-        call({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers }){
+        call({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers,
+            inHand = false })
+        {
+            if (!inHand && thread && later.isOff(thread))
+            {
+                return callLater({ thread, entry: given, args, by, registers });
+            }
             // The routine's address made whole once, here: who hands it passes on what it has.
             const entry = wholeAddress(given);
             /** @type {Promise<number> & { high?: number }} */
@@ -919,7 +954,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             while (suspended.count > 0 && wholeAddress(
                 suspended.items[suspended.count - 1].restingStack) < frame.frameBase)
             {
-                suspended.pop();
+                later.left(thread, suspended.pop());
                 pending--;
             }
             const made = suspended.last();
@@ -944,6 +979,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // Only now: what it settles may have sent the thread into another routine.
             frame.settle = null;
             spareFrames.push(frame);
+            later.next(thread);
             return true;
         },
 
@@ -957,8 +993,16 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *     sets, for a call that answers in registers as well as in EAX.
          *     Applied when the thread is resumed, which is the only moment the
          *     registers on the processor are certainly its own.
+         * @param {any} [inCall]  The call answered: its answer waits while the thread runs what
+         *     another sent it to, and is nobody's once the thread has left the call.
          */
-        finish(thread, returnValue, registers){
+        finish(thread, returnValue, registers, inCall){
+            if (later.isBusy(thread, inCall))
+            {
+                later.answer(thread, inCall, ()=>
+                    this.finish(thread, returnValue, registers, inCall));
+                return;
+            }
             const call = finishCall(thread);
             // The call returns where it was always going to, with the value it
             // gives: neither is the answer's to move.
@@ -1040,9 +1084,15 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *
          * @param {any} thread
          * @param {Record<string, number>} registers  `eip` and `esp` at least.
-         * @param {number} [below]
+         * @param {number} [below] @param {any} [inCall]  as `finish` takes it
          */
-        transfer(thread, registers, below){
+        transfer(thread, registers, below, inCall){
+            if (later.isBusy(thread, inCall))
+            {
+                later.answer(thread, inCall, ()=>
+                    this.transfer(thread, registers, below, inCall));
+                return;
+            }
             const target = wholeAddress(below ?? registers.esp);
             const frames = callbackFrames(thread);
             while (frames.count > 0
@@ -1075,7 +1125,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                 && (wholeAddress(suspended.items[suspended.count - 1].restingStack) <= target
                     || wholeAddress(suspended.items[suspended.count - 1].restingStack) < within))
             {
-                suspended.pop();
+                later.left(thread, suspended.pop());
                 pending--;
             }
             answered(thread);
@@ -1084,6 +1134,11 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                 eip, esp, ...Object.keys(rest).length > 0 ? { registers: rest } : {},
             });
         },
+
+        /** Its host call waits and it was let go of: what waited for it goes. @param {any} thread */
+        letGo: thread=>later.next(thread),
+        /** @param {any} thread */
+        ended: thread=>later.ended(thread),
 
         /**
          * How many host calls are suspended right now.
@@ -1188,4 +1243,5 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             })),
         }),
     };
+    return calling;
 }

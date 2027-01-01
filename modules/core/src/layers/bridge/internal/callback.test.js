@@ -22,7 +22,7 @@ const taken = where=>Object.fromEntries(Object.entries(where)
  *
  * @param {any[]} threads
  */
-function callbacks(threads){
+function callbacks(threads, divergence = undefined){
     /** @type {any[]} */
     const resumed = [];
     /** @type {Map<number, number>} */
@@ -39,6 +39,7 @@ function callbacks(threads){
             writeU32: (address, value)=>written.set(address >>> 0, value >>> 0),
         },
         reserveTrap: ()=>({ id: 1, address: SENTINEL }),
+        divergence,
     });
     return { made, resumed, written };
 }
@@ -175,7 +176,7 @@ test('a callback made after a nested host call answered goes below that call, no
     // The procedure ran on, and its own host call suspended well below.
     made.suspended(worker,
         { name: 'DialogBoxParamA', restingStack: 0x2fe800, hostReturn: 0x401234 });
-    made.call({ thread: worker, entry: 0x401000, args: [1, 2, 3, 4] });
+    made.call({ thread: worker, entry: 0x401000, args: [1, 2, 3, 4], inHand: true });
     assert.equal(resumed[1][1].esp, 0x2fe800 - 4 * 6, 'below the suspended call');
     made.returned(worker);
 
@@ -431,7 +432,8 @@ test('a catch the guest jumped to itself is seen at the thread\'s next wait', ()
     made.call({ thread: main, entry: 0x402000, args: [1, 2, 3, 4], stackAtRest: 0x2ff7f0 });
     made.suspended(main, { name: 'USER32.dll!DispatchMessageA', restingStack: 0x2ff800,
         hostReturn: 0x401000 });
-    made.call({ thread: main, entry: 0x403000, args: [1, 2, 3, 4], stackAtRest: 0x2ff100 });
+    made.call({ thread: main, entry: 0x403000, args: [1, 2, 3, 4], stackAtRest: 0x2ff100,
+        inHand: true });
     made.suspended(main, { name: 'KERNEL32.dll!RaiseException', restingStack: 0x2ff400,
         hostReturn: 0x402100 });
 
@@ -617,7 +619,8 @@ test('a call running the guest it called back waits on nothing from the host', (
     made.call({ thread: main, entry: 0x402000, args: [1, 2, 3, 4], stackAtRest: 0x2ff7e0 });
     made.suspended(main, { name: 'USER32.dll!DispatchMessageW', restingStack: 0x2ff800,
         hostReturn: 0x401000 });
-    made.call({ thread: main, entry: 0x403000, args: [1, 2], stackAtRest: 0x2ff100 });
+    made.call({ thread: main, entry: 0x403000, args: [1, 2], stackAtRest: 0x2ff100,
+        inHand: true });
     made.suspended(main, { name: '<OleMainThreadWndProc>', restingStack: 0x2ff120,
         hostReturn: 0x402100 });
     made.suspended(worker, { name: 'KERNEL32.dll!ReadFile', restingStack: 0x1ff800,
@@ -925,4 +928,83 @@ test('a call another thread answers is not looked for, until it runs guest code'
     made.finish(main, 0);
     waits(null);
     assert.equal(made.answeredSoon(main), true);
+});
+
+test('a call into the guest made as its thread is sent elsewhere waits till it is back', async()=>{
+    // `exit` had sent the thread to its handler as a script engine, let go of before, still told
+    // its site it had closed: sent there instead, the thread never ran the handler, and `exit`
+    // waited for its return for ever.
+    const worker = /** @type {any} */ (thread('main'));
+    const { made, resumed } = callbacks([worker]);
+    made.reserve();
+    made.suspended(worker, { name: 'msvcrt.dll!exit', restingStack: 0x2ff000, hostReturn: 0x50 });
+    const handler = made.call({ thread: worker, entry: 0x400000 });
+    const late = made.call({ thread: worker, entry: 0x401000 });
+    const last = made.call({ thread: worker, entry: 0x402000 });
+    /** @type {string[]} */
+    const order = [];
+    handler.then(()=>order.push('handler'));
+    late.then(()=>order.push('late'));
+    last.then(()=>order.push('last'));
+    const sentTo = ()=>resumed.map(([, where])=>where.eip);
+    assert.deepEqual(sentTo(), [0x400000], 'sent to the first alone');
+    made.returned(worker);
+    assert.deepEqual(sentTo(), [0x400000, 0x401000]);
+    assert.equal(worker.awaitingHost, false, 'it runs the next');
+    made.returned(worker);
+    made.returned(worker);
+    await last;
+    assert.deepEqual(sentTo(), [0x400000, 0x401000, 0x402000]);
+    assert.deepEqual(order, ['handler', 'late', 'last']);
+    assert.equal(worker.awaitingHost, true, 'and exit has its thread back');
+    // A handler still on the processor calls the guest at once, however deep.
+    made.call({ thread: worker, entry: 0x403000 });
+    made.call({ thread: worker, entry: 0x404000, stackAtRest: 0x2fe000, inHand: true });
+    assert.deepEqual(sentTo().slice(3), [0x403000, 0x404000]);
+});
+
+test('a host call that answers while its thread runs what another sent it to answers once it is'
+    + ' back, and a wait of that other\'s in between is not taken for it', ()=>{
+    const worker = /** @type {any} */ (thread('main'));
+    const { made, resumed } = callbacks([worker]);
+    made.reserve();
+    const exit = { name: 'msvcrt.dll!exit', restingStack: 0x2ff000, hostReturn: 0x50 };
+    made.suspended(worker, exit);
+    made.call({ thread: worker, entry: 0x400000 });
+    made.finish(worker, 7, undefined, exit);
+    // The routine waits in a call of its own, under the one that has its answer.
+    const own = { name: 'Sleep', restingStack: 0x2fe000, hostReturn: 0x60 };
+    made.suspended(worker, own);
+    made.letGo(worker);
+    assert.equal(resumed.length, 1, 'neither goes on yet');
+    made.finish(worker, 0, undefined, own);
+    assert.deepEqual(resumed[1][1], { eip: 0x60, esp: 0x2fe000, returnValue: 0 });
+    made.returned(worker);
+    assert.deepEqual(resumed[2][1], { eip: 0x50, esp: 0x2ff000, returnValue: 7 });
+    assert.equal(made.pendingCalls(), 0);
+    // And the answer of a call the thread has left is nobody's.
+    made.finish(worker, 9, undefined, own);
+    assert.equal(resumed.length, 3);
+});
+
+test('a call that waited for a thread which jumped away or ended is not made, and is said', ()=>{
+    for (const how of ['jump', 'end'])
+    {
+        const worker = /** @type {any} */ (thread('main'));
+        /** @type {any[]} */
+        const said = [];
+        const { made, resumed } = callbacks([worker], (...one)=>said.push(one));
+        made.reserve();
+        made.suspended(worker, { name: 'exit', restingStack: 0x2ff000, hostReturn: 0x50 });
+        made.call({ thread: worker, entry: 0x400000 });
+        made.call({ thread: worker, entry: 0x401000, by: 'OnStateChange' });
+        const thrown = { name: 'RaiseException', restingStack: 0x2fe000, hostReturn: 0x60 };
+        made.suspended(worker, thrown);
+        how === 'jump' ? made.transfer(worker, { eip: 0x70, esp: 0x300000 }, undefined, thrown)
+            : made.ended(worker);
+        made.suspended(worker, { name: 'GetMessageA', restingStack: 0x2fff00, hostReturn: 0x80 });
+        made.letGo(worker);
+        assert.ok(!resumed.some(([, where])=>where.eip === 0x401000), how);
+        assert.deepEqual(said.map(([by, , kind])=>[by, kind]), [['OnStateChange', 'loss']], how);
+    }
 });

@@ -102,6 +102,7 @@ async function bridge(record = 0){
             noteHostTime: ()=>{},
             parkThread: ()=>{},
             /** @param {any} which @param {any} where */
+            onThreadEnd: ()=>{},
             scheduleResume: (which, where)=>resumed.push({ thread: which.name, ...where }),
         },
         memory: withPointers({
