@@ -1451,12 +1451,13 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
     // Pixels are drawn by a text of ours, whatever program is in use.
     if (*state)[PIPE + 7] & raster::PIXELS == 0 {
         slots[LEAD_AT] = glsl::lead(&*state);
-        // A capture writes the one buffer of ours, whose word is nought.
         let captures = (*state)[PIPE + 7] & raster::CAPTURES != 0;
-        let kept = if captures { &[] } else { glsl::kept(&*state) };
-        slots[KEPT_AT] = if captures { 1 } else { kept.len() as u32 };
-        for (to, one) in slots[KEPT_AT + 1..].iter_mut().zip(kept) {
-            *to = one.word();
+        let mut all = glsl::kept(&*state).iter().map(|one| one.word());
+        let mut ours = [glsl::Kept::OURS].into_iter();
+        let words: &mut dyn Iterator<Item = u32> = if captures { &mut ours } else { &mut all };
+        for (k, word) in words.take(glsl::MOST).enumerate() {
+            slots[KEPT_AT] = k as u32 + 1;
+            slots[KEPT_AT + 1 + k] = word;
         }
     }
     slots[TEXT_AT] = code.as_ptr() as u32;

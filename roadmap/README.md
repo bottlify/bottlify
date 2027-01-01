@@ -33,6 +33,7 @@
 - **[`draw-parts.md`](draw-parts.md):** a draw makes again only its own part, by one mechanism for OpenGL and Direct3D, and what Direct3D needs of it (a plan).
 - **[`direct3d-rust-default.md`](direct3d-rust-default.md):** Direct3D 7 to 9 drawn in Rust by default, decided: what was measured of it, and what was not.
 - **[`opengl-rust-default.md`](opengl-rust-default.md):** what is wanted before OpenGL is drawn in Rust by default and JavaScript's leaves the package: GLSL first (a plan).
+- **[`opengl-one-core.md`](opengl-one-core.md):** the core that draws OpenGL answers the program too, and what becomes of the second one, `context-rust`: who owns what, what is missing, the order (a plan).
 - **[`gpu-buffers.md`](gpu-buffers.md):** a buffer's bytes from the program to the GPU, and one way for the Rust OpenGL and Direct3D 9: no mirror, one upload ring (a plan).
 - **[`one-transport.md`](one-transport.md):** the guest's ring read by the graphics worker, and the engine's own copy of a context let go (a plan).
 - **[`ready-pipelines.md`](ready-pipelines.md):** the pipelines a run of a bottle asked for made again as its next run loads, at the device and so for every renderer (from a second run on; the first is a plan).
