@@ -78,7 +78,7 @@ const placeOf = pixels=>(typeof pixels === 'number' ? (pixels >>> 0).toString(16
  * The program's rows of an image as read, digested into `pixelDigests`.
  *
  * @param {{ rowOf: (y: number) => ByteSource }} rows @param {number} count  rows read
- * @param {number} width @param {number} height @param {number | Uint8Array} pixels
+ * @param {number} width @param {number} height @param {number | ByteSource} pixels
  */
 export function digestRows(rows, count, width, height, pixels){
     if (import.meta.BOTTLIFY_DIAGNOSTICS === false || !asked || pixelDigests.length >= DIGESTS_KEPT)

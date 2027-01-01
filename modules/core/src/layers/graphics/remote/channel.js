@@ -89,6 +89,9 @@ const OCCLUSION_TRACED = 64;
 
 /** The least time between batches sent early for what they lend. */
 const LENT_GAP_MS = 0.25;
+/** The most that stays unsent while the played side is not told of its root (`opens`): a program
+ * sets little before it draws, and the ring has to have room for a call's record after it. */
+const HELD_BYTES = 1 << 16;
 
 /** How long a fence waits for the played side: a claim's limit (`openLender`). */
 const FENCE_MS = 10_000;
@@ -226,6 +229,9 @@ function ownViews(value){
  * @param {number} [options.gapMs]  at least this long between batches no call waits for,
  *     with a timer sending one the turns leave behind; zero sends one every turn
  * @param {(send: () => void, ms: number) => unknown} [options.timer]
+ * @param {((grown: { at: number, length: number } | null) => void) | null} [options.opens]  tells
+ *     the played side of this root, and how its memory grew meanwhile, called before
+ *     the first batch goes: until one must, those no call waits for are held (`HELD_BYTES`)
  * @param {Omit<Parameters<typeof createLender>[0], 'lost'> | null} [options.lending]
  *     where the played side reads guest memory in place: the lender's options
  *     (`lending.js`), its losses said as the sender's
@@ -242,8 +248,14 @@ function ownViews(value){
 export function createSender({ rings, serve = true, framesAhead: ahead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
     lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS, order = null,
-    outside = wait=>wait(), keepFrames = ()=>null })
+    outside: outsideOf = wait=>wait(), keepFrames = ()=>null, opens = null })
 {
+    // No wait is for a played side that was not told of this root.
+    /** @type {import('./read-back.js').Outside} */
+    const outside = wait=>{
+        opened();
+        return outsideOf(wait);
+    };
     const grants = rings.write && on.openWrite
         ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity,
             outside) : null;
@@ -489,6 +501,8 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
     const lentBy = {};
     /** The draw checks of the recordings over this channel (`checkDraws`). @type {(() => import('./draw-check.js').DrawCheckFigures)[]} */
     const drawChecks = [];
+    /** Textures sent before a draw asked for them (`sendQuiet`). */
+    let sentQuiet = { textures: 0, bytes: 0 };
     /**
      * The occlusion counts the program was told, with how long after its END
      * each took, the polls and asks it made meanwhile, those that came beside
@@ -511,12 +525,27 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
     /** The calls the batches are made of, by method: how many, and their bytes. */
     /** @type {Map<string, { count: number, bytes: number }>} */
     const byMethod = new Map();
+    /** Said once, by the first who asks. */
+    const opened = ()=>{
+        if (opens === null)
+        {
+            return;
+        }
+        const say = opens;
+        opens = null;
+        // What grew before is told with it: it has read nothing yet.
+        say(grownTo > 0 ? { at: grownAt, length: grownTo } : null);
+        grownTo = 0;
+    };
+    /** Whether what no call waits for may stay: the root is not told of yet, for a reason. */
+    const held = ()=>opens !== null && writer.size() < HELD_BYTES;
     const flush = ()=>{
         pending = false;
         if (ended || writer.empty())
         {
             return;
         }
+        opened();
         sentAt[0] = now();
         sent.batches++;
         if (open > 0 && sent.openFlushes++ === 0)
@@ -532,8 +561,9 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
     /** @param {number} gap  How long a batch or a pending lend may wait. */
     const elapsed = gap=>now() - sentAt[0] >= gap;
     const due = ()=>{
-        if (!pending)
+        if (!pending || held())
         {
+            pending = false;
             return;
         }
         if (gapMs <= 0 || elapsed(gapMs))
@@ -549,7 +579,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
     };
     const gapOver = ()=>{
         timed = false;
-        if (pending)
+        if (pending && !held())
         {
             flush();
         }
@@ -1037,7 +1067,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
             if (gapMs > 0 && ++unchecked >= CHECKED_EVERY)
             {
                 unchecked = 0;
-                if (elapsed(gapMs))
+                if (elapsed(gapMs) && !held())
                 {
                     flush();
                     return undefined;
@@ -1166,6 +1196,9 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
 
         /** Sends what the turn has made so far. */
         flush,
+        opened,
+        /** Whether the played side was told of this root. */
+        told: ()=>opens === null,
 
         /**
          * The guest's memory grew: `length` bytes at `at` of the run's memory, which every call
@@ -1185,7 +1218,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
             {
                 order?.next(sender);
             }
-            if (open === 0 && grownTo > 0)
+            if (open === 0 && grownTo > 0 && opens === null)
             {
                 const length = grownTo;
                 grownTo = 0;
@@ -1219,6 +1252,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
             {
                 return false;
             }
+            opened();
             flush();
             out.mark(number, KIND.PASSED);
             return true;
@@ -1226,6 +1260,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
 
         /** What this root is told from now on is played after `number`. @param {number} number */
         follows(number){
+            opened();
             flush();
             out.mark(number, KIND.FOLLOWS);
         },
@@ -1302,6 +1337,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
                 return;
             }
             // Before the rings: the played side gives its places back once they close.
+            opened();
             grants?.finish();
             ended = true;
             order?.left(sender);
@@ -1337,7 +1373,12 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
          * The batches sent so far, their bytes, what publishing them cost
          * this thread, and the ring's records, parts and waits for room (`openRingOut`).
          */
-        sent: ()=>({ ...sent, ...out.figures() }),
+        sent: ()=>({ ...sent, aheadTextures: sentQuiet.textures, aheadBytes: sentQuiet.bytes,
+            ...out.figures() }),
+        /** What the recording sends of its own before a draw asks. @param {typeof sentQuiet} figures */
+        quietly(figures){
+            sentQuiet = figures;
+        },
         /** The fences by why (`FencedFor`). */
         fencedFor: ()=>fencedFor,
 
@@ -1929,7 +1970,9 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
         return playBatch(buffer, start, length, sentAt);
     }, run);
     // What stops the reading is said to the sender, not only its ring closed.
-    const serving = serve ? calls.serve().catch(e=>{
+    // And it begins once whoever made this has it: what the ring holds already asks it when it
+    // was sent (`sentAt`) and says by it what it has to (`post`).
+    const serving = serve ? Promise.resolve().then(()=>calls.serve()).catch(e=>{
         fail(e);
         throw e;
     }) : Promise.resolve();

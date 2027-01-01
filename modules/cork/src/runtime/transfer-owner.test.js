@@ -251,7 +251,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
     test(`a write drops the caller that formed in its sampled target, ${bits}-bit`,
         requiresTable, async()=>{
             const { runtime, translate, set, view, layout, bytes } = machines(bits,
-                { leafCalls: true, predictAfter: 1, callTargets: true })[0];
+                { leafCalls: true, predictAfter: 1, callTargets: true, reformWait: 0 })[0];
             const caller = [0xb9, ...le(TARGET), 0xff, 0xd1, 0xf4];
             await translate(TARGET, [0xc3]);
             await translate(CALLER, caller);

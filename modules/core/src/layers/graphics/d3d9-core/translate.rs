@@ -664,6 +664,8 @@ fn declaration(t: &mut Text, i: &Instruction) -> Result {
     }
     Ok(())
 }
+// Of a sampler's style: its reads add a bias to their level.
+const BIASED: u32 = 1 << 12;
 fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     let p = info.version.pixel;
     if p && info.color_out != 0 {
@@ -689,6 +691,9 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     }
     if p && info.fog {
         t.write_str("curve:vec4f, tint:vec4f,\n")?;
+    }
+    if p && info.style.iter().any(|style| style & BIASED != 0) {
+        t.write_str("lods:array<vec4f,4>,\n")?;
     }
     t.write_str("}\n")?;
     writeln!(
@@ -1068,11 +1073,14 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
             if style & 3 > 1 || style & 32 != 0 {
                 t.write_str("vec4f(")?;
             }
+            // D3DSAMP_MIPMAPLODBIAS is added to the level a read takes, whoever names it.
+            let biased = info.version.pixel && style & BIASED != 0;
+            let bias = (n / 4, LANES[n % 4]);
             let how = if op == 93 {
                 "textureSampleGrad"
             } else if op == 95 {
                 "textureSampleLevel"
-            } else if ctl == 2 {
+            } else if ctl == 2 || biased {
                 "textureSampleBias"
             } else {
                 "textureSample"
@@ -1082,15 +1090,27 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
                 t.write_str("/s0.w")?;
             }
             if op == 93 {
-                write!(t,",s2.{coords},s3.{coords}")?;
+                write!(t,",s2.{coords}")?;
+                if biased {
+                    write!(t, "*exp2(bank.lods[{}].{})", bias.0, bias.1)?;
+                }
+                write!(t,",s3.{coords}")?;
+                if biased {
+                    write!(t, "*exp2(bank.lods[{}].{})", bias.0, bias.1)?;
+                }
             }
             if ctl == 2 || op == 95 {
                 t.write_str(",s0.w")?;
                 // The view starts at the effective SetLOD. Explicit texldl
                 // addresses the original chain and must use its old origin.
-                if op == 95 && style >> 7 != 0 {
-                    write!(t, "-{}.0", style >> 7)?;
+                if op == 95 && style >> 7 & 31 != 0 {
+                    write!(t, "-{}.0", style >> 7 & 31)?;
                 }
+                if biased {
+                    write!(t, "+bank.lods[{}].{}", bias.0, bias.1)?;
+                }
+            } else if biased && op != 93 {
+                write!(t, ",bank.lods[{}].{}", bias.0, bias.1)?;
             }
             t.write_char(')')?;
             if style & 32 != 0 {

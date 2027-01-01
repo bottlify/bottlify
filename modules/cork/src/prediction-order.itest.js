@@ -49,6 +49,8 @@ async function predictionOf(bits, name, slice, { iterations = ITERATIONS, space 
     const host = createCorkHost({ memoryBudget: testAccount(),
         engine, memorySize: 16 << 20, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
         initialStack: 0x800000, cork: { clock: 'virtual', worker: false, sliceMs: Infinity,
+            // Formed again as often as calls come due: which were by the one time is the slices'.
+            reformWait: 0,
             ...space === undefined ? {} : { hashSlots: 1 << 16 } },
         ...(bits === 64 ? { bits } : {}),
         ...(space === undefined ? {} : { space,

@@ -89,7 +89,7 @@ const SETTINGS = ['mode', 'cores', 'executors', 'memory', 'cacheHot', 'cork', 't
  * (`device.shownBy`); `concurrency=2`, every process in a worker of its own;
  * `windows`, `gpu` (`gpuProfile`), `machine`, `driverRules`, `maxFps` and `quantum` as createApp
  * has them; `screen=1024x768`, the display; `prefetch=0`, no copy of the bundle in the background;
- * `rust=1`, `opengl` or `direct3d9`, what is drawn in Rust (`graphics.rust`);
+ * `rust=1`, `opengl`, `direct3d` or `direct3d9`, what is drawn in Rust (`graphics.rust`);
  * `sound=0|1` and `network=0|1`, which are the page's to open (`sound`, `network` of the answer).
  *
  * @param {URLSearchParams} asked
@@ -130,9 +130,9 @@ export function settingsOf(asked, others = []){
     const text = (name, option = name)=>(query.get(name) ? { [option]: query.get(name) } : {});
     const [cacheHot, graphics] = [query.get('cacheHot'), query.get('graphics')];
     const rust = on('rust') ? query.get('rust') : null;
-    if (rust && !['1', 'opengl', 'direct3d9'].includes(rust))
+    if (rust && !['1', 'opengl', 'direct3d', 'direct3d9'].includes(rust))
     {
-        throw new Error(`rust=${rust} is none of 1, opengl, direct3d9`);
+        throw new Error(`rust=${rust} is none of 1, opengl, direct3d, direct3d9`);
     }
     const shown = query.get('shown');
     if (shown && !['bitmap', 'canvas'].includes(shown))

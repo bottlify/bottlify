@@ -3837,3 +3837,38 @@ call, by a word in memory, sees what the memory held before. So does a pointer k
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
+**A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
+renderer in Rust compiles 60 of the 134 shaders of our tests that JavaScript does
+(roadmap/opengl-rust-default.md), and a program of the fixed pipeline or ARB programs wants none of
+them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
+with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
+present, an answer, 64 KB of calls. Until then the worker is not told of the root
+(`graphics/remote/channel.js` `opens`), so nothing waits on the choice.
+
+What is left: a program that looks up every name there is, as GLEW does, is drawn in JavaScript
+whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
+shader the Rust refuses is a loss in the journal. Stands in for the front end of GLSL in Rust, and
+goes when that compiles all JavaScript does. *2027-01-01.*
+
+**A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
+the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
+pixel shader, and the renderer in JavaScript does. The pixel's constants carry the bias in Rust; the
+vertex's have no place for one yet, and no program met so far sets one on the samplers of a vertex
+shader (257 to 260). It stands until the vertex constants carry it. *2027-01-01.*
+
+**A378. Each program has an engine's thread of its own; the canvas is with the page's graphics
+worker.** One that played program after program kept the memory of those before by whatever its heap or
+its compiled code held: V8 inlines a call of an instance into a function that outlives the run, and a
+registry of finalizers holds what it is told. A holder let go of at a time changed nothing while one
+was left, and a tab had two or three games' memory. So the worker ends at `dispose()` and the next
+program gets another (`host/create.js`), once the thread of the one before is known to be over by a
+lock it held (`host/engine-life.js`), as it has the origin's files open until then. The graphics
+worker, which has the canvas for good, is opened by the page and handed to each engine by a port
+(`host/page-graphics.js`); an engine that fails leaves the canvas whole. It costs a second program
+its warm code: where the same engine was ready in 0.24-0.30 s in Chrome and 0.38-0.47 in WebKit, the
+next takes 0.76-0.91 and 1.23-1.36 (the Doom 3 demo, a stand with no GPU, two starts an arm). It is
+opened as the one before begins to end, and was 1.0 and 1.6-1.9 where it came after. Opened ahead it
+is 11 to 26 MB, and is ended after a minute without a program.
+What stays as it was: an engine that shows the frames itself has the canvas, and plays the next
+program too, `codeCount`'s registry (`cork/src/runtime/modules.js`) holding the run before. That is
+said in the console. An engine that hangs answers no `dispose()`, as before. *2027-01-01.*

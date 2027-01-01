@@ -1314,6 +1314,17 @@ export const RENDER_TARGET_MIRROR = Object.freeze([
 const markDrawable = bits=>[0x83, 0x89, ...imm32(SHADOW.DRAWABLE), bits];
 /** `and dword [ecx+DRAWABLE], ~bits`. @param {number} bits */
 const unmarkDrawable = bits=>[0x83, 0xa1, ...imm32(SHADOW.DRAWABLE), ~bits & 0xff];
+/**
+ * STREAM as stream zero alone has it: the host may have set it for a declaration that reads
+ * nothing of that stream, and what the next one reads the routine does not know.
+ */
+const streamByItself = Object.freeze([
+    unmarkDrawable(DRAW.STREAM),
+    [0x8b, 0x91, ...imm32(SHADOW.DRAWABLE)],                     // mov edx, [ecx+disp]
+    [0x83, 0xe2, DRAW.STREAM_ZERO],                              // and edx, STREAM_ZERO
+    [0xc1, 0xea, 4],                                             // shr edx, 4 (to STREAM)
+    [0x09, 0x91, ...imm32(SHADOW.DRAWABLE)],                     // or [ecx+disp], edx
+]);
 
 /**
  * What Direct3D 9's StretchRect has to be for the guest to take it: two
@@ -1579,6 +1590,7 @@ export const DRAWABLE_MIRRORS = Object.freeze({
         [0x85, 0xc0],                                            // test eax, eax
         { jcc: 0x74, to: 'drawn' },                              // jz drawn
         unmarkDrawable(DRAW.DECLARED),
+        ...streamByItself,
         [0xa8, 0x0e],                                            // test al, XYZ|XYZRHW|...
         { jcc: 0x74, to: 'drawn' },                              // jz drawn
         markDrawable(DRAW.DECLARED),
@@ -1587,6 +1599,7 @@ export const DRAWABLE_MIRRORS = Object.freeze({
     /** SetVertexDeclaration: a declaration is one a draw reads, none is none. */
     SetVertexDeclaration: Object.freeze([
         unmarkDrawable(DRAW.DECLARED),
+        ...streamByItself,
         argAt([0x83], 7, 1, [0x00]),                             // cmp dword [esp+8], 0
         { jcc: 0x74, to: 'drawn' },                              // je drawn
         markDrawable(DRAW.DECLARED),
@@ -1615,7 +1628,7 @@ export const DRAWABLE_MIRRORS = Object.freeze({
     SetStreamSource9: Object.freeze([
         argAt([0x83], 7, 1, [0x00]),                             // cmp dword [esp+8], 0
         { jcc: 0x75, to: 'drawn' },                              // jne drawn
-        unmarkDrawable(DRAW.STREAM),
+        unmarkDrawable(DRAW.STREAM | DRAW.STREAM_ZERO),
         argAt([0x83], 7, 2, [0x00]),                             // cmp dword [esp+12], 0
         { jcc: 0x74, to: 'drawn' },                              // je drawn
         argAt([0x83], 7, 4, [0x00]),                             // cmp dword [esp+20], 0
@@ -1625,7 +1638,7 @@ export const DRAWABLE_MIRRORS = Object.freeze({
         argAt([0xf7], 6, 4),                                     // div dword [esp+20]
         [0xf6, 0xc2, 0x03],                                      // test dl, 3
         { jcc: 0x75, to: 'drawn' },                              // jnz drawn
-        markDrawable(DRAW.STREAM),
+        markDrawable(DRAW.STREAM | DRAW.STREAM_ZERO),
         { label: 'drawn' },
     ]),
     /** Direct3D 8's: stream zero is drawn from when it has a buffer. */
@@ -1647,9 +1660,10 @@ export const DRAWABLE_MIRRORS = Object.freeze({
         { label: 'drawn' },
     ]),
     /** A draw from the program's memory leaves stream zero unset; the indices stay. */
-    DrawPrimitiveUP: Object.freeze([unmarkDrawable(DRAW.STREAM)]),
+    DrawPrimitiveUP: Object.freeze([unmarkDrawable(DRAW.STREAM | DRAW.STREAM_ZERO)]),
     /** An indexed one leaves both unset, as the device does. */
-    DrawIndexedPrimitiveUP: Object.freeze([unmarkDrawable(DRAW.STREAM | DRAW.INDEXED)]),
+    DrawIndexedPrimitiveUP: Object.freeze([
+        unmarkDrawable(DRAW.STREAM | DRAW.STREAM_ZERO | DRAW.INDEXED)]),
 });
 
 /**
@@ -1820,9 +1834,38 @@ export const GL_MIRRORS = Object.freeze({
         { jcc: 0xeb, to: 'bound' },                              // jmp bound
         { label: 'elements' },
         [0x3d, ...imm32(GL.ELEMENT_ARRAY_BUFFER)],               // cmp eax, ELEMENT_ARRAY_BUFFER
-        { jcc: 0x75, to: 'bound' },                              // jne bound
+        { jcc: 0x75, to: 'others' },                             // jne others
         [0x89, 0x91, ...imm32(GL_BLOCK.ELEMENT_BUFFER)],         // mov [ecx+ELEMENT_BUFFER], edx
+        { jcc: 0xeb, to: 'bound' },                              // jmp bound
+        { label: 'others' },
+        // One to unpack from: what the program's pixels are is the host's to say after.
+        [0x3d, ...imm32(GL.PIXEL_UNPACK_BUFFER)],                // cmp eax, PIXEL_UNPACK_BUFFER
+        { jcc: 0x75, to: 'bound' },                              // jne bound
+        [0xc7, 0x81, ...imm32(GL_BOUND.UNPACK_OTHER), ...imm32(1)], // mov dword [ecx+disp], 1
+        [0x85, 0xd2],                                            // test edx, edx
+        { jcc: 0x74, to: 'out', near: true },                    // jz out
         { label: 'bound' },
+    ]),
+    /** What goes on to the call's own guest code, its proof kept. */
+    further: Object.freeze([{ jcc: 0xeb, to: 'out', near: true }]), // jmp out
+    /** The rows' alignment and length; the pack's are no one's here, and the rest is the host's. */
+    pixelStore: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        argAt([0x8b], EDX, 1),                                   // mov edx, [esp+8]
+        [0x3d, ...imm32(GL.UNPACK_ALIGNMENT)],                   // cmp eax, UNPACK_ALIGNMENT
+        { jcc: 0x75, to: 'length' },                             // jne length
+        [0x89, 0x91, ...imm32(GL_BOUND.UNPACK_ALIGNMENT)],       // mov [ecx+disp], edx
+        { jcc: 0xeb, to: 'said' },                               // jmp said
+        { label: 'length' },
+        [0x3d, ...imm32(GL.UNPACK_ROW_LENGTH)],                  // cmp eax, UNPACK_ROW_LENGTH
+        { jcc: 0x75, to: 'packed' },                             // jne packed
+        [0x89, 0x91, ...imm32(GL_BOUND.UNPACK_ROW)],             // mov [ecx+disp], edx
+        { jcc: 0xeb, to: 'said' },                               // jmp said
+        { label: 'packed' },
+        [0x2d, ...imm32(GL.PACK_SWAP_BYTES)],                    // sub eax, PACK_SWAP_BYTES
+        [0x83, 0xf8, GL.PACK_ALIGNMENT - GL.PACK_SWAP_BYTES],    // cmp eax, the last of them
+        { jcc: 0x77, to: 'out', near: true },                    // ja out
+        { label: 'said' },
     ]),
     /** The active unit: one of those the block holds is no error, and one past them leaves it. */
     activeUnit: (/** @type {Roads} */ proved)=>({ hot: [

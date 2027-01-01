@@ -236,7 +236,12 @@ for (const [apiName, programOf] of Object.entries(PROGRAMS))
             const before = held.bytes();
             const texture = await program.make();
             await program.draw(texture);
-            assert.equal(held.bytes(), before + BC1_BYTES, 'held while the program holds it');
+            // OpenGL in Rust makes room for the levels that may come, and cuts it some frames
+            // later (`fit_some`).
+            const chain = apiName === 'OpenGL' && where === 'graphics worker'
+                ? Math.ceil(BC1_BYTES * 4 / 3) + 16 : BC1_BYTES;
+            const own = held.bytes() - before;
+            assert.ok(own >= BC1_BYTES && own <= chain, `${own} held while the program holds it`);
             await program.release(texture);
             assert.equal(held.bytes(), before, 'given back once let go of');
             for (let cycle = 0; cycle < 24; cycle++)
@@ -447,8 +452,15 @@ for (const [where, what] of PLACES.flatMap(place=>Object.keys(RESHAPED)
                 await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
             };
             does(gl, { drawable, view, at: at + 16, context });
-            await shown();
-            await shown();
+            /** OpenGL in Rust cuts a texture's room for levels that did not come some frames on
+             * (`fit_some`): all it has are looked at in so many. */
+            const settled = async()=>{
+                for (let frame = 0; frame < (where === 'graphics worker' ? 200 : 2); frame++)
+                {
+                    await shown();
+                }
+            };
+            await settled();
             const { textures } = held.all();
             for (let cycle = 0; cycle < 4; cycle++)
             {
@@ -456,6 +468,7 @@ for (const [where, what] of PLACES.flatMap(place=>Object.keys(RESHAPED)
                 await shown();
                 await shown();
             }
+            await settled();
             assert.deepEqual(held.all().textures, textures);
             assert.deepEqual(gpu.errors, []);
         });

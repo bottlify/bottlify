@@ -16,9 +16,8 @@ const formats = [null, 'bgra8unorm', 'rgba8unorm', 'depth24plus-stencil8', 'rg16
 // View aliases share the underlying GPU storage. Only colour formats with
 // a compatible sRGB twin permit decode-before-filter sampling.
 const twins = formats.map((format, i)=>[1, 2, 7, 8, 9].includes(i) ? [format + '-srgb'] : []);
-/** @param {any} core @param {any} format */
-export function depthFormatOf(core, format){
-    const value = core.default_depth_format(format);
+/** @param {number} value  the core's `default_depth_format` of it @param {any} format */
+export function depthFormatOf(value, format){
     if (value < 0)
     {
         throw new RangeError('Unsupported D3D9 depth format ' + format);
@@ -444,6 +443,11 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
         t.dirty = false;
     }
+    /** On the GPU with all that was written of it. @param {any} t */
+    function up(t){
+        t.gpu || allocate(t, t.lod);
+        t.dirty && ready(t);
+    }
     /** @param {any} t */
     function destroyTexture(t){
         options.onScreen?.overwriting(t);
@@ -706,14 +710,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 footprints |= 1 << i;
             }
-            if (!t.gpu || (footprint && t.base))
-            {
-                allocate(t, footprint ? 0 : t.lod);
-            }
-            if (t.dirty)
-            {
-                ready(t);
-            }
+            footprint && (!t.gpu || t.base) && allocate(t, 0);
+            up(t);
             if ((bits >>> 17 & 127) === 1)
             {
                 depthMask |= 1 << i;
@@ -763,9 +761,9 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const bits = refs[2*i+1];
             const bindingHere = i < start ? base + i * 2 : 32 + (i - start) * 2;
             let mode = '';
-            if ((bits >>> 17 & 127) || !(bits & 3) || !(bits & 12) || !(bits & 48))
+            if ((bits >>> 17 & 127) || bits >>> 30 || !(bits & 3) || !(bits & 12) || !(bits & 48))
             {
-                mode += '/' + slot + ':' + (bits & 0xc6003f);
+                mode += '/' + slot + ':' + (bits & 0x40c6003f);
             }
             const t = refs[2*i];
             if (crossed & (1 << i))
@@ -846,6 +844,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 ready(image);
             }
         },
+        /** @param {number} id */
+        preload: id=>up(get(id)),
         /** @param {number} id */
         generateMipSubLevels(id){
             const t = get(id);
@@ -1171,12 +1171,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         /** @type {Map<string, { count: number, bytes: number, lately: number, idle: number,
          *     surfaced: number }>} */
         const kinds = new Map();
-        for (const t of [...images.values(), ...surfaces.values()])
+        let unread = 0;
+        for (const t of [...images.values(), ...surfaces.values()].filter(one=>one.gpu
+            && !one.parent && one !== fallback.color && one !== fallback.depth))
         {
-            if (!t.gpu || t.parent || t === fallback.color || t === fallback.depth)
-            {
-                continue;
-            }
             const { width, height } = t.gpu, levels = t.gpuLevels - t.base;
             const kind = `${t.format} ${width}x${height}m${levels} of D3DFORMAT ${t.fmt}, pool ${
                 t.pool}, usage ${t.usage}`;
@@ -1184,8 +1182,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 ?? { count: 0, bytes: 0, lately: 0, idle: Infinity, surfaced: 0 };
             const idle = kept - t.read;
             one.count++;
-            one.bytes += textureBytes({ format: t.format, mipLevelCount: levels,
+            const bytes = textureBytes({ format: t.format, mipLevelCount: levels,
                 size: extent(t, t.base, 1), dimension: t.kind === 4 ? '3d' : '2d' });
+            one.bytes += bytes;
+            unread += t.read ? 0 : bytes;
             one.lately += Number(idle <= 60);
             one.idle = Math.min(one.idle, idle);
             one.surfaced += Number(t.refs > 1);
@@ -1195,7 +1195,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         return `a device holds ${heaviest.map(([kind, one])=>`${kind}: ${one.count} ${
             (one.bytes / 2 ** 20).toFixed(1)} MB, read lately ${one.lately}, the last ${one.idle
         } submits ago, by a surface ${one.surfaced}`).join('; ')
-            || 'no image'}`;
+            || 'no image'}, ${(unread / 2 ** 20).toFixed(1)} MB of them drawn from by nothing yet`;
     }
     function dispose(){
         submitted();

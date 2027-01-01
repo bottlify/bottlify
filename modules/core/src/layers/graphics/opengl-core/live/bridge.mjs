@@ -6,6 +6,7 @@
 
 /** GL wire adapter. The remote worker consumes a transport stream. The direct
  * worker installs local query and memory hooks on the same Rust context. */
+import { createIndexCopies } from '../../opengl/index-copies.js';
 import { putBytes } from '../../../../system/byte-source.js';
 import { DEFAULT_VERSION, shadingLanguageVersion, versionString } from '../../opengl/version.js';
 import { VIDEO_ADAPTER_NAME } from '../../../win32/devices.js';
@@ -83,6 +84,28 @@ export function rustPlayer(services, module, createDevice){
     } };
 }
 
+/** What is accepted and not all of it done, by what says so (`renderer.rs`, 91).
+ * @type {Record<number, string>} */
+const DEPARTS = {
+    0x0200: 'the accumulation buffer is accepted and empty: glAccum has no effect',
+    0xc40: 'selection and feedback modes are accepted and record nothing: a program that picks'
+        + ' objects with them finds no hits',
+    0x884c: 'a draw sampled a depth texture with its comparison on: the depth is read as a value,'
+        + ' not compared',
+    0x8d40: 'a draw sampled a texture its framebuffer draws into, and sampled black instead',
+    0xbf2: 'a colour logic operation was enabled and the fragments were written as they are: the'
+        + ' GPU path has no logic operations',
+    0x8e52: 'a sample mask (glSampleMaski) left out the first sample: every framebuffer here is'
+        + ' drawn with one sample, which the mask does not stop',
+};
+
+/** A run's import: it reaches the run's functions through `relay`, emptied as the run ends.
+ * Chrome's compiled code can outlive the run with the instance in it (`check-wasm-callers.mjs`).
+ * @param {any} relay */
+const relayed = relay=>(/** @type {number} */ op, /** @type {number} */ address,
+    /** @type {number} */ length, /** @type {number} */ mode)=>relay.emit(op, address, length, mode);
+const gone = ()=>0;
+
 /**
  * @param {any} given @param {WebAssembly.Module} module @param {any} createDevice
  * @param {any} [local]
@@ -120,6 +143,9 @@ export function createRustRoot(given, module, createDevice, local){
                 + ` not drawn: ${holder.by}${holder.given} ${error}${glsl}`, 'loss');
         }
     };
+    /** A command the core could not do: said once by its name, and counted. @param {any} what */
+    const leftOut = what=>refusedInRust(`${what} left out`) && given.divergence?.(
+        `the OpenGL in Rust left out ${what}: what it was for is not drawn`, 'loss');
     const resources = new WeakMap();
     /** @param {any} holder */
     function leave(holder){
@@ -129,23 +155,21 @@ export function createRustRoot(given, module, createDevice, local){
         {
             for (const texture of group.images.values()) texture.gpu?.destroy();
             group.images.clear();
-            for (const buffer of group.buffers.values()) buffer.destroy();
+            for (const buffer of group.buffers.values()) buffer.destroy?.();
             group.buffers.clear();
         }
     }
     // Index spans belong to this root, not to whichever context last drew them.
     const spans = new Set();
+    const copies = createIndexCopies(run);
     /** @param {any} range */
     const release = range=>{
-        run.give(range.buffer.address);
+        copies.rest(range.buffer);
         spans.delete(range);
         range.buffer = range.drop = null;
     };
     given.retainIndices = (/** @type {any} */ range)=>{
-        // Byte and short lists can end mid-word. Keep subsequent Rust draw
-        // storage aligned without reading padding from the guest.
-        const address = run.place(Math.ceil(range.length / 4) * 4, { name: 'gl' });
-        range.buffer = { address, owner: null, first: 0, generation: 0 };
+        range.buffer = copies.take(range.length);
         range.drop = release;
         spans.add(range);
         return range.buffer;
@@ -227,11 +251,7 @@ export function createRustRoot(given, module, createDevice, local){
         const twin = given.model === true;
         /** @type {any} */
         const waits = twin ? new Map() : null;
-        const instance = new WebAssembly.Instance(module, { env: {
-            memory, __indirect_function_table: new WebAssembly.Table(
-                { initial: 16, element: 'anyfunc' }),
-            __memory_base: base, __table_base: 0,
-            __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, state),
+        const relay = {
             /**
              * @param {number} op @param {number} address @param {number} length
              * @param {number} mode
@@ -248,57 +268,17 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     const target = packets[address >>> 2];
                     const value = packets[(address >>> 2)+1];
-                    if (target === 0x0200)
-                    {
-                        given.divergence?.(
-                            'the accumulation buffer is accepted and empty: glAccum has no'
-                                + ' effect');
-                        return 0;
-                    }
-                    if (target === 0xc40)
-                    {
-                        given.divergence?.(
-                            'selection and feedback modes are accepted and record nothing:'
-                            + ' a program that picks objects with them finds no hits');
-                        return 0;
-                    }
-                    if (target === 0x884c)
-                    {
-                        given.divergence?.('a draw sampled a depth texture with its comparison'
-                            + ' on: the depth is read as a value, not compared');
-                        return 0;
-                    }
-                    if (target === 0x8d40)
-                    {
-                        given.divergence?.('a draw sampled a texture its framebuffer draws'
-                            + ' into, and sampled black instead');
-                        return 0;
-                    }
-                    if (target === 0xbf2)
-                    {
-                        given.divergence?.(
-                            'a colour logic operation was enabled and the fragments were'
-                                + ' written as'
-                            + ' they are: the GPU path has no logic operations');
-                        return 0;
-                    }
-                    given.divergence?.(target === 0x8e52
-                        ? 'a sample mask (glSampleMaski) left out the first sample: every'
-                            + ' framebuffer here is drawn with one sample, which the mask'
-                                + ' does not stop'
-                        : `glClampColor(0x${target.toString(16)}) was set to`
-                            + ` 0x${value.toString(
-                                16)}, kept and not done: colours are clamped as by default`);
+                    given.divergence?.(DEPARTS[target] ?? `glClampColor(0x${target.toString(16)})`
+                        + ` was set to 0x${value.toString(16)}, kept and not done: colours are`
+                        + ' clamped as by default');
                     return 0;
                 }
                 if (op === 90)
                 {
                     if (twin ? given.occlusionCounted : !local)
                     {
-                        if ((address >>> 0) >= packets.byteLength)
-                        {
-                            packets = new Uint32Array(memory.buffer);
-                        }
+                        (address >>> 0) < packets.byteLength
+                            || (packets = new Uint32Array(memory.buffer));
                         counts.push([packets[address >>> 2], (length >>> 0) + (mode >>> 0)*2**32]);
                         given.occlusionCounted?.();
                     }
@@ -329,6 +309,13 @@ export function createRustRoot(given, module, createDevice, local){
                 return op === 13 || op === 17 || op === 35 || op === 38 || op === 46
                     ? answer : 0;
             },
+        };
+        const instance = new WebAssembly.Instance(module, { env: {
+            memory, __indirect_function_table: new WebAssembly.Table(
+                { initial: 16, element: 'anyfunc' }),
+            __memory_base: base, __table_base: 0,
+            __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, state),
+            emit: relayed(relay),
         } });
         const wasm = /** @type {any} */ (instance.exports);
         function initialize(width = 0, height = 0){
@@ -407,9 +394,10 @@ export function createRustRoot(given, module, createDevice, local){
             }
             if (calls < 0)
             {
-                const op = -calls - 2;
-                throw new Error('Rejected GL command ' + (known.get(op) ?? op));
+                throw new Error('a run of GL commands that is not whole');
             }
+            const left = wasm.take_left_out(state);
+            left && leftOut(known.get(left - 1) ?? left - 1);
             return calls;
         };
         /** @param {number} op @param {any} args */
@@ -1894,10 +1882,7 @@ export function createRustRoot(given, module, createDevice, local){
                     holders.splice(holders.indexOf(holder), 1);
                     if (device)
                     {
-                        if (!failure)
-                        {
-                            wasm.finish_list(state);
-                        }
+                        failure || wasm.finish_list(state);
                         device.close();
                     }
                     else if (initialized)
@@ -1907,12 +1892,10 @@ export function createRustRoot(given, module, createDevice, local){
                     }
                     leave(holder);
                     resources.delete(context);
-                    if (scratch)
-                    {
-                        run.give(scratch);
-                    }
+                    scratch && run.give(scratch);
                     run.give(base);
                     context.destroyed = true;
+                    relay.emit = gone;
                     // Release blocked readers without resuming into freed memory.
                     waits?.forEach((/** @type {any} */ wait)=>wait.settle());
                     waits?.clear();
@@ -2566,18 +2549,18 @@ export function createRustRoot(given, module, createDevice, local){
             glPushClientAttrib: (/** @type {any} */ mask)=>wasm.client_stack(state, mask, false),
             glPopClientAttrib: ()=>wasm.client_stack(state, 0, true),
         });
-        for (const name of known.values())
-        {
-            if (!(name in context))
-            {
-                context[name] = (/** @type {any[]} */ ...args)=>direct(slot(name), args);
-            }
-        }
         for (const [name, op] of Object.entries(extras))
         {
             if (!(name in context))
             {
                 context[name] = (/** @type {any[]} */ ...args)=>direct(op, args);
+            }
+        }
+        for (const name of known.values())
+        {
+            if (!(name in context))
+            {
+                context[name] = (/** @type {any[]} */ ...args)=>direct(slot(name), args);
             }
         }
         if (local)
@@ -2641,6 +2624,7 @@ export function createRustRoot(given, module, createDevice, local){
                 context.destroy();
             }
             spans.forEach(release);
+            copies.close();
             for (const key of drawables.keys()) forget(key);
         },
     };

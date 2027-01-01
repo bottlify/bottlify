@@ -206,7 +206,7 @@ for (const bits of WIDTHS)
                     m.write(after);
                     written = true;
                 }
-            }, { callTargets: true, predictAfter: 8, predictCalls: 0 });
+            }, { callTargets: true, reformWait: 0, predictAfter: 8, predictCalls: 0 });
             m.write(before);
             const reforms = ()=>/** @type {any} */ (m.runtime.diagnostics()).reforms;
             /** @param {() => boolean} done */

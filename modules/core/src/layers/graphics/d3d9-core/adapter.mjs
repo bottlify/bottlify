@@ -7,6 +7,7 @@
 import { BufferUsage, ShaderStage, TextureUsage } from '../webgpu/gpu-flags.js';
 import { utf8 } from '../../../system/text.js';
 import { ownedBuffer } from '../../../system/buffers.js';
+import { relayed } from '../internal/relayed.js';
 import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
@@ -82,11 +83,10 @@ const LANE = 1 << 18;
 export function createProbeSync(device, compiledModule, width, height,
     /** @type {any} */ options = {})
 {
-    const instance = new WebAssembly.Instance(compiledModule, { gpu: {
+    const { core, letGo } = relayed(compiledModule, { gpu: {
         upload, clear, draw, submit, stretch, clear_rect: clearRect,
         make_buffer: makeBuffer, write_buffer: writeBuffer,
         read_buffer: readBuffer, drop_buffer: dropBuffer, idle_buffer: idleBuffer } });
-    const core = /** @type {any} */ (instance.exports);
     if (core.reset(width, height) !== 0)
     {
         throw new RangeError('Bad D3D9 probe extent');
@@ -150,7 +150,8 @@ export function createProbeSync(device, compiledModule, width, height,
     core.lazy_buffers(Number(Boolean(options.readBuffer)));
     const newColor = ()=>device.createTexture({ label: 'target', format: 'bgra8unorm',
         size: [width, height], usage: DRAWN_AND_COPIED | TextureUsage.TEXTURE_BINDING });
-    let defaultZ = depthFormatOf(core, options.autoDepthFormat || 75);
+    const depthOf = (kind = 75)=>depthFormatOf(core.default_depth_format(kind), kind);
+    let defaultZ = depthOf(options.autoDepthFormat || 75);
     const newDepth = ()=>device.createTexture({ format: defaultZ, size: [width, height],
         usage: DRAWN_AND_COPIED | (options.readDepth ? TextureUsage.TEXTURE_BINDING : 0) });
     /** @param {any} z */
@@ -176,7 +177,7 @@ export function createProbeSync(device, compiledModule, width, height,
     };
     // Registers past the hardware's are a block of their own, which draws share.
     const vertex = registers(ShaderStage.VERTEX, vsBytes, ...highBytes ? [highBytes] : []);
-    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2) * 16);
+    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2 + 4) * 16);
     /** @type {any} */
     let mixedLayout;
     const programLayout = device.createPipelineLayout({
@@ -296,8 +297,8 @@ export function createProbeSync(device, compiledModule, width, height,
     const shades = {};
     const held = ()=>{
         const [draws, soft, own, far] = new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
-        return `${images.held()}; vertex shaders: ${draws} draws, ${soft} in software, ${
-            Math.round(own / draws)} B of constants each and ${Math.round(far / draws)} past c255,`
+        return `${images.held()}; ${stats.liveShaders} shader modules; vertex shaders: ${
+            draws} draws, ${soft} in software, ${Math.round(own / draws)} B of constants each and ${Math.round(far / draws)} past c255,`
             + ` written up to c${core.highest_written()}; pixel stages: ${
                 Object.entries(shades).join('; ')}`;
     };
@@ -1830,6 +1831,8 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     // What waited for the submit: counts to read, objects its draws read.
     function settled(){
+        // Half a megabyte each in the GPU's process, and of no use once its pipelines are made.
+        performance.now() - modulesAsked > (options.modulesMs ?? 10_000) && letModulesGo();
         queries.submitted();
         images.submitted();
         renames.submitted();
@@ -1907,6 +1910,13 @@ export function createProbeSync(device, compiledModule, width, height,
     const modules = new Map();
     const native = new Map();
     const capacityLimit = 64;
+    /** When a pipeline last asked for one. */
+    let modulesAsked = 0;
+    const letModulesGo = ()=>{
+        stats.moduleEvictions += native.size;
+        native.clear();
+        stats.liveShaders = 0;
+    };
     stats.moduleEvictions = 0;
     stats.sourceCount = 0;
     /**
@@ -1962,26 +1972,19 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             shared = shared.flat ??= { code: flatCode(shared.code) };
         }
+        modulesAsked = performance.now();
         let shader = native.get(shared);
-        if (shader)
+        if (!shader)
         {
-            native.delete(shared);
-        }
-        else
-        {
+            native.size === (options.modules ?? 1024) && letModulesGo();
             shader = device.createShaderModule({ code: shared.code });
             // Either has the GPU test depth after it.
             const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
             shader.late = ['discard', 'frag_depth'].filter(word=>said.includes(word)).join(' ');
             stats.shaderCreates++;
-            if (native.size === (options.modules ?? 1024))
-            {
-                native.delete(native.keys().next().value);
-                stats.moduleEvictions++;
-            }
+            native.set(shared, shader);
+            stats.liveShaders = native.size;
         }
-        native.set(shared, shader);
-        stats.liveShaders = native.size;
         return shader;
     }
     /** @param {string} code */
@@ -2140,7 +2143,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const bits = refs[first + 2*i+1], boundHere = refs[first + 2*i];
             const dimension = boundHere.kind === entry.reads[i] >> 8 ? 0 : boundHere.kind;
             styles[slot] = bits >>> 17 & 127 | (bits & 3 ? 0 : 4) | (bits & 12 ? 0 : 8)
-                | (bits & 48 ? 0 : 16) | boundHere.lod << 7 | dimension << 24;
+                | (bits & 48 ? 0 : 16) | bits >>> 30 << 12 | boundHere.lod << 7 | dimension << 24;
         }
     }
     /** @param {any} entry @param {any} sampled @param {any} fog */
@@ -2363,7 +2366,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 core.auto_depth(Number(autoDepth));
             }
             front.reset();
-            const nextZ = depthFormatOf(core, autoDepthFormat || 75);
+            const nextZ = depthOf(autoDepthFormat || 75);
             if (width !== w || height !== h || nextZ !== defaultZ)
             {
                 defaultZ = nextZ;
@@ -2747,21 +2750,16 @@ export function createProbeSync(device, compiledModule, width, height,
             renames.dispose();
             HELD.delete(held);
             images.dispose();
-            declarations.clear();
-            shapes.clear();
             onScreen?.overwriting(texture);
             texture.destroy();
             depth.destroy();
             zeroPoint?.destroy();
             zeroStream?.destroy();
             arenas.forEach(one=>one.buffer.destroy());
-            partials.clear();
-            pipelines.clear();
-            modules.clear();
-            native.clear();
+            for (const kept of [declarations, shapes, partials, pipelines, modules, native,
+                vertex.modules, pixel.modules]) kept.clear();
             stats.liveShaders = 0;
-            vertex.modules.clear();
-            pixel.modules.clear();
+            letGo();
         },
     };
 }

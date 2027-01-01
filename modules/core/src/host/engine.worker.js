@@ -15,8 +15,10 @@ import { haveMachine } from '../layers/index.js';
 import * as machine from '../layers/machine.js';
 import { createApp } from '../app.js';
 import { serveEngine } from './serve.js';
+import { holdEngineLife } from './engine-life.js';
 import { traceOpfsRejections } from './opfs-trace.js';
 
+holdEngineLife(/** @type {any} */ (globalThis).name);
 haveMachine(machine);
 
 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)

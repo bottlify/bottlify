@@ -65,6 +65,28 @@ test('a root whose rings were placed in the run\'s memory gives them back when i
     assert.equal(used(), before, 'the rings\' ranges are the run\'s again');
 });
 
+test('a run that leaves while a root\'s renderer is still coming ends that root too', async()=>{
+    for (const rust of [false, true])
+    {
+        const { run, borrowing } = await lendingOver();
+        const served = serveGraphics({ postMessage: ()=>{}, onmessage: null }, {
+            hold: roomyHold, run: Promise.resolve(borrowing),
+            gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+                requestDevice: async()=>createFakeDevice().device }) } });
+        await served.open({ frames: 'none' });
+        const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+        const before = used();
+        const { places, ...rings } = placeRings(run);
+        served.root({ id: nextRoot(), api: 'd3d9', options: { rust }, places,
+            memory: new Uint8Array(run.memory.buffer),
+            lending: { lending: placeLending(run), frames: -1 } });
+        // The window is closed at once: the program's side has not ended the root yet.
+        await served.leave();
+        assert.equal(used(), before, 'the rings\' ranges are the run\'s again');
+        createSender({ rings }).close();
+    }
+});
+
 /**
  * @param {import('@bottlify/cellar').Link} link
  * @param {number} [source]
@@ -546,25 +568,53 @@ async function lentKeeper(linking){
     const memory = lent.run.memory;
     const keeper = new Worker(KEEPER, { eval: true, workerData: {
         cellar: import.meta.resolve('@bottlify/cellar'),
-        runCache: new URL('../../../process/run-cache.js', import.meta.url).href, memory } });
+        runCache: new URL('../../../process/run-cache.js', import.meta.url).href,
+        opfs: new URL('../../filesystem/internal/opfs.fixture.js', import.meta.url).href,
+        memory } });
     try
     {
-        const { root, prefix, at, length } = await new Promise((resolve, reject)=>{
-            keeper.once('message', resolve);
-            keeper.once('error', reject);
-        });
-        await lendBackend(linking.bridge, {
-            join: ()=>({ shared: { memory, root } }),
-            serve: ()=>({ channel: new Uint8Array(memory.buffer, at, length), prefix }),
-        });
+        /** The next channel the keeper serves, to the worker of a run.
+         * @param {ReturnType<typeof linked>} to */
+        const lend = async to=>{
+            const { root, prefix, at, length } = await new Promise((resolve, reject)=>{
+                keeper.once('message', resolve);
+                keeper.once('error', reject);
+            });
+            await lendBackend(to.bridge, {
+                join: ()=>({ shared: { memory, root } }),
+                serve: ()=>({ channel: new Uint8Array(memory.buffer, at, length), prefix }),
+                persist: ()=>keeper.postMessage('persist'),
+            }, 'a bottle');
+            return prefix;
+        };
+        const prefix = await lend(linking);
         return {
             prefix,
+            lend: (/** @type {ReturnType<typeof linked>} */ to)=>{
+                keeper.postMessage('serve');
+                return lend(to);
+            },
             under: ()=>/** @type {Promise<{ bodies: number, hotBytes: number }>} */ (
                 new Promise(resolve=>{
                     keeper.once('message', resolve);
                     keeper.postMessage('under');
                 })),
-            close: ()=>keeper.terminate(),
+            /** Its run is over with no end, as of a page closed: the next has what is on its disk,
+             * once there is an index there. */
+            killed: ()=>new Promise(resolve=>{
+                keeper.once('message', resolve);
+                keeper.postMessage('killed');
+            }),
+            /** Its thread answers nothing for a while, as the run's waiting for this one. */
+            busy: ()=>keeper.postMessage('busy'),
+            async close(){
+                const closed = new Promise(resolve=>{
+                    keeper.once('message', resolve);
+                });
+                keeper.postMessage('close');
+                await closed;
+                await keeper.terminate();
+            },
         };
     }
     catch (e){
@@ -1351,6 +1401,11 @@ for (const rust of [false, true])
             void device.Present();
             sender.flush();
             await settle();
+            // The renderer in Rust may be loading yet.
+            for (let turn = rust ? 0 : 500; turn < 500 && gpu.count('submit') === 0; turn++)
+            {
+                await settle();
+            }
             const presented = sharedNow();
             assert.equal(gpu.count('submit') > 0, rust, 'the frame waits');
             // What the program does next, as letting its device go.
@@ -1768,18 +1823,194 @@ test('a texture made while the guest memory grows is played whole, its memory wi
  */
 const KEEPER = `
     const { workerData, parentPort } = require('node:worker_threads');
-    Promise.all([import(workerData.runCache), import(workerData.cellar)])
-        .then(async([{ openRunCache }, { openMemory }])=>{
-            const run = await openRunCache({ memory: openMemory(workerData.memory).arena });
-            const { channel, prefix } = run.serve('scratch');
-            parentPort.postMessage({ root: run.join().shared.root, prefix,
-                at: channel.byteOffset, length: channel.byteLength });
-            parentPort.on('message', ()=>parentPort.postMessage(run.under(prefix)));
+    Promise.all([import(workerData.runCache), import(workerData.cellar), import(workerData.opfs)])
+        .then(async([{ openRunCache }, { openMemory }, { fakeOpfs }])=>{
+            let opfs = fakeOpfs();
+            const open = ()=>openRunCache({ memory: openMemory(workerData.memory).arena,
+                store: opfs.root });
+            let run = await open();
+            let savedBefore = Infinity;
+            const persist = ()=>{
+                savedBefore = run.figures().saves.made;
+                run.persist();
+            };
+            // The disk as the page left it, its files no longer open, once what it asked to be
+            // written is.
+            const killed = async()=>{
+                for (let turn = 0; turn < 500 && !(run.figures().saves.made > savedBefore); turn++)
+                {
+                    await new Promise(go=>setTimeout(go, 10));
+                }
+                const left = opfs;
+                opfs = fakeOpfs();
+                const copy = async(from, to)=>{
+                    for await (const [name, one] of from.entries())
+                    {
+                        if (one.kind === 'directory')
+                        {
+                            await copy(one, await to.getDirectoryHandle(name, { create: true }));
+                            continue;
+                        }
+                        const file = await to.getFileHandle(name, { create: true });
+                        const bytes = new Uint8Array(await (await one.getFile()).arrayBuffer());
+                        const access = await file.createSyncAccessHandle();
+                        access.write(bytes, { at: 0 });
+                        access.close();
+                    }
+                };
+                await copy(left.root, opfs.root);
+                run = await open();
+                parentPort.postMessage('killed');
+            };
+            let prefix;
+            const serve = ()=>{
+                const served = run.serve('scratch');
+                prefix = served.prefix;
+                parentPort.postMessage({ root: run.join().shared.root, prefix,
+                    at: served.channel.byteOffset, length: served.channel.byteLength });
+            };
+            serve();
+            // Closed, its channels wake who still waits for an answer: a run that left just now.
+            const still = new Int32Array(new SharedArrayBuffer(4));
+            parentPort.on('message', async asked=>(asked === 'serve' ? serve()
+                : asked === 'persist' ? persist()
+                : asked === 'killed' ? killed()
+                : asked === 'busy' ? Atomics.wait(still, 0, 0, 4000)
+                : parentPort.postMessage(asked === 'close' ? await run.close()
+                    : run.under(prefix))));
         });`;
+
+for (const killed of [false, true])
+{
+    test(`a bottle's pipelines are made as its next run loads${killed
+        ? ', the one before it killed' : ''}, and its draws ask for no other`,
+    { timeout: 60_000 }, async()=>{
+    /** @type {Awaited<ReturnType<typeof lentKeeper>> | null} */
+        let keeper = null;
+        /**
+         * A run's pipelines: made before it drew, made in all, handed over.
+         * @param {boolean} rust @param {boolean} [endless]  no end comes to the run
+         */
+        const drawn = async(rust, endless = false)=>{
+            const { gpu, scope, served, linking } = await openedWorker();
+            linking.handlers.graphics.rust(rust);
+            await (keeper ? keeper.lend(linking) : lentKeeper(linking).then(made=>{
+                keeper = made;
+            }));
+            const made = ()=>gpu.count('createRenderPipeline')
+                + gpu.count('createRenderPipelineAsync');
+            for (let turn = 0; turn < 40 && served.ready()?.making !== 0; turn++)
+            {
+                await new Promise(go=>{
+                    setTimeout(go, 10);
+                });
+            }
+            const before = made();
+            const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+            const { device } = deviceOn(sender);
+            device.BeginScene();
+            assert.equal(device.SetFVF(0x004 | 0x040), D3D_OK);
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(20 * 3),
+                20), D3D_OK);
+            device.EndScene();
+            device.Present();
+            sender.flush();
+            // A root that leaves before its renderer came would leave its frame unplayed.
+            for (let turn = 0; turn < 500 && (sender.behind() > 0
+                || served.ready()?.asked === 0); turn++)
+            {
+                await settle();
+            }
+            const ready = served.ready()?.ready ?? -1;
+            // The page is hidden as it is closed, and the run has no end.
+            endless && linking.handlers.graphics.keep();
+            endless && await /** @type {any} */ (keeper).killed();
+            sender.close();
+            await served.leave();
+            await linking.close();
+            assert.deepEqual(gpu.errors, []);
+            return { before, asked: made() - before, ready };
+        };
+        try
+        {
+            for (const rust of killed ? [true] : [false, true])
+            {
+                const first = await drawn(rust, killed);
+                assert.ok(first.asked > 0 && first.ready === 0, JSON.stringify(first));
+                const second = await drawn(rust);
+                assert.ok(second.before >= first.asked && second.ready > 0
+                    && second.asked === 0, JSON.stringify([first, second]));
+            }
+        }
+        finally
+        {
+            await /** @type {any} */ (keeper)?.close();
+        }
+    });
+}
+
+test('a run\'s GPU device goes though something of it never ends', async t=>{
+    const said = t.mock.method(console, 'error', ()=>{});
+    // A renderer that never comes: its root can be neither made nor ended.
+    const never = { d3d9: ()=>new Promise(()=>{}) };
+    const { gpu, scope, served, linking } = await openedWorker(undefined, undefined, undefined,
+        undefined, /** @type {any} */ (never));
+    const gone = { times: 0 };
+    Object.assign(gpu.device, { destroy: ()=>{
+        gone.times++;
+    } });
+    const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+    await settle();
+    await served.leave();
+    assert.equal(gone.times, 1);
+    assert.match(said.mock.calls.map(({ arguments: [line] })=>line).join(),
+        /waiting for its roots to end was given up/);
+    sender.close();
+    await linking.close();
+});
+
+for (const how of /** @type {const} */ (['close', 'busy']))
+{
+    test(`a run lets its GPU device go at once where its cache is ${how === 'close' ? 'closed'
+        : 'busy, as with waiting for it'}`, { timeout: 60_000 }, async context=>{
+        const { gpu, scope, served, linking } = await openedWorker();
+        const gone = { times: 0 };
+        Object.assign(gpu.device, { destroy: ()=>{
+            gone.times++;
+        } });
+        const keeper = await lentKeeper(linking);
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+        const { device } = deviceOn(sender);
+        device.BeginScene();
+        device.SetFVF(0x004 | 0x040);
+        device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(20 * 3), 20);
+        device.EndScene();
+        device.Present();
+        sender.flush();
+        for (let turn = 0; turn < 500 && (sender.behind() > 0
+        || served.ready()?.asked === 0); turn++)
+        {
+            await settle();
+        }
+        await keeper[how]();
+        const given = context.mock.method(console, 'error', ()=>{});
+        sender.close();
+        const left = served.leave();
+        for (let turn = 0; turn < 500 && gone.times === 0; turn++)
+        {
+            await settle();
+        }
+        assert.equal(gone.times, 1);
+        assert.equal(given.mock.callCount(), 0, 'with no wait for the cache given up');
+        how === 'busy' && await keeper.close();
+        await left;
+        await linking.close();
+    });
+}
 
 // The renderer's in JavaScript: the core in Rust keeps what these hold in its own memory.
 test('the backend\'s scratches are held in the run\'s cache under names the run hands it, '
-    + 'counted there, and it draws as with plain ones', { timeout: 60_000 }, async()=>{
++ 'counted there, and it draws as with plain ones', { timeout: 60_000 }, async()=>{
     const { scope, served, linking } = await openedWorker();
     linking.handlers.graphics.rust(false);
     const keeper = await lentKeeper(linking);
@@ -1816,13 +2047,13 @@ test('the backend\'s scratches are held in the run\'s cache under names the run 
 });
 
 test('a root that ends while a frame of it waits for its pipelines keeps what that frame reads'
-    + ' until it is submitted, and then lets all of it go', async()=>{
-    /**
-     * What a frame's submit wrote to the GPU, its root ended or not while it waited. The core in
-     * Rust has it submitted at once, and holds no room for it.
-     *
-     * @param {boolean} ends @param {boolean} rust
-     */
++ ' until it is submitted, and then lets all of it go', async()=>{
+/**
+ * What a frame's submit wrote to the GPU, its root ended or not while it waited. The core in
+ * Rust has it submitted at once, and holds no room for it.
+ *
+ * @param {boolean} ends @param {boolean} rust
+ */
     const writtenBy = async(ends, rust)=>{
         const gpu = createFakeDevice({ pipelineDelayMs: 50 });
         /** The rooms the worker holds now, by the name asked. @type {Set<string>} */

@@ -123,7 +123,7 @@ export async function layerConfig(deps){
             }
             markWorkerFrame(journal());
         }
-        // Run in every build: the frame's samplers feed the translator.
+        // Run in every build: what is asked of each frame's end forms the translator's candidates.
         journal().endFrame(false);
     };
     const openFrame = ()=>{

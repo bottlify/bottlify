@@ -305,7 +305,8 @@ test('the block fits its two pages and its regions follow one another', ()=>{
     assert.equal(BUFFER.QUEUED + 4, BUFFER.SPARES);
     // A dynamic buffer's other storages, then whether each is the guest's to move onto.
     assert.equal(BUFFER.SPARES + BUFFER.SPARE_COUNT * 4, BUFFER.SPARE_FREE);
-    assert.equal(BUFFER.SPARE_FREE + BUFFER.SPARE_COUNT * 4, BUFFER.SIZE);
+    assert.equal(BUFFER.SPARE_FREE + BUFFER.SPARE_COUNT * 4, BUFFER.DESC);
+    assert.equal(BUFFER.DESC + BUFFER.DESC_WORDS * 4, BUFFER.SIZE);
     assert.equal(TEXTURE.LEVELS + TEXTURE.LEVEL_SLOTS * 4, TEXTURE.DEVICE);
     assert.deepEqual([TEXTURE.WIDTH, TEXTURE.HEIGHT, TEXTURE.DEPTH, TEXTURE.UNBOUND_AT,
         TEXTURE.LOCKS], [4, 8, 12, 16, 20].map(past=>TEXTURE.DEVICE + past));

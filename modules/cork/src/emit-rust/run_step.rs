@@ -577,10 +577,12 @@ pub fn met_code(m: &mut Machine) -> u32 {
     CODE_WRITE
 }
 
-/// A jump's target counted, one jump in `hot_between` + 1 standing for all: whether the host is to
-/// be told of it now.
+/// A jump's target counted, one jump in `hot_between` + 1 standing for all: whether the run leaves
+/// at it, with its count where it is to be translated and 0 where it waits. It leaves for one that
+/// waits too, as the host looks there whether it has a region for another x87 top, which it then
+/// makes one of its own for: left out, Doom 3's load took 74 s for 69 (WebKitGTK).
 #[inline(always)]
-unsafe fn hot(m: &mut Machine, at: u32) -> bool {
+pub unsafe fn hot(m: &mut Machine, at: u32) -> bool {
     m.jumps = m.jumps.wrapping_add(1);
     if m.jumps & m.hot_between != 0 {
         return false;
@@ -590,7 +592,7 @@ unsafe fn hot(m: &mut Machine, at: u32) -> bool {
     *count = c as u8;
     let due = c >= m.hot_threshold && c & (c - 1) == 0;
     if due {
-        m.exit_value = c;
+        m.exit_value = if crate::hot_starts::still(at) { c } else { 0 };
     }
     due
 }

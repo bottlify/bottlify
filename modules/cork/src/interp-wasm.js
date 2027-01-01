@@ -51,8 +51,8 @@ export const WasmExit = Object.freeze({
     TRAP: 5,
     /** A store into translated code retired: `exitValue` and `exitSize` are where. */
     CODE_WRITE: 6,
-    /** A jump's target reached the hot threshold or a power of two past it: eip is the
-     * target, `exitValue` its count. */
+    /** A jump's target was counted hot: eip is the target, `exitValue` its count where it is to be
+     * translated, 0 where it waits (`hot_starts.rs`). */
     HOT: 7,
     /** A jump's target has an entry in the hash: eip is the target. */
     ENTRY: 8,
@@ -78,10 +78,25 @@ const TURN_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
  * between the one before and it; how many turns there were. */
 export const Turn = Object.freeze({ TRANSLATED: 0, ALL: 8, LAST: 16, RETIRED: 24, MOVED: 28,
     TURNS: 32 });
+/** Why the rounds of a slice stopped (`run_slice.rs`): the budget is spent; a region left, or the
+ * interpreter stopped, for what the host answers; the host is to make the next round itself; so
+ * much was interpreted that it is to look at the clock. */
+export const Round = Object.freeze({ SPENT: 0, LEFT: 1, STOPPED: 2, HOST: 3, LOOK: 4 });
+/** What of a round was the host's, of `Round.HOST`, in the order the rounds look. */
+export const HOST_ROUNDS = Object.freeze(['', 'asked to stop', 'stepped', 'stack elsewhere',
+    'other code block', 'no table', 'other x87 top', 'no code', 'nothing ran']);
+/** The words the two tell each other then, as they lie past the turns' (`Words` there). */
+export const Rounds = Object.freeze({ MAP: 0, LEFT: 1, RAN: 2, INTERPRETED: 3, UNITS: 4, JUMPED: 5,
+    LOOKED: 6, STACKS: 7, TOLD: 8, UNTIL: 9, HOSTED: 10, ENTRY: 11, ANSWER: 12, WENT_ON: 13,
+    WORK: 14, MARK: 15, AT: 16, LAST: 17, STRETCHES: 18, WORDS: 19 });
 /** Where an instruction asked about lies, and what it is (`instructionBy`). */
-const INSTRUCTION_AT = TURN_AT + 48;
+const INSTRUCTION_AT = TURN_AT + 48 + 80;
+/** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
+ * eleven a place, 4,096 places). */
+const HOT_STARTS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
+const HOT_STARTS_BYTES = 11 * 4096;
 /** Where in the area an instance keeps what is its own. */
-export const TIER_OWN_AT = INSTRUCTION_AT + INSTRUCTION_BYTES;
+export const TIER_OWN_AT = HOT_STARTS_AT + HOT_STARTS_BYTES;
 /** Bytes the tier keeps past the tables. */
 export const WASM_INTERPRETER_AREA = TIER_OWN_AT + OWN_BYTES;
 /** The transcendentals the module imports: the host's, as the JavaScript
@@ -252,6 +267,8 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     let readInstruction;
     /** @type {((budget: number) => number) | null} */
     let enter = null;
+    /** The instance's answers of hot starts, null before it is made. @type {any} */
+    let hot = null;
     const shared = typeof SharedArrayBuffer === 'function'
         && memory.buffer instanceof SharedArrayBuffer;
     const build = buildOf(layout);
@@ -318,6 +335,9 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             exports.configureLowHash(place(lowHash));
             ({ exitHigh } = exports);
         }
+        // The one in C, the reference of the tests, decides nothing of starts.
+        exports.configureHot?.(place(area + HOT_STARTS_AT));
+        hot = exports;
         exports.configureFloat(place(layout.x87), place(layout.x87Top), place(layout.x87Empty),
             place(layout.x87Control), place(layout.x87Status), place(layout.xmm),
             place(layout.mxcsr));
@@ -335,6 +355,8 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     const buffer = bufferReaching(memory, Math.max(area + WASM_INTERPRETER_AREA,
         layout.regs + stateBlockSize(layout)));
     const view = new DataView(buffer);
+    /** What the last fault was for: one, told again by the next. */
+    const access = { write: false, address: 0.5 };
     const starts = new Uint32Array(buffer, area + HOT_SLOTS, RING_STARTS);
     const index = area + HOT_SLOTS + RING_STARTS * 4;
     return {
@@ -351,8 +373,12 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
         },
         // Whether the last instruction loaded SS, after which the next runs before any trap.
         shadowed: ()=>shadowed() !== 0,
-        fault: ()=>(faultKind() === 0 ? null : { write: faultKind() === FAULT_WRITES,
-            address: (faultLow() >>> 0) + (faultHigh() >>> 0) * 2 ** 32 }),
+        fault(){
+            const kind = faultKind();
+            access.write = kind === FAULT_WRITES;
+            access.address = (faultLow() >>> 0) + (faultHigh() >>> 0) * 2 ** 32;
+            return kind === 0 ? null : access;
+        },
         retired: ()=>retired(),
         // A store's address in a space is a quadword, its high half beside the value.
         exitValue: ()=>(exitValue() >>> 0) + exitHigh() * 2 ** 32,
@@ -377,7 +403,11 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             return instructionBy(readInstruction, place, view, area + INSTRUCTION_AT, read,
                 address);
         },
-        turnsOf(range){
+        module(){
+            hot ?? instantiate();
+            return hot;
+        },
+        turnsOf(range, interrupt = 0, runsFrom = 0){
             if (run === null)
             {
                 instantiate();
@@ -388,10 +418,41 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             }
             configureTurn?.(area + TURN_AT, layout.origin);
             range === undefined || configureRange?.(range);
-            return { enter: turn, at: area + TURN_AT };
+            const { rounds, configureRounds } = hot;
+            const words = area + TURN_AT + 48;
+            const stale = layout.staleSpan === undefined ? layout.tables + Tables.STALE_END
+                : layout.staleSpan + 8;
+            configureRounds?.(words, Math.max(layout.flagRecord ?? 0, 0), stale,
+                layout.staleSpan === undefined ? stale : stale + 4, interrupt,
+                layout.stackLo ?? 0, layout.stackHi ?? 0, runsFrom);
+            return { enter: turn, at: area + TURN_AT, rounds,
+                words: new Int32Array(buffer, words, Rounds.WORDS) };
         },
         instructionsRead: ()=>view.getUint32(index + 8, true),
         hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
+        hotStarts: {
+            still(address){
+                hot ?? instantiate();
+                return hot.stillHot(address) !== 0;
+            },
+            // Before the first run nothing has waited.
+            entered: address=>void hot?.hotEntered(address),
+            next: ()=>void hot?.hotSlice(),
+            forget: ()=>void hot?.hotForget(),
+            heldBack: ()=>hot?.hotHeldBack() ?? 0,
+            room(used, room){
+                hot ?? instantiate();
+                return hot.hotRoom(used, room);
+            },
+        },
+        codeReckoning: {
+            made(bytes, now){
+                hot ?? instantiate();
+                return hot.codeMade(bytes, now);
+            },
+            gone: (bytes, born)=>void hot.codeGone(bytes, born),
+            held: now=>hot?.codeHeld(now) ?? 0,
+        },
         starts,
         startIndex: ()=>view.getUint32(index, true),
         setStartIndex(value){

@@ -102,15 +102,16 @@ test('unused shaders stay lazy and evicting a module preserves cached pipelines'
     {
         draw(id);
     }
-    assert.equal(rust.stats.shaderCreates, 71);
-    assert.equal(rust.stats.liveShaders, 64);
-    assert.equal(rust.stats.moduleEvictions, 7);
+    // All of them go at the limit, and the vertex shader in use is made again.
+    assert.equal(rust.stats.shaderCreates, 72);
+    assert.equal(rust.stats.liveShaders, 8);
+    assert.equal(rust.stats.moduleEvictions, 64);
     draw(1);
-    assert.equal(rust.stats.shaderCreates, 71);
+    assert.equal(rust.stats.shaderCreates, 72);
     assert.equal(rust.stats.pipelineHits, 1);
     run(record('SetRenderState', 22, 1));
     draw(1);
-    assert.equal(rust.stats.shaderCreates, 72);
+    assert.equal(rust.stats.shaderCreates, 73);
     assert.equal(rust.stats.pipelineCreates, 71);
     run(record('SetVertexShader', 0), record('SetPixelShader', 0), record('EndScene'));
     rust.releaseVertexShader(482);

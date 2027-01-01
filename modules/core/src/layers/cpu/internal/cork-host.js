@@ -40,6 +40,8 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
     bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
+import { createCodeReckoning } from './code-reckoning.js';
+import { createCompiledBytes } from './compiled-bytes.js';
 import { exceptionName, hostFault, toldWhere } from './faults.js';
 import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
@@ -147,6 +149,8 @@ const DEFAULT_EFLAGS = 0x2;
  * runs a quantum in a fraction of that, is not looked at.
  */
 const INTERPRET_CHUNK = 8192;
+/** Interpreted stretches between two looks at the clock. */
+const STRETCHES = 256;
 const SLICE_MS = 8;
 const STALL_MS = 20;
 /**
@@ -199,7 +203,8 @@ const ENGINE_EXPORTS = Object.freeze([
     'createEngine', 'ownLayout', 'pagesFor', 'Tables', 'STATE_BLOCK_SIZE',
     'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes',
     'tablesSize', 'blockFields',
-    'sharedCodeBytes', 'STATE_SPARE_AT', 'STATE_HELD', 'HOT_SLOTS',
+    'sharedCodeBytes', 'STATE_SPARE_AT', 'STATE_HELD', 'HOT_SLOTS', 'HOST_ROUNDS', 'Round',
+    'Rounds',
 ]);
 
 /**
@@ -341,8 +346,10 @@ function sectionOf(memory, at, open){
             section.leave();
         }
     };
-    /** How deep the thread was in it at each `outside` under way. @type {number[]} */
-    const asides = [];
+    /** How deep the thread was in it at each `outside` under way: one in another's wait, and so on.
+     * A list grows and shrinks at each, and is made anew for it. */
+    const asides = new Int32Array(256);
+    let asideOnes = 0;
     /** @type {Section & { users: number }} */
     const section = {
         quiet,
@@ -373,7 +380,7 @@ function sectionOf(memory, at, open){
             }
         },
         aside: ()=>{
-            asides.push(depth);
+            asides[asideOnes++] = depth;
             if (depth > 0)
             {
                 depth = 0;
@@ -381,7 +388,7 @@ function sectionOf(memory, at, open){
             }
         },
         back: ()=>{
-            const held = asides.pop() ?? 0;
+            const held = asideOnes > 0 ? asides[--asideOnes] : 0;
             if (held > 0)
             {
                 quiet.enter(slot);
@@ -3163,6 +3170,8 @@ export function createCorkHost(config){
             playing: ()=>played, table: ()=>runtime.functionTable?.() ?? null,
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
+    const compiledBytes = createCompiledBytes(memoryBudget, memoryHolder,
+        wasmTier?.codeReckoning ?? createCodeReckoning());
     /** An instruction as the translator reads it; the reference's decoder where the reference
      * runs. @type {(read: (at: number) => number, address: number) => any} */
     const instructionAt = wasmTier === null
@@ -3435,6 +3444,9 @@ export function createCorkHost(config){
         return high === 0 || stackLo === undefined ? esp >= engine.NULL_RANGE && esp < reachEnd[0]
             : esp >= blockView.getUint32(stackLo, true) && esp <= high;
     };
+    /** Whether a run's code may make plain accesses through esp. */
+    const looseOnRun = ()=>spaceRun !== null && runLeft === null
+        && (runSeen === RUN_WHOLE || runSeen === RUN_AWAY && runtime.stacksLoose());
     /**
      * What to do where esp lies off the thread's stack while a run's code makes plain accesses
      * through it, which see neither a closed page nor the code they write over: 0, nothing, it
@@ -3445,8 +3457,7 @@ export function createCorkHost(config){
      * @returns {0 | 1 | 2}
      */
     const stackLeft = ()=>{
-        if (spaceRun === null || runLeft !== null || runSeen !== RUN_WHOLE
-            && (runSeen !== RUN_AWAY || !runtime.stacksLoose()))
+        if (!looseOnRun())
         {
             return 0;
         }
@@ -3534,6 +3545,7 @@ export function createCorkHost(config){
         }
         const off = stackLeft() !== 0 || codeGone;
         codeGone = false;
+        attend();
         return followRun() || off || halted || stopped || trapFlag()
             || watched !== null && onWatchedStack() ? 2 : eip() !== at ? 1 : 0;
     };
@@ -3767,6 +3779,8 @@ export function createCorkHost(config){
             ...(cacheBytes === undefined ? {} : { cacheBytes }),
             charge: translationCharge,
             sharedCharge,
+            codeCount: compiledBytes,
+            ...wasmTier === null ? {} : { mapIn: wasmTier.module },
             codeByBytes: runsV8(),
             ...(runsJavaScriptCore() ? { engine: 'JavaScriptCore' } : {}),
             ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
@@ -3848,6 +3862,7 @@ export function createCorkHost(config){
      * @type {Promise<number> | undefined} */
     let observed;
     const formPending = ()=>{
+        compiledBytes.look(hotStarts, runtime.codeRoom?.() ?? Infinity, runtime.workMs?.() ?? 0);
         const batch = runtime.translatePending();
         if (batch !== observed)
         {
@@ -3993,15 +4008,15 @@ export function createCorkHost(config){
     // once; a slot two addresses share only brings a count to the threshold early.
     const hotCounts = wasmTier?.hotCounts ?? new Uint8Array(engine.HOT_SLOTS);
     const HOT_MASK = hotCounts.length - 1;
-    const hotStarts = createHotStarts(hotCounts, hotThreshold);
-    /** Whether a start told hot is a candidate. @param {number} address */
-    const stillHot = address=>{
-        const still = hotStarts.still(address);
-        if (still && runtime.entryOf(address, x87Top()) >= 0)
+    const hotStarts = wasmTier?.hotStarts ?? createHotStarts(hotCounts, hotThreshold);
+    /** A start is to be translated: the runtime is told. @param {number} address
+     * @param {number} count */
+    const noteHotStart = (address, count)=>{
+        if (runtime.entryOf(address, x87Top()) >= 0)
         {
             hotStarts.entered(address);
         }
-        return still;
+        runtime.noteHot(address, x87Top(), count);
     };
     // Hotness as a rate: every `hotDecay` instructions this host retires, the counts
     // halve, so a start's count says how often it ran lately. Code a load meets in a
@@ -4081,9 +4096,9 @@ export function createCorkHost(config){
         // Handed over at the threshold and again at every power of two after
         // it, each time with the count as its heat, so a candidate that keeps
         // running moves up the runtime's queue while it waits.
-        if (count >= hotThreshold && (count & (count - 1)) === 0 && stillHot(address))
+        if (count >= hotThreshold && (count & (count - 1)) === 0 && hotStarts.still(address))
         {
-            runtime.noteHot(address, x87Top(), count);
+            noteHotStart(address, count);
             // Under the slice feed the candidate is formed at the slice's end,
             // so leave the interpreter there rather than run the whole hot
             // body interpreted before the translator ever sees it. Under the
@@ -4195,6 +4210,7 @@ export function createCorkHost(config){
             takeFault(vector);
             return false;
         }
+        const { write } = access;
         const address = access.address < 0 ? access.address >>> 0 : access.address;
         // Nothing runs there, as on Windows, rather than slides through zeroes.
         if (address < runsFrom && address === eip())
@@ -4214,8 +4230,12 @@ export function createCorkHost(config){
         {
             frameLater = false;
             stopped = true;
+            attend();
             return false;
         }
+        // The tier's record is one, which a fault met in the wait wrote over.
+        access.write = write;
+        access.address = address;
         takeFault(PAGE_FAULT, access);
         return false;
     };
@@ -4387,6 +4407,38 @@ export function createCorkHost(config){
     const traceStore = (active, at)=>active.runAs('wasm',
         ()=>interpretJs(at, 1, true, false, true));
 
+    /** An untranslated exit whose target has no region runs the tier in place from now on, and
+     * goes on at the entry it stops at without coming back here.
+     * @param {NonNullable<typeof wasmTier>} tier */
+    const installTier = tier=>{
+        tierInstalled = true;
+        runtime.interpretWith?.(tier.entry(), tier.entered, tier.turnsOf,
+            interruptible ? own.interrupt : 0, runsFrom);
+    };
+    /**
+     * The tier stopped for the host: answered, and whether the run goes on with it.
+     * @param {NonNullable<typeof wasmTier>} tier @param {number} code  a `WasmExit`
+     */
+    const tierStopped = (tier, code)=>{
+        if (code !== WasmExit.HOT)
+        {
+            return goesOnAfter(tier, code);
+        }
+        if (tier.exitValue() !== 0)
+        {
+            noteHotStart(eip(), tier.exitValue());
+            if (corkConfig?.feed === 'slice')
+            {
+                feedDue = true;
+            }
+            else
+            {
+                notedSinceFeed = true;
+            }
+        }
+        return true;
+    };
+
     /**
      * `interpretRange` on the interpreter in wasm.
      *
@@ -4397,11 +4449,7 @@ export function createCorkHost(config){
     const interpretWasm = (tier, address, budget, jumpedIn)=>{
         if (!tierInstalled && !translateFirst)
         {
-            // Started: an untranslated exit whose target has no region runs
-            // the tier in place from now on, and goes on at the entry it stops
-            // at without coming back here.
-            tierInstalled = true;
-            runtime.interpretWith?.(tier.entry(), tier.entered, tier.turnsOf);
+            installTier(tier);
         }
         setEip(address);
         if (jumpedIn)
@@ -4414,7 +4462,7 @@ export function createCorkHost(config){
         // range here may have made its start hot and the feed due, and a range
         // that retired nothing would be a forced step.
         let first = true;
-        while (first || (!feedDue && !translateDue))
+        while (first || (!isFeedDue() && !translateDue))
         {
             const left = budget - retired - (runtime.work() - worked >>> 0);
             if (left <= 0)
@@ -4433,20 +4481,9 @@ export function createCorkHost(config){
             {
                 translateDue = true;
             }
-            if (code === WasmExit.HOT && stillHot(at))
-            {
-                runtime.noteHot(at, x87Top(), tier.exitValue());
-                if (corkConfig?.feed === 'slice')
-                {
-                    feedDue = true;
-                }
-                else
-                {
-                    notedSinceFeed = true;
-                }
-            }
             if (code === WasmExit.HOT || code === WasmExit.ENTRY)
             {
+                code === WasmExit.HOT && tierStopped(tier, code);
                 if (runtime.entryOf(at, x87Top()) >= 0)
                 {
                     break;
@@ -4470,7 +4507,7 @@ export function createCorkHost(config){
                 }
                 continue;
             }
-            if (!goesOnAfter(tier, code))
+            if (!tierStopped(tier, code))
             {
                 break;
             }
@@ -4883,8 +4920,424 @@ export function createCorkHost(config){
             section?.leave();
         }
     };
+    /**
+     * A slice under way: of its budget what is left, and what ran; the work word as it was last
+     * read; what it spent on the interpreter, the instructions, the time and those a region's
+     * misses had the tier run in place, and on forming; whether eip is a jump's target, the last
+     * region having left through an untranslated exit; and whether an ask the handler put off
+     * waits for the guest's next back edge. One each depth of calls into the host, used again.
+     */
+    // cold: once a depth of calls
+    const newSlice = ()=>({ left: 0, ran: 0, work: 0, interpreted: 0, interpretMs: 0, tiered: 0,
+        formMs: 0, jumped: false, putOff: false });
+    /** @typedef {ReturnType<typeof newSlice>} Slice */
+    /** @type {Slice[]} */
+    const slicesUnderWay = [];
+    /** The rounds of every slice: made in wasm, regions entered and stretches interpreted, and the
+     * host's, by why it was asked; and how often wasm was called for them. */
+    const roundsMade = { slices: 0, calls: 0, regions: 0, stretches: 0, host: 0 };
+    /** @type {Record<string, number>} */
+    const roundsAsked = {};
+    /** @param {string} why */
+    const noteAsked = why=>{
+        roundsAsked[why] = (roundsAsked[why] ?? 0) + 1;
+    };
+    /** @param {number} at */
+    const sliceOf = at=>(slicesUnderWay[at] ??= newSlice());
+
+    /**
+     * What a region left for, answered: whether the slice ends at it.
+     * @param {Slice} one @param {import('../engine.js').ExitRecord} exit
+     * @param {number} at  where it was entered
+     */
+    const regionLeft = (one, exit, at)=>{
+        one.jumped = exit.kind === 'untranslated';
+        one.left -= exit.retired;
+        one.ran += exit.retired;
+        if (exit.kind === 'interpreted' && wasmTier !== null)
+        {
+            // A miss ran the wasm tier in place, which stopped short of
+            // an entry: what it stopped for, answered as for a run of it
+            // here (`interpretWasm`); an instruction it leaves, the budget
+            // or an entry at another top go round the loop.
+            const code = exit.vector;
+            if (code === WasmExit.HALT)
+            {
+                halted = true;
+                return true;
+            }
+            if (code === WasmExit.FAULT)
+            {
+                raiseFault(wasmTier.exitValue(), wasmTier.fault());
+                one.left--;
+                retried = true;
+                return false;
+            }
+            if (code === WasmExit.HOT && wasmTier.exitValue() !== 0)
+            {
+                noteHotStart(eip(), wasmTier.exitValue());
+                if (corkConfig?.feed === 'slice')
+                {
+                    feedDue = true;
+                }
+                else
+                {
+                    notedSinceFeed = true;
+                }
+            }
+            else if (code === WasmExit.CODE_WRITE)
+            {
+                invalidate(wasmTier.exitValue(), wasmTier.exitSize(), true);
+            }
+            else if (code === WasmExit.TRAP)
+            {
+                raiseTrap(wasmTier.exitValue());
+            }
+            if (notedSinceFeed && feedLate())
+            {
+                translateDue = true;
+            }
+        }
+        if (exit.kind === 'halt')
+        {
+            halted = true;
+            return true;
+        }
+        if (exit.kind === 'fault')
+        {
+            one.ran += takeTranslatedFault(exit.vector);
+            one.left--;
+            retried = true;
+            return false;
+        }
+        if (exit.kind === 'trap')
+        {
+            // A port write the region could not answer itself (x87
+            // held in its locals, or no trap import): it left past the
+            // write, and the handler runs here with the value it wrote.
+            raiseTrap(reg32[0]);
+            return false;
+        }
+        if (exit.kind === 'budget')
+        {
+            if (one.left > 0 && interrupted())
+            {
+                // Left at a back edge for the word, not the budget:
+                // answered above, and the slice goes on.
+                return false;
+            }
+            return true;
+        }
+        if (exit.retired === 0 && eip() === at)
+        {
+            // The region at this (address, top) ran nothing -- it is
+            // compiled for another top, or leaves at its own entry.
+            // Force one interpreted instruction so the turn moves
+            // rather than spinning on the same entry. The registers
+            // are read before it, as the region found them.
+            forcedRegisters.set(reg32);
+            // On to the next entry: such a leave comes a thousand times a second.
+            const forced = interpretRange(at, one.left, true);
+            runtime.forcedStep(at, x87Top(), exit.kind, readForcedRegisters,
+                exit.vector);
+            if (exit.kind === 'untranslated' && exit.vector === LEFT_HELD
+                && (runtime.pastRun?.() || runSeen === RUN_AWAY))
+            {
+                // Its window of accesses lies on such a page, or on code just written.
+                noteStray(at);
+            }
+            if (translateFirst)
+            {
+                runtime.refusedFirst(at, forced, `its region left there: ${exit.kind}`);
+            }
+            one.left -= forced;
+            one.ran += forced;
+            // A page it met is here now (`madeAgain`): a turn ended at each had a
+            // thread whose memory is out run eight instructions a turn.
+            if (forced === 0 && eip() === at && !(retried = isMadeAgain()))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /**
+     * The interpreter stopped, or had its share: whether the slice ends here.
+     * @param {Slice} one @param {number} at  where it began @param {number} stepped
+     */
+    const stretchOver = (one, at, stepped)=>{
+        // A slice stopped (an access waiting for its frame) is not forced on.
+        if (stepped === 0 && eip() === at && !stopped)
+        {
+            // A budget of zero, or a first instruction that retired
+            // nothing: forced on rather than spun on.
+            const forced = interpretRange(at, one.left, true);
+            runtime.forcedStep(at, x87Top(), 'interpreter retired nothing');
+            one.left -= forced;
+            one.ran += forced;
+            if (forced === 0 && eip() === at && !isMadeAgain())
+            {
+                return true;
+            }
+        }
+        if (sliceOver())
+        {
+            return true;
+        }
+        return false;
+    };
+
+    /** A stretch interpreted: whether the slice ends at it.
+     * @param {Slice} one @param {number} at @param {boolean} exact */
+    const stretchHere = (one, at, exact)=>{
+        const interpretAt = clock();
+        const stepped = interpretRange(at, Math.min(one.left, INTERPRET_CHUNK), exact,
+            one.jumped);
+        one.interpretMs += clock() - interpretAt;
+        one.interpreted += stepped;
+        runtime.interpretedAt?.(at, stepped);
+        one.jumped = false;
+        one.left -= stepped;
+        one.ran += stepped;
+        return stretchOver(one, at, stepped);
+    };
+
+    /** One round of a slice, every case of it: whether the slice ends at it. The reference of the
+     * rounds in wasm, which leave it those they do not know.
+     * @param {Slice} one @param {boolean} exact */
+    const roundHere = (one, exact)=>{
+        roundsMade.host++;
+        // What ran as part of an instruction, a long copy, is of the turn's budget too.
+        const workNow = runtime.work();
+        if (workNow !== one.work)
+        {
+            const units = workNow - one.work >>> 0;
+            one.work = workNow;
+            sliceWork += units;
+            one.left -= units;
+            if (one.left <= 0)
+            {
+                return true;
+            }
+        }
+        if (broughtLate || retried && sliceOver())
+        {
+            return true;
+        }
+        retried = false;
+        if (!one.putOff && interrupted())
+        {
+            // Cleared before it is answered: a store after the answer
+            // looked is the next one's.
+            controls?.store(0, 0);
+            interrupts++;
+            if (interruptHandler?.() === false)
+            {
+                // Not answered here (the thread is inside a routine whose
+                // lock the answer may wait for): stored again, so the
+                // guest leaves at its next back edge and is asked again.
+                controls?.store(0, 0x7fffffff);
+                one.putOff = true;
+            }
+            return false;
+        }
+        one.putOff = false;
+        if (translateDue)
+        {
+            // Form what the interpreter noted and carry on with the rest
+            // of the budget: the slice's count is unchanged, so a loader
+            // that never presents a frame still translates.
+            translateDue = false;
+            notedSinceFeed = false;
+            noteFed();
+            const formAt = clock();
+            formPending();
+            one.formMs += clock() - formAt;
+        }
+        if (watched !== null && !trapFlag() && onWatchedStack())
+        {
+            const once = stepWatched(watched);
+            one.jumped = false;
+            if (once < 0)
+            {
+                return true;
+            }
+            one.left -= once;
+            one.ran += once;
+            return false;
+        }
+        const at = eip();
+        if (trapFlag())
+        {
+            const once = stepOnce(at);
+            one.left -= once;
+            one.ran += once;
+            one.jumped = false;
+            if (once === 0 && eip() === at)
+            {
+                return true;
+            }
+            return false;
+        }
+        const astray = stackLeft() === 1;
+        const entry = exact ? -1 : runtime.entryOf(at, x87Top());
+        if (entry >= 0 && astray)
+        {
+            const forced = interpretRange(at, one.left, true);
+            espAstray += forced;
+            one.left -= forced;
+            one.ran += forced;
+            one.jumped = false;
+            if (forced === 0 && eip() === at && !(retried = isMadeAgain()))
+            {
+                return true;
+            }
+            return false;
+        }
+        if (entry >= 0)
+        {
+            // With `timings`: what the tier ran in place of the run's misses,
+            // shared among the starts it noted (`interpretedAt`).
+            const tierWatched = timings && tierInstalled && wasmTier !== null;
+            const tierBefore = tierWatched ? wasmTier?.entered() ?? 0 : 0;
+            const startsBefore = tierWatched ? wasmTier?.startIndex() ?? 0 : 0;
+            const exit = runner.run(entry, one.left);
+            if (tierWatched)
+            {
+                const inTier = ((wasmTier?.entered() ?? 0) - tierBefore) >>> 0;
+                one.tiered += inTier;
+                const noted = Math.min(256,
+                    ((wasmTier?.startIndex() ?? 0) - startsBefore) >>> 0);
+                const share = noted > 0 ? Math.round(inTier / noted) : 0;
+                for (let i = share > 0 ? 1 : noted + 1; i <= noted; i++)
+                {
+                    runtime.interpretedAt?.(starts[(startsBefore + noted - i) & 255], share);
+                }
+            }
+            return regionLeft(one, exit, at);
+        }
+        if (translateFirst && !exact)
+        {
+            if (runtime.translateAt(at, x87Top()) >= 0)
+            {
+                return false;
+            }
+            const refused = interpretRange(at, 1, true);
+            runtime.refusedFirst(at, refused);
+            one.interpreted += refused;
+            one.left -= refused;
+            one.ran += refused;
+            one.jumped = false;
+            if (refused === 0 && eip() === at || sliceOver())
+            {
+                return true;
+            }
+            return false;
+        }
+        return stretchHere(one, at, exact);
+    };
+
+    /** The words the rounds in wasm tell in, once the tier is there and has them. */
+    /** @type {Int32Array | null} */
+    let roundWords = null;
+    /** Whether the rounds can be made in wasm: the tier is brought for the first slice asked. */
+    const roundsReady = ()=>{
+        if (roundWords === null && wasmTier !== null && !tierInstalled)
+        {
+            installTier(wasmTier);
+            roundWords = runtime.roundWords?.() ?? null;
+        }
+        return roundWords !== null;
+    };
+    /** The host ran, whatever it did: the rounds ask it before the next one. */
+    const attend = ()=>{
+        if (roundWords !== null)
+        {
+            roundWords[engine.Rounds.HOSTED] = 1;
+        }
+    };
+
+    /**
+     * Rounds of a slice made in wasm (`run_slice.rs`), up to one the host answers for or makes:
+     * whether the slice ends at it.
+     * @param {Slice} one
+     */
+    const roundsThere = one=>{
+        const loose = looseOnRun();
+        if (loose && runSeen === RUN_AWAY && !stackHeld() || one.jumped && notedSinceFeed)
+        {
+            return roundHere(one, false);
+        }
+        const { Round, Rounds } = engine;
+        const words = /** @type {Int32Array} */ (roundWords);
+        const tier = /** @type {NonNullable<typeof wasmTier>} */ (wasmTier);
+        // Where a candidate waits, back after the feed's spacing, to feed it.
+        const until = notedSinceFeed ? FEED_MIN_STEPS : INTERPRET_CHUNK;
+        const tierBefore = timings ? tier.entered() : 0;
+        const most = timings || notedSinceFeed ? 1 : STRETCHES;
+        const why = /** @type {NonNullable<typeof runtime.rounds>} */ (runtime.rounds)(one.left,
+            one.jumped, one.work, loose, until, most);
+        roundsMade.calls++;
+        roundsMade.regions += words[Rounds.WENT_ON] + (why === Round.LEFT ? 1 : 0);
+        roundsMade.stretches += most - words[Rounds.STRETCHES];
+        const stepped = words[Rounds.INTERPRETED];
+        one.left = words[Rounds.LEFT];
+        one.ran += words[Rounds.RAN] >>> 0;
+        one.work = words[Rounds.WORK];
+        one.jumped = words[Rounds.JUMPED] !== 0;
+        one.interpreted += stepped;
+        sliceWork += words[Rounds.UNITS] >>> 0;
+        wasmRetired += stepped;
+        // They go on in the block the program's code lies in alone.
+        const at = (words[Rounds.AT] >>> 0) + (own.codeBase ?? 0);
+        if (timings)
+        {
+            one.tiered += (tier.entered() - tierBefore) >>> 0;
+            stepped > 0 && runtime.interpretedAt?.(at, stepped);
+        }
+        if (notedSinceFeed && feedLate())
+        {
+            translateDue = true;
+        }
+        switch (why)
+        {
+            case Round.SPENT:
+                return true;
+            case Round.LEFT:
+            {
+                // Counted there, and here as every region's leaving is.
+                one.left += words[Rounds.LAST];
+                one.ran -= words[Rounds.LAST] >>> 0;
+                const exit = /** @type {any} */ (runtime.roundLeft)();
+                noteAsked(exit.kind);
+                return regionLeft(one, exit, at);
+            }
+            case Round.STOPPED:
+            {
+                const last = words[Rounds.LAST], code = words[Rounds.ANSWER];
+                noteAsked('interpreter');
+                const on = tierStopped(tier, code);
+                if (code === WasmExit.HOT && last === 0)
+                {
+                    // The jump that came there made it so: run on from it all the same.
+                    translateDue ||= notedSinceFeed && feedLate();
+                    return stretchHere(one, at, false);
+                }
+                return !on && stretchOver(one, at, last);
+            }
+            case Round.LOOK:
+                noteAsked('clock');
+                return sliceOver();
+            default:
+                noteAsked(engine.HOST_ROUNDS[words[Rounds.ANSWER]]);
+                return roundHere(one, false);
+        }
+    };
+
     /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
+        roundsMade.slices++;
         const sliceAt = clock();
         const paced = runtime.slicePaced?.() === true;
         // Guest code a host call runs: that call's own time stops meanwhile.
@@ -4927,313 +5380,50 @@ export function createCorkHost(config){
         {
             decayHot();
         }
-        let remaining = maxInstructions;
-        let ran = 0;
-        let workSeen = runtime.work();
+        const one = sliceOf(depth / DEEPER);
+        one.left = maxInstructions;
+        one.ran = 0;
+        one.work = runtime.work();
+        one.interpreted = one.interpretMs = one.tiered = one.formMs = 0;
+        one.jumped = one.putOff = false;
         sliceWork = 0;
         sliceCells[depth + 1] = eip();
         const trapsBefore = trapCrossings;
-        // What the slice spent on the interpreter, for a slow slice's account of
-        // itself: the instructions it took and the time they cost.
-        let interpreted = 0;
-        let interpretMs = 0;
-        // Instructions a run's misses had the tier take in place.
-        let tiered = 0;
-        // And on forming regions, which the call below does before it hands
-        // the batch to the worker.
-        let formMs = 0;
-        // The last region left through an untranslated exit: `eip` is a jump's target.
-        let jumpedIn = false;
-        // An ask the handler put off: the guest runs on to its next back edge first.
-        let putOff = false;
         // Each slice's first rdtsc reads the clocks (`readTsc`).
         tscLooks = 0;
         retried = false;
         madeAgain = false;
         broughtLate = false;
-        while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
+        // The rounds are the host's own where an instruction at a time is looked at.
+        const stepwise = exact || trace !== undefined || translateFirst || storesSeen !== undefined
+            || !roundsReady();
+        while (one.left > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
-            // What ran as part of an instruction, a long copy, is of the turn's budget too.
-            const workNow = runtime.work();
-            if (workNow !== workSeen)
-            {
-                const units = workNow - workSeen >>> 0;
-                workSeen = workNow;
-                sliceWork += units;
-                remaining -= units;
-                if (remaining <= 0)
-                {
-                    break;
-                }
-            }
-            if (broughtLate || retried && sliceOver())
-            {
-                break;
-            }
-            retried = false;
-            if (!putOff && interrupted())
-            {
-                // Cleared before it is answered: a store after the answer
-                // looked is the next one's.
-                controls?.store(0, 0);
-                interrupts++;
-                if (interruptHandler?.() === false)
-                {
-                    // Not answered here (the thread is inside a routine whose
-                    // lock the answer may wait for): stored again, so the
-                    // guest leaves at its next back edge and is asked again.
-                    controls?.store(0, 0x7fffffff);
-                    putOff = true;
-                }
-                continue;
-            }
-            putOff = false;
-            if (translateDue)
-            {
-                // Form what the interpreter noted and carry on with the rest
-                // of the budget: the slice's count is unchanged, so a loader
-                // that never presents a frame still translates.
-                translateDue = false;
-                notedSinceFeed = false;
-                noteFed();
-                const formAt = clock();
-                formPending();
-                formMs += clock() - formAt;
-            }
-            if (watched !== null && !trapFlag() && onWatchedStack())
-            {
-                const once = stepWatched(watched);
-                jumpedIn = false;
-                if (once < 0)
-                {
-                    break;
-                }
-                remaining -= once;
-                ran += once;
-                continue;
-            }
-            const at = eip();
-            if (trapFlag())
-            {
-                const once = stepOnce(at);
-                remaining -= once;
-                ran += once;
-                jumpedIn = false;
-                if (once === 0 && eip() === at)
-                {
-                    break;
-                }
-                continue;
-            }
-            const astray = stackLeft() === 1;
-            const entry = exact ? -1 : runtime.entryOf(at, x87Top());
-            if (entry >= 0 && astray)
-            {
-                const forced = interpretRange(at, remaining, true);
-                espAstray += forced;
-                remaining -= forced;
-                ran += forced;
-                jumpedIn = false;
-                if (forced === 0 && eip() === at && !(retried = isMadeAgain()))
-                {
-                    break;
-                }
-                continue;
-            }
-            if (entry >= 0)
-            {
-                // With `timings`: what the tier ran in place of the run's misses,
-                // shared among the starts it noted (`interpretedAt`).
-                const tierWatched = timings && tierInstalled && wasmTier !== null;
-                const tierBefore = tierWatched ? wasmTier?.entered() ?? 0 : 0;
-                const startsBefore = tierWatched ? wasmTier?.startIndex() ?? 0 : 0;
-                const exit = runner.run(entry, remaining);
-                if (tierWatched)
-                {
-                    const inTier = ((wasmTier?.entered() ?? 0) - tierBefore) >>> 0;
-                    tiered += inTier;
-                    const noted = Math.min(256,
-                        ((wasmTier?.startIndex() ?? 0) - startsBefore) >>> 0);
-                    const share = noted > 0 ? Math.round(inTier / noted) : 0;
-                    for (let i = share > 0 ? 1 : noted + 1; i <= noted; i++)
-                    {
-                        runtime.interpretedAt?.(starts[(startsBefore + noted - i) & 255], share);
-                    }
-                }
-                jumpedIn = exit.kind === 'untranslated';
-                remaining -= exit.retired;
-                ran += exit.retired;
-                if (exit.kind === 'interpreted' && wasmTier !== null)
-                {
-                    // A miss ran the wasm tier in place, which stopped short of
-                    // an entry: what it stopped for, answered as for a run of it
-                    // here (`interpretWasm`); an instruction it leaves, the budget
-                    // or an entry at another top go round the loop.
-                    const code = exit.vector;
-                    if (code === WasmExit.HALT)
-                    {
-                        halted = true;
-                        break;
-                    }
-                    if (code === WasmExit.FAULT)
-                    {
-                        raiseFault(wasmTier.exitValue(), wasmTier.fault());
-                        remaining--;
-                        retried = true;
-                        continue;
-                    }
-                    if (code === WasmExit.HOT && stillHot(eip()))
-                    {
-                        runtime.noteHot(eip(), x87Top(), wasmTier.exitValue());
-                        if (corkConfig?.feed === 'slice')
-                        {
-                            feedDue = true;
-                        }
-                        else
-                        {
-                            notedSinceFeed = true;
-                        }
-                    }
-                    else if (code === WasmExit.CODE_WRITE)
-                    {
-                        invalidate(wasmTier.exitValue(), wasmTier.exitSize(), true);
-                    }
-                    else if (code === WasmExit.TRAP)
-                    {
-                        raiseTrap(wasmTier.exitValue());
-                    }
-                    if (notedSinceFeed && feedLate())
-                    {
-                        translateDue = true;
-                    }
-                }
-                if (exit.kind === 'halt')
-                {
-                    halted = true;
-                    break;
-                }
-                if (exit.kind === 'fault')
-                {
-                    ran += takeTranslatedFault(exit.vector);
-                    remaining--;
-                    retried = true;
-                    continue;
-                }
-                if (exit.kind === 'trap')
-                {
-                    // A port write the region could not answer itself (x87
-                    // held in its locals, or no trap import): it left past the
-                    // write, and the handler runs here with the value it wrote.
-                    raiseTrap(reg32[0]);
-                    continue;
-                }
-                if (exit.kind === 'budget')
-                {
-                    if (remaining > 0 && interrupted())
-                    {
-                        // Left at a back edge for the word, not the budget:
-                        // answered above, and the slice goes on.
-                        continue;
-                    }
-                    break;
-                }
-                if (exit.retired === 0 && eip() === at)
-                {
-                    // The region at this (address, top) ran nothing -- it is
-                    // compiled for another top, or leaves at its own entry.
-                    // Force one interpreted instruction so the turn moves
-                    // rather than spinning on the same entry. The registers
-                    // are read before it, as the region found them.
-                    forcedRegisters.set(reg32);
-                    // On to the next entry: such a leave comes a thousand times a second.
-                    const forced = interpretRange(at, remaining, true);
-                    runtime.forcedStep(at, x87Top(), exit.kind, readForcedRegisters,
-                        exit.vector);
-                    if (exit.kind === 'untranslated' && exit.vector === LEFT_HELD
-                        && (runtime.pastRun?.() || runSeen === RUN_AWAY))
-                    {
-                        // Its window of accesses lies on such a page, or on code just written.
-                        noteStray(at);
-                    }
-                    if (translateFirst)
-                    {
-                        runtime.refusedFirst(at, forced, `its region left there: ${exit.kind}`);
-                    }
-                    remaining -= forced;
-                    ran += forced;
-                    // A page it met is here now (`madeAgain`): a turn ended at each had a
-                    // thread whose memory is out run eight instructions a turn.
-                    if (forced === 0 && eip() === at && !(retried = isMadeAgain()))
-                    {
-                        break;
-                    }
-                }
-                continue;
-            }
-            if (translateFirst && !exact)
-            {
-                if (runtime.translateAt(at, x87Top()) >= 0)
-                {
-                    continue;
-                }
-                const refused = interpretRange(at, 1, true);
-                runtime.refusedFirst(at, refused);
-                interpreted += refused;
-                remaining -= refused;
-                ran += refused;
-                jumpedIn = false;
-                if (refused === 0 && eip() === at || sliceOver())
-                {
-                    break;
-                }
-                continue;
-            }
-            const interpretAt = clock();
-            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), exact,
-                jumpedIn);
-            interpretMs += clock() - interpretAt;
-            interpreted += stepped;
-            runtime.interpretedAt?.(at, stepped);
-            jumpedIn = false;
-            remaining -= stepped;
-            ran += stepped;
-            // A slice stopped (an access waiting for its frame) is not forced on.
-            if (stepped === 0 && eip() === at && !stopped)
-            {
-                // A budget of zero, or a first instruction that retired
-                // nothing: forced on rather than spun on.
-                const forced = interpretRange(at, remaining, true);
-                runtime.forcedStep(at, x87Top(), 'interpreter retired nothing');
-                remaining -= forced;
-                ran += forced;
-                if (forced === 0 && eip() === at && !isMadeAgain())
-                {
-                    break;
-                }
-            }
-            if (sliceOver())
+            if (stepwise || watched !== null || translateDue || broughtLate || retried
+                ? roundHere(one, exact) : roundsThere(one))
             {
                 break;
             }
         }
-        sliceWork += runtime.work() - workSeen >>> 0;
+        sliceWork += runtime.work() - one.work >>> 0;
         fold();
         const slice = recent[slices++ % RECENT];
         slice.at = sliceCells[depth + 1];
         slice.end = eip();
-        slice.retired = ran;
+        slice.retired = one.ran;
         slice.traps = trapCrossings - trapsBefore;
         slice.halted = halted;
         // Only a slow slice needs a description.
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings && clock() - sliceAt >= STALL_MS)
         {
-            runtime.noteStall?.(`slice i${interpreted}/${Math.round(interpretMs)}ms`
-                + ` f${Math.round(formMs)}ms t${ran - interpreted} h${trapCrossings - trapsBefore}`,
+            runtime.noteStall?.(`slice i${one.interpreted}/${Math.round(one.interpretMs)}ms`
+                + ` f${Math.round(one.formMs)}ms t${one.ran - one.interpreted}`
+                + ` h${trapCrossings - trapsBefore}`,
             sliceAt, STALL_MS);
         }
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings)
         {
-            runtime.noteSlice?.(sliceAt, clock(), interpreted + tiered, ran,
+            runtime.noteSlice?.(sliceAt, clock(), one.interpreted + one.tiered, one.ran,
                 sliceCells[depth + 1]);
         }
         if (paced)
@@ -5241,13 +5431,13 @@ export function createCorkHost(config){
             readHost();
             sliceTook[0] = HOST_MS[0] - sliceCells[depth + PACED_AT];
             sliceTook[1] = hostTime[CALLS_MS] - sliceCells[depth + HOST_BEFORE];
-            runtime.notePace?.(sliceTook, ran, interpreted
+            runtime.notePace?.(sliceTook, one.ran, one.interpreted
                 + ((wasmTier?.entered() ?? 0) - tierAt >>> 0), trapCrossings - trapsBefore,
             inCall);
             inCall && hostBegins();
         }
-        totals[HOT] += ran;
-        return ran;
+        totals[HOT] += one.ran;
+        return one.ran;
     };
 
     /** Takes the exact-quadword marks (`x87Exact`) off registers the host wrote. @param {number} mask */
@@ -5477,6 +5667,11 @@ export function createCorkHost(config){
                 // How its frames lie to their homes there, and when and why its code left it.
                 ...spaceRun === null ? {} : { runHomes: homesNow(), runLeft },
                 translationMemory: translationMemory(),
+                // cold: for a report
+                rounds: { ...roundsMade, asked: { ...roundsAsked } },
+                // cold: for a report
+                codeRoom: { room: runtime.codeRoom?.(), used: compiledBytes.used(),
+                    wanted: compiledBytes.wanted(), heldBack: hotStarts.heldBack() },
             };
         },
 
@@ -5510,9 +5705,11 @@ export function createCorkHost(config){
             {
                 translationCharge.give(bytes);
             }
+            compiledBytes.end();
         },
         stop(){
             stopped = true;
+            attend();
             // Where the others interrupt this one, the stop takes the same
             // road: the slice ends at its next back edge, not at its next
             // region's end.
@@ -5708,6 +5905,7 @@ export function createCorkHost(config){
         },
         halt(){
             halted = true;
+            attend();
         },
         halted: ()=>halted,
         haltedFlag: ()=>(halted ? 1 : 0),

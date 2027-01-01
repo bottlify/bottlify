@@ -9,10 +9,10 @@
    "engine": {
     "sites": {
      "(no JS caller)": 1.02,
-     "enterRegion modules/cork/src/emit/module.js": 0.405,
      "look modules/core/src/process/run-waits.js": 0.617,
      "lookAsync cellar/src/bell.js": 0.582,
      "nextTurn cellar/src/bell.js": 1.09,
+     "rounds modules/cork/src/runtime/runtime.js": 0.405,
      "run modules/core/src/process/controller.js": 0.865,
      "sleptAsync cellar/src/bell.js": 0.426
     },
@@ -105,7 +105,10 @@
     },
     "numbers": 1140,
     "waits": 1.31,
-    "numbersWaits": 1.46
+    "numbersWaits": 1.46,
+    "sometimes": {
+     "rounds modules/cork/src/runtime/runtime.js": 85.4
+    }
    },
    "translator": {
     "sites": {},
@@ -359,12 +362,12 @@
     },
     "sometimes": {
      "compact cellar/src/keeper.js": 3.71,
-     "enterRegion modules/cork/src/emit/module.js": 67,
      "expand16 modules/core/src/layers/graphics/gdi/surface.js": 3.96,
      "js-to-wasm:iii:i wasm": 26.8,
      "keep modules/core/src/process/given-pages.js": 3.71,
      "longNow cellar/src/pages.js": 7.88,
      "mapped modules/core/src/layers/win32/gdi32/functions.js": 9.08,
+     "rounds modules/cork/src/runtime/runtime.js": 67,
      "spaceAt cellar/src/pages.js": 3.07,
      "standing modules/core/src/layers/win32/gdi32/drawing.js": 3.29
     },
@@ -386,27 +389,18 @@
     "sites": {
      "(no JS caller)": 214,
      "answered modules/core/src/layers/bridge/internal/callback.js": 133,
-     "bindUnit modules/core/src/layers/graphics/opengl/context-textures.js": 7.8,
      "called modules/core/src/layers/graphics/remote/channel.js": 201,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 89.1,
-     "enterRegion modules/cork/src/emit/module.js": 6.69,
      "lookAsync cellar/src/bell.js": 155,
      "nextTurn cellar/src/bell.js": 88.5,
+     "rounds modules/cork/src/runtime/runtime.js": 6.69,
      "run modules/core/src/process/controller.js": 427,
      "settleLater modules/core/src/layers/bridge/module.js": 88,
      "sleptAsync cellar/src/bell.js": 93.1
     },
     "sometimes": {
      "answerOf modules/core/src/layers/graphics/remote/replay.js": 2.67,
-     "bits modules/core/src/layers/cpu/module.js": 2.92,
-     "clear modules/core/src/layers/graphics/internal/number-list.js": 17.6,
-     "drain modules/core/src/layers/graphics/opengl/exports.js": 2.92,
-     "drainFor modules/core/src/layers/graphics/opengl/exports.js": 3.04,
-     "make modules/core/src/layers/graphics/opengl/commands.js": 10.7,
-     "recordedAs modules/core/src/layers/graphics/remote/replay.js": 3.47,
-     "soon modules/core/src/layers/graphics/remote/channel.js": 6.07,
-     "takeBound modules/core/src/layers/graphics/opengl/context.js": 2.9,
-     "told modules/core/src/layers/graphics/opengl/exports.js": 2.95
+     "make modules/core/src/layers/graphics/opengl/commands.js": 10.7
     },
     "numbers": 591,
     "waits": 0.759,
@@ -414,7 +408,6 @@
    },
    "graphics": {
     "sites": {
-     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 11.9,
      "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 7.06,
      "(no JS caller)": 397,
      "forget modules/core/src/layers/graphics/internal/spill.js": 3.25,
@@ -422,7 +415,24 @@
      "sleptAsync cellar/src/bell.js": 128,
      "woken cellar/src/bell.js": 8.1
     },
-    "numbers": 186
+    "numbers": 186,
+    "debts": {
+     "issue modules/core/src/layers/graphics/opengl-core/live/device.mjs": {
+      "bytes": 120,
+      "was": 0,
+      "owner": "OpenGL in Rust: goes as its queue is played there"
+     },
+     "context.<computed> modules/core/src/layers/graphics/opengl-core/live/bridge.mjs": {
+      "bytes": 80,
+      "was": 0,
+      "owner": "OpenGL in Rust: goes as its queue is played there"
+     },
+     "namedMark cellar/src/pages.js": {
+      "bytes": 207,
+      "was": 0,
+      "owner": "OpenGL in Rust: a store that grows and shrinks each frame takes its copy anew"
+     }
+    }
    },
    "translator": {
     "sites": {
@@ -438,9 +448,9 @@
      "answered modules/core/src/layers/bridge/internal/callback.js": 263,
      "called modules/core/src/layers/graphics/remote/channel.js": 268,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 122,
-     "enterRegion modules/cork/src/emit/module.js": 2.5,
      "lookAsync cellar/src/bell.js": 247,
      "nextTurn cellar/src/bell.js": 31.8,
+     "rounds modules/cork/src/runtime/runtime.js": 2.5,
      "run modules/core/src/process/controller.js": 519,
      "settleLater modules/core/src/layers/bridge/module.js": 115,
      "settledLater modules/core/src/layers/graphics/seam/shadow.js": 121,
@@ -449,6 +459,13 @@
     },
     "sometimes": {
      "longNow cellar/src/pages.js": 0.815
+    },
+    "debts": {
+     "recordOf modules/core/src/layers/memory/internal/page-holds.js": {
+      "bytes": 56,
+      "was": 0,
+      "owner": "the ring for Direct3D 9 (roadmap/one-ring-d3d9.md): the core reads the program's memory itself"
+     }
     },
     "numbers": 357,
     "waits": 0.993,
@@ -460,8 +477,19 @@
      "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1.99,
      "(no JS caller)": 275,
      "lookAsync cellar/src/bell.js": 4.64,
-     "present modules/core/src/layers/graphics/d3d8/render.js": 121,
      "sleptAsync cellar/src/bell.js": 3.53
+    },
+    "debts": {
+     "putBytes modules/core/src/system/byte-source.js": {
+      "bytes": 230,
+      "was": 0,
+      "owner": "the ring for Direct3D 9 (roadmap/one-ring-d3d9.md): the core reads the program's memory itself"
+     },
+     "lock modules/core/src/layers/graphics/d3d9-core/adapter.mjs": {
+      "bytes": 120,
+      "was": 0,
+      "owner": "the ring for Direct3D 9 (roadmap/one-ring-d3d9.md): the core reads the program's memory itself"
+     }
     },
     "numbers": 227
    },
@@ -494,16 +522,18 @@
    },
    "graphics": {
     "sites": {
-     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 3.3,
      "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.07,
      "(no JS caller)": 142,
      "lookAsync cellar/src/bell.js": 15.1,
-     "present modules/core/src/layers/graphics/d3d8/render.js": 126,
      "sleptAsync cellar/src/bell.js": 10.6,
      "woken cellar/src/bell.js": 3.24
     },
-    "sometimes": {
-     "foursOf cellar/src/same-memory.js": 0.816
+    "debts": {
+     "putBytes modules/core/src/system/byte-source.js": {
+      "bytes": 117,
+      "was": 0,
+      "owner": "the ring for Direct3D 9 (roadmap/one-ring-d3d9.md): the core reads the program's memory itself"
+     }
     },
     "numbers": 163
    },
@@ -517,28 +547,22 @@
     "sites": {
      "(no JS caller)": 206,
      "answered modules/core/src/layers/bridge/internal/callback.js": 133,
-     "bindUnit modules/core/src/layers/graphics/opengl/context-textures.js": 16.1,
      "call modules/core/src/layers/graphics/remote/replay.js": 9.81,
      "called modules/core/src/layers/graphics/remote/channel.js": 202,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 102,
-     "enterRegion modules/cork/src/emit/module.js": 9.08,
      "lookAsync cellar/src/bell.js": 134,
      "make modules/core/src/layers/graphics/opengl/commands.js": 2.85,
      "nextTurn cellar/src/bell.js": 82.9,
+     "rounds modules/cork/src/runtime/runtime.js": 9.08,
      "run modules/core/src/process/controller.js": 407,
      "settleLater modules/core/src/layers/bridge/module.js": 105,
      "sleptAsync cellar/src/bell.js": 87,
-     "takeBound modules/core/src/layers/graphics/opengl/context.js": 2.76
+     "takeBound modules/core/src/layers/graphics/opengl/context.js": 2.76,
+     "enterRegion modules/cork/src/emit/module.js": 1.41
     },
     "sometimes": {
      "answerOf modules/core/src/layers/graphics/remote/replay.js": 4.72,
-     "called modules/core/src/layers/graphics/remote/replay.js": 4.47,
-     "claim modules/core/src/layers/memory/internal/page-holds.js": 2.85,
-     "clear modules/core/src/layers/graphics/internal/number-list.js": 2.64,
-     "drain modules/core/src/layers/graphics/opengl/exports.js": 3.03,
-     "get modules/core/src/layers/graphics/remote/replay.js": 17.5,
-     "get modules/core/src/system/slot-rows.js": 3.01,
-     "listOf modules/core/src/layers/graphics/remote/replay.js": 5.71
+     "get modules/core/src/system/slot-rows.js": 3.01
     },
     "numbers": 1090,
     "waits": 0.735,
@@ -546,7 +570,6 @@
    },
    "graphics": {
     "sites": {
-     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 12.9,
      "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 8.29,
      "(no JS caller)": 368,
      "forget modules/core/src/layers/graphics/internal/spill.js": 3.12,
@@ -554,10 +577,24 @@
      "sleptAsync cellar/src/bell.js": 146,
      "woken cellar/src/bell.js": 14.1
     },
-    "sometimes": {
-     "put modules/core/src/layers/graphics/internal/part.js": 3.51
-    },
-    "numbers": 230
+    "numbers": 230,
+    "debts": {
+     "issue modules/core/src/layers/graphics/opengl-core/live/device.mjs": {
+      "bytes": 120,
+      "was": 0,
+      "owner": "OpenGL in Rust: goes as its queue is played there"
+     },
+     "context.<computed> modules/core/src/layers/graphics/opengl-core/live/bridge.mjs": {
+      "bytes": 80,
+      "was": 0,
+      "owner": "OpenGL in Rust: goes as its queue is played there"
+     },
+     "namedMark cellar/src/pages.js": {
+      "bytes": 207,
+      "was": 0,
+      "owner": "OpenGL in Rust: a store that grows and shrinks each frame takes its copy anew"
+     }
+    }
    },
    "translator": {
     "sites": {},
@@ -571,7 +608,6 @@
      "answered modules/core/src/layers/bridge/internal/callback.js": 104,
      "called modules/core/src/layers/graphics/remote/channel.js": 196,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 78.8,
-     "enterRegion modules/cork/src/emit/module.js": 11.2,
      "fault modules/cork/src/interp-wasm.js": 27.7,
      "figures cellar/src/pages.js": 3.52,
      "frameOf modules/core/src/layers/cpu/internal/cork-host.js": 20.4,
@@ -582,8 +618,9 @@
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 3.96,
      "nextTurn cellar/src/bell.js": 90.2,
      "recordOf modules/core/src/layers/memory/internal/page-holds.js": 26.7,
+     "rounds modules/cork/src/runtime/runtime.js": 11.2,
      "run modules/core/src/process/controller.js": 425,
-     "sayInTurn cellar/src/bell.js": 74.7,
+     "sayInTurn cellar/src/bell.js": 3.52,
      "settleLater modules/core/src/layers/bridge/module.js": 95,
      "sleepIn cellar/src/bell.js": 3.89,
      "sleptAsync cellar/src/bell.js": 91.6,
@@ -594,10 +631,9 @@
     "sometimes": {
      "compact cellar/src/keeper.js": 3.75,
      "room modules/core/src/layers/graphics/remote/wire.js": 20.5,
-     "typed modules/core/src/layers/graphics/remote/wire.js": 3.65,
-     "watchWrites modules/core/src/layers/graphics/module.js": 7.9
+     "typed modules/core/src/layers/graphics/remote/wire.js": 3.65
     },
-    "numbers": 437,
+    "numbers": 739,
     "waits": 0.663,
     "numbersWaits": 0.698
    },
@@ -611,13 +647,19 @@
      "letGoOfKept modules/core/src/layers/graphics/opengl/gpu.js": 3.71,
      "lookAsync cellar/src/bell.js": 214,
      "sleptAsync cellar/src/bell.js": 125,
-     "unlock modules/core/src/layers/graphics/webgpu/internal/buffers.js": 58.6,
      "woken cellar/src/bell.js": 5.33
     },
     "sometimes": {
      "mark cellar/src/stamps.js": 3.77
     },
-    "numbers": 187
+    "numbers": 187,
+    "debts": {
+     "context.<computed> modules/core/src/layers/graphics/opengl-core/live/bridge.mjs": {
+      "bytes": 80,
+      "was": 0,
+      "owner": "OpenGL in Rust: goes as its queue is played there"
+     }
+    }
    },
    "translator": {
     "sites": {},
@@ -629,53 +671,28 @@
     "sites": {
      "(no JS caller)": 289,
      "answered modules/core/src/layers/bridge/internal/callback.js": 101,
-     "bindUnit modules/core/src/layers/graphics/opengl/context-textures.js": 41.1,
-     "call modules/core/src/layers/graphics/remote/replay.js": 6.66,
      "called modules/core/src/layers/graphics/remote/channel.js": 199,
-     "claim modules/core/src/layers/memory/internal/page-holds.js": 60,
-     "contiguousPhysical modules/core/src/layers/cpu/internal/cork-host.js": 4960,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 77.5,
-     "enterRegion modules/cork/src/emit/module.js": 30.2,
-     "fault modules/cork/src/interp-wasm.js": 28.8,
      "leave modules/core/src/layers/cpu/internal/cork-host.js": 13.5,
      "lookAsync cellar/src/bell.js": 189,
      "make modules/core/src/layers/graphics/remote/replay.js": 6.64,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 7.75,
-     "nextTurn cellar/src/bell.js": 143,
-     "now modules/core/src/layers/graphics/remote/channel.js": 16.9,
-     "recordOf modules/core/src/layers/memory/internal/page-holds.js": 39.8,
+     "nextTurn cellar/src/bell.js": 26.8,
+     "rounds modules/cork/src/runtime/runtime.js": 30.2,
      "run modules/core/src/process/controller.js": 437,
      "settleLater modules/core/src/layers/bridge/module.js": 102,
      "sleptAsync cellar/src/bell.js": 102,
-     "soon modules/core/src/layers/graphics/remote/channel.js": 96.9,
      "unwrapInto modules/core/src/layers/graphics/remote/replay.js": 14.7,
-     "wakeAsleep cellar/src/bell.js": 29.2
+     "wakeAsleep cellar/src/bell.js": 29.2,
+     "enterRegion modules/cork/src/emit/module.js": 1.17
     },
     "sometimes": {
-     "called modules/core/src/layers/graphics/remote/replay.js": 10.9,
      "clear modules/core/src/layers/graphics/internal/number-list.js": 5.58,
-     "commands modules/core/src/layers/graphics/opengl/context.js": 13.7,
-     "drainFor modules/core/src/layers/graphics/opengl/exports.js": 5.65,
-     "get byteLength modules/core/src/system/byte-source.js": 13.7,
-     "get modules/core/src/layers/graphics/remote/replay.js": 6.01,
      "get modules/core/src/system/slot-rows.js": 7.03,
-     "has modules/core/src/system/small.js": 7.67,
-     "inPrimitive modules/core/src/layers/graphics/opengl/context.js": 25,
      "isDeviceObject modules/core/src/layers/graphics/remote/replay.js": 11.5,
-     "keep modules/core/src/layers/graphics/opengl/kept-ranges.js": 5.9,
-     "leave modules/core/src/layers/graphics/internal/span-words.js": 26.2,
-     "lent modules/core/src/layers/graphics/remote/channel.js": 13.2,
-     "listOf modules/core/src/layers/graphics/remote/replay.js": 39.7,
-     "lookForDone cellar/src/lending.js": 5.95,
      "make modules/core/src/layers/graphics/opengl/commands.js": 6.7,
-     "push modules/core/src/layers/graphics/internal/number-list.js": 5.9,
-     "read modules/core/src/system/slot-rows.js": 6.2,
      "setTexCoord modules/core/src/layers/graphics/opengl/context-textures.js": 5.75,
-     "takeBound modules/core/src/layers/graphics/opengl/context.js": 22.4,
-     "takeError modules/core/src/layers/graphics/opengl/context.js": 4.13,
-     "unindex cellar/src/lending.js": 15.3,
-     "visit modules/core/src/layers/graphics/remote/replay.js": 8.32,
-     "wholeAddress modules/core/src/system/address.js": 5.42
+     "takeBound modules/core/src/layers/graphics/opengl/context.js": 22.4
     },
     "numbers": 859,
     "waits": 0.665,
@@ -683,22 +700,29 @@
    },
    "graphics": {
     "sites": {
-     "(no JS caller)": 1540,
+     "(no JS caller)": 189,
      "answered modules/core/src/layers/graphics/webgpu/internal/uploads.js": 268,
-     "hold modules/core/src/layers/cache/scratch.js": 7770,
-     "lookAsync cellar/src/bell.js": 501,
-     "markDirty modules/core/src/layers/graphics/opengl/objects.js": 2730,
+     "lookAsync cellar/src/bell.js": 16.5,
      "settle modules/core/src/layers/graphics/webgpu/internal/uploads.js": 303,
-     "sleptAsync cellar/src/bell.js": 274,
-     "texSubImage modules/core/src/layers/graphics/opengl/context-textures.js": 2750,
-     "window modules/core/src/layers/graphics/remote/in-place.js": 4990,
-     "woken cellar/src/bell.js": 12.3,
-     "writeSubImage modules/core/src/layers/graphics/opengl/context-textures.js": 1780
+     "sleptAsync cellar/src/bell.js": 10.9,
+     "woken cellar/src/bell.js": 2.1
     },
     "sometimes": {
      "repackRows modules/core/src/layers/graphics/webgpu/internal/textures.js": 21.4
     },
-    "numbers": 215
+    "numbers": 215,
+    "debts": {
+     "context.<computed> modules/core/src/layers/graphics/opengl-core/live/bridge.mjs": {
+      "bytes": 80,
+      "was": 0,
+      "owner": "OpenGL in Rust: goes as its queue is played there"
+     },
+     "writeTexture modules/core/src/layers/graphics/opengl-core/live/device.mjs": {
+      "bytes": 132,
+      "was": 0,
+      "owner": "OpenGL in Rust: goes as its queue is played there"
+     }
+    }
    },
    "translator": {
     "sites": {
@@ -802,7 +826,6 @@
      "commandWord modules/core/src/layers/graphics/d3d8/commands.js": 3.27,
      "copySwapChainDesc modules/core/src/layers/graphics/d3d10/dxgi.js": 501,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 107,
-     "enterRegion modules/cork/src/emit/module.js": 17.3,
      "fault modules/cork/src/interp-wasm.js": 4.42,
      "finishBatch modules/cork/src/runtime/publish.js": 1.12,
      "giveCallees modules/cork/src/runtime/relink.js": 1.89,
@@ -816,6 +839,7 @@
      "readBy modules/core/src/layers/memory/internal/page-holds.js": 3.8,
      "recordOf modules/core/src/layers/memory/internal/page-holds.js": 1.66,
      "reformStep modules/cork/src/runtime/relink.js": 9.17,
+     "rounds modules/cork/src/runtime/runtime.js": 17.3,
      "run modules/core/src/process/controller.js": 452,
      "settleLater modules/core/src/layers/bridge/module.js": 101,
      "shown modules/core/src/layers/graphics/seam/d3d10.js": 72.6,
@@ -964,7 +988,6 @@
      "emit modules/core/src/events.js": 3.03,
      "emit modules/core/src/layers/input/router.js": 6.67,
      "encodeSingleByteInto modules/core/src/layers/win32/kernel32/locale.js": 0.899,
-     "enterRegion modules/cork/src/emit/module.js": 0.0799,
      "expandRow modules/core/src/layers/graphics/webgpu/internal/presenter.js": 1.33,
      "exportOf modules/core/src/process/layer-config.js": 1.45,
      "exportOf modules/core/src/process/library-loader.js": 4.45,
@@ -1003,6 +1026,7 @@
      "rehit modules/core/src/layers/win32/user32/windows.js": 5.32,
      "release modules/core/src/layers/graphics/gdi/context.js": 3.71,
      "release modules/core/src/layers/win32/gdi32/functions.js": 1.49,
+     "rounds modules/cork/src/runtime/runtime.js": 0.0799,
      "run modules/core/src/process/controller.js": 40.3,
      "screenSize modules/core/src/layers/win32/module.js": 1.41,
      "send modules/core/src/layers/win32/user32/windows.js": 14.1,

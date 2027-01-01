@@ -129,12 +129,15 @@ const SHAPE = {
     looseStacks: 'boolean',
     translators: 'number',
     cacheBytes: 'number',
+    codeRoom: 'number',
     coldMs: 'number',
     charge: ['null|object', {
         take: 'function',
         overdraw: 'function',
         give: 'function',
     }],
+    mapIn: 'function|null',
+    codeCount: 'null|object',
     sharedCharge: ['null|object', {
         take: 'function',
         give: 'function',

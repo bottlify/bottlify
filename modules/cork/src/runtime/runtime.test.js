@@ -48,7 +48,8 @@ function machine(config = {}, ramSize = 4 << 20, imports = {}, stateAt = undefin
     view().setUint8(layout.x87Empty, 0xff);
     view().setUint16(layout.x87Control, 0x37f, true);
     const runtime = createCorkRuntime({
-        memory, layout, config,
+        // A test's program is over before a region's one forming again for its calls.
+        memory, layout, config: { reformWait: 0, ...config },
         read: address=>bytes()[layout.ramBase + address],
         imports: { trap: ()=>0, rdtsc: ()=>0, ...imports },
         // A page's rewrites all at one moment: what makes it volatile is how
@@ -4502,7 +4503,23 @@ async function threeSites(reformWait, blocks = 0, config = {}){
             await m.runtime.translatePending();
         }
     };
-    return { m, reading, callee, sites: [from, from + 2, from + 4],
+    // mov ecx, n; L: dec ecx; jnz L; hlt: what a program retires meanwhile.
+    const LOOP = CODE + 0x3000;
+    const retire = async(/** @type {number} */ count)=>{
+        m.write(LOOP, [0xb9, ...le32(count / 2), 0x49, 0x75, 0xfd, 0xf4]);
+        m.runtime.codeWritten(LOOP, 9);
+        m.runtime.noteHot(LOOP);
+        for (let i = 0; i < 8 && m.runtime.entryOf(LOOP) < 0; i++)
+        {
+            await m.runtime.translatePending();
+        }
+        m.runtime.run(m.runtime.entryOf(LOOP), 1e9);
+        for (let i = 0; i < 6; i++)
+        {
+            await m.runtime.translatePending();
+        }
+    };
+    return { m, reading, retire, callee, sites: [from, from + 2, from + 4],
         prediction: ()=>/** @type {any} */ (m.runtime.diagnostics()) };
 }
 
@@ -4556,17 +4573,20 @@ test('a large region is formed again for a callee, never only for a call to be q
     for (const [maxRegionBlocks, blocks, reforms] of [[128, 2, 1], [128, 8, 1], [128, 24, 0],
         [16, 1, 1], [16, 8, 0]])
     {
-        const { m, reading, callee, sites: [a, b], prediction } = await threeSites(1, blocks,
-            { maxRegionBlocks });
+        const { m, reading, retire, callee, sites: [a, b], prediction } = await threeSites(1,
+            blocks, { maxRegionBlocks });
         // Too large to be formed in: tried once, then its call has nothing to gain.
         const large = CODE + 0x4000;
         m.write(large, [...new Array(3000).fill(0x42), 0xc3]);
         await reading(b, large);
+        await retire(1000);
         assert.equal(prediction().prediction.notFormed, 1);
         await reading(b, large);
+        await retire(1000);
         assert.equal(prediction().reforms, reforms, `${blocks} blocks of ${maxRegionBlocks}`);
         await reading(a, callee(0));
         await reading(a, callee(0));
+        await retire(1000);
         const { quiet } = prediction().prediction;
         assert.deepEqual([prediction().reforms > reforms || reforms === 1, quiet], [true, 1],
             'and quiet with the next');
@@ -4574,47 +4594,28 @@ test('a large region is formed again for a callee, never only for a call to be q
     }
 });
 
-test('a region formed again for its calls waits longer each time, and takes all due by then',
+test('a region is formed again for its calls once, for all due by then, and never more',
     async()=>{
         if (!probeFeatures().tailCalls)
         {
             return;
         }
         const WAIT = 100_000;
-        const { m, reading, callee, sites: [a, b, c], prediction } = await threeSites(WAIT);
-        // mov ecx, n; L: dec ecx; jnz L; hlt: what a program retires meanwhile.
-        const LOOP = CODE + 0x3000;
-        const retire = async(/** @type {number} */ count)=>{
-            m.write(LOOP, [0xb9, ...le32(count / 2), 0x49, 0x75, 0xfd, 0xf4]);
-            m.runtime.codeWritten(LOOP, 9);
-            m.runtime.noteHot(LOOP);
-            for (let i = 0; i < 8 && m.runtime.entryOf(LOOP) < 0; i++)
-            {
-                await m.runtime.translatePending();
-            }
-            m.runtime.run(m.runtime.entryOf(LOOP), 1e9);
-            for (let i = 0; i < 6; i++)
-            {
-                await m.runtime.translatePending();
-            }
-        };
+        const { m, reading, retire, callee, sites: [a, b, c], prediction } = await threeSites(WAIT);
         await reading(a, callee(0));
-        assert.equal(prediction().reforms, 1, 'the first at once');
         await reading(b, callee(2));
         await reading(c, callee(4));
         await reading(a, callee(1));
-        assert.equal(prediction().reforms, 1, 'the others wait');
+        assert.equal(prediction().reforms, 0, 'all wait');
         await retire(WAIT + 1000);
-        assert.equal(prediction().reforms, 2, 'then once for all three');
+        assert.equal(prediction().reforms, 1, 'then once for all three');
         const formed = ()=>prediction().prediction.formed.flatMap(
             (/** @type {{ callees: number[] }} */ one)=>one.callees).length;
         assert.equal(formed(), 4);
         await reading(b, callee(3));
-        await retire(WAIT + 1000);
-        assert.equal(prediction().reforms, 2, 'four times as long now');
-        await retire(3 * WAIT);
-        assert.equal(prediction().reforms, 3);
-        assert.equal(formed(), 5);
+        await retire(20 * WAIT);
+        assert.equal(prediction().reforms, 1, 'what comes later is called as it is');
+        assert.equal(formed(), 4);
         // It runs as it did.
         for (const [reg, k] of [[3, 0], [6, 2], [7, 4]])
         {

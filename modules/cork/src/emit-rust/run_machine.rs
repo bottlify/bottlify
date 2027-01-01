@@ -668,7 +668,7 @@ impl Lazy {
 }
 
 /// The host's word for a place: a pointer, 8 bytes of a memory64.
-type Place = usize;
+pub type Place = usize;
 
 #[no_mangle]
 pub unsafe extern "C" fn configure(ram: Place, page_flags: Place, code_ranges: Place, hash: Place,

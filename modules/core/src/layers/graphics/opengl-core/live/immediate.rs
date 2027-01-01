@@ -25,7 +25,7 @@ fn stride(s: &State) -> u32 {
 }
 pub(super) const NAME: u32 = u32::MAX;
 
-pub(super) fn begin(s: &mut State, mode: u32) -> bool {
+pub(super) unsafe fn begin(s: &mut State, mode: u32) -> bool {
     if s[ACTIVE] != 0 {
         return fail(s, 0x502);
     }
@@ -39,7 +39,8 @@ pub(super) fn begin(s: &mut State, mode: u32) -> bool {
 
 // Unlike glBegin, a draw from arrays can have adjacency. Its ordered
 // vertices use the same arena, then sequence() selects the visible ones.
-fn open(s: &mut State, mode: u32) {
+unsafe fn open(s: &mut State, mode: u32) {
+    rewind(s);
     let extra = s[FLAGS] & COLOR_SUM != 0 || assembly::secondary(s);
     toggle(s, FLAGS, HAS_SECONDARY, extra);
     s[ACTIVE] = mode + 1;
@@ -51,13 +52,23 @@ pub(super) fn present(s: &mut State) {
     s[END] = 0;
 }
 
+/// Before a draw: past this much, what is drawn goes to the queue and its room is
+/// taken again. A program may draw for ever and show nothing, and the room is the
+/// program's memory. Not within a draw, which reads here what it asks more room for.
+pub(super) unsafe fn rewind(s: &mut State) {
+    const ENOUGH: u32 = 8 << 20;
+    if s[ACTIVE] == 0 && s[END] > ENOUGH {
+        drain(s);
+        emit(45, core::ptr::null(), 1, 1);
+        present(s);
+    }
+}
+
 // START and END are byte offsets, so packed client draws can share the arena.
 pub(super) unsafe fn space(s: &mut State, bytes: u32) -> Option<(u32, u32)> {
     let end = s[END].checked_add(bytes)?;
+    if end > LIMIT { return None; }
     if end > s[CAPACITY] {
-        if end > LIMIT {
-            return None;
-        }
         let cap = (s[CAPACITY] * 2)
             .max(512 * STRIDE)
             .max(end)
@@ -90,6 +101,8 @@ unsafe fn snapshot(s: &mut State, write: impl FnOnce(&mut [u32])) -> bool {
         return true;
     }
     let Some((_, address)) = space(s, stride(s)) else {
+        // One primitive of more than there is room for is drawn without the rest.
+        fail(s, 0x505);
         return false;
     };
     let v = core::slice::from_raw_parts_mut(address as *mut u32, (stride(s) / 4) as usize);

@@ -50,11 +50,18 @@ The order is I1 to I6, then the runtime, then E1, S1 and E2. The runtime goes in
 `wasmRuntime`, off until a game says it is as good; the module is the interpreter's, one instance a thread:
 
 1. A turn: a region entered and what it retired counted (`run_turn.rs`). Done, behind the switch.
-2. The entries (R1): looked for, added, let go, their heat.
+2. The entries (R1): looked for, added, let go, their heat (`entries.rs`, `mapIn`). Done where the program's memory
+   is the run's; JavaScript keeps each row's function, and its own map for a machine without a run, which is the
+   reference (`entries-rust.test.js`).
 3. What is hot (R1): exits by target, what was met, the candidates.
 4. Page flags and stores into code (R2).
 5. A region's record a row (R3), then publishing: asked, judged, entered, three calls a batch.
-6. The loop of a slice, of core's `cork-host.js`: its conditions are words once 1 to 4 are.
+6. The loop of a slice, of core's `cork-host.js`: its conditions are words once 1 to 4 are. Begun: the ordinary
+   rounds are `run_slice.rs` (an entry found, its region entered, its miss gone on from, code without one interpreted
+   up to the next), and what they do not know is one round of the host's own, which is their reference
+   (`every-mode.itest.js`: the same programs, counted to the instruction). In Doom 3's first 110 s, one executor, there
+   were 383 thousand slices, 276 thousand traps and 753 thousand stretches interpreted between two regions, most of
+   them while it loads. Left: exits by target (3), what begins and ends a slice, and a space of two code blocks.
 7. Variants, relinking (R4, R6).
 
 JavaScript calls in; the wasm calls out for what it does now alone: a trap, a port, `cpuid`. A wasm64 build has no

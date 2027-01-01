@@ -29,7 +29,7 @@ import {
 } from './internal/context.js';
 import { floatImages, restoreFloatImages } from './internal/fpu-image.js';
 import {
-    SAMPLE_TABLE, createSampleTable, creditSample, takeDue, topSamples,
+    SAMPLE_TABLE, createSampleTable, creditSample, topSamples,
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
 import { readWaited } from '../../system/waited.js';
@@ -134,15 +134,6 @@ export function accountLosses(config, log){
 
 /** How many openings of executors a report names, the first of the run. */
 const OPENINGS_KEPT = 32;
-
-/**
- * The guest instructions slices that ran their whole budget must have retired
- * ending in one 64-byte bucket before its address is handed to the translator
- * as a start (`creditSample`, `takeDue`). Not cork's `hotThreshold`, which
- * counts the interpreter's visits to a jump target: this counts instructions,
- * so one slice of a quantum is already past it.
- */
-const HOT_SAMPLE_INSTRUCTIONS = 2000;
 
 /**
  * The guest instructions the process's executor may retire without its
@@ -698,14 +689,11 @@ export function createCpuModule(){
             };
             /**
              * Once a frame, or at the end of a slice once the guest has run a
-             * frame's worth with none presented (`FEED_INSTRUCTIONS`): every
-             * bucket the sampler has credited past the threshold becomes a
-             * candidate for the translator, and the pending batch is
-             * instantiated - never inside a slice.
+             * frame's worth with none presented (`FEED_INSTRUCTIONS`): the
+             * pending batch is instantiated - never inside a slice.
              */
             const feedTranslator = ()=>{
-                const cork = state.cork;
-                if (!cork)
+                if (!state.cork)
                 {
                     return;
                 }
@@ -713,16 +701,6 @@ export function createCpuModule(){
                 // What the guest retired, published here as well as once a frame:
                 // a load presents no frame for seconds, and a reader waits on it.
                 frameCounters.set(0, 1, retiredEverywhere(state));
-                // A hot bucket is handed over at the address its last slice
-                // ended on, every time that address is a new one: a bucket
-                // ends its slices at more than one place (a loop's head, the
-                // stub it calls), and the first of them said nothing about
-                // the others. The runtime keeps what it has an entry for,
-                // has queued, or found empty.
-                for (let eip = takeDue(state.samples); eip >= 0; eip = takeDue(state.samples))
-                {
-                    cork.noteHot(eip, state.host.x87Top());
-                }
                 // Always: the translator queues candidates of its own (the
                 // addresses it keeps leaving for) between feeds.
                 state.host.formPending();
@@ -2285,8 +2263,7 @@ export function createCpuModule(){
                     // measured to leave the guest phase's ms/frame unchanged.
                     if (instructions >= maxInstructions)
                     {
-                        creditSample(state.samples, machine.eip(), instructions,
-                            HOT_SAMPLE_INSTRUCTIONS);
+                        creditSample(state.samples, machine.eip(), instructions);
                     }
                     state.sinceFeed += instructions;
                     if (instructions > 0 && (settings.cork.feed === 'slice'
@@ -2896,7 +2873,7 @@ export function createCpuModule(){
                 }
                 finally
                 {
-                    current.cork?.releaseModules?.();
+                    current.host?.release();
                 }
                 // The process's code goes with it: this thread's full collection
                 // is brought forward as for code its translator let go.
@@ -2959,7 +2936,6 @@ export function createCpuModule(){
                 current.worstInterpretedAt = 0;
                 current.lastFault = null;
                 current.samples.buckets.clear();
-                current.samples.first = current.samples.last = null;
                 current.disposed = true;
             }
             current = null;

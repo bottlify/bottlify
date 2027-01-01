@@ -526,37 +526,40 @@ From `window.exe idle 15 s in WebKitGTK 2.52.6, dev c898c71ff, Cellar 70ff01c5, 
 [`run/webkit-functions.mjs`](run/webkit-functions.mjs): `node tools/run/webkit-functions.mjs --pid N --symbols FILE.debug [--dist DIR] [--top 20] [--rows FILE]`
 
 ```
-FTL: 2029 functions, 50.90 MB, of replaced code 1.07; 74084 exits
+FTL: 1851 functions, 56.89 MB, of it machine code 0.61 and beside the functions 9.80; of replaced code 5.27 in 61; 67684 exits
  by heap
-  34.43 MB  1374  7fd1a8001350  48686 exits x 64 variables
-  15.85 MB   607  7fd188001350  24207 exits x 58 variables
-   0.46 MB    40  7fd15c001350  893 exits x 42 variables
-   0.15 MB     8  56364584b450  298 exits x 41 variables
+  38.10 MB  1263  7faf4c001350  44166 exits x 64 variables
+  17.89 MB   547  7faf2c001350  22281 exits x 58 variables
+   0.73 MB    34  7faf10001350  976 exits x 50 variables
+   0.16 MB     7  55e8f92ae570  261 exits x 38 variables
  by part
-  10.01 MB   273  7fd18 src/layers/graphics/opengl  14605 exits x 61 variables
-   5.99 MB   151  7fd1a src/layers/graphics/opengl  7833 exits x 70 variables
-   5.06 MB   238  7fd1a ../../../soon/src  8058 exits x 55 variables
-   3.68 MB   194  7fd1a ../cork/src  5738 exits x 56 variables
-   3.18 MB   170  7fd1a (no file)  4949 exits x 56 variables
+  12.14 MB   266  7faf2 src/layers/graphics/opengl  14795 exits x 62 variables
+   6.16 MB   138  7faf4 src/layers/graphics/opengl  7031 exits x 68 variables
+   5.47 MB   204  7faf4 (no file)  6913 exits x 56 variables
+   4.75 MB   205  7faf4 ../../../cellar-7dcf/src  6140 exits x 52 variables
+   3.84 MB   159  7faf4 ../cork/src  4623 exits x 60 variables
  by function
-   2.03 MB   103  7fd1a (no name)  3140 exits x 57 variables
-   0.93 MB    61  7fd18 (no name)  1520 exits x 53 variables
-   0.82 MB     1  7fd1a dropExact src/layers/cpu/internal/cork-host.js  626 exits x 134 variables
-   0.70 MB     1  7fd1a parkOnFrame src/layers/kernel/internal/threads.js  599 exits x 118 variables
-   0.53 MB     1  7fd18 freedAfter src/layers/graphics/opengl/gpu.js  421 exits x 128 variables
-DFG: 3699 functions, 21.34 MB, of replaced code 2.97
+   5.44 MB   200  7faf4 (no name)  6875 exits x 56 variables
+   1.60 MB     2  7faf4 runSliceInside src/layers/cpu/internal/cork-host.js  1124 exits x 135 variables
+   1.58 MB    75  7faf2 (no name)  2065 exits x 52 variables
+   1.08 MB     2  7faf4 account2 src/layers/kernel/internal/threads.js  858 exits x 117 variables
+   1.06 MB     2  7faf2 record src/layers/graphics/opengl/gpu.js  745 exits x 135 variables
+   0.60 MB     1  7faf2 submit src/layers/graphics/opengl/gpu.js  440 exits x 128 variables
+DFG: 4488 functions, 31.96 MB, of it machine code 3.45 and beside the functions 2.71; of replaced code 8.20 in 924
  by heap
-  15.36 MB  2605  7fd1a8001350
-   4.46 MB   846  7fd188001350
+  20.91 MB  2963  7faf4c001350
+   9.56 MB  1320  7faf2c001350
  by part
-   3.72 MB   551  7fd1a ../../../soon/src
-   2.16 MB   445  7fd1a (no file)
+   4.36 MB   584  7faf4 ../../../cellar-7dcf/src
+   4.26 MB   464  7faf2 src/layers/graphics/opengl
+   2.96 MB   493  7faf4 (no file)
  by function
-   0.98 MB   208  7fd1a (no name)
-   0.34 MB    80  7fd18 (no name)
+   2.52 MB   460  7faf4 (no name)
+   1.43 MB   227  7faf2 (no name)
+   0.53 MB    71  7faf2 (name not found)
 ```
 
-From `Malloc=1 JSC_forceRAMSize=8589934592 node tools/run/webkit.mjs doom3demo --seconds 330 --memory 1024 --args '+map game/demo_mars_city2', asked at 305 s with --top 12, a BOTTLIFY_READABLE=1 build of d334635f4 with Cellar 483f578, WebKitGTK 2.52.6 on a 4-core Linux VM, 2026-12-31; the first rows of each table kept`. A heap is a thread's machine, its first letters beside each row. FTL keeps, for every place where its code may leave for slower code, where each variable of the function is: a function weighs its exits times its variables, by the layout and by 107 bytes an exit besides that `webkit-holds.mjs` gave over 75,617 of them. Held against that tool's own count, another run: 76,042 exits to 75,617, 52 MB to 63. DFG's is the record and what it points at itself, so a floor: 24 MB to 40. `of replaced code` is what a function no longer runs and a collection would take. Machine code is not here (`webkit-holds.mjs`), nor the interpreter's records. Rows without a file are arrow functions with no name and names not found just past their place. The run is an engine with the system's malloc: its size is not to be compared with others. The symbols are of this very build (Ubuntu: ddebs.ubuntu.com, libjavascriptcoregtk-6.0-1-dbgsym).
+From `Malloc=1 node tools/run/webkit.mjs doom3-demo --dist DIR --seconds 200 --memory 512 --args '+map game/demo_mc_underground', asked at 150 s with --top 25, a BOTTLIFY_READABLE=1 build of 99488ebe99 with Cellar 7dcf5c2, WebKitGTK 2.52.6 on a 4-core Linux VM, 2027-01-01; the first rows of each table kept`. A heap is a thread's machine, its first letters beside each row. FTL keeps, for every place where its code may leave for slower code, where each variable of the function is: a function weighs its exits times its variables, by the layout and by 107 bytes an exit besides that `webkit-holds.mjs` gave over 75,617 of them. Held against that tool's own count, another run: 76,042 exits to 75,617, 52 MB to 63. DFG's is the record and what it points at itself, so a floor: 24 MB to 40. `of replaced code` is what a function no longer runs and a collection would take. Machine code is not here (`webkit-holds.mjs`), nor the interpreter's records. A name is the engine's, held to the build's text at the function's place: `(name not found)` is one the text there does not declare (23 of 1851, 0.3 MB), and `(no name)` an arrow function without one; neither has a file. Before 2027-01-01 the tool gave a function the name of its neighbour: lists of that time are right by file and wrong by function. The run is an engine with the system's malloc: its size is not to be compared with others. The symbols are of this very build (Ubuntu: ddebs.ubuntu.com, libjavascriptcoregtk-6.0-1-dbgsym).
 
 ### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
@@ -1401,6 +1404,43 @@ From `emit-bytes.mjs --bits 32 --space 2 --top 4 lua game (CACHE_VERSION 215), n
 
 From `the live modules of a Doom 3 demo run translated as for Safari (regions of 16 blocks, memory through the frame table), jsc 2.52.6, Linux x64, 2026-12-31`. The engine prints its code under each instruction as it compiles, so this is a count, not an estimate; every function is compiled once, by BBQ alone. A run in Safari holds less of it (functions never entered enough stay in the interpreter) and more (what the optimising compiler replaced waits for a collection), so read the shares and bytes an instruction, not the sum. The machine's own code: arm64 differs from x64. An instruction of 0 bytes was folded into the one that takes its value. The late paths are what lies past a function's end: slow ways and the calls that tier it up.
 
+### How much machine code does JavaScriptCore have for our modules as they warm, and does what its first compiler made go once the second's is there?
+
+[`translator/jsc-warm.mjs`](translator/jsc-warm.mjs): `node tools/translator/jsc-warm.mjs FOLDER [--jsc PATH] [--modules N] [--idle N] [--json]`
+
+```
+792 modules, 1539 regions, 9.2 MB of wasm
+made, none called               1.0 MB of machine code, 0.11 a byte of wasm
+called 1 times                  1.0 MB of machine code, 0.11 a byte of wasm
+called 21 times                10.9 MB of machine code, 1.18 a byte of wasm
+called 221 times               23.2 MB of machine code, 2.51 a byte of wasm
+called 2221 times              23.2 MB of machine code, 2.51 a byte of wasm
+called 6221 times              38.2 MB of machine code, 4.14 a byte of wasm
+called 10221 times             38.2 MB of machine code, 4.14 a byte of wasm
+the heap collected             38.2 MB of machine code, 4.14 a byte of wasm
+called and collected again     38.2 MB of machine code, 4.14 a byte of wasm
+```
+
+From `jsc-warm.mjs over the modules of a stretch of Doom 3's demo (regions of 16 blocks), --idle 1, jsc 2.52.6, Linux x64, 4-core VM, 2027-01-01`. Resident machine code past what the shell had before the modules. 2.5 is BBQ's code of every region; the step to 4.1 is OMG's beside it, as the one sleeping thread (`--idle 1`) never collects. Without `--idle` the last lines fall to 1.8: OMG's alone. What a region does on a memory of zeros is next to nothing, so the calls say nothing of speed. `cork`'s `code_room.rs` reckons by the 2.5 and the 4.15: a build of the engine or a change of the emitter that moves them moves `codeRoom`.
+
+### How many of a run's regions had an earlier run of the program made alike, and how much of what was interpreted would a list of them have spared?
+
+[`translator/recipe.mjs`](translator/recipe.mjs): `node tools/translator/recipe.mjs one.json two.json [--ahead 200,500,1000] [--json], each from game.mjs ... --executors 1 --cork-config '{"madeLog":"rows"}' --made FILE`
+
+```
+the second run made 3038 regions of 1518 KB; the first had one there 94.9 % (94.2 % of the bytes), of the same bytes 89.6 % (84.2 % of the bytes), made alike 89.6 % (84.0 % of the bytes)
+          s  M interp.   not madeby the list  200 ahead  500 ahead 1000 ahead
+          0       14.7    100.0 %     95.5 %     41.5 %     93.9 %     94.1 %
+         10       22.9     99.9 %     95.5 %     95.5 %     95.5 %     95.5 %
+         20       11.0     91.1 %     83.3 %     83.3 %     83.3 %     83.3 %
+         30       14.5     99.0 %     95.4 %     95.4 %     95.4 %     95.4 %
+         40        2.9     85.8 %     81.3 %     81.3 %     81.3 %     81.3 %
+         50        0.1     82.9 %     44.7 %     44.7 %     44.7 %     44.7 %
+        all       66.5     97.6 %     92.2 %     80.3 %     91.8 %     91.9 %
+```
+
+From `Doom 3's demo twice, Chrome 159 headless, fake GPU, 512 MB, one executor, 120 s, Linux x64, 4-core VM, 2027-01-01; six of its thirteen stretches`. `not made`: interpreted where the run had no region by then. `by the list`: of all interpreted, what lies in the earlier run's regions; `N ahead`: in those no more than N past the last one this run had come to, as a translator reading the list ahead would have them. Times are by stretches of 10 s, so what came within one is not told in order. It is a share of what was interpreted, which is a second of Doom 3's load: weigh it by the first column. With two executors a busy one may not have answered, and the file is refused.
+
 ### How many times over does a run's translated code hold the same guest code, by executor's layout and over all?
 
 [`translator/overlap.mjs`](translator/overlap.mjs): `node tools/translator/overlap.mjs <seed file from tools/run/game.mjs --export-translations>`
@@ -2027,6 +2067,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/shader-gate.mjs`](gates/shader-gate.mjs) - Do Direct3D 9 shaders translate as the reference machine computes them? (CI) (`npm run cdp:shaders`)
 - [`gates/shader-clip.mjs`](gates/shader-clip.mjs) - Do the two paths of user clip planes agree? (`npm run cdp:clip`)
 - [`gates/block-encoder-gate.mjs`](gates/block-encoder-gate.mjs) - Does the GPU's S3TC encoder make the blocks the reference one makes? (`npm run cdp:blocks`)
+- [`gates/past-run-gate.mjs`](gates/past-run-gate.mjs) - Is a run's memory let go of once it is over, though V8 compiled its core into code every run shares? (`npm run cdp:past`)
 - [`gates/tess-gate.mjs`](gates/tess-gate.mjs) - Does the WGSL tessellator agree with the reference one? (CI) (`npm run cdp:tess`)
 - [`gates/gate-page.mjs`](gates/gate-page.mjs) - The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives
 - [`gates/gs-gate.mjs`](gates/gs-gate.mjs) - Do geometry shaders and stream output write what Direct3D writes? (CI) (`npm run cdp:gs`)
@@ -2051,7 +2092,9 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
 - [`checks/check-compare-pages.mjs`](checks/check-compare-pages.mjs) - Every page the Direct3D comparisons serve still bundles: they are run by hand, before a parcel of the core in Rust (`node tools/checks/check-compare-pages.mjs`)
 - [`checks/check-core-glue.mjs`](checks/check-core-glue.mjs) - The JavaScript about a drawing core in Rust only shrinks: what it decides at each draw is the core's to decide (`node tools/checks/check-core-glue.mjs`)
+- [`checks/check-block-words.mjs`](checks/check-block-words.mjs) - One word of a device's block has one owner, in Direct3D's layout and in OpenGL's, and what both run touches only the words both have (`node tools/checks/check-block-words.mjs`)
 - [`checks/check-state-words.mjs`](checks/check-state-words.mjs) - One word of the Rust OpenGL context's state has one owner: no two names take the same place (`node tools/checks/check-state-words.mjs`)
+- [`checks/check-wasm-callers.mjs`](checks/check-wasm-callers.mjs) - No function that outlives a run calls the run's wasm itself: Chrome keeps the run's memory for it (`node tools/checks/check-wasm-callers.mjs`)
 - [`checks/check-thread-loads.mjs`](checks/check-thread-loads.mjs) - No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's (`node tools/checks/check-thread-loads.mjs`)
 - [`checks/check-top-loops.mjs`](checks/check-top-loops.mjs) - No loop runs at the top level of a module we ship, where V8 would compile the whole file for it (`node tools/checks/check-top-loops.mjs`)
 - [`checks/check-garbage-forms.mjs`](checks/check-garbage-forms.mjs) - Is new code of the engine's running paths written in a form that makes garbage each time: a spread, a new list or object answered, a closure handed over, a Map whose keys come and go, an await? Says what to write instead (`node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list [PATH-PIECE]]`)

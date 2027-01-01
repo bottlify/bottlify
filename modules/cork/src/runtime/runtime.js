@@ -7,14 +7,13 @@
 /**
  * The runtime: what the core's cpu layer composes into its host.
  *
- * Candidates arrive from the layer's sampler (`noteHot`); `translatePending`
+ * Candidates arrive from the host's interpreter (`noteHot`); `translatePending`
  * forms a region at each, emits them into one wasm module of up to
  * `batchRegions` functions sharing the memory import and the helpers,
  * instantiates it asynchronously and publishes every block start as an
  * entry. The host asks `entryOf(eip)` before each turn and `run`s the entry
  * with the slice's remaining budget; the region adds what it retired to the
- * layout's counter word, so the layer's instruction count and sampler need
- * nothing new.
+ * layout's counter word, so the layer's instruction count needs nothing new.
  *
  * A store into a page holding translated code leaves `stale`; the page's
  * regions are dropped, and a page dropped too often is marked volatile and
@@ -59,7 +58,7 @@ import { createFirstAsked } from './first-asked.js';
 import { hasX87 } from './summary-words.js';
 import { createForming } from './forming.js';
 import { CallStack } from './state-places.js';
-import { Turn } from '../interp-wasm.js';
+import { Rounds, Turn } from '../interp-wasm.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
 export { translatorWorkerUrl } from './translators.js';
@@ -242,6 +241,8 @@ export function createRuntimeBy(emitter, env){
     /** The count of instructions as it left: another by the next run, and what it left for is
      * past. */
     let heldCount = 0;
+    /** `heldAt` as the rounds began, where the next region's leaving is to be held to it. */
+    let heldBefore = -1;
     /** The region the last run's budget ended in, null where it left otherwise.
      * @type {import('./state.js').RegionRecord | null} */
     let endedIn = null;
@@ -414,6 +415,147 @@ export function createRuntimeBy(emitter, env){
         }
         enqueue(eip, top & 7, hotness);
     };
+    /**
+     * What a region left for, answered: what it retired of its budget, whether anything ran
+     * between the one before and it, the count as it left, and where the one before left held
+     * (`heldAt`), -1 for nowhere.
+     *
+     * @param {number} entry @param {number} code @param {number} budget
+     * @param {number} retired @param {boolean} moved @param {number} after
+     * @param {number} leftHeld
+     */
+    const regionLeft = (entry, code, budget, retired, moved, after, leftHeld)=>{
+        const leftBy = heldBy;
+        heldAt = -1;
+        const left = KINDS[code & 0xff] ?? 'untranslated';
+        // An untranslated exit's vector past every other is a far exit's (`FAR`), kept
+        // where a store into code made it `stale`; a fault's vector is its own. Only a
+        // space past 4 GiB has one.
+        const far = wide && code >>> 8 >= FAR && (left === 'untranslated' || left === 'stale');
+        if (far)
+        {
+            // Left for another code block of a space: the high half
+            // the region's RIP could not say is the vector's (`FAR`).
+            view().setUint32(layout.eip + 4, (code >>> 8) - FAR, true);
+            if (layout.previousIp >= 0)
+            {
+                view().setUint32(layout.previousIp + 4, (code >>> 8) - FAR, true);
+            }
+        }
+        // A call the spent budget kept from being made leaves as a call out of
+        // translated code does, at its target (`callAndReturn`): the slice's
+        // end, not a target with nothing translated. It was counted as that,
+        // and a hot function met at every slice's end led the list of misses.
+        const kind = left === 'untranslated' && code >>> 8 === 0 && retired >= budget
+            && retired > 0 && entries.entryOf(view().getUint32(layout.eip, true),
+            view().getUint8(layout.x87Top)) >= 0 ? 'budget' : left;
+        exits[kind]++;
+        endedIn = null;
+        if (kind === 'budget')
+        {
+            const ended = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
+                view().getUint8(layout.x87Top)));
+            if (ended !== undefined)
+            {
+                endedIn = ended;
+                counts.sliceEnds[rt.mapped || (ended.frameFallback ?? 0) & FrameFallback.TABLE
+                    ? 'table' : 'flat']++;
+            }
+        }
+        if (leftHeld >= 0 && !moved && retired === 0 && kind === 'untranslated')
+        {
+            // Nothing run since: the host's own interpreter takes the instruction. By the
+            // count, as two blocks of a loop that each leave at their start retire nothing.
+            heldAt = leftHeld;
+        }
+        else if (leftHeld >= 0 && kind !== 'fault' && kind !== 'stale'
+            && pages.staleSize() === 0)
+        {
+            for (const record of heldMissed(leftHeld, leftBy))
+            {
+                api.noteHot(record.entry, record.entryTop, 256);
+            }
+        }
+        if (kind === 'untranslated')
+        {
+            untranslatedBy[far ? 'far' : VECTOR_NAMES[code >>> 8] ?? 'other']++;
+        }
+        if (kind === 'untranslated' && code >>> 8 === PRECISION)
+        {
+            precisionMissed(view().getUint32(layout.eip, true));
+        }
+        else if (kind === 'untranslated' && code >>> 8 === RANGE)
+        {
+            floatMissed(view().getUint32(layout.eip, true));
+        }
+        else if (kind === 'untranslated' && code >>> 8 === SHAPE)
+        {
+            const record = shapeMissed(view().getUint32(layout.eip, true),
+                view().getUint8(layout.x87Top));
+            if (record !== null)
+            {
+                // Its code is hot: formed again, checked, with the next batch.
+                api.noteHot(record.entry, record.entryTop, 256);
+            }
+        }
+        else if (kind === 'untranslated'
+            && (code >>> 8 === STACK_FRAME_MISS || code >>> 8 === FIXED_FRAME_MISS))
+        {
+            const mask = code >>> 8 === STACK_FRAME_MISS ? 1 : 2;
+            for (const record of frameMissed(view().getUint32(layout.eip, true), mask))
+            {
+                api.noteHot(record.entry, record.entryTop, 256);
+            }
+        }
+        else if (kind === 'untranslated' && !far)
+        {
+            if (code >>> 8 === HELD && retired === 0)
+            {
+                const split = heldOnEntry(entry);
+                if (split)
+                {
+                    api.noteHot(split.entry, split.entryTop, 256);
+                }
+            }
+            if (code >>> 8 === HELD)
+            {
+                heldAt = view().getUint32(layout.eip, true);
+                heldBy = missedBy;
+                heldStores = counts.codeStores;
+                heldCount = after;
+            }
+            // A rare case is no candidate either: the block it left has its entry.
+            api.missAt(view().getUint32(layout.eip, true), view().getUint8(layout.x87Top),
+                code >>> 8 === HELD || code >>> 8 === RARE);
+        }
+        // Looked at whatever the run left by: a rep that stored into code and
+        // ran out of budget on a later page in bulk leaves by the budget, and
+        // the run that finishes it stores no code of its own.
+        if (wide)
+        {
+            exit.staleSize = 0;
+        }
+        if (kind === 'stale' || pages.staleSize() !== 0)
+        {
+            // Every page the run's stores into code reached, from the
+            // lowest of them to the highest, in the window: this block's
+            // code goes here, another block's runtime is told by the host.
+            const address = pages.staleAddress();
+            const size = pages.staleSize();
+            pages.clearStale();
+            storeIntoBlock(address, size);
+            tellOthers(address, size);
+            if (wide)
+            {
+                exit.staleAt = address;
+                exit.staleSize = size;
+            }
+        }
+        exit.retired = retired;
+        exit.kind = kind;
+        exit.vector = code >>> 8;
+        return exit;
+    };
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
         pages,
@@ -429,14 +571,14 @@ export function createRuntimeBy(emitter, env){
                 stackCodeSeen('stackFar', 'a stack past 4 GiB');
             }
             const entry = entries.entryOf(eip, top);
-            if (entry < 0 && (entries.isSpecialised(eip) || entries.isBlocked(eip)))
+            if (entry < 0 && entries.elsewhere(eip))
             {
                 // A region exists here for another top, or holds a block here
                 // it cannot enter itself (an x87 block with no known state, or
                 // one cut for a second top): one for this top is a candidate, as hot
                 // as the machine keeps standing here (`arrivalsAt`).
                 const heat = met.add(eip, top & 7, HEATS);
-                if (heat >= arrivalsAt(eip))
+                if (heat >= arrivalsAt(eip) * rt.heatWanted())
                 {
                     note(eip, top, heat);
                 }
@@ -475,11 +617,8 @@ export function createRuntimeBy(emitter, env){
             // no code: the window it left for was one it did not reach (`heldMissed`),
             // unless this run ends in the fault it was left for.
             const leftHeld = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
-            const leftBy = heldBy;
-            heldAt = -1;
             const answer = enterAbove(fn, label, budget, index);
             missedBy = answer >>> MARK_SHIFT;
-            const code = answer & (1 << MARK_SHIFT) - 1;
             const after = inWasm ? 0 : counterWord();
             const retired = inWasm ? turnWord(Turn.RETIRED) : (after - before) >>> 0;
             const moved = inWasm ? turnWord(Turn.MOVED) !== 0 : before !== heldCount;
@@ -489,134 +628,53 @@ export function createRuntimeBy(emitter, env){
                 translated.retired += tierEntered === null ? retired
                     : retired - ((tierEntered() - tierBefore) >>> 0);
             }
-            const left = KINDS[code & 0xff] ?? 'untranslated';
-            // An untranslated exit's vector past every other is a far exit's (`FAR`), kept
-            // where a store into code made it `stale`; a fault's vector is its own. Only a
-            // space past 4 GiB has one.
-            const far = wide && code >>> 8 >= FAR && (left === 'untranslated' || left === 'stale');
-            if (far)
+            return regionLeft(entry, answer & (1 << MARK_SHIFT) - 1, budget, retired, moved, after,
+                leftHeld);
+        },
+        /**
+         * Rounds of a slice made in wasm (`run_slice.rs`), null where they are not: a `Round`, and
+         * what they told in `roundWords`.
+         *
+         * @param {number} left  of the slice's budget @param {boolean} jumped
+         * @param {number} work  the work word as the slice last read it
+         * @param {boolean} stacks  esp is to lie on its thread's stack
+         * @param {number} until  how much may be interpreted @param {number} most  stretches of it
+         */
+        rounds(left, jumped, work, stacks, until, most){
+            const words = /** @type {Int32Array} */ (turns?.words);
+            words[Rounds.MAP] = entries.mapAt();
+            words[Rounds.LEFT] = left;
+            words[Rounds.JUMPED] = jumped ? 1 : 0;
+            words[Rounds.LOOKED] = 0;
+            words[Rounds.STACKS] = stacks ? 1 : 0;
+            words[Rounds.TOLD] = heldAt >= 0 ? 1 : 0;
+            words[Rounds.UNTIL] = until;
+            words[Rounds.WORK] = work;
+            words[Rounds.MARK] = missedBy;
+            words[Rounds.STRETCHES] = most;
+            heldBefore = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
+            const waiting = view().getInt32(depthAt, true);
+            try
             {
-                // Left for another code block of a space: the high half
-                // the region's RIP could not say is the vector's (`FAR`).
-                view().setUint32(layout.eip + 4, (code >>> 8) - FAR, true);
-                if (layout.previousIp >= 0)
-                {
-                    view().setUint32(layout.previousIp + 4, (code >>> 8) - FAR, true);
-                }
+                const why = /** @type {NonNullable<typeof turns>} */ (turns).rounds();
+                missedBy = words[Rounds.MARK];
+                exits.interpreted += words[Rounds.WENT_ON];
+                endedIn = words[Rounds.WENT_ON] > 0 ? null : endedIn;
+                return why;
             }
-            // A call the spent budget kept from being made leaves as a call out of
-            // translated code does, at its target (`callAndReturn`): the slice's
-            // end, not a target with nothing translated. It was counted as that,
-            // and a hot function met at every slice's end led the list of misses.
-            const kind = left === 'untranslated' && code >>> 8 === 0 && retired >= budget
-                && retired > 0 && entries.entryOf(view().getUint32(layout.eip, true),
-                view().getUint8(layout.x87Top)) >= 0 ? 'budget' : left;
-            exits[kind]++;
-            endedIn = null;
-            if (kind === 'budget')
-            {
-                const ended = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
-                    view().getUint8(layout.x87Top)));
-                if (ended !== undefined)
-                {
-                    endedIn = ended;
-                    counts.sliceEnds[rt.mapped || (ended.frameFallback ?? 0) & FrameFallback.TABLE
-                        ? 'table' : 'flat']++;
-                }
+            catch (e){
+                view().setInt32(depthAt, waiting, true);
+                throw e;
             }
-            if (leftHeld >= 0 && !moved && retired === 0 && kind === 'untranslated')
-            {
-                // Nothing run since: the host's own interpreter takes the instruction. By the
-                // count, as two blocks of a loop that each leave at their start retire nothing.
-                heldAt = leftHeld;
-            }
-            else if (leftHeld >= 0 && kind !== 'fault' && kind !== 'stale'
-                && pages.staleSize() === 0)
-            {
-                for (const record of heldMissed(leftHeld, leftBy))
-                {
-                    this.noteHot(record.entry, record.entryTop, 256);
-                }
-            }
-            if (kind === 'untranslated')
-            {
-                untranslatedBy[far ? 'far' : VECTOR_NAMES[code >>> 8] ?? 'other']++;
-            }
-            if (kind === 'untranslated' && code >>> 8 === PRECISION)
-            {
-                precisionMissed(view().getUint32(layout.eip, true));
-            }
-            else if (kind === 'untranslated' && code >>> 8 === RANGE)
-            {
-                floatMissed(view().getUint32(layout.eip, true));
-            }
-            else if (kind === 'untranslated' && code >>> 8 === SHAPE)
-            {
-                const record = shapeMissed(view().getUint32(layout.eip, true),
-                    view().getUint8(layout.x87Top));
-                if (record !== null)
-                {
-                    // Its code is hot: formed again, checked, with the next batch.
-                    this.noteHot(record.entry, record.entryTop, 256);
-                }
-            }
-            else if (kind === 'untranslated'
-                && (code >>> 8 === STACK_FRAME_MISS || code >>> 8 === FIXED_FRAME_MISS))
-            {
-                const mask = code >>> 8 === STACK_FRAME_MISS ? 1 : 2;
-                for (const record of frameMissed(view().getUint32(layout.eip, true), mask))
-                {
-                    this.noteHot(record.entry, record.entryTop, 256);
-                }
-            }
-            else if (kind === 'untranslated' && !far)
-            {
-                if (code >>> 8 === HELD && retired === 0)
-                {
-                    const split = heldOnEntry(entry);
-                    if (split)
-                    {
-                        this.noteHot(split.entry, split.entryTop, 256);
-                    }
-                }
-                if (code >>> 8 === HELD)
-                {
-                    heldAt = view().getUint32(layout.eip, true);
-                    heldBy = missedBy;
-                    heldStores = counts.codeStores;
-                    heldCount = after;
-                }
-                // A rare case is no candidate either: the block it left has its entry.
-                this.missAt(view().getUint32(layout.eip, true), view().getUint8(layout.x87Top),
-                    code >>> 8 === HELD || code >>> 8 === RARE);
-            }
-            // Looked at whatever the run left by: a rep that stored into code and
-            // ran out of budget on a later page in bulk leaves by the budget, and
-            // the run that finishes it stores no code of its own.
-            if (wide)
-            {
-                exit.staleSize = 0;
-            }
-            if (kind === 'stale' || pages.staleSize() !== 0)
-            {
-                // Every page the run's stores into code reached, from the
-                // lowest of them to the highest, in the window: this block's
-                // code goes here, another block's runtime is told by the host.
-                const address = pages.staleAddress();
-                const size = pages.staleSize();
-                pages.clearStale();
-                storeIntoBlock(address, size);
-                tellOthers(address, size);
-                if (wide)
-                {
-                    exit.staleAt = address;
-                    exit.staleSize = size;
-                }
-            }
-            exit.retired = retired;
-            exit.kind = kind;
-            exit.vector = code >>> 8;
-            return exit;
+        },
+        /** What the rounds tell, null where there are none. */
+        roundWords: ()=>(profiling ? null : turns?.words ?? null),
+        /** The region the rounds stopped at, answered as `run` answers one. */
+        roundLeft(){
+            const words = /** @type {Int32Array} */ (turns?.words);
+            const retired = words[Rounds.LAST] >>> 0;
+            return regionLeft(words[Rounds.ENTRY], words[Rounds.ANSWER],
+                words[Rounds.LEFT] + retired, retired, turnWord(Turn.MOVED) !== 0, 0, heldBefore);
         },
         /** Records one untranslated exit to `address` at `top`: the address
          * becomes a candidate of the translator's own once `missThreshold` of
@@ -666,7 +724,7 @@ export function createRuntimeBy(emitter, env){
                 return;
             }
             const seen = met.add(address, at, MISSES);
-            if (seen >= settings.missThreshold && seen >= arrivalsAt(address))
+            if (seen >= settings.missThreshold * rt.heatWanted() && seen >= arrivalsAt(address))
             {
                 met.forget(address, at, MISSES);
                 if (closedIn.has(address))
@@ -861,17 +919,18 @@ export function createRuntimeBy(emitter, env){
         codeWaits,
         /** The table every region is in; null without tail calls. */
         functionTable: ()=>table,
-        interpretWith(entry, entered, turnsOf){
+        interpretWith(entry, entered, turnsOf, interrupt, runsFrom){
             if (!resumable)
             {
                 return false;
             }
             /** @type {WebAssembly.Table} */ (table).set(TIER_SLOT, entry);
             tierEntered = entered;
-            if (settings.wasmRuntime && typeof rangeParam !== 'bigint' && turns === null)
+            if (settings.wasmRuntime && typeof rangeParam !== 'bigint' && turns === null
+                && entries.kept === 'Rust')
             {
                 countAll(counterWord());
-                turns = turnsOf?.(rangeParam) ?? null;
+                turns = turnsOf?.(rangeParam, interrupt, runsFrom) ?? null;
             }
             return true;
         },
@@ -882,6 +941,8 @@ export function createRuntimeBy(emitter, env){
             view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
         noteSlice: stretches?.slice,
+        codeRoom: ()=>settings.codeRoom,
+        workMs: ()=>rt.workMs(),
         slicePaced: ()=>rt.regionPace?.wanted() === true,
         paceOver: ()=>rt.regionPace?.over() ?? null,
         notePace(took, ran, interpreted, crossings, inCall){
