@@ -7,7 +7,8 @@
 //! The threads of a process by what a turn asks of them: who can run, in the queue's order, the
 //! most any has had of the processors, and the processors their masks name; and which of them runs
 //! next, for how long, and what its slice is counted as. `run-queue.js`, `turn-choice.js` and
-//! `slice-account.js` are the reference. A thread's place and the queue's head lie in the run's memory, each told by the
+//! `slice-account.js` are the reference, and `system/deadlines.js` that of the deadlines at the
+//! end, a list of due times by ids their owner keeps. A thread's place and the queue's head lie in the run's memory, each told by the
 //! number of its first 32-bit word, 0 for none; only the process's own thread calls. Every live
 //! thread has its place in the order, which one suspended keeps; one that ended is in no list, and
 //! its place is read till the next `pick`, and written till its slice, on whichever executor, is
@@ -838,5 +839,249 @@ pub unsafe extern "C" fn ended(head: u32, place: u32, instructions: f64, away: u
     }
     if runs != 0 && number(cell(place, USED)) >= number(head + QUANTUM_MS) {
         give_way(head, place);
+    }
+}
+
+/// Deadlines, by word of their place: how many are due some time, how many ids there ever were
+/// and are free, for how many there is room, and the next rank, a number of 64 bits. After them
+/// by id when each is due and its rank, 64 bits; the ids by place in the heap; each id's place
+/// there or what it is instead; the ids free, the last given back last; and those `due_taken`
+/// took out, in order. Of two due together the one of the lesser rank is first.
+const SIZE: u32 = 0;
+const CLAIMED: u32 = 1;
+const FREED: u32 = 2;
+const ROOM: u32 = 3;
+const RANK: u32 = 4;
+const DUES: u32 = 8;
+/// What an id's place says instead: claimed and not due, taken and not visited, nobody's.
+const IDLE: u32 = u32::MAX;
+const TAKEN: u32 = u32::MAX - 1;
+const FREE: u32 = u32::MAX - 2;
+
+unsafe fn due_at(of: u32, id: u32) -> u32 {
+    of + DUES + id * 2
+}
+
+unsafe fn rank_at(of: u32, id: u32) -> u32 {
+    of + DUES + (get(of + ROOM) + id) * 2
+}
+
+/// The `which`th of the lists of ids, from 0: HEAP, WHERE, SPARE and OUT.
+unsafe fn ids(of: u32, which: u32) -> u32 {
+    of + DUES + get(of + ROOM) * (4 + which)
+}
+
+const HEAP: u32 = 0;
+const WHERE: u32 = 1;
+const SPARE: u32 = 2;
+const OUT: u32 = 3;
+
+unsafe fn sooner(of: u32, one: u32, other: u32) -> bool {
+    let (mine, its) = (number(due_at(of, one)), number(due_at(of, other)));
+    mine < its || mine == its && number(rank_at(of, one)) < number(rank_at(of, other))
+}
+
+unsafe fn sit(of: u32, at: u32, id: u32) {
+    set(ids(of, HEAP) + at, id);
+    set(ids(of, WHERE) + id, at);
+}
+
+unsafe fn up(of: u32, mut at: u32) {
+    let heap = ids(of, HEAP);
+    let id = get(heap + at);
+    while at > 0 {
+        let parent = (at - 1) / 2;
+        if !sooner(of, id, get(heap + parent)) {
+            break;
+        }
+        sit(of, at, get(heap + parent));
+        at = parent;
+    }
+    sit(of, at, id);
+}
+
+unsafe fn down(of: u32, mut at: u32) {
+    let heap = ids(of, HEAP);
+    let id = get(heap + at);
+    let size = get(of + SIZE);
+    loop {
+        let mut child = at * 2 + 1;
+        if child >= size {
+            break;
+        }
+        if child + 1 < size && sooner(of, get(heap + child + 1), get(heap + child)) {
+            child += 1;
+        }
+        if !sooner(of, get(heap + child), id) {
+            break;
+        }
+        sit(of, at, get(heap + child));
+        at = child;
+    }
+    sit(of, at, id);
+}
+
+unsafe fn is_scheduled(of: u32, id: u32) -> bool {
+    get(ids(of, WHERE) + id) < FREE
+}
+
+unsafe fn insert(of: u32, id: u32) {
+    let at = get(of + SIZE);
+    set(of + SIZE, at + 1);
+    sit(of, at, id);
+    up(of, at);
+}
+
+/// Out of the heap, where it is in it.
+unsafe fn withdraw(of: u32, id: u32) {
+    let at = get(ids(of, WHERE) + id);
+    if at >= FREE {
+        return;
+    }
+    set(ids(of, WHERE) + id, IDLE);
+    let last = get(of + SIZE) - 1;
+    set(of + SIZE, last);
+    if at == last {
+        return;
+    }
+    let moved = get(ids(of, HEAP) + last);
+    sit(of, at, moved);
+    up(of, at);
+    down(of, get(ids(of, WHERE) + moved));
+}
+
+/// Whether an id is its owner's.
+unsafe fn held(of: u32, id: u32) -> bool {
+    id < get(of + ROOM) && get(ids(of, WHERE) + id) != FREE
+}
+
+/// A place of words, zeros, made ready for `room` ids: DUES and eight words an id.
+#[no_mangle]
+pub unsafe extern "C" fn due_open(of: u32, room: u32) {
+    set(of + ROOM, room);
+    for id in 0..room {
+        set(ids(of, WHERE) + id, FREE);
+    }
+}
+
+/// All of `from` in `to`, opened with more room.
+#[no_mangle]
+pub unsafe extern "C" fn due_grown(from: u32, to: u32) {
+    for at in [SIZE, CLAIMED, FREED] {
+        set(to + at, get(from + at));
+    }
+    set_number(to + RANK, number(from + RANK));
+    for id in 0..get(from + ROOM) {
+        set_number(due_at(to, id), number(due_at(from, id)));
+        set_number(rank_at(to, id), number(rank_at(from, id)));
+        for which in [HEAP, WHERE, SPARE, OUT] {
+            set(ids(to, which) + id, get(ids(from, which) + id));
+        }
+    }
+}
+
+/// An id, the last given back first; -1 where there is no room for another.
+#[no_mangle]
+pub unsafe extern "C" fn due_claim(of: u32) -> i32 {
+    let freed = get(of + FREED);
+    let id = if freed > 0 {
+        set(of + FREED, freed - 1);
+        get(ids(of, SPARE) + freed - 1)
+    } else {
+        let id = get(of + CLAIMED);
+        if id >= get(of + ROOM) {
+            return -1;
+        }
+        set(of + CLAIMED, id + 1);
+        id
+    };
+    set(ids(of, WHERE) + id, IDLE);
+    set_number(rank_at(of, id), -1.0);
+    id as i32
+}
+
+/// The id is nobody's. -1 where it was already, as each of the next three answers.
+#[no_mangle]
+pub unsafe extern "C" fn due_release(of: u32, id: u32) -> i32 {
+    if !held(of, id) {
+        return -1;
+    }
+    withdraw(of, id);
+    set(ids(of, WHERE) + id, FREE);
+    set(ids(of, SPARE) + get(of + FREED), id);
+    count(of + FREED);
+    0
+}
+
+/// Due at `due`, ranked after every one added before; with `keeps`, at the rank it has.
+#[no_mangle]
+pub unsafe extern "C" fn due_set(of: u32, id: u32, due: f64, keeps: u32) -> i32 {
+    if !held(of, id) {
+        return -1;
+    }
+    if keeps == 0 || number(rank_at(of, id)) < 0.0 {
+        let rank = number(of + RANK);
+        set_number(rank_at(of, id), rank);
+        set_number(of + RANK, rank + 1.0);
+    }
+    set_number(due_at(of, id), due);
+    if is_scheduled(of, id) {
+        up(of, get(ids(of, WHERE) + id));
+        down(of, get(ids(of, WHERE) + id));
+    } else {
+        insert(of, id);
+    }
+    0
+}
+
+/// Due no more.
+#[no_mangle]
+pub unsafe extern "C" fn due_remove(of: u32, id: u32) -> i32 {
+    if !held(of, id) {
+        return -1;
+    }
+    withdraw(of, id);
+    set(ids(of, WHERE) + id, IDLE);
+    0
+}
+
+/// Takes out all due by `now`, in order: how many, each then asked of `due_visit`.
+#[no_mangle]
+pub unsafe extern "C" fn due_taken(of: u32, now: f64) -> u32 {
+    let mut taken = 0;
+    while get(of + SIZE) > 0 {
+        let id = get(ids(of, HEAP));
+        if number(due_at(of, id)) > now {
+            break;
+        }
+        withdraw(of, id);
+        set(ids(of, WHERE) + id, TAKEN);
+        set(ids(of, OUT) + taken, id);
+        taken += 1;
+    }
+    taken
+}
+
+/// The `at`th of those taken, to be visited; -1 where a visit before removed it, moved it or added
+/// it again.
+#[no_mangle]
+pub unsafe extern "C" fn due_visit(of: u32, at: u32) -> i32 {
+    let id = get(ids(of, OUT) + at);
+    if get(ids(of, WHERE) + id) != TAKEN {
+        return -1;
+    }
+    set(ids(of, WHERE) + id, IDLE);
+    id as i32
+}
+
+/// Those taken from the `at`th to `count` and not visited go back as they were.
+#[no_mangle]
+pub unsafe extern "C" fn due_back(of: u32, mut at: u32, count: u32) {
+    while at < count {
+        let id = get(ids(of, OUT) + at);
+        if get(ids(of, WHERE) + id) == TAKEN {
+            insert(of, id);
+        }
+        at += 1;
     }
 }
