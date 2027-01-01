@@ -15,14 +15,15 @@ import { bufferReaching } from '@bottlify/cellar';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { createRustDeadlines } from './rust-deadlines.js';
 import {
-    CHOICE, FLAG, HEAD, NEXT, PLACE, ROW, closedKernel, schedKernelOf,
+    CHOICE, FLAG, HEAD, NEXT, PLACE, RECENT_TURNS, ROW, SECONDS, SUMS, closedKernel,
+    schedKernelOf,
 } from './sched-kernel.js';
 import { KeptList } from '../../../system/kept-list.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 
-/** What `slices.of` holds, host ms: to the soonest deadline, how long the slice took, and when the
- * last of any ended. */
-export const [CLEAR, HELD, ENDED] = [0, 1, 2];
+/** What `slices.of` is given of a slice: the guest's ms to the soonest deadline, the host's it took
+ * and when it began, the addresses it ran from and to, and the instructions it was given. */
+export const [CLEAR, HELD, BEGAN, FROM, TO, ASKED] = [0, 1, 2, 3, 4, 5];
 /** How far off, in guest ms, the soonest deadline must be for a turn to be a solo one. */
 const SOLO_CLEAR_MS = 16;
 /** Places given by the run together. */
@@ -106,7 +107,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
     };
     let own = placed(HEAD.WORDS);
     const head = own.byteOffset / 4;
-    const fractions = new Float64Array(own.buffer, own.byteOffset, HEAD.WORDS / 2);
+    let fractions = new Float64Array(own.buffer, own.byteOffset, HEAD.WORDS / 2);
     const settings = { STARVATION: starvation, QUANTUM_MS: quantumMs, LEAD_MS: leadMs,
         BOOST_MS: boostMs, QUANTUM: quantum, SOLO_QUANTUM: soloQuantum, TURN_MS: turnMs };
     for (const [name, value] of Object.entries(settings))
@@ -196,6 +197,27 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
     const waits = createRustDeadlines(run);
     const timers = createRustDeadlines(run);
 
+    /** How many slices, those past their length, and the longest: its instructions, where it ended
+     * and began, and its thread's id, -1 for none; then by how many others could have run during
+     * one, to three, the time and the instructions: what a second executor would have had to run
+     * is what lies past the first. Asked at every frame, so one record. */
+    const summed = { turns: 0, overruns: 0, worst: 0, worstAt: 0, worstFrom: 0, worstOn: -1,
+        ms: [0, 0, 0, 0], instructions: [0, 0, 0, 0] };
+    /** What a BUSY at `at` of `words` has of the last ten seconds any slice began in.
+     * @param {Uint32Array} words @param {number} at */
+    const inWindow = (words, at)=>{
+        const last = own[SUMS.BETWEEN];
+        const its = words[at];
+        const ms = new Float64Array( // cold: for a report.
+            words.buffer, words.byteOffset + (at + 2) * 4, SECONDS);
+        let sum = 0;
+        for (let second = Math.max(its - SECONDS, last - SECONDS, 0); second < its; second++)
+        {
+            sum += ms[second % SECONDS];
+        }
+        return sum;
+    };
+
     const queue = {
         /** Those ready or running that no suspension and no host call holds, in order: read in
          * place, and not across a change of any thread. @returns {Readonly<KeptList<any>>} */
@@ -235,6 +257,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             words[at + PLACE.STATE] = STATES[/** @type {keyof typeof STATES} */ (thread.state)];
             words[at + PLACE.LEVEL] = absolutePriority(thread.priority);
             words[at + PLACE.ROW] = numbers(thread).byteOffset / 4;
+            words[at + PLACE.ID] = thread.id;
             const { affinityMask: mask } = thread;
             words[at + PLACE.MASK] = mask ?? 0;
             words[at + PLACE.FLAGS] = (thread.awaitingHost === true ? FLAG.HELD : 0)
@@ -323,8 +346,8 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             // What is called late answers of no thread and writes nothing (`closedKernel`).
             kernel = closedKernel(kernel);
             own = new Uint32Array(HEAD.WORDS); // cold: it ends.
-            // A program that ends in its slice has the slice counted after.
             slices.of = new Float64Array(slices.of.length); // cold: with it.
+            fractions = new Float64Array(HEAD.WORDS / 2); // cold: with it.
             read = false;
             placements.forEach(at=>run.give(at));
             waits.dispose();
@@ -396,8 +419,8 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
     };
 
     const slices = {
-        /** Fractions in: one handed over is a number made (`CLEAR`, `HELD`, `ENDED`). */
-        of: fractions.subarray(CHOICE.SLICE / 2, CHOICE.SLICE / 2 + 4),
+        /** What is told of a slice: a fraction or an address handed over is an object made. */
+        of: fractions.subarray(CHOICE.SLICE / 2, CHOICE.SLICE / 2 + 6),
         /** Whether the soonest deadline is far enough for a turn longer than others'. */
         isClear: ()=>slices.of[CLEAR] > SOLO_CLEAR_MS,
         /**
@@ -416,14 +439,61 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
         calledIn: (thread, instructions, calls)=>
             kernel.called_in(thread.seat.place, instructions, calls),
         /**
-         * Its slice took `of[HELD]` ms and the last of any ended at `of[ENDED]`; one that `runs`
-         * on and used its quantum gives way.
+         * Its slice ended, all of `of` told but how far the deadline was; one that `runs` on and
+         * used its quantum gives way.
          * @param {any} thread @param {number} instructions @param {boolean} away  on another
          *     executor @param {boolean} runs
+         * @param {number} could  how many stood ready beside it, to three
+         * @returns {boolean} whether it was a long one
          */
-        ended(thread, instructions, away, runs){
+        ended(thread, instructions, away, runs, could){
             read = false;
-            kernel.ended(head, thread.seat.place, instructions, away ? 1 : 0, runs ? 1 : 0);
+            return kernel.ended(head, thread.seat.place, instructions, away ? 1 : 0, runs ? 1 : 0,
+                could) === 1;
+        },
+
+        // For a report, all of it read where it lies.
+        /** The processor time of all slices, ms. */
+        cpuMs: ()=>fractions[SUMS.CPU / 2],
+        /** How long a thread ran in the last ten seconds any ran in. @param {any} thread */
+        busyMs: thread=>inWindow(thread.seat.words, thread.seat.at + PLACE.BUSY),
+        /** And how long none did, between two slices. */
+        betweenMs: ()=>inWindow(own, SUMS.BETWEEN),
+        /** What slices came to (`summed`), as it is now: read before it is asked again. */
+        sums(){
+            summed.turns = fractions[SUMS.TURNS / 2];
+            summed.overruns = fractions[SUMS.OVERRUNS / 2];
+            summed.worst = fractions[SUMS.WORST / 2];
+            summed.worstAt = fractions[SUMS.WORST_AT / 2];
+            summed.worstFrom = fractions[SUMS.WORST_FROM / 2];
+            summed.worstOn = fractions[SUMS.WORST_ON / 2] - 1;
+            for (let beside = 0; beside < 4; beside++)
+            {
+                summed.ms[beside] = fractions[SUMS.BESIDE_MS / 2 + beside];
+                summed.instructions[beside] = fractions[SUMS.BESIDE_RAN / 2 + beside];
+            }
+            return summed;
+        },
+        /** Where the heaviest slice since this was last asked began. */
+        heaviestFrom(){
+            const from = fractions[SUMS.HEAVIEST_FROM / 2];
+            fractions[SUMS.HEAVIEST / 2] = 0;
+            fractions[SUMS.HEAVIEST_FROM / 2] = 0;
+            return from;
+        },
+        /** The slices kept that ended after `since`, the oldest first: their thread's id, how long
+         * each took and the time before it. @param {number} since
+         * @param {(id: number, ms: number, outside: number) => void} visit */
+        endedSince(since, visit){
+            for (let turn = 0; turn < RECENT_TURNS; turn++)
+            {
+                // The next to be written over is the oldest.
+                const at = SUMS.RECENT / 2 + (own[SUMS.RECENT - 2] + turn) % RECENT_TURNS * 4;
+                if (fractions[at + 2] > since)
+                {
+                    visit(fractions[at], fractions[at + 1], fractions[at + 3]);
+                }
+            }
         },
     };
     return { queue, choice, slices, waits, timers };

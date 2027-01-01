@@ -788,6 +788,8 @@ class Dispatcher {
         this.ids = new Int32Array(CALL_RING + 1);
         this.froms = new Int32Array(CALL_RING + 1);
         this.argWords = new Int32Array((CALL_RING + 1) * KEPT_ARGS);
+        /** Where the call being made goes back to (`readCall`), till its frame has it. */
+        this.returned = new Float64Array(1);
         this.argCounts = new Uint8Array(CALL_RING + 1);
         this.kinds = new Uint8Array(CALL_RING + 1);
         this.answers = new Float64Array(CALL_RING + 1);
@@ -1109,11 +1111,11 @@ class Dispatcher {
     /**
      * A call's arguments into its entry's own array, which the handler reads
      * and this layer writes over on the next call -- a handler that answers
-     * later than it returns keeps the array (see `settleLate`).
+     * later than it returns keeps the array (see `settleLate`). The return address at ESP goes
+     * into `returned`: answered, one past 1 GB is an object made at each call, in a browser.
      *
      * @param {Entry} entry @param {Int32Array | null} regs
      * @param {number} pushed @param {number} esp
-     * @returns {number} the return address at ESP
      */
     readCall(entry, regs, pushed, esp){
         const args = entry.args;
@@ -1167,13 +1169,14 @@ class Dispatcher {
                 }
             }
             // The return address alone fails as the stack does.
-            return this.memory.readU32(esp);
+            this.returned[0] = this.memory.readU32(esp);
+            return;
         }
         for (let word = 1; word < count; word++)
         {
             args[at++] = words[word];
         }
-        return words[0] >>> 0;
+        this.returned[0] = words[0];
     }
 
     /**
@@ -1548,14 +1551,23 @@ class Dispatcher {
             throw new Error(`bridge: ${entry.name} is a hook, which an x86-64 process`
                 + ' has none of yet');
         }
-        const hostReturn = long ? this.readLongCall(entry, esp)
-            : entry.site
-                ? this.readSite(entry, pushed, esp)
-                : this.readCall(entry, regs, pushed, esp);
-        if (!long)
+        if (long)
         {
+            this.returned[0] = this.readLongCall(entry, esp);
+        }
+        else
+        {
+            if (entry.site)
+            {
+                this.returned[0] = this.readSite(entry, pushed, esp);
+            }
+            else
+            {
+                this.readCall(entry, regs, pushed, esp);
+            }
             typedArguments(entry.plan, args);
         }
+        const hostReturn = this.returned[0];
 
         this.callCount++;
         const at = this.ringSkip.has(id) ? CALL_RING : this.ringCount++ & CALL_RING - 1;
