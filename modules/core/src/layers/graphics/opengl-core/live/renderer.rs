@@ -54,7 +54,7 @@ const DEPTH: usize = 11;
 const ZWRITE: usize = 12;
 const MASK: usize = 13;
 const SRC: usize = 14;
-const DST: usize = 15;
+const DST: usize = SRC + 1;
 const CULL: usize = 16;
 const ALPHA: usize = 17;
 const REF: usize = 18;
@@ -476,7 +476,7 @@ const KEY: usize = 5120;
 const SAMPLED: usize = 5376;
 const WINDING: usize = 5810;
 const SRC_ALPHA: usize = 5811;
-const DST_ALPHA: usize = 5812;
+const DST_ALPHA: usize = SRC_ALPHA + 1;
 const EQ_RGB: usize = 5813;
 const EQ_ALPHA: usize = 5814;
 // Slots 1..3 each hold two low GL enum nibbles. Zero inherits slot zero.
