@@ -202,15 +202,17 @@ function storeCases(){
 
 /** A 1D array's layers and levels. @returns {Case[]} */
 function rowCases(){
-    return /** @type {[string, number, string, boolean?][]} */ ([
+    return /** @type {[string, number, string, boolean?, boolean?][]} */ ([
         ['RGBA8', 0x8058, 'texture(own, vec2(float(at.x) / 11.0, float(at.y & 3)))'],
         ['sRGB, texel by texel', 0x8c43, 'texelFetch(own, ivec2(at) & ivec2(7, 3), 0)'],
         ['its levels', 0x8058, 'textureLod(own, vec2(float(at.x) / 11.0, 1.0),'
             + ' float(at.y & 3))', true],
+        ['levels made of it', 0x8058, 'textureLod(own, vec2(float(at.x) / 11.0,'
+            + ' float(at.x & 3)), float(at.y & 3))', true, true],
         ['its size', 0x8058, 'vec4(vec2(textureSize(own, 0)) / 16.0, 0.0, 1.0)'],
-    ]).map(([name, internal, value, mips = false])=>({
+    ]).map(([name, internal, value, mips = false, made = false])=>({
         name: `a 1D array of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
-        rows: { sampler: 0x8dc0, internal, mips },
+        rows: { sampler: 0x8dc0, internal, mips, made },
         fragment: `#version 130
             uniform sampler1DArray own; void main() {
             ivec2 at = ivec2(gl_FragCoord.xy); gl_FragColor = ${value}; }`,
