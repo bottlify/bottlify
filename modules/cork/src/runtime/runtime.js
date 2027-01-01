@@ -454,17 +454,7 @@ export function createRuntimeBy(emitter, env){
             view().getUint8(layout.x87Top)) >= 0 ? 'budget' : left;
         exits[kind]++;
         endedIn = null;
-        if (kind === 'budget')
-        {
-            const ended = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
-                view().getUint8(layout.x87Top)));
-            if (ended !== undefined)
-            {
-                endedIn = ended;
-                counts.sliceEnds[rt.mapped || (ended.frameFallback ?? 0) & FrameFallback.TABLE
-                    ? 'table' : 'flat']++;
-            }
-        }
+        kind === 'budget' && noteEnded();
         if (leftHeld >= 0 && !moved && retired === 0 && kind === 'untranslated')
         {
             // Nothing run since: the host's own interpreter takes the instruction. By the
@@ -566,6 +556,16 @@ export function createRuntimeBy(emitter, env){
         {
             words[at + k] = of.length > k && !(of[k].buffer instanceof ArrayBuffer)
                 ? of[k].byteOffset : 0;
+        }
+    };
+    /** The region a slice's budget ended in: for who times slices (`notePace`), and counted. */
+    const noteEnded = ()=>{
+        endedIn = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
+            view().getUint8(layout.x87Top))) ?? null;
+        if (endedIn !== null)
+        {
+            counts.sliceEnds[rt.mapped || (endedIn.frameFallback ?? 0) & FrameFallback.TABLE
+                ? 'table' : 'flat']++;
         }
     };
     /** What the rounds answered in wasm, counted with the other exits: before these are read. */
@@ -700,11 +700,8 @@ export function createRuntimeBy(emitter, env){
                 throw e;
             }
         },
-        /** The region the slice's budget ended in, for who times slices (`notePace`). */
-        roundEnded(){
-            endedIn = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
-                view().getUint8(layout.x87Top))) ?? null;
-        },
+        /** The rounds' region spent the slice's budget. */
+        roundEnded: noteEnded,
         /** What the rounds tell, null where there are none. */
         roundWords: ()=>(profiling ? null : turns?.words ?? null),
         /** The region the rounds stopped at, answered as `run` answers one. */

@@ -5318,7 +5318,7 @@ export function createCorkHost(config){
             case Round.SPENT:
                 return true;
             case Round.ENDED:
-                paces && runtime.roundEnded?.();
+                runtime.roundEnded?.();
                 return true;
             case Round.LEFT:
             {

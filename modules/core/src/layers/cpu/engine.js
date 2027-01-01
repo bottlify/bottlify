@@ -1074,7 +1074,7 @@ export function engineContractProblem(engineModule, url){
  *     Rounds of a slice made in the tier's module, where `roundWords` has words for them: a
  *     `Round`, and `roundLeft` the exit it stopped at.
  * @property {() => Int32Array | null} [roundWords]  @property {() => ExitRecord} [roundLeft]
- * @property {() => void} [roundEnded]  told for the region a timed slice ended in
+ * @property {() => void} [roundEnded]  told where a region spent the slice's budget
  * @property {(seen: (address: number) => boolean,
  *     place?: { at: number, mask: number } | null) => void} [seenWith]  Whether the
  *     interpreters have jumped to an address: a region is formed of code that ran, the rest
