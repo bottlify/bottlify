@@ -20,7 +20,8 @@
  * the address: `&cork={"codeRoom":301989888}` in bytes of machine code, 1e15 for none.
  */
 
-import { describeCodeRoom, describeModuleFlow, describeRegionPace } from '../../lib/run-report.mjs';
+import { describeCodeRoom, describeModuleFlow, describeRegionPace, describeRounds }
+    from '../../lib/run-report.mjs';
 
 /** Every process's executors as each answered last: `ageMs` ago, null for its own thread's. */
 export const READ = `(async()=>{
@@ -33,7 +34,8 @@ export const READ = `(async()=>{
         const d = await (one ? app.debug.diagnosticsOf(one.id) : app.debug.tables());
         const cpu = (Array.isArray(d) ? d.find(x=>x.name === 'cpu') : d?.cpu)?.metrics;
         const of = cork=>(cork ? { moduleFlow: cork.moduleFlow, regionPace: cork.regionPace,
-            codeRoom: cork.codeRoom, moduleLives: cork.moduleLives, heldBytes: cork.heldBytes,
+            codeRoom: cork.codeRoom, rounds: cork.rounds, moduleLives: cork.moduleLives,
+            heldBytes: cork.heldBytes,
             regionsGone: cork.regionsGone } : null);
         out.push({ id: one?.id ?? 'run', image: one?.image ?? '', executors: [
             { index: 0, ageMs: null, cork: of(cpu?.cork) },
@@ -50,7 +52,7 @@ export const linesOf = processes=>processes.flatMap(({ id, image, executors })=>
         ? [`  e${index}: not measured${answer ? `: ${answer}` : ''}`]
         : [`  e${index}${ageMs === null ? '' : `, as it was ${(ageMs / 1000).toFixed(1)} s ago`}:`,
             `    ${describeModuleFlow(cork)}`,
-            `    ${describeCodeRoom(cork)}`,
+            `    ${describeCodeRoom(cork)}`, `    ${describeRounds(cork)}`,
             ...describeRegionPace(cork).map(line=>`    ${line}`)]))]);
 
 /** @param {string[]} args */

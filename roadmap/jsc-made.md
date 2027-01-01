@@ -419,8 +419,9 @@ from half of it on, ten minutes, 10.6 frames a second in the first five, machine
 303, and twenty minutes of it 269, 291, 330 and 330 MB at 5, 10, 15 and 20 minutes, with some 70 MB of wasm alive all the
 while; 88 MB, the house open in 59 to 62 s for 95, and in the eighth minute 353 MB and 4 to 7 frames a second. With none, 349 MB in the
 twelfth, and stops of 4 to 12 s. So what grew was not the wasm but what the engine made of it: 2.5 to 4.15 a byte
-and 45 MB of JavaScript are those four numbers or more (`code-reckoning.test.js`). The rule by machine code was not run on a
-Mac yet.
+and 45 MB of JavaScript are those four numbers or more (`code-reckoning.test.js`). The rule by machine code stood
+twenty minutes of it: 17 frames a second, the house open in 75 s, 279, 319, 311, 318 and 325 MB a few minutes apart. At
+the end it reckoned 247 MB of wasm's where the process had 325 of all code: 78 for JavaScript and the rest, not 48.
 
 ## What lets go of code, and when Safari throws all of it away
 

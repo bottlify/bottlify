@@ -17,6 +17,7 @@
  *   host's last answer was that (`SHADOW.COOPERATIVE`); a lost device is the
  *   host's.
  * - GetSoftwareVertexProcessing answers what the device's block keeps (`SHADOW.SOFTWARE`).
+ * - GetLevelCount of a texture and GetDesc of a buffer answer what their blocks were made with.
  * - GetDisplayMode answers the mode the host last answered with, till it moves (`SHADOW.MODE`).
  * - An event query is signalled as soon as it is issued, as the device has
  *   it: its Issue and its GetData take nothing from the host. An occlusion
@@ -71,6 +72,12 @@ const CREATION = 5544;
 const SOFTWARE = 5576;
 /** `SHADOW.MODE`. */
 const MODE = 5924;
+/** `TEXTURE.LEVEL_COUNT`. */
+const LEVEL_COUNT = 4;
+/** `BUFFER.DESC`. */
+const BUFFER_DESC = 56;
+/** `D3DRTYPE.VERTEXBUFFER`. */
+const VERTEX_BUFFER = 6;
 
 /**
  * HRESULT TestCooperativeLevel(this)
@@ -175,6 +182,49 @@ export function GetSoftwareVertexProcessing({ u32, host, pointerBytes }, self){
         return host();
     }
     return u32(block + SOFTWARE);
+}
+
+/**
+ * DWORD GetLevelCount(this), from the texture's block: a texture's levels are made with it.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self
+ * @returns {u32}
+ */
+export function GetLevelCount({ u32, host, pointerBytes }, self){
+    const block = u32(self + pointerBytes);
+    if (block === 0)
+    {
+        return host();
+    }
+    return u32(block + LEVEL_COUNT);
+}
+
+/**
+ * HRESULT GetDesc(this, D3DVERTEXBUFFER_DESC *out), and an index buffer's, which ends before the
+ * vertex format: from the buffer's block. A null pointer is the host's, as the versions differ.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out
+ * @returns {u32}
+ */
+export function BufferGetDesc({ u32, setU32, host, pointerBytes }, self, out){
+    const block = u32(self + pointerBytes);
+    if (out === 0 || block === 0 || u32(block + BUFFER_DESC + 4) === 0)
+    {
+        return host();
+    }
+    const type = u32(block + BUFFER_DESC + 4);
+    setU32(out, u32(block + BUFFER_DESC));
+    setU32(out + 4, type);
+    setU32(out + 8, u32(block + BUFFER_DESC + 8));
+    setU32(out + 12, u32(block + BUFFER_DESC + 12));
+    setU32(out + 16, u32(block + BUFFER_DESC + 16));
+    if (type === VERTEX_BUFFER)
+    {
+        setU32(out + 20, u32(block + BUFFER_DESC + 20));
+    }
+    return 0;
 }
 
 /**
