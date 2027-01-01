@@ -286,7 +286,7 @@ impl Values {
             RCL | RCR => {}
             // What the planner has no word for may have done anything.
             _ if matches!(one.op, LEA | SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B
-                | BTS | BTR | BTC | CALL | RET | PUSH | PUSHF | POPF | PUSHAD | POPAD | LAHF)
+                | CMPXCHG16B | BTS | BTR | BTC | CALL | RET | PUSH | PUSHF | POPF | PUSHAD | POPAD | LAHF)
                 || one.op >= MINE || RARE.contains(&one.op) || STRINGS.contains(&one.op)
                 || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && !simd::is_followed(one) => {
                 (0..self.regs as i8).for_each(|r| self.bump(r));

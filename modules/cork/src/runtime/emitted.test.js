@@ -374,6 +374,9 @@ const EMITTED = {
     319: '3b59afe641104cbb',
     // A loop that only reads asks for a megabyte of the run at a time: none of these has one.
     320: '3b59afe641104cbb',
+    // `cmpxchg16b` writes registers it does not name, which the Rust did not say: none of these has
+    // one. 321 to 323 were a branch's.
+    324: '3b59afe641104cbb',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };
