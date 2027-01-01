@@ -394,3 +394,78 @@ test('a triangle is drawn from the table alone, and what is let go of is destroy
     assert.equal(calls.at(-1)?.[1], 'destroy');
     assert.equal(player.named(1), undefined);
 });
+
+/** A probe over a device that answers when it is told to, and what the core was told. */
+function answering(){
+    /** @type {{ descriptor: any, made: (object: any) => void, refused: (why: Error) => void }[]} */
+    const asked = [];
+    const bytes = Uint8Array.from({ length: 32 }, (_, at)=>at);
+    const map = { asked: /** @type {any[]} */ ([]), open: false, refuse: false };
+    const device = { createPipelineLayout: ()=>({}),
+        createRenderPipelineAsync: (/** @type {any} */ descriptor)=>new Promise((made, refused)=>
+            void asked.push({ descriptor, made, refused })),
+        createBuffer: ()=>({
+            mapAsync: async(/** @type {any[]} */ ...args)=>{
+                map.asked.push(args);
+                if (map.refuse)
+                {
+                    throw new Error('lost');
+                }
+                map.open = true;
+            },
+            getMappedRange: (/** @type {number} */ from, /** @type {number} */ count)=>
+                bytes.slice(from, from + count).buffer,
+            unmap: ()=>{
+                map.open = false;
+            },
+        }) };
+    /** @type {any[]} */
+    const shown = [];
+    const over = probeOver(MODULE, device, image=>shown.push(image));
+    return { ...over, asked, shown, map,
+        /** What the core was told as done: kind, number, whether it was. */
+        told: ()=>{
+            const at = over.probe.told();
+            const count = new Uint32Array(over.probe.memory.buffer, at, 1)[0];
+            return [...new Uint32Array(over.probe.memory.buffer, at + 4, count * 3)];
+        } };
+}
+/** A pipeline of nothing but its two shaders, in words. */
+const BARE = [0, MADE_OUTSIDE + 1, 0, 0, 0, 3, 0, 0, 0, 0, ...Array(16).fill(0), 1, 15, 0];
+const turn = ()=>new Promise(resolve=>setImmediate(resolve));
+
+test('a pipeline compiled aside is there when the core is told, and a refused one never', async()=>{
+    const { compile, asked, told, player } = answering();
+    compile(KIND.PIPELINE, 5, BARE);
+    compile(KIND.PIPELINE, 6, BARE);
+    assert.equal(asked.length, 2, 'both are asked for before either is there');
+    await turn();
+    assert.deepEqual([told(), player.named(5)], [[], undefined]);
+    asked[1].refused(new Error('no'));
+    await turn();
+    assert.deepEqual([told(), player.named(6)], [[KIND.PIPELINE, 6, 0], undefined]);
+    asked[0].made('pipeline');
+    await turn();
+    assert.deepEqual([told().slice(3), player.named(5)], [[KIND.PIPELINE, 5, 1], 'pipeline']);
+});
+
+test('bytes read back lie where the core asked for them, and it is told', async()=>{
+    const { make, probe, told, map } = answering();
+    make(KIND.BUFFER, 3, [32, 9]);
+    const at = probe.read_back(3, 8, 16);
+    await turn();
+    assert.deepEqual(map, { asked: [[1, 8, 16]], open: false, refuse: false });
+    assert.deepEqual([...new Uint8Array(probe.memory.buffer, at, 16)],
+        Array.from({ length: 16 }, (_, k)=>k + 8));
+    assert.deepEqual(told(), [KIND.BUFFER, 3, 1]);
+    map.refuse = true;
+    probe.read_back(3, 0, 8);
+    await turn();
+    assert.deepEqual(told().slice(3), [KIND.BUFFER, 3, 0], 'a loss is told too');
+});
+
+test('a picture is shown as the core asks', ()=>{
+    const { player, probe, shown } = answering();
+    probe.show_picture(player.adopt(4, 'picture'));
+    assert.deepEqual(shown, ['picture']);
+});

@@ -17,7 +17,8 @@
 import { onGatePage, sound } from './gate-page.mjs';
 import { isMain } from '../lib/common.mjs';
 
-const SIDE = 64;
+/** The picture's, in pixels. */
+export const SIDE = 64;
 const [RED, GREEN] = ['255,0,0,255', '0,255,0,255'];
 
 /** What runs in the page. */

@@ -42,10 +42,14 @@ impl Request {
         self.at += 1;
         word
     }
-    fn flag(&mut self) -> bool {
+    /// As many words as are asked for.
+    pub fn some<const N: usize>(&mut self) -> [u32; N] {
+        core::array::from_fn(|_| self.word())
+    }
+    pub fn flag(&mut self) -> bool {
         self.word() != 0
     }
-    fn bytes(&mut self) -> &'static [u8] {
+    pub fn bytes(&mut self) -> &'static [u8] {
         let size = self.word() as usize;
         let words = size.div_ceil(4);
         let Some(from) = self.words.get(self.at..self.at + words) else { return &[] };
@@ -56,7 +60,7 @@ impl Request {
     fn text(&mut self) -> &'static str {
         core::str::from_utf8(self.bytes()).unwrap_or("")
     }
-    fn list<T>(&mut self, mut one: impl FnMut(&mut Self) -> T) -> Vec<T> {
+    pub fn list<T>(&mut self, mut one: impl FnMut(&mut Self) -> T) -> Vec<T> {
         let count = self.word();
         (0..count).map(|_| one(self)).collect()
     }

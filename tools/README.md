@@ -2081,6 +2081,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/shader-clip.mjs`](gates/shader-clip.mjs) - Do the two paths of user clip planes agree? (`npm run cdp:clip`)
 - [`gates/block-encoder-gate.mjs`](gates/block-encoder-gate.mjs) - Does the GPU's S3TC encoder make the blocks the reference one makes? (`npm run cdp:blocks`)
 - [`gates/gpu-table-gate.mjs`](gates/gpu-table-gate.mjs) - Does the table under the drawing cores in Rust draw a triangle on a real device? (`npm run cdp:table`)
+- [`gates/d3d10-core-gate.mjs`](gates/d3d10-core-gate.mjs) - Does the Direct3D 10 core in Rust draw a triangle on a real device, from its bytecode to its pixels? (`npm run cdp:d3d10`)
 - [`gates/past-run-gate.mjs`](gates/past-run-gate.mjs) - Is a run's memory let go of once it is over, though V8 compiled its core into code every run shares? (`npm run cdp:past`)
 - [`gates/tess-gate.mjs`](gates/tess-gate.mjs) - Does the WGSL tessellator agree with the reference one? (CI) (`npm run cdp:tess`)
 - [`gates/gate-page.mjs`](gates/gate-page.mjs) - The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives

@@ -68,8 +68,10 @@ store of its images, as on any tiled GPU.
 - An object made outside the core keeps its maker's number with the top bit set (`adopt`), so that a
   core can draw from resources JavaScript still keeps, and they need no new number once Rust has them.
 - `drop` says the kind too: the other side keeps no record of what a number was.
-- `show`, `read`, `compile` with its `done`, and `failed` are not there: no core asks for them yet, and
-  a pipeline is made at once.
+- `compile` is of a pipeline, and a shader is made by `make`: WebGPU compiles the two together. `done`
+  names what it is of by its kind and number, where a token was planned, and so does `read`'s.
+- `show` is given an image and nothing else: its size, its place and the ramp stay with who owns the
+  screen. `failed` is not there.
 - A group has its offsets in the command, sixteen at the most. An upload is a buffer like another.
 
 ## What moves into Rust

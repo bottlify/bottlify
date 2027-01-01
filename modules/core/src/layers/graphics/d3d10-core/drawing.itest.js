@@ -1,0 +1,407 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate of ordinary drawing: programs made at random from a seed - objects of every kind, state
+ * set in any order, writes into buffers between draws, clears and draws - played on the device in
+ * JavaScript and on the core in Rust, and everything each draw reads on the GPU held equal
+ * (`drawn.fixture.js`), with what is said of it.
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+    D3D10_APPEND_ALIGNED_ELEMENT, D3D10_BLEND, D3D10_FILTER, D3D10_SRV_DIMENSION, DXGI_FORMAT,
+} from '../d3d10/constants.js';
+import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
+import {
+    add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer, dclInput,
+    dclInputPs, dclInputSiv, dclOutput, dclOutputSiv, dclResource, dclSampler, dclTemps, indexedBy,
+    l, ld, lu, mov, o, oDepth, passThroughVertexShader, r, ret, s, sample, sampleCLz,
+    solidPixelShader, t, utof, v,
+} from '../d3d10/shader-fixtures.js';
+import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
+import { clearsAsSeen } from './drawn.fixture.js';
+import { diceOf } from './random-shaders.fixture.js';
+import { bits, inJavaScript, inRust, record } from './two-sides.fixture.js';
+
+/** @typedef {import('./random-shaders.fixture.js').Dice} Dice */
+/** @typedef {import('./two-sides.fixture.js').Side} Side */
+
+const ROUNDS = 300;
+const [SAMPLED, TARGET, DEPTH] = [8, 32, 64];
+const SIDE = 16;
+
+const POSITION = { name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 };
+const COLOUR = { name: 'COLOR', register: 1 };
+const OUT = { name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 };
+
+/** Vertex shaders: of buffers' elements, of constants, and of what the GPU counts. */
+const VERTEX = [
+    passThroughVertexShader(),
+    colouredVertexShader(),
+    assemble({ kind: SHADER_KIND.VERTEX, inputs: [{ name: 'POSITION', register: 0 }, COLOUR],
+        outputs: [POSITION, COLOUR], instructions: [dclConstantBuffer(0, 2),
+            dclConstantBuffer(3, 5), dclInput(v(0)), dclInput(v(1)),
+            dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)),
+            add(o(0), v(0), cb(0, 1)), add(o(1), v(1), cb(3, 4)), ret()] }),
+    assemble({ kind: SHADER_KIND.VERTEX, inputs: [
+        { name: 'SV_VertexID', systemValue: SYSTEM_VALUE.VERTEX_ID, register: 0,
+            componentType: COMPONENT_TYPE.UINT },
+        { name: 'SV_InstanceID', systemValue: SYSTEM_VALUE.INSTANCE_ID, register: 1,
+            componentType: COMPONENT_TYPE.UINT },
+        { name: 'POSITION', register: 2 }], outputs: [POSITION, COLOUR], instructions: [
+        dclInputSiv(v(0, 'x'), SYSTEM_VALUE.VERTEX_ID),
+        dclInputSiv(v(1, 'x'), SYSTEM_VALUE.INSTANCE_ID), dclInput(v(2)),
+        dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), dclTemps(1),
+        utof(r(0), v(0, 'xxxx')), add(o(0), r(0), v(2)), utof(o(1), v(1, 'xxxx')), ret()] }),
+    assemble({ kind: SHADER_KIND.VERTEX, inputs: [{ name: 'POSITION', register: 0 }],
+        outputs: [POSITION, COLOUR], instructions: [
+            dclResource(2, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT), dclInput(v(0)),
+            dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), mov(o(0), v(0)),
+            ld(o(1), lu(0, 0, 0, 0), t(2)), ret()] }),
+];
+
+/** A pixel shader of `instructions`, its colour come from the vertex shader.
+ * @param {any[]} instructions @param {any[]} [outputs] */
+const pixel = (instructions, outputs = [OUT])=>assemble({ kind: SHADER_KIND.PIXEL,
+    inputs: [POSITION, COLOUR], outputs,
+    instructions: [dclInputPs(v(1)), ...outputs.filter(({ register })=>register >= 0)
+        .map(({ register })=>dclOutput(o(register))), ...instructions, ret()] });
+/** Pixel shaders: of constants, and of textures of every shape and kind. */
+const PIXEL = [
+    solidPixelShader([1, 0.5, 0, 1]),
+    colouredPixelShader(),
+    pixel([dclConstantBuffer(0, 1), dclConstantBuffer(1, 3), dclConstantBuffer(2, 1),
+        dclConstantBuffer(4, 2), dclConstantBuffer(5, 1), dclConstantBuffer(9, 2), dclTemps(1),
+        add(r(0), cb(0, 0), cb(1, 2)), add(r(0), r(0), cb(2, 0)), add(r(0), r(0), cb(4, 1)),
+        add(r(0), r(0), cb(5, 0)), add(o(0), r(0), cb(9, 1))]),
+    pixel([dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT), dclSampler(0),
+        sample(o(0), v(1, 'xy'), t(0), s(0))]),
+    pixel([dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT), dclSampler(0),
+        dclResource(3, RESOURCE_DIMENSION.TEXTURECUBE, RETURN_TYPE.FLOAT), dclSampler(2),
+        dclResource(1, RESOURCE_DIMENSION.TEXTURE2DARRAY, RETURN_TYPE.FLOAT),
+        dclConstantBuffer(1, 1), dclTemps(2), sample(r(0), v(1, 'xy'), t(0), s(0)),
+        sample(r(1), v(1, 'xyz'), t(3), s(2)), add(r(0), r(0), r(1)),
+        sample(r(1), v(1, 'xyz'), t(1), s(0)), add(r(0), r(0), r(1)),
+        add(o(0), r(0), cb(1, 0))]),
+    pixel([dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT), dclTemps(1),
+        ld(r(0), lu(0, 0, 0, 0), t(0)), utof(o(0), r(0))]),
+    pixel([dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT), dclSampler(0, 1),
+        dclTemps(1), sampleCLz(r(0), v(1, 'xy'), t(0), s(0), v(1, 'z')), mov(o(0), r(0))]),
+    pixel([mov(o(0), v(1)), mov(o(1), l(0, 1, 0, 1))],
+        [OUT, { ...OUT, register: 1, index: 1 }]),
+    pixel([mov(o(0), v(1)), mov(oDepth(), l(0.5))],
+        [OUT, { name: 'SV_DEPTH', systemValue: SYSTEM_VALUE.DEPTH, register: -1 }]),
+    pixel([dclConstantBuffer(0, 1), dclTemps(1), mov(r(0), lu(0, 0, 0, 0)),
+        mov(o(0), indexedBy(cb(0, 0), r(0, 'x')))]),
+];
+
+/** @param {number} Format @param {number} BindFlags @param {any} [more] */
+const described = (Format, BindFlags, more = {})=>({ Width: SIDE, Height: SIDE, MipLevels: 1,
+    ArraySize: 1, Format, SampleDesc: { Count: 1, Quality: 0 }, Usage: 0, BindFlags,
+    CPUAccessFlags: 0, MiscFlags: 0, ...more });
+const { R8G8B8A8_UNORM: RGBA, R8G8B8A8_UINT: INTEGER, R32_FLOAT: FLOAT } = DXGI_FORMAT;
+const FOUR = { SampleDesc: { Count: 4, Quality: 0 } };
+/** The textures of every program: what is sampled, drawn into, or both. */
+const TEXTURES = [
+    { name: 'plain', desc: described(RGBA, SAMPLED, { Width: 4, Height: 4, MipLevels: 3 }),
+        format: 'rgba8unorm' },
+    { name: 'integer', desc: described(INTEGER, SAMPLED), format: 'rgba8uint' },
+    { name: 'float', desc: described(FLOAT, SAMPLED), format: 'r32float' },
+    { name: 'layers', desc: described(RGBA, SAMPLED, { ArraySize: 3 }), format: 'rgba8unorm' },
+    { name: 'cube', desc: described(RGBA, SAMPLED, { ArraySize: 6, MiscFlags: 4 }),
+        format: 'rgba8unorm' },
+    { name: 'colour', desc: described(RGBA, SAMPLED | TARGET), format: 'rgba8unorm' },
+    { name: 'second', desc: described(FLOAT, SAMPLED | TARGET), format: 'r32float' },
+    { name: 'large', desc: described(RGBA, TARGET, { Width: 32 }), format: 'rgba8unorm' },
+    { name: 'whole', desc: described(INTEGER, TARGET), format: 'rgba8uint' },
+    { name: 'four', desc: described(RGBA, TARGET, FOUR), format: 'rgba8unorm' },
+    { name: 'shadow', desc: described(DXGI_FORMAT.R24G8_TYPELESS, SAMPLED | DEPTH),
+        format: 'depth24plus-stencil8' },
+    { name: 'depth', desc: described(DXGI_FORMAT.D32_FLOAT, DEPTH), format: 'depth32float' },
+    { name: 'depth four', desc: described(DXGI_FORMAT.D24_UNORM_S8_UINT, DEPTH, FOUR),
+        format: 'depth24plus-stencil8' },
+].map(one=>({ ...one, usage: 0x1f }));
+
+/** @param {number} Format @param {number} [MipLevels] */
+const flat = (Format, MipLevels = 1)=>({ Format, ViewDimension: D3D10_SRV_DIMENSION.TEXTURE2D,
+    MostDetailedMip: 0, MipLevels });
+const VIEWS = [
+    { of: 'plain', desc: null, format: 'rgba8unorm', shape: '2d', sampled: 'float' },
+    { of: 'plain', desc: { ...flat(RGBA), MostDetailedMip: 1 }, format: 'rgba8unorm', shape: '2d',
+        sampled: 'float', mip: 1, mips: 1 },
+    { of: 'integer', desc: null, format: 'rgba8uint', shape: '2d', sampled: 'uint' },
+    { of: 'float', desc: null, format: 'r32float', shape: '2d', sampled: 'unfilterable-float' },
+    { of: 'layers', desc: null, format: 'rgba8unorm', shape: '2d-array', sampled: 'float' },
+    { of: 'cube', desc: null, format: 'rgba8unorm', shape: 'cube', sampled: 'float' },
+    { of: 'colour', desc: null, format: 'rgba8unorm', shape: '2d', sampled: 'float' },
+    { of: 'second', desc: null, format: 'r32float', shape: '2d', sampled: 'unfilterable-float' },
+    { of: 'shadow', desc: flat(DXGI_FORMAT.R24_UNORM_X8_TYPELESS), aspect: 'depth-only',
+        shape: '2d', sampled: 'depth' },
+    { of: 'shadow', desc: flat(DXGI_FORMAT.X24_TYPELESS_G8_UINT), aspect: 'stencil-only',
+        shape: '2d', sampled: 'uint' },
+];
+const COLOURS = ['colour', 'second', 'large', 'whole', 'four'];
+const DEPTHS = ['shadow', 'depth', 'depth four'];
+const SIZES = [16, 32, 48, 80, 96, 256];
+
+/** @param {Dice} dice */
+const blendOf = ({ once, pick, roll })=>({ AlphaToCoverageEnable: once(6),
+    IndependentBlendEnable: once(2), RenderTarget: Array.from({ length: 8 }, ()=>({
+        BlendEnable: once(2), SrcBlend: pick(FACTORS), DestBlend: pick(FACTORS),
+        BlendOp: 1 + roll(5), SrcBlendAlpha: pick(ALPHAS), DestBlendAlpha: pick(ALPHAS),
+        BlendOpAlpha: 1 + roll(5), RenderTargetWriteMask: pick([15, 15, 7, 0]) })) });
+const FACTORS = Object.values(D3D10_BLEND);
+const ALPHAS = [D3D10_BLEND.ZERO, D3D10_BLEND.ONE, D3D10_BLEND.SRC_ALPHA,
+    D3D10_BLEND.INV_DEST_ALPHA, D3D10_BLEND.BLEND_FACTOR, D3D10_BLEND.SRC1_ALPHA];
+/** @param {Dice} dice */
+const depthOf = ({ once, roll })=>{
+    const face = ()=>({ StencilFailOp: 1 + roll(8), StencilDepthFailOp: 1 + roll(8),
+        StencilPassOp: 1 + roll(8), StencilFunc: 1 + roll(8) });
+    return { DepthEnable: !once(3), DepthWriteMask: roll(2), DepthFunc: 1 + roll(8),
+        StencilEnable: once(2), StencilReadMask: roll(256), StencilWriteMask: roll(256),
+        FrontFace: face(), BackFace: face() };
+};
+/** @param {Dice} dice */
+const rasterOf = ({ once, pick, roll })=>({ FillMode: once(6) ? 2 : 3, CullMode: 1 + roll(3),
+    FrontCounterClockwise: once(2), DepthBias: pick([0, 0, 16, -100]),
+    DepthBiasClamp: pick([0, 0.5]), SlopeScaledDepthBias: pick([0, 1.5]),
+    DepthClipEnable: !once(4), ScissorEnable: once(2), MultisampleEnable: false,
+    AntialiasedLineEnable: false });
+/** @param {Dice} dice */
+const samplerOf = ({ once, pick, roll })=>({ Filter: pick(Object.values(D3D10_FILTER)
+    .filter(one=>one >= 0)), AddressU: 1 + roll(5), AddressV: 1 + roll(5), AddressW: 1 + roll(5),
+MipLODBias: once(4) ? 0.75 : 0, MaxAnisotropy: roll(17), ComparisonFunc: 1 + roll(8),
+BorderColor: [0, 0, 0, 0], MinLOD: pick([0, 1, -3, 40]), MaxLOD: pick([0, 8, 3.4e38]) });
+const FETCHED = [DXGI_FORMAT.R32G32B32A32_FLOAT, DXGI_FORMAT.R32G32_FLOAT, RGBA,
+    DXGI_FORMAT.R16G16_FLOAT];
+/** @param {Dice} dice @param {string} SemanticName */
+const elementOf = ({ once, pick, roll }, SemanticName)=>({ SemanticName, SemanticIndex: 0,
+    Format: pick(FETCHED), InputSlot: roll(3), AlignedByteOffset: once(2) ? 4 * roll(3)
+        : D3D10_APPEND_ALIGNED_ELEMENT });
+
+/**
+ * The objects of a program, made alike on both sides, each kind's numbers.
+ *
+ * @param {Dice} dice @param {readonly Side[]} sides
+ */
+function worldOf(dice, sides){
+    let last = 0;
+    /** @param {number} count @param {(side: Side, number: number, at: number) => void} make */
+    const several = (count, make)=>Array.from({ length: count }, (_, at)=>{
+        last++;
+        sides.forEach(side=>make(side, last, at));
+        return last;
+    });
+    /** @template T @param {number} count @param {() => T} of */
+    const some = (count, of)=>Array.from({ length: count }, of);
+    TEXTURES.forEach(spec=>sides.forEach(side=>side.texture(spec)));
+    const [blends, depths, rasters, samplers] = [some(3, ()=>blendOf(dice)),
+        some(3, ()=>depthOf(dice)), some(3, ()=>rasterOf(dice)), some(4, ()=>samplerOf(dice))];
+    const layouts = some(4, ()=>{
+        // A slot's elements step alike, or Direct3D makes no layout of them.
+        const rates = some(3, ()=>(dice.once(4) ? dice.roll(3) : null));
+        return ['position', 'COLOR', 'UNREAD'].slice(0, dice.once(4) ? 2 : 3).map(name=>{
+            const element = elementOf(dice, name);
+            const rate = rates[element.InputSlot];
+            return { ...element, InputSlotClass: rate === null ? 0 : 1,
+                InstanceDataStepRate: rate ?? 0 };
+        });
+    });
+    const bytes = (/** @type {number} */ size)=>Uint8Array.from({ length: size },
+        ()=>dice.roll(256));
+    const vertices = some(4, ()=>bytes(1024));
+    const indices = some(2, ()=>new Uint8Array(Uint16Array.from({ length: 128 },
+        (_, at)=>(at % 2 === 1 ? 0 : dice.roll(8))).buffer));
+    const constants = some(6, ()=>bytes(dice.pick(SIZES)));
+    return {
+        vertex: several(VERTEX.length, (side, number, at)=>
+            side.shader(number, VERTEX[at], false)),
+        pixel: several(PIXEL.length, (side, number, at)=>side.shader(number, PIXEL[at], true)),
+        layouts: several(4, (side, number, at)=>side.layout(number, layouts[at], VERTEX[1])),
+        blends: several(3, (side, number, at)=>side.blend(number, blends[at])),
+        depths: several(3, (side, number, at)=>side.depth(number, depths[at])),
+        rasters: several(3, (side, number, at)=>side.raster(number, rasters[at])),
+        samplers: several(4, (side, number, at)=>side.sampler(number, samplers[at])),
+        views: several(VIEWS.length, (side, number, at)=>side.view(number, VIEWS[at])),
+        colours: several(COLOURS.length, (side, number, at)=>side.target(number, { depth: false,
+            of: COLOURS[at], desc: null, format: TEXTURES.find(({ name })=>name === COLOURS[at])
+                ?.format ?? '' })),
+        depthViews: several(DEPTHS.length, (side, number, at)=>side.target(number, { depth: true,
+            of: DEPTHS[at], format: TEXTURES.find(({ name })=>name === DEPTHS[at])?.format ?? '',
+            desc: at === 0 ? { Format: DXGI_FORMAT.D24_UNORM_S8_UINT, ViewDimension: 3,
+                MipSlice: 0 } : null })),
+        vertices: several(4, (side, number, at)=>side.buffer(number, vertices[at], 1)),
+        indices: several(2, (side, number, at)=>side.buffer(number, indices[at], 2)),
+        constants: several(6, (side, number, at)=>side.buffer(number, constants[at], 4)),
+        /** @type {Map<number, number>} */
+        sizes: new Map(),
+        bytes,
+        sizeOf: (/** @type {number} */ at)=>constants[at].length,
+    };
+}
+
+/** Every call of ordinary drawing, as often as a program makes it. @param {Dice} dice
+ * @param {ReturnType<typeof worldOf>} world @param {(at: number, offset: number,
+ *     bytes: Uint8Array) => void} update @returns {(() => number[])[]} */
+function callsOf(dice, world, update){
+    const { roll, once, pick } = dice;
+    /** @param {readonly number[]} all */
+    const maybe = all=>(once(6) ? 0 : pick(all));
+    /** @param {number} count @param {() => number} of */
+    const some = (count, of)=>Array.from({ length: count }, of);
+    /** @param {string} name @param {readonly number[]} all @param {number} most */
+    const slots = (name, all, most)=>()=>{
+        const count = 1 + roll(3);
+        return record(name, roll(most - count + 1), count, ...some(count, ()=>maybe(all)));
+    };
+    const draws = [
+        ()=>record('Draw', 3 + roll(6), roll(3)),
+        ()=>record('DrawIndexed', 3 + roll(6), roll(4), roll(3)),
+        ()=>record('DrawInstanced', 3 + roll(4), 1 + roll(3), roll(3), roll(3)),
+        ()=>record('DrawIndexedInstanced', 3 + roll(4), 1 + roll(3), roll(4), roll(3), roll(3)),
+    ];
+    return [
+        ...draws, ...draws,
+        ()=>record('VSSetShader', pick(world.vertex)),
+        ()=>record('PSSetShader', maybe(world.pixel)),
+        ()=>record('PSSetShader', maybe(world.pixel)),
+        ()=>record('IASetInputLayout', maybe(world.layouts)),
+        ()=>record('RSSetState', maybe(world.rasters)),
+        ()=>record('OMSetDepthStencilState', maybe(world.depths), roll(256)),
+        ()=>record('OMSetBlendState', maybe(world.blends), pick([0xffffffff, 3]), once(2) ? 1 : 0,
+            ...some(4, ()=>bits(roll(5) / 4))),
+        ()=>record('IASetPrimitiveTopology', 1 + roll(5)),
+        slots('VSSetConstantBuffers', world.constants, 5),
+        slots('PSSetConstantBuffers', world.constants, 10),
+        slots('VSSetShaderResources', world.views, 4),
+        slots('PSSetShaderResources', world.views, 5),
+        slots('PSSetSamplers', world.samplers, 4),
+        ()=>{
+            const count = 1 + roll(3);
+            return record('IASetVertexBuffers', roll(4 - count), count,
+                ...some(count, ()=>maybe(world.vertices)),
+                ...some(count, ()=>(once(6) ? 18 : 4 * (4 + roll(5)))),
+                ...some(count, ()=>4 * roll(9)));
+        },
+        ()=>record('IASetIndexBuffer', pick(world.indices), DXGI_FORMAT.R16_UINT, 2 * roll(8)),
+        ()=>{
+            const four = once(6);
+            const colours = some(four ? 1 : roll(4), ()=>(four ? world.colours[4]
+                : maybe(world.colours.slice(0, 4))));
+            // A depth image of another size than the targets is a test of its own.
+            const large = colours.find(one=>one !== 0) === world.colours[2];
+            return record('OMSetRenderTargets', colours.length, large ? 0 : maybe(four
+                ? [world.depthViews[2]] : world.depthViews.slice(0, 2)), ...colours);
+        },
+        ()=>record('RSSetViewports', 1, roll(6) - 3, roll(4), 1 + roll(20), 1 + roll(20),
+            bits(0), bits(pick([1, 0.5, 2]))),
+        ()=>record('RSSetScissorRects', 1, roll(6), roll(6), 6 + roll(20), 6 + roll(20)),
+        ()=>record('ClearRenderTargetView', pick(world.colours), ...some(4, ()=>bits(roll(5) / 4))),
+        ()=>record('ClearDepthStencilView', pick(world.depthViews), 1 + roll(3), bits(roll(3) / 2),
+            roll(256)),
+        ()=>{
+            const at = roll(6);
+            const bytes = world.bytes(world.sizeOf(at));
+            return record('UpdateSubresource', world.constants[at], 0, 0, bytes.length,
+                ...new Uint32Array(bytes.buffer));
+        },
+        ()=>{
+            const size = once(3) ? 1024 : 4 * (1 + roll(32));
+            update(pick(world.vertices), size === 1024 ? 0 : 4 * roll(128), world.bytes(size));
+            return [];
+        },
+        ()=>{
+            const order = new Uint8Array(Uint16Array.from({ length: 16 }, ()=>roll(8)).buffer);
+            update(pick(world.indices), 4 * roll(16), order);
+            return [];
+        },
+    ];
+}
+
+/** What is said of a texture or a sampler as it is bound. */
+const OF_BINDING = /read as an empty texture$|sampler/;
+/** What came of the rounds, for the gate to know what it compared. */
+const came = { draws: 0, clears: 0, lost: 0, said: new Set(), textures: 0, blended: 0,
+    stencil: 0, indexed: 0, pulled: 0 };
+
+test('a program draws alike on both, whatever it sets, writes and clears', async()=>{
+    for (let seed = 1; seed <= ROUNDS; seed++)
+    {
+        const dice = diceOf(seed);
+        const can = { features: dice.once(2) ? ['dual-source-blending', 'float32-blendable'] : [],
+            unclips: dice.once(2) };
+        const sides = [inJavaScript(can), inRust(can)];
+        const seen = sides.map(()=>clearsAsSeen());
+        const world = worldOf(dice, sides);
+        /** @type {number[]} */
+        let records = [];
+        const play = ()=>{
+            sides.forEach(side=>side.play(Uint32Array.from(records)));
+            records = [];
+        };
+        const calls = callsOf(dice, world, (at, offset, bytes)=>{
+            play();
+            sides.forEach(side=>side.update(at, offset, bytes));
+        });
+        // A program sets everything once; what follows is in any order.
+        calls.slice(8).forEach(call=>records.push(...call()));
+        records.push(...record('VSSetShader', dice.pick(world.vertex)),
+            ...record('IASetInputLayout', dice.pick(world.layouts)),
+            ...record('OMSetRenderTargets', 1, world.depthViews[0], world.colours[0]),
+            ...record('RSSetViewports', 1, 0, 0, SIDE, SIDE, bits(0), bits(1)));
+        for (let frame = 0; frame < 3; frame++)
+        {
+            for (let at = 0; at < 40; at++)
+            {
+                records.push(...dice.pick(calls)());
+            }
+            play();
+            const [asked, drawn] = [seen[0](await sides[0].frame()),
+                seen[1](await sides[1].frame())];
+            drawn.forEach((one, at)=>assert.deepEqual(one, asked[at],
+                `seed ${seed}, frame ${frame}, ${at} of ${asked.length}`));
+            assert.equal(drawn.length, asked.length, `seed ${seed}, frame ${frame}`);
+            tally(drawn);
+        }
+        sides.forEach(side=>assert.deepEqual(side.gpu.errors, [], `seed ${seed}`));
+        const [lines, own] = sides.map(({ said })=>[...new Set(said)].sort());
+        // The device in JavaScript says how a draw binds before it knows that the draw is lost.
+        const lost = lines.some(line=>line.startsWith('lost:'));
+        assert.deepEqual(own, lines.filter(line=>own.includes(line) || !lost
+            || !OF_BINDING.test(line)), `seed ${seed}: what is said`);
+        own.forEach(line=>came.said.add(line.replace(/\d+|:.*/g, '')));
+    }
+});
+
+/** @param {any[]} drawn */
+function tally(drawn){
+    for (const one of drawn)
+    {
+        came.clears += one.clear ? 1 : 0;
+        if (one.draw)
+        {
+            came.draws++;
+            came.textures += JSON.stringify(one.groups).includes(':') ? 1 : 0;
+            came.blended += one.pipeline.targets.some((/** @type {any} */ target)=>target?.[2])
+                ? 1 : 0;
+            came.stencil += one.pipeline.depth?.[6] ? 1 : 0;
+            came.indexed += one.draw.length > 4 ? 1 : 0;
+            came.pulled += one.groups[0]['512'] ? 1 : 0;
+        }
+    }
+}
+
+test('the programs drew, and met every way a draw goes', ()=>{
+    assert.ok(came.draws > ROUNDS * 5, `${came.draws} draws`);
+    for (const way of /** @type {const} */ (['clears', 'textures', 'blended', 'stencil', 'indexed',
+        'pulled']))
+    {
+        assert.ok(came[way] > ROUNDS / 3, `${way}: ${came[way]}`);
+    }
+    assert.ok(came.said.size > 5, [...came.said].join('\n'));
+});

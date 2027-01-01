@@ -156,6 +156,42 @@ pub unsafe extern "C" fn describe(kind: u32, number: Number, at: *const u32, cou
     words.words(core::slice::from_raw_parts(at, count));
     make_object(KINDS[kind as usize], number, &words);
 }
+/// As `describe`, aside.
+///
+/// # Safety
+/// As `give`.
+#[no_mangle]
+pub unsafe extern "C" fn compile_aside(_: u32, number: Number, at: *const u32, count: usize) {
+    let mut words = Words::default();
+    words.words(core::slice::from_raw_parts(at, count));
+    compile_pipeline(number, &words);
+}
+
+/// What `done` was told: how many times, and the three words of each.
+static mut TOLD: [u32; 1 + 3 * 8] = [0; 25];
+#[no_mangle]
+pub unsafe extern "C" fn done(kind: u32, number: Number, whether: u32) {
+    let told = &mut *core::ptr::addr_of_mut!(TOLD);
+    let at = 1 + told[0] as usize * 3;
+    told[at..at + 3].copy_from_slice(&[kind, number, whether]);
+    told[0] += 1;
+}
+#[no_mangle]
+pub extern "C" fn told() -> *const u32 {
+    core::ptr::addr_of!(TOLD).cast()
+}
+
+/// Where a buffer's bytes are to lie.
+#[no_mangle]
+pub unsafe extern "C" fn read_back(buffer: Number, offset: u32, bytes: u32) -> *const u8 {
+    let room = Vec::<u8>::with_capacity(bytes as usize).leak().as_mut_ptr();
+    read_buffer(buffer, offset, room, bytes);
+    room
+}
+#[no_mangle]
+pub extern "C" fn show_picture(image: Number) {
+    show_image(image);
+}
 #[no_mangle]
 pub extern "C" fn let_go(number: Number) {
     drop_object(Kind::Buffer, number);
