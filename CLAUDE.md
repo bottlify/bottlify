@@ -46,6 +46,21 @@ There is no single technical priority; these hold for every change:
 4. **A product we are not ashamed of**, good enough to be sold: it runs what it says it runs, says
    plainly what it does not, and is fast enough that a program plays as it did.
 
+**Rust for what is hot, JavaScript for what is left.** The project is no longer JavaScript only (the
+owner's decision, 2027-01-01). JavaScript makes garbage fast and its engines collect it slowly, so the
+speed and the memory asked for cannot be had with it alone: hot code is rewritten in Rust and runs as
+wasm. JavaScript keeps:
+
+- a cold wrapper that costs little;
+- the drivers of what a browser gives to JavaScript alone: OPFS, AudioWorklet, Cellar's threads and
+  workers;
+- what makes up the bulk of the Win32 layer and is no great need to move.
+
+So new hot code is written in Rust, and hot JavaScript is moved, not tuned. Nothing counts on the
+collector: what is made is freed by us, or not made. A Rust core knows neither JavaScript nor WebGPU,
+only a narrow table of calls, so that it can run over Metal too. Code that moves is gated against the
+JavaScript it replaces, which then stays in the tests as the reference and leaves the package.
+
 **The task now: less memory, more speed - for every program, none excepted.** No title is
 hacked into running; a program that needs something is a contract we answer for all.
 
@@ -98,9 +113,9 @@ it runs as on Windows. The protection itself is never patched, bypassed or answe
   once at the boundary, not normalized again at each use; a structure is one declaration laid
   out at the process's width. Growing the code with logic that already exists elsewhere is
   never the answer.
-- **Vanilla ES modules + JSDoc**, checked by `tsc --checkJs --noEmit`; a `.d.ts` only where JSDoc
-  cannot say it. WASM only where it is already required (cork's output, the prebuilt FFmpeg
-  decoder) or where a profile proves a hot path needs it.
+- **Hot code is Rust, compiled to wasm; what is left in JavaScript** is said above. The JavaScript is
+  vanilla ES modules + JSDoc, checked by `tsc --checkJs --noEmit`; a `.d.ts` only where JSDoc
+  cannot say it.
 - **A hot call stays in the guest.** Every crossing into the host costs microseconds; a function
   or COM method a program calls thousands of times a frame runs as guest code. Write it once in
   JS marked `@guestCode` (`modules/core/scripts/guest-code/`, its README: the subset of JS that
