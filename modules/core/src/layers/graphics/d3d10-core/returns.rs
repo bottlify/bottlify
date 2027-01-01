@@ -19,6 +19,8 @@ const COPY_DST: u32 = 8;
 /// What the bytes are for.
 pub enum What {
     Counts(Vec<Counted>),
+    /// What vertices streamed out are counted by, for a number of the host's.
+    Streams(u32),
     Landing(Landing),
 }
 

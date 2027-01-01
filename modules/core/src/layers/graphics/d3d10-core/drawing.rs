@@ -23,6 +23,7 @@ mod doubles;
 mod dxbc;
 mod fetch;
 mod frame;
+mod geometry;
 #[path = "../gpu-core/heap.rs"]
 mod heap;
 mod instructions;
@@ -222,6 +223,40 @@ pub extern "C" fn counted(query: u32) -> f64 {
 #[no_mangle]
 pub extern "C" fn forget_count(query: u32) {
     device().counts.forget(query);
+}
+/// The buffers vertices are streamed out into from here on, and where in each: so many of both.
+#[no_mangle]
+pub extern "C" fn stream_to(count: usize) {
+    let (buffers, offsets) = given(count * 2).split_at(count);
+    device().stream_to(buffers, offsets);
+}
+/// A draw of what was last streamed into the first stream's buffer.
+#[no_mangle]
+pub extern "C" fn draw_auto() {
+    device().draw_auto();
+}
+/// What the streams have counted, asked for under a number of the host's.
+#[no_mangle]
+pub extern "C" fn stream_counts(number: u32) {
+    device().stream_counts(number);
+}
+/// One of those, -1 while it is on its way, -2 where it is lost.
+#[no_mangle]
+pub extern "C" fn stream_count(number: u32, at: u32) -> f64 {
+    match device().streamed.get(&number) {
+        Some(Some(words)) => words.get(at as usize).copied().unwrap_or(0) as f64,
+        Some(None) => -2.0,
+        None => -1.0,
+    }
+}
+#[no_mangle]
+pub extern "C" fn forget_streams(number: u32) {
+    device().streamed.remove(&number);
+}
+/// What a geometry shader streams out, in the room. Whether it was a declaration.
+#[no_mangle]
+pub extern "C" fn stream_out(number: u32, words: usize) -> bool {
+    device().set_stream_out(number, given(words))
 }
 /// The room's records, made in order. Whether each was one.
 #[no_mangle]

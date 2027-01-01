@@ -257,10 +257,18 @@ impl Groups {
         *made
     }
 
-    /// The group of what is bound for a stage, and the offsets its constants begin at, told to the
-    /// pass. Every texture it reads was settled before (`Bindings::textures`).
+    /// What is bound for a stage, told to the pass.
     pub fn bind(&mut self, slot: usize, of: &Bindings, bound: &Bound, pulls: &Pulls,
         objects: &mut [crate::device::Held], frame: &mut Frame, said: &mut Said)
+    {
+        let (number, offsets) = self.gather(of, bound, pulls, objects, frame, said);
+        frame.group(slot, number, offsets);
+    }
+    /// The group of what is bound for a stage, and the offsets its constants begin at. Every texture
+    /// it reads was settled before.
+    pub fn gather(&mut self, of: &Bindings, bound: &Bound, pulls: &Pulls,
+        objects: &mut [crate::device::Held], frame: &mut Frame, said: &mut Said)
+        -> (Number, &[u32])
     {
         let mut words = core::mem::take(&mut self.words);
         words.0.clear();
@@ -339,8 +347,8 @@ impl Groups {
             }
         }
         let number = self.found(&words, frame);
-        frame.group(slot, number, &self.offsets);
         self.words = words;
+        (number, &self.offsets)
     }
     /// A group of these words.
     pub fn group(&mut self, words: Words, frame: &mut Frame) -> Number {

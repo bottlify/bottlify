@@ -9,7 +9,7 @@
 //! calls them is for who makes it.
 use crate::dxbc::system;
 use crate::fetch::Fetch;
-use crate::link::{program, Attribute, Bias, Early, Linked, Linking, Pass, Pull, Pulled, Stream};
+use crate::link::{Attribute, Bias, Early, Linked, Linking, Load, Pass, Pull, Pulled, Stream, program};
 use crate::shader::{storage_base, Shader};
 use alloc::format;
 use alloc::string::String;
@@ -104,6 +104,8 @@ pub struct Asked<'a> {
 pub struct Stepped {
     pub stride: u32,
     pub instanced: bool,
+    /// The instances each step is for.
+    pub rate: u32,
     /// Each element's location, offset and format.
     pub attributes: Vec<(u32, u32, &'static str)>,
 }
@@ -275,7 +277,7 @@ fn fetched(placed: &[Placed], strides: &[u32], attributes: &[Attribute], pulled:
             // A rate of zero feeds every instance the same element, which a stride of zero does.
             // One of several instances is never here: its stream is read by the stage.
             let stride = strides.get(slot as usize).copied().filter(|_| *rate != 0).unwrap_or(0);
-            buffers.push((slot, Stepped { stride, instanced: element.instanced,
+            buffers.push((slot, Stepped { stride, instanced: element.instanced, rate: *rate,
                 attributes: Vec::new() }));
             buffers.len() - 1
         });
@@ -289,6 +291,14 @@ fn fetched(placed: &[Placed], strides: &[u32], attributes: &[Attribute], pulled:
     }
     buffers.sort_unstable_by_key(|one| one.0);
     Ok(buffers)
+}
+
+/// The streams a vertex shader run as a compute stage reads, by slot, each element where the
+/// shader's attribute of its name is.
+pub fn streams(elements: &[Element], strides: &[u32], attributes: &[Attribute])
+    -> Result<Vec<(u32, Stepped)>, String>
+{
+    fetched(&place(elements), strides, attributes, &[])
 }
 
 /// Whether a factor is of the pixel shader's second output.
@@ -363,10 +373,10 @@ fn depth_state(asked: &Asked, own_bias: bool) -> Option<DepthState> {
     })
 }
 
-/// The pipeline of a draw whose vertices come from buffers. `said`: what is drawn otherwise than
-/// asked, of one refused too.
-pub fn describe<'a>(vs: &Shader<'a>, ps: &Shader<'a>, asked: &mut Asked<'a>, said: &mut Vec<String>)
-    -> Result<Made<'a>, Refused>
+/// The pipeline of a draw, whose vertices come from buffers or by a `load`. `said`: what is drawn
+/// otherwise than asked, of one refused too.
+pub fn describe<'a>(vs: &Shader<'a>, ps: &Shader<'a>, load: Option<&Load>, asked: &mut Asked<'a>,
+    said: &mut Vec<String>) -> Result<Made<'a>, Refused>
 {
     let (layer, viewport) = (asked.layer.take(), asked.viewport.take());
     let early = asked.early.take();
@@ -394,7 +404,7 @@ pub fn describe<'a>(vs: &Shader<'a>, ps: &Shader<'a>, asked: &mut Asked<'a>, sai
         early,
         dual_source,
         clips: asked.clips,
-    }, None);
+    }, load);
     if !linked.unsupported.is_empty() {
         return Err(Refused::Shaders(format!("the shaders cannot be translated: {}",
             linked.unsupported.join("; "))));

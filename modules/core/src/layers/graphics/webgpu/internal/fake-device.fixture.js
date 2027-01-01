@@ -686,6 +686,45 @@ export function createFakeDevice(options = {}){
     };
 
     /**
+     * The buffers of a group, each where its bytes begin with the offsets it is set by.
+     *
+     * @param {any} group @param {ArrayLike<number> | undefined} offsets
+     */
+    const rangesOf = (group, offsets)=>{
+        const dynamic =/** @type {any[]} */ (group?.entries ?? [])
+            .filter(entry=>entry.resource && entry.resource.buffer)
+            .sort((left, right)=>left.binding - right.binding);
+        /**
+         * Those the layout takes an offset for; every one where a test's layout says nothing.
+         */
+        const moved = group?.descriptor?.layout?.descriptor?.entries
+            ?.filter((/** @type {any} */ one)=>one.buffer?.hasDynamicOffset)
+            .map((/** @type {any} */ one)=>one.binding);
+        if (moved && moved.length !== (offsets?.length ?? 0))
+        {
+            refuse(`setBindGroup: ${offsets?.length ?? 0} offsets for a layout of`
+                + ` ${moved.length}`);
+        }
+        let offsetAt = 0;
+        return dynamic.map(entry=>{
+            const resource = entry.resource;
+            const offset = offsets === undefined || moved?.includes(entry.binding) === false ? 0
+                : offsets[offsetAt++];
+            const at = offset + (resource.offset ?? 0);
+            const size = resource.size === undefined
+                ? resource.buffer.descriptor.size : resource.size;
+            // Read when asked, not now: the bytes reach the buffer at the
+            // frame's submit, after the draws that name them are recorded.
+            return {
+                binding: entry.binding, buffer: resource.buffer, offset: at, size,
+                get range(){
+                    return resource.buffer.bytes
+                        ? resource.buffer.bytes.slice(at, at + size) : null;
+                },
+            };
+        });
+    };
+    /**
      * @param {any} given  read at the call, as WebGPU reads it: the caller may write it over
      * @param {(() => void)[]} deferred  the encoder's, run at submit
      * @param {any} encoder
@@ -820,38 +859,7 @@ export function createFakeDevice(options = {}){
             {
                 return;
             }
-            const dynamic =/** @type {any[]} */ (group?.entries ?? [])
-                .filter(entry=>entry.resource && entry.resource.buffer)
-                .sort((left, right)=>left.binding - right.binding);
-            /**
-             * Those the layout takes an offset for; every one where a test's layout says nothing.
-             */
-            const moved = group?.descriptor?.layout?.descriptor?.entries
-                ?.filter((/** @type {any} */ one)=>one.buffer?.hasDynamicOffset)
-                .map((/** @type {any} */ one)=>one.binding);
-            if (moved && moved.length !== (offsets?.length ?? 0))
-            {
-                refuse(`setBindGroup: ${offsets?.length ?? 0} offsets for a layout of`
-                    + ` ${moved.length}`);
-            }
-            let offsetAt = 0;
-            const resolved = dynamic.map(entry=>{
-                const resource = entry.resource;
-                const offset = offsets === undefined || moved?.includes(entry.binding) === false ? 0
-                    : offsets[offsetAt++];
-                const at = offset + (resource.offset ?? 0);
-                const size = resource.size === undefined
-                    ? resource.buffer.descriptor.size : resource.size;
-                // Read when asked, not now: the bytes reach the buffer at the
-                // frame's submit, after the draws that name them are recorded.
-                return {
-                    binding: entry.binding, buffer: resource.buffer, offset: at, size,
-                    get range(){
-                        return resource.buffer.bytes
-                            ? resource.buffer.bytes.slice(at, at + size) : null;
-                    },
-                };
-            });
+            const resolved = rangesOf(group, offsets);
             groups[index] = { group, resolved };
             // Copied, as a device copies them: the caller may write the
             // same array again for its next draw.
@@ -1033,20 +1041,24 @@ export function createFakeDevice(options = {}){
             let group = null;
             /** @type {any[]} every group, by its number */
             const groups = [];
+            /** @type {any[]} the same, each with where its buffers begin */
+            const ranges = [];
             /** @type {number[]} the first group's dynamic offsets, as they were bound */
             let offsets = [];
             pass.setPipeline = (/** @type {any} */ next)=>{
                 pipeline = next;
             };
             pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next,
-                /** @type {number[]} */ at = [])=>
+                /** @type {number[]} */ list = [], from = 0, count = list.length - from)=>
             {
+                const at = [...list.slice(from, from + count)];
                 for (const { resource } of next?.descriptor?.entries ?? [])
                 {
                     hold(mappedRefusal(resource?.buffer, 'a compute pass'));
                 }
                 groups[index] = next;
-                offsets = index === 0 ? [...at] : offsets;
+                ranges[index] = { group: next, resolved: rangesOf(next, at) };
+                offsets = index === 0 ? at : offsets;
                 group = groups[0] ?? next;
             };
             pass.dispatchWorkgroups = (/** @type {number[]} */ ...grid)=>{
@@ -1057,7 +1069,7 @@ export function createFakeDevice(options = {}){
                     deferred.push(()=>program(bound));
                 }
                 calls.push({ op: 'dispatchWorkgroups', encoder, pipeline, group,
-                    groups: [...groups], grid });
+                    groups: [...groups], bound: [...ranges], grid });
             };
             /** @param {any} buffer @param {number} offset */
             pass.dispatchWorkgroupsIndirect = (buffer, offset)=>{

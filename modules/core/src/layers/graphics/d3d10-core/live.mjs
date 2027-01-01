@@ -209,6 +209,13 @@ export function createLive(module, options, eleven, cannot = stops){
     /** Counters whose count is not known yet. @type {Set<any>} */
     const counting = new Set();
     const settle = ()=>{
+        for (const [mark, number] of marks)
+        {
+            const words = drawing.streamed(number);
+            mark.failed = Number.isNaN(words?.[0]);
+            mark.words = words?.map(word=>word || 0) ?? null;
+            words && marks.delete(mark);
+        }
         for (const counter of counting)
         {
             const count = counter.ended ? drawing.counted(counter.number) : null;
@@ -224,6 +231,8 @@ export function createLive(module, options, eleven, cannot = stops){
         }
     };
     let counters = 0;
+    /** What the streams had counted where each was asked for. @type {Map<any, number>} */
+    const marks = new Map();
 
     const renderer = {
         /** @param {any} resource @param {any[] | null} data */
@@ -364,10 +373,16 @@ export function createLive(module, options, eleven, cannot = stops){
         clearUnorderedAccessView: ()=>cannot('a clear of a view written through'),
         copyStructureCount: ()=>cannot('the count of a view written through'),
         dispatch: ()=>cannot('a compute shader'),
-        drawAuto: ()=>cannot('a draw of what was streamed out'),
-        streamTargets: (/** @type {readonly any[]} */ buffers)=>
-            buffers.some(Boolean) && cannot('vertices streamed out'),
-        streamStatistics: ()=>null,
+        drawAuto: drawing.drawAuto,
+        /** @param {readonly any[]} buffers @param {readonly number[]} offsets */
+        streamTargets: (buffers, offsets)=>drawing.streamTo(buffers.map(numberOf),
+            buffers.map((_, at)=>offsets[at] ?? 0)),
+        streamStatistics(){
+            const mark = { words: /** @type {number[] | null} */ (null), failed: false };
+            drawing.countStreams(++counters);
+            marks.set(mark, counters);
+            return mark;
+        },
         /** @param {any} _ @param {any} asked */
         draw(_, asked){
             figures.draws++;
@@ -444,6 +459,14 @@ export function createLive(module, options, eleven, cannot = stops){
                 const [kind, words] = STATES[object.kind] ?? [OBJECT.BLEND, blendWords];
                 made(object, kind, ...words(held.desc));
             }
+        },
+        /** What a geometry shader streams out, once the device has said it. @param {any} shader */
+        streamed({ drawnAs, rasterizedStream, streamOutput }){
+            const { entries, strides } = streamOutput ?? { entries: [], strides: null };
+            drawing.streamsOut(drawnAs, rasterizedStream, ...[0, 1, 2, 3].map(at=>
+                strides?.[at] ?? 0), entries.length, ...entries.flatMap(
+                (/** @type {any} */ one)=>[utf8.encode(one.SemanticName ?? ''), one.Stream ?? 0,
+                    one.SemanticIndex, one.StartComponent, one.ComponentCount, one.OutputSlot]));
         },
         /** Records of the program's ring, the objects in them in order.
          * @param {import('../internal/guest-span.js').ByteSource} records
@@ -525,7 +548,8 @@ function stateOf(drawing, record, cannot){
             ...stage('VS', true), ...stage('GS', true), ...stage('PS', true),
             ...stage('HS'), ...stage('DS'), ...stage('CS'),
             CSSetUnorderedAccessViews: nothing,
-            SOSetTargets: nothing,
+            SOSetTargets: (/** @type {readonly any[] | null} */ buffers)=>drawing.streamTo(
+                (buffers ?? []).map(numberOf), (buffers ?? []).map(()=>-1)),
             SetPredication: (/** @type {any} */ predicate)=>
                 predicate && cannot('a draw that hangs on a predicate'),
             IASetInputLayout: one('IASetInputLayout'),
@@ -584,6 +608,7 @@ function bindAll(from, methods){
     methods.OMSetRenderTargets(from.renderTargets, from.depthStencilView);
     methods.OMSetBlendState(from.blendState, from.blendFactor, from.sampleMask);
     methods.OMSetDepthStencilState(from.depthStencilState, from.stencilRef);
+    methods.SOSetTargets(from.streamOutput);
     for (const [stage, bound] of Object.entries(from.stages))
     {
         methods[`${stage.toUpperCase()}SetShaderResources`](0, bound.shaderResources);

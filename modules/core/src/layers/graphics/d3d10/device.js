@@ -1878,6 +1878,7 @@ function createDevice(options = {}){
                     ? { entries: declaration.map(entry=>({ ...entry })),
                         strides: strides ? [...strides] : null }
                     : null;
+                live?.streamed(out.shader);
             }
             return hr;
         },
