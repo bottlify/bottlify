@@ -9623,7 +9623,7 @@ test('GLSL validates and draws using upper image units without shadowing lower b
         }
     }
 
-    const image = face=>record(1000, face, 0, GL.RGBA8, 2, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+    const image = face=>record(1000, face, 0, GL.RGBA8, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
     const draw = record('glDrawArrays', GL.TRIANGLES, 0, 3);
     play(record('glBindBuffer', GL.ARRAY_BUFFER, 1),
         record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
@@ -13815,6 +13815,56 @@ test('a depth texture is attached, sampled by its mode and held read-only by who
             assert.deepEqual(fake.errors, []);
         }
     });
+
+test('between frames an image is cut to its levels, and is whole again as more come', async t=>{
+    // Direct GL tells its page of a frame.
+    t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+    const [, direct, worker] = await libraries(t);
+    for (const { call, bytes, fake } of [direct, worker])
+    {
+        const two = GL.TEXTURE_2D, from = 0x2000;
+        bytes.fill(7, from, from+1024);
+        const define = (id, level, size)=>{
+            call('glBindTexture', two, id);
+            call('glTexImage2D', two, level, GL.RGBA, size, size, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+                from);
+        };
+        const mine = ()=>fake.of('createTexture').filter(({ descriptor })=>
+            descriptor.label === 'gl-texture:1').map(({ descriptor })=>descriptor.mipLevelCount);
+        const draw = ()=>{
+            call('glBindTexture', two, 1);
+            call('glEnable', two);
+            call('glBegin', GL.TRIANGLES);
+            for (const xy of [[-1, -1], [1, -1], [0, 1]]) call('glVertex2f', ...floats(...xy));
+            call('glEnd');
+        };
+        define(1, 0, 16);
+        call('glTexParameteri', two, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+        // One with its levels all there is left as it is.
+        for (let level = 0; level < 5; level++)
+        {
+            define(2, level, 16 >> level);
+        }
+        draw();
+        assert.deepEqual(mine(), [5]);
+        await call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(mine(), [5, 1]);
+        const copies = ()=>fake.of('copyTextureToTexture').length;
+        const before = copies();
+        draw();
+        await call('wglSwapBuffers', 0x900d);
+        assert.deepEqual([mine(), copies()], [[5, 1], before], 'once');
+        define(1, 1, 8);
+        assert.deepEqual(mine(), [5, 1, 5]);
+        draw();
+        await call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(mine(), [5, 1, 5], 'and not cut again');
+        assert.equal(fake.of('createTexture').filter(({ descriptor })=>
+            descriptor.label === 'gl-texture:2').length, 1);
+        assert.equal(call('glGetError'), GL.NO_ERROR);
+        assert.deepEqual(fake.errors, []);
+    }
+});
 
 test('what the worker in Rust alone refuses is a loss, and what the program did wrong is not',
     async t=>{

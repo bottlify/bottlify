@@ -67,6 +67,8 @@ pub struct Encoder {
     bytes: u32,
     submitted: bool,
     batch_indices: bool,
+    // The image `fit_some` looks at next.
+    looked: usize,
     recent: [Range; 8192],
     hits: u32,
     missed: u32,
@@ -359,6 +361,8 @@ pub(super) struct Image {
     cube: bool,
     immutable: bool,
     defined: u16,
+    // Given levels past those it had been fitted to: fitted no more.
+    grown: bool,
 }
 pub(super) unsafe fn share_images(s: &State, out: &mut [Image; texture::CUBE]) {
     let plan = s[buffer::PLAN] as *const Encoder;
@@ -648,6 +652,7 @@ pub unsafe extern "C" fn image(
             format,
             internal: fmt,
             levels: if separate { 1 } else { 1 + w.max(h).ilog2() },
+            grown: false,
         };
         if !separate { (*image_slot(s, plan, id)) = t; }
         emit(
@@ -656,6 +661,12 @@ pub unsafe extern "C" fn image(
             0,
             0,
         );
+    }
+    if !update && !separate && !t.immutable && level >= t.levels && t.levels != 0
+        && level <= t.w.max(t.h).ilog2()
+    {
+        grow(s, plan, id);
+        t = *image_slot(s, plan, id);
     }
     if level >= t.levels || t.cube != cube {
         return false;
@@ -918,7 +929,13 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
         return fail(s, 0x502);
     }
     let separate = texture::line(s, id) && !t.immutable;
-    let limit = if separate { 13 } else { t.levels - 1 };
+    let limit = if separate {
+        13
+    } else if t.immutable {
+        t.levels - 1
+    } else {
+        t.w.max(t.h).ilog2()
+    };
     let last = (max as u32).min(first + width.max(height).ilog2()).min(limit);
     if last <= first {
         return true;
@@ -926,6 +943,7 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
     if t.format != 0 || (separate && texture::line_level(s, id, first)[3] != 0) {
         return false;
     }
+    if !separate && last >= t.levels { grow(s, plan, id); }
     framebuffer::invalidate(s);
     let faces = if t.cube { 6 } else { 1 };
     for face in 0..faces {
@@ -969,6 +987,50 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
     true
 }
 
+// A mutable image is made with room for its whole chain, as what it will have
+// is not known. A quarter of it is never used where only the first level came:
+// between frames such a one is cut to the levels it has, and made whole again
+// if more come.
+unsafe fn resize_chain(s: &mut State, plan: *mut Encoder, id: usize, levels: u32) {
+    drain(s);
+    framebuffer::invalidate(s);
+    let unit = core::mem::replace(&mut s[UNIT_TEX], id as u32);
+    changed(s);
+    s[UNIT_TEX] = unit;
+    (*image_slot(s, plan, id)).levels = levels;
+    emit(64, core::ptr::null(), id as u32, levels);
+}
+unsafe fn grow(s: &mut State, plan: *mut Encoder, id: usize) {
+    let t = &mut *image_slot(s, plan, id);
+    t.grown = true;
+    let levels = 1 + t.w.max(t.h).ilog2();
+    resize_chain(s, plan, id, levels);
+}
+/// Once a frame, before its commands: the next few of the images, all of them in
+/// some hundred frames. An image of one frame alone is gone by then, and a copy
+/// amid a frame would cut its pass.
+pub(super) unsafe fn fit_some(s: &mut State) {
+    const LOOKED_AT: usize = 64;
+    const COPIED: usize = 8;
+    let plan = s[buffer::PLAN] as *mut Encoder;
+    if plan.is_null() { return; }
+    let mut copied = 0;
+    for _ in 0..LOOKED_AT {
+        let id = (*plan).looked;
+        (*plan).looked = if id == texture::LINE { 0 } else { id + 1 };
+        let t = *image_slot(s, plan, id);
+        let levels = 16 - t.defined.leading_zeros();
+        if t.immutable || t.grown || levels == 0 || levels >= t.levels
+            || framebuffer::drawn_into(s, id)
+        {
+            continue;
+        }
+        resize_chain(s, plan, id, levels);
+        copied += 1;
+        if copied == COPIED { return; }
+    }
+}
+
 pub(super) unsafe fn immutable(s: &State, id: usize) -> u32 {
     if texture::layered(s, id) { return texture::immutable_levels(s, id); }
     let plan = s[buffer::PLAN] as *const Encoder;
@@ -984,7 +1046,7 @@ pub(super) unsafe fn define_view(s: &mut State, id: usize, root: usize, w: u32, 
     let plan = s[buffer::PLAN] as *mut Encoder;
     let format = image_storage(s, root);
     (*image_slot(s, plan, id)) = Image { w, h, levels, format, internal,
-        cube: texture::cube(s, id), immutable: true, defined };
+        cube: texture::cube(s, id), immutable: true, defined, grown: false };
     *texture::field(s, texture::revision(id)) = texture::serial(s);
 }
 
@@ -1053,7 +1115,8 @@ unsafe fn texture_storage(s: &mut State, named: bool, dimensions: u32, target: u
         && (0x83f0..=0x83f3).contains(&internal) {
         (internal - 0x83f0).max(1)
     } else { 0 };
-    (*image_slot(s, plan, id)) = Image { w, h, levels, format, internal, cube, immutable: true, defined };
+    (*image_slot(s, plan, id)) = Image { w, h, levels, format, internal, cube, immutable: true, defined,
+        grown: false };
     emit(40, [id as u32, w, h, cube as u32, levels, format].as_ptr(), 0, 0);
 }
 

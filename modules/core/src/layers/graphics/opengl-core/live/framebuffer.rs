@@ -1380,13 +1380,18 @@ const _: () = assert!(READS < assembly::FOG_INPUT);
 // WebGPU refuses the pass. None of it is read, but the depth of a draw that
 // writes none: that pass holds it read-only. Whether nothing is to be read.
 pub(super) unsafe fn feeds_back(s: &mut State, id: usize) -> bool {
-    if !offscreen(s) || id == 0 { return false; }
-    let own = |a: u32| a & (RENDER | ARRAY) == 0 && (a & 0xffff) as usize == id;
-    if own(s[ATTACHED + 4]) && s[PIPE + 2] & 1 == 0 {
+    if !drawn_into(s, id) { return false; }
+    if own(s[ATTACHED + 4], id) && s[PIPE + 2] & 1 == 0 {
         hold_depth(s, true);
         return false;
     }
-    (0..5).any(|k| own(s[ATTACHED + k]))
+    true
+}
+fn own(a: u32, id: usize) -> bool {
+    a & (RENDER | ARRAY) == 0 && (a & 0xffff) as usize == id
+}
+pub(super) fn drawn_into(s: &State, id: usize) -> bool {
+    offscreen(s) && id != 0 && (0..5).any(|k| own(s[ATTACHED + k], id))
 }
 
 // Draws queued are of the pass as it was.

@@ -2022,6 +2022,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             drain(s);
             emit(11, p.as_ptr(), p.len() as u32, recycle as u32);
             s[BATCH] = 0;
+            encoder::fit_some(s);
             immediate::present(s);
             // Presentation has submitted all reads. Reuse a full page of
             // private indices without discarding the retained prefix. Tiny

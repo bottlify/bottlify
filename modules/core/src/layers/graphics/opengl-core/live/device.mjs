@@ -664,12 +664,39 @@ export function createDevice(services, s, f, wasm, holder){
         }
         t.gpu = gpu.createTexture({ format, size: [w, h, cube ? 6 : 1], mipLevelCount: levels,
             usage: format === colourFormat || format === depthFormat ? 23 : 7, label: labelOf(t) });
+        t.size = [w, h, cube ? 6 : 1];
+        t.format = format;
+        showWhole(t, levels);
+    }
+    /** The views of a storage made just now. @param {any} t @param {number} levels */
+    function showWhole(t, levels){
         t.attachments = [];
         t.inFrame = 0;
         t.views = null;
         t.levels = levels;
-        t.aspect = format === depthFormat ? 'depth-only' : 'all';
-        t.view = t.gpu.createView({ dimension: cube ? 'cube' : '2d', aspect: t.aspect });
+        t.aspect = t.format === depthFormat ? 'depth-only' : 'all';
+        t.view = t.gpu.createView({ dimension: t.size[2] === 6 ? 'cube' : '2d',
+            aspect: t.aspect });
+    }
+    /** An image's storage with so many levels, those there are copied. @param {any} t @param {number} levels */
+    function resizeChain(t, levels){
+        const from = t.gpu;
+        const kept = Math.min(levels, t.levels);
+        const [w, h, layers] = t.size;
+        end();
+        const list = commands();
+        t.gpu = gpu.createTexture({ format: t.format, size: t.size, mipLevelCount: levels,
+            usage: from.usage, label: labelOf(t) });
+        const block = t.format.startsWith('bc') ? 4 : 1;
+        for (let mipLevel = 0; mipLevel < kept; mipLevel++)
+        {
+            list.copyTextureToTexture({ texture: from, mipLevel }, { texture: t.gpu, mipLevel },
+                [Math.ceil(Math.max(1, w >> mipLevel) / block) * block,
+                    Math.ceil(Math.max(1, h >> mipLevel) / block) * block, layers]);
+        }
+        retired.push(from);
+        showWhole(t, levels);
+        note(t);
     }
     /** @param {boolean} cube */
     function missing(cube){
@@ -1913,6 +1940,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 57: copyImage(w, i, length, mode); break;
                 case 58: resize(w[i], w[i+1]); break;
                 case 51: selectTarget(w, i, length, mode); break;
+                case 64: resizeChain(imageOf(length), mode); break;
                 case 63: end(); z.depthReadOnly = !!length; break;
                 case 53:
                 case 54:
