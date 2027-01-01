@@ -42,7 +42,7 @@ const loopOf = many=>[...Array.from({ length: many }, (_, k)=>[0x83, 0xc0, k & 1
 /** @param {32 | 64} bits @param {number | false} interpretedBy
  * @param {{ program?: number[], turns?: number, hotThreshold?: number,
  *     between?: (h: any, slice: number) => void | Promise<void>,
- *     tellInterpreted?: (brief: string) => void }} [how] */
+ *     tellInterpreted?: (brief: Record<string, any>) => void }} [how] */
 async function run(bits, interpretedBy, how = {}){
     const { program = PROGRAM, turns = TURNS, hotThreshold = 64, between, tellInterpreted } = how;
     const memory = await createMemory({ memory: { hot: 2 ** 25, window: 2 ** 27 } });
@@ -129,7 +129,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const { metCode } = await run(bits, 0, {
             between: (_, slice)=>(slice === 20 ? new Promise(done=>void setTimeout(done, 3100))
                 : undefined),
-            tellInterpreted: brief=>told.push(JSON.parse(brief)) });
+            tellInterpreted: brief=>told.push(brief) });
         assert.equal(told.length, 1);
         const [{ metCode: then, regionPace, allRetired, instructionsRead }] = told;
         assert.ok(then.ran > 0 && then.ran <= metCode.ran);

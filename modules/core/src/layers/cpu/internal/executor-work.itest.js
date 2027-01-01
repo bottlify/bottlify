@@ -114,7 +114,8 @@ test('an executor at work says what it interprets with nothing asked of it', asy
             remote.step() !== null && remote.start(10_000);
             await new Promise(resolve=>setTimeout(resolve, 0));
         }
-        const { metCode, regionPace, interpreted, agoMs } = remote.brief() ?? {};
+        const { metCode, regionPace, interpreted, agoMs, spent } = remote.brief() ?? {};
+        assert.ok(spent.slices > 0 && spent.wallMs > 3000);
         assert.ok(interpreted > 0 && regionPace.instructions > 0 && agoMs >= 0);
         assert.equal(metCode.ran, interpreted);
     }

@@ -20,7 +20,8 @@ import { compiledAt } from '../../../system/guest-code.js';
 import { TEB, TEB64 } from '../kernel32/teb.js';
 import { COMPILED } from './inguest.calls.js';
 import * as sources from './inguest.js';
-import { CURSOR_UNKNOWN, QUEUE_WORD, USER_WORD, cursorWord } from './user-words.js';
+import { CURSOR_UNKNOWN, PLACE, PLACE_COUNT, QUEUE_WORD, USER_WORD, cursorWord }
+    from './user-words.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 
 const POINT = DATA + 0x20;
@@ -47,6 +48,18 @@ test('the places the guest code reads are the block\'s', async()=>{
     assert.equal(literal('SHOW_COUNT'), USER_WORD.SHOW_COUNT);
     assert.equal(literal('UNKNOWN'), CURSOR_UNKNOWN);
     assert.equal(literal('FOREGROUND'), USER_WORD.FOREGROUND);
+    for (const name of /** @type {const} */ (['FOCUS', 'TURN', 'FOCUSED', 'ACTIVE', 'PLACES']))
+    {
+        assert.equal(literal(name), USER_WORD[name], name);
+    }
+    const place = PLACE.at(4);
+    for (const name of /** @type {const} */ (['LEFT', 'TOP', 'RIGHT', 'BOTTOM', 'CLIENT_X',
+        'CLIENT_Y', 'CLIENT_WIDTH', 'CLIENT_HEIGHT']))
+    {
+        assert.equal(literal(name), place[name], name);
+    }
+    assert.equal(literal('PLACE_SIZE'), place.SIZE);
+    assert.equal(literal('PLACE_COUNT'), PLACE_COUNT);
 });
 
 test('a position past 16 bits, or one the word\'s own mark would be, is the host\'s to say', ()=>{
@@ -135,4 +148,96 @@ test('GetCursorPos writes in the guest inside the calling thread\'s stack alone'
         }
     }
     assert.ok(written > 50);
+});
+
+test('a window is answered from its place, whole, into the stack alone, and in no turn', ()=>{
+    const next = random(17);
+    const [teb, limit, top] = [DATA + 0x1000, DATA + 0x2000, DATA + 0x2100];
+    const THREAD = 0x2c;
+    /** How often each answered by itself. @type {Record<string, number>} */
+    const answered = {};
+    for (let round = 0; round < 600; round++)
+    {
+        const words = new Uint8Array(USER_WORD.SIZE);
+        const view = new DataView(words.buffer);
+        for (let at = 0; at < words.length; at += 4)
+        {
+            view.setUint32(at, next(), true);
+        }
+        const some = ()=>[0, 0x10010, 0x10012, 0x10014][next() % 4];
+        const window = some();
+        view.setUint32(USER_WORD.TURN, next() % 5 === 0 ? 7 : 6, true);
+        for (const at of [USER_WORD.FOCUS, USER_WORD.FOCUSED, USER_WORD.ACTIVE,
+            ...Array.from({ length: PLACE_COUNT }, (_, one)=>
+                USER_WORD.PLACES + one * PLACE.at(4).SIZE)])
+        {
+            view.setUint32(at, some(), true);
+        }
+        for (const at of [USER_WORD.FOCUSED + 4, USER_WORD.ACTIVE + 4])
+        {
+            view.setUint32(at, next() % 4 === 0 ? 1 : THREAD, true);
+        }
+        const out = next() % 4 === 0
+            ? [limit - 4, top - 4, 0, top, 0xfffffff8][next() % 5] : limit + 0x20;
+        for (const wide of [false, true])
+        {
+            const block = new Uint8Array(0x80);
+            const its = new DataView(block.buffer);
+            const layout = wide ? TEB64 : TEB;
+            for (const [at, value] of [[layout.STACK_BASE, top], [layout.STACK_LIMIT, limit],
+                [layout.THREAD_ID, THREAD]])
+            {
+                its.setUint32(at, value, true);
+            }
+            const stack = new Uint8Array(0x100).map(()=>next());
+            const memory = /** @type {[number, Uint8Array][]} */ (
+                [[DATA, words], [teb, block], [limit, stack]]);
+            for (const name of ['GetWindowRect', 'GetClientRect', 'ClientToScreen',
+                'ScreenToClient', 'GetFocus', 'GetActiveWindow'])
+            {
+                const input = { stack: name.endsWith('us') || name.startsWith('GetA') ? []
+                    : [window, out], memory, teb };
+                const { handedOver } = wide ? sameAt64(name, input, HANDED)
+                    : only32(name, input, HANDED);
+                answered[name] = (answered[name] ?? 0) + (handedOver ? 0 : 1);
+            }
+        }
+    }
+    assert.ok(Object.values(answered).length === 6
+        && Object.values(answered).every(count=>count > 40 && count < 900),
+    JSON.stringify(answered));
+});
+
+test('what the host wrote as the guest read is the host\'s to answer, in every call', ()=>{
+    const THREAD = 7;
+    const [teb, point] = [0x1000, 0x2000];
+    for (const name of /** @type {const} */ (['GetWindowRect', 'GetClientRect', 'ClientToScreen',
+        'ScreenToClient', 'GetFocus', 'GetActiveWindow']))
+    {
+        // The turn moves on at each look at it in turn; at none, it is answered.
+        for (const moves of [0, 1, 2])
+        {
+            /** @type {Map<number, number>} */
+            const memory = new Map([[DATA + USER_WORD.TURN, 6], [DATA + USER_WORD.FOCUS, 5],
+                [DATA + USER_WORD.FOCUSED, 5], [DATA + USER_WORD.FOCUSED + 4, THREAD],
+                [DATA + USER_WORD.ACTIVE, 5], [DATA + USER_WORD.ACTIVE + 4, THREAD],
+                [DATA + USER_WORD.PLACES, 5], [teb + TEB.STACK_BASE, 0x3000],
+                [teb + TEB.STACK_LIMIT, 0x1800], [teb + TEB.THREAD_ID, THREAD]]);
+            const u32 = (/** @type {number} */ at)=>memory.get(at) ?? 0;
+            let looks = 0;
+            let wrote = 0;
+            const guest = { u32, ptr: u32, teb: ()=>teb, pointerBytes: 4, host: HANDED.host,
+                setU32: ()=>{ wrote++; },
+                compareExchange: (/** @type {number} */ at)=>{
+                    looks++;
+                    looks === moves && memory.set(at, u32(at) + 2);
+                    return u32(at);
+                } };
+            const answer = name.startsWith('GetF') || name.startsWith('GetA')
+                ? /** @type {any} */ (sources[name])(guest)
+                : /** @type {any} */ (sources[name])(guest, 5, point);
+            assert.equal(answer === HANDED.host(), moves > 0, `${name}, moved at look ${moves}`);
+            assert.equal(moves > 0 && wrote > 0, false, `${name}: nothing written`);
+        }
+    }
 });

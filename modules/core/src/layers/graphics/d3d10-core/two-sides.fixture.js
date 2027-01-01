@@ -356,7 +356,7 @@ export function inJavaScript(can){
 }
 
 /** @param {{ features: string[], unclips: boolean, floors?: boolean, delay?: number,
- *     samples?: number, eleven?: boolean }} can
+ *     samples?: number, eleven?: boolean, keeps?: boolean }} can
  * @returns {Side & { drawing: ReturnType<typeof createDrawing> }} */
 export function inRust(can){
     const { gpu, named, drawn } = watched({ features: can.features,
@@ -373,7 +373,8 @@ export function inRust(can){
         shown = shownOf(texture);
     };
     const drawing = createDrawing(MODULE, device, { say, guest, show, unclips: can.unclips,
-        floors: can.floors ?? can.eleven });
+        floors: can.floors ?? can.eleven,
+        keeps: can.keeps });
     return /** @type {any} */ ({
         gpu, said, drawn, store,
         /** @param {number} number @param {number} length @param {number} bind
@@ -399,7 +400,7 @@ export function inRust(can){
             }
             else
             {
-                drawing.make(OBJECT.STAGED, number, ...sides, place);
+                drawing.make(OBJECT.STAGED, number, ...sides, place, 0);
             }
             return place;
         },

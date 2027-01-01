@@ -12,11 +12,12 @@ import { normalizeConfig } from './system/config.js';
 
 /**
  * Whether a report wanted a page that is not in memory: it reads what is there alone (the cpu
- * layer's `look`).
+ * layer's `look`), or one the disk never gave back (`inPage`), and is most wanted then.
  *
  * @param {unknown} e
  */
-const wantsMemory = e=>/** @type {any} */ (e)?.name === 'NotInMemory';
+const wantsMemory = e=>/** @type {any} */ (e)?.name === 'NotInMemory'
+    || /** @type {any} */ (e)?.inPage !== undefined;
 /**
  * The figures `names` of a layer. A layer gives one that reads the program's memory as a getter:
  * where its page is out it is left out and named in `issues`, and the layer's others are told.

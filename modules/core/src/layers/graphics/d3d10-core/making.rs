@@ -8,7 +8,8 @@
 //! is by Direct3D's numbers, and here they become the table's.
 use crate::bindings::{Bindings, Bound, Groups};
 use crate::declare::Kind as Asks;
-use crate::device::{Held, Stream as BoundStream, STREAMS};
+use crate::device::{Held, STREAMS};
+use crate::setting::Stream as BoundStream;
 use crate::dxbc;
 use crate::frame::Frame;
 use crate::ir::Statement;
@@ -31,6 +32,8 @@ pub struct Can {
     pub unclips: bool,
     /// A viewport's corner past the edge is a whole pixel's, as at feature level 11.
     pub floors: bool,
+    /// What is bound is kept by that alone, as by Direct3D 11.
+    pub keeps: bool,
     /// The formats it has: compressed blocks, a deeper depth with stencil, and those of sixteen bits
     /// and the signed ones to draw into; whether it draws into small floats and filters large ones.
     pub compressed: bool,

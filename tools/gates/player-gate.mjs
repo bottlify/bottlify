@@ -12,12 +12,13 @@
  * never give the canvas away.
  *
  *     node tools/gates/player-gate.mjs [--only NAME] [--seconds 40] [--headed] [--rust]
- *         [--bitmap]
+ *         [--rust-as KEY] [--bitmap]
  *
  * `--bitmap` has the canvas stay the page's and each frame sent to it, as in Safari
  * (`device.shownBy`). Direct3D 7 to 9 is drawn in Rust as by any run; OpenGL in JavaScript, which
  * programs with GLSL still are, and with `--rust` in Rust on the canvas's side (`graphics.rust`),
- * where the shaders of Direct3D 10 and 11 are then in Rust too.
+ * where the shaders of Direct3D 10 and 11 are then in Rust too. `--rust-as direct3d10` has all of
+ * their drawing so, by any value `graphics.rust` takes.
  *
  * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
  * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them: the
@@ -531,7 +532,7 @@ export function refuseStaleBuild(root = REPO_ROOT){
 }
 
 /**
- * @param {{ only?: string, seconds?: number, headed?: boolean, rust?: boolean,
+ * @param {{ only?: string, seconds?: number, headed?: boolean, rust?: boolean | string,
  *     bitmap?: boolean }} [options]
  * @returns {Promise<{ available: boolean, said: string[], failed: string[] }>}
  */
@@ -584,7 +585,8 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
                 {
                     shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`
                         + `&concurrency=${concurrency}&cores=${executors}`
-                        + (way === 'canvas' ? `&rust=${rust ? '1' : 'direct3d'}` : '')
+                        + (way === 'canvas' ? `&rust=${typeof rust === 'string' ? rust
+                            : rust ? '1' : 'direct3d'}` : '')
                         + (bitmap && way === 'canvas' ? '&shown=bitmap' : ''),
                     ends, seconds, way === 'canvas', later !== null, falls).catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
@@ -662,7 +664,8 @@ if (isMain(import.meta.url))
     const argv = process.argv.slice(2);
     const { available, said, failed } = await playerGate({ only: option(argv, '--only', undefined),
         seconds: number(argv, '--seconds', 40), headed: argv.includes('--headed'),
-        rust: argv.includes('--rust'), bitmap: argv.includes('--bitmap') });
+        rust: option(argv, '--rust-as', undefined) ?? argv.includes('--rust'),
+        bitmap: argv.includes('--bitmap') });
     said.forEach(line=>console.log(line));
     if (!available && failed.length === 0)
     {

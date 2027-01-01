@@ -6459,7 +6459,7 @@ export function createWin32Module(){
                     // One the run's own thread writes too, where the memory is the run's.
                     wordsOver: (address, bytes)=>(memory.ramInRun()
                         ? memory.wordsOver(address, bytes) : null),
-                    allocateCode: bytes=>heap.allocateCode(bytes),
+                    allocateCode: (bytes, faults)=>heap.allocateCode(bytes, faults),
                     compareExchangeU32: (address, expected, value)=>
                         memory.compareExchangeU32(address, expected, value),
                     keyState: config?.keyState,

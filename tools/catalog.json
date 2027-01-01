@@ -1208,6 +1208,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/island.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What does code that runs once a frame cost: by the rule of hot code, all of it translated, and none?",
+   "command": "node tools/translator/island.mjs [--places 1000,4000,16000] [--pieces N] [--alike] [--rest M] [--executors 1|2] [--changing] [--bits 32|64] [--warm 200] [--frames 20] [--reps 3] [--arms by,all,none]",
+   "tests": [],
+   "sample": "32-bit, 1 executor(s), 0 M of a loop a frame (0.0 ms), 260 frames before, 20 timed, median of 3 [least, most], node v24.24.0\n  places  translated      ms a frame  of 33 ms  ns/instr  interpreted  anew  regions   wasm MB\n     200  by rule      0.07 [0.07, 0.09]    0 %       5.4         0 %   0 %      202       0.7\n     200  all of it    0.09 [0.09, 0.12]    0 %       6.9         0 %   0 %      202       0.7\n     200  none of it   0.30 [0.30, 0.31]    1 %      23.3       132 %   0 %        0       0.0\n    4000  by rule      3.80 [3.61, 4.22]   11 %      14.6        12 %   0 %     3642      12.0\n    4000  all of it    2.61 [2.28, 2.84]    8 %      10.0         0 %   0 %     4002      12.8\n    4000  none of it 18.46 [18.44, 18.53]   55 %      71.0       132 %  95 %        0       0.0",
+   "source": "island.mjs --pieces 8 --places 200,4000 --warm 260 --reps 3, node 24.24.0, 4 cores at 2.3 GHz, nothing else at work, 2027-01-01",
+   "read": "A place is a function of its own called once a frame, each piece of it some eight instructions, of other kinds than the next piece's. The three arms are the rule as it stands, a threshold of two, and no translation. \"interpreted\" is the share of the places' instructions the interpreter ran, reckoned at seven and a half a piece (the pieces here have a third more, so none translated is over a hundred), \"anew\" how much of that it read again, having no record of it any more. With --alike every piece is the same and the interpreter looks twice as fast as on a program: judge nothing by it. Give --warm more than the 128 frames a start needs to be hot, or the timed frames are those that translate. A spread of more than a tenth is the machine: run it again.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/wasm-names.mjs",
    "category": "translator",
    "browser": false,
@@ -1221,7 +1233,8 @@
    ],
    "sample": "000f386a: modules/cork/src/interp-run.bytes.js, over a shared memory\n  [84] run::run_step::run_loop\n  [66] run::run_integer::one\n  [139] turn",
    "source": "a profile of Call of Duty 4's battle on 69335180c5, node 24.24.0, Linux x64",
-   "read": "Run it in the tree the build came from: a large module is known by its length alone, and another tree's has another. With nothing asked it lists the modules. One it does not know is a run's own: a batch of regions, whose functions are named by their addresses, the helpers, or Cellar's."
+   "read": "Run it in the tree the build came from: a large module is known by its length alone, and another tree's has another. With nothing asked it lists the modules. One it does not know is a run's own: a batch of regions, whose functions are named by their addresses, the helpers, or Cellar's.",
+   "kind": "instrument"
   },
   {
    "path": "tools/bench/turn-bench.mjs",
