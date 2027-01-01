@@ -1283,7 +1283,9 @@ export function serveGraphics(scope, deps){
             }
             ended = true;
             rootsOpen--;
+            // cold: as a root ends, every key taken off below.
             receivers.delete(receiver);
+            // cold: with it.
             group.ends.delete(end);
             // The process may leave only after a deferred call drops the last batch.
             track(group, new Promise(resolve=>receiver?.close(()=>{
@@ -1298,6 +1300,7 @@ export function serveGraphics(scope, deps){
             // for its pipelines reads its uniforms and texels from there as it is submitted.
             track(group, new Promise(resolve=>backend.frames.whenSubmitted(()=>{
                 rooms.releaseAll();
+                // cold: as a root ends.
                 roomsOpen.delete(rooms);
                 texelCache?.close();
                 resolve();
@@ -1310,14 +1313,17 @@ export function serveGraphics(scope, deps){
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
             latency.close();
+            // cold: as a root ends.
             bounds.delete(id);
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {
+                // cold: as a source's last root ends.
                 rootsOf.delete(source);
                 // A frame of it being sent was copied out of the slot by
                 // work already submitted, which a destroy lets finish.
                 newest.get(source)?.texture.destroy();
+                // cold: with it.
                 newest.delete(source);
             }
             else if (source !== undefined)
