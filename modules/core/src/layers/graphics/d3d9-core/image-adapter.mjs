@@ -763,9 +763,9 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const bits = refs[2*i+1];
             const bindingHere = i < start ? base + i * 2 : 32 + (i - start) * 2;
             let mode = '';
-            if ((bits >>> 17 & 127) || !(bits & 3) || !(bits & 12) || !(bits & 48))
+            if ((bits >>> 17 & 127) || bits >>> 30 || !(bits & 3) || !(bits & 12) || !(bits & 48))
             {
-                mode += '/' + slot + ':' + (bits & 0xc6003f);
+                mode += '/' + slot + ':' + (bits & 0x40c6003f);
             }
             const t = refs[2*i];
             if (crossed & (1 << i))

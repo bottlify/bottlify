@@ -83,3 +83,35 @@ test('a colour or a constant of the stages is a number still, and an operation a
     assert.equal(fogged.length, 4);
     assert.equal(new Set(fogged).size, 4);
 });
+
+/** ps_2_0: oC0 = tex2D(s1, t0). */
+const SAMPLING = Uint32Array.of(0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000, 0x0200001f,
+    0x90000000, 0xa00f0801, 0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40801, 0x02000001, 0x800f0800,
+    0x80e40000, 0xffff);
+
+test('a level bias under a pixel shader is a number of the draw\'s, and a read adds it', ()=>{
+    const gpu = createFakeDevice();
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { recordedPackets: true });
+    probe.createTexture(7, 4, 4, 1, 0, 21, 1);
+    probe.createPixelShader(8, SAMPLING);
+    const bias = (/** @type {number} */ to)=>record('SetSamplerState', 1, 8, float(to));
+    const calls = [record('SetFVF', XYZ_TEX1), record('SetPixelShader', 0),
+        record('SetTexture', 1, 1), quad, bias(-1), quad, bias(2.5), quad, bias(0), quad];
+    const words = Uint32Array.from(calls.flat());
+    probe.input.set(new Uint8Array(words.buffer));
+    assert.equal(probe.replay(words.byteLength, [8, 7]), calls.length);
+    probe.flush();
+    const made = gpu.of('createRenderPipeline')
+        .map((/** @type {any} */ one)=>one.descriptor.fragment.module.descriptor.code);
+    assert.deepEqual(made.map((/** @type {string} */ code)=>
+        code.includes('textureSampleBias(tex1,samp1,s0.xy,bank.lods[0].y)')), [false, true]);
+    const sent = gpu.of('writeBuffer').map((/** @type {any} */ call)=>
+        new Uint32Array(call.bytes.slice().buffer)).map((/** @type {Uint32Array} */ all)=>[...all]);
+    for (const one of [-1, 2.5])
+    {
+        assert.ok(sent.some((/** @type {number[]} */ all)=>all.includes(float(one))), `${one}`);
+    }
+    assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+});

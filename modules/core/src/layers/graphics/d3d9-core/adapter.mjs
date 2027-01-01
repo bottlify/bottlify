@@ -176,7 +176,7 @@ export function createProbeSync(device, compiledModule, width, height,
     };
     // Registers past the hardware's are a block of their own, which draws share.
     const vertex = registers(ShaderStage.VERTEX, vsBytes, ...highBytes ? [highBytes] : []);
-    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2) * 16);
+    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2 + 4) * 16);
     /** @type {any} */
     let mixedLayout;
     const programLayout = device.createPipelineLayout({
@@ -2140,7 +2140,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const bits = refs[first + 2*i+1], boundHere = refs[first + 2*i];
             const dimension = boundHere.kind === entry.reads[i] >> 8 ? 0 : boundHere.kind;
             styles[slot] = bits >>> 17 & 127 | (bits & 3 ? 0 : 4) | (bits & 12 ? 0 : 8)
-                | (bits & 48 ? 0 : 16) | boundHere.lod << 7 | dimension << 24;
+                | (bits & 48 ? 0 : 16) | bits >>> 30 << 12 | boundHere.lod << 7 | dimension << 24;
         }
     }
     /** @param {any} entry @param {any} sampled @param {any} fog */
