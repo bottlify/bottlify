@@ -218,7 +218,7 @@ pub unsafe fn bind_kept(s: &mut State, pipe: usize) {
         let why = if packet.iter().any(|other| meet(other, &entry)) {
             Some("a shader writes the same part of a buffer or an image through two bindings")
         } else if word >> 8 != 0 && key != 0
-            && (framebuffer::drawn_into(s, (key & 0x3fff) as usize)
+            && ((s[PIPE + 7] & raster::COMPUTES == 0 && framebuffer::drawn_into(s, (key & 0x3fff) as usize))
                 || (word >> 20 != READ && s[SAMPLED..SAMPLED + shader::TEXTURES].contains(&key)))
         {
             Some("a shader stores into an image that is drawn into or sampled by the same draw")

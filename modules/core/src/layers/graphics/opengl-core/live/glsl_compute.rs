@@ -4,80 +4,9 @@
  * See LICENSE for details
  */
 
-//! A dispatch of a compute program (4.3 section 19): its text, written at the first, its uniforms
-//! and its storage blocks as the adapter takes them.
+//! A dispatch of a compute program (4.3 section 19): a pipeline and its groups as a draw's are, in
+//! a pass of its own.
 use super::*;
-use shader_language::wgsl::{self, Memory, Options, Plan};
-
-/// A compute program's text and what its uniform structure holds.
-pub struct Kernel {
-    text: String,
-    plan: Option<Plan>,
-    uniforms: Vec<u32>,
-}
-
-/// Where the adapter binds the uniforms: past the storage blocks, which are bound from 0.
-const UNIFORMS: usize = 8;
-
-/// An input of the language and WGSL's built-in value of it.
-const INPUTS: [(&str, &str, &str); 5] = [
-    ("gl_GlobalInvocationID", "global_invocation_id", "vec3u"),
-    ("gl_LocalInvocationID", "local_invocation_id", "vec3u"),
-    ("gl_WorkGroupID", "workgroup_id", "vec3u"),
-    ("gl_NumWorkGroups", "num_workgroups", "vec3u"),
-    ("gl_LocalInvocationIndex", "local_invocation_index", "u32"),
-];
-
-impl Kernel {
-    fn of(exe: &Executable) -> Result<Kernel, String> {
-        let text = wgsl::write(&exe.linked, Stage::Compute, &Options {
-            uniforms: "cu",
-            blocks: "glb",
-            storage: Memory::Bound(0),
-            group: 0,
-            swizzle: &|_| None,
-            geometry: None,
-            subroutine: &|name| exe.implementation(Stage::Compute, name),
-        })?;
-        if !text.samplers.is_empty() || !text.images.is_empty() {
-            return Err("it reads a texture or an image".into());
-        }
-        if !text.counters.is_empty() || !text.blocks.is_empty() {
-            return Err("it reads a counter or a uniform block".into());
-        }
-        let [x, y, z] = exe.linked.local_size.unwrap_or([1; 3]);
-        let used = INPUTS.iter().filter(|one| exe.reads(Stage::Compute, one.0));
-        let given: Vec<String> = used.clone()
-            .map(|(name, builtin, ty)| format!("@builtin({builtin}) {name}: {ty}"))
-            .collect();
-        let taken: String = used.map(|(name, ..)| format!("    c{name} = {name};\n")).collect();
-        let uniforms = match &text.plan {
-            Some(_) => format!(
-                "@group(0) @binding({UNIFORMS}) var<uniform> cu: ComputeBlock;\n"
-            ),
-            None => String::new(),
-        };
-        let initial = text.initial.join("\n");
-        Ok(Kernel {
-            text: format!(
-                "{}\n{uniforms}\n@compute @workgroup_size({x}, {y}, {z})\n\
-                 fn computeMain({}) {{\n{taken}{initial}\n    cmain();\n}}\n",
-                text.code,
-                given.join(", ")
-            ),
-            uniforms: vec![0; text.plan.as_ref().map_or(0, |plan| plan.words) as usize],
-            plan: text.plan,
-        })
-    }
-
-    fn fill(&mut self, values: &[u32]) {
-        for one in self.plan.iter().flat_map(|plan| &plan.copies) {
-            let words = one.words as usize;
-            self.uniforms[one.to as usize..][..words]
-                .copy_from_slice(&values[one.from as usize..][..words]);
-        }
-    }
-}
 
 pub(super) const STORAGE_TARGET: u32 = 0x90d2;
 pub(super) const COUNTER_TARGET: u32 = 0x92c0;
@@ -134,30 +63,60 @@ pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32,
         }
         [x, y, z]
     };
-    if exe.kernel.is_none() {
-        match deeply(|| Kernel::of(exe)) {
-            Ok(kernel) => exe.kernel = Some(kernel),
-            Err(why) => {
-                uniforms::lose(&format!("a compute dispatch: {why}"));
-                return;
-            }
-        }
+    if !exe.valid_samplers() {
+        fail(s, OP);
+        return;
     }
-    let Some(kernel) = &mut exe.kernel else { return };
-    kernel.fill(&exe.values);
-    drain(s);
+    if !exe.prepare(s) {
+        return;
+    }
+    // A draw's own are left as they were.
+    let (pipe, program) = (s[PIPE + 7], s[PROGRAM_F]);
+    s[PIPE + 7] = raster::COMPUTES;
+    s[PROGRAM_F] = 0x8000_0000 | exe.serial;
+    if computes(s, grid, indirect, None).is_none() {
+        uniforms::lose("a compute dispatch: no room for its pipeline");
+    }
+    s[PIPE + 7] = pipe;
+    s[PROGRAM_F] = program;
+}
+
+/// What a pass of ours has past a program's uniforms, and the one buffer it writes.
+pub(super) struct Own<'a> {
+    pub numbers: &'a [u32],
+    pub scratch: [u32; 4],
+}
+
+/// A pass of the pipeline that is set: a compute program's, or a draw's vertices captured.
+pub(super) unsafe fn computes(
+    s: &mut State, grid: [u32; 3], indirect: bool, own: Option<Own>,
+) -> Option<()> {
+    alone(s);
     buffer::mapped::refresh_all(s);
-    let mut packet = [0u32; 9 + 8 * 4];
-    packet[..3].copy_from_slice(&grid);
-    packet[3] = kernel.text.as_ptr() as u32;
-    packet[4] = kernel.text.len() as u32;
-    packet[5] = exe.serial;
-    packet[6] = kernel.uniforms.as_ptr() as u32;
-    packet[7] = 4 * kernel.uniforms.len() as u32;
-    packet[8] = exe.storage.len() as u32;
-    for (k, (block, &point)) in exe.linked.storage_blocks.iter().zip(&exe.storage).enumerate() {
-        let entry = stored(s, k as u32, STORAGE_TARGET, point, block.size);
-        packet[9 + 4 * k..13 + 4 * k].copy_from_slice(&entry);
+    if own.is_none() { ready_kept(s); }
+    s[KEY] = s[PIPE + 7];
+    s[KEY + 1] = s[PROGRAM_F];
+    let end = choice_key(s, KEY + 2);
+    let pipe = find_pipeline(s, end)?;
+    reserve(s, 0)?;
+    let slots = s[PIPELINES + pipe * 256 + 255] as *const u32;
+    let lead = *slots.add(shader::LEAD_AT);
+    let bytes = 16 * (lead + *slots.add(shader::COUNT_AT));
+    let (block, end) = uniform_room(s, bytes);
+    let group = bindings(s, pipe, slots.add(shader::TEXTURES_AT))?;
+    let written = (s[PARAMS] + block) as *mut u32;
+    core::slice::from_raw_parts_mut(written, bytes as usize / 4).fill(0);
+    fill(s, written);
+    if let Some(own) = &own {
+        core::ptr::copy_nonoverlapping(own.numbers.as_ptr(), written.add(4 * lead as usize), own.numbers.len());
     }
-    emit(94, packet.as_ptr(), packet.len() as u32, indirect as u32);
+    s[BATCH] = end;
+    emit(28, core::ptr::null(), block, bytes);
+    match &own {
+        Some(own) => { emit(97, own.scratch.as_ptr(), 1, pipe as u32); }
+        None => bind_kept(s, pipe),
+    }
+    let packet = [grid[0], grid[1], grid[2], block, indirect as u32];
+    emit(94, packet.as_ptr(), pipe as u32, group as u32);
+    Some(())
 }

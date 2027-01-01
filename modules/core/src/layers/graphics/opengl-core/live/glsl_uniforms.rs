@@ -17,13 +17,13 @@ use shader_language::wgsl::{self, Memory, Options, Plan, StageText};
 
 /// Where a draw's uniforms lie, in words.
 pub struct Layout {
-    pub(super) stages: [Option<Placed>; 2],
+    stages: [Option<Placed>; 3],
     blocks: Vec<Copied>,
-    pub(super) words: u32,
+    words: u32,
     /// What the fragment stage has as it is, if it writes any: then no block of it is copied.
     pub kept: Vec<Kept>,
     /// What the first draw's text is made of.
-    pub texts: [Option<StageText>; 2],
+    pub texts: [Option<StageText>; 3],
 }
 
 /// A block a draw has a copy of: a uniform one, or a storage one nothing writes.
@@ -39,15 +39,25 @@ struct Copied {
     source: u32,
 }
 
-pub(super) struct Placed {
+struct Placed {
     at: u32,
-    pub(super) plan: Plan,
+    plan: Plan,
     state: Vec<(Variable, u32)>,
 }
 
 impl Layout {
+    /// The words a stage's own uniforms take, if it has any.
+    pub fn room(&self, stage: usize) -> Option<u32> {
+        self.stages[stage].as_ref().map(|one| one.plan.words)
+    }
+
     pub fn vectors(&self) -> u32 {
         self.words / 4
+    }
+
+    /// Whether a stage's text has its storage blocks in their buffers.
+    pub fn bound(&self, stage: Stage) -> bool {
+        stage == Stage::Compute || (stage == Stage::Fragment && !self.kept.is_empty())
     }
 
     /// The blocks: what each is named with, its place and the vec4s it takes.
@@ -57,8 +67,9 @@ impl Layout {
     }
 }
 
-/// What a member of the draw's structure is called.
-pub const MEMBERS: [&str; 2] = ["u.v", "u.f"];
+/// The stages whose text a pipeline has, and what of the draw's structure is each one's.
+pub const WRITTEN: [(Stage, &str, &str); 3] = [(Stage::Vertex, "u.v", "VertexBlock"),
+    (Stage::Fragment, "u.f", "FragmentBlock"), (Stage::Compute, "u.c", "ComputeBlock")];
 
 impl Executable {
     /// Writes the program's text once, which says what it reads; what WGSL cannot say loses the
@@ -68,7 +79,8 @@ impl Executable {
             match deeply(|| self.laid()) {
                 Ok(layout) => self.layout = Some(layout),
                 Err(why) => {
-                    lose(&format!("a draw with a program of GLSL: {why}"));
+                    lose(&format!("{} with a program of GLSL: {why}",
+                        if self.has(Stage::Compute) { "a dispatch" } else { "a draw" }));
                     return false;
                 }
             }
@@ -87,31 +99,31 @@ impl Executable {
 
     fn laid(&self) -> Result<Layout, String> {
         let mut layout = Layout {
-            stages: [None, None],
+            stages: [None, None, None],
             blocks: Vec::new(),
             words: 0,
-            texts: [None, None],
+            texts: [None, None, None],
             kept: Vec::new(),
         };
         let mut blocks: Vec<(bool, usize)> = Vec::new();
         let mut samplers: Vec<usize> = Vec::new();
-        for (k, stage) in DRAWN.into_iter().enumerate() {
+        for (k, (stage, ..)) in WRITTEN.into_iter().enumerate() {
             if !self.has(stage) {
                 continue;
             }
-            let mut text = self.text(stage, &|_| None, false);
+            // A compute stage has its blocks as they are, a fragment stage where it must.
+            let mut bound = stage == Stage::Compute;
+            let mut text = self.text(stage, &|_| None, bound);
             if stage == Stage::Fragment && text.as_ref().map_or(true, |text| self.stores(text)) {
-                let bound = self.text(stage, &|_| None, true)?;
-                layout.kept = Kept::all(&self.linked, &bound)?;
-                text = Ok(bound);
+                bound = true;
+                text = self.text(stage, &|_| None, bound);
             }
             let mut text = text?;
+            if bound {
+                layout.kept = Kept::all(&self.linked, &text)?;
+            }
             let read = text.blocks.iter().map(|&one| (false, one));
-            let copied: &[usize] = if layout.kept.is_empty() || stage == Stage::Vertex {
-                &text.storage
-            } else {
-                &[]
-            };
+            let copied: &[usize] = if bound { &[] } else { &text.storage };
             for one in read.chain(copied.iter().map(|&one| (true, one))) {
                 if !blocks.contains(&one) {
                     blocks.push(one);
@@ -158,7 +170,7 @@ impl Executable {
         &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
     ) -> Result<StageText, String> {
         wgsl::write(&self.linked, stage, &Options {
-            uniforms: MEMBERS[(stage != Stage::Vertex) as usize],
+            uniforms: WRITTEN.iter().find(|one| one.0 == stage).map_or("u.v", |one| one.1),
             blocks: "u.b",
             storage: if bound { Memory::Bound(STORAGE_BINDING) } else { Memory::Copied("u.s") },
             group: 1,

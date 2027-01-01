@@ -6884,6 +6884,60 @@ test('a shader stores into an image its unit has, and what WebGPU does not show 
         assert.match(draws().lost.join(), /rgba8 is both read and written/);
     });
 
+test('a sampler has the unit of its layout till it is given another, each of an array the next',
+    async t=>{
+        const { js, gl } = await glslPair(t);
+        for (const ctx of [js, gl])
+        {
+            const id = glslProgram(ctx, 'void main(){gl_Position=gl_Vertex;}', `#version 420
+                layout(binding = 3) uniform sampler2D own[2]; uniform sampler2D plain;
+                out vec4 c; void main(){ c = texture(own[0], vec2(0.5)) + texture(own[1],
+                vec2(0.5)) + texture(plain, vec2(0.5)); }`);
+            const unit = (/** @type {string} */ name)=>
+                ctx.getUniform(id, ctx.glGetUniformLocation(id, name)).values[0];
+            assert.deepEqual(['own[0]', 'own[1]', 'plain'].map(unit), [3, 4, 0]);
+            ctx.glUseProgram(id);
+            ctx.uniform(ctx.glGetUniformLocation(id, 'own[1]'), 1, [6], 'i', 1);
+            assert.deepEqual(['own[0]', 'own[1]', 'plain'].map(unit), [3, 6, 0]);
+            assert.equal(ctx.glGetError(), 0);
+        }
+    });
+
+test('a dispatch reads the texture of its sampler, the one drawn into before it too', async t=>{
+    const { gl, lost, fake } = await glslPair(t);
+    fake.device.createSampler ??= descriptor=>({ descriptor });
+    const [name] = gl.glGenTextures(1);
+    gl.glActiveTextureARB(GL.TEXTURE0 + 3);
+    gl.glBindTexture(GL.TEXTURE_2D, name);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexStorage2D(GL.TEXTURE_2D, 1, 0x8058, 8, 8);
+    const kept = fake.of('createTexture').at(-1).texture;
+    const [buffer] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(0x90d2, buffer);
+    gl.glBufferDataARB(0x90d2, 64, null, GL.STATIC_DRAW);
+    gl.glBindBufferBase(0x90d2, 0, buffer);
+    gl.glUseProgram(gl.glCreateShaderProgramv(GL.COMPUTE_SHADER, [`#version 430
+        layout(local_size_x = 1) in; layout(std430, binding = 0) buffer Kept { vec4 word[]; };
+        layout(binding = 3) uniform sampler2D own; uniform vec4 tint;
+        void main(){ word[0] = texelFetch(own, ivec2(1), 0) * tint; }`]));
+    const read = ()=>{
+        gl.glDispatchCompute(1, 1, 1);
+        assert.equal(gl.glGetError(), 0);
+        const { groups } = fake.of('dispatchWorkgroups').at(-1);
+        const views = groups[0].descriptor.entries.filter(one=>one.resource.texture);
+        assert.equal(views.length, 1);
+        assert.equal(groups[1].descriptor.entries.length, 1);
+        return views[0].resource.texture;
+    };
+    assert.equal(read(), kept);
+    const [into] = gl.glGenFramebuffers(1);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, into, false);
+    gl.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, name, 0);
+    gl.glClear(GL.COLOR_BUFFER_BIT);
+    assert.equal(read(), kept);
+    assert.deepEqual(lost, []);
+});
+
 test('pixels are copied as with no program where the one in use has uniforms and writes a buffer',
     async t=>{
         /** What its pipelines bind: each group's places, and the bytes of uniforms. */

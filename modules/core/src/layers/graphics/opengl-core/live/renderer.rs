@@ -720,7 +720,7 @@ unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
 unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, usize, u32)> {
     let (logical, slot) = (shader::unit_of(k, word), shader::target(word));
     let id = s[texture::binding(logical, slot)] as usize;
-    let fed = framebuffer::feeds_back(s, id);
+    let fed = s[PIPE + 7] & raster::COMPUTES == 0 && framebuffer::feeds_back(s, id);
     if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
     if word >> 8 & (texture::DEPTH_KEY | texture::COMPARE_KEY) == texture::DEPTH_KEY
         && sampler::comparison(s, logical, id, false) != 0
@@ -1038,15 +1038,9 @@ unsafe fn alone(s: &mut State) {
     emit(45, core::ptr::null(), 0, 0);
 }
 
-unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
-    let slots = s[PIPELINES+pipe*256+255] as *const u32;
-    let vectors = *slots.add(shader::COUNT_AT);
-    if vectors == 0 || vectors > 128 { return None; }
-    // A program of GLSL has its own before them.
-    let lead = *slots.add(shader::LEAD_AT);
-    let whole = lead + vectors;
-    let stride = (whole*16 + 255) & !255;
-    let end = s[BATCH] + stride;
+// Where a draw's uniforms go in the parameters, and where the next one's do.
+unsafe fn uniform_room(s: &mut State, bytes: u32) -> (u32, u32) {
+    let end = s[BATCH] + ((bytes + 255) & !255);
     if end > s[UNIFORM_CAPACITY] {
         // Every native bind group captures the exact parameter buffer.
         // Consume queued packets before the old bindings disappear.
@@ -1057,6 +1051,18 @@ unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,sour
         emit(93, s.as_ptr(), capacity, 0);
         s[UNIFORM_CAPACITY] = capacity;
     }
+    (s[BATCH], end)
+}
+
+unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
+    let slots = s[PIPELINES+pipe*256+255] as *const u32;
+    let vectors = *slots.add(shader::COUNT_AT);
+    if vectors == 0 || vectors > 128 { return None; }
+    // A program of GLSL has its own before them.
+    let lead = *slots.add(shader::LEAD_AT);
+    let whole = lead + vectors;
+    let (_, end) = uniform_room(s, whole*16);
+    let stride = end - s[BATCH];
     let mut group = bindings(s,pipe,slots.add(shader::TEXTURES_AT))?;
     let reference = s[PIPE+9];
     let other = if split {

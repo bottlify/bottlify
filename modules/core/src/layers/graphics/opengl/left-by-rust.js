@@ -58,11 +58,6 @@ export function leftByRust(linked, spirv = false){
             return words;
         }
     }
-    if (linked.feedback && linked.samplers.length > 0)
-    {
-        // Captured by a pass that binds no texture, and which stage reads one is not said here.
-        return 'transform feedback of a program with textures';
-    }
     for (const { stages } of linked.storageBlocks ?? [])
     {
         // Read in copies of a size known beforehand: only the fragment stage has the buffer.

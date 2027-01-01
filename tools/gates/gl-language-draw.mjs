@@ -248,7 +248,8 @@ function setUp({ gl, texels: given, store }){
 /** A program linked, or null. @param {any} gl @param {any} c */
 function link(gl, c){
     const program = gl.glCreateProgram();
-    for (const [type, source] of [[GL.VERTEX_SHADER, c.vertex], [GL.FRAGMENT_SHADER, c.fragment]])
+    for (const [type, source] of [[GL.VERTEX_SHADER, c.vertex],
+        [GL.FRAGMENT_SHADER, c.fragment], [GL.COMPUTE_SHADER, c.compute]])
     {
         if (!source)
         {
@@ -276,7 +277,8 @@ function fill(gl, c, program){
     {
         const { name, type, size } = gl.glGetActiveUniform(program, k);
         const at = gl.glGetUniformLocation(program, name);
-        if (at < 0)
+        // One of the case's own has its unit by its layout.
+        if (at < 0 || (c.compute && name === 'own'))
         {
             continue;
         }
@@ -322,7 +324,8 @@ function fill(gl, c, program){
             gl.uniform(at, size, whole(n).map(Math.abs), 'u', n);
         }
     }
-    const blocks = gl.glGetProgramiv(program, GL.ACTIVE_UNIFORM_BLOCKS)[0];
+    // One of a case that writes has its point by its layout.
+    const blocks = c.written ? 0 : gl.glGetProgramiv(program, GL.ACTIVE_UNIFORM_BLOCKS)[0];
     for (let k = 0; k < blocks; k++)
     {
         gl.glUniformBlockBinding(program, k, k & 1);
@@ -575,6 +578,7 @@ function bindWritten({ gl, store }){
     // Apart, as WebGPU writes no byte through two bindings.
     gl.glBindBufferRange(SHADER_STORAGE_BUFFER, 0, buffer, 0, 512);
     gl.glBindBufferRange(ATOMIC_COUNTER_BUFFER, 0, buffer, 512, 512);
+    gl.glBindBufferRange(GL.UNIFORM_BUFFER, 5, buffer, 512, 512);
     return ()=>{
         const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
             fragment: `#version 430 compatibility
@@ -589,6 +593,7 @@ function bindWritten({ gl, store }){
         gl.glDeleteProgram(shows);
         gl.glBindBufferBase(SHADER_STORAGE_BUFFER, 0, 0);
         gl.glBindBufferBase(ATOMIC_COUNTER_BUFFER, 0, 0);
+        gl.glBindBufferBase(GL.UNIFORM_BUFFER, 5, 0);
         gl.glDeleteBuffersARB([buffer]);
     };
 }
@@ -868,14 +873,15 @@ async function drawn(side, c){
     gl.glEnable(GL.DEPTH_TEST);
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
-    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side)
-        : c.image ? bindImage(side, c.image) : null;
+    const image = c.image ? bindImage(side, c.image) : null;
+    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
     const corner = gl.glGetAttribLocation(program, 'corner');
     const listed = c.listed && side.listed;
     listed && gl.glNewList(78, GL.COMPILE);
-    c.expected ? gl.glRectf(-1, -1, 1, 1) : c.arrays ? arraysDrawn(side, program, c.arrays)
-        : c.captured ? capturedDrawn(side, c)
-            : triangles(gl, c.points, corner);
+    c.compute ? gl.glDispatchCompute(4, 4, 1)
+        : c.expected ? gl.glRectf(-1, -1, 1, 1) : c.arrays ? arraysDrawn(side, program, c.arrays)
+            : c.captured ? capturedDrawn(side, c)
+                : triangles(gl, c.points, corner);
     if (listed)
     {
         gl.glEndList();

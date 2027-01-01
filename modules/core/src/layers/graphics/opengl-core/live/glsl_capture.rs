@@ -8,11 +8,14 @@
 //! shader runs as a compute pass, once for each vertex of its primitives, and what it gives is
 //! kept. The pass has one buffer, the scratch: the indices and the rows of the arrays are copied
 //! into it and what was captured out of it, so no array or target is bound, wherever it lies.
+use super::compute::{computes, Own};
 use super::*;
 use shader_language::link::fixed_location;
 use shader_language::types::{Base, Type, FLOAT, VEC3, VEC4};
 use shader_language::wgsl::lanes;
-use shader_language::wgsl_passes::leaves;
+use shader_language::feedback::Feedback;
+use shader_language::wgsl::StageText;
+use shader_language::wgsl_passes::{leaves, width};
 
 /// The scratch's name among the page's buffers, past any of the program's.
 const SCRATCH: u32 = 8192;
@@ -27,118 +30,105 @@ const GROUP: u32 = 64;
 const MATRIX: usize = 2;
 const ARRAYS_AT: usize = MATRIX + 4;
 const TARGETS_AT: usize = ARRAYS_AT + 2 * 16;
-const NUMBERS: usize = TARGETS_AT + 4;
+pub const NUMBERS: usize = TARGETS_AT + 4;
 
-pub struct Capture {
-    text: String,
-    /// The arrays it reads, by location, and whether each is the program's own attribute.
-    arrays: Vec<(usize, bool)>,
-    /// Whether a target has words that are skipped, which keep what they had.
-    gaps: [bool; 4],
+/// The pass's text past the shader's own: what it declares, and its entry point.
+pub struct Written {
+    pub declared: String,
+    pub entry: String,
 }
 
-impl Capture {
-    fn of(exe: &Executable) -> Result<Capture, String> {
-        let layout = exe.layout.as_ref().ok_or("its text was not written")?;
-        let program = &exe.linked;
-        let feedback = program.feedback.as_ref().ok_or("it captures nothing")?;
-        let text = layout.texts[0].as_ref().ok_or("it has no vertex shader")?;
-        if !text.samplers.is_empty() {
-            return Err("its vertex shader reads a texture".into());
-        }
-        let mut head = String::new();
-        if text.code.contains("uniforms.") {
-            head += "struct Scene{misc:vec4f,modelViewProjection:mat4x4f}\n\
-                var<private> uniforms:Scene;\n";
-        }
-        head += "struct Draw{";
-        if layout.stages[0].is_some() { head += "v:VertexBlock,"; }
-        if let Some(placed) = &layout.stages[1] {
-            head += &format!("f:array<vec4u,{}>,", placed.plan.words / 4);
-        }
-        for (kind, block, vectors) in layout.blocks() {
-            head += &format!("{kind}{block}:array<vec4u,{vectors}>,");
-        }
-        head += &format!("p:array<vec4u,{NUMBERS}>}}\n\
-            @group(0) @binding(0) var<storage,read_write> words:array<u32>;\n\
-            @group(0) @binding(8) var<uniform> u:Draw;\n\
-            var<private> vertexRow:u32;var<private> instanceRow:u32;\n\
-            fn pull(k:u32)->vec4f{{\n\
-            let a=u.p[{ARRAYS_AT}u+2u*k];\n\
-            if(a.z==0u){{return bitcast<vec4f>(u.p[{}u+2u*k]);}}\n\
-            let at=a.x+select(vertexRow,instanceRow,a.w!=0u)*a.y;\n\
-            if(a.z==5u){{return unpack4x8unorm(words[at]);}}\n\
-            var v=vec4f(0.,0.,0.,1.);\n\
-            for(var i=0u;i<a.z;i++){{v[i]=bitcast<f32>(words[at+i]);}}\n\
-            return v;}}\n", ARRAYS_AT + 1);
+/// The arrays a program's vertex shader reads, by location, and whether each is its own attribute.
+fn arrays(program: &Program) -> Vec<(usize, bool)> {
+    let own = program.attributes.iter().flat_map(|one| {
+        let columns = if let Type::Matrix { cols, .. } = one.ty { cols as usize } else { 1 };
+        (0..columns).map(|c| (one.location as usize + c * one.ty.column_slots(), true))
+    });
+    own.chain(program.builtin_attributes.iter().map(|name| (fixed_location(name) as usize, false)))
+        .collect()
+}
 
-        let mut body = String::new();
-        let mut arrays = Vec::new();
-        for one in &program.attributes {
-            given(&mut body, &mut arrays, &format!("vg_{}", one.name), &one.ty, one.location as usize, true)?;
-        }
-        for name in &program.builtin_attributes {
-            let ty = match &**name { "gl_Normal" => VEC3, "gl_FogCoord" => FLOAT, _ => VEC4 };
-            given(&mut body, &mut arrays, &format!("v{name}"), &ty, fixed_location(name) as usize, false)?;
-        }
-        for (name, value) in [
-            ("gl_VertexID", "i32(vertexRow)+u.v.id_bias.x"),
-            ("gl_BaseVertex", "u.v.id_bias.y"),
-            ("gl_BaseInstance", "u.v.id_bias.z"),
-            ("gl_DrawID", "u.v.id_bias.w"),
-            ("gl_InstanceID", "i32(instanceRow+u.p[1].y)"),
-        ] {
-            if exe.reads(Stage::Vertex, name) { body += &format!("v{name}={value};\n"); }
-        }
-        if text.code.contains("uniforms.modelViewProjection") {
-            body += &format!("uniforms.modelViewProjection=mat4x4f({});\n", (0..4)
-                .map(|k| format!("bitcast<vec4f>(u.p[{}])", MATRIX + k)).collect::<Vec<_>>().join(","));
-        }
-        body += &text.initial.join("\n");
-        body += "\nvmain();\n";
+/// Whether a target has words that are skipped, which keep what they had.
+fn gaps(feedback: &Feedback, k: usize) -> bool {
+    let taken: u32 = feedback.captured.iter().filter(|one| one.buffer as usize == k)
+        .filter_map(|one| one.ty.as_ref())
+        .map(|ty| match ty {
+            Type::Array(made) => made.0.components() as u32 * made.1,
+            ty => ty.components() as u32,
+        }).sum();
+    feedback.strides.get(k).is_some_and(|&words| words != taken)
+}
 
-        let mut taken = [0; 4];
-        for one in &feedback.captured {
-            let Some(ty) = &one.ty else { continue };
-            let mut word = one.word;
-            for (code, ty) in leaves(&format!("v{}", one.path), ty) {
-                let n = shader_language::wgsl_passes::width(&ty);
-                for lane in lanes(n).chars() {
-                    let part = if n == 1 { code.clone() } else { format!("({code}).{lane}") };
-                    body += &format!("words[u.p[{0}].x+id.x*u.p[{0}].y+{word}u]=bitcast<u32>({part});\n",
-                        TARGETS_AT + one.buffer as usize);
-                    word += 1;
-                }
-            }
-            taken[one.buffer as usize] += word - one.word;
-        }
-        Ok(Capture {
-            text: format!("{}\n{head}@compute @workgroup_size({GROUP})\n\
-                fn computeMain(@builtin(global_invocation_id) id:vec3u){{\n\
-                if(id.x>=u.p[1].x){{return;}}\n\
-                instanceRow=id.x/u.p[0].x;\n\
-                vertexRow=u.p[0].z+id.x%u.p[0].x;\n\
-                if(u.p[0].y!=0u){{vertexRow=words[vertexRow];}}\n{body}}}\n", text.code),
-            arrays,
-            gaps: core::array::from_fn(|k| feedback.strides.get(k).is_some_and(|&words| words != taken[k])),
-        })
+pub fn write(exe: &Executable, text: &StageText) -> Option<Written> {
+    let program = &exe.linked;
+    let declared = format!("@group(1) @binding(0) var<storage,read_write> words:array<u32>;\n\
+        var<private> vertexRow:u32;var<private> instanceRow:u32;\n\
+        fn number(k:u32)->vec4u{{return bitcast<vec4u>(u.a[k]);}}\n\
+        fn pull(k:u32)->vec4f{{\n\
+        let a=number({ARRAYS_AT}u+2u*k);\n\
+        if(a.z==0u){{return u.a[{}u+2u*k];}}\n\
+        let at=a.x+select(vertexRow,instanceRow,a.w!=0u)*a.y;\n\
+        if(a.z==5u){{return unpack4x8unorm(words[at]);}}\n\
+        var v=vec4f(0.,0.,0.,1.);\n\
+        for(var i=0u;i<a.z;i++){{v[i]=bitcast<f32>(words[at+i]);}}\n\
+        return v;}}\n", ARRAYS_AT + 1);
+    let mut entry = format!("@compute @workgroup_size({GROUP})\n\
+        fn computeMain(@builtin(global_invocation_id) id:vec3u){{\n\
+        let drawn=number(0u);let kept=number(1u);\n\
+        if(id.x>=kept.x){{return;}}\n\
+        instanceRow=id.x/drawn.x;\n\
+        vertexRow=drawn.z+id.x%drawn.x;\n\
+        if(drawn.y!=0u){{vertexRow=words[vertexRow];}}\n");
+    for one in &program.attributes {
+        given(&mut entry, &format!("vg_{}", one.name), &one.ty, one.location as usize)?;
     }
+    for name in &program.builtin_attributes {
+        let ty = match &**name { "gl_Normal" => VEC3, "gl_FogCoord" => FLOAT, _ => VEC4 };
+        given(&mut entry, &format!("v{name}"), &ty, fixed_location(name) as usize)?;
+    }
+    for (name, value) in [
+        ("gl_VertexID", "i32(vertexRow)+u.v.id_bias.x"),
+        ("gl_BaseVertex", "u.v.id_bias.y"),
+        ("gl_BaseInstance", "u.v.id_bias.z"),
+        ("gl_DrawID", "u.v.id_bias.w"),
+        ("gl_InstanceID", "i32(instanceRow+kept.y)"),
+    ] {
+        if exe.reads(Stage::Vertex, name) { entry += &format!("v{name}={value};\n"); }
+    }
+    if text.code.contains("uniforms.modelViewProjection") {
+        entry += &format!("uniforms.modelViewProjection=mat4x4f({});\n", (0..4)
+            .map(|k| format!("u.a[{}]", MATRIX + k)).collect::<Vec<_>>().join(","));
+    }
+    entry += &text.initial.join("\n");
+    entry += "\nvmain();\n";
+    for one in &program.feedback.as_ref()?.captured {
+        let Some(ty) = &one.ty else { continue };
+        let mut word = one.word;
+        for (code, ty) in leaves(&format!("v{}", one.path), ty) {
+            let n = width(&ty);
+            for lane in lanes(n).chars() {
+                let part = if n == 1 { code.clone() } else { format!("({code}).{lane}") };
+                entry += &format!("words[number({0}u).x+id.x*number({0}u).y+{word}u]=bitcast<u32>({part});\n",
+                    TARGETS_AT + one.buffer as usize);
+                word += 1;
+            }
+        }
+    }
+    entry += "}\n";
+    Some(Written { declared, entry })
 }
 
 /// An attribute from the vec4s of its locations, a column each.
-fn given(body: &mut String, arrays: &mut Vec<(usize, bool)>, to: &str, ty: &Type, at: usize,
-    own: bool) -> Result<(), String> {
+fn given(body: &mut String, to: &str, ty: &Type, at: usize) -> Option<()> {
     let (base, cols, rows) = match *ty {
         Type::Scalar(base) => (base, 1, 1),
         Type::Vector(base, rows) => (base, 1, rows as usize),
         Type::Matrix { base, cols, rows } => (base, cols as usize, rows as usize),
-        _ => return Err(format!("'{to}' is of no type an array has")),
+        _ => return None,
     };
     for c in 0..cols {
-        let location = at + c * ty.column_slots();
-        arrays.push((location, own));
         let column = if cols > 1 { format!("[{c}]") } else { String::new() };
-        let value = format!("pull({location}u).{}", lanes(rows));
+        let value = format!("pull({}u).{}", at + c * ty.column_slots(), lanes(rows));
         *body += &match (base, rows) {
             (Base::Int, 1) => format!("{to}=i32({value});\n"),
             (Base::Uint, 1) => format!("{to}=u32({value});\n"),
@@ -147,7 +137,7 @@ fn given(body: &mut String, arrays: &mut Vec<(usize, bool)>, to: &str, ty: &Type
             _ => format!("{to}{column}={value};\n"),
         };
     }
-    Ok(())
+    Some(())
 }
 
 /// The value an attribute has with no array of its own.
@@ -183,16 +173,7 @@ pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> O
     if n == 0 { return Some(()); }
     queries::written(s, buffer::feedback_primitives(s, n));
     let exe = ready(s).map(|exe| &mut *(exe as *mut Executable))?;
-    if exe.capture.is_none() {
-        match deeply(|| Capture::of(exe)) {
-            Ok(made) => exe.capture = Some(made),
-            Err(why) => {
-                lose(&format!("what transform feedback captures of a draw: {why}"));
-                return Some(());
-            }
-        }
-    }
-    let made = exe.capture.as_ref()?;
+    let feedback = exe.linked.feedback.as_ref()?;
     let strides = feedback_strides(s)?;
 
     let (mut lo, mut hi) = (first, first + count - 1);
@@ -201,17 +182,14 @@ pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> O
         lo = *list.iter().min()?;
         hi = *list.iter().max()?;
     }
-    let lead = exe.layout.as_ref()?.words as usize;
-    let mut block = vec![0u32; lead + 4 * NUMBERS];
-    fill(s, block.as_mut_ptr());
-    let numbers = &mut block[lead..];
+    let mut numbers = [0u32; 4 * NUMBERS];
     numbers[..6].copy_from_slice(&[count, indexed as u32, if indexed { 0 } else { first }, 0, n,
         s[instances::ORDINAL]]);
     for k in 0..16 { numbers[4 * MATRIX + k] = s[MVP + k]; }
     // Where each thing lies in the scratch, in bytes: indices, rows, what is captured.
     let mut room = if indexed { 4 * count as u64 } else { 0 };
     let mut rows = Vec::new();
-    for &(k, own) in &made.arrays {
+    for (k, own) in arrays(&exe.linked) {
         let at = ATTR + 8 * k;
         let entry = 4 * (ARRAYS_AT + 2 * k);
         let [name, offset, stride, size, ty] = core::array::from_fn(|i| s[at + i]);
@@ -236,7 +214,7 @@ pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> O
     for (k, &stride) in strides.iter().enumerate().filter(|one| *one.1 != 0) {
         let [id, offset, _] = buffer::indexed_range(s, 0x8c8e, k);
         numbers[4 * (TARGETS_AT + k)..][..2].copy_from_slice(&[(room / 4) as u32, stride / 4]);
-        targets.push((room as u32, n * stride, id, offset + before * stride, made.gaps[k]));
+        targets.push((room as u32, n * stride, id, offset + before * stride, gaps(feedback, k)));
         room += n as u64 * stride as u64;
     }
     if room > MOST_BYTES || n > GROUP * 65535 {
@@ -254,10 +232,16 @@ pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> O
     for &(at, bytes, id, place, gaps) in &targets {
         if gaps { copy(SCRATCH, at, bytes, id, place); }
     }
-    let packet = [n.div_ceil(GROUP), 1, 1, made.text.as_ptr() as u32, made.text.len() as u32,
-        exe.serial | 0x4000_0000, block.as_ptr() as u32, 4 * block.len() as u32, 1,
-        0, SCRATCH, 0, (room as u32).next_multiple_of(4)];
-    emit(94, packet.as_ptr(), packet.len() as u32, 0);
+    // A draw's own are left as they were.
+    let (pipe, program) = (s[PIPE + 7], s[PROGRAM_F]);
+    s[PIPE + 7] = raster::COMPUTES | raster::CAPTURES;
+    s[PROGRAM_F] = s[PROGRAM_V];
+    let own = Own { numbers: &numbers, scratch: [0, SCRATCH, 0, (room as u32).next_multiple_of(4)] };
+    if computes(s, [n.div_ceil(GROUP), 1, 1], false, Some(own)).is_none() {
+        lose("what transform feedback captures of a draw: no room for its pipeline");
+    }
+    s[PIPE + 7] = pipe;
+    s[PROGRAM_F] = program;
     for &(at, bytes, id, place, _) in &targets {
         buffer::device_write(s, id as usize);
         copy(id, place, bytes, SCRATCH, at);

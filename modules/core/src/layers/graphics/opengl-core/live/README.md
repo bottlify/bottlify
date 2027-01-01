@@ -337,8 +337,7 @@ remains the reference used by the live tests.
   indexed buffer updates and draw modes. Before a draw that is
   captured its vertex shader runs as a compute pass (`glsl_capture.rs`), once
   for each vertex of its primitives: indices and rows are copied into one
-  scratch buffer, and what is captured out of it into the ranges bound. A
-  vertex shader that reads a texture is not captured. For glDrawTransformFeedback
+  scratch buffer, and what is captured out of it into the ranges bound. For glDrawTransformFeedback
   and its stream and instanced forms, Rust counts complete primitives that
   fit the active ranges before rasterizer discard. Stream zero draws that
   many vertices from the current VAO. Other streams are empty.
