@@ -2901,6 +2901,11 @@ const bitAt = (m, at, index)=>((m.u32(at + 4 * (index >>> 5)) >>> (index & 31)) 
 const drawable = (m, block, clear, set)=>m.set32(block + SHADOW.DRAWABLE,
     ((m.u32(block + SHADOW.DRAWABLE) & ~clear) | set) >>> 0);
 
+/** STREAM as stream zero alone has it, as the routine of that name. @param {GuestPort} m
+ * @param {number} block */
+const streamByItself = (m, block)=>
+    ((m.u32(block + SHADOW.DRAWABLE) & DRAW.STREAM_ZERO) !== 0 ? DRAW.STREAM : 0);
+
 /**
  * `rectWithin` as the host checks it: no rectangle, or one within the
  * surface whose block is `owner` and not empty, its words unsigned.
@@ -3170,13 +3175,15 @@ export const HOST_MIRRORS = Object.freeze({
             m.set32(block + SHADOW.VERTEX_FORMAT, fvf);
             m.set8(block + SHADOW.BOUND_VALID + BOUND.FORMAT, 1);
             m.set8(block + SHADOW.BOUND_VALID + BOUND.DECLARATION, 0);
-            drawable(m, block, DRAW.DECLARED, (fvf & 0x0e) !== 0 ? DRAW.DECLARED : 0);
+            drawable(m, block, DRAW.DECLARED | DRAW.STREAM,
+                ((fvf & 0x0e) !== 0 ? DRAW.DECLARED : 0) | streamByItself(m, block));
         }
         return true;
     },
     /** @type {HostMirror} */
     declaration: (m, block, [declaration])=>{
-        drawable(m, block, DRAW.DECLARED, declaration !== 0 ? DRAW.DECLARED : 0);
+        drawable(m, block, DRAW.DECLARED | DRAW.STREAM,
+            (declaration !== 0 ? DRAW.DECLARED : 0) | streamByItself(m, block));
         m.set8(block + SHADOW.BOUND_VALID + BOUND.FORMAT, 0);
         return boundWord(m, block, BOUND.DECLARATION, declaration);
     },
@@ -3184,8 +3191,8 @@ export const HOST_MIRRORS = Object.freeze({
     streamSource9: (m, block, [stream, buffer, offset, stride])=>{
         if (stream === 0)
         {
-            drawable(m, block, DRAW.STREAM, buffer !== 0 && stride !== 0
-                && ((offset % stride) & 3) === 0 ? DRAW.STREAM : 0);
+            drawable(m, block, DRAW.STREAM | DRAW.STREAM_ZERO, buffer !== 0 && stride !== 0
+                && ((offset % stride) & 3) === 0 ? DRAW.STREAM | DRAW.STREAM_ZERO : 0);
         }
         return boundStream(m, block, stream, buffer, offset, stride);
     },
