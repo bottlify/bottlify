@@ -30,11 +30,17 @@ pub const DEPTH: u32 = 4;
 const DRAWS_PACKED: u32 = 1;
 const FILTERS_WHOLE: u32 = 2;
 const BLENDS_WHOLE: u32 = 4;
+const BLENDS_SECOND: u32 = 8;
 /// Of the one device this memory's pictures are on.
 static CAN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 fn can(what: u32) -> bool {
     CAN.load(core::sync::atomic::Ordering::Relaxed) & what != 0
+}
+
+/// Whether the device blends by a fragment's second output.
+pub fn blends_second() -> bool {
+    can(BLENDS_SECOND)
 }
 
 #[no_mangle]
