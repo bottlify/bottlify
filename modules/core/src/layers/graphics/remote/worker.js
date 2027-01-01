@@ -1449,6 +1449,14 @@ export function serveGraphics(scope, deps){
         },
     });
 
+    /** Every root of a family gone, one whose renderer is still coming once it has come: it can
+     * be ended only then. @param {Family} group */
+    const ended = async group=>{
+        await Promise.all(group.pending);
+        [...group.ends].forEach(end=>end());
+        await Promise.all(group.pending);
+    };
+
     /** What this side answers on the run's link (`handlers.graphics`). */
     const answers = {
         /** The APIs this run draws in Rust, said before any is brought. @param {any} asked */
@@ -1526,12 +1534,7 @@ export function serveGraphics(scope, deps){
                 link.close();
                 await serving;
                 await link.whenReleased();
-                await Promise.all(group.pending);
-                for (const end of group.ends)
-                {
-                    end();
-                }
-                await Promise.all(group.pending);
+                await ended(group);
             } });
             if (lostWith)
             {
@@ -1740,8 +1743,7 @@ export function serveGraphics(scope, deps){
          */
         async leave(){
             await Promise.all([...clients.keys()].map(id=>answers.forget(id)));
-            [...own.ends].forEach(end=>end());
-            await Promise.all(own.pending);
+            await ended(own);
             const canvasHere = await screenOn.leave();
             const { device } = await (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
             close();

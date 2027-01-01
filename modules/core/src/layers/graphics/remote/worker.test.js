@@ -65,6 +65,28 @@ test('a root whose rings were placed in the run\'s memory gives them back when i
     assert.equal(used(), before, 'the rings\' ranges are the run\'s again');
 });
 
+test('a run that leaves while a root\'s renderer is still coming ends that root too', async()=>{
+    for (const rust of [false, true])
+    {
+        const { run, borrowing } = await lendingOver();
+        const served = serveGraphics({ postMessage: ()=>{}, onmessage: null }, {
+            hold: roomyHold, run: Promise.resolve(borrowing),
+            gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+                requestDevice: async()=>createFakeDevice().device }) } });
+        await served.open({ frames: 'none' });
+        const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+        const before = used();
+        const { places, ...rings } = placeRings(run);
+        served.root({ id: nextRoot(), api: 'd3d9', options: { rust }, places,
+            memory: new Uint8Array(run.memory.buffer),
+            lending: { lending: placeLending(run), frames: -1 } });
+        // The window is closed at once: the program's side has not ended the root yet.
+        await served.leave();
+        assert.equal(used(), before, 'the rings\' ranges are the run\'s again');
+        createSender({ rings }).close();
+    }
+});
+
 /**
  * @param {import('@bottlify/cellar').Link} link
  * @param {number} [source]

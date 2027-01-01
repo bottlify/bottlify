@@ -3832,3 +3832,9 @@ call, by a word in memory, sees what the memory held before. So does a pointer k
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
+
+**A376. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
+the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
+pixel shader, and the renderer in JavaScript does. The pixel's constants carry the bias in Rust; the
+vertex's have no place for one yet, and no program met so far sets one on the samplers of a vertex
+shader (257 to 260). It stands until the vertex constants carry it. *2027-01-01.*
