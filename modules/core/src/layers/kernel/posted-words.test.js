@@ -23,6 +23,8 @@ import { createSyncWords } from './internal/sync-words.js';
 
 const [HANDLES, EVENTS, MUTEXES, SEMAPHORES] = [0x1000, 0x12000, 0x12100, 0x12200];
 const TEB = 0x13000;
+/** Where a set of handles is written for its wait. */
+const SET = 0x13800;
 const TAGS = { [SyncKind.EVENT]: 1, [SyncKind.MUTEX]: 2, [SyncKind.SEMAPHORE]: 3 };
 const SLOTS = 16;
 const HOST = Symbol('the host\'s');
@@ -127,7 +129,7 @@ function play(seed, late){
     guestCode.HANDLE_WORDS[0] = HANDLES;
 
     /** What the guest's own code answers, or `HOST`. @param {any} thread @param {any} call */
-    const inGuest = (thread, { op, which, n })=>{
+    const inGuest = (thread, { op, which, n, set, all, timed })=>{
         const guest = /** @type {any} */ ({ u32, setU32: memory.writeU32,
             compareExchange: memory.compareExchangeU32, host: ()=>HOST, tscLow: ()=>0,
             pointerBytes: 4, teb: ()=>TEB, ptr: u32 });
@@ -141,12 +143,22 @@ function play(seed, late){
             case 'unlock': return guestCode.ReleaseMutex(guest, handle);
             case 'poll': return guestCode.WaitForSingleObject(guest, handle, 0);
             case 'wait': return guestCode.WaitForSingleObject(guest, handle, 0xffffffff);
+            case 'waitSet': {
+                set.forEach((/** @type {number} */ one, /** @type {number} */ at)=>{
+                    words[(SET >>> 2) + at] = one * 4 + 4;
+                });
+                const answer = guestCode.WaitForMultipleObjects(guest, set.length, SET,
+                    all ? 1 : 0, timed ? 1000 : 0xffffffff);
+                // As `sync.js` answers: of one handle alone it is a wait for all as well.
+                return answer === HOST ? HOST : all ? answer : { index: answer, result: 0 };
+            }
             default: return HOST;
         }
     };
     /** @type {{ thread: number, call: any, answer: any }[]} */
     const history = [];
     let posted = 0;
+    let setsInGuest = 0;
     for (let step = 0; step < 300; step++)
     {
         if (next() < late)
@@ -187,6 +199,7 @@ function play(seed, late){
         const call = { op, which, n: 1 + Math.floor(next() * 2), timed: next() < 0.9,
             all: next() < 0.5, set: [...new Set([which, Math.floor(next() * objects.length)])] };
         let answer = inGuest(thread, call);
+        setsInGuest += op === 'waitSet' && answer !== HOST ? 1 : 0;
         if (answer === HOST && (op === 'set' || op === 'release')
             && posts.post(op === 'set' ? Posted.EVENT : Posted.SEMAPHORE, which * 4 + 4,
                 op === 'set' ? 0 : call.n, u32, memory.writeU32))
@@ -209,28 +222,31 @@ function play(seed, late){
     {
         testRun.give(at);
     }
-    return { history, wakes, posted };
+    return { history, wakes, posted, setsInGuest };
 }
 
 for (const [name, late] of /** @type {[string, number][]} */ ([['seldom', 0.05], ['soon', 0.5]]))
 {
     test(`what is posted, done ${name}, is seen by nobody but as done at once`, ()=>{
         let all = 0;
+        let sets = 0;
         for (let seed = 1; seed <= 1500; seed++)
         {
-            const { history, wakes, posted } = play(seed, late);
+            const { history, wakes, posted, setsInGuest } = play(seed, late);
             all += posted;
+            sets += setsInGuest;
             const plain = kernel();
             history.forEach(({ thread, call, answer }, step)=>{
                 const own = plain.threads[thread];
                 assert.equal(own.state, call.op === 'runsOut' ? 'blocked' : 'ready',
                     `seed ${seed}, step ${step}: ${call.op}`);
                 own.waitResult = null;
-                assert.equal(plain.answers[call.op](own, call), answer,
+                assert.deepEqual(plain.answers[call.op](own, call), answer,
                     `seed ${seed}, step ${step}: ${JSON.stringify(call)}`);
             });
             assert.deepEqual(wakes, plain.wakes, `seed ${seed}: the wakes`);
         }
         assert.ok(all > 5000, `${all} posted`);
+        assert.ok(sets > 5000, `${sets} waits for a set answered in the guest`);
     });
 }

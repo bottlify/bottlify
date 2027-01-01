@@ -45,7 +45,7 @@ const THREAD_ID = [0x24, 0x48];
 
 /** Each function's code as the binding places it, HANDLE_WORDS the table a case lays out. */
 const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
-    Object.entries(COMPILED).filter(([name])=>name !== 'waitOne').map(([name, fn])=>{
+    Object.entries(COMPILED).filter(([name])=>!/^wait(?:One|Any)$/.test(name)).map(([name, fn])=>{
         const record = /** @type {any} */ (fn.at(bits));
         return [name, { ...record, code: compiledAt(record, 0, 0,
             name.startsWith('Sleep') ? { READY_WORD: READY } : { HANDLE_WORDS: TABLE,
@@ -94,11 +94,20 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
     const taken = /** @type {Record<string, number[]>} */ ({});
     /** @param {string} name @param {Case} input */
     const run = (name, input)=>{
-        (taken[name] ??= [0, 0])[same(name, input, HANDED).handedOver ? 1 : 0]++;
+        const { handedOver, eax } = same(name, input, HANDED);
+        (taken[name] ??= [0, 0])[handedOver ? 1 : 0]++;
+        if (!handedOver && name.startsWith('WaitForMultiple') && input.stack[0] > 1)
+        {
+            places[eax >>> 0] === undefined || places[eax >>> 0]++;
+        }
     };
-    for (let round = 0; round < 300; round++)
+    /** Waits for any of several that were answered in the guest, by the place found. */
+    const places = [0, 0, 0, 0];
+    for (let round = 0; round < 800; round++)
     {
-        const bytes = new Uint8Array(0x224);
+        // Every other round few objects are signalled: a set's later ones are what is found.
+        const few = round % 2 === 0;
+        const bytes = new Uint8Array(0x240);
         const view = new DataView(bytes.buffer);
         const who = next() % 2;
         // Each handle's word: an object's own, NULL's, or nothing.
@@ -117,7 +126,7 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
                 mine(ids[who], 2), mine(ids[who], 0x7e), mine(ids[who], 0x7f),
                 mine(ids[1 - who], 1), next()][next() % 12];
             const kept = [0, 0, 0, EVENT_WORD.HOST, SEMAPHORE_WORD.HOST][next() % 5];
-            view.setUint32(0x100 + one * 8, (word | kept) >>> 0, true);
+            view.setUint32(0x100 + one * 8, few && next() % 4 > 0 ? 0 : (word | kept) >>> 0, true);
             view.setUint32(0x104 + one * 8, maximum, true);
         }
         view.setUint32(0x200, 0x5a5a5a5a, true);
@@ -141,7 +150,18 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
         view.setUint32(0x210, handle >>> 0, true);
         view.setUint32(0x218, 0x7771, true);
         const alertable = next() % 2;
-        const many = [next() % 6 === 0 ? next() % 3 * 2 : 1, next() % 8 === 0 ? 0 : SET, next() % 2,
+        // Of several: a handle at every dword, so that either width reads one at each place.
+        // Most name an object with a word.
+        const named = Array.from({ length: HANDLES }, (_, slot)=>slot)
+            .filter(slot=>view.getUint32(slot * 4, true) > 3);
+        const held = next() % 2 === 0 ? [2, 3, 4, 4][next() % 4] : 0;
+        for (let one = held > 0 ? 0 : 8; one < 8; one++)
+        {
+            view.setUint32(0x210 + one * 4, (next() % 16 === 0 ? next() % HANDLES
+                : named[next() % named.length]) * 4, true);
+        }
+        const odd = next() % 6 === 0 ? [0, 65, 0x80000000][next() % 3] : 1;
+        const many = [held > 0 ? held : odd, next() % 8 === 0 ? 0 : SET, next() % 2,
             timeout];
         run('WaitForSingleObject', { stack: [handle, timeout], ...input });
         run('WaitForSingleObjectEx', { stack: [handle, timeout, alertable], ...input });
@@ -157,6 +177,7 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
     {
         assert.ok(answered > 20 && handed > 20, `${name}: ${answered} answered, ${handed} not`);
     }
+    assert.ok(places.every(count=>count > 3), `the places of a set: ${places}`);
 });
 
 const [ME, OTHER] = [0x2c, 0x30];
