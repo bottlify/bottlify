@@ -1773,6 +1773,45 @@ test('a change of how code is made leaves its pages as ones no store wrote', asy
     assert.equal(h.corkDiagnostics().invalidations, 0, 'nothing was written');
 });
 
+test('a push past the edge of a frame lands in the stack, whatever pieces the RAM gave it in',
+    async()=>{
+        const h = spaceHost({ run: await spaceRun() });
+        assert.ok(h.back(0x20000, 0x30000));
+        // The program gave back every other page of what it had: a new stack lies in those.
+        assert.ok(h.back(0x400000, 0x480000));
+        for (let at = 0x400000; at < 0x480000; at += 0x20000)
+        {
+            h.unback(at, at + 0x10000);
+        }
+        h.frames().settle();
+        const [low, high] = [0x40000000, 0x40040000];
+        assert.ok(h.back(low, high));
+        assert.notEqual(h.placed(high - 0x10001), h.placed(high - 0x10000) - 1, 'not in a row');
+        const block = h.block();
+        h.nameStack(low, high, new DataView(block.buffer, block.byteOffset, block.byteLength),
+            h.blockLayout());
+        // L: mov [esp], ecx; mov [esp-0x1000], ecx; dec ecx; jnz L; hlt - a page's probe.
+        h.writePhysical(0x20000, Uint8Array.of(0x89, 0x0c, 0x24,
+            0x89, 0x8c, 0x24, 0x00, 0xf0, 0xff, 0xff, 0x49, 0x75, 0xf3, 0xf4));
+        for (const esp of [high - 0x8000, high - 0x10000 + 0x800, high - 0x20000 + 0x800])
+        {
+            h.writeU32Data(esp, 0);
+            h.writeU32Data(esp - 0x1000, 0);
+            h.writeReg32('esp', esp);
+            h.writeReg32('ecx', 100_000);
+            h.writeReg32('eip', 0x20000);
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(20_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+            assert.equal(h.fault(), null);
+            assert.deepEqual([h.readU32(esp), h.readU32(esp - 0x1000)], [1, 1],
+                `the stores at esp 0x${esp.toString(16)}`);
+        }
+    });
+
 test('pages held and let go make nothing for a page, wherever in the space they lie', async()=>{
     // Past 2^31 an address is an object to V8 (2^30 in a browser): 32 to 80 bytes a page held.
     const h = spaceHost({ space: 2 ** 32, run: await spaceRun() });
