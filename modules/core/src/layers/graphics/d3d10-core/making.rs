@@ -31,6 +31,13 @@ pub struct Can {
     pub unclips: bool,
     /// A viewport's corner past the edge is a whole pixel's, as at feature level 11.
     pub floors: bool,
+    /// The formats it has: compressed blocks, a deeper depth with stencil, and those of sixteen bits
+    /// and the signed ones to draw into; whether it draws into small floats and filters large ones.
+    pub compressed: bool,
+    pub depth32_stencil: bool,
+    pub tier1: bool,
+    pub draws_rg11b10: bool,
+    pub filters_floats: bool,
     /// The textures a stage is bound.
     pub textures: u32,
 }

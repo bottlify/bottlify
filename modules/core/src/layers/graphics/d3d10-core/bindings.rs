@@ -32,6 +32,9 @@ enum Takes {
     Pulled(usize),
     Texture(Sampled, ViewDimension, bool),
     Sampler(SamplerBinding),
+    /// A buffer's bytes, through the view in the slot, and what the view says of them.
+    Elements(usize),
+    Told(usize),
 }
 struct Bind {
     binding: u32,
@@ -100,7 +103,13 @@ fn bind(entry: &Entry) -> Bind {
             declare::Filter::NonFiltering => SamplerBinding::NonFiltering,
             declare::Filter::Comparison => SamplerBinding::Comparison,
         }),
-        _ => cannot("a shader that reads a buffer through a view, or writes through one"),
+        Asked::Buffer(..) if at < binding::SAMPLER => {
+            Takes::Elements((at - binding::TEXTURE) as usize)
+        }
+        Asked::Buffer(..) if (binding::BUFFER_VIEW..binding::UAV).contains(&at) => {
+            Takes::Told((at - binding::BUFFER_VIEW) as usize)
+        }
+        _ => cannot("a shader that writes through views"),
     };
     Bind { binding: at, takes, moved: false }
 }
@@ -126,7 +135,10 @@ impl Bindings {
                     Binding::Buffer(BufferBinding::Uniform, least, one.moved)
                 }
                 Takes::Pulls => Binding::Buffer(BufferBinding::Uniform, pulls, one.moved),
-                Takes::Pulled(_) => Binding::Buffer(BufferBinding::ReadOnly, 0, false),
+                Takes::Pulled(_) | Takes::Elements(_) => {
+                    Binding::Buffer(BufferBinding::ReadOnly, 0, false)
+                }
+                Takes::Told(_) => Binding::Buffer(BufferBinding::Uniform, 0, false),
                 Takes::Texture(of, shape, multisampled) => {
                     Binding::Texture(of, shape, multisampled)
                 }
@@ -296,12 +308,28 @@ impl Groups {
                             }
                             why.is_none().then_some(view.image)
                         }
+                        Object::BufferView(view) => {
+                            said.diverge(&format!("a buffer's view (format {}) bound where the \
+                                shader reads a texture is read as an empty texture",
+                                view.elements[0]));
+                            None
+                        }
                         _ => None,
                     };
                     let view = view.unwrap_or_else(|| {
                         self.empty((asked, shape), &mut frame.numbers)
                     });
                     words.words(&[0, view, 0, 0]);
+                }
+                Takes::Elements(slot) => {
+                    let bound = elements(bound.views[slot], objects, frame, said);
+                    words.words(&bound.map_or([1, frame.zeros(NOTHING), 0, NOTHING], |buffer| {
+                        [1, buffer, 0, 0]
+                    }));
+                }
+                Takes::Told(slot) => {
+                    let told = told(bound.views[slot], objects, frame);
+                    words.words(&[1, told.unwrap_or_else(|| frame.zeros(NOTHING)), 0, NOTHING]);
                 }
                 Takes::Sampler(ty) => {
                     let number = bound.samplers[(one.binding - binding::SAMPLER) as usize];
@@ -387,6 +415,40 @@ impl Groups {
             kept
         });
     }
+}
+
+/// The buffer a shader reads through a view, or none where it reads zeros.
+fn elements(view: u32, objects: &mut [crate::device::Held], frame: &mut Frame, said: &mut Said)
+    -> Option<Number>
+{
+    let of = match &objects[view as usize].object {
+        Object::BufferView(view) if view.is_read() => view.buffer,
+        Object::BufferView(view) => {
+            said.diverge(&format!("a buffer view of format {} is read as zeros: no decoding is \
+                kept for it", view.elements[0]));
+            return None;
+        }
+        Object::View(_) => {
+            said.diverge("a texture view bound where the shader reads a buffer is read as zeros");
+            return None;
+        }
+        _ => return None,
+    };
+    let Object::Buffer(buffer) = &mut objects[of as usize].object else { return None };
+    buffer.touched = frame.number;
+    Some(buffer.gpu)
+}
+/// What the view says of its elements, in a buffer of its own: a group then names the same one
+/// every frame.
+fn told(view: u32, objects: &mut [crate::device::Held], frame: &mut Frame) -> Option<Number> {
+    let Object::BufferView(view) = &mut objects[view as usize].object else { return None };
+    if !view.is_read() {
+        return None;
+    }
+    if view.told == NONE {
+        view.told = frame.told(&view.elements);
+    }
+    Some(view.told)
 }
 
 /// Where a constant buffer's bytes lie among the frame's uniforms, laid again where they changed
