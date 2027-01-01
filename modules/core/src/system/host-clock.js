@@ -20,6 +20,14 @@ export const readHost = ()=>{
     HOST_MS[0] = performance.now();
 };
 
+/** The same in whole milliseconds, for who counts in tens of them: handed back, such a number is
+ * no object made. It goes round after 24 days. */
+const WHOLE_MS = new Int32Array(1);
+export const hostWhole = ()=>{
+    WHOLE_MS[0] = performance.now();
+    return WHOLE_MS[0];
+};
+
 /** The same handed back, for what asks now and then; who is given it as its clock and asks at
  * every turn goes by the cell. */
 export const hostNow = ()=>performance.now();

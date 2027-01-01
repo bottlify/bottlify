@@ -351,7 +351,7 @@ export async function layerConfig(deps){
             // itself about whether it is behind.
             now: ()=>core().api('kernel').clock.virtualTime(),
             // But whether the device itself stands still is the host's to say.
-            deviceNow: ()=>core().api('kernel').hostClock.now(),
+            deviceNow: ()=>core().api('kernel').hostClock.whole(),
             // Whether anything is reading the other end of the ring. Told from
             // outside because only the assembling caller knows whether it
             // opened a device, and it decides whether a program's play cursor
