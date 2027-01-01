@@ -30,6 +30,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { EINVAL, ERANGE } from './globals.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { ownedByAll } from './thread-own.js';
 
 /** A variable's int as its export's bytes, placed before the program runs. @param {number} value */
 const int32Bytes = value=>new Uint8Array(Int32Array.of(value).buffer);
@@ -572,6 +573,7 @@ function inDaylightTime(local){
  * @typedef {Object} TimeHost
  * @property {import('../common/guest.js').Guest} guest  The process's memory, read
  *           and written in place at its pointer width (`host.guest`).
+ * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {(bytes: number) => number} allocate
  * @property {() => number} systemTimeMs  Guest wall clock, milliseconds since 1970.
  * @property {() => number} now           Guest running time, milliseconds.
@@ -631,16 +633,15 @@ export function createTimeFunctions(host){
     };
 
     /**
-     * The static results. Every one of these functions documents that its
+     * The static results, each thread's own. Every one of these functions documents that its
      * answer is overwritten by the next call, and code copies it out at once.
      */
-    let tmBlock = 0;
-    let textBlock = 0;
-    let wideBlock = 0;
-    const staticTm = ()=>(tmBlock === 0 ? (tmBlock = host.allocate(TM.SIZE)) : tmBlock);
-    const staticText = ()=>(textBlock === 0 ? (textBlock = host.allocate(64)) : textBlock);
+    // cold: once a thread.
+    const blocks = (host.ofThread ?? ownedByAll)(()=>({ tm: 0, text: 0, wide: 0 }));
+    const staticTm = ()=>blocks().tm ||= host.allocate(TM.SIZE);
+    const staticText = ()=>blocks().text ||= host.allocate(64);
     /** The wide functions' own buffer, as msvcrt keeps one apart from the narrow. */
-    const staticWide = ()=>(wideBlock === 0 ? (wideBlock = host.allocate(128)) : wideBlock);
+    const staticWide = ()=>blocks().wide ||= host.allocate(128);
 
     /** @param {number} block @param {BrokenDown} tm */
     const writeTm = (block, tm)=>{

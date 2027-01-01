@@ -245,6 +245,7 @@ export function createMultiBytePage(){
 
 /**
  * @typedef {Object} MultiByteHost
+ * @property {import('./thread-words.js').ThreadWords} [words]  where _mbstok goes on
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} [errno]
  */
@@ -392,12 +393,6 @@ export function createMultiByteHandlers(host, page){
         host.errno?.(EINVAL);
         return answer;
     };
-
-    /**
-     * `_mbstok`'s saved position: its own, apart from strtok's, as the
-     * runtime keeps them.
-     */
-    let tokenAt = 0;
 
     /**
      * _mbscpy_s's and _mbscat_s's body.
@@ -969,29 +964,21 @@ export function createMultiByteHandlers(host, page){
          * @param {number[]} args
          */
         _mbstok: ([string, delimiters])=>{
-            if (wholeAddress(string) !== 0)
-            {
-                tokenAt = wholeAddress(string);
-            }
-            if (tokenAt === 0)
+            const from = wholeAddress(string) || (host.words?.token() ?? 0);
+            if (from === 0)
             {
                 return 0;
             }
-            const start = span(tokenAt, delimiters, true);
-            if (u8(start) === 0)
-            {
-                tokenAt = 0;
-                return 0;
-            }
-            const end = span(start, delimiters, false);
+            const start = span(from, delimiters, true);
+            const end = u8(start) === 0 ? start : span(start, delimiters, false);
             if (u8(end) === 0)
             {
-                tokenAt = 0;
-                return start;
+                host.words?.setToken(0);
+                return start === end ? 0 : start;
             }
             const w = width(end);
             guest.fill(end, 0, w);
-            tokenAt = end + w;
+            host.words?.setToken(end + w);
             return start;
         },
 

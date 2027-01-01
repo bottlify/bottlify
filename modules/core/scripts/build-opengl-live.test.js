@@ -537,8 +537,8 @@ test('cinematic subimages keep their storage, origin and mip bounds', ()=>{
     assert.equal(fake.count('writeTexture'), 3);
     assert.equal(a.destination.texture, full.destination.texture);
     assert.equal(b.destination.texture, full.destination.texture);
-    assert.deepEqual(a.destination.origin, [2, 3, 0]);
-    assert.deepEqual(a.size, [5, 4, 1]);
+    assert.deepEqual(Object.values(a.destination.origin), [2, 3, 0]);
+    assert.deepEqual(a.size, { width: 5, height: 4, depthOrArrayLayers: 1 });
     assert.equal(a.bytes.length, 80);
     assert.equal(b.destination.mipLevel, 1);
     assert.equal(b.layout.bytesPerRow, 8);
@@ -664,7 +664,7 @@ test('frame and edge copies read the surface in one pass without row copies', ()
     target.close();
 });
 
-test('the root releases index spans once on aging or close', ()=>{
+test('a copy of an index list let go of is the next one\'s, and given back once on close', ()=>{
     const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
     const released = [];
     let cursor = 131072;
@@ -691,12 +691,15 @@ test('the root releases index spans once on aging or close', ()=>{
     }
     assert.deepEqual(released, []);
     const second = retain(512);
+    assert.notEqual(second, first);
     root.Swap(drawable);
-    assert.deepEqual(released, [first]);
+    assert.ok(!released.includes(first), 'aged, and kept for the next');
+    assert.equal(retain(1024), first);
     drawable.destroy();
-    assert.ok(!released.includes(second));
+    assert.ok(!released.includes(first) && !released.includes(second));
     root.close();
-    assert.deepEqual(released.filter(x=>x === first || x === second), [first, second]);
+    assert.deepEqual(released.filter(x=>x === first || x === second).sort((a, b)=>a - b),
+        [first, second]);
 });
 
 test('shared ring stays readable in place after growth and unrelated batches use scratch', ()=>{
@@ -2356,6 +2359,49 @@ test('Safari index validation sees data before encoding, even for later lists', 
     target.close();
 });
 
+test('a store is made on the GPU at its first use, and one written in part shows nothing old', ()=>{
+    const { play, target, fake } = sink(undefined, true);
+    const to = GL.ARRAY_BUFFER;
+    const sized = size=>record('glBufferData', to, size, 0, GL.STREAM_DRAW);
+    const given = (size, value)=>record('glBufferData', to, size, 0x1000, GL.STREAM_DRAW,
+        ...Array(size / 4).fill(value));
+    const part = (at, size, value)=>record('glBufferSubData', to, at, size, 0x1000,
+        ...Array(size / 4).fill(value));
+    const made = ()=>fake.calls.filter(call=>(call.createBuffer?.descriptor ?? call.descriptor)
+        ?.usage === 60).length;
+    play(0, record('glBindBuffer', to, 1), record('glVertexPointer', 3, GL.FLOAT, 0, 0),
+        record('glEnableClientState', GL.VERTEX_ARRAY));
+    play(0, ...[64, 8192, 0, 36, 4096, 36].map(sized));
+    assert.equal(made(), 0, 'sizes alone make none');
+    /** What the draw reads, as the queue has it. */
+    const drawn = ()=>{
+        play(0, triangle, record(1005));
+        const { buffer } = fake.of('setVertexBuffer').at(-1);
+        return [...new Uint32Array(buffer.bytes.buffer, buffer.bytes.byteOffset, 9)];
+    };
+    play(0, part(0, 36, 7));
+    assert.deepEqual([drawn(), made()], [Array(9).fill(7), 1]);
+    // Let go of and sent, it is the spare of the next that is written whole at once.
+    play(0, sized(36), part(0, 36, 8));
+    assert.deepEqual(drawn(), Array(9).fill(8));
+    const before = made();
+    for (let k = 9; k < 20; k++)
+    {
+        play(0, sized(36), part(0, 36, k));
+        assert.deepEqual(drawn(), Array(9).fill(k));
+    }
+    assert.equal(made(), before, 'the spares do');
+    // Written in part, or drawn with nothing in it, it is a new one.
+    play(0, sized(36), part(12, 12, 5));
+    assert.deepEqual(drawn(), [0, 0, 0, 5, 5, 5, 0, 0, 0]);
+    play(0, sized(36));
+    assert.deepEqual(drawn(), Array(9).fill(0));
+    play(0, given(36, 3));
+    assert.deepEqual(drawn(), Array(9).fill(3));
+    assert.deepEqual(fake.errors, []);
+    target.close();
+});
+
 test('native element updates cannot overtake draws and padded bytes stay out of bounds', ()=>{
     const { play, target, fake } = sink(undefined, true);
     const to = GL.ELEMENT_ARRAY_BUFFER;
@@ -2704,7 +2750,7 @@ test('a small image by its record gives the GPU what one of the program\'s memor
                 assert.equal(to.play(mode, packet), 1);
                 assert.equal(to.wasm.error(to.state.byteOffset, 0, 1), 0);
                 return to.fake.of('writeTexture').map(({ bytes, layout, size, destination })=>
-                    [[...bytes], layout, size, destination.origin]);
+                    [[...bytes], layout, size, Object.values(destination.origin)]);
             });
         assert.equal(given[0].length, 1, `image ${k} is given`);
         assert.deepEqual(given[1], given[0], `image ${k}: ${image.args}`);
@@ -4220,7 +4266,7 @@ test('compressed PBO updates target a block without reallocating the level', ()=
     const [image, right, left] = fake.of('writeTexture');
     assert.equal(image.destination.texture, right.destination.texture);
     assert.equal(image.destination.texture, left.destination.texture);
-    assert.deepEqual(right.destination.origin, [4, 0, 0]);
+    assert.deepEqual(Object.values(right.destination.origin), [4, 0, 0]);
     assert.deepEqual([...right.bytes.slice(0, 4)], [255, 0, 0, 255]);
     assert.deepEqual([...left.bytes.slice(0, 4)], [0, 255, 0, 255]);
     for (const [x, format, size, offset, code] of [[2, 0x83f1, 8, 0, GL.INVALID_VALUE],
@@ -6590,7 +6636,7 @@ test('resizing a GL store reuses CPU capacity without exposing the previous tail
     assert.equal(read(12), first);
     assert.deepEqual([...new Uint32Array(state.buffer, first, 3)], [8, 9, 10]);
     assert.equal(play(0, data(4)), 1);
-    assert.equal(target.stats().bufferBytes, 0);
+    assert.equal(target.stats().bufferBytes, 12, 'kept for its next bytes');
     assert.deepEqual([...new Uint32Array(state.buffer, read(4), 1)], [0]);
     wasm.delete_buffer(at, 1);
     assert.equal(target.stats().bufferBytes, 0);
@@ -10472,7 +10518,7 @@ test('JS, direct and worker GL keep 1D image uploads and bindings independent', 
         assert.deepEqual([...full.bytes], [...data.slice(input, input+16)]);
         assert.deepEqual([...patch.bytes], [7, 6, 5, 8, 11, 10, 9, 12]);
         assert.equal(full.destination.texture, patch.destination.texture);
-        assert.deepEqual(patch.destination.origin, [1, 0, 0]);
+        assert.deepEqual(Object.values(patch.destination.origin), [1, 0, 0]);
         assert.deepEqual(fake.errors, []);
     }
     for (const lib of contexts) lib.bytes.set([7, 0, 0, 0], input);
@@ -10509,7 +10555,7 @@ test('JS, direct and worker GL retain independent mutable 1D levels', async t=>{
         assert.notEqual(mip.destination.texture, base.destination.texture);
         assert.equal(mip.destination.texture, patch.destination.texture);
         assert.deepEqual([...patch.bytes], [55, 66, 77, 88]);
-        assert.deepEqual(patch.destination.origin, [2, 0, 0]);
+        assert.deepEqual(Object.values(patch.destination.origin), [2, 0, 0]);
         assert.deepEqual(fake.errors, []);
     }
     image(3, 0, 0);
@@ -10574,7 +10620,7 @@ test('JS, direct and worker GL validate immutable 1D chains and independent prox
         assert.equal(fake.count('writeTexture'), 1);
         const [patch] = fake.of('writeTexture');
         assert.equal(patch.destination.mipLevel, 1);
-        assert.deepEqual(patch.destination.origin, [2, 0, 0]);
+        assert.deepEqual(Object.values(patch.destination.origin), [2, 0, 0]);
         assert.deepEqual(fake.errors, []);
     }
 });
@@ -10689,12 +10735,12 @@ test('named block uploads preserve face offsets, row alignment and mip destinati
     wasm.named_sub_image(at, 3, 2, 0, 0, 1, 2, 1, 1, 3, GL.RGBA, GL.UNSIGNED_BYTE, 256, false);
     const [image, ...faces] = fake.of('writeTexture');
     assert.equal(image.destination.mipLevel, 1);
-    assert.deepEqual(image.destination.origin, [1, 0, 0]);
+    assert.deepEqual(Object.values(image.destination.origin), [1, 0, 0]);
     assert.deepEqual([...image.bytes], [3, 5, 6, 8]);
     assert.equal(faces.length, 3);
     for (const [k, face] of faces.entries())
     {
-        assert.deepEqual(face.destination.origin, [0, 1, 2+k]);
+        assert.deepEqual(Object.values(face.destination.origin), [0, 1, 2+k]);
         assert.deepEqual([...face.bytes], Array(4).fill(10+k));
         assert.notEqual(face.destination.texture, image.destination.texture);
     }
@@ -16336,7 +16382,7 @@ test('compressed array definitions and edge block updates match JS in direct and
             for (const { fake } of contexts.slice(1))
             {
                 const last = fake.of('writeTexture').at(-1);
-                assert.deepEqual(last.destination.origin, [4, 4, 2]);
+                assert.deepEqual(Object.values(last.destination.origin), [4, 4, 2]);
                 assert.deepEqual([...last.bytes], [...data.slice(192+block, 192+2*block)]);
             }
             await read('glGetCompressedTextureImage', 1, 1, size-1);
@@ -16421,7 +16467,7 @@ test('glCopyPixels snapshots overlapping colour and maps clipped, zoomed rows in
             const copies = fake.of('copyTextureToTexture');
             assert.equal(copies.length, 1);
             assert.deepEqual(copies[0].size, [2, 2, 1]);
-            assert.deepEqual(Object.values(copies[0].source.origin), [0, 6]);
+            assert.deepEqual(Object.values(copies[0].source.origin), [0, 6, 0]);
             assert.notEqual(copies[0].source.texture, copies[0].destination.texture);
             assert.deepEqual(fake.of('draw').map(d=>d.args), [[6, 4, 0, 0], [6, 1, 0, 0]]);
             assert.equal(fake.of('setBindGroup').filter(c=>c.index === 1).length, 1);
@@ -16504,7 +16550,7 @@ test('successive glCopyPixels draws keep separate snapshots and fractional zoom 
             const copies = fake.of('copyTextureToTexture');
             assert.equal(copies.length, 2);
             assert.notEqual(copies[0].destination.texture, copies[1].destination.texture);
-            assert.deepEqual(copies.map(c=>Object.values(c.source.origin)), [[0, 6], [2, 3]]);
+            assert.deepEqual(copies.map(c=>Object.values(c.source.origin)), [[0, 6, 0], [2, 3, 0]]);
             const tables = fake.of('writeBuffer').filter(w=>w.size === 1032*4)
                 .map(({ bytes })=>new Uint32Array(bytes.buffer, bytes.byteOffset, 1032));
             assert.deepEqual(tables.map(table=>table[3]), [0, 255]);
@@ -17701,7 +17747,7 @@ test('WGL read DC selects source image and Y origin without reallocating on each
         assert.equal(call('wglMakeContextCurrentARB', hdc, dc, first), 1);
         const source = await read();
         assert.notEqual(source.texture, window.texture);
-        assert.deepEqual([source.origin[0], source.origin[1]], [1, 5]);
+        assert.deepEqual([source.origin.x, source.origin.y], [1, 5]);
         assert.equal(fake.count('createTexture'), count + 1, 'read-only DC needs no depth');
         assert.equal(call('wglMakeCurrent', dc, peer), 1);
         call('glClear', GL.COLOR_BUFFER_BIT);

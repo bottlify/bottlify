@@ -18,7 +18,8 @@ import { readFile } from 'node:fs/promises';
 import { COMPILED } from './inguest.calls.js';
 import * as sources from './inguest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
-import { FLAG_SLOW_PATH, QUERY, SHADOW } from './block.js';
+import { BUFFER, FLAG_SLOW_PATH, QUERY, SHADOW, TEXTURE } from './block.js';
+import { D3DRTYPE } from '../d3d8/constants.js';
 
 const { same } = equivalence(COMPILED, sources);
 const HANDED = { host: ()=>0x8876086c };
@@ -40,6 +41,9 @@ test('the offsets the guest code reads are the blocks\'', async()=>{
     assert.equal(literal('QUERY_COUNT'), QUERY.COUNT);
     assert.equal(literal('QUERY_BUDGET'), QUERY.BUDGET);
     assert.equal(literal('FLAG_SLOW_PATH'), FLAG_SLOW_PATH);
+    assert.equal(literal('LEVEL_COUNT'), TEXTURE.LEVEL_COUNT);
+    assert.equal(literal('BUFFER_DESC'), BUFFER.DESC);
+    assert.equal(literal('VERTEX_BUFFER'), D3DRTYPE.VERTEXBUFFER);
 });
 
 test('TestCooperativeLevel in the guest answers as its JavaScript', ()=>{
@@ -100,6 +104,25 @@ test('GetDisplayMode in the guest answers and writes as its JavaScript', ()=>{
         const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]);
         same('GetDisplayMode', { stack: [SELF, next() % 6 === 0 ? 1 : 0, out], memory }, HANDED);
         same('GetDisplayMode8', { stack: [SELF, out], memory }, HANDED);
+    }
+});
+
+test('a level count and a buffer\'s description in the guest are their JavaScript\'s', ()=>{
+    const next = random(13);
+    for (let round = 0; round < 300; round++)
+    {
+        const bytes = new Uint8Array(0x10 + BUFFER.SIZE + 0x20);
+        const view = new DataView(bytes.buffer);
+        for (let at = 0x10; at < bytes.length - 3; at += 4)
+        {
+            view.setUint32(at, next(), true);
+        }
+        view.setUint32(4, next() % 8 === 0 ? 0 : BLOCK, true);
+        view.setUint32(0x10 + BUFFER.DESC + 4, [0, 6, 6, 7, 7][next() % 5], true);
+        const out = next() % 6 === 0 ? 0 : DATA + 0x10 + BUFFER.SIZE;
+        const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]);
+        same('GetLevelCount', { stack: [SELF], memory }, HANDED);
+        same('BufferGetDesc', { stack: [SELF, out], memory }, HANDED);
     }
 });
 

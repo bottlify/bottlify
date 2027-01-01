@@ -64,10 +64,36 @@ test('a long wait keeps what the played side did in it, its short calls counted'
     played.did('commands', 'no reading, bytes still read by ');
     waits.ended(wait, since, 'room in the stash', 4096, { texels: 100, vertices: 50 });
     assert.deepEqual(waits.figures(), { overMs: 20, long: 1, longest: [{ for: 'room in the stash',
-        ms: 438, bytes: 4096, stashed: 150, stash: { texels: 100, vertices: 50 }, worker: [
+        ms: 438, bytes: 4096, stashed: 150, stash: { texels: 100, vertices: 50 },
+        spent: { played: 401, idle: 0, held: 7, untold: 30 }, worker: [
             { did: 'commands, under way as the wait began', ms: 30, short: 0 },
             { did: 'createRenderPipeline', ms: 400, short: 5 },
             { did: 'no reading, bytes still read by commands', ms: 7, short: 0 }] }] });
+});
+
+test('a wait made of short stretches alone says how long the played side was idle', ()=>{
+    const { clock, waits, played } = sides();
+    const since = clock.at;
+    const wait = waits.began();
+    played.did('commands');
+    for (let call = 0; call < 50; call++)
+    {
+        clock.at += 0.6;
+        played.did('commands');
+        clock.at += 0.2;
+        played.did('', 'nothing to read');
+    }
+    clock.at += 5;
+    waits.ended(wait, since, 'room in the stash', 4096, {});
+    const [first] = waits.figures().longest;
+    assert.deepEqual(first.spent, { played: 30, idle: 10, held: 0, untold: 5 });
+    // The next wait's are its own.
+    const later = clock.at;
+    const next = waits.began();
+    clock.at += 25;
+    waits.ended(next, later, 'room in the stash', 4096, {});
+    assert.deepEqual(waits.figures().longest[1].spent,
+        { played: 0, idle: 0, held: 0, untold: 25 });
 });
 
 test('the ten longest are kept, short waits not, and what is past the place\'s room is said', ()=>{

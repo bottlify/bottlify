@@ -22,9 +22,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const layout = ownLayout({ ramSize: 0x10000, hashSlots: 1 << 16, bits });
             const initial = pagesFor(layout, tablesSize(layout) + WASM_INTERPRETER_AREA);
             const memory = new WebAssembly.Memory({ initial, maximum: initial });
-            const tier = createWasmInterpreter({ memory, layout,
-                area: layout.tables + tablesSize(layout), trapPort: 0x1234, hotThreshold: 64,
-                parkBase: 0xffff0000 });
+            const tier = createWasmInterpreter({ memory, layout, hotThreshold: 64,
+                area: layout.tables + tablesSize(layout), trapPort: 0x1234, parkBase: 0xffff0000 });
             assert.ok(tier);
             const { foldRecord } = tier.module();
             const view = new DataView(memory.buffer);
@@ -79,9 +78,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const initial = pagesFor(layout, tablesSize(layout) + WASM_INTERPRETER_AREA);
             const memory = new WebAssembly.Memory({ initial, maximum: initial });
             const table = new WebAssembly.Table({ element: 'anyfunc', initial: 1 });
-            const tier = createWasmInterpreter({ memory, layout,
-                area: layout.tables + tablesSize(layout), trapPort: 0x1234, hotThreshold: 64,
-                parkBase: 0xffff0000,
+            const tier = createWasmInterpreter({ memory, layout, hotThreshold: 64,
+                area: layout.tables + tablesSize(layout), trapPort: 0x1234, parkBase: 0xffff0000,
                 table: ()=>table });
             const turns = tier?.turnsOf?.();
             assert.ok(turns);

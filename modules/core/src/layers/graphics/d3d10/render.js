@@ -84,9 +84,9 @@ import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, GEOMETRY_DRAW_BINDING,
     NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
-    constantsAtOffsets, layoutKey, linkCompute,
-    RETURN, linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
+    constantsAtOffsets, layoutKey, RETURN, normalized,
 } from './wgsl.js';
+import * as inJavaScript from './wgsl.js';
 import { DOMAIN_ENTRIES, FIRST_PATCH_LIST, createTessellation } from './tessellation.js';
 import { GEOMETRY_DRAW_ENTRIES, createGeometry } from './geometry.js';
 import { createDrawState, createPipelineKeys, keptState } from './pipeline-key.js';
@@ -98,6 +98,10 @@ import { RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
 import { SYSTEM_VALUE } from './dxbc.js';
 
 /** @typedef {import('../webgpu/internal/shader-text.js').ShaderText} ShaderText */
+/** What translates and links a device's shaders: `wgsl.js`, or the core in Rust that answers the
+ * same (`d3d10-core/shaders.mjs`). @typedef {import('../d3d10-core/shaders.mjs').Shaders} Shaders */
+/** The text of a translation that keeps none: its links make it. @type {ShaderText} */
+const NO_TEXT = Object.freeze({ name: '', read: ()=>'', hold: ()=>'', letGo: ()=>{} });
 
 /**
  * The shapes WGSL has a depth texture of, which a float texture over a depth
@@ -117,6 +121,7 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  counts what is presented
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
+ * @property {Shaders} [shaders]  What translates and links, where it is not `wgsl.js`.
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *                                          without it they are decoded on the processor.
  * @property {boolean} [astcTextures]  Whether it samples ASTC and not BC: BC1 to BC3 are kept as
@@ -711,6 +716,10 @@ const unitsCopied = (edge, toEdge, start, end, room, into)=>Math.min(Math.ceil(e
  */
 export function createRenderer(services){
     const { createSampler } = services;
+    /** @type {Shaders} */
+    const shaders = services.shaders ?? inJavaScript;
+    const { linkCompute, linkDomain, linkGeometryDraw, linkProgram, ownEntries, translateShader }
+        = shaders;
     // The device's own view: what it still holds goes back when it goes (`dispose`).
     const backend = services.backend?.scope() ?? null;
     const divergence = services.divergence ?? null;
@@ -3453,6 +3462,21 @@ export function createRenderer(services){
     // --- shaders and pipelines ---
 
     const shaderTexts = createShaderTexts(detail=>lose(detail));
+    /** A shader's container when it is asked for, the shader held weakly as by its text.
+     * @param {any} shader */
+    const containerLater = shader=>{
+        const from = new WeakRef(shader);
+        return ()=>{
+            const still = from.deref();
+            if (!still)
+            {
+                const detail = 'a shader is linked after it is gone: what it was for is not drawn';
+                lose(detail);
+                throw new Error(detail);
+            }
+            return still.container;
+        };
+    };
     /**
      * A shader's translation whose body is a text let go of (`shader-text.js`): read by a link,
      * it is kept while links read it.
@@ -3461,7 +3485,13 @@ export function createRenderer(services){
      * @returns {import('./wgsl.js').TranslatedShader & { text: ShaderText }}
      */
     const textOnDemand = (shader, options)=>{
-        const { body, ...rest } = translateShader(shader.container, options);
+        const translated = translateShader(shader.container, options, containerLater(shader));
+        return translated.source ? Object.assign(translated, { text: NO_TEXT })
+            : withText(shader, translated, options);
+    };
+    /** @param {any} shader @param {import('./wgsl.js').TranslatedShader} translated
+     * @param {Parameters<typeof translateShader>[1]} [options] */
+    const withText = (shader, { body, ...rest }, options)=>{
         const text = shaderTexts.of(body, shader, one=>
             translateShader(one.container, options).body);
         text.hold();
@@ -4523,8 +4553,8 @@ export function createRenderer(services){
     /** What draws through a geometry shader and stream output are recorded with. */
     const geometryOf = ()=>{
         geometryPasses ??= createGeometry({
-            backend, BufferUsage, records: drawRecords, lose, diverge, computeFor, computed, idOf,
-            translationOf,
+            shaders, backend, BufferUsage, records: drawRecords, lose, diverge, computeFor,
+            computed, idOf, translationOf,
             bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides),
@@ -4539,7 +4569,7 @@ export function createRenderer(services){
     /** What draws through the tessellator are recorded with, made at the first. */
     const tessellationOf = ()=>{
         tessellation ??= createTessellation({
-            backend, BufferUsage, records: drawRecords, lose, computeFor, computed, idOf,
+            shaders, backend, BufferUsage, records: drawRecords, lose, computeFor, computed, idOf,
             translationOf,
             bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>

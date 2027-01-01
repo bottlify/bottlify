@@ -18,10 +18,11 @@ import { utf8 } from '../../../system/text.js';
 /**
  * Pipelines asked for, those handed over made, those of the last run not made yet, the ms in which
  * the rest were asked for, recipes kept, those the device refused, how often they could not be
- * kept, and whether there is where to keep them.
+ * kept, whether there is where to keep them, and the shader modules made and those given again.
  *
  * @typedef {{ asked: number, ready: number, making: number, took: number, kept: number,
- *     refused: number, unkept: number, store: string }} ReadyFigures
+ *     refused: number, unkept: number, store: string, modules: number,
+ *     shared: number }} ReadyFigures
  */
 
 /** Recipes and characters of WGSL kept: this run's first, as it came to them. */
@@ -78,7 +79,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     let closed = false;
     /** @type {ReadyFigures} */
     const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0, unkept: 0,
-        store: 'open' };
+        store: 'open', modules: 0, shared: 0 };
     const make = device.createRenderPipeline.bind(device);
     const makeLater = device.createRenderPipelineAsync.bind(device);
     const module = device.createShaderModule.bind(device);
@@ -90,7 +91,29 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         madeOf.set(made, of);
         return made;
     };
-    device.createShaderModule = (/** @type {any} */ asked)=>noted(module(asked), asked.code);
+    /** Each text's module for as long as it lives: one is a parsed tree in the GPU's process till
+     * it is collected, and a renderer that makes one a pipeline made it again for each of a text's.
+     * @type {Map<string, WeakRef<any>>} */
+    const alive = new Map();
+    const collected = new FinalizationRegistry((/** @type {string} */ text)=>{
+        // Another may have been made of it since.
+        alive.get(text)?.deref() === undefined && alive.delete(text);
+    });
+    /** @param {any} asked */
+    const moduleFor = asked=>{
+        const held = alive.get(asked.code)?.deref();
+        if (held !== undefined)
+        {
+            figures.shared++;
+            return held;
+        }
+        const made = noted(module(asked), asked.code);
+        figures.modules++;
+        alive.set(asked.code, new WeakRef(made));
+        collected.register(made, asked.code);
+        return made;
+    };
+    device.createShaderModule = moduleFor;
     device.createBindGroupLayout = (/** @type {any} */ asked)=>
         noted(group(asked), JSON.stringify(asked.entries, plain));
     device.createPipelineLayout = (/** @type {any} */ asked)=>
@@ -183,7 +206,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         {
             throw new Error(`no text ${name}`);
         }
-        return one.module ??= module({ code: one.text });
+        return one.module ??= moduleFor({ code: one.text });
     };
     /** @param {string} key */
     const madeAgain = key=>{
@@ -361,6 +384,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             recipes.clear();
             used.clear();
             texts.clear();
+            alive.clear();
         },
     };
 }

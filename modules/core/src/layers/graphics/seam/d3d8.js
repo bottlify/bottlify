@@ -83,7 +83,7 @@ import {
     stageStateMirror,
 } from './routines/command.js';
 import {
-    getDeviceCode, getLevelDescCode, getRenderStateCode,
+    getDeviceCode, getLevelDescCode, getTypeCode, getRenderStateCode,
     getSurfaceDescCode, getSurfaceLevelCode, getTextureStageStateCode, getTransformCode,
     getViewportCode, getShaderCode, getTargetCode, shaderMirror,
 } from './routines/getters.js';
@@ -711,12 +711,36 @@ export function createDirect3D8Seam(
         };
     };
 
-    /** @type {Record<string, (builder: { trap: number }) => number>} */
-    const textureGuests = guestsBut(levelGroup, allocate
-        ? { GetSurfaceLevel: ({ trap })=>placeCode(at=>getSurfaceLevelCode(at, trap)),
-            GetLevelDesc: ({ trap })=>placeCode(at=>getLevelDescCode(at, trap)),
-            ...levelGuests('texture') }
+    /** A resource's type, which never changes. @param {number} type  D3DRTYPE */
+    const typeRoutine = type=>(/** @type {{ trap: number }} */ { trap })=>
+        // cold: once an interface.
+        placeCode(at=>getTypeCode(at, trap, type));
+    /**
+     * The guest's answer to it.
+     *
+     * @param {number} type @returns {Record<string, (builder: { trap: number }) => number>}
+     */
+    const typeGuests = type=>guestsBut('getters', allocate ? { GetType: typeRoutine(type) } : {});
+    /** And to how many levels a texture has. */
+    const countGuests = guestsBut('getters', allocate
+        ? { GetLevelCount: (/** @type {{ trap: number }} */ { trap })=>
+            // cold: once an interface.
+            placeCode(at=>compiledAt(IN_GUEST.GetLevelCount.at(32), at, trap)) }
         : {});
+    /** And to a buffer's description. */
+    const describedGuests = guestsBut('getters', allocate
+        ? { GetDesc: (/** @type {{ trap: number }} */ { trap })=>
+            // cold: once an interface.
+            placeCode(at=>compiledAt(IN_GUEST.BufferGetDesc.at(32), at, trap)) }
+        : {});
+
+    /** @type {Record<string, (builder: { trap: number }) => number>} */
+    const textureGuests = { ...typeGuests(D3DRTYPE.TEXTURE), ...countGuests,
+        ...guestsBut(levelGroup, allocate
+            ? { GetSurfaceLevel: ({ trap })=>placeCode(at=>getSurfaceLevelCode(at, trap)),
+                GetLevelDesc: ({ trap })=>placeCode(at=>getLevelDescCode(at, trap)),
+                ...levelGuests('texture') }
+            : {}) };
 
     /** Its block, where the guest finds its levels and what its locks of them need.
      * @param {any} texture @param {ReturnType<typeof createShadow>} shadow */
@@ -1131,7 +1155,9 @@ export function createDirect3D8Seam(
     };
     const cubeTextureInterfaces = [
         describeResource(IID_IDirect3DCubeTexture8, IDIRECT3DCUBETEXTURE8_SLOTS, cubeTextureMethods,
-            guestsBut(levelGroup, allocate ? levelGuests('cube') : {}), retire, textureState),
+            { ...typeGuests(D3DRTYPE.CUBETEXTURE), ...countGuests,
+                ...guestsBut(levelGroup, allocate ? levelGuests('cube') : {}) },
+            retire, textureState),
         { ...describeResource(IID_IDirect3DBaseTexture8, IDIRECT3DBASETEXTURE8_SLOTS,
             cubeTextureMethods), sharedWith: IID_IDirect3DCubeTexture8 },
         { ...describeResource(IID_IDirect3DResource8, IDIRECT3DRESOURCE8_SLOTS, cubeTextureMethods),
@@ -1260,8 +1286,9 @@ export function createDirect3D8Seam(
     /** @type {import('./com.js').InterfaceDescriptor[]} */
     const volumeTextureInterfaces = [
         describeResource(IID_IDirect3DVolumeTexture8, IDIRECT3DVOLUMETEXTURE8_SLOTS,
-            volumeTextureMethods, guestsBut(levelGroup, allocate ? levelGuests('texture', true)
-                : {}), retire, textureState),
+            volumeTextureMethods, { ...typeGuests(D3DRTYPE.VOLUMETEXTURE), ...countGuests,
+                ...guestsBut(levelGroup, allocate ? levelGuests('texture', true) : {}) },
+            retire, textureState),
         { ...describeResource(IID_IDirect3DBaseTexture8, IDIRECT3DBASETEXTURE8_SLOTS,
             volumeTextureMethods), sharedWith: IID_IDirect3DVolumeTexture8 },
         { ...describeResource(IID_IDirect3DResource8, IDIRECT3DRESOURCE8_SLOTS,
@@ -1326,7 +1353,7 @@ export function createDirect3D8Seam(
         },
     };
     /** @type {Record<string, (builder: { trap: number }) => number>} */
-    const bufferGuests = guestsBut('locks', allocate
+    const bufferGuests = { ...describedGuests, ...guestsBut('locks', allocate
         ? {
             // `moves` kept as a trap: a DISCARD under draws comes to the host
             // instead of moving the buffer onto a spare storage in the guest.
@@ -1334,7 +1361,7 @@ export function createDirect3D8Seam(
                 : lockCode(at, trap, D3D8_COMMANDS.commandSlot('Buffer.Rename'), moveCopy()))),
             Unlock: ({ trap })=>placeCode(at=>unlockCode(at, trap)),
         }
-        : {});
+        : {}) };
 
     /**
      * The one method the two buffers' layouts differ in: an index buffer's
@@ -1353,23 +1380,29 @@ export function createDirect3D8Seam(
         return out === 0 ? D3DERR_INVALIDCALL : hr;
     };
 
-    /** Its block, which its locks in the guest are kept in.
+    /** Its block, which its locks in the guest are kept in, with its description.
      * @param {any} buffer @param {ReturnType<typeof createShadow>} shadow */
-    const bufferState = (buffer, shadow)=>shadow.attachBuffer(buffer);
+    // cold: once a buffer.
+    const bufferState = (buffer, shadow)=>shadow.attachBuffer(buffer, at=>{
+        /** @type {{ desc?: any }} */
+        const held = {};
+        buffer.GetDesc(held);
+        fields.writeStruct(at, D3DVERTEXBUFFER_DESC9, held.desc);
+    });
 
     const vertexBufferInterfaces = [
         describeResource(IID_IDirect3DVertexBuffer8, IDIRECT3DVERTEXBUFFER8_SLOTS, {
             ...resourceMethods(D3DRTYPE.VERTEXBUFFER),
             ...bufferMethods,
             GetDesc: describeBuffer(D3DVERTEXBUFFER_DESC9),
-        }, bufferGuests, retire, bufferState),
+        }, { ...typeGuests(D3DRTYPE.VERTEXBUFFER), ...bufferGuests }, retire, bufferState),
     ];
     const indexBufferInterfaces = [
         describeResource(IID_IDirect3DIndexBuffer8, IDIRECT3DINDEXBUFFER8_SLOTS, {
             ...resourceMethods(D3DRTYPE.INDEXBUFFER),
             ...bufferMethods,
             GetDesc: describeBuffer(D3DINDEXBUFFER_DESC9),
-        }, bufferGuests, retire, bufferState),
+        }, { ...typeGuests(D3DRTYPE.INDEXBUFFER), ...bufferGuests }, retire, bufferState),
     ];
 
     /** @param {number} pointer @returns {any} */

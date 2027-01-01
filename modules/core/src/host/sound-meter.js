@@ -14,7 +14,7 @@
  */
 
 import { BLOCKS, OUTPUT_RATE, STARVED_BLOCKS, STARVED_FRAMES, tableWords }
-    from '../layers/audio/output/mix.js';
+    from '../layers/audio/output/table.js';
 
 /** The last table read and its words, opened once: a meter reads one table each frame. */
 let opened = /** @type {{ table: Uint8Array, words: ReturnType<typeof tableWords> } | null} */ (

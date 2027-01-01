@@ -45,6 +45,7 @@ import * as inGuestPrint from './inguest-print.js';
 import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
 import { createUcrtMathFunctions } from './ucrt-math.js';
 import { wholeAddress } from '../common/pointers.js';
+import { errnoAt } from './thread-words.js';
 import { signed } from '../../../system/signature.js';
 import { afterWait } from '../after-wait.js';
 
@@ -106,7 +107,7 @@ export function createUcrtbaseFunctions(crt, host){
     const pointer = guest.pointerSize;
     /** The calling thread's errno, set. @param {number} code */
     const fail = code=>{
-        guest.set32(crt._errno.handler([]), code);
+        guest.set32(errnoAt(crt), code);
         seam?.watch.note(code);
         return code;
     };
