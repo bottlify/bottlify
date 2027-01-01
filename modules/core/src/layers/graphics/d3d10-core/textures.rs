@@ -15,6 +15,7 @@ use crate::texels::Made;
 use crate::table::{self, *};
 use crate::wire::Request;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 const COPY_SRC: u32 = 1;
@@ -58,8 +59,24 @@ pub struct Shape {
     pub volume: bool,
     pub levels: u32,
     pub samples: u32,
+    /// The DXGI format and the D3D10_BIND_FLAGs the program asked for.
+    pub asked: u32,
+    pub bind: u32,
+}
+/// What a refusal says of a texture: its formats, and apart its sides, which are many.
+impl core::fmt::Display for Shape {
+    fn fmt(&self, to: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let Self { kept, asked, bind, samples, .. } = self;
+        let held = if kept.format == Format::None { "the program's memory" } else { kept.name() };
+        write!(to, "DXGI format {asked} kept in {held}, bound as {bind:#x}, samples {samples}")
+    }
 }
 impl Shape {
+    pub fn sides(&self) -> String {
+        let [width, height, depth] = self.size;
+        format!("{width}x{height}x{depth}{}, levels {}", if self.volume { " a volume" } else { "" },
+            self.levels)
+    }
     /// A side of a level: the third is a volume's, or how many layers there are.
     pub fn side(&self, level: u32, at: usize) -> u32 {
         (self.size[at] >> level).max(1)
@@ -79,7 +96,7 @@ impl Shape {
     fn bytes(size: u32) -> Self {
         Self { kept: Kept { format: Format::None, twin: Format::None, bytes: 1, held: 1,
             edge: 1, made: Made::AsTheyAre },
-            size: [size, 1, 1], volume: false, levels: 1, samples: 1 }
+            size: [size, 1, 1], volume: false, levels: 1, samples: 1, asked: 0, bind: 0 }
     }
 }
 
@@ -276,15 +293,18 @@ fn shape(request: &mut Request, bind: impl FnOnce(&mut Request) -> (u32, u32), c
     }
     let volume = dimension == VOLUME;
     let Some(kept) = kept(format, bind, can) else {
-        cannot(&format!("a texture of format {format}, which this GPU has no such texels of"));
+        cannot(&format!("a texture of format {format}, which this GPU has no such texels of, bound \
+            as {bind:#x}, dimension {dimension}; {width}x{height}x{depth}, levels {levels}, layers \
+            {layers}"));
     };
     if volume && kept.edge > 1 {
-        cannot("a volume of compressed blocks");
+        cannot(&format!("a volume of compressed blocks, DXGI format {format}; \
+            {width}x{height}x{depth}, levels {levels}"));
     }
     let most = width.max(height).max(if volume { depth } else { 1 }).max(1);
     let levels = if levels == 0 { most.ilog2() + 1 } else { levels };
     let size = [width, height, if volume { depth } else { layers }].map(|side| side.max(1));
-    Shape { kept, size, volume, levels, samples: samples.max(1) }
+    Shape { kept, size, volume, levels, samples: samples.max(1), asked: format, bind }
 }
 
 /// A resource the program maps and nothing draws with: what it is, and where its bytes lie.
@@ -305,7 +325,7 @@ pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Number
         bind = request.word();
         (samples, bind)
     }, can);
-    let Shape { kept, size, volume, levels, samples } = shape;
+    let Shape { kept, size, volume, levels, samples, .. } = shape;
     let bound = bind & BIND_TARGET != 0;
     if let (true, Made::Sixteen { signed }) = (bound, kept.made) {
         said.diverge(&format!("a {}16{}norm target is kept in {}, which this GPU filters: what is drawn \
@@ -337,7 +357,8 @@ pub fn stand_in(of: &Image, format: Format, numbers: &mut Numbers) -> Image {
         views: if twin == Format::None { &[] } else { core::slice::from_ref(&twin) } }));
     let kept = Kept { format, twin, ..of.kept };
     // No number a program's texture has: the GPU's own, below them all.
-    Image { gpu, serial: gpu, shape: Shape { kept, size, volume: false, levels: 1, samples: 1 },
+    Image { gpu, serial: gpu,
+        shape: Shape { kept, size, volume: false, levels: 1, samples: 1, ..of.shape },
         drawn: true, touched: 0 }
 }
 
@@ -353,7 +374,8 @@ pub fn seen(image: &Image, format: u32, can: &Can) -> (Format, Aspect) {
     }
     match kept(format, 0, can) {
         Some(Kept { format, .. }) if format == own || format == twin => (format, Aspect::All),
-        _ => cannot("a view of a typeless texture as another format than it is kept in"),
+        _ => cannot(&format!("a view as DXGI format {format} of a texture of {}; {}", image.shape,
+            image.sides())),
     }
 }
 
@@ -507,14 +529,19 @@ pub fn copied(from: (&Shape, u32, Option<[u32; 6]>), to: (&Shape, u32, [u32; 3])
     let mapped = source.kept.format == Format::None || image.kept.format == Format::None;
     let alike = alike(source.kept.format, image.kept.format);
     let whole = area.is_none() && [x, y, z] == [0; 3];
+    let refused = |what: &str| -> ! {
+        cannot(&format!("a copy between {what}: from {source} to {image}; of {} subresource \
+            {subresource} {area:?} to {} subresource {into} at {x},{y},{z}", source.sides(),
+            image.sides()))
+    };
     if source.samples != image.samples || (source.samples > 1 && !(whole && alike)) {
-        cannot("a copy between textures of other samples");
+        refused("textures of other samples");
     }
     if (source.kept.depth() || image.kept.depth()) && !(whole && (alike || mapped)) {
-        cannot("a copy between a depth texture and another");
+        refused("a depth texture and another, or a part of one");
     }
     if source.kept.bytes != image.kept.bytes {
-        cannot("a copy between texels of other sizes");
+        refused("texels of other sizes");
     }
     let (level, layer) = (subresource % source.levels, subresource / source.levels);
     let (to_level, to_layer) = (into % image.levels, into / image.levels);

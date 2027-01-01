@@ -1047,13 +1047,23 @@ test('what the core cannot draw stops it, by name', ()=>{
             play(side, record('GSSetShader', OTHER), TRIANGLE);
         }],
         [/tessellator/, side=>play(side, record('IASetPrimitiveTopology', 35), TRIANGLE)],
-        [/as another format/, side=>{
+        [new RegExp('a view as DXGI format 42 of a texture of DXGI format 39 kept in r32float, '
+            + 'bound as 0x8, samples 1; 8x8x1, levels 1'), side=>{
             side.texture(OTHER, 'cast', described(DXGI_FORMAT.R32_TYPELESS, 8));
             side.view(VIEW, { of: OTHER, whole: null, desc: { Format: DXGI_FORMAT.R32_UINT,
                 ViewDimension: 4, MostDetailedMip: 0, MipLevels: 1 } });
         }],
-        [/inside a word/, side=>side.update(STREAM, 2, new Uint8Array(4))],
-        [/inside a word/, side=>side.update(STREAM, 0, new Uint8Array(3))],
+        [/begins inside a word; 4 bytes at 2 of \d+/, side=>
+            side.update(STREAM, 2, new Uint8Array(4))],
+        [/ends inside a word; 3 bytes at 0 of \d+/, side=>
+            side.update(STREAM, 0, new Uint8Array(3))],
+        [new RegExp('a depth texture and another, or a part of one: from DXGI format 41 kept in '
+            + 'r32float, bound as 0x8, samples 1 to DXGI format 40 kept in depth32float, bound as '
+            + '0x40, samples 1; of 8x8x1, levels 1 subresource 0 None to 16x16x1, levels 1 '
+            + 'subresource 0 at 0,0,0'), side=>{
+            side.texture(OTHER, 'plain', described(DXGI_FORMAT.R32_FLOAT, 8));
+            side.copyAll(DEPTH_IMAGE, OTHER);
+        }],
         [/made for something else/, side=>play(side,
             record('VSSetConstantBuffers', 0, 1, STREAM), record('VSSetShader', OTHER), TRIANGLE)],
     ];
