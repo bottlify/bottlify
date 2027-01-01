@@ -281,6 +281,15 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     const partial = (t, level, x, y, w, h)=>x || y || w !== Math.max(1, t.width >> level)
         || h !== Math.max(1, t.height >> level);
     /**
+     * Whether just these bytes of a row were handed over, and neither of their neighbours.
+     *
+     * @param {any} handed @param {number} at @param {number} first @param {number} n
+     * @param {number} unit @param {number} row
+     */
+    const stretch = (handed, at, first, n, unit, row)=>handed(at + first, n) === HANDED.ALL
+        && (first === 0 || handed(at + first - unit, unit) !== HANDED.ALL)
+        && (first + n === row || handed(at + first + n, unit) !== HANDED.ALL);
+    /**
      * The GPU keeps the gaps. A later guest write there may already belong to another call.
      *
      * @param {any} t @param {number} level @param {number} face @param {any} source
@@ -325,34 +334,34 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 for (let r = 0; r < rows; r++)
                 {
                     const at = start + z * slicePitch + r * pitch;
-                    const whole = handed(at, row);
-                    if (whole === HANDED.NONE)
-                    {
-                        continue;
-                    }
-                    for (let i = 0; i < row;)
+                    for (let i = 0; i < row; i += unit)
                     {
                         const first = i;
-                        if (whole === HANDED.ALL)
+                        while (i < row && handed(at + i, unit) === HANDED.ALL)
                         {
-                            i = row;
+                            i += unit;
                         }
-                        else
+                        const n = i - first;
+                        // Rows with the same stretch handed over go in one write, the first's.
+                        if (n === 0 || r > 0 && stretch(handed, at - pitch, first, n, unit, row))
                         {
-                            while (i < row && handed(at + i, unit) === HANDED.ALL)
-                            {
-                                i += unit;
-                            }
+                            continue;
                         }
-                        if (i > first)
+                        let high = 1;
+                        while (r + high < rows
+                            && stretch(handed, at + high * pitch, first, n, unit, row))
                         {
-                            const n = i - first;
-                            write(t.id, level, guest.view(at + first, n, 0, 0, reuse), n, face,
-                                n, t, x + first / unit * block, y + r * block,
-                                Math.min(n / unit * block, w - first / unit * block),
-                                Math.min(block, h - r * block), t.kind === 4 ? z : -1);
+                            high++;
                         }
-                        i += unit;
+                        // What lies between the rows was not handed over, and may be nowhere.
+                        const bytes = reuse(high * n) ?? new Uint8Array(high * n);
+                        for (let k = 0; k < high; k++)
+                        {
+                            guest.snapshot(at + k * pitch + first, n, bytes, k * n);
+                        }
+                        write(t.id, level, bytes, n, face, high * n, t, x + first / unit * block,
+                            y + r * block, Math.min(n / unit * block, w - first / unit * block),
+                            Math.min(high * block, h - r * block), t.kind === 4 ? z : -1);
                     }
                 }
             }
@@ -401,13 +410,12 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         const w = part ? part[at + 2] : 0, h = part ? part[at + 3] : 0;
         const data = part ? options.readTexture?.(t.id, level, face, x, y, w, h)
             : options.readTexture?.(t.id, level, face);
+        let sent = !!data;
         if (data?.loans)
         {
-            const sent = takeRows(t, level, face, data, x, y, w, h);
-            t.pending[place] = 0;
-            return sent;
+            sent = takeRows(t, level, face, data, x, y, w, h);
         }
-        if (data)
+        else if (data)
         {
             write(t.id, level, data.bytes, data.pitch, face, data.slicePitch, t, x, y, w, h);
         }
@@ -415,8 +423,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         {
             blank(t, level, face);
         }
-        t.pending[face * t.levels + level] = 0;
-        return !!data;
+        t.pending[place] = 0;
+        return sent;
     }
     /** @param {any} t */
     function ready(t){

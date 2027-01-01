@@ -12,6 +12,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { spentLine } from './adapter.mjs';
+import { HANDED } from '../internal/handed.js';
 import { createHere } from './live/twin.fixture.mjs';
 
 const POSITION_COLOUR = 0x42;
@@ -646,3 +647,74 @@ for (const indexed of [false, true])
         }
     });
 }
+
+test('of a texture just the texels handed over go to the GPU, in as few writes as their rows allow',
+    ()=>{
+        const EDGE = 16, BASE = 0x1000;
+        for (let seed = 1; seed <= 80; seed++)
+        {
+            let state = seed * 7919;
+            const next = (/** @type {number} */ below)=>{
+                state = Math.imul(state, 1103515245) + 12345 >>> 0;
+                return (state >>> 8) % below;
+            };
+            const given = new Uint8Array(EDGE * EDGE);
+            for (let k = 0; k < 1 + next(3); k++)
+            {
+                const [x, y, w, h] = [next(EDGE), next(EDGE), 1 + next(8), 1 + next(8)];
+                for (let row = y; row < Math.min(EDGE, y + h); row++)
+                {
+                    given.fill(1, row * EDGE + x, row * EDGE + Math.min(EDGE, x + w));
+                }
+            }
+            const bytes = Uint8Array.from({ length: EDGE * EDGE * 4 }, (_, k)=>1 + (k >> 2) % 255);
+            /** @param {number} at @param {number} length @param {Uint8Array} into
+             * @param {number} from */
+            const snapshot = (at, length, into, from)=>{
+                for (let k = at - BASE; k < at - BASE + length; k++)
+                {
+                    assert.ok(given[k >> 2], 'nothing else is read');
+                }
+                into.set(bytes.subarray(at - BASE, at - BASE + length), from);
+            };
+            const guest = { snapshot, view: (/** @type {number} */ at, /** @type {number} */ length)=>
+                bytes.subarray(at - BASE, at - BASE + length) };
+            const handed = (/** @type {number} */ at, /** @type {number} */ length)=>{
+                const part = given.subarray((at - BASE) / 4, (at - BASE + length) / 4);
+                return part.every(one=>one) ? HANDED.ALL : part.some(one=>one) ? HANDED.PART
+                    : HANDED.NONE;
+            };
+            const gpu = createFakeDevice();
+            const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+                { recordedPackets: true, batchSubmits: true, readTexture: ()=>({ base: BASE,
+                    pitch: EDGE * 4, slicePitch: EDGE * EDGE * 4, loans: { handed, guest },
+                    reuse: (/** @type {number} */ length)=>new Uint8Array(length) }) });
+            probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
+            probe.lock(BUFFER, 0, 96, 0).fill(1);
+            probe.unlock(BUFFER);
+            probe.createTexture(TEXTURE, EDGE, EDGE, 1, 0, A8R8G8B8, MANAGED);
+            const words = Uint32Array.from([record('SetFVF', POSITION_COLOUR),
+                record('SetStreamSource', 0, 0, 0, 16), record('SetTexture', 0, 1),
+                record('DrawPrimitive', TRIANGLES, 0, 1)].flat());
+            probe.input.set(new Uint8Array(words.buffer));
+            assert.equal(probe.replay(words.byteLength, [BUFFER, TEXTURE]), 4);
+            probe.flush();
+            const { texture } = gpu.calls.find((/** @type {any} */ one)=>
+                one.op === 'createTexture' && one.texture.width === EDGE);
+            assert.deepEqual([...texture.bytes], [...bytes].map((byte, k)=>
+                (given[k >> 2] ? byte : 0)), `seed ${seed}`);
+            /** Rows whose stretches are not the ones of the row above begin a write each. */
+            let least = 0;
+            const stretches = (/** @type {number} */ y)=>(y < 0 ? [] : [...given.subarray(y * EDGE,
+                (y + 1) * EDGE).join('').matchAll(/1+/g)].map(one=>`${one.index}+${one[0].length}`));
+            for (let y = 0; y < EDGE; y++)
+            {
+                const above = stretches(y - 1);
+                least += stretches(y).filter(one=>!above.includes(one)).length;
+            }
+            assert.ok(gpu.calls.filter((/** @type {any} */ one)=>one.op === 'writeTexture').length
+                <= least, `seed ${seed}: ${least} writes`);
+            assert.deepEqual(gpu.errors, []);
+            probe.destroy();
+        }
+    });
