@@ -55,17 +55,18 @@ const VERTEX_BYTES = 120;
 
 /**
  * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
- *     makes?: boolean, readsBack?: boolean, size?: [number, number],
+ *     makes?: boolean, readsBack?: boolean, looks?: number, size?: [number, number],
  *     format?: number }} [shape]  `buildExe`'s;
  *     `makes`: each draw of a buffer and a texture made for it (`d3d-made-draw.mjs`);
  *     `readsBack`: each frame cleared to a colour of its own, its number from the end, and the back
  *     buffer locked and read before it is presented. `C:\\locks.bin` has eight bytes a frame, how
  *     long the lock took by the performance counter and the pixels it found, the first four bytes
- *     where the last four are the same; the counter's rate is after them. `format` is a D3DFMT
+ *     where the last four are the same; the counter's rate is after them. It looks at the
+ *     pixels where its number from the end has none of the bits of `looks`. `format` is a D3DFMT
  * @returns {Uint8Array}
  */
 export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high = false,
-    makes = false, readsBack = false, size: [width, height] = [64, 32],
+    makes = false, readsBack = false, looks = 0, size: [width, height] = [64, 32],
     format = D3DFMT_X8R8G8B8 } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
@@ -148,6 +149,15 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
                 0xff, 0x15, ...u32(readsBack ? iat('QueryPerformanceCounter') : 0)];
             const pitch = format === D3DFMT_R5G6B5 ? Math.ceil(width / 2) * 4 : width * 4;
             const lastPixels = pitch * height - 4;
+            /** Its first pixels where the last are the same. */
+            const look = readsBack ? [
+                0x8b, 0x15, ...u32(at('rect') + 4), //                         mov edx, [pBits]
+                0x8b, 0x02, //                                                 mov eax, [edx]
+                0x8b, 0x92, ...u32(lastPixels), //                             mov edx, [edx + last]
+                0x31, 0xc2, //                                                 xor edx, eax
+                0x09, 0xd0, //                                                 or eax, edx
+                0x89, 0x41, 0x04, //                                           mov [ecx + 4], eax
+            ] : [];
             /** The counter before and after a lock, the first less than the second there. */
             const lock = readsBack ? [
                 ...device('GetBackBuffer', [push(0), push(0), push(at('surface'))]),
@@ -158,12 +168,10 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
                 0x8b, 0x0d, ...u32(at('next')), //                             mov ecx, [next]
                 0xa1, ...u32(at('since')), //                                  mov eax, [since]
                 0x29, 0x01, //                                                 sub [ecx], eax
-                0x8b, 0x15, ...u32(at('rect') + 4), //                         mov edx, [pBits]
-                0x8b, 0x02, //                                                 mov eax, [edx]
-                0x8b, 0x92, ...u32(lastPixels), //                             mov edx, [edx + last]
-                0x31, 0xc2, //                                                 xor edx, eax
-                0x09, 0xd0, //                                                 or eax, edx
-                0x89, 0x41, 0x04, //                                           mov [ecx + 4], eax
+                0xc7, 0x41, 0x04, ...u32(0), //                                mov [ecx + 4], 0
+                0xf7, 0x05, ...u32(at('frames')), ...u32(looks), //      test [frames], looks
+                0x75, look.length, //                                          jnz past it
+                ...look,
                 0x83, 0x05, ...u32(at('next')), 8, //                          next += 8
                 ...surface('UnlockRect'), ...surface('Release')] : [];
             const kernel = (/** @type {string} */ name, /** @type {number[][]} */ args)=>[

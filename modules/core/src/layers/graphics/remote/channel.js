@@ -196,6 +196,8 @@ function ownViews(value){
  * @typedef {Object} SenderEvents
  * @property {import('./read-back.js').OpenWrite} [openWrite]
  * @property {(bytes: number) => void} [shared]  bytes committed directly in a write loan
+ * @property {() => void} [lockGiven]  a target's lock was given, its pixels not asked for
+ * @property {() => void} [lockTouched]  and were then, as it was touched
  * @property {() => void} [placeAsked]  a place for them was asked for, none given before fitting
  * @property {() => void} [placeUnused]  a place given with a call was not written by its answer:
  *     other bytes than it was for, or the program wrote there first
@@ -866,6 +868,31 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     };
 
     /**
+     * Sleeps on this thread till what the played side says makes `done` so: false where it
+     * stopped, or said nothing for `FENCE_MS`.
+     *
+     * @param {() => boolean} done
+     */
+    const hearUntil = done=>{
+        flush();
+        for (let deadline = now() + FENCE_MS; ;)
+        {
+            whileFull?.();
+            const seen = back.seen();
+            back.drain();
+            if (done())
+            {
+                return true;
+            }
+            const left = deadline - now();
+            if (failure || ended || left <= 0 || heardBy(seen, left) === 'closed')
+            {
+                return false;
+            }
+        }
+    };
+
+    /**
      * Waits on this thread for the played side to reach fence `number`, a loss said past
      * `FENCE_MS`.
      *
@@ -1053,6 +1080,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                     + ' disk for the graphics worker, nor lent: they are read as zeros', 'loss');
             }
         },
+
+        hear: hearUntil,
+        lockGiven: ()=>on.lockGiven?.(),
+        lockTouched: ()=>on.lockTouched?.(),
 
         /**
          * Returns once the played side has played everything recorded so far, so

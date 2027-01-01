@@ -5999,6 +5999,9 @@ export function createCorkHost(config){
             return typeof engine.wrappedAddress === 'function'
                 ? engine.wrappedAddress(address, memorySize) : null;
         },
+        /** Whether translated code tests every page it reads, on every executor of the process:
+         * a page held is then met by a read too. From the start only, where the run asks. */
+        readsTested: ()=>corkConfig?.checkReads === true,
         /** The program closed pages of its own to a read (the cpu layer's `readsDenied`):
          * through the frame table a closed frame is found by its entry, in a run it is not. */
         readsDenied: ()=>{

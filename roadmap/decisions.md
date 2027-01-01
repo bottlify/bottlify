@@ -3802,3 +3802,20 @@ drop the draw. Safari 26 drops every draw after it in the pass too and says noth
 on a Mac (`tools/run/webkit-probe/index-order.html`, row d). A zero vertex in its place would need the
 streams copied with room for one. Only a draw with such an index is made anew as a list; one longer
 than half the arena of indices is left out and counted as undrawn. *2026-12-31.*
+
+**A375. A lock of a render target does not wait for the GPU where the program never looks at it.**
+Warcraft III locks its back buffer every frame to hold the GPU back and reads nothing of it: 2 050
+locks, no page touched, some 10 ms of a 31 ms frame. Once a program has waited so in 8 frames in a
+row its locks are given at once, and the GPU is asked at the first touch of the pixels, the
+program's or the host's, or before any other call of Direct3D's that comes under the lock
+(`graphics/remote/given-locks.js`, `memory/internal/first-touch.js`). How far a program runs ahead
+of the GPU is then the presents' to bound, as for one that locks nothing. An untouched lock leaves
+the memory as it was before it, which a pointer kept past the unlock sees: Windows promises nothing
+of it. Of 32 locks given more than half touched, the rule is off for the program.
+
+It rests on reads tested in translated code: about 1 ms a frame in Warcraft III (code 16.6 to 17.0
+ms without, 17.8 to 18.4 with, two runs each), kept by a program whose rule is off. They are tested
+where `cork.config.checkReads` asks from the start; on for a running program is not done yet:
+all its code let go of at once stood Doom 3's demo for 400 ms. Direct3D 8 and 9 in a graphics
+worker; Direct3D 7 and a device drawn on the program's own thread wait as ever. *2027-01-01.*
+

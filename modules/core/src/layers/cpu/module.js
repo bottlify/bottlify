@@ -2593,6 +2593,8 @@ export function createCpuModule(){
                  */
                 pageAccess: (address, length, open)=>
                     state.host?.pageAccess?.(address, length, open) ?? false,
+                /** Whether every read of the program's is tested (the host's `readsTested`). */
+                readsTested: ()=>state.host?.readsTested?.() === true,
                 /**
                  * The program closed pages of its own to a read, meaning to be told of one:
                  * where translated reads test no page (`flatSpace`), they do from now on.

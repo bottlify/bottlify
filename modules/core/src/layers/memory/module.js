@@ -8,6 +8,7 @@ import { Access, RegionKind, createRegionMap } from './internal/regions.js';
 import { guestFault } from './internal/faults.js';
 import { createAccessors } from './internal/accessors.js';
 import { createPageHolds } from './internal/page-holds.js';
+import { untilTouched } from './internal/first-touch.js';
 import { DwordReader } from './internal/reader.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, WRITER_ROWS, createWriterAccount } from './internal/writers.js';
 import { createPort } from '../../system/port.js';
@@ -277,6 +278,8 @@ export function createMemoryModule(){
              * @param {number} address @param {number} length
              */
             const placedRun = (address, length)=>{
+                // Read where it lies, past the accessors.
+                state.regions.meet(address, length);
                 const start = placedWord(address);
                 const next = address - address % FRAME + FRAME;
                 for (let at = next; at < address + length; at += FRAME)
@@ -558,6 +561,20 @@ export function createMemoryModule(){
                  */
                 holdPages: (address, length, reader, anyway)=>(live() ? holds.hold(address,
                     length, reader, anyway) : null),
+                /**
+                 * Has `come` called once, before anyone first reads or writes a byte of the range:
+                 * the program on any executor, whose reads have to be tested for it
+                 * (`readsTested`), and the host. It is over then, and by `end`, its pages open
+                 * again with what they held. Null where its pages cannot be held.
+                 *
+                 * @param {number} address @param {number} length @param {() => void} come
+                 * @returns {{ end: () => void } | null}
+                 */
+                untilTouched: (address, length, come)=>(live()
+                    ? untilTouched({ holds, regions: state.regions }, wholeAddress(address),
+                        length, come) : null),
+                /** Whether every read of the program's is tested, on all its executors. */
+                readsTested: ()=>live() && machine.readsTested?.() === true,
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given
                  * (the cpu layer's `back`): what gives the guest memory -- an allocator
@@ -875,6 +892,7 @@ export function createMemoryModule(){
                  */
                 pinnedRun: (address, length)=>{
                     const whole = wholeAddress(address);
+                    live() && state.regions.meet(whole, length);
                     // Pinned first: bringing a frame back may put it elsewhere.
                     if (!live() || !cpu.pinRun(whole, whole + length))
                     {
@@ -1071,6 +1089,7 @@ export function createMemoryModule(){
                     {
                         return 0;
                     }
+                    state.regions.meet(wholeAddress(address), 4);
                     const at = placedWord(wholeAddress(address));
                     const shared = sharedWords(at + 4);
                     if (shared !== null && (address & 3) === 0 && within(shared, at, 4))

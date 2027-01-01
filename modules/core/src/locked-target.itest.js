@@ -19,12 +19,13 @@ import { createApp } from './app.js';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { packBits } from './layers/graphics/d3d9/resources.js';
+import { LOOKED } from './layers/graphics/remote/given-locks.js';
 import { D3DFMT, D3DPOOL, surfaceBytes } from './layers/graphics/d3d9/constants.js';
 import {
     IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
 } from './layers/graphics/d3d9/interfaces.js';
 import { d3d8FramesProgram } from '../../../tools/fixtures/d3d8-frames-program.mjs';
-import { at, held, u32, widthProgram } from '../../../tools/fixtures/width-program.mjs';
+import { at, held, random, u32, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 const FRAMES = 40;
 
@@ -32,8 +33,9 @@ const FRAMES = 40;
  * An app of `executable` with its graphics in a worker over a card that keeps what it is given.
  *
  * @param {import('node:test').TestContext} t @param {Uint8Array} executable
+ * @param {Record<string, any>} [options]
  */
-async function drawnInWorker(t, executable){
+async function drawnInWorker(t, executable, options = {}){
     const { thread, openWorker } = graphicsThread({ frames: 'none' }, undefined, { keeps: true });
     t.after(()=>thread.terminate());
     const { device, queue, screen, canvas, finish } = createFakeDevice(
@@ -41,7 +43,7 @@ async function drawnInWorker(t, executable){
     const finishing = setInterval(finish, 1);
     t.after(()=>clearInterval(finishing));
     const app = await createApp({ executable, exitNotice: false, cpu: { cores: 1 },
-        device: { device, queue, screen, canvas, openWorker } });
+        device: { device, queue, screen, canvas, openWorker }, ...options });
     t.after(()=>app.dispose());
     return app;
 }
@@ -75,6 +77,31 @@ for (const [name, size] of /** @type {[keyof typeof D3DFMT, [number, number]][]}
             // surface just made, and on a busy machine it may be done before the place is given.
             assert.ok(asked < FRAMES / 2 && unused < FRAMES / 2 && shared > FRAMES / 2 * bytes,
                 `${asked} ${unused} ${sent} ${shared}`);
+        });
+}
+
+const LONG = 200;
+for (const [what, looks, given, touched] of /** @type {[string, number, number, number][]} */ ([
+    ['never looks at', 0xffffffff, LONG - 8, 0],
+    ['looks at once in four', 3, LONG - 8, (LONG - 8) / 4],
+    ['always looks at', 0, LOOKED, LOOKED]]))
+{
+    test(`a back buffer a program locks every frame and ${what} waits for the card only then`,
+        { timeout: 60_000 }, async t=>{
+            const size = /** @type {[number, number]} */ ([128, 64]);
+            const app = await drawnInWorker(t, d3d8FramesProgram({ frames: LONG, draws: 2,
+                readsBack: true, size, looks }), { cork: { config: { checkReads: true } } });
+            await app.run();
+            const log = await app.files.read('C:\\locks.bin');
+            const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
+            const seen = Array.from({ length: LONG }, (_, frame)=>
+                view.getUint32(frame * 8 + 4, true) & 0xffffff);
+            assert.deepEqual(seen, Array.from({ length: LONG }, (_, frame)=>
+                ((LONG - frame & looks) === 0 ? LONG - frame : 0)), 'each look its frame\'s own');
+            const said = readBackOf(app);
+            assert.deepEqual([said.given, said.touched], [given, touched]);
+            assert.equal(said.sent + said.shared, (LONG - given + touched)
+                * surfaceBytes(D3DFMT.X8R8G8B8, ...size), 'read back where it waited alone');
         });
 }
 
@@ -196,5 +223,176 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // may still read, the place may have to be asked for.
         assert.ok(said.shared >= ROUNDS * WIDTH * HEIGHT * 4, JSON.stringify(said));
         assert.ok(said.unused < ROUNDS, 'no place given each round for what is not read');
+    });
+}
+
+const [TURNS, SEEDS, READONLY, NO_MORE] = [140, 5, 0x10, 0x800];
+/** The places of a surface a program looks at and writes, in pixels: first, last and between. */
+const PLACES = [0, 1, WIDTH + 7, WIDTH * HEIGHT / 2, WIDTH * HEIGHT - 1];
+
+/**
+ * Turns of a program over a target and the back buffer: each cleared to a colour of its own, locked
+ * to read or to write, and while it is so now and then read, written, handed to WriteFile and to
+ * ReadFile, drawn into, presented past or asked of again; with what each call answered and each
+ * look saw kept, and the whole target saved at the end.
+ *
+ * @param {32 | 64} bits @param {number} seed
+ */
+function turnsProgram(bits, seed){
+    const long = bits === 64;
+    const pointer = long ? 8 : 4;
+    const draw = random(seed * 977);
+    const LOG = TURNS * 24;
+    return widthProgram(bits, {
+        room: 0x40000,
+        imports: {
+            'USER32.dll': ['CreateWindowExA'],
+            'D3D9.dll': ['Direct3DCreate9'],
+            'KERNEL32.dll': ['ExitProcess', 'CreateFileA', 'ReadFile', 'WriteFile', 'CloseHandle',
+                'SetFilePointer', 'GetTickCount'],
+        },
+        text: { className: 'STATIC', logName: 'C:\\turns.bin', bytesName: 'C:\\bytes.bin' },
+        data: { hwnd: 8, root: 8, device: 8, target: 8, back: 8, present: 72, rect: 16, bits: 8,
+            file: 8, bytes: 8, wrote: 8, log: LOG * 8 },
+    }, w=>{
+        let at8 = 0;
+        /** EAX kept in the program's log. */
+        const note = ()=>w.keep('log', at8++ * 8);
+        const device = (/** @type {string} */ name, /** @type {any[]} */ args = [])=>
+            w.method('device', slotIn(IDIRECT3DDEVICE9_SLOTS, name), args);
+        const surface = (/** @type {string} */ of, /** @type {string} */ name,
+            /** @type {any[]} */ args = [])=>
+            w.method(of, slotIn(IDIRECT3DSURFACE9_SLOTS, name), args);
+        const look = (/** @type {number} */ place)=>{
+            w.load('bits');
+            w.put(0x8b, 0x80, ...u32(place * 4)); // mov eax, [eax + place]
+            note();
+        };
+        const opened = (/** @type {string} */ name, /** @type {string} */ into)=>{
+            w.call('CreateFileA', [at(name), 0xc0000000, 3, 0, 2, 0, 0]);
+            w.keep(into);
+        };
+        w.call('CreateWindowExA', [0, at('className'), at('className'), 0x10cf0000, 0, 0, 200, 200,
+            0, 0, 0, 0]);
+        w.keep('hwnd');
+        w.call('Direct3DCreate9', [32]);
+        w.keep('root');
+        [WIDTH, HEIGHT, D3DFMT.X8R8G8B8, 1, 0, 0, 1].forEach((value, index)=>
+            w.store('present', index * 4, value));
+        w.load('hwnd');
+        w.keep('present', long ? 32 : 28);
+        w.store('present', long ? 40 : 32, 1);
+        // D3DPRESENTFLAG_LOCKABLE_BACKBUFFER
+        w.store('present', long ? 52 : 44, 1);
+        w.method('root', slotIn(IDIRECT3D9_SLOTS, 'CreateDevice'),
+            [0, 1, held('hwnd'), 0x20, at('present'), at('device')]);
+        device('CreateRenderTarget', [WIDTH, HEIGHT, D3DFMT.A8R8G8B8, 0, 0, 1, at('target'), 0]);
+        device('GetBackBuffer', [0, 0, 0, at('back')]);
+        opened('bytesName', 'bytes');
+        for (let turn = 0; turn < TURNS; turn++)
+        {
+            const of = draw(3) ? 'target' : 'back';
+            device('SetRenderTarget', [0, held(of)]);
+            const clear = ()=>device('Clear', [0, 0, 1, (0xff000000 | draw(0x1000000)) >>> 0,
+                { float: 1 }, 0]);
+            // Each of the first waits, after which locks may be given.
+            (turn < 10 || draw(8)) && clear();
+            const reads = draw(3) > 0;
+            surface(of, 'LockRect', [at('rect'), 0, (reads ? READONLY : 0) | (draw(2) ? NO_MORE
+                : 0)]);
+            note();
+            w.address('rect');
+            w.put(...long ? [0x48] : [], 0x8b, 0x40, pointer);
+            w.keep('bits');
+            // Most touch nothing, as a program that only holds the card back.
+            for (let step = draw(5) ? 0 : 1 + draw(5); step > 0; step--)
+            {
+                const place = PLACES[draw(PLACES.length)];
+                const what = draw(13);
+                if (what < 4)
+                {
+                    look(place);
+                }
+                else if (what === 4 && !reads)
+                {
+                    w.storeThrough('bits', place * 4, (0xff000000 | draw(0x1000000)) >>> 0);
+                }
+                else if (what === 5)
+                {
+                    w.call('SetFilePointer', [held('bytes'), 0, 0, 0]);
+                    w.call('WriteFile', [held('bytes'), held('bits'), 64, at('wrote'), 0]);
+                    w.call('SetFilePointer', [held('bytes'), 0, 0, 0]);
+                    w.call('ReadFile', [held('bytes'), at('rect'), 16, at('wrote'), 0]);
+                    w.foldWord('rect', 12);
+                    w.put(0x89, 0xf8); // mov eax, edi
+                    note();
+                }
+                else if (what === 6 && !reads)
+                {
+                    w.call('SetFilePointer', [held('bytes'), 0, 0, 0]);
+                    w.call('ReadFile', [held('bytes'), held('bits'), 32, at('wrote'), 0]);
+                }
+                else if (what < 11)
+                {
+                    clear();
+                }
+                else if (what === 11)
+                {
+                    device('Present', [0, 0, 0, 0]);
+                }
+                else
+                {
+                    surface(of, 'LockRect', [at('rect'), 0, READONLY]);
+                    note();
+                }
+            }
+            surface(of, 'UnlockRect');
+            note();
+            if (draw(8) === 0)
+            {
+                // What the card has of it now, by another way.
+                surface(of, 'LockRect', [at('rect'), 0, READONLY]);
+                PLACES.forEach(look);
+                surface(of, 'UnlockRect');
+            }
+            device('Present', [0, 0, 0, 0]);
+        }
+        opened('logName', 'file');
+        w.call('WriteFile', [held('file'), at('log'), LOG * 8, at('wrote'), 0]);
+        w.call('CloseHandle', [held('file')]);
+        w.exit();
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`${bits} bits: programs see the same of their targets with locks given as with each`
+        + ' waited for', { timeout: 240_000 }, async t=>{
+        const sum = { given: 0, touched: 0 };
+        for (let seed = 1; seed <= SEEDS; seed++)
+        {
+            const executable = turnsProgram(bits, seed);
+            /** @type {Uint8Array[]} */
+            const logs = [];
+            for (const checkReads of [false, true])
+            {
+                const app = await drawnInWorker(t, executable,
+                    { cork: { config: { checkReads } } });
+                await app.run();
+                logs.push(await app.files.read('C:\\turns.bin'));
+                const said = readBackOf(app);
+                checkReads || assert.equal(said.given, 0, 'the arm that waits');
+                sum.given += said.given;
+                sum.touched += said.touched;
+            }
+            const [waited, given] = logs.map(log=>new Uint32Array(log.slice().buffer));
+            const word = waited.findIndex((one, k)=>one !== given[k]);
+            assert.equal(word, -1, `seed ${seed}: word ${word} is 0x${
+                given[word]?.toString(16)} with locks given, 0x${
+                waited[word]?.toString(16)} waited for`);
+        }
+        assert.ok(sum.touched > SEEDS * 8 && sum.given - sum.touched > SEEDS * 8,
+            JSON.stringify(sum));
+        t.diagnostic(JSON.stringify(sum));
     });
 }

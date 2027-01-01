@@ -671,6 +671,9 @@ export function createGraphicsModule(){
                     holdPages: (/** @type {number} */ address, /** @type {number} */ length,
                         /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
                         memory.holdPages(address, length, reader, anyway) ?? null,
+                    touches: { readsTested: ()=>memory.readsTested(),
+                        untilTouched: (address, length, come)=>
+                            memory.untilTouched(address, length, come) },
                     // Whoever waits for the worker lets the program's frames go meanwhile,
                     // but those it is to read: it may be waiting for one to go itself.
                     outsideFrames: wait=>memory.outsideFrames(wait),
