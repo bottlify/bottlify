@@ -83,7 +83,7 @@ const { createCapture } = await import(inGraphics('remote/capture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
 const { lendPlay, lendTally } = await import(inGraphics('remote/lend-tally.js'));
 const { placeRings } = await import(inGraphics('remote/ring.js'));
-const { walkRooms } = await import(inGraphics('remote/ring-walk.js'));
+const { ringWalks } = await import(inGraphics('remote/ring-walk.js'));
 const { playedDirect3D, recordedDirect3D } = await import(inGraphics('remote/direct3d.js'));
 const { sharedGuest } = await import(inGraphics('remote/lending.fixture.js'));
 const { random } = await import(inGraphics('remote/played-fixtures.js'));
@@ -362,7 +362,7 @@ async function run(profiler = null, capture = null, kept = null){
         // The engine's write watch, as a run gives it: a static index buffer's ranges are
         // kept by it, and a draw from a dynamic buffer sends only the vertices they name.
         d3d = recordedDirect3D(createDirect3D9, { ...services, holdPages: shared.holdPages,
-            walkRoom: whole ? undefined : walkRooms(shared.run).room,
+            walkRoom: whole ? undefined : ringWalks(shared.run).root().room,
             watchWrites: shared.watchWrites }, sender);
     }
     else

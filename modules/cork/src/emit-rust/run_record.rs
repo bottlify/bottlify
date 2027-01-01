@@ -13,7 +13,7 @@
 //! instructions. Where another way is taken, a place's record is found by a word an address.
 
 use crate::decode::{self, Decoded, Ins, Operand};
-use crate::run_machine::{HIGH, W, WIDE};
+use crate::run_machine::{HIGH, Machine, W, WIDE};
 use crate::tables::*;
 
 /// What a step runs: the frequent shapes by handlers of their own, any other by its operation,
@@ -188,10 +188,17 @@ static FAMILIES: [(Family, u8); OPS] = {
     of
 };
 
+/// Of the instructions read again, their records another's by then, one run of so many in
+/// `KEPT_OF` is kept and pushes others out, the rest are run and forgotten: in a loop longer than
+/// the ring each would push out the one wanted next, and none was ever found.
+const RUN: u32 = 64;
+const KEPT_OF: u32 = 4;
+
 /// The ring of records and where in it an address's lies.
 #[derive(Clone, Copy)]
 pub struct Records {
-    /// A power of two of them, and one past them that is never any instruction's.
+    /// A power of two of them, and two past them that are never any instruction's to be found by:
+    /// one not kept is read into the first, and the second is beside it.
     ring: *mut Record,
     count: u32,
     /// A word an address, by its low bits: twice as many as there are records.
@@ -202,10 +209,10 @@ impl Records {
     pub const NONE: Records = Records { ring: core::ptr::null_mut(), count: 0,
         places: core::ptr::null_mut() };
 
-    /// In memory of zeros: `count` records and one, and the places after them.
+    /// In memory of zeros: `count` records and two, and the places after them.
     pub unsafe fn lying(at: *mut u8, count: u32) -> Records {
         let ring = at as *mut Record;
-        Records { ring, count, places: ring.add(count as usize + 1) as *mut u16 }
+        Records { ring, count, places: ring.add(count as usize + 2) as *mut u16 }
     }
 
     #[inline(always)]
@@ -224,14 +231,33 @@ impl Records {
         self.ring.add(index as usize)
     }
 
-    /// The record at `index` is `eip`'s from now on: the index of the next to write.
-    pub unsafe fn took(&self, eip: W, index: u32) -> u32 {
-        // One longer than what is kept has no address, and gives its place to the next.
-        if (*self.at(index)).tag == 0 {
-            return index;
+    /// Where an instruction is read to for want of a record, `met` being the one found for it.
+    pub unsafe fn place_of(&self, eip: W, met: *mut Record, m: &mut Machine) -> u32 {
+        // Other bytes lie at its address now.
+        if (*met).is_at(eip) {
+            return met.offset_from(self.ring) as u32;
         }
-        *self.place(eip) = index as u16;
-        index + 1 & self.count - 1
+        // It had one.
+        if *self.place(eip) != 0 {
+            m.read_again = m.read_again.wrapping_add(1);
+            if m.read_again / RUN % KEPT_OF != 0 {
+                return self.count;
+            }
+        }
+        m.next_record
+    }
+
+    /// The record at `index` is `eip`'s from now on, where it is to be found again.
+    pub unsafe fn took(&self, eip: W, index: u32, m: &mut Machine) {
+        if index == self.count {
+            (*self.at(index)).tag = 0;
+        // One longer than what is kept has no address, and gives its place to the next.
+        } else if (*self.at(index)).tag != 0 {
+            *self.place(eip) = index as u16;
+            if index == m.next_record {
+                m.next_record = index + 1 & self.count - 1;
+            }
+        }
     }
 }
 
@@ -239,6 +265,15 @@ impl Record {
     #[inline(always)]
     pub fn length(&self) -> u32 {
         (self.more & LENGTH) as u32
+    }
+
+    /// Whether this is of an instruction that lay at `eip`, whatever lies there now.
+    pub fn is_at(&self, eip: W) -> bool {
+        #[cfg(long)]
+        if self.tag_high != (eip >> 32) as u32 {
+            return false;
+        }
+        self.tag == (eip as u32).wrapping_add(1)
     }
 
     /// Whether this is the instruction at `eip`, whose bytes lie at `code`, `KEPT` of them.

@@ -29,6 +29,7 @@ mod run_integer;
 mod run_machine;
 mod run_read;
 mod run_record;
+mod met_code;
 mod run_simd;
 // A module of wasm64 names a table of 64-bit places, and the regions' has 32-bit ones.
 #[cfg(target_arch = "wasm32")]

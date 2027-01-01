@@ -1484,7 +1484,7 @@ pub unsafe extern "C" fn mipmap(s: &mut State, n: u32, named: bool) -> bool {
         let Some(id) = texture::live(s, n) else {
             return fail(s, 0x502);
         };
-        if texture::slot(s, id) >= texture::BUFFER_SLOT {
+        if texture::slot(s, id) >= texture::BUFFER_SLOT && !texture::rows(s, id) {
             return fail(s, 0x500);
         }
         id
@@ -1492,10 +1492,12 @@ pub unsafe extern "C" fn mipmap(s: &mut State, n: u32, named: bool) -> bool {
         match n {
             0xde0 => texture::bound_line(s),
             0xde1 | 0x8513 => s[unit_at(s[UNIT] as usize) + (n == 0x8513) as usize] as usize,
+            0x806f | 0x8c18 | 0x8c1a | 0x9009 => texture::volume_id(s, n).unwrap(),
             _ => return fail(s, 0x500),
         }
     };
     drain(s);
+    if texture::layered(s, id) { return texture::array_mipmap(s, id); }
     encoder::mipmap(s, id)
 }
 
@@ -1518,7 +1520,7 @@ pub(super) const CLEAR_WORD: usize = FORMATS + 1;
 pub(super) const CLEARS_WHOLE: usize = CLEAR_WORD + 1;
 const _: () = assert!(CLEARS_WHOLE < HIGH_UNITS);
 // Its place is the adapter's too (`device.mjs`, clear).
-const _: () = assert!(CLEAR_WORD == 264244);
+const _: () = assert!(CLEAR_WORD == 264264);
 
 // A texture a draw samples that its pass draws into: GL has it undefined, and
 // WebGPU refuses the pass. None of it is read, but the depth of a draw that

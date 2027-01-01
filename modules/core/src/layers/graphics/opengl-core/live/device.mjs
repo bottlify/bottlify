@@ -47,7 +47,7 @@ const COMPARE_KEY = 1 << 22;
 /** The numbers a shader reads of one (`texels.rs` numbers), and what it is seen as by its
  * target's (`texture.rs` binding). */
 const NUMBERS = ['float', 'uint', 'sint'];
-const VIEWS = ['2d', 'cube', '2d', '3d', '2d-array', 'cube-array', '2d', '2d', '2d-array', '2d'];
+const VIEWS = '2d cube 2d 3d 2d-array cube-array 2d 2d 2d-array 2d 2d-array'.split(' ');
 /** The frame of commands being made, any context's: an image that is in it has its number
  * (`inFrame`). */
 let making = 1;
@@ -663,7 +663,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             if (packed || only)
             {
                 p.setPipeline(clearPipeline(mask, only, stencil, packed));
-                p.draw(3, 1, 0, packed ? s[264244] : s[24+k]);
+                p.draw(3, 1, 0, packed ? s[264264] : s[24+k]);
             }
         }
         last = null;

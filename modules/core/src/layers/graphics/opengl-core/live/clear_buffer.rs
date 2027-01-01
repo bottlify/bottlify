@@ -65,6 +65,23 @@ fn layout(format: u32) -> Option<Layout> {
     })
 }
 
+/// How a buffer texture's texels lie in its store: the bytes of each, and the format and type an
+/// upload would name them by.
+pub(crate) fn texels_of(internal: u32) -> Option<(u32, u32, u32)> {
+    let Layout { count, width, kind } = layout(internal)?;
+    let whole = matches!(kind, Signed | Unsigned);
+    let format = if whole { [0x8d94, 0x8228, 0x8d98, 0x8d99] }
+        else { [0x1903, 0x8227, 0x1907, 0x1908] }[count - 1];
+    let wide = width.ilog2();
+    let ty = match kind {
+        Float if width == 2 => 0x140b,
+        Float => 0x1406,
+        Signed => 0x1400 + 2 * wide,
+        Unorm | Unsigned => 0x1401 + 2 * wide,
+    };
+    Some(((count * width) as u32, format, ty))
+}
+
 // Both binary16 and the packed unsigned 11/10-bit components use bias 15.
 fn mini_float(field: u32, bits: u32) -> f64 {
     let exp = field >> bits;

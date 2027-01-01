@@ -125,6 +125,7 @@ pub struct Machine {
     pub records: Records,
     /// The record to be written next.
     pub next_record: u32,
+    pub read_again: u32,
     // What a run tells.
     pub retired: u32,
     pub worked: u32,
@@ -173,6 +174,7 @@ static mut MACHINE: Machine = Machine {
         status: core::ptr::null_mut(), xmm: core::ptr::null_mut(), mxcsr: core::ptr::null_mut(),
     },
     exact_marks: core::ptr::null_mut(), own_marks: 0, flags: 0, records: Records::NONE, next_record: 0,
+    read_again: 0,
     retired: 0, worked: 0, worked_now: 0, exit_value: 0, exit_high: 0, exit_size: 0, fault_at: 0, fault_kind: 0,
     shadowed: false, stepping: false, fetched_from: 0, code_write: NOWHERE, code_write_size: 0,
 };
