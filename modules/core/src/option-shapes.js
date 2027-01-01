@@ -84,6 +84,10 @@ const SHAPE = {
         trustedRoots: 'array',
         handleWords: 'boolean',
         userWords: 'array|boolean',
+        faultWatch: ['object', {
+            module: 'string',
+            asked: 'object',
+        }],
         steam: 'object',
     }],
     onCall: 'function',

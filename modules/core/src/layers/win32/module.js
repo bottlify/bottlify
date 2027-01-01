@@ -17,7 +17,7 @@ import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
     ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PLACEHOLDERS,
-    CODE, PROCESS_ALLOCATE, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
+    CODE, PROCESS_ALLOCATE, REGION, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
@@ -2932,6 +2932,13 @@ export function createWin32Module(){
                     },
                 })
                 : null;
+
+            /** A diagnostic of the embedder's own, told of images and faults: null unless asked for. */
+            const faultWatch = config?.faultWatch?.({
+                guest, memory, pointerSize, modules, kernel, registers: cpuRegisters,
+                regionAt: (/** @type {number} */ address)=>
+                    /** @type {any} */ (libraries['KERNEL32.dll'])[REGION](address),
+            }) ?? null;
 
             if (seh64)
             {
@@ -7950,10 +7957,11 @@ export function createWin32Module(){
                  * The loader mapped and bound an image at `base`: kernel32
                  * watches its copy-on-write pages from now on (A248).
                  *
-                 * @param {number} base
+                 * @param {number} base @param {string} [path]
                  */
-                imageMapped: base=>{
+                imageMapped: (base, path = undefined)=>{
                     /** @type {any} */ (libraries['KERNEL32.dll'])?.[IMAGE_MAPPED]?.(base);
+                    faultWatch?.mapped(base, path);
                 },
                 /**
                  * A block of the process heap, as HeapAlloc(GetProcessHeap())
@@ -8273,6 +8281,11 @@ export function createWin32Module(){
                  * @returns {Promise<any> | null}
                  */
                 dispatchFault(fault){
+                    if (faultWatch?.fault(fault))
+                    {
+                        // cold: it stands, every thread of it, for whoever looks at it.
+                        return new Promise(()=>{});
+                    }
                     // A 64-bit process's handlers are found through its images'
                     // unwind tables, not the chain at FS:[0]: the registers at
                     // the fault are the block's whole 64-bit state, RIP the
