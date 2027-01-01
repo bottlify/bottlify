@@ -21,7 +21,7 @@ import { AFTER_ALL, BEFORE_ALL } from '../webgpu/internal/changed.js';
 import { keptNumber } from '../../../system/kept-numbers.js';
 import { D3DRS } from './constants.js';
 import { D3DRS as D3DRS9 } from '../d3d9/constants.js';
-import { AREA, ENTRY, HOW, MARK, PLACE, ROOM } from '../remote/ring-walk.js';
+import { AREA, ENTRY, HOW, MARK, PLACE, ROOM, reachOf } from '../remote/ring-walk.js';
 import { vectorAt } from './commands.js';
 import { TURNED } from './drawn.js';
 
@@ -470,25 +470,8 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         room[ROOM.OWING] = 1;
         return true;
     };
-    /** The buffers the run's memory had, each of them all of it that there was then, and others. */
-    const reached = new WeakMap([[room.buffer, lies !== null]]);
-    /** Whether the walk sees what lies in `buffer`. @param {ArrayBufferLike} buffer */
-    const reaches = buffer=>{
-        let known = reached.get(buffer);
-        if (known === undefined)
-        {
-            // The one word of it: its length in words may be past 32 bits.
-            const word = ((lies?.at ?? 0) + ROOM.TURN) * 4;
-            // cold: once a buffer.
-            const seen = word + 4 <= buffer.byteLength ? new Int32Array(buffer, word, 1) : null;
-            room[ROOM.TURN]++;
-            known = lies !== null && seen?.[0] === room[ROOM.TURN];
-            room[ROOM.TURN]++;
-            known &&= seen?.[0] === room[ROOM.TURN];
-            reached.set(buffer, known);
-        }
-        return known;
-    };
+    /** Whether the walk sees what lies in a buffer. */
+    const reaches = reachOf(lies, ROOM.TURN);
     return { take, settle,
         /** @param {readonly any[]} [objects]  what the run's records name */
         endRun(objects){

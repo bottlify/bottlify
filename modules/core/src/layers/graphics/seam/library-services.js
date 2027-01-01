@@ -107,6 +107,9 @@ import { refreshOf } from '../../win32/user32/display.js';
  *        How a wait for the vertical blank is woken; a host timer when none is
  *        given.
  * @param {number} [deps.ringBytes]  A device's command ring's size (`shadow.js`).
+ * @param {((words: number) => import('../remote/ring-walk.js').WalkRoom) | null} [deps.namesRoom]
+ *        Room in the run's memory for what a ring names (`ring-names.js`); each record's objects
+ *        are looked up one by one without it.
  * @param {import('./shadow.js').ShadowPhases} [deps.phases]
  *        Where a Direct3D 8 or 9 device's entry work is timed (`shadow.js` `sync`).
  * @param {boolean} [deps.guestCode]
