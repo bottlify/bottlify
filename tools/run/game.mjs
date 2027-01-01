@@ -1179,6 +1179,7 @@ function describeCork(cork, say){
     say(`    ${describeCodeRoom(cork)}`);
     say(`    ${describeRounds(cork)}`);
     say(`    ${describeKnownCode(cork)}`);
+    cork.emitterChecked && say(`    both emitters: ${JSON.stringify(cork.emitterChecked)}`);
     describeRegionPace(cork).forEach(line=>say(`    ${line}`));
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
