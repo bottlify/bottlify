@@ -8,6 +8,9 @@ import { openAccount, openCharge } from '@bottlify/cellar';
 
 /** @typedef {ReturnType<typeof createCompiledBytes>} CompiledBytes */
 
+/** So many looks a process held back makes before it reads anew what the others have. */
+const LOOKS = 64;
+
 /**
  * compiled-bytes - the wasm the engine was given to compile and has not collected, counted for all
  * executors and processes of the run at once: the room it has for machine code is the browser
@@ -26,6 +29,10 @@ export function createCompiledBytes(budget, holder){
      * @type {{ room: (used: number, room: number) => number } | null} */
     let decides = null;
     let most = Infinity;
+    /** What this process had as the run's was last read, and the looks since: a reading is a whole
+     * report, which a look makes none of while nothing is compiled. */
+    let seen = -1;
+    let looks = 0;
     const tell = ()=>{
         wanted = decides?.room(Math.ceil(used / 1024),
             Number.isFinite(most) ? Math.ceil(most / 1024) : 0) ?? 1;
@@ -58,9 +65,15 @@ export function createCompiledBytes(budget, holder){
          * @param {{ room: (used: number, room: number) => number }} hotStarts
          * @param {number} room  the bytes there is room for
          */
-        // cold: once a frame
         look(hotStarts, room){
-            used = account.figures().used;
+            const mine = account.heldBy('wasm');
+            // Held back, it may be another process that lets go.
+            if (mine !== seen || wanted > 1 && ++looks >= LOOKS)
+            {
+                used = account.figures().used;
+                seen = mine;
+                looks = 0;
+            }
             decides = hotStarts;
             most = room;
             tell();
