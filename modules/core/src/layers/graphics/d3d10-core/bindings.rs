@@ -398,13 +398,14 @@ impl Groups {
 
     /// After a run: the groups that name what is gone, and those no draw found for long.
     pub fn forget(&mut self, gone: &[Number], frame: &mut Frame) {
-        let now = frame.number;
+        let (now, first) = (frame.number, frame.first());
         let numbers = &mut frame.numbers;
         self.groups.retain(|words, group| {
             let names = || words[2..].chunks(5)
                 .any(|one| gone.contains(&one[2]));
             let none = gone.is_empty();
-            let kept = now - group.frame <= RESTS && (none || !names());
+            let kept = (now - group.frame <= RESTS || group.frame >= first)
+                && (none || !names());
             if !kept {
                 numbers.let_go(Kind::Group, group.number);
             }

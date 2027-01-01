@@ -2477,6 +2477,26 @@ test('a part of a B8G8R8X8 texture is uploaded with its unused byte an alpha of 
         0x22, 0x22, 0x22, 0xff]);
 });
 
+test('a part written into an A8 target leaves the rest as it was drawn', async()=>{
+    const h = harness();
+    /** @type {{ resource?: any }} */
+    const made = {};
+    assert.equal(h.device.CreateTexture2D({ ...TEXTURE_2X2, Format: DXGI_FORMAT.A8_UNORM,
+        BindFlags: D3D10_BIND.RENDER_TARGET }, null, made), S_OK);
+    /** @type {{ view?: any }} */
+    const rtv = {};
+    assert.equal(h.device.CreateRenderTargetView(made.resource, null, rtv), S_OK);
+    h.device.ClearRenderTargetView(rtv.view, [1, 1, 1, 1]);
+    h.device.UpdateSubresource(made.resource, 0, { left: 1, top: 0, front: 0, right: 2, bottom: 1,
+        back: 1 }, Uint8Array.of(0x22), 1, 0);
+    await h.present();
+    const { texture } = h.gpu.of('createTexture').find((/** @type {any} */ call)=>
+        call.texture.bytes?.length === 16);
+    assert.deepEqual([...texture.bytes.filter((/** @type {number} */ _, /** @type {number} */ at)=>
+        at % 4 === 3)],
+    [0xff, 0x22, 0xff, 0xff]);
+});
+
 test('an A8 target comes back to a staging copy as the alpha of the RGBA it is kept as'
     + ' (test_render_a8)', async()=>{
     const h = harness();

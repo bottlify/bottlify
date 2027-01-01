@@ -162,7 +162,6 @@ impl Executable {
             let flat = matches!(texture.dim, Dim::D2 | Dim::Rect) && !texture.array;
             let known = texture.dim != Dim::Buffer
                 && !(texture.array && texture.dim == Dim::D1)
-                && !texture.ms
                 && (flat || !texture.shadow);
             if !known {
                 let name = &self.linked.uniforms[one.uniform].base;

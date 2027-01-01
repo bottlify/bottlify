@@ -55,8 +55,8 @@ export function GetCursorPos({ u32, setU32, ptr, teb, host, pointerBytes }, poin
 /**
  * int ShowCursor(BOOL bShow)
  *
- * The cursor shows or hides only as the count crosses zero: that step is the
- * host's, which shows the page the picture; any other changes the word alone.
+ * The count alone: that the cursor shows or hides by it the host sees in the word at
+ * its next turn, before the page can show anything.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {u32} show
@@ -66,7 +66,7 @@ export function ShowCursor({ i32, compareExchange, host }, show){
     const at = USER_WORDS[0] + SHOW_COUNT >>> 0;
     const count = i32(at);
     const next = show !== 0 ? count + 1 | 0 : count - 1 | 0;
-    if ((count ^ next) < 0 || (compareExchange(at, count, next) | 0) !== count)
+    if ((compareExchange(at, count, next) | 0) !== count)
     {
         return host();
     }

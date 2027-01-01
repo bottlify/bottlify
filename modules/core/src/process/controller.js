@@ -333,6 +333,7 @@ export function processController(deps){
                     // and no more (`HOST_MS`): each read is an object, and a turn asked nine
                     // times. Not here: an async function makes one of what it holds.
                     creditClock();
+                    win32.turns?.();
 
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some

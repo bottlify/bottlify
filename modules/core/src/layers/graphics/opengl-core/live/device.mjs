@@ -373,10 +373,7 @@ export function createDevice(services, s, f, wasm, holder){
         frame ? retired.push(gone) : gone.destroy();
     }
     function submitQueries(){
-        if (resolves.length)
-        {
-            early('queries');
-        }
+        resolves.length && early('queries');
     }
     /** @param {string} why  for a report, as the pass is one more to load and store */
     function end(why){
@@ -521,9 +518,11 @@ export function createDevice(services, s, f, wasm, holder){
         color.loadOp = mask & 0x4000 ? 'clear' : 'load';
         if (mask & 0x4000)
         {
+            const type = clearedAs();
             for (let k = 0; k < 4; k++)
             {
-                color.clearValue[k] = f[24+k];
+                color.clearValue[k] = type === 'f32' ? f[24+k]
+                    : type === 'u32' ? s[24+k] : s[24+k] | 0;
             }
         }
         // Read alone, it is neither loaded nor stored.
@@ -580,10 +579,7 @@ export function createDevice(services, s, f, wasm, holder){
             }
             resolves.length = 0;
         }
-        if (pendingSync !== replayedSync)
-        {
-            queueReplay();
-        }
+        pendingSync !== replayedSync && queueReplay();
         while (recycling.length)
         {
             const b = recycling.pop();
@@ -613,6 +609,9 @@ export function createDevice(services, s, f, wasm, holder){
             retired.pop().destroy();
         }
     }
+    /** What numbers the pass's colour is of. @returns {'u32' | 'i32' | 'f32'} */
+    const clearedAs = (name = NAMES.format[targetForms & 63])=>(name.endsWith('uint') ? 'u32'
+        : name.endsWith('sint') ? 'i32' : 'f32');
     /** The pipelines of clears made by a draw, by what they write. @type {Map<number, any>} */
     const clears = new Map();
     /** @param {number} mask @param {number} channels @param {number} stencil
@@ -624,13 +623,14 @@ export function createDevice(services, s, f, wasm, holder){
         if (!pipeline)
         {
             // The depth is the viewport's, and the colour the number of the instance.
+            const type = clearedAs();
             const module = gpu.createShaderModule({ code: `
 struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u32 }
 @vertex fn v(@builtin(vertex_index) n:u32, @builtin(instance_index) i:u32) -> O {
     return O(vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),0.,1.), i);
 }
-@fragment fn p(o:O) -> @location(0) vec4f { return ${packed ? 'unpack4x8unorm(o.value)'
-        : 'vec4f(bitcast<f32>(o.value))'}; }` });
+@fragment fn p(o:O) -> @location(0) vec4<${type}> { return ${packed
+    ? 'unpack4x8unorm(o.value)' : `vec4<${type}>(bitcast<${type}>(o.value))`}; }` });
             const face = { passOp: 'replace' };
             pipeline = gpu.createRenderPipeline({ layout: 'auto', vertex: { module },
                 fragment: { module, targets: targetBits & 1 ? [{
@@ -745,6 +745,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
      * @param {string} format @param {number} usage @param {'2d' | '3d'} [dimension] */
     function keepIn(t, size, levels, format, usage, dimension = '2d'){
         t.format = format;
+        t.aspect = format === depthFormat ? 'depth-only' : 'all';
         t.attachments = [];
         t.inFrame = 0;
         t.view = t.views = t.alias = null;
@@ -765,7 +766,6 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** The views of a storage made just now. @param {any} t @param {number} levels */
     function showWhole(t, levels){
         t.levels = levels;
-        t.aspect = t.format === depthFormat ? 'depth-only' : 'all';
         t.view = t.gpu.createView({ dimension: t.size[2] === 6 ? 'cube' : '2d',
             aspect: t.aspect });
     }

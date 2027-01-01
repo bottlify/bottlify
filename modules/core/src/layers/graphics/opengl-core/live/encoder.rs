@@ -954,7 +954,11 @@ unsafe fn blit(
     // A copy between textures changes neither format nor alpha, and a window's rectangle is drawn by its own way.
     let into = id as u32 | level << 20 | face << 24;
     let drawn_as = |kept| if texels::four_bytes(kept) { 0 } else { kept };
-    let solid = framebuffer::solid(s, src, into);
+    // Into one with no alpha what lies in its place is copied as it is: nothing reads it. A pass
+    // costs a software adapter seven times such a copy.
+    let bare = src != 0 && id <= texture::LINE && framebuffer::opaque(s, into);
+    if bare { draw_into(s, id); }
+    let solid = !bare && framebuffer::solid(s, src, into);
     if src != 0 && (solid
         || drawn_as(framebuffer::kept_in(s, src)) != drawn_as(framebuffer::kept_in(s, into)))
     {

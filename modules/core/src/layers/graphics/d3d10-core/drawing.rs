@@ -153,25 +153,16 @@ pub extern "C" fn lands(number: u32) -> bool {
     device().lands(number)
 }
 /// A part of a subresource into another: the room has where it goes, whether there is a box of the
-/// source, and its six words. Whether it was made: one of bytes still on their way to the program
-/// is asked for again once they are there.
+/// source, and its six words.
 #[no_mangle]
-pub extern "C" fn copy(to: u32, into: u32, from: u32, of: u32) -> bool {
-    if device().is_early(to, from) {
-        return false;
-    }
+pub extern "C" fn copy(to: u32, into: u32, from: u32, of: u32) {
     let w = given(10);
     let area = (w[3] != 0).then(|| core::array::from_fn(|at| w[4 + at]));
     device().copy((from, of, area), (to, into, [w[0], w[1], w[2]]));
-    true
 }
 #[no_mangle]
-pub extern "C" fn copy_all(to: u32, from: u32) -> bool {
-    if device().is_early(to, from) {
-        return false;
-    }
+pub extern "C" fn copy_all(to: u32, from: u32) {
     device().copy_all(to, from);
-    true
 }
 /// The levels a view has below its first, each out of the one above.
 #[no_mangle]
@@ -209,17 +200,17 @@ pub extern "C" fn play(words: usize) -> bool {
 #[no_mangle]
 pub extern "C" fn finish() -> bool {
     device().finish(table::NONE);
-    device().waits()
+    device().frame.waits()
 }
 /// The same of a frame whose back buffer is to be seen.
 #[no_mangle]
 pub extern "C" fn present(number: u32) -> bool {
     device().present(number);
-    device().waits()
+    device().frame.waits()
 }
 #[no_mangle]
 pub extern "C" fn waits() -> bool {
-    device().waits()
+    device().frame.waits()
 }
 /// What was asked of the table aside is there, or never will be.
 #[no_mangle]
