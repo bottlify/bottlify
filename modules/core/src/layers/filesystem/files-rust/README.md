@@ -76,8 +76,8 @@ The device word holds up to four uppercase ASCII bytes, low byte first, or zero.
 A device suppresses the input components before the directory walk.
 
 The caller establishes directory existence before `CHDIR`. Only the active drive supplies
-a base for `FULL`, as in kernel32. `SHORT` keeps the original spelling on this volume, which
-has no aliases. Its wildcard test first resolves the drive GUIDs from `kernel32/drives.js`
+a base for `FULL`, as in kernel32. Standalone `SHORT` keeps the original spelling as
+in JS. Its wildcard test first resolves the drive GUIDs from `kernel32/drives.js`
 under both local namespace prefixes, including mixed-case spellings.
 The shell's canonicalizer and composition helpers split only on backslashes.
 
@@ -123,9 +123,11 @@ even if Cellar reuses both places and the volume issues the same ticket. Repeate
 disposal does nothing. Discard the volume descriptor when the owner releases it.
 
 The tree has a fixed slot budget including its root. `tree_bytes(slots)` gives the
-exact allocation. Tree version 0x465403 uses 1100 bytes plus 580 per node and 2020 per
-handle row including its share of the page index. Each node includes room for a
-255-unit name. Slots return to a free
+exact allocation. Tree version 0x465404 uses 17512 bytes plus 896 per slot and 2020 per
+handle row including its share of the page index. This includes two bucket arrays and
+a shared pool of 4096 + 64 × slots words for source keys, store spelling and point data.
+Word zero of the pool is reserved. The pool grows monotonically, even across unlink.
+Each node has a 255-unit name and room for a 12-unit alias. Slots return to a free
 list. A directory's children form a treap ordered by
 folded UTF-16. Paths are assembled from parent links. A file number is independent
 of a slot and survives a move. The root is 5, others start at 64 on first request and
@@ -248,9 +250,9 @@ Dispositions 1 through 5 mean CREATE_NEW, CREATE_ALWAYS, OPEN_EXISTING, OPEN_ALW
 and TRUNCATE_EXISTING. The last requires GENERIC_WRITE itself. Generic rights,
 MAXIMUM_ALLOWED and the implicit wait and attribute rights follow `kernel32/files.js`
 and `kernel32/access.js`. Supported flags are the settable attributes, the ignored
-directory bit, BACKUP_SEMANTICS and DELETE_ON_CLOSE.
+directory bit, BACKUP_SEMANTICS, OPEN_REPARSE_POINT and DELETE_ON_CLOSE.
 `OPEN_ASYNC` also accepts FILE_FLAG_OVERLAPPED (implicit) and FILE_FLAG_NO_BUFFERING.
-`OPEN_FILE` keeps its previous flag checks. Duplicates share the mode.
+Duplicates share the mode.
 
 ### Sharing and key limits
 
@@ -598,7 +600,8 @@ Unmarked files use Windows-1252. Rewrites retain the mark and use CRLF.
   name unit per entry. `DIR_RESTART` replaces the snapshot. OUT receives
   FILE_ID_BOTH_DIR_INFO records with eight-byte strides, untouched gaps and a zero
   final offset. A short first record returns -234 and exhaustion returns -18.
-  Snapshot creation assigns all numbers together. JS assigns them during emission.
+  The snapshot retains names and metadata. IDs are looked up at emission so moving
+  an unread file can give its old name number zero. A restart takes a fresh snapshot.
   A short first buffer defers a new capture here.
   Directory names and `NAME_INFO` reproduce the reference's code-point iteration.
   A surrogate pair contributes only its high unit followed by the next character,
@@ -627,6 +630,147 @@ and 260-unit stored paths. Other calls take path or name B where applicable.
 | `MOUNT_SET`, `MOUNT_DELETE` | Return -5 and -4390 respectively. |
 | `HOST_NAME`, `HOST_NAME_EX` | Arg format for EX, D length DWORD, OUT name. |
 | `VOLUME_QUERY` | Arg token, aux class 1, 3, 4, 5 or 7, X pointer bytes 4 or 8, optional E IO_STATUS_BLOCK. Returns signed NTSTATUS including partial writes. |
+
+## Mounted namespaces
+
+The following operations use the existing `tree.media` record. Paths are relative
+to the volume root unless explicitly described as DOS paths. The path result is
+UTF-16 in OUT. Success counts units before NUL. A short buffer returns the required
+units including NUL and leaves OUT alone. All media span lengths remain **bytes**.
+
+### Sources and names
+
+Before any opens, stream each source's listed entries with `SOURCE_FILE` or
+`SOURCE_DIR`, highest priority source first. A is the path, arg a positive signed
+layer number, aux the hidden bit, X modified milliseconds (use DOS epoch when
+absent), B the eight-byte size, optional for directories. Each accepted path returns
+1. Missing ancestors become directories. A claimed folded path or a path below
+a higher file returns 0. Supply canonical separators and no empty components.
+Then stream the writable store using `WRITABLE_FILE` and `WRITABLE_DIR`. The same
+size rule applies. A writable record sets store spelling and size, keeping the
+first display name and inherited hidden bit and time. New writable entries use DOS
+epoch. A directory stays a directory. Each record preflights slots and pool space
+before insertion. Publish the tree only after the last record and any link replay.
+
+* `SOURCE_KEY` takes A and returns the original source spelling and a four-byte
+  layer number in D. The key identifies lower backing for any bytes still needed.
+  `STORE_KEY` returns the owner's current writable key. `STAT` and `LIST` use the
+  queried name's store spelling. Directory cursors use the first display spelling.
+* `HIDE_SOURCE` unlinks A, returning 0 with the same checks as remove. Retained
+  source keys keep deleted or moved paths, including implied directories, from
+  being imported again. Recreating a name creates a new, empty file.
+* `HARD_LINK` adds B as a name of A. Aux is zero or the destination drive code.
+  `LINK_COUNT` returns the number of names. The body owns the number, size,
+  attributes, write time, reparse data and page index. The oldest surviving name
+  takes the owner slot on owner unlink. Opens on that name move with it. Sharing
+  and pending deletion use the opened name. Sections hold the body.
+* `NAMED_SIZE` writes the current unsigned size pair to exactly eight bytes of OUT.
+  File and handle queries, mapped settlement, profile edits and truncation all use
+  the same body. Neither the length of a loan nor a view length supplies EOF.
+* `LONG_PATH` expands alternate names and intermediate junctions. `SHORT_PATH`
+  uses aliases where available. JS creates none. `MAKE_SHORT` opts a name into
+  aliasing, returning the alias length. B supplies an explicit legal name or a
+  non-null empty string to clear it. Absent B generates an uppercase stem,
+  tilde and decimal suffix from 1 through 999999, then up to three extension
+  characters. Spaces and dots drop out, non-ASCII and illegal punctuation
+  become underscores. Already legal names need no alias. Lookup checks long
+  and short names in one directory. A rename drops the renamed leaf's alias.
+
+### Reparse data and open
+
+`SET_POINT` takes A, tag in arg, and the complete tagged buffer in B (up to
+16384 bytes). For a point kept without its buffer, supply a resolved local target
+in C. Local mount points and symlinks use the substitute name. Relative links
+resolve from the containing directory. A cross-drive substitute is retained with
+no local target and returns 0 on success. A directory must be empty. A mount
+point requires a directory and a symbolic link requires an empty body.
+`GET_POINT` returns the exact byte length and copies when OUT fits, with optional
+tag DWORD D. A legacy mount point with only a local target synthesizes the
+substitute and print names. `POINT_TARGET` returns the local path. `DROP_POINT` checks arg
+against the tag when nonzero. These are storage operations below FSCTL dispatch.
+Stat keeps the last component literal. Directory walking follows up to 63
+intermediate substitutions. Opens follow the final point through up to 31
+substitutions unless flag 0x00200000 requests the point itself.
+
+### Number persistence
+
+`SAVE_IDS` measures or writes a word-aligned image in OUT and returns bytes.
+The first words are `ID_VERSION`, exact byte count and next unused number. Each
+numbered or marked owner except root contributes number (zero if unassigned),
+attribute bits, attribute presence, path units and the store key with a UTF-16
+NUL and padding to a word. Rebuild names first, including hard links. Before
+opening anything, pass the exact image in A to `LOAD_IDS`. It validates the
+entire input and uniqueness of owners and numbers before publishing, advances
+the number counter and returns records restored. B is optional zero workspace.
+Above 8192 records retry `NEED_ISO_WORK` with `ISO_MOUNT_GRANT` bytes in B, then
+double through 16 MiB. `RESTORE_ID` accepts one name A, number arg, aux 1 to
+apply attributes X. Zero number leaves the number unchanged. Conflicting
+assignments return `ALREADY_EXISTS`. `OPEN_ID` takes number arg, desired access
+aux, share and flags in X low and high, and the usual eight-byte open reply
+in OUT. It returns an OPEN_EXISTING token with normal sharing and access checks.
+
+### Drives and moves
+
+`BIND_DRIVE` takes the `DRIVE_ADD` fields and binds the tree once before opens.
+CD binding seals it. Kind 2 requires a mounted ISO. Bound handle volume calls
+can omit B. Use one exclusive catalog grant, serializing access across trees.
+`ROUTE` takes catalog A and DOS path B. It returns a volume-relative path,
+including empty for root. Unmounted drives return -15, another mounted drive
+returns `NOT_SAME_DEVICE`, UNC storage paths return `INVALID_PATH` as in JS.
+`ENTER_DIR` uses the same inputs and checks directory existence before changing
+the current slot and drive. Null B drops the slot. `PROFILE_PATH` also routes
+bare filenames under C:\WINDOWS and null B to C:\WINDOWS\win.ini.
+
+Cold setup `openDriveMove(run, source.place, destination.place)` registers a
+private attachment on each tree. Its saved `move(number, flags, msLow, msHigh,
+requestLow, requestHigh, length, ready)` locks both trees for the call and
+rejects identical trees. Use the same media descriptor and retry protocol.
+Dispose the pair before retiring either tree. A saved method returns `BAD_LAYOUT`
+after disposal even after both private addresses are reused.
+
+* For a drive change supply number 0, flags `SWITCH_DIR`, catalog A and target
+  DOS path B. The old drive remembers its directory but releases its deletion
+  hold. The new drive holds the selected directory. This also works on CDs.
+* For a move supply the source root's file number, flags 0 or 1 to allow file
+  replacement, X the copy time, and A and B the two paths. C and D are source
+  and destination arrays of at most 4096 page grants each. Visit files depth
+  first in folded sibling order and round each file's size up to 4096 for the
+  next start. Loan offsets use that concatenated address space. Sparse holes
+  require no loans. E is an aligned eight-word reply. On `NEED_PAGE` words 1–5
+  give source number, stream offset pair, required readable and writable bytes.
+  Words 6–7 give the file-local offset. OUT is absent. Success returns the new
+  root number. The copy preflights all pages, opens, names, slots and limits
+  before replacing anything. JS may progress partway through a directory.
+  This operation commits the entire branch together and assigns destination
+  numbers in traversal order. Separate names become separate copies.
+
+### ISO handoff, profiles and native enumeration
+
+* `ISO_LOAD` accepts uppercase drive arg, sector runs A, optional open grant B,
+  sector reply C, initialized catalog D, mandatory final length E and aligned,
+  zero-filled index OUT. It returns the exact index bytes. With sufficient OUT it
+  also mounts the folded index and binds the CD. Retry `NEED_ISO_WORK` starting
+  at `ISO_OPEN_GRANT`, doubling through 16 MiB. On a mount refusal the provisional
+  index returns to zero. Keep the successful index immutable. `ISO_HANDLE`
+  takes token arg, number aux, A, exact index B, C, final length E and data OUT.
+  Rust selects the last matching extent record saved at mount, checks its
+  bounds, path and size, and advances only by the actual bytes available.
+* `INI_PAGED` takes an existing INI operation in aux and the usual arg and X.
+  B begins with six reply words and one integer default word, followed by up
+  to 49 page grants. The reply uses the `NEED_PAGE` format of `io`. Flat and
+  paged calls both preview dirty shared views in map order, skip private edits
+  and zero holes. A rewrite preflights the entire result, updates shared views
+  and marks indexed pages dirty. Shrinking a mapped file returns
+  `USER_MAPPED_FILE`. Sealed volumes refuse edits.
+* `NATIVE_DIR` takes directory token arg, class 1, 2, 3, 12, 37 or 38 in aux,
+  X bit 0 for restart and bit 1 for single entry, optional expression B and
+  optional 8- or 16-byte IO_STATUS_BLOCK E. Use a separate aligned zeroed cursor A
+  with 20 header bytes, mask bytes and 104 bytes plus name bytes per match.
+  The cursor remembers the mask on restart without B. Native matching uses
+  full uppercase expansion. OUT receives linked eight-aligned records with
+  zeroed gaps. An overflowing first entry is clipped and consumed. No match
+  on capture returns 0xc000000f without touching E. Exhaustion returns
+  0x80000006 and reports zero bytes. Compare NTSTATUS as unsigned bits.
 
 ## Gate
 
@@ -703,21 +847,50 @@ The saved method must leave the new tree, workspace, request and body untouched.
 Cases compare packed records, bodies, guard bytes, error replies and retries.
 The source digest must match lib.rs.
 
+`namespace.itest.js` is the separate wave 6 gate. Use the same regeneration,
+workspace preload and serial runner with that one filename. It uses two live
+Cellar trees, four attachments, the page-file fixture and a 4 GiB reservation
+on memory64. Its first path crosses the boundary. The sparse disc puts one
+physical extent above 4 GiB on both widths. Two seeds compare layered listings
+and link changes to `createUnionSource` and `createOverlay`. Directed programs
+compare the filesystem module, VFS, wide profile functions, file-time handlers,
+native directory handlers and synchronous ISO reader. They move a name between
+cursor reads, retry refused page and sector grants, compare the affected bytes
+including guard regions and reopen by restored number. The digest assertion
+requires regenerated bytes even when running only this gate.
+
 ## НЕ НАПИСАНО
 
 * Activation, run reporting and guest ABI adapters, including ANSI and OEM conversion,
   guest page translation, filling a missing range and publishing last error and pointers.
 * Inputs beyond 32,767 units, either matcher operand beyond 4,096 units, and more than
   32,768 directory-tail units across drives (`NO_ROOM`). Shell MAX_PATH rules still apply.
-* Drive mounting and dispatch, layer merge, tombstones, source and writable store keys,
-  hard links, junctions, reparse points, UNC storage, alias generation, lookup for short
-  names and cross-volume moves. Indexed entries supply metadata alone.
-* Dynamic capacity, saved number restoration, crash recovery, directory change watches,
-  current-directory restrictions, native directory query cursors and guest find
-  structures. Listings currently require room for the whole result.
+* Automatic dispatch from a run's drive number to its tree, process-specific
+  current directories, preservation of a deleted inactive directory's spelling,
+  remote shares and cross-drive reparse traversal. Current slots track the
+  directory node and use its stored display spelling. `ENTER_DIR` alone cannot
+  release a different tree's hold. Use the pair operation for a drive change.
+* Session store import/export, durable tombstones, link and point record serialization,
+  automatic copy-up of lower bytes, crash recovery and pool reclamation.
+  `SAVE_IDS` only saves numbers, the counter and explicit attributes. Mounting
+  sources assumes ordered, normalized input. Case collisions within a writable
+  store reuse one node. Alias generation is opt-in and does not model an OEM
+  code page or NTFS hash suffix. Handle reopening by number uses the owner name.
+* Directory watches, dynamic capacity, guest find structures and automatic cursor
+  ownership. `LIST` needs the whole result. `DIR_INFO` defers capture on a short
+  first buffer and resolves the captured child name under the current folder.
+  A renamed link follows older names in the order used to choose the next owner.
+  A source name's hidden flag stays with that name. Explicit attributes follow
+  the file. Identity spelling can differ after a parent directory moves.
+  Reparse storage lacks GUID policy, link privileges and FSCTL-specific overflow
+  and error conversion. Through a final directory link Rust holds the reached
+  directory. JS can also retain the spelling of the link itself.
+* `STANDARD_INFO` exposes the live link count and pending state and `TAG_INFO`
+  the reparse tag. The shallow Win32 file-time handler hardcodes one link and
+  leaves pending and tag bytes zero. The new cases check the underlying state.
 * Kernel HANDLE publication, cross-process inheritance, process teardown, native
   opens, extended disposition/rename flags,
-  POSIX deletion, devices, reparse resolution and sharing across separate trees
+  POSIX deletion, device I/O, sharing across separate trees
   or with JS opens. Pending deletion uses the node.
   Moving or explicitly unlinking a pending name returns `UNSUPPORTED`, as do lock
   and detached-name snapshots over 260 units. Re-creation under moved ancestors is
@@ -744,20 +917,20 @@ The source digest must match lib.rs.
   implicit settlement. Unrelated trees have independent address spaces.
 * Host image selection, supplying final image length and larger work grants,
   sector cache fills, ownership of the index and automatic dispatch of sealed
-  opens to ISO transfers. The caller
-  ties the actual image to the index. No UDF or Rock Ridge interpretation.
-* Profile filename defaults and win.ini aliases, registry redirection, scanning
-  guest strings and lists, process code pages, encoding history after deletion,
-  paging and mapped-body updates. The current edit requires a flat loan. Input
-  decoding fits 65536 UTF-16 units, sections and keys 4096 each, E 131072 bytes.
+  opens to ISO transfers. The caller ties the actual image to the immutable index.
+  No UDF or Rock Ridge interpretation. Cross-volume copy from sealed media,
+  mapped or pending names, streaming a move over multiple grant batches and
+  replay of the JS store's incremental failures remain outside the move entry.
+* Profile registry redirection, scanning guest strings and lists, process code
+  pages and encoding history after deletion. Profile input fits 196612 bytes
+  and 65536 decoded UTF-16 units, sections and keys 4096 each, E 131072 bytes.
   Rewrites beyond the decode budget return `NO_ROOM` before storing. Case comparison
   lacks contextual lowercase rules. Integer parsing saturates above u64 before
   conversion. A sharing failure has one error return even when a default was copied.
 * Host time-zone database and population of year records, clock privileges,
-  separate creation and access times, link counts beyond one, detached streams,
+  separate creation and access times, detached streams,
   pipe records, snapshot storage and cursor lifetime in the kernel handle table.
-* Binding catalogs to run drives, handles and trees, current-directory updates,
-  removal of drives, supplying path stat results, persisting labels and DOS names,
+* Removal of drives, supplying path stat results, persisting labels and DOS names,
   publishing mount-manager buffers and translating volume enumeration tokens.
-  The caller supplies the handle's drive in B. Separate trees cannot safely
+  Unbound trees need the handle's drive in B. Separate trees cannot safely
   update a shared catalog without a common lock.

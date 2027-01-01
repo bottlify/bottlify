@@ -146,13 +146,8 @@ export function createFileTree(run, slots){
     };
 }
 
-/**
- * The attachment owns its lifetime. Cellar can reuse both places and a new
- * volume can issue the same ticket.
- * @param {Run} run @param {TreePlace} place
- */
-export function openFileTree(run, { word, slots }){
-    const { kernel, numbers, upper } = instance(run);
+/** @param {Run} run @param {TreePlace} place @param {ReturnType<typeof instance>} wasm */
+function join(run, { word, slots }, { kernel, numbers, upper }){
     const bytes = kernel.bytes();
     const at = run.place(bytes, { name: 'fswork' });
     const local = at / 4;
@@ -163,6 +158,27 @@ export function openFileTree(run, { word, slots }){
         run.give(at);
         throw new Error('files: invalid tree placement or version');
     }
+    // cold: one registered attachment, private to the owner of its lifetime.
+    return { local, ticket, bytes,
+        leave(){
+            if (kernel.tree_part(word, slots, local) !== 0)
+            {
+                throw new Error('files: invalid attachment');
+            }
+            run.give(at);
+        } };
+}
+
+/**
+ * The attachment owns its lifetime. Cellar can reuse both places and a new
+ * volume can issue the same ticket.
+ * @param {Run} run @param {TreePlace} place
+ */
+export function openFileTree(run, place){
+    const { word, slots } = place;
+    const wasm = instance(run);
+    const { kernel, numbers } = wasm;
+    const { bytes, local, ticket, leave } = join(run, place, wasm);
     let live = true;
     /** @type {(...words: number[]) => number} */
     const call = (op, arg, ms, msHigh, size, sizeHigh, a, ah, units, ready,
@@ -220,12 +236,55 @@ export function openFileTree(run, { word, slots }){
         dispose(){
             if (live)
             {
-                if (kernel.tree_part(word, slots, local) !== 0)
-                {
-                    throw new Error('files: invalid attachment');
-                }
+                leave();
                 live = false;
-                run.give(at);
+            }
+        },
+    };
+}
+
+/** @param {Run} run @param {TreePlace} source @param {TreePlace} destination */
+export function openDriveMove(run, source, destination){
+    const wasm = instance(run);
+    const { kernel, numbers } = wasm;
+    const { word, slots } = source;
+    const { word: target, slots: capacity } = destination;
+    const first = join(run, source, wasm);
+    /** @type {ReturnType<typeof join>} */
+    let second;
+    try
+    {
+        second = join(run, destination, wasm);
+    }
+    catch (e){
+        first.leave();
+        throw e;
+    }
+    let live = true;
+    /** @type {(...words: number[]) => number} */
+    const move = (id, flags, time, upper, at, high, length, ready)=>{
+        if (!live)
+        {
+            return numbers.BAD_LAYOUT;
+        }
+        if (!isWord(id) || !isWord(flags) || !isWord(time) || !isWord(upper)
+            || !isSpan(at, high, length, ready))
+        {
+            return numbers.BAD_RANGE;
+        }
+        return kernel.cross(word, slots, first.local, first.ticket,
+            target, capacity, second.local, second.ticket,
+            id, flags, time, upper, at, high, length, ready);
+    };
+    // cold: one direction of a mounted drive pair, pinned until disposal.
+    return {
+        move, sourceLocal: first.local, destinationLocal: second.local, bytes: first.bytes,
+        dispose(){
+            if (live)
+            {
+                live = false;
+                second.leave();
+                first.leave();
             }
         },
     };
