@@ -505,7 +505,8 @@ function snapshot(context){
  * buffers -- are only compared: the specification leaves it open whether one
  * made there is an error.
  */
-const INSIDE_TAKEN = /^gl(Vertex[234]f|Color[34]u?[bf]|TexCoord2f|MultiTexCoord[234]f|Normal3f|End$)/;
+const INSIDE_TAKEN = new RegExp('^gl(Materialfv|Vertex[234]f|Color[34]u?[bf]|TexCoord2f'
+    + '|MultiTexCoord[234]f|Normal3f|End$)');
 const CLIENT_SIDE =
     /^gl(.*Pointer|.*ClientState|ClientActiveTexture|.*VertexAttribArray|Buffer|BindBuffer)/;
 
@@ -1465,6 +1466,33 @@ const CASES = {
         { label: 'a parameter there is not', args: [GL.LIGHT0, BAD, 'data'], data: VECTOR },
         { label: 'no vector', args: [GL.LIGHT0, GL.DIFFUSE, 0] },
     ],
+    glMaterialfv: [
+        { label: 'a colour', args: [GL.FRONT, GL.DIFFUSE, 'data'], data: VECTOR,
+            error: GL.NO_ERROR },
+        { label: 'two at once, of both faces', args: [GL.FRONT_AND_BACK,
+            GL.AMBIENT_AND_DIFFUSE, 'data'], data: VECTOR, error: GL.NO_ERROR },
+        { label: 'the light it gives', args: [GL.BACK, GL.EMISSION, 'data'], data: VECTOR },
+        { label: 'a shininess', judged: true, args: [GL.FRONT, GL.SHININESS, 'data'],
+            data: [f(20)], error: GL.NO_ERROR },
+        { label: 'a shininess past the most', args: [GL.FRONT, GL.SHININESS, 'data'],
+            data: [f(129)], error: GL.INVALID_VALUE },
+        { label: 'the indices', judged: true, args: [GL.FRONT, GL.COLOR_INDEXES, 'data'],
+            data: VECTOR, error: GL.NO_ERROR },
+        { label: 'a face there is not', args: [BAD, GL.DIFFUSE, 'data'], data: VECTOR,
+            error: GL.INVALID_ENUM },
+        { label: 'a parameter there is not', args: [GL.FRONT, BAD, 'data'], data: VECTOR,
+            error: GL.INVALID_ENUM },
+        { label: 'no vector', args: [GL.FRONT, GL.DIFFUSE, 0] },
+    ],
+    glPixelStorei: [
+        { label: 'rows with no padding', args: [GL.UNPACK_ALIGNMENT, 1], error: GL.NO_ERROR },
+        { label: 'a row\'s length', args: [GL.UNPACK_ROW_LENGTH, 64], error: GL.NO_ERROR },
+        { label: 'an alignment there is not', args: [GL.UNPACK_ALIGNMENT, 3],
+            error: GL.INVALID_VALUE },
+        { label: 'a length under none', args: [GL.UNPACK_ROW_LENGTH, -1],
+            error: GL.INVALID_VALUE },
+        { label: 'a parameter there is not', args: [BAD, 1], error: GL.INVALID_ENUM },
+    ],
     glLightf: [
         { label: 'the cut-off', args: [GL.LIGHT0, GL.SPOT_CUTOFF, f(45)], error: GL.NO_ERROR },
         { label: 'a cut-off out of range', args: [GL.LIGHT0, GL.SPOT_CUTOFF, f(91)] },
@@ -2388,6 +2416,10 @@ function doubtfulProgram(random, length, calm){
         ring('glPopMatrix'),
         ring('glLockArraysEXT', ()=>pick([0, 0, 0, -1]), ()=>pick([3, 3, 3, 0])),
         ring('glUnlockArraysEXT'),
+        ring('glPixelStorei', ()=>some([GL.UNPACK_ALIGNMENT, GL.PACK_ROW_LENGTH]),
+            ()=>pick([1, 4, 4, -1])),
+        ring('glMaterialfv', ()=>some([GL.FRONT, GL.BACK]), ()=>some([GL.DIFFUSE, GL.EMISSION,
+            GL.SHININESS]), is('data')),
         ring('glViewport', is(0), is(0), size, size),
         ring('glLineWidth', ()=>pick([f(1), f(2), f(1), f(0)])),
         ring('glTexParameteri', texture, is(GL.TEXTURE_MIN_FILTER),

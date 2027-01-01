@@ -4664,6 +4664,54 @@ test('core profiles reject light model changes before parameter validation', asy
     assert.equal(played.glGetIntegerv(GL.LIGHT_MODEL_COLOR_CONTROL)[0], GL.SINGLE_COLOR);
 });
 
+test('a material and how pixels lie, by their records, are what the JavaScript context has',
+    async t=>{
+        const { both, send } = await glslPair(t);
+        const held = ()=>both.map(gl=>[
+            ...[GL.FRONT, GL.BACK].flatMap(face=>[GL.AMBIENT, GL.DIFFUSE, GL.SPECULAR, GL.EMISSION,
+                GL.SHININESS].map(key=>[...gl.glGetMaterialfv(face, key)])),
+            ...[GL.UNPACK_ALIGNMENT, GL.UNPACK_ROW_LENGTH, GL.PACK_ALIGNMENT].map(key=>
+                [...gl.glGetIntegerv(key)]), gl.glGetError()]);
+        for (const [name, ...args] of [
+            ['glMaterialfv', GL.FRONT, GL.DIFFUSE, 0, ...floats(0.25, -0.5, 2, 1)],
+            ['glMaterialfv', GL.FRONT_AND_BACK, GL.AMBIENT_AND_DIFFUSE, 0,
+                ...floats(0.125, 0.5, 0.75, 0)],
+            ['glMaterialfv', GL.BACK, GL.EMISSION, 0, ...floats(1, 0, 0.5, 1)],
+            ['glMaterialfv', GL.FRONT, GL.SHININESS, 0, ...floats(20)],
+            ['glMaterialfv', GL.FRONT, GL.SHININESS, 0, ...floats(129)],
+            ['glMaterialfv', GL.FRONT, GL.COLOR_INDEXES, 0, ...floats(1, 2, 3)],
+            ['glMaterialfv', 0xbad, GL.DIFFUSE, 0, ...floats(1, 1, 1, 1)],
+            ['glMaterialfv', GL.FRONT, 0xbad, 0, ...floats(1)],
+            ['glPixelStorei', GL.UNPACK_ALIGNMENT, 1], ['glPixelStorei', GL.UNPACK_ROW_LENGTH, 7],
+            ['glPixelStorei', GL.PACK_ALIGNMENT, 3], ['glPixelStorei', GL.UNPACK_ROW_LENGTH, -1],
+            ['glPixelStorei', 0xbad, 1]])
+        {
+            send(name, ...args);
+            const [js, rust] = held();
+            assert.deepEqual(rust, js, `${name} ${args}`);
+        }
+        // Between glBegin and glEnd a material is set, and the other is an error.
+        send('glBegin', GL.TRIANGLES);
+        send('glMaterialfv', GL.FRONT, GL.DIFFUSE, 0, ...floats(0, 1, 0, 1));
+        assert.equal(send('glPixelStorei', GL.UNPACK_ALIGNMENT, 2), GL.INVALID_OPERATION);
+        send('glEnd');
+        const inside = held();
+        assert.deepEqual(inside[1], inside[0]);
+        assert.deepEqual(inside[1][1], [0, 1, 0, 1]);
+        // A list keeps a material, and how pixels lie is made at once.
+        both.forEach(gl=>gl.glNewList(1, GL.COMPILE));
+        send('glMaterialfv', GL.FRONT, GL.SPECULAR, 0, ...floats(1, 1, 0, 1));
+        send('glPixelStorei', GL.UNPACK_ALIGNMENT, 8);
+        both.forEach(gl=>gl.glEndList());
+        const before = held();
+        assert.deepEqual(before[1], before[0]);
+        assert.deepEqual(before[1].at(-4), [8]);
+        both.forEach(gl=>gl.glCallList(1));
+        const after = held();
+        assert.deepEqual(after[1], after[0]);
+        assert.notDeepEqual(after[1], before[1]);
+    });
+
 test('light model ring commands respect the context profile', ()=>{
     const { wasm, state, play } = context();
     const at = state.byteOffset;

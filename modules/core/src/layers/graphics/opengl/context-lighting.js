@@ -188,9 +188,19 @@ export function installLightingCalls(context, kernel){
                     setError(GL.INVALID_VALUE);
                     return;
                 }
-                target[parameter === GL.CONSTANT_ATTENUATION ? 'constantAttenuation'
-                    : parameter === GL.LINEAR_ATTENUATION ? 'linearAttenuation'
-                        : 'quadraticAttenuation'] = values[0];
+                // Each by its name: a field named by a value is a number made for each.
+                if (parameter === GL.CONSTANT_ATTENUATION)
+                {
+                    target.constantAttenuation = values[0];
+                }
+                else if (parameter === GL.LINEAR_ATTENUATION)
+                {
+                    target.linearAttenuation = values[0];
+                }
+                else
+                {
+                    target.quadraticAttenuation = values[0];
+                }
                 return;
             default:
                 setError(GL.INVALID_ENUM);
@@ -218,43 +228,51 @@ export function installLightingCalls(context, kernel){
             setError(GL.INVALID_ENUM);
             return;
         }
-        const targets = face === GL.FRONT ? [materials.front]
-            : face === GL.BACK ? [materials.back] : [materials.front, materials.back];
-        for (const material of targets)
+        // An error is of both faces or of neither, and is raised once.
+        if (face === GL.BACK || setFace(materials.front, parameter, values))
         {
-            switch (parameter)
-            {
-                case GL.AMBIENT:
-                    intoFour(material.ambient, values);
-                    break;
-                case GL.DIFFUSE:
-                    intoFour(material.diffuse, values);
-                    break;
-                case GL.AMBIENT_AND_DIFFUSE:
-                    intoFour(material.ambient, values);
-                    intoFour(material.diffuse, values);
-                    break;
-                case GL.SPECULAR:
-                    intoFour(material.specular, values);
-                    break;
-                case GL.EMISSION:
-                    intoFour(material.emission, values);
-                    break;
-                case GL.SHININESS:
-                    if (values[0] < 0 || values[0] > 128)
-                    {
-                        setError(GL.INVALID_VALUE);
-                        return;
-                    }
-                    material.shininess = values[0];
-                    break;
-                case GL.COLOR_INDEXES:
-                    break;
-                default:
-                    setError(GL.INVALID_ENUM);
-                    return;
-            }
+            face !== GL.FRONT && setFace(materials.back, parameter, values);
         }
+    }
+
+    /**
+     * @param {import('./lighting.js').Material} material @param {number} parameter
+     * @param {ArrayLike<number>} values @returns {boolean} whether it was no error
+     */
+    function setFace(material, parameter, values){
+        switch (parameter)
+        {
+            case GL.AMBIENT:
+                intoFour(material.ambient, values);
+                break;
+            case GL.DIFFUSE:
+                intoFour(material.diffuse, values);
+                break;
+            case GL.AMBIENT_AND_DIFFUSE:
+                intoFour(material.ambient, values);
+                intoFour(material.diffuse, values);
+                break;
+            case GL.SPECULAR:
+                intoFour(material.specular, values);
+                break;
+            case GL.EMISSION:
+                intoFour(material.emission, values);
+                break;
+            case GL.SHININESS:
+                if (values[0] < 0 || values[0] > 128)
+                {
+                    setError(GL.INVALID_VALUE);
+                    return false;
+                }
+                material.shininess = values[0];
+                break;
+            case GL.COLOR_INDEXES:
+                break;
+            default:
+                setError(GL.INVALID_ENUM);
+                return false;
+        }
+        return true;
     }
 
     /**
