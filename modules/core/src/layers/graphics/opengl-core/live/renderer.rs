@@ -654,8 +654,7 @@ unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
     for k in 0..shader::TEXTURES {
         let word = *slots.add(shader::TEXTURES_AT + k);
         if word == 0 { continue; }
-        let unit = if word & 0x7c == 0 { k } else { (word >> 2 & 15) as usize };
-        if word >> 8 != shader::key(s, unit, word) {
+        if word >> 8 & texture::KEY_BITS != shader::key(s, shader::unit_of(k, word), word) {
             return false;
         }
     }
@@ -682,37 +681,44 @@ unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
     None
 }
 
+/// The image a slot's draw reads, none of an incomplete texture. One with its levels apart is put
+/// together here, which may draw what waits.
+unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, usize, u32)> {
+    let (logical, slot) = (shader::unit_of(k, word), shader::target(word));
+    let id = s[texture::binding(logical, slot)] as usize;
+    let fed = framebuffer::feeds_back(s, id);
+    if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
+    if word >> 8 & (texture::DEPTH_KEY | texture::COMPARE_KEY) == texture::DEPTH_KEY
+        && sampler::comparison(s, logical, id, false) != 0
+    {
+        raster::report(s, 1 << 13, 0x884c, 0);
+    }
+    let counts = texture::counts(s, id);
+    if counts { raster::report(s, 1 << 17, 0x1004, 0); }
+    if fed || counts || (shader::shadow(word) && !texture::holds_depth(s, id))
+        || (s[PROGRAM_F] != 0 && !encoder::complete(s, id, slot == 1))
+    {
+        return None;
+    }
+    if !texture::apart(s, id) { return Some((logical, id, id as u32)); }
+    let mips = sampler::mips(s, logical, id) && texture::last_level(s, id, true).is_some();
+    let image = texture::whole(s, id, mips);
+    if image.is_none() { glsl::lose("a texture a shader reads is not held by the device"); }
+    image.map(|image| (logical, id, image))
+}
+
 unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option<usize> {
     if s[PIPE+2] & 1 != 0 { framebuffer::hold_depth(s, false); }
+    let mut read = [None; shader::TEXTURES];
+    for (k, image) in read.iter_mut().enumerate() {
+        let word = *layout.add(k);
+        if word != 0 { *image = sampled_image(s, k, word); }
+    }
     s[KEY] = pipeline as u32+1;
-    for unit in 0..shader::TEXTURES {
-        let encoded = (*layout.add(unit) & 0xff) as usize;
-        let kind = encoded & 3;
-        let logical = if encoded & 0x7c != 0 { encoded >> 2 & 15 } else { unit };
-        let id = if kind == 0 { 0 } else { s[texture::binding(logical, kind-1)] as usize };
-        if id > texture::LINE { return None; }
-        let fed = kind != 0 && framebuffer::feeds_back(s, id);
-        if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
-        if kind != 0 && *layout.add(unit) >> 8 & (texture::DEPTH_KEY | texture::COMPARE_KEY)
-            == texture::DEPTH_KEY && sampler::comparison(s, logical, id, false) != 0
-        {
-            raster::report(s, 1 << 13, 0x884c, 0);
-        }
-        let shadow = shader::shadow(*layout.add(unit));
-        let counts = texture::counts(s, id);
-        if counts { raster::report(s, 1 << 17, 0x1004, 0); }
-        let incomplete = fed || counts
-            || (shadow && !texture::holds_depth(s, id))
-            || (kind != 0 && s[PROGRAM_F] != 0 && !encoder::complete(s, id, kind == 2));
-        let mut image = id as u32;
-        if let Some((_, more)) = texture::line_levels(s, id).filter(|_| kind == 3 && !incomplete) {
-            if more { glsl::lose("a one-dimensional texture is read by its base level alone"); }
-            image = texture::physical(s, id, texture::levels(s, id)[2] as u32).0;
-        }
-        s[SAMPLED+unit] = if incomplete { u32::MAX } else { image };
-        s[KEY+1+unit] = if kind == 0 || incomplete { 0 } else {
-            sampler::revision(s,unit,logical,id,shadow)
-        };
+    for (k, one) in read.into_iter().enumerate() {
+        let shadow = shader::shadow(*layout.add(k));
+        s[SAMPLED+k] = one.map_or(u32::MAX, |(_, _, image)| image);
+        s[KEY+1+k] = one.map_or(0, |(logical, id, _)| sampler::revision(s, k, logical, id, shadow));
     }
     let h = hash(&s[KEY..KEY+GROUP_WORDS]);
     for step in 0..MAX_GROUPS {

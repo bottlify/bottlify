@@ -9,6 +9,7 @@
 // into the uniform gather list. Build the interface while emitting each stage.
 use super::*;
 use alloc::{boxed::Box, format, string::String, vec::Vec};
+use shader_language::wgsl::texture_type;
 
 struct Shader<'a> {
     state: &'a State,
@@ -53,6 +54,17 @@ pub(super) const COMPARES: u32 = 128;
 /// The unit is said in the word, be it 0: a sampler of GLSL's.
 pub(super) const NAMED: u32 = 64;
 
+/// Where a word has what its texture is, as `texture::binding` numbers that.
+pub(super) const TARGET: u32 = 28;
+
+pub(super) fn target(word: u32) -> usize {
+    (word >> TARGET) as usize
+}
+
+pub(super) fn unit_of(slot: usize, word: u32) -> usize {
+    if word & 0x7c == 0 { slot } else { (word >> 2 & 15) as usize }
+}
+
 /// A shadow sampler of GLSL's.
 pub(super) fn shadow(word: u32) -> bool {
     word & (NAMED | COMPARES) == NAMED | COMPARES
@@ -64,7 +76,7 @@ pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
         // It compares whatever the texture's mode is, as GL leaves that open.
         return texture::COMPARE_KEY;
     }
-    texture::sample_key(s, unit, (word & 3) as usize - 1, word & COMPARES != 0)
+    texture::sample_key(s, unit, target(word), word & COMPARES != 0)
 }
 
 fn index(name: &str, prefix: &str, max: usize) -> Option<usize> {
@@ -156,22 +168,22 @@ impl Shader<'_> {
         Some(self.slots[TEXTURES_AT + k] >> 8 & texture::COMPARE_KEY != 0)
     }
     fn unit(&mut self, k: usize, logical: usize, cube: bool, compares: u32) -> Option<()> {
-        let kind = if cube { 2 } else { 1 };
+        let kind = 1 | (cube as u32) << TARGET | compares;
         let was = self.slots[TEXTURES_AT + k];
-        let taken = was != 0 && was & (3 | COMPARES) != kind | compares;
+        let taken = was != 0 && was & (15 << TARGET | 1 | COMPARES) != kind;
         if taken || self.names[k].is_some() {
             return None;
         }
-        let key = key(self.state, logical, kind | compares);
+        let key = key(self.state, logical, kind);
         let high = if logical >= 8 { (logical as u32) << 2 } else { 0 };
-        self.slots[TEXTURES_AT + k] = kind | high | compares | (key << 8);
+        self.slots[TEXTURES_AT + k] = kind | high | (key << 8);
         if key != 0 {
             add!(self, "channels", k, "(");
         }
         Some(())
     }
     fn sampled(&mut self, k: usize) -> Option<()> {
-        if self.slots[TEXTURES_AT + k] >> 8 != 0 {
+        if self.slots[TEXTURES_AT + k] >> 8 & texture::KEY_BITS != 0 {
             add!(self, ")");
         }
         Some(())
@@ -1290,12 +1302,21 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 ">}\n@group(0) @binding(0) var<uniform> u:Draw;\n");
         }
         for k in 0..TEXTURES {
-            let kind = self.slots[TEXTURES_AT + k] & 3;
-            let compared = self.slots[TEXTURES_AT + k] >> 8 & texture::COMPARE_KEY != 0;
-            if kind != 0 {
-                let (own, texture, sampler, name) = match self.names[k] {
-                    Some(name) => (true, "glt", "gls", name),
-                    None => (false, "t", "s", k),
+            let word = self.slots[TEXTURES_AT + k];
+            let compared = word >> 8 & texture::COMPARE_KEY != 0;
+            if word != 0 {
+                let own = self.names[k].zip(program);
+                let (texture, sampler, name) = match own {
+                    Some((name, _)) => ("glt", "gls", name),
+                    None => ("t", "s", k),
+                };
+                let ty = match own {
+                    Some((name, one)) => texture_type(&one.exe.linked.samplers[name].texture),
+                    None => match (compared, target(word)) {
+                        (true, _) => "texture_depth_2d",
+                        (_, 1) => "texture_cube<f32>",
+                        _ => "texture_2d<f32>",
+                    }.into(),
                 };
                 add!(
                     self,
@@ -1304,9 +1325,8 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                     ") var ",
                     texture,
                     name,
-                    if compared { ":texture_depth_" } else { ":texture_" },
-                    if kind == 2 { "cube" } else { "2d" },
-                    if compared { "" } else { "<f32>" },
+                    ":",
+                    &*ty,
                     ";\n@group(0) @binding(",
                     2 + 2 * k,
                     ") var ",
@@ -1314,9 +1334,9 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                     name,
                     if compared { ":sampler_comparison;\n" } else { ":sampler;\n" }
                 );
-                let key = (self.slots[TEXTURES_AT + k] >> 8)
+                let key = word >> 8 & texture::KEY_BITS
                     & !(texture::DEPTH_KEY | texture::COMPARE_KEY);
-                if key != 0 && !own {
+                if key != 0 && own.is_none() {
                     let source = ["c.r", "c.g", "c.b", "c.a", "0.", "1."];
                     add!(self, "fn channels", k, "(c:vec4f)->vec4f{return vec4f(");
                     for i in 0..4 {

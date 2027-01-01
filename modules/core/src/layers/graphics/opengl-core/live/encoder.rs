@@ -394,8 +394,10 @@ unsafe fn image_slot(s: &State, plan: *const Encoder, id: usize) -> *mut Image {
 pub(super) unsafe fn complete(s: &State, id: usize, cube: bool) -> bool {
     let plan = s[buffer::PLAN] as *const Encoder;
     if plan.is_null() { return true; }
+    if texture::apart(s, id) {
+        return texture::last_level(s, id, texture::sampler_flags(s, id) & 4 != 0).is_some();
+    }
     if id > texture::LINE { return false; }
-    if let Some((whole, _)) = texture::line_levels(s, id) { return whole; }
     let image = *image_slot(s, plan, id);
     if image.levels == 0 || image.cube != cube || (cube && image.w != image.h) {
         return false;
@@ -415,11 +417,13 @@ pub(super) unsafe fn complete(s: &State, id: usize, cube: bool) -> bool {
 
 pub(super) unsafe fn draw_into(s: &State, id: usize) {
     let plan = s[buffer::PLAN] as *mut Encoder;
-    if !plan.is_null() { (*image_slot(s, plan, id)).drawn = true; }
+    if !plan.is_null() && id <= texture::LINE { (*image_slot(s, plan, id)).drawn = true; }
 }
 pub(super) unsafe fn drawn_opaque(s: &State, id: usize, internal: u32) -> bool {
     let plan = s[buffer::PLAN] as *const Encoder;
-    !plan.is_null() && (*image_slot(s, plan, id)).drawn && texels::opaque(internal)
+    // Of one of layers it is not kept, so each such is taken for drawn.
+    texels::opaque(internal) && !plan.is_null()
+        && (id > texture::LINE || (*image_slot(s, plan, id)).drawn)
 }
 
 // Zero denotes RGBA, one alpha only, two opaque, three intensity.
@@ -671,6 +675,7 @@ pub unsafe extern "C" fn image(
         framebuffer::invalidate(s);
     }
     if allocate {
+        if !compressed { texture::say_coarse(s, fmt); }
         let (w, h) = (w << level, h << level);
         if w.max(h) > max.min(8192) {
             return false;
@@ -1226,6 +1231,7 @@ unsafe fn texture_storage(s: &mut State, named: bool, dimensions: u32, target: u
         && (0x83f0..=0x83f3).contains(&internal) {
         (internal - 0x83f0).max(1)
     } else { texels::stored(internal) };
+    texture::say_coarse(s, internal);
     (*image_slot(s, plan, id)) = Image { w, h, levels, format, internal, cube, immutable: true, defined,
         grown: false, drawn: false };
     emit(40, [id as u32, w, h, cube as u32, levels, texels::named(format)].as_ptr(), 0, 0);

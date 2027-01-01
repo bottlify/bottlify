@@ -22,14 +22,19 @@ import { createRustRoot } from '/src/layers/graphics/opengl-core/live/bridge.mjs
 import { createDevice } from '/src/layers/graphics/opengl-core/live/device.mjs';
 
 const SIDE = 16;
+const TEXTURE_2D_ARRAY = 0x8c1a;
+const SAMPLER_2D_ARRAY = 0x8dc1;
+const SAMPLER_2D_RECT = 0x8b63;
+
 /**
  * The unit each type of sampler reads, one of its own: two types on one are no program to draw.
- * The first four have a texture.
+ * These first have a texture.
  *
  * @type {Map<number, number>}
  */
 const UNITS = new Map([[GL.SAMPLER_2D, 1], [GL.SAMPLER_CUBE, 2],
-    [GL.SAMPLER_2D_SHADOW, 3], [GL.SAMPLER_1D, 4]]);
+    [GL.SAMPLER_2D_SHADOW, 3], [GL.SAMPLER_1D, 4], [GL.SAMPLER_3D, 5], [SAMPLER_2D_ARRAY, 6],
+    [SAMPLER_2D_RECT, 7]]);
 /** @param {number} type */
 const unitOf = type=>{
     const { size } = UNITS;
@@ -144,7 +149,7 @@ function setUp({ gl, texels: given, store }){
     gl.attach({ width: SIDE, height: SIDE, doubleBuffered: true, depthBits: 24 });
     const random = randomOf(7);
     const texels = (/** @type {number} */ n)=>Uint8Array.from({ length: n }, ()=>random() * 256);
-    const names = gl.glGenTextures(4);
+    const names = gl.glGenTextures(7);
     gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_2D));
     gl.glBindTexture(GL.TEXTURE_2D, names[0]);
     gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
@@ -164,10 +169,34 @@ function setUp({ gl, texels: given, store }){
     gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
     gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.DEPTH_COMPONENT, 4, 4, 0, GL.DEPTH_COMPONENT,
         GL.UNSIGNED_INT, given(texels(64)));
+    // Those whose levels the renderer in Rust keeps apart are given all of them.
     gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_1D));
     gl.glBindTexture(GL.TEXTURE_1D, names[3]);
-    gl.glTexParameteri(GL.TEXTURE_1D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
-    gl.glTexImage1D(GL.TEXTURE_1D, 0, GL.RGBA, 8, 0, GL.RGBA, GL.UNSIGNED_BYTE, given(texels(32)));
+    for (let level = 0; level < 4; level++)
+    {
+        gl.glTexImage1D(GL.TEXTURE_1D, level, GL.RGBA, 8 >> level, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            given(texels(32 >> level)));
+    }
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_3D));
+    gl.glBindTexture(GL.TEXTURE_3D, names[4]);
+    for (let level = 0; level < 3; level++)
+    {
+        const side = 4 >> level;
+        gl.glTexImage3D(GL.TEXTURE_3D, level, GL.RGBA, side, side, side, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, given(texels(4 * side ** 3)));
+    }
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(SAMPLER_2D_ARRAY));
+    gl.glBindTexture(TEXTURE_2D_ARRAY, names[5]);
+    for (let level = 0; level < 3; level++)
+    {
+        const side = 4 >> level;
+        gl.glTexImage3D(TEXTURE_2D_ARRAY, level, GL.RGBA, side, side, 3, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, given(texels(12 * side ** 2)));
+    }
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(SAMPLER_2D_RECT));
+    gl.glBindTexture(GL.TEXTURE_RECTANGLE, names[6]);
+    gl.glTexImage2D(GL.TEXTURE_RECTANGLE, 0, GL.RGBA, 5, 3, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+        given(texels(60)));
     gl.glActiveTextureARB(GL.TEXTURE0);
     const floats = Float32Array.from({ length: 1024 }, ()=>random() * 2 - 0.5);
     const [buffer] = gl.glGenBuffersARB(1);
@@ -235,7 +264,8 @@ function fill(gl, c, program){
         const values = (/** @type {number} */ n)=>Array.from({ length: n * size },
             ()=>random() * 2 - 0.5);
         const whole = (/** @type {number} */ n)=>values(n).map(v=>Math.floor(v * 4));
-        const [cols, rows] = /** @type {Record<number, number[]>} */ ({ [GL.FLOAT_MAT2]: [2, 2], [GL.FLOAT_MAT3]: [3, 3],
+        const [cols, rows] = /** @type {Record<number, number[]>} */ ({
+            [GL.FLOAT_MAT2]: [2, 2], [GL.FLOAT_MAT3]: [3, 3],
             [GL.FLOAT_MAT4]: [4, 4], [GL.FLOAT_MAT2x3]: [2, 3], [GL.FLOAT_MAT4x2]: [4, 2] })[type]
             ?? [0, 0];
         if (name === 'mvp')
@@ -280,8 +310,32 @@ function fill(gl, c, program){
     }
 }
 
-/** A case's pixels, RGBA from the bottom row. @param {any} gl @param {any} c */
-async function drawn(gl, c){
+/**
+ * Binds a texture of a case's own where its sampler reads. @param {Side} side
+ * @param {{ sampler: number, internal: number, format: number, type: number, bytes: number[] }} of
+ * @returns {() => void} what puts the scene's own back
+ */
+function bindOwn({ gl, texels }, { sampler, internal, format, type, bytes }){
+    const [own] = gl.glGenTextures(1);
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    const [before] = gl.glGetIntegerv(GL.TEXTURE_BINDING_2D);
+    gl.glBindTexture(GL.TEXTURE_2D, own);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, internal, 4, 4, 0, format, type,
+        texels(Uint8Array.from(bytes)));
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    return ()=>{
+        gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+        gl.glBindTexture(GL.TEXTURE_2D, before);
+        gl.glDeleteTextures([own]);
+        gl.glActiveTextureARB(GL.TEXTURE0);
+    };
+}
+
+/** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
+async function drawn(side, c){
+    const { gl } = side;
     gl.glUseProgram(0);
     const program = link(gl, c);
     if (program === null)
@@ -290,6 +344,7 @@ async function drawn(gl, c){
     }
     gl.glUseProgram(program);
     fill(gl, c, program);
+    const unbind = c.texture ? bindOwn(side, c.texture) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
         (asked ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);
@@ -323,6 +378,7 @@ async function drawn(gl, c){
     }
     gl.glEnd();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
+    unbind?.();
     gl.glUseProgram(0);
     gl.glDeleteProgram(program);
     return { linked: true, pixels };
@@ -360,9 +416,9 @@ export async function drawBoth(gpu, cases){
             }
             const { gl } = sides[k];
             gpu.pushErrorScope('validation');
-            const answer = await Promise.race([drawn(gl, c), new Promise((_, no)=>setTimeout(()=>
-                no(new Error(`${c.name}: nothing came back of ${k ? 'Rust' : 'JavaScript'}`)),
-            20000))]);
+            const silent = `${c.name}: nothing came back of ${k ? 'Rust' : 'JavaScript'}`;
+            const answer = await Promise.race([drawn(sides[k], c),
+                new Promise((_, no)=>setTimeout(()=>no(new Error(silent)), 20000))]);
             const refused = await gpu.popErrorScope();
             answers[k] = { ...answer, error: gl.glGetError(), said: said[k].splice(0),
                 refused: refused?.message ?? null };

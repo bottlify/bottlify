@@ -97,8 +97,8 @@ flowchart TB
   heard.
 - **Four calls of a buffer are answered in the guest**: GetCurrentPosition, GetStatus, Lock and
   Unlock (`dsound/inguest.js`), which a sound engine makes many times a frame. The host keeps a row of
-  words for the buffer in the program's memory (`dsound/buffer-rows.js`), written at each pump: the
-  cursors with the count of the time-stamp counter they were true at, which the guest carries on by
+  words for the buffer in the program's memory (`dsound/buffer-rows.js`), written as the device
+  reports: the cursors with the count of the time-stamp counter they were true at, which the guest carries on by
   the clock. A status only a call changes - stopped, or going round - stands until the host
   answers one; of a sound played once the row says what the last pump saw, so its end is told up to
   a pump late, as its cursor is. A range given back stays in the row until the host copies it to the device, at its
@@ -106,6 +106,13 @@ flowchart TB
   older than 10 ms, a buffer that notifies or has effects, a second lock while one is out, and a
   pointer that is not into the caller's own stack, where alone a write cannot fault. The audio
   report's `inGuest` counts what the guest answered, and the rest by why it was the host's.
+- **A pump looks at what something happened to.** A buffer whose voice plays is watched by a small
+  module in Rust (`dsound/looks-rust/lib.rs`), which reads the device's words and the buffer's row
+  where they lie, a thousand times a second, and writes the device's reports into the row where the
+  guest reads it. JavaScript looks at the buffer again when its Play ended, it came half a lap on,
+  a range of it was unlocked in the guest or a call came for it; every buffer is looked at while no
+  device takes the sound. With 29 voices that is 1.0 % of the engine's thread in place of 4.7
+  (`dsound/looks.itest.js` holds the two ways to the same answers, events and samples).
 - **A streaming buffer** is one the program keeps writing as it plays, the way the Miles and FMOD
   mixers do. A voice does not play past what has been written: if the program is late, silence plays,
   not the previous lap again. If the wait lasts longer than max(250 ms, one lap of the buffer), the

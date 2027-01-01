@@ -11,7 +11,7 @@
  */
 
 import { createRecording, playedInPlace } from './replay.js';
-import { WAIT } from './wire.js';
+import { HELD_BYTES, WAIT } from './wire.js';
 import { KIND, openRingIn, openRingOut } from './ring.js';
 import { spentOnceSent } from '../internal/recorded.js';
 import { createRoom } from '../internal/room.js';
@@ -128,6 +128,8 @@ export function recordedDirect3D(factory, services, transport){
         // what was sent.
         drawsFrom: (/** @type {any} */ buffer, /** @type {number} */ from, /** @type {number} */ to)=>
             recording?.drawsFrom(buffer, from, to),
+        sentFrom: (/** @type {any} */ buffer, /** @type {number} */ at)=>
+            recording?.sentFrom(buffer, at) ?? null,
         // What the played side's processor reads of guest memory to make a draw
         // (`reportProcessorReads`), sent with it.
         drawReads: (/** @type {number} */ address, /** @type {number} */ length)=>
@@ -243,17 +245,25 @@ export function playedDirect3D(factory, services){
 }
 
 /**
- * A carrier that plays each call where it is made, both roots in one thread:
- * each batch a record of `calls`, read back at once as the graphics thread reads it.
+ * A carrier that plays each call where it is made, both roots in one thread, each batch read back
+ * at once as the graphics thread reads it. `held`: what no call waits for stays, as it is not
+ * known yet who plays. `shared`: what lends to the played side, and the batches' ring.
  *
  * @param {Pick<ReturnType<typeof playedDirect3D>, 'read' | 'play' | 'spent'>} played
  * @param {{ lent: Omit<Parameters<typeof createLender>[0], 'lost'>,
- *     calls: import('@bottlify/cellar').RingMemory }} shared  what lends to the played side
- *     (`lending.js`), a lend that fails in time thrown, and the ring the batches go through
+ *     calls: import('@bottlify/cellar').RingMemory }} shared @param {() => boolean} [held]
  * @returns {import('./replay.js').Transport}
  */
-export function playedAtOnce(played, { lent, calls }){
-    const lender = createLender({ ...lent, lost: detail=>{
+export function playedAtOnce(played, { lent, calls }, held = ()=>false){
+    /** The calls whose records are begun and not ended, one inside another. */
+    let open = 0;
+    const playHeld = ()=>{
+        if (open === 0 && !writer.empty())
+        {
+            playAll();
+        }
+    };
+    const lender = createLender({ ...lent, beforeWait: playHeld, lost: detail=>{
         throw new Error(`remote: ${detail}`);
     } });
     /** @type {any} */
@@ -298,7 +308,16 @@ export function playedAtOnce(played, { lent, calls }){
     return {
         writer,
         lender,
+        writing(){
+            open++;
+        },
         called(wait, _name, result, arrived){
+            open = Math.max(0, open - 1);
+            if (wait === WAIT.NONE && writer.size() < HELD_BYTES && held())
+            {
+                writer.u8(wait);
+                return undefined;
+            }
             const back = playAll(wait);
             if (arrived)
             {
@@ -315,9 +334,9 @@ export function playedAtOnce(played, { lent, calls }){
                 ? back.then(()=>result) : back;
         },
         recorded: ()=>{
-            playAll();
+            held() || playAll();
         },
-        // Every call is played as it is made.
-        fence: ()=>{},
+        // Every call is played as it is made, but what is held.
+        fence: playHeld,
     };
 }

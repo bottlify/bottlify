@@ -33,6 +33,7 @@ export const CHECKS = [
     'tools/checks/check-tools-types.mjs',
     'tools/checks/check-doorbell-places.mjs',
     'tools/checks/check-wasm-places.mjs',
+    'tools/checks/check-rust-atomics.mjs',
     'tools/checks/check-kept-rooms.mjs',
     'tools/checks/check-view-lengths.mjs',
     'tools/checks/check-float-copies.mjs',

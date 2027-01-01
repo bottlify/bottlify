@@ -8568,14 +8568,12 @@
   "(anonymous): arrow handed over": 5,
   "(anonymous): list answered": 1,
   "(anonymous): taken apart": 1,
-  "(anonymous): view made": 6,
+  "(anonymous): view made": 5,
   "adopt: spread": 1,
   "close: key taken off": 1,
   "closeAll: arrow handed over": 1,
   "closeAll: spread": 1,
   "fold: object answered": 3,
-  "handleOf: entries walked": 1,
-  "heldAhead: view made": 1,
   "ioinfoExport: object answered": 1,
   "markFile: arrow handed over": 1,
   "next: arrow handed over": 2,
@@ -8700,15 +8698,12 @@
  },
  "modules/core/src/layers/win32/msvcrt/functions.js": {
   "closeStreams: arrow handed over": 1,
-  "cutShort: object answered": 1,
-  "cutShort: spread": 1,
   "expand: arrow handed over": 1,
   "handler: spread": 1,
   "plain: spread": 2,
   "printStyle: spread": 1,
   "printed: spread": 2,
   "printers: object answered": 1,
-  "tables: object answered": 1,
   "varargsAt: arrow handed over": 1
  },
  "modules/core/src/layers/win32/msvcrt/second-names.js": {
@@ -8811,10 +8806,10 @@
   "write: arrow handed over": 1
  },
  "modules/core/src/layers/win32/msvcrt/ucrtbase.js": {
-  "(anonymous): arrow handed over": 7,
+  "(anonymous): arrow handed over": 11,
   "(anonymous): list answered": 4,
   "(anonymous): spread": 1,
-  "handler: arrow handed over": 18,
+  "handler: arrow handed over": 14,
   "handler: spread": 3,
   "pointersAt: arrow handed over": 1,
   "widened: object answered": 1

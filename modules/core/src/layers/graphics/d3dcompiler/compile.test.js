@@ -188,7 +188,7 @@ test('what the compiler refuses, it says in fxc\'s words', async()=>{
         'sampler2D s; float4 main(float2 uv : TEXCOORD0) : SV_Target { return tex2D(s, uv); }',
         { profile: 'ps_4_0' });
     assert.equal(legacy.ok, false);
-    assert.match(legacy.messages, /tex2D/);
+    assert.match(legacy.messages, /error X3523: DX9-style intrinsics are disabled when not in dx9 /);
     const semantic = await compileShader4('float4 main() : COLOR { return 0; }',
         { profile: 'ps_4_0' });
     assert.match(semantic.messages, /error X4503: invalid ps_4_0 output semantic 'COLOR'/);
@@ -210,4 +210,54 @@ test('a matrix packs by column unless the flag or the modifier says rows', async
         v.startOffset, v.size, v.type.class]);
     assert.deepEqual(shape(columns), [['m', 0, 64, 3], ['r', 64, 28, 2]]);
     assert.deepEqual(shape(rows), [['m', 0, 64, 2], ['r', 64, 28, 2]]);
+});
+
+/** D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY. */
+const COMPATIBLE = { flags: 1 << 12 };
+
+test('the texture functions of Direct3D 9 are methods of the pair they name, asked for', async()=>{
+    /** A pixel shader of one value. @param {string} objects @param {string} value */
+    const shader = (objects, value)=>`${objects}
+float4 main(float4 uv : TEXCOORD0, float4 d : TEXCOORD1) : SV_Target { return ${value}; }`;
+    /** Its program, and what it binds; the flags are kept beside them. @param {Uint8Array} bytes */
+    const read = bytes=>({ bound: reflectShader(bytes)?.bindings,
+        tokens: /** @type {any} */ (parseDxbc(bytes)).shader.tokens });
+    /** @type {[string, string, string, string][]} */
+    const forms = [
+        ['Texture2D', 'sampler2D', 'tex2D(s, uv.xy)', 't.Sample(s, uv.xy)'],
+        ['Texture2D', 'sampler', 'tex2D(s, uv.xy, d.xy, d.zw)',
+            't.SampleGrad(s, uv.xy, d.xy, d.zw)'],
+        ['Texture2D', 'sampler2D', 'tex2Dgrad(s, uv.xy, d.xy, d.zw)',
+            't.SampleGrad(s, uv.xy, d.xy, d.zw)'],
+        ['Texture2D', 'sampler2D', 'tex2Dlod(s, uv)', 't.SampleLevel(s, uv.xy, uv.w)'],
+        ['Texture2D', 'sampler2D', 'tex2Dbias(s, uv)', 't.SampleBias(s, uv.xy, uv.w)'],
+        ['Texture2D', 'sampler2D', 'tex2Dproj(s, uv)', 't.Sample(s, uv.xy / uv.w)'],
+        ['Texture1D', 'sampler1D', 'tex1D(s, uv.x)', 't.Sample(s, uv.x)'],
+        ['Texture3D', 'sampler3D', 'tex3D(s, uv.xyz)', 't.Sample(s, uv.xyz)'],
+        ['TextureCube', 'samplerCUBE', 'texCUBElod(s, uv)', 't.SampleLevel(s, uv.xyz, uv.w)'],
+    ];
+    for (const [texture, sampler, old, method] of forms)
+    {
+        const wanted = await compiled(shader(`${texture} t; SamplerState s;`, method), 'ps_4_0');
+        // The texture by Direct3D 9's own name for any, and by Direct3D 10's.
+        for (const kind of ['texture', texture])
+        {
+            const given = await compiled(shader(`${kind} t; ${sampler} s = sampler_state
+                { Texture = <t>; MinFilter = LINEAR; };`, old), 'ps_4_0', COMPATIBLE);
+            assert.deepEqual(read(given), read(wanted), `${kind}: ${old}`);
+        }
+        const without = await compileShader4(shader(`${sampler} s;`, old), { profile: 'ps_4_0' });
+        assert.ok(!without.ok);
+    }
+});
+
+test('a sampler of no texture has one of its own name, at its own number', async()=>{
+    const bytes = await compiled(`sampler2D base : register(s3); samplerCUBE unread; sampler2D last;
+float4 main(float2 uv : TEXCOORD0) : SV_Target { return tex2D(base, uv) + tex2D(last, uv); }`,
+    'ps_4_0', COMPATIBLE);
+    const { bindings } = /** @type {NonNullable<ReturnType<typeof reflectShader>>} */ (
+        reflectShader(bytes));
+    // D3D_SIT_TEXTURE is 2 and D3D_SIT_SAMPLER 3.
+    assert.deepEqual(bindings.map(({ name, type, bindPoint })=>[name, type, bindPoint]).sort(),
+        [['base', 2, 3], ['base', 3, 3], ['last', 2, 0], ['last', 3, 0]]);
 });

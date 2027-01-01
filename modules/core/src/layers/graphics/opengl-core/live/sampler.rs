@@ -247,6 +247,14 @@ pub(super) fn comparison(s: &State, unit: usize, id: usize, always: bool) -> u32
     let p = unsafe { &*object(s, name as usize).unwrap() };
     if p.values[7] == 0. && !always { 0 } else { p.values[8] as u32 - 0x1ff }
 }
+/// Whether a unit's filter reads smaller levels: its sampler object's, or the texture's.
+pub unsafe fn mips(s: &State, unit: usize, id: usize) -> bool {
+    let flags = match bound(s, unit) {
+        0 => texture::sampler_flags(s, id),
+        name => (*object(s, name as usize).unwrap()).flags,
+    };
+    flags & 4 != 0
+}
 // `shadow`: read by a shadow sampler of GLSL (`shader::shadow`).
 pub unsafe fn revision(
     s: &mut State, physical: usize, logical: usize, id: usize, shadow: bool,
@@ -272,9 +280,7 @@ pub unsafe fn revision(
     let at = OUTPUT + 4 * physical;
     s[at] = flags;
     let compared = comparison(s, logical, id, shadow);
-    // A level of a 1D texture is an image of its own, its base the one that is bound.
-    let base = if texture::line_levels(s, id).is_some() { 0 } else { base as u32 };
-    s[at + 1] = base | compared << 8;
+    s[at + 1] = base as u32 | compared << 8;
     s[at + 2] = least.to_bits();
     s[at + 3] = most.to_bits();
     if name == 0 && compared == 0 {

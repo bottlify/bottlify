@@ -274,7 +274,9 @@ function srgbTwin(format){
     {
         return format.slice(0, format.length - suffix.length);
     }
-    return TEXEL_BYTES[format + suffix] || /^(bc|astc)/.test(format) ? format + suffix : null;
+    // Of the compressed ones, those of colours alone: BC4 to BC6H have none.
+    return TEXEL_BYTES[format + suffix] || /^(bc[1237]|astc)/.test(format) ? format + suffix
+        : null;
 }
 
 /**

@@ -81,13 +81,11 @@ export const OUT = { vs: 0, fs: 4, link: 8, framebuffer: 12, error: 16, projecti
 /** @param {string} text */
 const cstring = text=>[...new TextEncoder().encode(text), 0];
 
-/** @param {string[]} [more]  calls it looks for besides, and makes none of */
-export function glslProgram(more = []){
-    const procs = [...PROCS, ...more];
+export function glslProgram(){
     /** @type {Record<string, number[]>} */
-    const names = Object.fromEntries(procs.map(name=>[`n_${name}`, cstring(name)]));
+    const names = Object.fromEntries(PROCS.map(name=>[`n_${name}`, cstring(name)]));
     /** @type {Record<string, number[]>} */
-    const slots = Object.fromEntries(procs.map(name=>[`p_${name}`, [0, 0, 0, 0]]));
+    const slots = Object.fromEntries(PROCS.map(name=>[`p_${name}`, [0, 0, 0, 0]]));
     const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
     // At z 0.2: depth 0.6, which a byte holds exactly (153).
     const quad = [[-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1], [-1, 1, 0, 1]].flatMap(
@@ -139,7 +137,7 @@ export function glslProgram(more = []){
             return [
                 ...setupCode(iat, at),
                 // The version's functions; a null one is counted.
-                ...procs.flatMap(name=>[
+                ...PROCS.flatMap(name=>[
                     ...gl('wglGetProcAddress', [at(`n_${name}`)]),
                     ...storeEax(at(`p_${name}`)),
                     0x85, 0xc0, 0x75, 0x06, 0xff, 0x05, ...u32(out(OUT.procs)),

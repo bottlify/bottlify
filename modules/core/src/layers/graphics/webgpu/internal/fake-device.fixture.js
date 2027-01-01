@@ -1164,7 +1164,9 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'mapAsync', buffer });
             return new Promise(resolve=>laterTask(resolve));
         };
-        buffer.getMappedRange = ()=>buffer.bytes.buffer;
+        // A part asked for is that part alone, as a device gives it; only one read is ever a part.
+        buffer.getMappedRange = (/** @type {number} */ from = 0, /** @type {number} */ bytes = 0)=>
+            (bytes === 0 ? buffer.bytes.buffer : buffer.bytes.buffer.slice(from, from + bytes));
         let initial = descriptor.mappedAtCreation;
         buffer.mapped = Boolean(initial);
         buffer.unmap = ()=>{
@@ -1529,6 +1531,8 @@ export function createFakeDevice(options = {}){
         screen.getCurrentTexture = ()=>screenTexture;
     }
 
+    // As a browser's has it, for a renderer given the device alone.
+    /** @type {any} */ (device).queue = queue;
     return {
         device,
         queue,

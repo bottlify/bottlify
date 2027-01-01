@@ -44,6 +44,8 @@ const active = new WeakMap();
 const DEPTH_KEY = 1 << 21;
 /** And this: it is compared as it is read. */
 const COMPARE_KEY = 1 << 22;
+/** What a texture is seen as, by its target's number (`texture.rs` binding). */
+const VIEWS = ['2d', 'cube', '2d', '3d', '2d-array', 'cube-array', '2d', '2d', '2d-array', '2d'];
 /** The frame of commands being made, any context's: an image that is in it has its number
  * (`inFrame`). */
 let making = 1;
@@ -945,9 +947,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const code = utf8.decode(new Uint8Array(run.memory.buffer, text, size).slice());
         wasm.link_over(owner);
         const sampled = [...words.subarray(TEXTURES_AT, COUNT_AT)]
-            .map((encoded, unit)=>({ unit, encoded, target: (encoded & 3) === 2 ? 'cube' : '2d' }))
-            .filter(({ encoded })=>encoded);
-        return { code, textures: sampled, bytes: (count + lead)*16 };
+            .map((encoded, unit)=>({ unit, encoded, target: VIEWS[encoded >>> 28] }));
+        return { code, textures: sampled.filter(one=>one.encoded), bytes: (count + lead)*16 };
     }
     /** @type {any} */
     let pixelLayout;
@@ -1013,8 +1014,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             const compared = encoded & COMPARE_KEY;
             entries.push({ binding: 1+2*unit, visibility: 3,
                 texture: { viewDimension: targetHere,
-                    sampleType: compared ? 'depth' : deep ? 'unfilterable-float' : 'float' } });
-            entries.push({ binding: 2+2*unit, visibility: 3,
+                    sampleType: compared ? 'depth' : deep ? 'unfilterable-float' : 'float' } },
+            { binding: 2+2*unit, visibility: 3,
                 sampler: { type: compared ? 'comparison'
                     : deep ? 'non-filtering' : 'filtering' } });
         }

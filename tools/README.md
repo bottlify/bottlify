@@ -1706,7 +1706,7 @@ From `node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, n
 
 ### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, does the played frame ask the GPU what a device of its own asks, and how far is a draw by shader from the least it can cost?
 
-[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>] [--rust] [--asks]`
+[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>] [--rust] [--whole] [--asks]`
 
 ```
 remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3
@@ -1732,7 +1732,7 @@ From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of e
 
 Objects from the first frame keep their ids. Later ids count from that boundary across
 all frames, so a copy encoder needed only for a partial first upload cannot shift every
-later id. --stream takes a frame of draws by shader alone: shader, states (six states more, a second texture, twenty registers of constants), still (three draws of four as the one before). With --floor it prints for one of them the least the same GPU calls cost, one pass over flat arrays that asks again only what a command changed (tools/lib/plain-draws.mjs), and the worker's time a draw with its replay: on 79ed1d448, 2,400 draws, 300 frames, node 24.24.0, 4-core VM, two runs, 216 and 5,100-5,180 ns (shader), 476 and 6,886-7,101 (states), 146 and 3,828-3,982 (still). The floor does only what these frames need - no fixed function, no buffer written between draws, no query - so it is a floor and no promise; it fails where one of its calls is not the engine's. --makes n adds n draws a frame, each from a vertex buffer made, filled through its lock and let go of a frame later: what a buffer costs is the difference from a run without, over n.
+later id. --stream takes a frame of draws by shader alone: shader, states (six states more, a second texture, twenty registers of constants), still (three draws of four as the one before). With --floor it prints for one of them the least the same GPU calls cost, one pass over flat arrays that asks again only what a command changed (tools/lib/plain-draws.mjs), and the worker's time a draw with its replay: on 79ed1d448, 2,400 draws, 300 frames, node 24.24.0, 4-core VM, two runs, 216 and 5,100-5,180 ns (shader), 476 and 6,886-7,101 (states), 146 and 3,828-3,982 (still). The floor does only what these frames need - no fixed function, no buffer written between draws, no query - so it is a floor and no promise; it fails where one of its calls is not the engine's. --makes n adds n draws a frame, each from a vertex buffer made, filled through its lock and let go of a frame later: what a buffer costs is the difference from a run without, over n. --whole plays every record of the ring on the engine's device, without the walk that passes over draws (remote/ring-walk.js): what the walk is worth is the difference of the engine's time.
 
 ### What do a level's Direct3D 9 textures cost the graphics worker where there is no room to lend them and the engine waits until it has taken their bytes, by the JavaScript and by the core in Rust?
 
@@ -2081,6 +2081,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/shader-clip.mjs`](gates/shader-clip.mjs) - Do the two paths of user clip planes agree? (`npm run cdp:clip`)
 - [`gates/block-encoder-gate.mjs`](gates/block-encoder-gate.mjs) - Does the GPU's S3TC encoder make the blocks the reference one makes? (`npm run cdp:blocks`)
 - [`gates/gpu-table-gate.mjs`](gates/gpu-table-gate.mjs) - Does the table under the drawing cores in Rust draw a triangle on a real device? (`npm run cdp:table`)
+- [`gates/d3d10-core-gate.mjs`](gates/d3d10-core-gate.mjs) - Does the Direct3D 10 core in Rust draw a triangle on a real device, from its bytecode to its pixels? (`npm run cdp:d3d10`)
 - [`gates/past-run-gate.mjs`](gates/past-run-gate.mjs) - Is a run's memory let go of once it is over, though V8 compiled its core into code every run shares? (`npm run cdp:past`)
 - [`gates/tess-gate.mjs`](gates/tess-gate.mjs) - Does the WGSL tessellator agree with the reference one? (CI) (`npm run cdp:tess`)
 - [`gates/gate-page.mjs`](gates/gate-page.mjs) - The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives
@@ -2171,6 +2172,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
 - [`checks/check-buffer-identity.mjs`](checks/check-buffer-identity.mjs) - Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several (`npm run check:boundaries`)
 - [`checks/check-doorbell-places.mjs`](checks/check-doorbell-places.mjs) - No word of ours lies in a doorbell's place, whose words are all Cellar's: one there was written over by a later Cellar, and an executor ran past its slice (`npm run check:boundaries`)
+- [`checks/check-rust-atomics.mjs`](checks/check-rust-atomics.mjs) - No module in Rust lost its atomic operations as it was built: the compiler makes plain ones of them where it is not told of the feature, and what another thread added meanwhile is gone (`npm run check:boundaries`)
 - [`checks/check-wasm-places.mjs`](checks/check-wasm-places.mjs) - No wasm module kept in the repository names a place of the machine it was made on, which made another's build of the same sources other bytes (`npm run check:boundaries`)
 - [`checks/check-kept-rooms.mjs`](checks/check-kept-rooms.mjs) - Who keeps a view of a room of the run's cache is told when the memory grew and the view is made anew, or holds an old buffer an engine counts whole (`npm run check:boundaries`)
 - [`checks/check-buffer-words.mjs`](checks/check-buffer-words.mjs) - No buffer's length is cut to 32 bits, where a memory of 4 GiB has none (`npm run check:boundaries`)
@@ -2231,6 +2233,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/two-emitters.mjs`](lib/two-emitters.mjs) - The same batches down two emitters, everything they answer compared, an option read with one case alone told, and what is left where room runs out
 - [`lib/region-pairs.mjs`](lib/region-pairs.mjs) - Two runtimes' live regions laid side by side, for two-writers.mjs
 - [`lib/wasm-code.mjs`](lib/wasm-code.mjs) - A wasm function's body read an instruction at a time: bytes by kind, runs of instructions that repeat, for live-wasm.mjs
+- [`lib/wasm-atomics.mjs`](lib/wasm-atomics.mjs) - Whether a wasm module's code has atomic operations, whether a source in Rust asks for them, and what sources a root of Rust is made of
 - [`lib/rust-wasm.mjs`](lib/rust-wasm.mjs) - Rust compiled for the run's memory of either width: the one compiler and flags
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
 - [`lib/audio-thread.mjs`](lib/audio-thread.mjs) - The page's audio thread in node: a worker running the real worklet over a run's sound output, on its own clock
@@ -2304,6 +2307,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`fixtures/call-program.mjs`](fixtures/call-program.mjs) - Build a PE program of either width from the calls it makes, with routines and COM objects of its own for the system to call
 - [`fixtures/make-pe.mjs`](fixtures/make-pe.mjs) - Build PE programs for the packages' tests
 - [`fixtures/width-code.mjs`](fixtures/width-code.mjs) - Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)
+- [`fixtures/guest-heap-world.mjs`](fixtures/guest-heap-world.mjs) - Run the guest's heap routines of either width on cork's test machine over the memory the host's half has, each call saying whether it was handed over (`guest-heap.test.js`, `long-blocks.test.js`)
 - [`fixtures/width-program.mjs`](fixtures/width-program.mjs) - Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)
 - [`fixtures/once-programs.mjs`](fixtures/once-programs.mjs) - Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI
 - [`fixtures/vulkan-program.mjs`](fixtures/vulkan-program.mjs) - A Vulkan program from its instance to the shown frame: a swapchain, a render pass that clears to each colour in turn, the last left standing

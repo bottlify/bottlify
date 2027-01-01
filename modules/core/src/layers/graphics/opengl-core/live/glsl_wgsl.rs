@@ -106,13 +106,17 @@ impl<'a> Shader<'a> {
         for &sampler in used {
             let unit = exe.unit(sampler);
             let texture = &exe.linked.samplers[sampler].texture;
-            let kind = match texture.dim {
-                Dim::Cube => 2,
-                Dim::D1 => 3,
-                _ => 1,
+            let target = match (texture.dim, texture.array) {
+                (Dim::Cube, false) => 1,
+                (Dim::D1, _) => 2,
+                (Dim::D3, _) => 3,
+                (Dim::D2, true) => 4,
+                (Dim::Cube, true) => 5,
+                (Dim::Rect, _) => texture::RECTANGLE_SLOT as u32,
+                _ => 0,
             };
             let compares = if texture.shadow { COMPARES } else { 0 };
-            let word = kind | (unit as u32) << 2 | NAMED | compares;
+            let word = 1 | (unit as u32) << 2 | NAMED | compares | target << TARGET;
             let key = key(self.state, unit, word);
             let name = Some(sampler);
             let slot = match self.names.iter().position(|one| *one == name) {

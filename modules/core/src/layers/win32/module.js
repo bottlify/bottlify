@@ -95,6 +95,7 @@ import { saveFile } from './common/save-file.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
+import { createCallsHanded } from './msvcrt/calls-handed.js';
 import { sequenceOf } from './msvcrt/thread-words.js';
 import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
 import { createMsvcr120Functions } from './msvcrt/msvcr120.js';
@@ -1311,6 +1312,28 @@ export function createWin32Module(){
             // Every file call's volume, with the engine's libraries standing in
             // their folders as files of their images (A41).
             // The volume as its files have it, no library of the engine's in it.
+            /** The volume's change words in this process's memory, asked for once: null where its
+             * guest would find none. @type {import('./kernel32/file-rows.js').Changes | null
+             *     | undefined} */
+            let changes;
+            const lendChanges = ()=>{
+                // Raised on the thread that has the volume, so where the memory is the run's.
+                const bytes = CHANGE_WORDS * 4;
+                const place = handleTable() !== null && memory.ramInRun()
+                    ? heap.allocate(bytes * 2, { apart: true }) : 0;
+                // In one frame, which it is pinned with: one end of the room or the other.
+                const next = Math.ceil(place / 0x10000) * 0x10000;
+                const at = next - place >= bytes ? place : next;
+                const words = place === 0 ? null : memory.wordsOver(at, bytes);
+                if (!words)
+                {
+                    return null;
+                }
+                filesystem.lendChanges(processId, words);
+                leaveChanges = ()=>filesystem.leaveChanges(processId);
+                return { words, at }; // cold: once
+            };
+            const changesHere = ()=>(changes === undefined ? changes = lendChanges() : changes);
             const fileRows = createFileRows({ guest,
                 compareExchange: (address, expected, value)=>
                     memory.compareExchangeU32(address, expected, value),
@@ -1319,23 +1342,7 @@ export function createWin32Module(){
                 giveWord: (handle, row)=>kernel.giveHandleWord(handle, row),
                 // Nor any where the guest has no words to find one by.
                 alone: ()=>!kernel.othersRunning() && handleTable() !== null,
-                changes: ()=>{
-                    // Raised on the thread that has the volume, so where the memory is the run's.
-                    const bytes = CHANGE_WORDS * 4;
-                    const place = handleTable() !== null && memory.ramInRun()
-                        ? heap.allocate(bytes * 2) : 0;
-                    // In one frame, which it is pinned with: one end of the room or the other.
-                    const next = Math.ceil(place / 0x10000) * 0x10000;
-                    const at = next - place >= bytes ? place : next;
-                    const words = place === 0 ? null : memory.wordsOver(at, bytes);
-                    if (!words)
-                    {
-                        return null;
-                    }
-                    filesystem.lendChanges(processId, words);
-                    leaveChanges = ()=>filesystem.leaveChanges(processId);
-                    return { words, at };
-                } });
+                changes: changesHere });
             const filesOnly = watchWriters(createVolume(filesystem, config?.fetchBlocks ?? null,
                 memory.outsideFrames, memory.makeRuns), fileRows);
             const handleTable = createHandleTablePlace({ guest, kernel,
@@ -2147,6 +2154,9 @@ export function createWin32Module(){
                 heapHanded.given(to - from, performance.now() - since);
             };
             const heapHanded = createHeapHanded();
+            const crtHanded = createCallsHanded();
+            /** @type {import('./msvcrt/stream-rows.js').StreamRows | undefined} */
+            let streamRows;
             const fileReads = createFileReads({ onStack: address=>{
                 const teb = callerThread()?.tebAddress ?? 0;
                 return teb !== 0 && address >= guest.ptr(teb + blocks.teb.STACK_LIMIT)
@@ -4906,6 +4916,13 @@ export function createWin32Module(){
                         guest,
                         pointerSize,
                         setLastError: setError,
+                        compareExchange: (address, expected, value)=>
+                            memory.compareExchangeU32(address, expected, value),
+                        changes: changesHere,
+                        streamsGiven: rows=>{
+                            streamRows = rows;
+                        },
+                        handed: crtHanded,
                         // The `va_list` window stops at the end of its region: a
                         // thread formatting from just below its stack's top is
                         // entitled to, and reading off the end is the host's bug.
@@ -4931,6 +4948,7 @@ export function createWin32Module(){
                         resize: (address, bytes)=>allocator.resize(address, bytes),
                         guestHeap,
                         heapHandle: ()=>crtHeap(),
+                        heapHanded,
                         allocateCode: bytes=>heap.allocateCode(bytes),
                         sharedPart: config?.sharedPart,
                         systemTimeMs: ()=>kernel.wallNow(),
@@ -7996,7 +8014,12 @@ export function createWin32Module(){
                 fileReads: ()=>fileReads.diagnostics(),
                 fileRows: ()=>fileRows.diagnostics(),
                 /** The guest reads files by itself, or not: a diagnosis. @param {boolean} on */
-                fileRowsOn: on=>fileRows.turn(on),
+                fileRowsOn: on=>{
+                    fileRows.turn(on);
+                    streamRows?.turn(on);
+                },
+                /** The C runtime's calls the guest handed over, by why. */
+                crtHanded: ()=>crtHanded.diagnostics(),
                 /** The program rests: what can be let go of meanwhile, a little. */
                 rests: ()=>allocator.giveBackOld?.(),
                 /** The run's constant tables this process made, read from the cache and kept. */
@@ -8342,6 +8365,9 @@ export function createWin32Module(){
                     },
                     get heapHanded(){
                         return current ? current.heapHanded() : null;
+                    },
+                    get crtHanded(){
+                        return current ? current.crtHanded() : null;
                     },
                     get fileReads(){
                         return current ? current.fileReads() : null;

@@ -11,18 +11,60 @@
 import { declareGuestCode } from '../../../system/guest-code.js';
 
 const FUNCTIONS = /** @type {const} */ ({
+    realInGuest: {
+        convention: 'cdecl',
+        params: ['ptr', 'i32'],
+        returns: 'u32',
+        uses: ['u32'],
+        wide: true,
+    },
+    roundAt: {
+        convention: 'cdecl',
+        params: ['ptr', 'i32', 'i32', 'u32', 'u32'],
+        returns: 'u32',
+        uses: ['u8', 'setU8'],
+        wide: true,
+    },
+    realText: {
+        convention: 'cdecl',
+        params: ['ptr', 'u32', 'u32', 'i32', 'i32', 'u32', 'u32'],
+        returns: 'i32',
+        uses: ['u8', 'setU8'],
+        wide: true,
+    },
+    digitAt: {
+        convention: 'cdecl',
+        params: ['ptr', 'i32', 'i32'],
+        returns: 'u32',
+        uses: ['u8'],
+        wide: true,
+    },
+    longText: {
+        convention: 'cdecl',
+        params: ['ptr', 'u32', 'u32', 'u32', 'u32'],
+        returns: 'i32',
+        uses: ['setU8'],
+        wide: true,
+    },
     formatInGuest: {
         convention: 'cdecl',
-        params: ['ptr', 'ptr'],
+        params: ['ptr', 'ptr', 'u32'],
         returns: 'u32',
-        uses: ['u8', 'u32', 'pointerBytes'],
+        uses: ['u8', 'u16', 'u32', 'ptr', 'pointerBytes'],
         wide: true,
     },
     printInto: {
         convention: 'cdecl',
-        params: ['ptr', 'u32', 'ptr', 'ptr', 'u32'],
+        params: ['ptr', 'u32', 'ptr', 'ptr', 'u32', 'ptr', 'u32'],
         returns: 'u32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'pointerBytes'],
+        uses: ['u8', 'u16', 'u32', 'ptr', 'setU8', 'setU32', 'pointerBytes'],
+        wide: true,
+    },
+    styleOf: {
+        convention: 'cdecl',
+        params: [],
+        returns: 'u32',
+        uses: ['u32'],
         wide: true,
     },
     vsprintf: {
@@ -30,7 +72,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int vsprintf(char *buffer, const char *format, va_list args)',
         params: ['ptr', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
+        uses: ['u8', 'u16', 'u32', 'ptr', 'setU8', 'setU32', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
     _vsnprintf: {
@@ -38,7 +80,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int _vsnprintf(char *buffer, size_t count, const char *format, va_list args)',
         params: ['ptr', 'u32', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'teb', 'host', 'pointerBytes'],
+        uses: ['u8', 'u16', 'u32', 'ptr', 'setU8', 'setU32', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
     _vscprintf: {
@@ -46,7 +88,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int _vscprintf(const char *format, va_list args)',
         params: ['ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
+        uses: ['u8', 'u16', 'u32', 'ptr', 'setU8', 'setU32', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
     _vsnprintf_s: {
@@ -55,7 +97,7 @@ const FUNCTIONS = /** @type {const} */ ({
             + 'va_list args)',
         params: ['ptr', 'u32', 'u32', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
+        uses: ['u8', 'u16', 'u32', 'ptr', 'setU8', 'setU32', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
     vsprintf_s: {
@@ -63,7 +105,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int vsprintf_s(char *buffer, size_t size, const char *format, va_list args)',
         params: ['ptr', 'u32', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
+        uses: ['u8', 'u16', 'u32', 'ptr', 'setU8', 'setU32', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
     __stdio_common_vsprintf: {
@@ -72,7 +114,9 @@ const FUNCTIONS = /** @type {const} */ ({
             + 'const char *format, _locale_t locale, va_list args)',
         params: ['i64', 'ptr', 'u32', 'ptr', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes', 'low64'],
+        uses: [
+            'u8', 'u16', 'u32', 'ptr', 'setU8', 'setU32', 'teb', 'host', 'pointerBytes', 'low64',
+        ],
         wide: true,
     },
     __stdio_common_vsprintf_s: {
@@ -81,21 +125,23 @@ const FUNCTIONS = /** @type {const} */ ({
             + 'const char *format, _locale_t locale, va_list args)',
         params: ['i64', 'ptr', 'u32', 'ptr', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
+        uses: [
+            'u8', 'u16', 'u32', 'ptr', 'setU8', 'setU32', 'teb', 'host', 'pointerBytes', 'low64',
+        ],
         wide: true,
     },
     formatInGuestWide: {
         convention: 'cdecl',
-        params: ['ptr'],
+        params: ['ptr', 'ptr', 'u32'],
         returns: 'u32',
-        uses: ['u16', 'pointerBytes'],
+        uses: ['u8', 'u16', 'u32', 'ptr', 'pointerBytes'],
         wide: true,
     },
     printIntoWide: {
         convention: 'cdecl',
-        params: ['ptr', 'u32', 'ptr', 'ptr', 'u32'],
+        params: ['ptr', 'u32', 'ptr', 'ptr', 'u32', 'ptr', 'u32'],
         returns: 'u32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'pointerBytes'],
+        uses: ['u8', 'u16', 'u32', 'ptr', 'setU8', 'setU16', 'setU32', 'pointerBytes'],
         wide: true,
     },
     _vsnwprintf: {
@@ -103,7 +149,9 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int _vsnwprintf(wchar_t *buffer, size_t count, const wchar_t *format, va_list args)',
         params: ['ptr', 'u32', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'teb', 'host', 'pointerBytes'],
+        uses: [
+            'u8', 'u16', 'u32', 'ptr', 'setU8', 'setU16', 'setU32', 'teb', 'host', 'pointerBytes',
+        ],
         wide: true,
     },
     vswprintf: {
@@ -111,7 +159,9 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int vswprintf(wchar_t *buffer, const wchar_t *format, va_list args)',
         params: ['ptr', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
+        uses: [
+            'u8', 'u16', 'u32', 'ptr', 'setU8', 'setU16', 'setU32', 'teb', 'host', 'pointerBytes',
+        ],
         wide: true,
     },
     _vscwprintf: {
@@ -119,7 +169,9 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int _vscwprintf(const wchar_t *format, va_list args)',
         params: ['ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
+        uses: [
+            'u8', 'u16', 'u32', 'ptr', 'setU8', 'setU16', 'setU32', 'teb', 'host', 'pointerBytes',
+        ],
         wide: true,
     },
     vswprintf_s: {
@@ -127,7 +179,9 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int vswprintf_s(wchar_t *buffer, size_t size, const wchar_t *format, va_list args)',
         params: ['ptr', 'u32', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
+        uses: [
+            'u8', 'u16', 'u32', 'ptr', 'setU8', 'setU16', 'setU32', 'teb', 'host', 'pointerBytes',
+        ],
         wide: true,
     },
     __stdio_common_vswprintf: {
@@ -136,7 +190,10 @@ const FUNCTIONS = /** @type {const} */ ({
             + 'size_t count, const wchar_t *format, _locale_t locale, va_list args)',
         params: ['i64', 'ptr', 'u32', 'ptr', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes', 'low64'],
+        uses: [
+            'u8', 'u16', 'u32', 'ptr', 'setU8', 'setU16', 'setU32', 'teb', 'host', 'pointerBytes',
+            'low64',
+        ],
         wide: true,
     },
     __stdio_common_vswprintf_s: {
@@ -145,21 +202,10 @@ const FUNCTIONS = /** @type {const} */ ({
             + 'size_t size, const wchar_t *format, _locale_t locale, va_list args)',
         params: ['i64', 'ptr', 'u32', 'ptr', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
-        wide: true,
-    },
-    wholePart: {
-        convention: 'cdecl',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32'],
-        wide: true,
-    },
-    fixedTail: {
-        convention: 'cdecl',
-        params: ['ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32'],
+        uses: [
+            'u8', 'u16', 'u32', 'ptr', 'setU8', 'setU16', 'setU32', 'teb', 'host', 'pointerBytes',
+            'low64',
+        ],
         wide: true,
     },
 });

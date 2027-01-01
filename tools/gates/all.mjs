@@ -66,6 +66,7 @@ export const GATES = [
     { name: 'high', limitS: 900 }, // 194 to 199
     { name: 'blocks', limitS: 900 }, // 2
     { name: 'table', limitS: 300 }, // 2
+    { name: 'd3d10', limitS: 300 }, // 2
     { name: 'past', limitS: 300 }, // 2
     { name: 'modules', limitS: 300 }, // 2
     { name: 'bottle', limitS: 600 },

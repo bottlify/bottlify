@@ -1004,10 +1004,9 @@ pub(super) unsafe fn counts(s: &State, id: usize) -> bool {
 // has just one BC1 format: its transparent fourth colour is opaque black in
 // RGB DXT1. Restore that alpha before applying the texture's own swizzle.
 // Zero keeps the identity path free of any extra shader code.
-// `slot` is the binding of the unit (`binding`): of 2D, a cube or 1D.
+// `slot` is the binding of the unit (`binding`).
 pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) -> u32 {
     let (id, cube) = (s[binding(unit, slot)] as usize, slot == 1);
-    if id > LINE { return 0; }
     // The detail page follows the named texture into its share group.
     let (channels, base) = if word(s, page(id)) == 0 {
         (INITIAL.swizzle, 0)
@@ -1050,6 +1049,8 @@ pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) ->
 pub(super) const DEPTH_KEY: u32 = 1 << 13;
 /// Of one more: the depth is compared with the coordinate as it is read.
 pub(super) const COMPARE_KEY: u32 = 1 << 14;
+/// All a key may have: a slot's word has its target above (`shader::TARGET`).
+pub(super) const KEY_BITS: u32 = (1 << 20) - 1;
 
 fn swizzle_source(x: f64) -> bool {
     let v = x as u16;
@@ -1252,12 +1253,12 @@ pub unsafe extern "C" fn is_texture_complete(s: &State, t: u32) -> bool {
 }
 
 // Whether a texture's levels are images of their own.
-unsafe fn apart(s: &State, id: usize) -> bool {
+pub unsafe fn apart(s: &State, id: usize) -> bool {
     layered(s, id) || (line(s, id) && encoder::immutable(s, id) == 0)
 }
 
 // The last level sampling such a texture reads, or none where it is not complete.
-unsafe fn last_level(s: &State, id: usize, mips: bool) -> Option<usize> {
+pub(super) unsafe fn last_level(s: &State, id: usize, mips: bool) -> Option<usize> {
     // Mutable 1D and layered images have independent extents and formats
     // per level, so a mask of defined levels alone cannot establish completeness.
     let detail = read(s, id);
@@ -1598,21 +1599,6 @@ pub unsafe fn line_level(s: &State, id: usize, level: u32) -> [u32; 4] {
     [u32::from(width & 0x7fff), u32::from(fmt != 0), fmt as u32, (width >> 15) as u32]
 }
 
-/// Of a 1D texture whose levels are images apart (`physical`): whether it is whole, and whether
-/// more of them than the base are to be read. None for any other.
-pub unsafe fn line_levels(s: &State, id: usize) -> Option<(bool, bool)> {
-    if !line(s, id) || encoder::immutable(s, id) != 0 { return None; }
-    let [_, _, base, max] = read(s, id).levels.map(|one| one as u32);
-    let [width, _, format, _] = line_level(s, id, base);
-    let more = sampler_flags(s, id) & 4 != 0 && width > 1 && max > base;
-    let last = if more { max.min(base + width.max(1).ilog2()) } else { base };
-    let whole = width != 0 && (base..=last).all(|k| {
-        let [w, _, fmt, _] = line_level(s, id, k);
-        fmt == format && w == (width >> (k - base)).max(1)
-    });
-    Some((whole, more))
-}
-
 pub unsafe fn release_lines(s: &State, id: usize) {
     if word(s, page(id)) == 0 { return; }
     let levels = &mut (*detail(s, id)).lines;
@@ -1786,6 +1772,12 @@ fn fits_volume(t: u32, w: u32, h: u32, d: u32) -> bool {
     }
 }
 
+// Said of the first format that has more than the eight bits a channel it is kept in: ten, twelve
+// or sixteen of RGB and RGBA.
+pub(super) fn say_coarse(s: &mut State, fmt: u32) {
+    if matches!(fmt, 0x8052..=0x8054 | 0x8059..=0x805b) { raster::report(s, 1 << 16, 0x1003, fmt); }
+}
+
 unsafe fn allocate_volume(key: u32, fmt: u32, w: u32, h: u32, d: u32, solid: bool) {
     if w == 0 || h == 0 || d == 0 {
         emit(50, core::ptr::null(), key, 0);
@@ -1905,6 +1897,7 @@ pub unsafe extern "C" fn storage_3d(s: &mut State, target_or_name: u32, levels: 
     let together = levels > 1 && !next.unheld;
     (next.whole, next.gathered) = if together { (14, levels as u16) } else { (0, 0) };
     if !save(s, id, next) || proxy.is_some() { return; }
+    say_coarse(s, fmt);
     drain(s);
     framebuffer::invalidate(s);
     release_layers(id, &old);
@@ -2157,6 +2150,7 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
         if !save(s, id, detail) { return; }
         framebuffer::invalidate(s);
         release_blocks(old);
+        say_coarse(s, fmt);
         allocate_volume(key, fmt, w, h, d, kind(s, id) == THREE);
     }
     if source == 0 { return; }

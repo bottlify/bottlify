@@ -8,12 +8,13 @@
 
 import { createPlayer } from './player.mjs';
 
-/** @param {WebAssembly.Module} module @param {any} device */
-export function probeOver(module, device){
-    const player = createPlayer(device);
+/** @param {WebAssembly.Module} module @param {any} device
+ * @param {(image: any) => void} [show] */
+export function probeOver(module, device, show){
+    const player = createPlayer(device, show);
     const probe = /** @type {any} */ (new WebAssembly.Instance(module, { gpu: player.table })
         .exports);
-    player.connect(probe.memory);
+    player.connect(probe);
     /** @param {readonly number[]} words @returns {number} where they lie */
     const put = words=>{
         const at = probe.reserve(words.length);
@@ -21,6 +22,10 @@ export function probeOver(module, device){
         return at;
     };
     return { player, probe,
+        /** As `make`, aside. @param {number} kind @param {number} number
+         * @param {readonly number[]} words */
+        compile: (kind, number, words)=>probe.compile_aside(kind, number, put(words),
+            words.length),
         /** Commands in words, given by the core and played. @param {readonly number[]} words */
         give: words=>probe.give(put(words), words.length),
         /** @param {number} kind @param {number} number @param {readonly number[]} words */

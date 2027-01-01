@@ -728,6 +728,25 @@ test('a copy of an index list let go of is the next one\'s, and given back once 
         [first, second]);
 });
 
+test('a report after a context is deleted asks the one left, and with none left nothing', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
+    let cursor = 131072;
+    const run = { memory, give(){}, place: size=>(cursor += size) - size };
+    const { root } = rustPlayer({ run, borrower: {}, writeBack(){} }, module,
+        ()=>({ issue(){}, close(){} }));
+    const [first, second] = [root.CreateContext(), root.CreateContext()];
+    [first, second].forEach(one=>one.attach({ width: 64, height: 64 }));
+    second.destroy();
+    const told = [];
+    first.stats = ()=>told.push('first');
+    second.stats = ()=>assert.fail('its memory is given back');
+    root.diagnostics();
+    assert.deepEqual(told, ['first']);
+    first.destroy();
+    first.stats = second.stats;
+    assert.equal(root.diagnostics().rust, undefined);
+});
+
 test('shared ring stays readable in place after growth and unrelated batches use scratch', ()=>{
     const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
     const ring = memory.buffer;
@@ -6812,7 +6831,7 @@ function glslProgram(gl, vs, fs){
     return id;
 }
 
-test('a shader reads a 1D texture by its base level, and its smaller ones are said', async t=>{
+test('a shader reads a 1D texture with its smaller levels, and from another base', async t=>{
     const { gl, lost, fake } = await glslPair(t);
     fake.device.createSampler = descriptor=>({ descriptor });
     const program = glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}',
@@ -6836,13 +6855,13 @@ test('a shader reads a 1D texture by its base level, and its smaller ones are sa
     assert.deepEqual(lost, []);
     for (const [n, width] of [[1, 4], [2, 2], [3, 1]]) level(n, width);
     assert.equal(bound(), 8);
-    assert.deepEqual([...new Set(lost)],
-        ['a one-dimensional texture is read by its base level alone']);
-    lost.length = 0;
+    assert.equal(fake.of('createTexture').at(-1).descriptor.mipLevelCount, 4);
     gl.glTexParameteri(GL.TEXTURE_1D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
     assert.equal(bound(), 8);
     gl.glTexParameteri(GL.TEXTURE_1D, 0x813c, 1);
-    assert.equal(bound(), 4, 'from another base level, the image of that one');
+    assert.equal(bound(), 8);
+    assert.equal(fake.of('createBindGroup').at(-1).descriptor.entries[1].resource
+        .viewDescriptor.baseMipLevel, 1);
     assert.deepEqual(lost, []);
 });
 
@@ -14157,6 +14176,33 @@ test('a depth texture is attached, sampled by its mode and held read-only by who
         }
     });
 
+test('a texture finer than eight bits is said to be kept in them, once, and no other', async t=>{
+    t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+    const said = [];
+    const [, direct, worker] = await libraries(t, undefined, [], { contextCount: 5,
+        divergence: (_, detail)=>said.push(detail) });
+    for (const { call } of [direct, worker])
+    {
+        for (const [fine, coarse] of [[0x805b, 0x881a], [0x8059, 0x822e], [0x8054, 0x8c43]])
+        {
+            said.length = 0;
+            call('wglMakeCurrent', 0x900d, call('wglCreateContext', 0x900d));
+            const give = internal=>call('glTexImage2D', GL.TEXTURE_2D, 0, internal, 4, 4, 0,
+                GL.RGBA, GL.UNSIGNED_BYTE, 0);
+            call('glBindTexture', GL.TEXTURE_2D, 1);
+            give(coarse);
+            await call('glFinish');
+            assert.deepEqual(said, []);
+            give(fine);
+            give(fine);
+            await call('glFinish');
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.equal(said.length, 1, `0x${fine.toString(16)}: ${said}`);
+            assert.match(said[0], new RegExp(`internal format 0x${fine.toString(16)} `));
+        }
+    }
+});
+
 test('between frames an image is cut to its levels, and is whole again as more come', async t=>{
     // Direct GL tells its page of a frame.
     t.mock.method(globalThis, 'fetch', async()=>new Response(''));
@@ -14223,8 +14269,8 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         await call('glFinish');
         assert.deepEqual(said, []);
         // A texture it does not draw with, which JavaScript does.
-        const source = 'uniform sampler3D volume;'
-            + 'void main(){ gl_FragColor = texture3D(volume, vec3(0.5)); }\0';
+        const source = '#version 130\nuniform samplerCubeShadow sky;'
+            + 'void main(){ gl_FragColor = vec4(texture(sky, vec4(0.5))); }\0';
         bytes.set(new TextEncoder().encode(source), text);
         bytes.set([text & 255, text >> 8, 0, 0], out);
         const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
@@ -14238,7 +14284,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.NO_ERROR);
         await call('glFinish');
         assert.equal(said.length, 1, said.join('\n'));
-        assert.match(said[0], /a draw with a program of GLSL: 'volume' is a sampler3D/);
+        assert.match(said[0], /a draw with a program of GLSL: 'sky' is a samplerCubeShadow/);
     });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{

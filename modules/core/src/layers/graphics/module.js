@@ -486,7 +486,7 @@ export function createGraphicsModule(){
              * @type {{ backend: any, factories: any, created: string[], seam: any,
              *     indexReads: import('./d3d8/drawn.js').IndexReads,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
-             *     gammaOwners: Set<any>, remote: any, blockCompression: any,
+             *     gammaOwners: Set<any>, remote: any, glHere: any, blockCompression: any,
              *     bring: (library: string) => Promise<void> | null,
              *     leaveLoss: (() => void) | null, texelOwners: { close: () => any }[],
              *     ledger: ReturnType<typeof trackDevice> | null }}
@@ -509,6 +509,7 @@ export function createGraphicsModule(){
                 leaveLoss: null,
                 ledger: null,
                 texelOwners: [],
+                glHere: null,
             };
 
             /**
@@ -712,6 +713,11 @@ export function createGraphicsModule(){
             const here = new Set();
             /** Whether OpenGL's contexts draw on this thread's device. */
             const drawsGl = Boolean(device) && !remote;
+            const glInRust = (/** @type {boolean | undefined} */ shaders)=>drawnInRust(config?.rust,
+                'opengl', config?.pointerSize === 8 ? 8 : 4, shaders);
+            /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
+             * is here: where the memory is the run's, which that reads, and the Rust loaded. */
+            let playsGl = false;
             /**
              * Has a library's part of the drawing APIs here, and what plays its devices
              * loaded in the graphics worker, before the program calls it: one that waits
@@ -730,6 +736,38 @@ export function createGraphicsModule(){
                 return here.has(drawn.code) && (workerLink === null || drawn.played === undefined
                     || inWorker.has(drawn.played)) ? null : broughtNow(drawn);
             };
+            const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
+                state.glHere = apiCode.get('openglHere').openglHere(factory, rootServices, {
+                    run: config?.run, device: device?.device, inRust: glInRust,
+                    ram: /** @type {Uint8Array} */ (memory.shared()),
+                    table: { frames: memory.framesAt(), frameCount: memory.frameCount(),
+                        base: memory.ramStart(), entryBytes: config?.run.entryBytes },
+                    pointerSize: config?.pointerSize === 8 ? 8 : 4,
+                    holdPages: (address, length, reader, anyway)=>
+                        memory.holdPages(address, length, reader, anyway) ?? null });
+                return state.glHere;
+            };
+            /** What draws OpenGL on this thread, loaded before a program calls it. */
+            const drawnHere = async()=>{
+                if (glInRust(false) && config?.run && memory.shared() && memory.framesAt() >= 0)
+                {
+                    try
+                    {
+                        // cold: once a process.
+                        await apiCode.load('openglHere');
+                        // cold: as above
+                        await apiCode.get('openglHere').bringPlayer();
+                        playsGl = true;
+                        return;
+                    }
+                    catch (e){
+                        config?.divergence?.('OpenGL', 'drawn in JavaScript: its renderer in Rust'
+                            + ` did not load: ${e instanceof Error ? e.message : String(e)}`);
+                    }
+                }
+                // cold: once a process.
+                await apiCode.load('openglDrawn');
+            };
             /**
              * What a library lacks here and in the graphics worker, on its way. Apart from the
              * question, which would make these functions' scope each time it is asked.
@@ -739,7 +777,7 @@ export function createGraphicsModule(){
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
                     here.has(code) ? null : Promise.all([apiCode.load(code),
-                        code === 'opengl' && drawsGl ? apiCode.load('openglDrawn') : null])
+                        code === 'opengl' && drawsGl ? drawnHere() : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
@@ -1088,7 +1126,7 @@ export function createGraphicsModule(){
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
-                    createRenderer: drawsGl
+                    createRenderer: drawsGl && !playsGl
                         ? apiCode.get('openglDrawn').createGpuRenderer : undefined,
                     // The answer the other APIs get, and ASTC for DXT1 where the
                     // device has no BC.
@@ -1157,14 +1195,13 @@ export function createGraphicsModule(){
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
                     keepDraws: config?.keepDraws,
-                    keepsVertices: undrawn=>!drawnInRust(config?.rust, 'opengl',
-                        config?.pointerSize === 8 ? 8 : 4, undrawn),
+                    keepsVertices: shaders=>!glInRust(shaders),
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
                         ? (/** @type {any} */ factory, /** @type {any} */ rootServices)=>
                             remote.root('opengl', factory, rootServices, cache)
-                        : undefined,
+                        : playsGl ? playedHere : undefined,
                     ...options,
                 }),
                 // Direct3D 10's entry points (`d3d10/root.js`), with the GPU
@@ -2249,6 +2286,7 @@ export function createGraphicsModule(){
             if (instance)
             {
                 await instance.remote?.dispose();
+                instance.glHere?.close();
                 for (const owned of instance.texelOwners.splice(0))
                 {
                     owned.close();
