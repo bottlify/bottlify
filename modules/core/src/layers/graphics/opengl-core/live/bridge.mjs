@@ -92,6 +92,8 @@ const DEPARTS = {
         + ' objects with them finds no hits',
     0x884c: 'a draw sampled a depth texture with its comparison on: the depth is read as a value,'
         + ' not compared',
+    0x1003: 'a texture of internal format 0x% is kept in eight bits a channel, nought to one: a'
+        + ' finer step, a value past one or below nought, or the curve of sRGB is lost',
     0x84f9: 'a depth was copied, or given in part, into a texture that has a stencil too: the'
         + ' stencil there is left as it was',
     0x8d40: 'a draw sampled a texture its framebuffer draws into, and sampled black instead',
@@ -269,7 +271,8 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     const target = packets[address >>> 2];
                     const value = packets[(address >>> 2)+1];
-                    given.divergence?.(DEPARTS[target] ?? `glClampColor(0x${target.toString(16)})`
+                    given.divergence?.(DEPARTS[target]?.replace('%', value.toString(16))
+                        ?? `glClampColor(0x${target.toString(16)})`
                         + ` was set to 0x${value.toString(16)}, kept and not done: colours are`
                         + ' clamped as by default');
                     return 0;

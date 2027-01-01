@@ -14116,6 +14116,34 @@ test('a depth texture is attached, sampled by its mode and held read-only by who
         }
     });
 
+test('a texture finer than eight bits is said to be kept in them, once, and no other', async t=>{
+    t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+    const said = [];
+    const [, direct, worker] = await libraries(t, undefined, [], { contextCount: 5,
+        divergence: (_, detail)=>said.push(detail) });
+    for (const { call } of [direct, worker])
+    {
+        for (const [fine, coarse] of [[0x881a, GL.RGBA8], [0x822e, GL.RGB], [0x8c43, 0x8229],
+            [0x8f97, GL.ALPHA]])
+        {
+            said.length = 0;
+            call('wglMakeCurrent', 0x900d, call('wglCreateContext', 0x900d));
+            const give = internal=>call('glTexImage2D', GL.TEXTURE_2D, 0, internal, 4, 4, 0,
+                GL.RGBA, GL.UNSIGNED_BYTE, 0);
+            call('glBindTexture', GL.TEXTURE_2D, 1);
+            give(coarse);
+            await call('glFinish');
+            assert.deepEqual(said, []);
+            give(fine);
+            give(fine);
+            await call('glFinish');
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.equal(said.length, 1, `0x${fine.toString(16)}: ${said}`);
+            assert.match(said[0], new RegExp(`internal format 0x${fine.toString(16)} `));
+        }
+    }
+});
+
 test('between frames an image is cut to its levels, and is whole again as more come', async t=>{
     // Direct GL tells its page of a frame.
     t.mock.method(globalThis, 'fetch', async()=>new Response(''));

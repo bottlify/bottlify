@@ -1624,6 +1624,16 @@ fn fits_volume(t: u32, w: u32, h: u32, d: u32) -> bool {
     }
 }
 
+// Every colour is kept in eight bits a channel from nought to one. Said of the first format that
+// has more: a value past one, a negative one, a finer step or the curve of sRGB is lost.
+pub(super) fn say_coarse(s: &mut State, fmt: u32) {
+    let Ok(at) = SIZED_LEVELS.binary_search_by_key(&fmt, |row| row[0] as u32) else { return; };
+    let row = &SIZED_LEVELS[at];
+    let fine = row[1..5].iter().any(|&bits| bits > 8) || !matches!(row[8], 0 | 0x8c17)
+        || matches!(fmt, 0x8c40..=0x8c43);
+    if fine && block_bytes(fmt) == 0 { raster::report(s, 1 << 16, 0x1003, fmt); }
+}
+
 unsafe fn allocate_volume(key: u32, w: u32, h: u32, d: u32, solid: bool) {
     if w == 0 || h == 0 || d == 0 {
         emit(50, core::ptr::null(), key, 0);
@@ -1729,6 +1739,7 @@ pub unsafe extern "C" fn storage_3d(s: &mut State, target_or_name: u32, levels: 
     }
     if proxy.is_none() { next.immutable = levels as u16; }
     if !save(s, id, next) || proxy.is_some() { return; }
+    say_coarse(s, fmt);
     drain(s);
     framebuffer::invalidate(s);
     release_layers(id, &old);
@@ -1968,6 +1979,7 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
         if !save(s, id, detail) { return; }
         framebuffer::invalidate(s);
         release_blocks(old);
+        say_coarse(s, fmt);
         allocate_volume(key, w, h, d, kind(s, id) == THREE);
     }
     if source == 0 { return; }
