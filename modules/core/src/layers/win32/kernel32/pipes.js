@@ -55,7 +55,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { foldName } from '../../../system/text.js';
 import { dueAfter } from '../../../system/guest-time.js';
-import { afterWait } from '../after-wait.js';
+import { afterWait, asCaller } from '../after-wait.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -2872,6 +2872,8 @@ export function createNamedPipes(host){
                 return fail(ERROR_INVALID_FUNCTION);
             }
             const thread = host.currentThread();
+            // Its waits and its transaction are its caller's too, whoever runs by then.
+            const as = asCaller(host);
             /** @param {string} api @param {number[]} values */
             const step = async(api, values)=>(await call(api, values, thread)) >>> 0;
             const openPipe = ()=>step(wide ? 'CreateFileW' : 'CreateFileA', [name,
@@ -2883,8 +2885,8 @@ export function createNamedPipes(host){
                 // already waits on this call, and only a call's own thread
                 // in flight may be parked.
                 if (await step('GetLastError', []) !== ERROR_PIPE_BUSY
-                    || await settled(tell=>/** @type {number | typeof WAITING} */ (
-                        waitForInstance(name, timeout, wide, tell))) === 0)
+                    || await settled(tell=>as(()=>/** @type {number | typeof WAITING} */ (
+                        waitForInstance(name, timeout, wide, tell)))) === 0)
                 {
                     return 0;
                 }
@@ -2901,8 +2903,8 @@ export function createNamedPipes(host){
             }
             const ok = mode !== 0
                 && await step('SetNamedPipeHandleState', [handle, mode, 0, 0]) !== 0
-                && await settled(tell=>transact(
-                    [handle, input, inputSize, output, outputSize, count, 0], tell)) !== 0;
+                && await settled(tell=>as(()=>transact(
+                    [handle, input, inputSize, output, outputSize, count, 0], tell))) !== 0;
             const error = ok ? 0 : await step('GetLastError', []);
             if (mode !== 0)
             {

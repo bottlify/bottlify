@@ -219,7 +219,8 @@ export function serveCall(request, host){
  * @param {CrossAnswer} answer
  * @param {(number | null)[]} into  The parent's address for each argument's
  *        bytes, null where none goes back.
- * @param {{ guest: import('../../../system/port.js').Port, setLastError: (code: number) => void }} host
+ * @param {{ guest: import('../../../system/port.js').Port,
+ *     failed: (code: number) => void }} host  `failed`: the last error set, on its caller's thread
  */
 export function takeAnswer(answer, into, host){
     answer.outs.forEach((bytes, index)=>{
@@ -231,7 +232,7 @@ export function takeAnswer(answer, into, host){
     });
     if (answer.error !== null)
     {
-        host.setLastError(answer.error >>> 0);
+        host.failed(answer.error >>> 0);
     }
     return wholeAddress(answer.result);
 }
@@ -272,7 +273,7 @@ export function askChild(host, record, call, into, adopt){
         const answer = given ?? { result: 0, error: ERROR_ACCESS_DENIED, outs: [] };
         const result = takeAnswer(answer, into, {
             guest: host.guest,
-            setLastError: code=>host.setLastErrorFor(thread, code),
+            failed: code=>host.setLastErrorFor(thread, code),
         });
         return adopt ? wholeAddress(adopt(answer, result)) : result;
     });

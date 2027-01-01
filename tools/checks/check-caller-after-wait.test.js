@@ -36,7 +36,20 @@ test('nor what is handed to then, through the functions it calls', ()=>{
             return kernel32.LoadLibraryW.handler([next]).then(settle);
         };
         return look;
-    };`), ['4 handler']);
+    };`), ['3 look (handler)']);
+});
+
+test('each call after a wait is a place, whatever they share; what a parameter is given is none', ()=>{
+    assert.deepEqual(places(`const make = host=>{
+        const fail = code=>{ host.setLastError(code); return 0; };
+        const wait = (at, tell)=>{ fail(at); void host.read(at).then(tell); };
+        return async path=>{
+            const file = await host.open(path);
+            if (!file) return fail(2);
+            await wait(file);
+            return file.size > 0 ? 1 : fail(5);
+        };
+    };`), ['6 fail (setLastError)', '7 wait (setLastError)', '8 fail (setLastError)']);
 });
 
 test('a caller taken before the wait, or named after it, is right', ()=>{
