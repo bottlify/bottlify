@@ -21,7 +21,8 @@ test('a third of a scene\'s draws and more are passed over', { timeout: 120000 }
     assert.equal(code, 0);
     assert.deepEqual(divergences, []);
     const [taken, passed, ...made] = graphics.ringWalk.match(/\d+/g).map(Number);
-    const draws = passed + made.reduce((sum, one)=>sum + one, 0);
+    const draws = made.reduce((/** @type {number} */ sum, /** @type {number} */ one)=>sum + one,
+        passed);
     assert.ok(draws > 6000, graphics.ringWalk);
     assert.ok(passed > draws / 3 && taken > draws * 8, graphics.ringWalk);
 });

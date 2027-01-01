@@ -9,8 +9,8 @@
  * instructions that make the arguments after the format a `va_list`, then the
  * `v` form's code), as a gate: the code on the processor against each
  * function's own handler, over seeded formats of every conversion -- those the
- * guest renders and those it hands to the host, a double or a 64-bit integer
- * among them -- the text, the answer, the stack and the registers a caller
+ * guest renders and those it hands to the host, %a and a double past what it
+ * takes among them -- the text, the answer, the stack and the registers a caller
  * keeps; and at a hand-over, the frame the `v` form's handler is given.
  */
 
@@ -26,11 +26,14 @@ import { testAccount } from '../../cpu/testing.fixture.js';
 
 const PROGRAM = 0x8000;
 const TRAPS = 0x8f00;
-const CODE = { sprintf: 0x10000, _snprintf: 0x14000 };
+const CODE = { sprintf: 0x10000, _snprintf: 0x18000 };
 const FORMAT = 0x20000;
 const STRINGS = 0x20400;
 const BUFFER = 0x21000;
 const BUFFER_BYTES = 0x400;
+/** The thread's block, and where the runtime's own blocks begin. */
+const BLOCK = 0x30000;
+const HEAP = 0x38000;
 const STACK = 0x300000;
 const KEPT = /** @type {const} */ (['ebx', 'esi', 'edi', 'ebp']);
 const TEXTS = ['', 'a', 'Hello', 'Levels\\island\\terrain', '\xe9t\xe9', 'x'.repeat(40)];
@@ -56,7 +59,7 @@ function random(seed){
 
 /**
  * A format and the argument slots it reads: integers, strings, characters and
- * pointers the guest renders; a double or a 64-bit integer, two slots, the host.
+ * pointers, doubles and 64-bit integers the guest renders; one in two of the doubles the host's.
  *
  * @param {ReturnType<typeof random>} rng
  */
@@ -97,9 +100,10 @@ function caseOf(rng){
         }
         else if (kind < 11)
         {
-            format += `%${flags}${width}.${rng.int(7)}${'feg'[rng.int(3)]}`;
+            format += `%${flags}${width}.${rng.int(7)}${'fegaEG'[rng.int(6)]}`;
             const bits = new DataView(new ArrayBuffer(8));
-            bits.setFloat64(0, (rng.u32() - 0x80000000) / (1 + rng.int(1000)), true);
+            bits.setFloat64(0, (rng.u32() - 0x80000000) / (1 + rng.int(1000))
+                * [1, 1, 1e40, 1e-40][rng.int(4)], true);
             slots.push(bits.getUint32(0, true), bits.getUint32(4, true));
         }
         else
@@ -117,6 +121,10 @@ test('sprintf and _snprintf in the guest write and answer as their handlers', ()
         initialStack: STACK, engine: cork, cork: { sliceMs: Infinity },
     });
     machine.writePhysical(0x7000, new Uint8Array(u32(PROGRAM)));
+    const block = machine.block();
+    new DataView(block.buffer, block.byteOffset, block.byteLength)
+        .setUint32(machine.blockLayout().fsBase, BLOCK, true);
+    machine.writePhysical(BLOCK + 0x18, new Uint8Array(u32(BLOCK)));
     /** @param {number} at @param {number} length */
     const read = (at, length)=>machine.readPhysical(at, length).slice();
     /** @param {number} at */
@@ -124,10 +132,17 @@ test('sprintf and _snprintf in the guest write and answer as their handlers', ()
     /** @param {number} at @param {string} text */
     const put = (at, text)=>machine.writePhysical(at,
         Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0) & 0xff));
+    let heap = HEAP;
     const fns = /** @type {Record<string, any>} */ (createMsvcrtFunctions(/** @type {any} */ ({
         guest: guestThrough(read, (at, bytes)=>machine.writePhysical(at, bytes)),
         regionAt: ()=>null,
         write: ()=>{},
+        allocate: (/** @type {number} */ bytes)=>{
+            const at = heap;
+            heap += bytes + 15 & ~15;
+            return at;
+        },
+        currentThread: ()=>({ tebAddress: BLOCK }),
         callGuest: ()=>Promise.resolve(0),
     })));
     TEXTS.forEach((text, k)=>put(STRINGS + 64 * k, text));
@@ -235,6 +250,6 @@ test('sprintf and _snprintf in the guest write and answer as their handlers', ()
             assert.deepEqual(written, read(BUFFER, BUFFER_BYTES), `${label}: the text`);
         }
     }
-    assert.ok(handed >= 200 && rendered >= 200,
+    assert.ok(handed >= 100 && rendered >= 200,
         `both ways taken often: ${rendered} in the guest, ${handed} handed to the host`);
 });

@@ -111,7 +111,7 @@ flowchart TB
   where they lie, a thousand times a second, and writes the device's reports into the row where the
   guest reads it. JavaScript looks at the buffer again when its Play ended, it came half a lap on,
   a range of it was unlocked in the guest or a call came for it; every buffer is looked at while no
-  device takes the sound. With 29 voices that is 1.1 % of the engine's thread in place of 7.2
+  device takes the sound. With 29 voices that is 1.0 % of the engine's thread in place of 4.7
   (`dsound/looks.itest.js` holds the two ways to the same answers, events and samples).
 - **A streaming buffer** is one the program keeps writing as it plays, the way the Miles and FMOD
   mixers do. A voice does not play past what has been written: if the program is late, silence plays,

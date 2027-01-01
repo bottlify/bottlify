@@ -27,7 +27,7 @@ handlers.gate = {
     /** @param {string} process @param {number[]} threads */
     start(process, threads){
         processes.set(process, new GateProcess(process, threads, kernel=>
-            createRemoteNamedObjects({ objects: remote, kernel, run: here }), remote));
+            createRemoteNamedObjects({ objects: remote, kernel, run: here }), here, remote));
     },
     /** @param {import('./system-objects.process.fixture.js').Step[]} steps */
     do: steps=>steps.map(step=>

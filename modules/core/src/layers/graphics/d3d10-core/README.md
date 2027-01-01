@@ -53,9 +53,13 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | --- | --- |
 | `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
 | `objects.rs` | each object read from its description |
+| `textures.rs` | what a GPU keeps a format in, a texture's part that is written, and the image a view is |
 | `making.rs` | a draw's pipeline: its key, and one made aside where there is none like it |
 | `bindings.rs` | a stage's layout, and the group of what is bound, found again by what is in it |
 | `frame.rs` | the frame's commands, passes and clears, its uniforms, and writes that follow a draw |
+| `standins.rs` | the images a draw renders into where its depth image is of another size than its targets |
+| `blits.rs` | what is worked out by drawing: levels out of the ones above, and samples made one |
+| `counts.rs` | occlusion queries: a place for each draw counted, and the answers as they come back |
 | `said.rs` | what is drawn otherwise, what is lost, and the stop at what it cannot draw |
 
 A frame goes to the GPU whole, once every pipeline it waits for is there (`finish`, then `done`);
@@ -66,13 +70,22 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
 or wholly the other way:
 
 - geometry shaders, the tessellator, stream output, compute, and what writes through views;
-- a buffer read through a view;
-- a depth image of another size than the targets, where it is tested;
-- a draw into several layers, or a clear of them, and a target that is a slice of a volume;
-- a buffer mapped in the program's memory (`Buffer.Unmap`), and a write that begins or ends inside a
-  word;
-- an indirect draw, a predicate, an occlusion query;
-- textures: they are made outside, and their views are adopted by number.
+- a write into a buffer that begins or ends inside a word;
+- an indirect draw, a predicate;
+- bytes of the GPU's back to the program: a staging resource, and a texture the program maps;
+- a texture a GPU has no such texels of: A8, three channels of 32 bits, sixteen bits a pixel, blocks
+  where it samples none, and sixteen normalised bits without texture-formats-tier1;
+- a typeless texture seen as another format than it is kept in, but for its twin in sRGB; bytes into
+  a depth texture; a volume of blocks;
+- a copy between textures of other samples, or between a depth texture and another; of a buffer's
+  constants out of what only the GPU has, and one that begins or ends inside a word;
+- levels generated in a format a GPU filters none of, or of a texture that is no target.
+
+A view made outside is taken by number too (`adopt`): what a swap chain shows is not the core's.
+
+**What a program maps** lies in its own memory. An unmap in the ring has the core ask its host for
+what was written there since the last look (`guest_writes`, by pages), which `watch` begins as the
+place is given to the buffer.
 
 ## The gate
 

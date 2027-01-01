@@ -35,6 +35,9 @@ test('a call the guest did not answer is counted by why, as the words say', ()=>
     words.set(0x500, 4);
     note('WaitForMultipleObjects', 1, 0x500, 0, 100);
     note('WaitForMultipleObjects', 2, 0x500, 0, 100);
+    // Milliseconds, which are no handle.
+    note('Sleep', 8);
+    note('SleepEx', 8, 1);
     note('SetEvent', 8);
     note('SetEvent', 4);
     note('ReleaseMutex', 16);

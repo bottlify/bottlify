@@ -41,6 +41,7 @@ use prelude::*;
 pub mod builtins;
 mod catalog;
 mod check;
+mod elementary;
 mod expressions;
 pub mod feedback;
 mod fold;

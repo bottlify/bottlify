@@ -31,6 +31,13 @@ pub struct Can {
     pub unclips: bool,
     /// A viewport's corner past the edge is a whole pixel's, as at feature level 11.
     pub floors: bool,
+    /// The formats it has: compressed blocks, a deeper depth with stencil, and those of sixteen bits
+    /// and the signed ones to draw into; whether it draws into small floats and filters large ones.
+    pub compressed: bool,
+    pub depth32_stencil: bool,
+    pub tier1: bool,
+    pub draws_rg11b10: bool,
+    pub filters_floats: bool,
     /// The textures a stage is bound.
     pub textures: u32,
 }
@@ -61,6 +68,8 @@ pub struct State<'a> {
     pub over: Option<&'a Target>,
     pub samples: u32,
     pub sample_mask: u32,
+    /// The one of several layers, or of several viewports, this drawing of the draw is to.
+    pub layer: Option<Pass>,
     pub viewport: Option<Pass>,
 }
 
@@ -162,9 +171,10 @@ impl State<'_> {
         {
             key.push(self.objects[number as usize].serial);
         }
-        let (at, of) = self.viewport.as_ref().map_or((0, 0), |one| (one.index, one.count));
+        let of = |one: &Option<Pass>| one.as_ref().map_or(0, |one| one.index << 16 | one.count);
         let strip = if strips(self.topology) { self.strip } else { IndexFormat::None };
-        key.extend([self.topology as u32, strip as u32, self.samples, self.sample_mask, at, of,
+        key.extend([self.topology as u32, strip as u32, self.samples, self.sample_mask,
+            of(&self.viewport), of(&self.layer),
             self.over.map_or(0, |one| one.format as u32 | one.read_only << 16),
             self.colours.len() as u32]);
         key.extend(self.colours.iter().map(|one| {
@@ -224,17 +234,21 @@ impl Pipelines {
         let mut key = core::mem::take(&mut self.key);
         state.key(&mut key);
         if !self.made.contains_key(&key) {
-            let made = make(state, can, groups, frame, said);
-            if let Ok(pipeline) = &made {
-                self.stands.insert(pipeline.number, Stand::Asked(false));
-                self.waiting += 1;
-            }
+            let made = self.make(state, can, groups, frame, said);
             self.made.insert(key.clone(), made);
         }
         self.key = key;
         self.made[&self.key].as_ref().map_err(String::as_str)
     }
 
+    /// A pipeline of a description, asked for. No draw by it reaches the GPU before it is there.
+    pub fn ask(&mut self, words: &Words, frame: &mut Frame) -> Number {
+        let number = frame.numbers.take();
+        compile_pipeline(number, words);
+        self.stands.insert(number, Stand::Asked(false));
+        self.waiting += 1;
+        number
+    }
     pub fn waits(&self) -> bool {
         self.waiting > 0
     }
@@ -268,65 +282,69 @@ impl Pipelines {
             false
         });
     }
+
+    fn make(&mut self, state: &State, can: &Can, groups: &mut Groups, frame: &mut Frame,
+        said: &mut Said) -> Result<Pipeline, String>
+    {
+        let bytes = |bound: &Bound| state.program(bound.program).map(|program| &program.bytes[..]);
+        let (Some(vertex), pixel) = (bytes(state.vertex), bytes(state.pixel)) else {
+            return Err("it has no vertex shader".into());
+        };
+        let damaged = || String::from("a shader whose program is damaged");
+        let read = |bytes| dxbc::read(bytes).ok_or_else(damaged);
+        let vertex = read(vertex)?;
+        let vs = translated(&vertex, &state.options(state.vertex)).ok_or_else(damaged)?;
+        let pixel = pixel.map(read).transpose()?;
+        let ps = match &pixel {
+            Some(pixel) => translated(pixel, &state.options(state.pixel)).ok_or_else(damaged)?,
+            // A draw with none writes its depth all the same.
+            None => {
+                let shader = Shader::empty();
+                shader.ir.emit(Statement::Return);
+                shader
+            }
+        };
+        if !vs.uavs.is_empty() || !ps.uavs.is_empty() {
+            cannot("a shader that writes through views");
+        }
+
+        let mut asked = ask(state, can);
+        let mut departures = Vec::new();
+        let made = describe(&vs, &ps, &mut asked, &mut departures);
+        departures.iter().for_each(|one| said.diverge(one));
+        let made = made.map_err(|why| match why {
+            Refused::Shaders(why) | Refused::Other(why) => why,
+        })?;
+        for (entries, stage) in made.linked.groups.iter().zip(["vertex", "pixel"]) {
+            let count = entries.iter().filter(|one| matches!(one.kind, Asks::Texture(..))).count();
+            if count > can.textures as usize {
+                return Err(format!("its {stage} shader reads {count} textures, past the {} this GPU \
+                    binds to one stage", can.textures));
+            }
+        }
+        if made.buffers.len() > STREAMS {
+            return Err(format!("it reads {} vertex streams, past the {STREAMS} a GPU takes",
+                made.buffers.len()));
+        }
+        let pulls = (made.pulled.len() + made.based as usize).max(1) as u32 * 16;
+        let numbers = &mut frame.numbers;
+        let bindings = [0, 1].map(|at| {
+            Bindings::of(&made.linked.groups[at], pulls, groups, numbers)
+        });
+        let number = compile(state, &made, &bindings, self, frame);
+        Ok(Pipeline {
+            number,
+            bindings,
+            streams: made.buffers.iter().map(|(slot, of)| Stream { slot: *slot, stride: of.stride,
+                instanced: of.instanced }).collect(),
+            based: made.based,
+            pulled: made.pulled,
+        })
+    }
 }
 
-fn make(state: &State, can: &Can, groups: &mut Groups, frame: &mut Frame, said: &mut Said)
-    -> Result<Pipeline, String>
-{
-    let bytes = |bound: &Bound| state.program(bound.program).map(|program| &program.bytes[..]);
-    let (Some(vertex), pixel) = (bytes(state.vertex), bytes(state.pixel)) else {
-        return Err("it has no vertex shader".into());
-    };
-    let damaged = || String::from("a shader whose program is damaged");
-    let read = |bytes| dxbc::read(bytes).ok_or_else(damaged);
-    let vertex = read(vertex)?;
-    let vs = translated(&vertex, &state.options(state.vertex)).ok_or_else(damaged)?;
-    let pixel = pixel.map(read).transpose()?;
-    let ps = match &pixel {
-        Some(pixel) => translated(pixel, &state.options(state.pixel)).ok_or_else(damaged)?,
-        // A draw with none writes its depth all the same.
-        None => {
-            let shader = Shader::empty();
-            shader.ir.emit(Statement::Return);
-            shader
-        }
-    };
-    if !vs.uavs.is_empty() || !ps.uavs.is_empty() {
-        cannot("a shader that writes through views");
-    }
-
-    let mut asked = ask(state, can);
-    let mut departures = Vec::new();
-    let made = describe(&vs, &ps, &mut asked, &mut departures);
-    departures.iter().for_each(|one| said.diverge(one));
-    let made = made.map_err(|why| match why {
-        Refused::Shaders(why) | Refused::Other(why) => why,
-    })?;
-    for (entries, stage) in made.linked.groups.iter().zip(["vertex", "pixel"]) {
-        let count = entries.iter().filter(|one| matches!(one.kind, Asks::Texture(..))).count();
-        if count > can.textures as usize {
-            return Err(format!("its {stage} shader reads {count} textures, past the {} this GPU \
-                binds to one stage", can.textures));
-        }
-    }
-    if made.buffers.len() > STREAMS {
-        return Err(format!("it reads {} vertex streams, past the {STREAMS} a GPU takes",
-            made.buffers.len()));
-    }
-    let pulls = (made.pulled.len() + made.based as usize).max(1) as u32 * 16;
-    let numbers = &mut frame.numbers;
-    let bindings = [0, 1].map(|at| {
-        Bindings::of(&made.linked.groups[at], pulls, groups, numbers)
-    });
-    let number = compile(state, &made, &bindings, frame);
-    Ok(Pipeline {
-        number,
-        bindings,
-        streams: made.buffers.iter().map(|(slot, of)| Stream { slot: *slot, stride: of.stride,
-            instanced: of.instanced }).collect(),
-        based: made.based,
-        pulled: made.pulled,
-    })
+fn one_of(pass: &Pass) -> Pass {
+    Pass { index: pass.index, count: pass.count }
 }
 
 fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
@@ -353,8 +371,8 @@ fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
         depth_format: state.over.map(|one| named(one.format)),
         depth_read_only: state.over.map_or(0, |one| one.read_only),
         samples: state.samples,
-        layer: None,
-        viewport: state.viewport.as_ref().map(|one| Pass { index: one.index, count: one.count }),
+        layer: state.layer.as_ref().map(one_of),
+        viewport: state.viewport.as_ref().map(one_of),
         early: None,
         raster: match object(state.raster) {
             Object::Raster(raster, _) => *raster,
@@ -374,7 +392,9 @@ fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
 }
 
 /// Has the GPU make it, aside: many at once, and none in the way of a draw.
-fn compile(state: &State, made: &Made, bindings: &[Bindings; 2], frame: &mut Frame) -> Number {
+fn compile(state: &State, made: &Made, bindings: &[Bindings; 2], pipelines: &mut Pipelines,
+    frame: &mut Frame) -> Number
+{
     let texts = [&made.linked.vertex, &made.linked.fragment];
     let modules = texts.map(|text| {
         frame.numbers.make(Kind::Shader, &Words::shader(text.as_str()))
@@ -404,8 +424,7 @@ fn compile(state: &State, made: &Made, bindings: &[Bindings; 2], frame: &mut Fra
             write_mask, bias: one.bias, slope: f32::from_bits(one.slope),
             clamp: f32::from_bits(one.clamp) }
     });
-    let number = frame.numbers.take();
-    compile_pipeline(number, &Words::pipeline(&table::Pipeline {
+    let number = pipelines.ask(&Words::pipeline(&table::Pipeline {
         layouts: &[bindings[0].layout, bindings[1].layout],
         vertex: modules[0],
         fragment: modules[1],
@@ -420,7 +439,7 @@ fn compile(state: &State, made: &Made, bindings: &[Bindings; 2], frame: &mut Fra
         samples: state.samples,
         sample_mask: state.sample_mask,
         alpha_to_coverage: made.alpha_to_coverage,
-    }));
+    }), frame);
     // What a pipeline is being made of the GPU holds for itself.
     modules.iter().for_each(|&module| frame.numbers.let_go(Kind::Shader, module));
     number

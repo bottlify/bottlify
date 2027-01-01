@@ -28,7 +28,8 @@
  */
 
 import { assemble } from '../msvcrt/guest-code.js';
-import { CACHE, CONTROL, HEAP_MAGIC, RECORD, SLAB_SHIFT, SMALL_LIMIT } from './guest-heap.js';
+import { CACHE, CONTROL, HEAP_MAGIC, RECORD, SLAB_SHIFT, SMALL_LIMIT, longBlockCode }
+    from './guest-heap.js';
 import { imm32 } from '../../../system/x86.js';
 
 /** @typedef {import('./guest-heap.js').Placement} Placement */
@@ -455,6 +456,28 @@ export function globalFreeLongCode(p, heap){
         ...freeBody(0),
     ]);
 }
+
+/**
+ * A routine of this file and after it the code for what it hands over (`long-blocks-guest.js`),
+ * whose own way out is the trap.
+ *
+ * @param {(p: Placement, heap: number) => LongRoutine} front
+ * @param {import('./guest-heap.js').LongName} name
+ * @returns {(p: Placement, heap: number) => LongRoutine}
+ */
+export const beforeLong = (front, name)=>(p, heap)=>{
+    const { code, jump } = front(p, heap);
+    if (p.longRows === 0)
+    {
+        return { code, jump }; // cold: once placed
+    }
+    const after = longBlockCode(p, name, 64, 0, 0, heap);
+    const both = new Uint8Array(code.length + after.code.length); // cold: once placed
+    both.set(code);
+    both.set(after.code, code.length);
+    new DataView(both.buffer).setUint32(jump, code.length - (jump + 4), true);
+    return { code: both, jump: code.length + after.jump }; // cold: once placed
+};
 
 /** @typedef {{ register: (trap: any) => number, jump: (at: number, target: number) => void }} LongBuilder */
 

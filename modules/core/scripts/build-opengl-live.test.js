@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { sharedGuest } from '../src/layers/graphics/remote/lending.fixture.js';
 import { playedAtOnce } from '../src/layers/graphics/remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../src/layers/graphics/remote/opengl.js';
-import { createRustRoot, rustPlayer } from '../src/layers/graphics/opengl-core/live/bridge.mjs';
+import { STATE_AT, createRustRoot, rustPlayer } from '../src/layers/graphics/opengl-core/live/bridge.mjs';
 import { createDevice } from '../src/layers/graphics/opengl-core/live/device.mjs';
 import { linkStages } from '../src/layers/graphics/opengl-core/live/shaders.mjs';
 import { createFakeDevice } from '../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
@@ -54,16 +54,36 @@ const COLOUR = 28;
 const PARAMS = 5052;
 const triangle = record('glDrawElements', 4, 3, 0x1405, 0, 0, 1, 2);
 
-function context(){
+/** The text `link` made, whose place is after the slots in its scratch. */
+/** The text of two ARB programs' pipeline, null where one is refused; `slots` gets its layout. */
+function linkArb({ state, wasm, memory }, slots, vertex, fragment){
+    let at = slots + 4096;
+    [vertex, fragment].forEach((text, stage)=>{
+        const bytes = new TextEncoder().encode(text);
+        new Uint8Array(memory.buffer, at, bytes.length).set(bytes);
+        state.set([at, bytes.length], 5840 + 2*stage);
+        at += bytes.length;
+    });
+    const size = wasm.link(state.byteOffset, slots);
+    return size > 0 ? linkedText(memory, slots, size) : null;
+}
+const linkedText = (memory, slots, size)=>{
+    const text = new Uint32Array(memory.buffer, slots, 660)[658];
+    return new TextDecoder().decode(new Uint8Array(memory.buffer, text, size).slice());
+};
+
+/** The module alone. @param {boolean} [heap]  whether it may take memory, as a text is made in */
+function context(heap = false){
     const memory = new WebAssembly.Memory({ initial: 384, maximum: 32768, shared: true });
     const base = 131072;
-    const state = base + 65536;
+    const state = base + STATE_AT;
     const events = [];
     const writes = [];
     const draws = [];
+    let free = 21 << 20;
     const wasm = new WebAssembly.Instance(module, { env: {
         memory, __indirect_function_table: new WebAssembly.Table(
-            { initial: 16, element: 'anyfunc' }),
+            { initial: 128, element: 'anyfunc' }),
         __memory_base: base, __table_base: 0,
         __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, state),
         emit(op, address, count, size){
@@ -79,6 +99,11 @@ function context(){
                     draws.push([...new Uint32Array(memory.buffer, address + i*48*4, 48)]);
                 }
             }
+            if (op === 38 && heap)
+            {
+                free += (count + 15) & ~15;
+                return free - ((count + 15) & ~15);
+            }
             return op === 13 ? layout : 0;
         },
     } }).exports;
@@ -88,7 +113,7 @@ function context(){
     const params = layout + 65536;
     const indices = params + 8388608;
     const input = new Uint32Array(memory.buffer, data, 16384);
-    const vectors = new Uint32Array(memory.buffer, layout + (640+8)*4, 1);
+    const vectors = new Uint32Array(memory.buffer, layout + 656*4, 1);
     vectors[0] = 9;
     wasm.init(state, 640, 480);
     wasm.targets(state, params, indices);
@@ -262,15 +287,15 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
     const packets = new Uint32Array(memory.buffer);
     const wasm = new WebAssembly.Instance(module, { env: {
         memory, __indirect_function_table: new WebAssembly.Table(
-            { initial: 16, element: 'anyfunc' }),
+            { initial: 128, element: 'anyfunc' }),
         __memory_base: 0, __table_base: 0,
-        __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, 65536),
+        __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, STATE_AT),
         emit(op, address, length, mode){
             return target.issue(op, packets, address >>> 2, length, mode);
         },
     } }).exports;
     wasm.__wasm_apply_data_relocs();
-    const state = new Uint32Array(memory.buffer, 65536, wasm.context_words());
+    const state = new Uint32Array(memory.buffer, STATE_AT, wasm.context_words());
     state.set([width, height]);
     state[23] = 7;
     if (live)
@@ -285,7 +310,7 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
         } },
     state, new Float32Array(memory.buffer, state.byteOffset, state.length), wasm);
     indices = new Uint32Array(memory.buffer, state[5053], 20);
-    const data = new Uint32Array(memory.buffer, 1200 << 10, 32);
+    const data = new Uint32Array(memory.buffer, 1280 << 10, 32);
     const issue = (op, words, mode = 0, length = words.length)=>{
         data.set(words);
         return target.issue(op, data, 0, length, mode);
@@ -703,6 +728,25 @@ test('a copy of an index list let go of is the next one\'s, and given back once 
         [first, second]);
 });
 
+test('a report after a context is deleted asks the one left, and with none left nothing', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
+    let cursor = 131072;
+    const run = { memory, give(){}, place: size=>(cursor += size) - size };
+    const { root } = rustPlayer({ run, borrower: {}, writeBack(){} }, module,
+        ()=>({ issue(){}, close(){} }));
+    const [first, second] = [root.CreateContext(), root.CreateContext()];
+    [first, second].forEach(one=>one.attach({ width: 64, height: 64 }));
+    second.destroy();
+    const told = [];
+    first.stats = ()=>told.push('first');
+    second.stats = ()=>assert.fail('its memory is given back');
+    root.diagnostics();
+    assert.deepEqual(told, ['first']);
+    first.destroy();
+    first.stats = second.stats;
+    assert.equal(root.diagnostics().rust, undefined);
+});
+
 test('shared ring stays readable in place after growth and unrelated batches use scratch', ()=>{
     const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
     const ring = memory.buffer;
@@ -776,29 +820,21 @@ test('direct draws reuse only byte-identical indices and reset on wrap', ()=>{
 });
 
 test('Rust links fixed and ARB stages and rejects an unknown instruction', ()=>{
-    const { state, wasm, memory, play } = context();
+    const c = context(true);
+    const { memory, play } = c;
     const at = 20 << 20;
-    const bytes = new Uint8Array(memory.buffer, at, 196608);
-    const slots = new Uint32Array(memory.buffer, at+196608, 649);
+    const slots = new Uint32Array(memory.buffer, at, 660);
     play(record('glBindBuffer', 0x8892, 1), record('glVertexPointer', 3, 0x1406, 12, 0),
         record('glEnableClientState', 0x8074), triangle);
-    const link = (vs, fs)=>{
-        const vertex = new TextEncoder().encode(vs);
-        const fragment = new TextEncoder().encode(fs);
-        bytes.set(vertex);
-        bytes.set(fragment, 65536);
-        return wasm.link(state.byteOffset, at, vertex.length, fragment.length);
-    };
-    assert.ok(link('', '') > 0);
-    assert.equal(slots[648], 6);
-    const n = link('!!ARBvp1.0\nOPTION ARB_position_invariant; MOV result.color,'
+    assert.ok(linkArb(c, at, '', ''));
+    assert.equal(slots[656], 6);
+    const text = linkArb(c, at, '!!ARBvp1.0\nOPTION ARB_position_invariant; MOV result.color,'
         + ' vertex.color; END',
     '!!ARBfp1.0\nTEMP a; TEX a, fragment.texcoord[0], texture[1], 2D;'
         + ' MUL result.color, a, program.env[0]; END');
-    assert.ok(n > 0);
     assert.equal(slots[641], 1);
-    assert.match(new TextDecoder().decode(bytes.slice(131072, 131072+n)), /textureSample/);
-    assert.ok(link('', '!!ARBfp1.0\nBOGUS result.color, fragment.color; END') < 0);
+    assert.match(text, /textureSample/);
+    assert.equal(linkArb(c, at, '', '!!ARBfp1.0\nBOGUS result.color, fragment.color; END'), null);
 });
 
 test('readback drops GPU padding and matches JS for ten formats and four scalar types', ()=>{
@@ -895,7 +931,7 @@ test('three-component colour vectors skip the address and restore opaque alpha',
 });
 
 test('object texgen uses planes per unit and changes the pipeline only for enables', ()=>{
-    const c = context();
+    const c = context(true);
     const { state, wasm, memory, play } = c;
     const one = 0x3f800000;
     const setPlane = x=>record('glTexGenfv', 0x2000, 0x2501, 123, x, 0, 0, one);
@@ -912,9 +948,9 @@ test('object texgen uses planes per unit and changes the pipeline only for enabl
     assert.notEqual(c.draws[0][0], c.draws[1][0]);
     assert.equal(c.draws[1][0], c.draws[2][0]);
     const at = 20 << 20;
-    const size = wasm.link(state.byteOffset, at, 0, 0);
+    const size = wasm.link(state.byteOffset, at);
     assert.ok(size > 0);
-    const code = new TextDecoder().decode(new Uint8Array(memory.buffer, at+131072, size));
+    const code = linkedText(memory, at, size);
     assert.match(code, /uv1\[0\]=dot\(vec4f\(v.a0,1\.\),u\[/);
     assert.equal(play(record('glDisable', 0xc60), triangle), 2);
     assert.equal(c.draws[3][0], c.draws[0][0]);
@@ -925,7 +961,7 @@ const floats = (...values)=>[...new Uint32Array(new Float32Array(values).buffer)
 const doubles = (...values)=>[...new Uint32Array(new Float64Array(values).buffer)];
 
 function compareState(t){
-    const c = context();
+    const c = context(true);
     const ref = createGlContext({ run: glRun, holds: roomy.api.hold });
     ref.attach({ width: 640, height: 480, doubleBuffered: false, depthBits: 24 });
     t.after(()=>ref.destroy());
@@ -5188,19 +5224,14 @@ test('six user planes store the inverse transpose at call time and keep f64 repl
 });
 
 test('ARB fog links the raw coordinate separately from fixed fog visibility', ()=>{
-    const { state, wasm, memory, play } = context();
-    const at = 20 << 20;
-    const bytes = new Uint8Array(memory.buffer, at, 196608);
+    const c = context(true);
+    const { play } = c;
     play(record('glBindBuffer', 0x8892, 1), record('glVertexPointer', 3, 0x1406, 12, 0),
         record('glEnableClientState', 0x8074), record('glEnable', 0xb60), triangle);
     function link(vs, fs){
-        const vertex = new TextEncoder().encode(vs);
-        const fragment = new TextEncoder().encode(fs);
-        bytes.set(vertex);
-        bytes.set(fragment, 65536);
-        const count = wasm.link(state.byteOffset, at, vertex.length, fragment.length);
-        assert.ok(count > 0, String(count));
-        return new TextDecoder().decode(bytes.subarray(131072, 131072+count));
+        const text = linkArb(c, 20 << 20, vs, fs);
+        assert.ok(text);
+        return text;
     }
     const position = '!!ARBvp1.0\nOPTION ARB_position_invariant; ';
     const program = position + 'MOV result.fogcoord.x, vertex.fogcoord.x; END';
@@ -5218,19 +5249,14 @@ test('ARB fog links the raw coordinate separately from fixed fog visibility', ()
 });
 
 test('ARB fragment fog options evaluate one curve after clamping, before alpha testing', ()=>{
-    const { state, wasm, memory, play } = context();
-    const at = 20 << 20;
-    const bytes = new Uint8Array(memory.buffer, at, 196608);
+    const c = context(true);
+    const { play } = c;
     play(record('glBindBuffer', 0x8892, 1), record('glVertexPointer', 3, 0x1406, 12, 0),
         record('glEnableClientState', 0x8074), record('glEnable', 0xbc0),
         record('glAlphaFunc', 0x204, ...floats(0.5)), triangle);
     function link(body, vertex = false){
-        const src = new TextEncoder().encode((vertex ? '!!ARBvp1.0\n' : '!!ARBfp1.0\n')
-            + body + ' END');
-        bytes.set(src, vertex ? 0 : 65536);
-        const size = wasm.link(state.byteOffset, at, vertex ? src.length : 0,
-            vertex ? 0 : src.length);
-        return size < 0 ? null : new TextDecoder().decode(bytes.subarray(131072, 131072+size));
+        const text = (vertex ? '!!ARBvp1.0\n' : '!!ARBfp1.0\n') + body + ' END';
+        return linkArb(c, 20 << 20, vertex ? text : '', vertex ? '' : text);
     }
     const mov = 'MOV result.color, fragment.color;';
     for (const [mode, expression] of [
@@ -5720,16 +5746,17 @@ test('framebuffer ring validates an EXT name, keeps read separate and releases s
     });
     const gl = root.CreateContext();
     gl.attach({ width: 50, height: 40, doubleBuffered: true });
-    const state = 131072 + 65536;
+    const state = 131072 + STATE_AT;
     const get = key=>{
         assert.equal(api.read_state(state, key, 1), 1);
         return new Float64Array(memory.buffer, state+6104*4, 1)[0];
     };
     assert.equal(get(0xc02), GL.BACK);
-    assert.equal(blocks.size, 1);
+    // The context's, and the state of the heap the contexts share.
+    assert.equal(blocks.size, 2);
     const id = 0x80000000;
     gl.glBindFramebufferEXT(0x8ca8, id);
-    assert.equal(blocks.size, 2);
+    assert.equal(blocks.size, 3);
     assert.equal(gl.glIsFramebuffer(id), 1);
     assert.equal(get(0x8ca6), 0);
     assert.equal(get(0x8caa), id);
@@ -6783,6 +6810,40 @@ function glslProgram(gl, vs, fs){
     return id;
 }
 
+test('a shader reads a 1D texture with its smaller levels, and from another base', async t=>{
+    const { gl, lost, fake } = await glslPair(t);
+    fake.device.createSampler = descriptor=>({ descriptor });
+    const program = glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}',
+        'uniform sampler1D line;void main(){gl_FragColor=texture1D(line,0.5);}');
+    gl.glUseProgram(program);
+    gl.glBindTexture(GL.TEXTURE_1D, gl.glGenTextures(1)[0]);
+    const level = (n, width)=>gl.glTexImage1D(GL.TEXTURE_1D, n, GL.RGBA, width, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    /** What a draw binds of its texture: how wide. */
+    const bound = ()=>{
+        gl.glBegin(GL.TRIANGLES);
+        for (const [x, y] of [[0, 0], [1, 0], [0, 1]]) gl.glVertex2f(x, y);
+        gl.glEnd();
+        gl.glFinish();
+        assert.equal(gl.glGetError(), 0);
+        return fake.of('createBindGroup').at(-1).descriptor.entries[1].resource
+            .texture.descriptor.size[0];
+    };
+    level(0, 8);
+    assert.equal(bound(), 1, 'its filter wants the levels it has not: black');
+    assert.deepEqual(lost, []);
+    for (const [n, width] of [[1, 4], [2, 2], [3, 1]]) level(n, width);
+    assert.equal(bound(), 8);
+    assert.equal(fake.of('createTexture').at(-1).descriptor.mipLevelCount, 4);
+    gl.glTexParameteri(GL.TEXTURE_1D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    assert.equal(bound(), 8);
+    gl.glTexParameteri(GL.TEXTURE_1D, 0x813c, 1);
+    assert.equal(bound(), 8);
+    assert.equal(fake.of('createBindGroup').at(-1).descriptor.entries[1].resource
+        .viewDescriptor.baseMipLevel, 1);
+    assert.deepEqual(lost, []);
+});
+
 const positionVS = 'attribute vec4 pos; void main(){ gl_Position=pos; }';
 
 test('GLSL 120 selects a modulated varying before conditional alpha discard', async t=>{
@@ -6848,26 +6909,17 @@ test('GLSL 120 selects a modulated varying before conditional alpha discard', as
     assert.deepEqual([...fake.of('writeTexture')[0].bytes], [32, 64, 128, 0]);
     const code = fake.of('createShaderModule')[0].descriptor.code;
     const fragment = code.split('@fragment')[1];
-    const flags = [...fragment.matchAll(/let (g\d+)=bitcast<i32>\(u\[(\d+)\]\.x\)!=0i;/g)];
-    assert.deepEqual(flags.map(m=>m[1]), ['g2', 'g8']);
+    // Two matrices of the vertex stage, then the fragment stage's two switches, a vec4 each.
+    assert.match(code, /struct Draw\{v:VertexBlock,f:FragmentBlock,a:array<vec4f,1>\}/);
     const uploads = fake.of('writeBuffer').filter(w=>w.size >= 11*16);
     assert.deepEqual(uploads.map(({ bytes })=>{
         const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length/4);
-        return flags.map(m=>words[4*m[2]]);
-    }), [[0, 1], [1, 0], [1, 1]]);
-    assert.ok(fragment.includes('let g1=v.t0;'));
-    assert.ok(fragment.includes(`let g4=v.t1.xy;
-let g5=textureSample(t2,s2,g4);
-let g6=g1*g5;
-let g7=select(g1,g6,g2);`), fragment);
-    assert.ok(fragment.includes(`let g9=g7.w;
-let g10=bitcast<f32>(1065353216u);
-let g11=bitcast<f32>(1132396544u);
-let g12=g10/g11;
-let g13=g9<g12;
-let g14=g8&&g13;
-if (g14) { discard; }
-col=g7;return col;`), fragment);
+        return [words[4*8], words[4*9]];
+    }), [[1, 0], [0, 1], [1, 1]]);
+    assert.match(fragment, /fg_shade=v\.i0;fg_st=v\.i1;fmain\(\);\s*col=fgl_FragColor;return col;/);
+    assert.match(code, /if \(\(u\.f\.u_useMap\.x != 0i\)\) \{/);
+    assert.match(code, /l6_result = \(l6_result \* textureSample\(glt0, gls0, fg_st\)\);/);
+    assert.match(code, /@binding\(1\) var glt0:texture_2d<f32>/);
 });
 
 test('all core and ARB program/uniform ring slots write linked storage like JS', async t=>{
@@ -6946,11 +6998,12 @@ test('uniform block draws follow base and range bindings without recompiling', a
     assert.deepEqual(fake.errors, []);
     assert.equal(fake.count('draw'), 3);
     assert.equal(fake.count('createShaderModule'), 1);
-    const code = fake.of('createShaderModule')[0].descriptor.code.split('@fragment')[1];
-    const slot = Number(/let g1=u\[(\d+)\];/.exec(code)[1]);
+    const { code } = fake.of('createShaderModule')[0].descriptor;
+    assert.match(code, /struct Draw\{b0:array<vec4u,3>,/);
+    assert.match(code, /fg_c = bitcast<vec4f>\(u\.b0\[2\]\.xyzw\);/);
     const uploads = fake.of('writeBuffer').slice(-3);
     assert.deepEqual(uploads.map(({ bytes })=>
-        [...new Float32Array(bytes.buffer, bytes.byteOffset+16*slot, 4)]),
+        [...new Float32Array(bytes.buffer, bytes.byteOffset+16*2, 4)]),
     [[1, 2, 3, 4], [5, 6, 7, 8], [0, 0, 0, 0]]);
 });
 
@@ -7220,7 +7273,7 @@ test('GLSL limits and invalid expressions give a compile error without changing 
     const id = glslProgram(gl, positionVS, 'void main(){gl_FragColor=vec4(0.5);}');
     gl.glUseProgram(id);
     const [, shader] = gl.glGetAttachedShaders(id);
-    const bad = ['/*', 'void main(){while(true){}}', 'void main(){gl_FragColor=vec4(0.).bad;}',
+    const bad = ['/*', 'void main(){while(1){}}', 'void main(){gl_FragColor=vec4(0.).bad;}',
         'void main(){gl_FragColor=vec4('+'('.repeat(256)+'1.'+')'.repeat(256)+');}',
         'void main(){gl_FragColor=vec4(1.'+'+0.0'.repeat(600)+');}',
         'uniform vec4 a[2]; void main(){gl_FragColor=a[100];}',
@@ -7228,13 +7281,13 @@ test('GLSL limits and invalid expressions give a compile error without changing 
         'void main(){if(true && 1.0){discard;} gl_FragColor=vec4(1.);}',
         'void main(){vec4 c=vec4(1.); if(true){c*=vec2(0.);} gl_FragColor=c;}',
         'void main(){if(true){vec4 c=vec4(1.);} gl_FragColor=c;}',
-        'void main(){'+'if(true){'.repeat(32)+'discard;'+'}'.repeat(32)+'gl_FragColor=vec4(1.);}',
+        'void main(){'+'if(true){'.repeat(256)+'discard;'+'}'.repeat(256)+'gl_FragColor=vec4(1.);}',
         'void main(){gl_FragColor=texture2D(vec4(1.),vec2(0.));}'];
     for (const source of bad)
     {
         gl.glShaderSource(shader, [source]);
         gl.glCompileShader(shader);
-        assert.equal(gl.glGetShaderiv(shader, GL.COMPILE_STATUS)[0], 0);
+        assert.equal(gl.glGetShaderiv(shader, GL.COMPILE_STATUS)[0], 0, source.slice(0, 80));
         gl.glLinkProgram(id);
         assert.equal(gl.glGetProgramiv(id, GL.LINK_STATUS)[0], 0);
         assert.equal(gl.glGetIntegerv(GL.CURRENT_PROGRAM)[0], id);
@@ -8099,7 +8152,7 @@ test('JS, direct and worker GL specialize shared SPIR-V entries and draw', async
     for (const { fake } of contexts.slice(1))
     {
         assert.equal(fake.count('draw'), 1);
-        assert.ok(fake.of('createShaderModule')[0].descriptor.code.split('@fragment')[1]
+        assert.ok(fake.of('createShaderModule')[0].descriptor.code
             .includes(`bitcast<f32>(${floats(.75)[0]}u)`));
     }
     upload([fs], spirvFixture('refuse_push'));
@@ -8862,8 +8915,8 @@ test('Win64 GLSL texture swizzles compile like JS and reach a textured worker dr
     assert.deepEqual([...new Float32Array(upload.bytes.buffer, upload.bytes.byteOffset, 16)],
         matrix);
     const code = fake.of('createShaderModule')[0].descriptor.code;
-    assert.match(code, /g\d+\.zw;/);
-    assert.match(code, /let (g\d+)=g\d+\.xy;\s*let g\d+=textureSample\(t0,s0,\1\)/);
+    assert.match(code, /vg_uv = vg_vertex\.zw;/);
+    assert.match(code, /textureSample\(glt0, gls0, fg_uv\.xy\)/);
 });
 
 test('JS and Rust workers preserve the mip chain when refreshing a textured quad', async t=>{
@@ -8930,10 +8983,11 @@ test('JS and Rust workers preserve the mip chain when refreshing a textured quad
     assert.deepEqual([...writes[2].bytes], [...worker.bytes.slice(9120, 9136)]);
     assert.equal(writes[1].destination.texture, writes[2].destination.texture);
     assert.ok(fake.calls.indexOf(fake.of('submit')[0]) < fake.calls.indexOf(writes[2]));
+    // The vertex stage's, the fragment stage's, and the clip control of the renderer's own.
     const upload = fake.of('writeBuffer').find(w=>w.size === 96);
     const params = new Float32Array(upload.bytes.buffer, upload.bytes.byteOffset, 24);
     assert.deepEqual(params.slice(0, 16), matrix);
-    assert.deepEqual([...params.slice(-4)], tint);
+    assert.deepEqual([...params.slice(16, 20)], tint);
 });
 
 test('JS and Rust workers fetch VBO colors and coordinates for glArrayElement', async t=>{
@@ -9905,8 +9959,8 @@ test('GLSL validates and draws using upper image units without shadowing lower b
     assert.notEqual(view(0, 1), view(1, 1));
     assert.equal(view(0, 3), view(1, 3));
     const code = fake.of('createShaderModule').map(call=>call.descriptor.code).join(' ');
-    assert.match(code, /textureSample\(t0,s0/);
-    assert.match(code, /textureSample\(t1,s1/);
+    assert.match(code, /textureSample\(glt0, gls0/);
+    assert.match(code, /textureSample\(glt1, gls1/);
     assert.match(code, /texture_cube/);
 });
 
@@ -10308,8 +10362,8 @@ test('sample channel maps specialize GLSL for the referenced high unit, not othe
         assert.equal(modules().length, 1);
         play(red(GL.ALPHA), draw, swap);
         assert.equal(modules().length, 2);
-        assert.match(modules()[1], /channels0\(textureSample\(t0,/);
-        assert.match(modules()[1], /vec4f\(c\.a,c\.g,c\.b,c\.a\)/);
+        assert.match(modules()[1],
+            /let (t\d): vec4<f32> = textureSample\(glt0, .*\s*.* = vec4<f32>\(\1\.a, \1\.g, \1\.b, \1\.a\);/);
         play(record('glActiveTexture', GL.TEXTURE0),
             record('glBindTexture', target, 2), red(GL.ONE), draw, swap,
             record('glActiveTexture', GL.TEXTURE0+12), red(GL.RED), draw, swap,
@@ -13460,10 +13514,12 @@ test('linked fragment colors reach compacted draw buffers and pipeline keys on d
             assert.equal(fake.count('draw'), 4);
             const fragments =
             fake.of('createShaderModule').map(e=>e.descriptor.code.split('@fragment')[1]);
-            assert.match(fragments[0], /col=vec4f\(g5,0\.,1\.\);return Colors\(col,g4\);/);
-            assert.match(fragments[1], /return Colors\(vec4f\(0\.\),g2\);/);
-            assert.match(fragments[2], /return g4;/);
-            assert.match(fragments[3], /col=g2;return Colors\(col,g4\);/);
+            const base = 'vec4f((fg_base),0.,1.)';
+            const pair = (/** @type {number} */ k)=>`(fg_pair[${k}])`;
+            assert.ok(fragments[0].includes(`col=${base};return Colors(col,${pair(1)});`));
+            assert.ok(fragments[1].includes(`return Colors(vec4f(0.),${pair(0)});`));
+            assert.ok(fragments[2].includes(`return ${pair(1)};`));
+            assert.ok(fragments[3].includes(`col=${pair(0)};return Colors(col,${pair(1)});`));
         }
     });
 
@@ -13495,7 +13551,9 @@ test('unused fragment outputs leave no color expression and fixed output ranges 
             record('glEnableVertexAttribArrayARB', 0),
             record('glDrawArrays', GL.TRIANGLES, 0, 3));
         const code = fake.of('createShaderModule')[0].descriptor.code;
-        assert.match(code, /col=vec4f\(0\.\);return col;/);
+        // JavaScript writes gl_FragColor there too, which nothing wrote: zeros.
+        assert.match(code, /fn fmain\(\) \{\s*\}/);
+        assert.match(code, /col=fgl_FragColor;return col;/);
     });
 
 test('pixel maps match JS sizes, typed conversion, bounds and pixel buffers', async t=>{
@@ -14097,6 +14155,34 @@ test('a depth texture is attached, sampled by its mode and held read-only by who
         }
     });
 
+test('a texture finer than eight bits is said to be kept in them, once, and no other', async t=>{
+    t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+    const said = [];
+    const [, direct, worker] = await libraries(t, undefined, [], { contextCount: 5,
+        divergence: (_, detail)=>said.push(detail) });
+    for (const { call } of [direct, worker])
+    {
+        for (const [fine, coarse] of [[0x881a, GL.RGBA8], [0x822e, GL.RGB], [0x8c43, 0x8229],
+            [0x8f97, GL.ALPHA]])
+        {
+            said.length = 0;
+            call('wglMakeCurrent', 0x900d, call('wglCreateContext', 0x900d));
+            const give = internal=>call('glTexImage2D', GL.TEXTURE_2D, 0, internal, 4, 4, 0,
+                GL.RGBA, GL.UNSIGNED_BYTE, 0);
+            call('glBindTexture', GL.TEXTURE_2D, 1);
+            give(coarse);
+            await call('glFinish');
+            assert.deepEqual(said, []);
+            give(fine);
+            give(fine);
+            await call('glFinish');
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.equal(said.length, 1, `0x${fine.toString(16)}: ${said}`);
+            assert.match(said[0], new RegExp(`internal format 0x${fine.toString(16)} `));
+        }
+    }
+});
+
 test('between frames an image is cut to its levels, and is whole again as more come', async t=>{
     // Direct GL tells its page of a frame.
     t.mock.method(globalThis, 'fetch', async()=>new Response(''));
@@ -14162,9 +14248,9 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.INVALID_ENUM);
         await call('glFinish');
         assert.deepEqual(said, []);
-        // A shader past what it compiles, which JavaScript answers for.
-        const source = 'void main(){ vec4 c = vec4(0.0);'
-            + ' for (int i = 0; i < 3; i++) c += vec4(0.1); gl_FragColor = c; }\0';
+        // A texture it does not draw with, which JavaScript does.
+        const source = '#version 130\nuniform samplerCubeShadow sky;'
+            + 'void main(){ gl_FragColor = vec4(texture(sky, vec4(0.5))); }\0';
         bytes.set(new TextEncoder().encode(source), text);
         bytes.set([text & 255, text >> 8, 0, 0], out);
         const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
@@ -14174,10 +14260,11 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         call('glAttachShader', program, shader);
         call('glLinkProgram', program);
         call('glUseProgram', program);
+        call('glDrawArrays', GL.TRIANGLES, 0, 3);
         assert.equal(call('glGetError'), GL.NO_ERROR);
         await call('glFinish');
         assert.equal(said.length, 1, said.join('\n'));
-        assert.match(said[0], /refused what is right.*0x502; the GLSL refused last: .*GLSL/s);
+        assert.match(said[0], /a draw with a program of GLSL: 'sky' is a samplerCubeShadow/);
     });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{
@@ -14227,6 +14314,140 @@ test('direct and worker GL read an attached mip slice and clear selected or all 
     }
 });
 
+test('a rectangle is a texture of one level of its own target, in JS, direct and worker GL',
+    async t=>{
+        t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+        const answers = [];
+        for (const { call, bytes, fake } of await libraries(t))
+        {
+            const [rectangle, flat, from, to] = [0x84f5, GL.TEXTURE_2D, 0x2000, 0x3000];
+            const said = [];
+            const say = (...what)=>said.push([...what, call('glGetError')]);
+            const word = (name, ...args)=>{
+                call(name, ...args, 512);
+                return new Int32Array(bytes.buffer, bytes.byteOffset + 512, 1)[0];
+            };
+            bytes.set([3, 0, 0, 0], from);
+            call('glBindTexture', rectangle, 5);
+            call('glBindTexture', flat, 6);
+            say('bound', word('glGetIntegerv', 0x84f6), word('glGetIntegerv', 0x8069));
+            call('glBindTexture', flat, 5);
+            say('bound to another target');
+            for (const key of [GL.TEXTURE_MIN_FILTER, GL.TEXTURE_MAG_FILTER, GL.TEXTURE_WRAP_S])
+            {
+                say(key, word('glGetTexParameteriv', rectangle, key));
+            }
+            for (const [key, value] of [[GL.TEXTURE_MIN_FILTER, GL.LINEAR_MIPMAP_LINEAR],
+                [GL.TEXTURE_WRAP_T, GL.REPEAT], [GL.TEXTURE_MIN_FILTER, GL.NEAREST],
+                [0x813c, 1], [0x813c, 0]])
+            {
+                call('glTexParameteri', rectangle, key, value);
+                say('set', key, value);
+            }
+            bytes.fill(7, from, from + 7 * 5 * 4);
+            const give = (level, side)=>call('glTexImage2D', rectangle, level, GL.RGBA, side, 5,
+                0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            give(0, 7);
+            say('given');
+            give(1, 3);
+            say('a second level');
+            bytes.fill(9, from, from + 2 * 2 * 4);
+            call('glTexSubImage2D', rectangle, 0, 1, 1, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            say('in part');
+            say('size', word('glGetTexLevelParameteriv', rectangle, 0, 0x1000),
+                word('glGetTexLevelParameteriv', rectangle, 0, 0x1001),
+                word('glGetTexLevelParameteriv', flat, 0, 0x1000));
+            call('glGenFramebuffers', 1, 0x40);
+            call('glBindFramebuffer', GL.FRAMEBUFFER, 1);
+            call('glFramebufferTexture2D', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, flat, 5, 0);
+            say('attached as another');
+            call('glFramebufferTexture2D', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, rectangle, 5, 0);
+            say('attached', call('glCheckFramebufferStatus', GL.FRAMEBUFFER));
+            call('glBindFramebuffer', GL.FRAMEBUFFER, 0);
+            if (!fake || fake.of('writeTexture').length)
+            {
+                await call('glGetTexImage', rectangle, 0, GL.RGBA, GL.UNSIGNED_BYTE, to);
+                say('held', ...bytes.subarray(to + 28, to + 40));
+            }
+            answers.push(said);
+            fake && assert.deepEqual(fake.errors, []);
+            // And one level of it on the device.
+            fake && assert.equal(fake.of('createTexture').find(({ descriptor })=>
+                descriptor.size[0] === 7).descriptor.mipLevelCount, 1);
+        }
+        assert.deepEqual(answers[1], answers[0], 'direct');
+        assert.deepEqual(answers[2], answers[0], 'worker');
+    });
+
+for (const [what, target, deep] of [['a volume', GL.TEXTURE_3D, true],
+    ['a line', GL.TEXTURE_1D, false]])
+{
+    test(`${what}'s levels are one storage once a draw samples them, and hold what each was given`,
+        async t=>{
+            t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+            const contexts = [];
+            const [, { call, bytes, fake }] = await libraries(t, undefined, [], {
+                onContext(gl){ contexts.push(gl); } });
+            const [from, to] = [0x2000, 0x8000];
+            const texels = side=>(deep ? side ** 3 : side) * 4;
+            const sides = side=>(deep ? [side, side, side] : [side]);
+            const give = (level, side, value)=>{
+                bytes.fill(value, from, from + texels(side));
+                call(deep ? 'glTexImage3D' : 'glTexImage1D', target, level, GL.RGBA8,
+                    ...sides(side),
+                    0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            };
+            const levels = async()=>{
+                const held = [];
+                for (const [level, side] of [8, 4, 2, 1].entries())
+                {
+                    await call('glGetTexImage', target, level, GL.RGBA, GL.UNSIGNED_BYTE, to);
+                    held.push([...new Set(bytes.subarray(to, to + texels(side)))]);
+                }
+                return held;
+            };
+            const whole = ()=>contexts[1].wholeTexture(target);
+            const made = ()=>fake.of('createTexture').filter(({ descriptor })=>
+                descriptor.mipLevelCount === 4 && descriptor.size[0] === 8);
+            call('glBindTexture', target, 7);
+            give(0, 8, 1);
+            give(1, 4, 2);
+            // Without mips the one level is enough, and with them the chain is not whole yet.
+            call('glTexParameteri', target, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            const alone = whole();
+            assert.notEqual(alone, 0xffffffff);
+            call('glTexParameteri', target, GL.TEXTURE_MIN_FILTER, GL.LINEAR_MIPMAP_LINEAR);
+            assert.equal(whole(), 0xffffffff);
+            give(2, 2, 3);
+            give(3, 1, 4);
+            const first = whole();
+            assert.notEqual(first, alone);
+            assert.equal(whole(), first, 'once');
+            assert.equal(made().length, 1);
+            assert.deepEqual(await levels(), [[1], [2], [3], [4]]);
+            // Written in part it stays; one given anew, they are gathered again.
+            bytes.fill(9, from, from + texels(2));
+            call(deep ? 'glTexSubImage3D' : 'glTexSubImage1D', target, 2, ...sides(2).map(()=>0),
+                ...sides(2), GL.RGBA, GL.UNSIGNED_BYTE, from);
+            assert.equal(whole(), first);
+            give(1, 4, 5);
+            assert.deepEqual(await levels(), [[1], [5], [9], [4]]);
+            assert.notEqual(whole(), first);
+            assert.deepEqual(await levels(), [[1], [5], [9], [4]]);
+            // From the second on, the first may be of any size.
+            give(0, 7, 6);
+            assert.equal(whole(), 0xffffffff);
+            call('glTexParameteri', target, 0x813c, 1);
+            assert.notEqual(whole(), 0xffffffff);
+            bytes.set([7, 0, 0, 0], from);
+            call('glDeleteTextures', 1, from);
+            call('glFinish');
+            assert.ok(made().length >= 2 && made().every(({ texture })=>texture.destroyed));
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(fake.errors, []);
+        });
+}
+
 test('JS, direct and worker GL clip window copies into distinct volume slices', async t=>{
     for (const { call, fake, bytes } of await libraries(t))
     {
@@ -14261,9 +14482,11 @@ test('JS, direct and worker GL clip window copies into distinct volume slices', 
             .filter(c=>c.loadOp === 'load');
         assert.deepEqual(colors.map(c=>c.depthSlice), [1, 3, undefined]);
         assert.equal(colors[0].view.viewDescriptor.dimension, '3d');
-        assert.deepEqual(colors[0].view.texture.descriptor.size, [4, 4, 4]);
+        // The second level of eight a side: the levels of a storage made at once are one texture.
+        assert.deepEqual(colors[0].view.texture.descriptor.size, [8, 8, 8]);
+        assert.equal(colors[0].view.viewDescriptor.baseMipLevel, 1);
         assert.equal(colors[2].view.viewDescriptor.baseArrayLayer, 9);
-        assert.equal(colors[2].view.viewDescriptor.baseMipLevel, 0);
+        assert.equal(colors[2].view.viewDescriptor.baseMipLevel, 1);
         assert.deepEqual(fake.of('setScissorRect').map(c=>c.rect),
             [[2, 2, 2, 2], [2, 2, 2, 2], [0, 1, 1, 1]]);
         assert.deepEqual(fake.errors, []);
@@ -15765,9 +15988,9 @@ test('glDrawBuffers routes gl_FragData by GL slot on JS, direct and worker', asy
         else
         {
             assert.equal(fake.count('draw'), 3);
-            assert.match(fragments[0], /col=g2;return Colors\(col,g4\);/);
-            assert.match(fragments[1], /return Colors\(vec4f\(0\.\),g4\);/);
-            assert.match(fragments[2], /return g4;/);
+            assert.match(fragments[0], /col=fgl_FragData\[0\];return Colors\(col,fgl_FragData\[1\]\);/);
+            assert.match(fragments[1], /return Colors\(fgl_FragData\[2\],fgl_FragData\[3\]\);/);
+            assert.match(fragments[2], /return fgl_FragData\[3\];/);
         }
     }
 });
@@ -16746,8 +16969,8 @@ test('glGetProgramStageiv reflects linked subroutines on direct and worker paths
         assert.equal(ask('glGetError'), GL.NO_ERROR);
         assert.deepEqual(fake.errors, []);
         assert.equal(fake.count('draw'), 1);
-        const fragment = fake.of('createShaderModule')[0].descriptor.code.split('@fragment')[1];
-        assert.match(fragment, /let g[0-9]+=g[0-9]+\*g[0-9]+/);
+        const { code } = fake.of('createShaderModule')[0].descriptor;
+        assert.match(code, /fg_c = \(.*ff?\d+_\w+\(.*\) \* .*ff?\d+_halfValue\(\)\);/);
     }
     assert.deepEqual(keys.map(k=>played.glGetProgramStageiv(p, f, k)[0]), expected);
     compile(source.replace('subroutine uniform Shade shade',
@@ -17193,12 +17416,13 @@ test('glUniformSubroutinesuiv selects functions for mat2x3 draws on direct and w
             }
             assert.deepEqual(fake.errors, []);
             assert.equal(fake.count('draw'), 4);
-            const fragments =
-            fake.of('createShaderModule').map(e=>e.descriptor.code.split('@fragment')[1]);
-            assert.equal(fragments.length, 2);
-            assert.doesNotMatch(fragments[0], /\.zyx/);
-            assert.match(fragments[1], /\.zyx/);
-            assert.match(fragments[1], /mat2x3f/);
+            // What each calls of its two functions, both of which it has.
+            const codes = fake.of('createShaderModule').map(e=>e.descriptor.code);
+            const called = codes.map(code=>/fn fmain\(\) \{[^}]*/.exec(code)?.[0] ?? '');
+            assert.equal(called.length, 2);
+            assert.match(called[0], /ff\d+_plain\(/);
+            assert.match(called[1], /ff\d+_reverseColor\(/);
+            assert.match(codes[1], /u_skew: mat2x3f/);
         }
         assert.deepEqual(played.glGetUniformSubroutineuiv(f, 1), [5]);
         call('glUseProgram', p);
@@ -17351,7 +17575,7 @@ async t=>{
         assert.equal(ask('glGetError'), GL.NO_ERROR);
         assert.deepEqual(fake.errors, []);
         assert.equal(fake.count('draw'), 1);
-        assert.match(fake.of('createShaderModule')[0].descriptor.code, /bitcast<u32>/);
+        assert.match(fake.of('createShaderModule')[0].descriptor.code, /u_key: vec4u/);
         const words = fake.of('writeBuffer').flatMap(({ bytes: dataHere })=>
             [...new Uint32Array(dataHere.buffer, dataHere.byteOffset, dataHere.byteLength/4)]);
         for (const word of [...floats(0.625, -0.375),
@@ -17441,10 +17665,10 @@ test('shader storage block rebinding changes indirect draw inputs without recomp
             }
             assert.equal(call('glGetError'), GL.NO_ERROR);
             assert.equal(fake.count('draw'), colors.length+1);
-            const code = fake.of('createShaderModule')[0].descriptor.code.split('@fragment')[1];
-            const slot = Number(/let g1=u\[(\d+)\];/.exec(code)[1]);
+            const { code } = fake.of('createShaderModule')[0].descriptor;
+            assert.match(code, /struct Draw\{s0:array<vec4u,2>,/);
             const upload = fake.of('writeBuffer').at(-1).bytes;
-            colors.push([...new Float32Array(upload.buffer, upload.byteOffset+16*slot, 4)]);
+            colors.push([...new Float32Array(upload.buffer, upload.byteOffset+16, 4)]);
         }
         assert.deepEqual(fake.errors, []);
         assert.equal(fake.count('createShaderModule'), 1);

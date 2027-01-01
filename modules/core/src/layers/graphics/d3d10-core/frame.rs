@@ -70,6 +70,8 @@ struct Open {
     slots: usize,
     /// The view, and not what it is of: two may differ in what they keep read only.
     depth: Number,
+    /// The set its draws may count in.
+    counts: Number,
 }
 
 /// What the pass has been told, which is not told again.
@@ -121,6 +123,8 @@ pub struct Frame {
     marks: Vec<Mark>,
     open: Option<Open>,
     told: Told,
+    /// Copies out of what the pass draws into, made as it ends.
+    owed: Vec<(Place, Place, Size)>,
     clears: Vec<Clear>,
     pages: Vec<Page>,
     page: usize,
@@ -179,6 +183,17 @@ impl Frame {
         }
         self.zeros.0
     }
+    /// A few words a shader reads, which never change.
+    pub fn told(&mut self, words: &[u32]) -> Number {
+        // Words are bytes one after another.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4)
+        };
+        let number = self.numbers.make(Kind::Buffer,
+            &Words::buffer(bytes.len() as u32, UNIFORM | COPY_DST));
+        write_buffer(number, 0, bytes);
+        number
+    }
     /// A buffer no draw to come names.
     pub fn rest(&mut self, number: Number, room: u32) {
         self.spares.push(Spare { room, number, frame: self.number });
@@ -189,9 +204,41 @@ impl Frame {
     }
 
     /// One buffer's bytes into another, after what was drawn.
-    pub fn copy(&mut self, from: Number, to: Number, bytes: u32) {
+    pub fn copy_part(&mut self, from: (Number, u32), to: (Number, u32), bytes: u32) {
         self.close();
-        self.commands.copy_buffer((from, 0), (to, 0), bytes);
+        self.commands.copy_buffer(from, to, bytes);
+    }
+    /// A part of a texture into another's, after what was drawn.
+    pub fn copy_image(&mut self, from: &Place, to: &Place, size: Size) {
+        self.close();
+        self.commands.image_to_image(from, to, size);
+    }
+    /// The same of texels a GPU does not copy as each other: as bytes, by way of a buffer.
+    /// `line`: the bytes of a row, and how many rows; `sizes`: what they are on either side.
+    pub fn copy_bytes(&mut self, from: &Place, to: &Place, line: (u32, u32), sizes: [Size; 2]) {
+        self.close();
+        let bytes = line.0.next_multiple_of(ALIGNED as u32);
+        let rows = Rows { offset: 0, bytes, rows: line.1 };
+        let room = (bytes * line.1 * sizes[0][2]).next_power_of_two();
+        let buffer = self.buffer(room);
+        self.commands.image_to_buffer(from, buffer, &rows, sizes[0]);
+        self.commands.buffer_to_image(buffer, &rows, to, sizes[1]);
+        self.rest(buffer, room);
+    }
+    /// A part of what the pass open draws into, copied as it ends.
+    pub fn owe(&mut self, copies: &[Option<(Place, Place, Size)>]) {
+        if !self.owes(copies) {
+            self.owed.extend(copies.iter().flatten());
+        }
+    }
+    /// Whether those owed are these: the pass that owes them is open.
+    pub fn owes(&self, copies: &[Option<(Place, Place, Size)>]) -> bool {
+        self.open.is_some() && copies.iter().flatten().eq(&self.owed)
+    }
+    /// The counts of a set into a buffer.
+    pub fn resolve_counts(&mut self, set: Number, count: u32, to: (Number, u32)) {
+        self.close();
+        self.commands.resolve_counts(set, 0, count, to);
     }
     /// Bytes into a buffer, after what was drawn. Whole words of them, at a whole word.
     pub fn write_after(&mut self, to: Number, offset: u32, bytes: &[u8]) {
@@ -202,6 +249,30 @@ impl Frame {
         let at = self.staged.len() as u32;
         self.staged.extend_from_slice(bytes);
         self.commands.copy_buffer((self.staging.0, at), (to, offset), bytes.len() as u32);
+    }
+
+    /// Texels into a part of a texture, after what was drawn: rows a pitch apart.
+    pub fn write_texels_after(&mut self, to: &Place, size: Size, block: (u32, u32), rows: &Rows,
+        texels: &[u8])
+    {
+        self.close();
+        if self.staging.0 == NONE {
+            self.staging.0 = self.numbers.take();
+        }
+        let (bytes, edge) = block;
+        let row = (size[0] / edge * bytes) as usize;
+        let lines = (size[1] / edge) as usize;
+        // A copy's rows are so far apart, and begin where a block may.
+        let apart = row.next_multiple_of(ALIGNED);
+        self.staged.resize(self.staged.len().next_multiple_of(16), 0);
+        let offset = self.staged.len() as u32;
+        for line in 0..lines {
+            let at = self.staged.len();
+            self.staged.extend_from_slice(&texels[line * rows.bytes as usize..][..row]);
+            self.staged.resize(at + apart, 0);
+        }
+        let rows = Rows { offset, bytes: apart as u32, rows: lines as u32 };
+        self.commands.buffer_to_image(self.staging.0, &rows, to, size);
     }
 
     // Its passes.
@@ -239,6 +310,10 @@ impl Frame {
         self.clears.iter().position(|one| one.target.key() == key)
     }
 
+    /// Whether a clear waits on a texture.
+    pub fn clears(&self, texture: u32) -> bool {
+        self.clears.iter().any(|one| one.target.of.texture == texture)
+    }
     /// A clear that waits on a texture about to be read is made first, in a pass of its own.
     pub fn settle(&mut self, texture: u32, said: &mut Said) {
         let of = |one: &Clear| one.target.of.texture == texture;
@@ -246,9 +321,9 @@ impl Frame {
             let (target, colour) = (clear.target, clear.colour.is_some());
             self.close();
             if colour {
-                self.pass(&[Some(target)], None, said);
+                self.pass(&[Some(target)], None, NONE, said);
             } else {
-                self.pass(&[], Some(&target), said);
+                self.pass(&[], Some(&target), NONE, said);
             }
             self.close();
         }
@@ -258,11 +333,17 @@ impl Frame {
         if self.open.take().is_some() {
             self.commands.end();
         }
+        for (from, to, size) in self.owed.drain(..) {
+            self.commands.image_to_image(&from, &to, size);
+        }
     }
 
     /// The pass over these targets: the one open where it is the same, or another, which makes the
     /// clears that wait on them as it begins.
-    pub fn pass(&mut self, colours: &[Option<Target>], depth: Option<&Target>, said: &mut Said) {
+    /// `counts`: the set its draws count in, or none where they do not.
+    pub fn pass(&mut self, colours: &[Option<Target>], depth: Option<&Target>, counts: Number,
+        said: &mut Said)
+    {
         let mut keys = [None; 8];
         for (key, one) in keys.iter_mut().zip(colours) {
             *key = one.as_ref().map(Target::key);
@@ -270,6 +351,7 @@ impl Frame {
         let over = depth.map_or(NONE, |one| one.image);
         if self.open.as_ref().is_some_and(|open| {
             open.slots == colours.len() && open.depth == over && open.colours == keys
+                && (counts == NONE || open.counts == counts)
         }) {
             return;
         }
@@ -280,7 +362,7 @@ impl Frame {
                 .map(|one| one.target);
             if let Some(target) = first {
                 self.close();
-                self.pass(&[], Some(&target), said);
+                self.pass(&[], Some(&target), NONE, said);
             }
         }
         self.close();
@@ -298,12 +380,14 @@ impl Frame {
                 begin: if clear.is_some() { Begin::Clear } else { Begin::Load },
                 keep: Keep::Store,
                 clear: clear.map_or([0.0; 4], |one| one.1),
+                slice: target.slice,
             });
         }
         let image = depth.map(|target| self.depth_image(target, said));
-        self.commands.pass(&images[..colours.len()], image.as_ref(), NONE);
+        self.commands.pass(&images[..colours.len()], image.as_ref(), counts);
         self.told.clear();
-        self.open = Some(Open { colours: keys, slots: colours.len(), depth: over });
+        self.open = Some(Open { colours: keys, slots: colours.len(), depth: over,
+            counts });
     }
 
     fn depth_image(&mut self, target: &Target, said: &mut Said) -> DepthImage {
@@ -396,7 +480,7 @@ impl Frame {
         while let Some(clear) = self.clears.iter().find(|one| one.colour.is_some()) {
             let target = clear.target;
             self.close();
-            self.pass(&[Some(target)], None, said);
+            self.pass(&[Some(target)], None, NONE, said);
         }
         self.close();
     }
@@ -440,6 +524,7 @@ impl Frame {
             make_object(Kind::Buffer, number,
                 &Words::buffer(self.staging.1, COPY_SRC | COPY_DST));
         }
+        self.staged.resize(self.staged.len().next_multiple_of(4), 0);
         write_buffer(number, 0, &self.staged);
         self.staged.clear();
     }
@@ -447,5 +532,5 @@ impl Frame {
 
 /// What every buffer but a constant one may be: a draw reads a stream as storage too.
 pub fn any_usage() -> u32 {
-    VERTEX | INDEX | STORAGE | COPY_SRC | COPY_DST
+    VERTEX | INDEX | UNIFORM | STORAGE | COPY_SRC | COPY_DST
 }

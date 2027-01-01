@@ -599,8 +599,10 @@ flowchart TB
   `IMMEDIATE` (windowed Direct3D 8 only under `COPY_VSYNC`) the calling thread stops until the next
   blank of the guest's raster, or as many blanks on as the interval says, at the rate of the mode
   the device asked for when the display lists it and 60 Hz otherwise; how often the page shows a
-  frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
-  `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown.
+  frame does not pace the program. Of several frames between two refreshes of the page's display
+  the newest goes onto the canvas, at the refresh (decision A30). OpenGL's `SwapBuffers` waits the
+  same way, as many blanks on as `wglSwapIntervalEXT` set (one unless set, none for zero), once
+  three frames wait to be shown.
   A frame the graphics thread holds is counted for its blank as any other, and its call answers
   at the later of the two. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion
@@ -627,7 +629,9 @@ flowchart TB
   (`webgpu/internal/fixedfunction.js`). OpenGL's GLSL 1.10 to 4.60 is compiled on the engine thread
   (`graphics/opengl/glsl-*.js`: preprocessor, parser, checker, linker) and written as WGSL where it
   is drawn (`glsl-wgsl.js`), with GL's built-in state packed into the program's uniform block; ARB
-  assembly programs go through `arb-wgsl.js`.
+  assembly programs go through `arb-wgsl.js`. The renderer in Rust has a compiler of its own for
+  the same versions ([`opengl-core/shader-language`](../../modules/core/src/layers/graphics/opengl-core/shader-language/README.md)),
+  which answers and writes the same text.
 - **Textures** of up to eight bits a channel go to the GPU as `bgra8unorm`, those of sixteen and
   thirty-two bits a channel as half floats (`rgba16float`, `rg16float`, `r16float`), the formats
   every WebGPU device filters and blends; DXT-compressed ones stay compressed
@@ -700,7 +704,10 @@ flowchart TB
   none can be, the page gives the canvas itself and the report says why. A frame that does not
   reach the canvas is a loss, each reason said once.
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
-  engine thread and a warning goes to the console. What the device still
+  engine thread and a warning goes to the console. OpenGL is played there by the graphics thread's
+  own player, each call as it is made
+  ([`remote/here.js`](../../modules/core/src/layers/graphics/remote/here.js)); a 64-bit program whose
+  image lies past 4 GiB keeps to the JavaScript renderer. What the device still
   owes when it is lost (a pipeline, a shader's messages, a buffer mapped) is refused there and then,
   so nothing waits for it for ever, and an answer owed for over five seconds is said once
   (`webgpu/internal/device-answers.js`). A lost WebGPU device is not recovered for the

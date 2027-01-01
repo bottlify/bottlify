@@ -1830,6 +1830,18 @@
    ]
   },
   {
+   "path": "tools/gates/gl-language-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL in Rust draw GLSL as the JavaScript does, pixel by pixel?",
+   "command": "npm run cdp:language",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-language-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gl-depth-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -2826,6 +2838,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-rust-atomics.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No module in Rust lost its atomic operations as it was built: the compiler makes plain ones of them where it is not told of the feature, and what another thread added meanwhile is gone",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-rust-atomics.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-wasm-places.mjs",
    "category": "checks",
    "kind": "check",
@@ -3302,6 +3325,15 @@
    "tests": [
     "tools/lib/wasm-code.test.js"
    ]
+  },
+  {
+   "path": "tools/lib/wasm-atomics.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Whether a wasm module's code has atomic operations, whether a source in Rust asks for them, and what sources a root of Rust is made of",
+   "command": "",
+   "tests": []
   },
   {
    "path": "tools/lib/rust-wasm.mjs",
@@ -4040,6 +4072,15 @@
    "kind": "fixture",
    "browser": false,
    "question": "Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/guest-heap-world.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Run the guest's heap routines of either width on cork's test machine over the memory the host's half has, each call saying whether it was handed over (`guest-heap.test.js`, `long-blocks.test.js`)",
    "command": "",
    "tests": []
   },
