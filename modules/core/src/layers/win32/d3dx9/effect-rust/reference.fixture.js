@@ -4,9 +4,7 @@
  * See LICENSE for details
  */
 
-import '../../../../../scripts/guest-code/loaded.mjs';
 import assert from 'node:assert/strict';
-import { processAt } from '../../../graphics/seam/wide.fixture.js';
 import { freshSpace } from '../../../cache/testing.fixture.js';
 import { guestOf, oleEnv } from '../../ole32/wide-ole.fixture.js';
 import { IID_ID3DXEFFECT } from '../effect.js';
@@ -23,8 +21,12 @@ const high = x=>Math.floor(x / HIGH);
 /** @typedef {{ name: string, invoke: (self: unknown, args: number[]) =>
  *     number | Promise<number> }} Method */
 
-/** @param {4 | 8} width */
-export function reference(width){
+/**
+ * @param {4 | 8} width
+ * @param {(width: 4 | 8, base: number) => any} processAt  graphics' (`seam/wide.fixture.js`), a
+ *     layer of its own: the test's to bring
+ */
+export function reference(width, processAt){
     const process = processAt(width, width === 8 ? HIGH + 0x20000000 : 0x90000000);
     const guest = guestOf(process);
     const { ole } = oleEnv(process);
