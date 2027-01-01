@@ -421,6 +421,9 @@ const HELD_ELSEWHERE = Object.freeze({
     // A thread's own block, and the place in it of what the last call left.
     'layers/win32/msvcrt/inguest-words.js': 'a thread\'s words laid out: '
         + 'msvcrt/inguest-words.test.js',
+    // A stream's FILE, its row and its window.
+    'layers/win32/msvcrt/inguest-streams.js': 'a stream and its row laid out: '
+        + 'msvcrt/inguest-streams.test.js',
     // user32's words, read through a table its binding places (USER_WORDS).
     'layers/win32/user32/inguest.js': 'the words laid out: user32/inguest.test.js',
     'layers/win32/d3dx9/inguest-matrix.js': 'matrices without NaN: d3dx9/inguest-matrix.test.js',

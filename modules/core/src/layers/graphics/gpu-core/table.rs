@@ -22,6 +22,9 @@ extern "C" {
     fn write(buffer: Number, offset: u32, at: *const u8, bytes: u32);
     fn write_image(at: *const u32, texels: *const u8, bytes: u32);
     fn run(at: *const u32, words: u32);
+    fn compile(kind: u32, number: Number, at: *const u32);
+    fn show(image: Number);
+    fn read(buffer: Number, offset: u32, at: *mut u8, bytes: u32);
 }
 
 /// Names both sides know by their place here. Zero is none, where there can be none.
@@ -38,6 +41,11 @@ macro_rules! names {
                 pub fn named(text: &str) -> Option<Self> {
                     const ALL: &[$list] = &[$($list::$name),*];
                     Self::NAMES.iter().position(|one| *one == text).map(|at| ALL[at])
+                }
+                /// By its place.
+                pub fn at(place: u32) -> Option<Self> {
+                    const ALL: &[$list] = &[$($list::$name),*];
+                    ALL.get(place as usize).copied()
                 }
             }
         )*
@@ -259,6 +267,40 @@ pub struct Pipeline<'a> {
     pub alpha_to_coverage: bool,
 }
 
+pub struct Texture<'a> {
+    pub format: Format,
+    pub volume: bool,
+    /// Its sides, and its layers or its depth.
+    pub size: Size,
+    pub levels: u32,
+    pub samples: u32,
+    /// By WebGPU's bits.
+    pub usage: u32,
+    /// The formats it is seen as beside its own.
+    pub views: &'a [Format],
+}
+pub struct View {
+    pub texture: Number,
+    /// None is the texture's own.
+    pub format: Format,
+    pub shape: ViewDimension,
+    /// The first, and how many.
+    pub levels: (u32, u32),
+    pub layers: (u32, u32),
+    pub aspect: Aspect,
+}
+pub struct Sampler {
+    pub address: [Address; 3],
+    pub magnify: Filter,
+    pub minify: Filter,
+    /// Between two levels.
+    pub between: Filter,
+    pub least: f32,
+    pub most: f32,
+    pub compare: Compare,
+    pub anisotropy: u32,
+}
+
 impl Words {
     pub fn layout(entries: &[LayoutEntry]) -> Self {
         let mut words = Self::default();
@@ -328,6 +370,25 @@ impl Words {
     pub fn buffer(bytes: u32, usage: u32) -> Self {
         Self([bytes, usage].into())
     }
+    pub fn texture(of: &Texture) -> Self {
+        let mut words = Self::default();
+        words.words(&[of.format as u32, if of.volume { 3 } else { 2 }]).words(&of.size)
+            .words(&[of.levels, of.samples, of.usage]).list(of.views, |words, &format| {
+                words.word(format as u32);
+            });
+        words
+    }
+    pub fn view(of: &View) -> Self {
+        Self([of.texture, of.format as u32, of.shape as u32, of.levels.0, of.levels.1,
+            of.layers.0, of.layers.1, of.aspect as u32].into())
+    }
+    pub fn sampler(of: &Sampler) -> Self {
+        let mut words = Self::default();
+        words.words(&of.address.map(|one| one as u32)).words(&[of.magnify as u32,
+            of.minify as u32, of.between as u32]).floats(&[of.least, of.most])
+            .words(&[of.compare as u32, of.anisotropy]);
+        words
+    }
     pub fn shader(text: &str) -> Self {
         let mut words = Self::default();
         words.text(text);
@@ -338,6 +399,23 @@ impl Words {
 /// Makes an object of a description. What it names must have been made.
 pub fn make_object(kind: Kind, number: Number, words: &Words) {
     unsafe { make(kind as u32, number, words.0.as_ptr()) };
+}
+/// A pipeline made aside: the core's `done(kind, number, whether)` is called as it can be named, or
+/// as it never can. Until then nothing names it and it is not let go of.
+pub fn compile_pipeline(number: Number, words: &Words) {
+    unsafe { compile(Kind::Pipeline as u32, number, words.0.as_ptr()) };
+}
+/// A picture, as the runs before left it, put where it is seen.
+pub fn show_image(image: Number) {
+    unsafe { show(image) };
+}
+/// Bytes of a buffer that is mapped for reading, after every run before; `done` is called of the
+/// buffer as they lie there.
+///
+/// # Safety
+/// `to` has room for them, and lies still until then.
+pub unsafe fn read_buffer(buffer: Number, offset: u32, to: *mut u8, bytes: u32) {
+    read(buffer, offset, to, bytes);
 }
 /// Lets go of one: no command to come names it.
 pub fn drop_object(kind: Kind, number: Number) {

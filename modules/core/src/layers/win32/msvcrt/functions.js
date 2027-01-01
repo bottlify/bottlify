@@ -51,6 +51,7 @@ import * as inGuestRtti from './inguest-rtti.js';
 import { COMPILED as RTTI_CODE } from './inguest-rtti.calls.js';
 import { createMathFunctions } from './math.js';
 import { createStartupFunctions } from './startup.js';
+import { createStreamRows } from './stream-rows.js';
 import { createStdioFunctions, standardRecords, STREAM_TEXT } from './stdio.js';
 import {
     createTextForms, FORMS_2013, LATER_TEXT_FORMS, TEXT_FORMS,
@@ -147,6 +148,11 @@ const MAX_STDIO = 2048;
  *           kernel32's handle table, as far as files go: what `_get_osfhandle`
  *           hands out and `_open_osfhandle` takes. Absent, the two stay
  *           unexported.
+ * @property {(address: number, expected: number, value: number) => number} [compareExchange]
+ * @property {() => import('../kernel32/file-rows.js').Changes | null} [changes]  The volume's
+ *           change words in the process's memory: with them the guest reads streams by itself.
+ * @property {(rows: import('./stream-rows.js').StreamRows | undefined) => void} [streamsGiven]
+ * @property {import('./calls-handed.js').CallsHanded} [handed]
  * @property {() => string[]} [drives]      Letters the filesystem has mounted.
  * @property {() => number} [iob]           Where the runtime's `_iob` was placed, once it has been.
  * @property {number} [pointerSize]     8 in a 64-bit process, whose argv, FILE and
@@ -684,8 +690,13 @@ export function createMsvcrtFunctions(host){
     // The volume with `_pipe`'s pipes in it, which the descriptors and
     // streams on one read and write as they do a file.
     const files = host.files ? withPipes(host.files) : null;
+    const rows = files && host.allocate && host.compareExchange && host.changes
+        ? createStreamRows({ guest: host.guest, allocate: host.allocate, files,
+            compareExchange: host.compareExchange, changes: host.changes }) : undefined;
+    host.streamsGiven?.(rows);
     const descriptors = files
         ? createDescriptors({
+            rows,
             files, write: host.write, errno, fmode: ()=>globals.get('fmode'),
             handles: host.handles,
             guest: host.guest,
@@ -714,6 +725,8 @@ export function createMsvcrtFunctions(host){
             errnoValue: words.errno,
             printStyle,
             descriptors: descriptors ?? undefined,
+            rows,
+            handed: host.handed?.note,
             varargs: varargsAt,
             setRegisters: host.setRegisters,
         })

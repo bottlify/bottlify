@@ -12,9 +12,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { MODULES, SOURCES, sourceDigest } from '../../../../scripts/build-d3d10-core.mjs';
 
-/** What each imports: the core nothing yet, the probe the table and nothing else. */
+/** What each imports: the shaders nothing, the drawing the table and a word to say, the probe the table. */
+const TABLE = ['compile', 'drop', 'make', 'read', 'run', 'show', 'write'].map(one=>`gpu.${one}`);
 const IMPORTS = { d3d10: [],
-    probe: ['gpu.drop', 'gpu.make', 'gpu.run', 'gpu.write'] };
+    drawing: [...TABLE.filter(one=>one !== 'gpu.read'), 'host.say'],
+    probe: TABLE };
 
 for (const [name, built] of Object.entries(MODULES))
 {

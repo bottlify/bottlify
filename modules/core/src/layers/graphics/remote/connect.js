@@ -700,6 +700,8 @@ export function connectGraphicsWorker(options){
      * @type {Map<ReturnType<typeof createSender>, Promise<void>>}
      */
     const ending = new Map();
+    /** Ends the reading of each root's answers by turns. @type {WeakMap<object, () => void>} */
+    const unheard = new WeakMap();
     /** The rooms of the roots' walks.
      * @type {Map<object, ReturnType<typeof import('./ring-walk.js').walkRooms>>} */
     const walked = new Map();
@@ -714,8 +716,6 @@ export function connectGraphicsWorker(options){
         // cold: once a root, as it ends.
         walked.delete(sender);
     };
-    /** Ends the reading of each root's answers by turns. @type {WeakMap<object, () => void>} */
-    const unheard = new WeakMap();
     /** @param {ReturnType<typeof createSender>} sender */
     const end = async sender=>{
         // Not inside the call that let it go, whose record is not written yet.
@@ -931,6 +931,10 @@ export function connectGraphicsWorker(options){
                 lentTo.add(sender);
             }
             senders.push(sender);
+            if (arrivals)
+            {
+                unheard.set(sender, arrivals.reads(sender.listen));
+            }
             // Where the walk of a Direct3D 8 or 9 ring works, for as long as the root records.
             const rooms = lending && (api === 'd3d8' || api === 'd3d9')
                 ? apiCode.get('direct3d').walkRooms(run) : null;
@@ -938,10 +942,6 @@ export function connectGraphicsWorker(options){
             {
                 walked.set(sender, rooms);
                 walkTold = rooms.told;
-            }
-            if (arrivals)
-            {
-                unheard.set(sender, arrivals.reads(sender.listen));
             }
             const letGo = ()=>void ending.set(sender, end(sender));
             switch (api)

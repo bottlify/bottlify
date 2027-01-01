@@ -109,7 +109,11 @@ flowchart TD
   and `ReadFile`, `SetFilePointer` and `GetFileSize` answer from there with no call of the host, till
   the file changes: each process lends words of its memory that a change of a file by any process
   raises ([`change-words.js`](../../modules/core/src/layers/filesystem/internal/change-words.js)), and
-  every such call looks at its file's (`roadmap/decisions.md` A370).
+  every such call looks at its file's (`roadmap/decisions.md` A370). A stream of the C runtime has
+  the same in what it read ahead ([`stream-rows.js`](../../modules/core/src/layers/win32/msvcrt/stream-rows.js)):
+  `fread`, `fgets`, `getc`, `ungetc`, `fseek` and `ftell` are the guest's own there, 4 KB at first and
+  16 KB where the reads follow one another; as on Windows, a change of the file is seen once the
+  stream seeks.
 - **The block cache does not keep the bundle in memory:** a program can be larger than a gigabyte.
   What is hot is under the keeper's budget; the rest is on the disk, or fetched again.
 - **Synchronous handles** (`createSyncAccessHandle`) exist only in a worker. In return, a read from

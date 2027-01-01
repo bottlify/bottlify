@@ -1159,6 +1159,9 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
                 {
                     if (!object.waiters.has(thread))
                     {
+                        // Looked at, each is the host's while somebody waits for it: taken by
+                        // the guest's own code it would be gone under a call left to be done.
+                        isSignalled(object);
                         enqueue(object, thread);
                     }
                 }
