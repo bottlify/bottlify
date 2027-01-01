@@ -25,10 +25,10 @@ const SEMAPHORE: u32 = 1;
 /// Where things lie, by word: the handles' words, the objects' words and which address of the
 /// program's the first of those is at, the place of each that is waited for, and how many they are.
 const HANDLES: u32 = 0;
-const WORDS: u32 = 1;
+pub const WORDS: u32 = 1;
 const FROM: u32 = 2;
-const PLACES: u32 = 3;
-const COUNT: u32 = 4;
+pub const PLACES: u32 = 3;
+pub const COUNT: u32 = 4;
 /// What a handle's word says its object is, in its two lowest bits.
 const EVENT_TAG: u32 = 1;
 const SEMAPHORE_TAG: u32 = 3;
@@ -45,7 +45,7 @@ const LOOKS: u32 = 1 << 16;
 /// That many were done, and the next is not written.
 const STUCK: u32 = 1 << 31;
 
-unsafe fn shared<'a>(at: u32) -> &'a AtomicU32 {
+pub unsafe fn shared<'a>(at: u32) -> &'a AtomicU32 {
     AtomicU32::from_ptr(super::word(at))
 }
 
