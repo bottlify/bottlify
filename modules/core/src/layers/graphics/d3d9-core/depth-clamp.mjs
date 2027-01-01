@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { BufferUsage, MapMode, TextureUsage } from '../webgpu/gpu-flags.js';
+
 // Overshoot the normalized range, then use the signed WebGPU clamp to
 // specify the exact D3D9 offset. This only works for a constant term.
 // A floating depth backend can have an arbitrarily small step near z=0.
@@ -47,11 +49,10 @@ async function check(device, format){
         {
             const size = [2, 1];
             color = device.createTexture({ size, format: 'rgba8unorm',
-                usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-            depth = device.createTexture(
-                { size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+                usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC });
+            depth = device.createTexture({ size, format, usage: TextureUsage.RENDER_ATTACHMENT });
             buffer = device.createBuffer({ size: 512,
-                usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+                usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST });
             const module = device.createShaderModule({ code: `
                 @vertex fn vertex(@builtin(vertex_index) n: u32,
                         @builtin(instance_index) i: u32) -> @builtin(position) vec4f {
@@ -100,7 +101,7 @@ async function check(device, format){
         {
             return 0;
         }
-        await buffer.mapAsync(GPUMapMode.READ);
+        await buffer.mapAsync(MapMode.READ);
         const words = new Uint32Array(buffer.getMappedRange());
         // With floating depth the maximum representable bias step can
         // vanish at zero. A negative overshoot still reaches the required

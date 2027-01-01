@@ -339,8 +339,15 @@ export function createRegionMap({ backed = ()=>true } = {}){
             }
             const first = this.find(address);
             check(first, address, length, mode);
-            return awaited.length > 0 ? clearOf(/** @type {Region} */ (first), address)
-                : /** @type {Region} */ (first);
+            return /** @type {Region} */ (first);
+        },
+
+        /** The same for who keeps the region for its next accesses: what of it is around `address`
+         * and has nothing awaited in it. Another `version` ends it.
+         * @param {number} address @param {number} length @param {'read' | 'write'} mode */
+        kept(address, length, mode){
+            const region = this.assert(address, length, mode);
+            return awaited.length > 0 ? clearOf(region, address) : region;
         },
 
         /** An access there that asks no region: what is awaited in it comes (`await`).

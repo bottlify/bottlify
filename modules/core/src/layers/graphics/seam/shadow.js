@@ -460,6 +460,7 @@ export function createCommandReader(deps){
                 // Lowered before the head is read: a draw written after this
                 // raises it again, and one before it is read now.
                 guest.set32(block + SHADOW.DRAWS_PENDING, 0);
+                guest.set32(block + SHADOW.PLAYS, blockWord(SHADOW.PLAYS) + 1);
             }
             const head = blockWord(SHADOW.COMMAND_HEAD);
             if (head === tail)
@@ -2650,6 +2651,8 @@ export function createShadow(deps){
                     guest.set32(surface + SURFACE.LEVEL, block);
                 }
             }
+            const textured = textureBlocks.get(/** @type {ShadowTexture} */ (info.family));
+            guest.set32(block + LEVEL.TEXTURE, textured?.block ?? 0);
             const table = info.texture ? textureBlocks.get(info.texture) : undefined;
             const index = info.index ?? TEXTURE.LEVEL_SLOTS;
             if (table && index < TEXTURE.LEVEL_SLOTS)
@@ -2920,6 +2923,20 @@ const boundWord = (m, block, place, pointer)=>{
     return true;
 };
 /**
+ * A texture at its place, the one there said to be let go of (`textureLetGo`).
+ *
+ * @param {GuestPort} m @param {number} block @param {number} place @param {number} pointer
+ */
+const boundTexture = (m, block, place, pointer)=>{
+    const was = m.u32(block + SHADOW.BOUND + 4 * place);
+    const texture = was === 0 ? 0 : m.u32(was + 4);
+    if (texture !== 0)
+    {
+        m.set32(texture + TEXTURE.UNBOUND_AT, m.u32(block + SHADOW.PLAYS));
+    }
+    return boundWord(m, block, place, pointer);
+};
+/**
  * SetStreamSource's, as `BOUND_MIRRORS` keeps it: unbinding leaves the offset and the stride.
  *
  * @param {GuestPort} m @param {number} block @param {number} stream @param {number} buffer
@@ -3132,10 +3149,10 @@ export const HOST_MIRRORS = Object.freeze({
         return true;
     },
     /** @type {HostMirror} */
-    texture9: (m, block, [stage, texture])=>boundWord(m, block,
+    texture9: (m, block, [stage, texture])=>boundTexture(m, block,
         stage < BOUND.STAGE_COUNT ? stage : stage - D3DDMAPSAMPLER + BOUND.SAMPLERS, texture),
     /** @type {HostMirror} */
-    texture8: (m, block, [stage, texture])=>boundWord(m, block, stage, texture),
+    texture8: (m, block, [stage, texture])=>boundTexture(m, block, stage, texture),
     /** @type {HostMirror} */
     vertexShader: (m, block, [shader])=>boundWord(m, block, BOUND.VERTEX_SHADER, shader),
     /** @type {HostMirror} */

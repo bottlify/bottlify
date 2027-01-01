@@ -17,8 +17,7 @@ import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/dev
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-/** @param {import('node:test').TestContext} t */
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
     // The test double exposes GPUTexture dimensions as extent.
     const make = gpu.device.createTexture.bind(gpu.device);
@@ -26,27 +25,13 @@ function setup(t){
         const texture = make(desc);
         return Object.assign(texture, texture.extent);
     };
-    /** @type {any} */
-    const flags = {
-        GPUBufferUsage: { COPY_SRC: 4, COPY_DST: 8, VERTEX: 32, INDEX: 16, UNIFORM: 64 },
-        GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
-        GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
-    };
-    for (const key in flags)
-    {
-        if (!/** @type {any} */ (globalThis)[key])
-        {
-            /** @type {any} */ (globalThis)[key] = flags[key];
-            t.after(()=>delete /** @type {any} */ (globalThis)[key]);
-        }
-    }
     return { gpu, services,
         gpuDevice: { ...gpu.device, queue: gpu.queue, createSampler: services.createSampler } };
 }
 
 /** @param {import('node:test').TestContext} t */
 function fixture(t, batchSubmits = false){
-    const { gpu, services, gpuDevice } = setup(t);
+    const { gpu, services, gpuDevice } = setup();
     const factory = rustFactory(services,
         (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
             /** @type {any} */ settings)=>

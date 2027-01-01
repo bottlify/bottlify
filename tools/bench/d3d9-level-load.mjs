@@ -18,7 +18,6 @@
  * BC. Prints the worker's time, the bytes unlocked and what the GPU was sent.
  */
 
-import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 import { serveWhileWaiting } from '@bottlify/cellar';
 
 const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);

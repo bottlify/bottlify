@@ -3862,7 +3862,8 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     const sched = scheduled({ run, cpu, switcher: createSwitcher({ cpu }) });
     const first = sched.create({ entry: 0x100000300, stackTop: 0x8000, tebAddress: 0x2000 });
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
-    const slots = openTable({ buffer, at: place.mock.calls[0].result,
+    const tables = ()=>place.mock.calls.filter(call=>call.arguments[1]?.name === 'rows');
+    const slots = openTable({ buffer, at: tables()[0].result,
         slots: true, local: true, rows: 32, columns: ['state', 'entry', 'tebAddress', 'stackTop',
             'stackBase', 'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
             'awaitingHost', 'answeredElsewhere', 'affinityMask'] });
@@ -3891,13 +3892,15 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     {
         sched.create({ entry: 1, stackTop: 0x4000, tebAddress: 0, stackLimit: 0x3000 });
     }
-    assert.equal(place.mock.callCount(), 2);
+    assert.equal(tables().length, 2);
     assert.equal(first.exitCode, 0xffffffff, 'a handle can still read the exit code');
     assert.equal(first.cpuMs, 0.125);
     assert.equal(first.instructions, 2 ** 32 + 3);
     sched.dispose();
     sched.dispose();
-    assert.equal(give.mock.callCount(), 2);
+    // The queue's places with them.
+    assert.deepEqual(give.mock.calls.map(call=>call.arguments[0]).sort((a, b)=>a - b),
+        place.mock.calls.map(call=>call.result).sort((a, b)=>Number(a) - Number(b)));
     assert.throws(()=>first.id, /released/);
     assert.throws(()=>first.cpuMs, /released/);
 });

@@ -454,7 +454,7 @@ export function rustFactory(services, create, notify, replayed = false){
                 });
                 device.idle = ()=>{
                     probe.flush();
-                    return gpu.queue.onSubmittedWorkDone();
+                    return backend.workDone();
                 };
                 device.diagnostics = ()=>({ frames: counts.presents, rustD3D9: status() });
             });

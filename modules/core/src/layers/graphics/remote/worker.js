@@ -336,6 +336,15 @@ export function serveGraphics(scope, deps){
     let uploadsBy = null;
     /** And what they hold, by their labels (`buffersHeldLine`). @type {(() => string) | null} */
     let buffersBy = null;
+    /**
+     * A figure of the backend's dynamic buffers, or that it has none to give: a core in Rust
+     * uploads through its own, and a zero would say nothing was.
+     *
+     * @param {(() => any) | null} figure
+     */
+    const ofBackend = figure=>([...drawnBy.keys()].every(by=>by.endsWith('in Rust'))
+        ? 'not measured: what is drawn in Rust has its own buffers, in gpuHeld'
+        : figure?.() ?? null);
     /** What its texture uploads had under way. @type {(() => any) | null} */
     let underWayBy = null;
     /**
@@ -1241,8 +1250,8 @@ export function serveGraphics(scope, deps){
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 longPass: longPassesBy?.() ?? null,
-                buffersHeld: buffersBy?.() ?? null,
-                uploads: uploadsBy?.() ?? null, uploadsUnderWay: underWayBy?.() ?? null,
+                buffersHeld: ofBackend(buffersBy), uploads: ofBackend(uploadsBy),
+                uploadsUnderWay: underWayBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]
                     .map(one=>one.figures().byName))}; ${reserve.line()}`,

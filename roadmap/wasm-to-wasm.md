@@ -85,6 +85,28 @@ as two threads must: the layout words say so, and a wrong one is refused as it i
 - **A lock is never held over a call up.** What is below gives back its locks before it calls what was
   given to it, or a trap there, or a call back in, finds the lock its own.
 
+## The slice: what the scheduler's loop calls of cork
+
+Agreed 2027-01-01, no code yet. The loop is the kernel's, all that happens within a slice is cork's.
+
+```rust
+unsafe extern "C" fn run_slice(head: u32, thread: u32, asked: i32, out: u32) -> i32;
+```
+
+- `out` is the word of a place for the answer, and the caller's: a call into the host is made from
+  within a slice and may run the guest's code, another slice in the first, so one place an executor
+  would be written over. In it: the instructions run (`i32`), the work past them, as of a long copy
+  (`i32`, wrapping), where it stands (`u64`, two words), and a word and an address that say more of
+  the reason.
+- **It answers why it ended:** 0, its length is run; 1, its thread waits or gave its turn; 2,
+  JavaScript is needed first, the word saying for which: a call into the host, or cork's own asks,
+  which are others; 3, its thread ended; 4, it was told to stop; 5, a page of its memory is on its
+  way: the same thread goes on once it is there, and has given no turn; 6, `hlt`: the slice ends and
+  not the thread. Below zero is a fault: the word has its vector, and then the address and whether
+  it was read or written.
+- **Told to stop** is a word in memory, which the regions read at their back edges, as now. Who looks
+  at it between slices where there are several executors is not settled.
+
 ## What was measured
 
 2027-01-01, a 4-core VM, Chrome 158 and WebKitGTK 2.52.6: two modules of Rust over one shared memory of

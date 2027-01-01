@@ -28,7 +28,6 @@ import { eyePosition, viewerDirection }
     from '../../modules/core/src/layers/graphics/d3d8/render.js';
 import { samplerScenes } from './d3d9-sampler-scenes.mjs';
 import { scenes, edge, record, word } from './d3d9-scenes.mjs';
-import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
