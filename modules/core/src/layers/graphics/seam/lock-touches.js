@@ -19,6 +19,17 @@ import { SURFACE_TYPE } from '../d3d9/validity.js';
 const PAGE = 4096;
 /** Kinds told apart; the rest are not counted. */
 const KINDS = 16;
+/** Instructions between a lock and its unlock, as a report parts them; the rest are past the last. */
+const SPANS = [500, 5000, 50_000, 500_000];
+/** Calls between them a report names, the most made first. */
+const NAMED = 8;
+
+/**
+ * How far the program has come: what it ran and the calls it made of the host, all its threads.
+ *
+ * @typedef {{ instructions: () => number, calls: () => number,
+ *     named: (count: number) => string[] }} Progress
+ */
 
 /** @param {number} hash @param {number} _offset @param {Uint8Array} bytes */
 const foldHash = (hash, _offset, bytes)=>fnv1a(bytes, hash);
@@ -28,16 +39,18 @@ const foldHash = (hash, _offset, bytes)=>fnv1a(bytes, hash);
 
 /**
  * @typedef {{ name: string, locks: number, untouched: number, unheld: number, pages: number,
- *     touched: number, written: number, firstMs: number, heldMs: number }} Kind
+ *     touched: number, written: number, firstMs: number, heldMs: number, ran: number,
+ *     most: number, spans: number[], calls: number, names: Map<string, number> }} Kind
  */
 
 /**
  * @param {Object} deps
  * @param {{ watchPages?: (address: number, length: number, reader: any) => any,
  *     guest: GuestBytes }} deps.memory
+ * @param {Progress | null} [deps.progress]
  * @param {() => number} [deps.now]
  */
-export function createLockTouches({ memory, now = ()=>performance.now() }){
+export function createLockTouches({ memory, progress = null, now = ()=>performance.now() }){
     /** @type {Map<string, Kind>} */
     const kinds = new Map();
     /** The locks not watched, by why: none is passed over in silence. @type {Map<string, number>} */
@@ -53,12 +66,36 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
         const { Format, Width, Height } = held.desc ?? {};
         const name = `format ${Format} ${Width}x${Height} flags 0x${(flags >>> 0).toString(16)}`;
         const kind = kinds.get(name) ?? { name, locks: 0, untouched: 0, unheld: 0, pages: 0,
-            touched: 0, written: 0, firstMs: 0, heldMs: 0 };
+            touched: 0, written: 0, firstMs: 0, heldMs: 0, ran: 0, most: 0,
+            spans: [0, 0, 0, 0, 0], calls: 0, names: new Map() };
         if (kinds.size < KINDS)
         {
             kinds.set(name, kind);
         }
         return kind;
+    };
+    /** @param {Kind} kind @param {number} ran  instructions @param {number} made  calls */
+    const between = (kind, ran, made)=>{
+        kind.ran += ran;
+        kind.most = Math.max(kind.most, ran);
+        const span = SPANS.findIndex(most=>ran <= most);
+        kind.spans[span < 0 ? SPANS.length : span]++;
+        kind.calls += made;
+        for (const name of made > 0 ? progress?.named(made + 1).slice(0, -1) ?? [] : [])
+        {
+            kind.names.set(name, (kind.names.get(name) ?? 0) + 1);
+        }
+    };
+    /** What a kind's line says of the program between a lock and its unlock. @param {Kind} kind
+     * @param {number} seen */
+    const ranLine = (kind, seen)=>{
+        const spans = kind.spans.map((count, k)=>`${count} ${
+            k < SPANS.length ? `to ${SPANS[k]}` : 'past it'}`).join(', ');
+        const names = [...kind.names].sort((a, b)=>b[1] - a[1]).slice(0, NAMED)
+            .map(([name, count])=>`${name} ${count}`).join(', ');
+        return `; between them ${(kind.ran / seen).toFixed(0)} instructions of all threads, the`
+            + ` most ${kind.most} (${spans}), ${(kind.calls / seen).toFixed(1)} calls of the host`
+            + (names ? `: ${names}` : '');
     };
     /** @param {NonNullable<typeof memory.watchPages>} watchPages @param {any} surface  a target
      * @param {Rows} rows @param {Kind} kind */
@@ -80,6 +117,8 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
             before[page] = sumOf(page);
         }
         const began = now();
+        const ranBefore = progress?.instructions() ?? 0;
+        const callsBefore = progress?.calls() ?? 0;
         let firstAt = -1;
         let over = false;
         /** @param {number} address @param {number} bytes @param {boolean} mark */
@@ -116,8 +155,15 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
         hold.lend = 1;
         open.set(surface, { end(){
             over = true;
+            // The unlock's own call, the last, is none of those between.
+            const made = Math.max(0, (progress?.calls() ?? 0) - callsBefore - 1);
+            const ran = (progress?.instructions() ?? 0) - ranBefore;
             hold.reader?.look?.();
             const ended = now();
+            if (progress)
+            {
+                between(kind, ran, made);
+            }
             const pages = touched.reduce((sum, one)=>sum + one, 0);
             // One not touched is as it was.
             const written = touched.reduce((sum, one, page)=>
@@ -182,7 +228,7 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
                 kind.untouched} never touched; of ${each(kind.pages, seen, 0)} pages a lock ${
                 each(kind.touched, seen)} touched, ${each(kind.written, seen)} changed; the first ${
                 each(kind.firstMs, met, 2)} ms after the lock, the unlock ${
-                each(kind.heldMs, seen, 2)}`;
+                each(kind.heldMs, seen, 2)}${progress && seen > 0 ? ranLine(kind, seen) : ''}`;
         }).concat([...missed].map(([why, count])=>`NOT WATCHED: ${count} locks ${why}`)),
     };
     return touches;

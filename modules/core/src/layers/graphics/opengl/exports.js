@@ -43,6 +43,7 @@
  * them a program actually wanted.
  */
 
+import { glslPrograms } from './context-glsl.js';
 import { keptLooks, localKeep } from './kept-ranges.js';
 import { PASSED, playRing } from './commands.js';
 import { ownBytes } from './objects.js';
@@ -983,7 +984,7 @@ export function createOpengl(services){
             }
             if (own)
             {
-                doubts.settle(own, context.takeError(), ringCalls !== calls,
+                doubts.settle(own, takenOff(context), ringCalls !== calls,
                     context.errorCause());
                 if (services.verifyBlock && !own.wrong && !context.listOpen)
                 {
@@ -993,13 +994,22 @@ export function createOpengl(services){
             }
         }
     };
+    /** The error on a context, taken off it; the side that draws is told. @param {any} context */
+    const takenOff = context=>{
+        const error = context.takeError();
+        if (error !== GL.NO_ERROR)
+        {
+            context.raised?.(error);
+        }
+        return error;
+    };
     /**
      * An error on the context taken over by its ring's doubts, so that a later one is seen.
      *
      * @param {import('./doubts.js').Doubted} ring @param {any} context
      */
     const takeError = (ring, context)=>{
-        const error = context.takeError();
+        const error = takenOff(context);
         if (error !== GL.NO_ERROR)
         {
             doubts.failure(ring, error, context.errorCause());
@@ -1117,6 +1127,11 @@ export function createOpengl(services){
             // As `errorUnread` has it: a context whose errors another thread finds says none.
             CLEAR[0] = context.errorFlag === GL.NO_ERROR && ring.failed === GL.NO_ERROR ? 1 : 0;
             writeChanged(ring, GL_NO_ERROR_KEPT, CLEAR);
+        }
+        else if (context?.errorFlag > 0)
+        {
+            // With no ring it stays where glGetError asks it. One in Rust here has no flag.
+            context.raised?.(context.errorFlag);
         }
     };
     /**
@@ -3327,6 +3342,7 @@ export function createOpengl(services){
             repeats: { left: repeatsLeft + leftNow(), forgotten: repeatsForgotten },
             doubts: doubts.report(),
             drawsLeft: drawsLeft.report(),
+            glslPrograms: glslPrograms.linked,
             storesAsked: { ...storesFor },
             // Estimated from one call in TIMED_EVERY; a call that waits is
             // timed to the moment it hands back its promise.

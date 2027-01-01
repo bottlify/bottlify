@@ -2541,6 +2541,11 @@ class Dispatcher {
         return this.history(this.ringCount);
     }
 
+    /** How many calls the guest has made of the host. */
+    made(){
+        return this.ringCount;
+    }
+
     /** @param {number} count @returns {string[]} the last few, oldest first */
     recent(count){
         return this.history(Math.min(count, CALL_RING));

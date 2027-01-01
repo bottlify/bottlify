@@ -458,6 +458,9 @@ class SharedCount {
     /** Told as the program's count reaches zero, through the container or a level: a renderer
      * drops what it keeps of it. @type {(() => void) | null} */
     whenZero = null;
+    /** Told as the last binding or state block lets it go, the program's count at zero already.
+     * @type {(() => void) | null} */
+    whenLetGo = null;
 
     /** @param {ReferenceCount} count @param {{ retire: () => void }} container */
     constructor(count, container){
@@ -490,6 +493,7 @@ class SharedCount {
         {
             this.#container.retire();
             this.#unbound?.();
+            this.whenLetGo?.();
         }
     }
 

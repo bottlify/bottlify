@@ -1912,6 +1912,10 @@ function describe(result, context, calls, symbols){
             const back = graphics.receivedFromWorker;
             say(`      messages back: ${back ? Object.entries(back)
                 .map(([type, count])=>`${type} ${count}`).join(', ') : 'not measured'}`);
+            const read = graphics.readBackFromWorker;
+            say(`      read back: ${read ? `${read.shared} bytes in place, ${read.sent} sent, their`
+                + ` place asked for ${read.asked}, given and unused ${read.unused}`
+                : 'not measured'}`);
             const waits = graphics.waitsOnWorker;
             say(`      calls waited on: ${waits ? Object.entries(waits)
                 .map(([name, one])=>`${name} ${one.count} (${one.ms} ms)`).join(', ') || 'none'

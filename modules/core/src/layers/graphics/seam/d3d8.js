@@ -406,7 +406,8 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {Set<string>} [deps.traps]  Guest routines kept as traps, by name or group
  *     (`guestsBut`).
  * @param {import('./shadow.js').ShadowPhases} [deps.phases]  Where a device's entry work is timed.
- * @param {boolean} [deps.lockTouches]  What is touched of a locked target is counted
+ * @param {import('./lock-touches.js').Progress | null} [deps.lockTouches]
+ *     What is touched of a locked target is counted
  *     (`lock-touches.js`).
  */
 export function createDirect3D8Seam(
@@ -415,7 +416,7 @@ export function createDirect3D8Seam(
         divergence, cursor, placeCursor, cursorAt, resolution, card = videoCard(), callGuest,
         currentThread, windowClientSize, windowExists, windowShown, shownIn,
         now = ()=>performance.now(), waitUntil, presented, refresh = ()=>REFRESH_HZ, onModeSet,
-        traps = new Set(), phases, ringBytes, lockTouches = false },
+        traps = new Set(), phases, ringBytes, lockTouches = null },
 )
 {
     /** The getters a device answers in the guest, as against the calls its ring carries. */
@@ -542,7 +543,7 @@ export function createDirect3D8Seam(
                 return method(object, args);
             }]));
     const lockTimes = createLockTimes();
-    const touches = lockTouches ? createLockTouches({ memory }) : null;
+    const touches = lockTouches ? createLockTouches({ memory, progress: lockTouches }) : null;
     /**
      * A lock of a level, made as any method is, and what it cost written down.
      *

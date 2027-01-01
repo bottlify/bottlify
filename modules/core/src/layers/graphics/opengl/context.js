@@ -1087,6 +1087,13 @@ export function createGlContext(options = {}){
             error = GL.NO_ERROR;
             return code;
         },
+        /**
+         * An error the program's own call raised, told to the side that draws, which raised it too:
+         * one it raises alone is a call it cannot do (`opengl-core/live/bridge.mjs`).
+         *
+         * @type {(error: number) => void}
+         */
+        raised(){},
         /** The call that raised the error last taken, for a report. */
         errorCause: ()=>cause,
         /** One taken put back, for a caller that reads the context itself. @param {number} code */

@@ -3964,8 +3964,8 @@ export function createRenderer(options){
      */
     const roster = new Set();
     /**
-     * Records whose texture the program released for the last time, waiting
-     * for a present that finds them bound on no stage.
+     * Records whose texture nobody keeps, waiting for a present that finds them
+     * bound on no stage.
      *
      * @type {Set<any>}
      */
@@ -12343,12 +12343,12 @@ export function createRenderer(options){
             if (texture.counter)
             {
                 texture.counter.whenZero = ()=>{
-                    if (roster.delete(entry))
-                    {
-                        staleMips.delete(entry);
-                        released.add(entry);
-                    }
+                    roster.delete(entry);
+                    staleMips.delete(entry);
+                    released.add(entry);
                 };
+                // A state block may keep it past that, and bind it again.
+                texture.counter.whenLetGo = ()=>released.add(entry);
             }
 
             /**
@@ -14065,7 +14065,7 @@ export function createRenderer(options){
         }
     }
 
-    /** The textures it let go of and binds no more. @param {RenderModel} model */
+    /** The textures nobody keeps and it binds no more. @param {RenderModel} model */
     function dropTextures(model){
         const bound = new Set(model.textures.values());
         for (const entry of released)
@@ -14073,7 +14073,8 @@ export function createRenderer(options){
             if (!bound.has(entry.texture))
             {
                 released.delete(entry);
-                if (entry.gpu)
+                // Somebody has it still, a state block or the program anew: told as they let go.
+                if (entry.gpu && entry.texture.counter?.destroyed !== false)
                 {
                     entry.levelSurfaces?.forEach((/** @type {any} */ level)=>
                         standInDepths.get(level)?.forEach(standIn=>retiring.push(standIn)));

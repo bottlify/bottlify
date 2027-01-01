@@ -303,7 +303,8 @@ const MAX_SHADER_DWORDS = 1 << 16;
  *     pointer or a handle in eight bytes and whose out parameters take one whole.
  * @param {(value: number) => void} [deps.floatResult]  Sets a float a method answers
  *     where its caller reads it, when that is not EAX: XMM0 in a 64-bit process.
- * @param {boolean} [deps.lockTouches]  What is touched of a locked target is counted
+ * @param {import('./lock-touches.js').Progress | null} [deps.lockTouches]
+ *     What is touched of a locked target is counted
  *     (`lock-touches.js`).
  */
 export function createDirect3D9Seam(
@@ -315,7 +316,7 @@ export function createDirect3D9Seam(
         presented,
         refresh = ()=>REFRESH_HZ, onModeSet,
         allocate, free, allocateCode, ringBytes,
-        traps = new Set(), phases, pointerSize = 4, floatResult, lockTouches = false },
+        traps = new Set(), phases, pointerSize = 4, floatResult, lockTouches = null },
 )
 {
     /** The getters a device answers in the guest, as against the calls its ring carries. */
@@ -452,7 +453,7 @@ export function createDirect3D9Seam(
                 return method(object, args);
             }]));
     const lockTimes = createLockTimes();
-    const touches = lockTouches ? createLockTouches({ memory }) : null;
+    const touches = lockTouches ? createLockTouches({ memory, progress: lockTouches }) : null;
     /**
      * A lock of a level, made as any method is, and what it cost written down.
      *
