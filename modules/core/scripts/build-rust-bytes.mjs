@@ -30,6 +30,8 @@ const SRC = new URL('../src/', import.meta.url);
 export const PARTS = Object.freeze({
     blocks: { source: 'layers/graphics/d3d10/blocks-rust/lib.rs',
         target: 'layers/graphics/d3d10/blocks-rust/blocks.bytes.js', name: 'BLOCKS' },
+    tessellator: { source: 'layers/graphics/d3d10/tessellator-rust/lib.rs',
+        target: 'layers/graphics/d3d10/tessellator-rust/tessellator.bytes.js', name: 'TESSELLATOR' },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     glContext: { source: 'layers/graphics/opengl/context-rust/lib.rs',
