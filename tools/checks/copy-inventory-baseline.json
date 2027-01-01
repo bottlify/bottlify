@@ -1508,9 +1508,9 @@
    "block copied (TypedArray.from)": 1
   },
   "src/layers/win32/msvcrt/io.js": {
-   "block into block (.set)": 1,
    "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 2
+   "guest window (may join frames)": 1,
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/msvcrt/known-routines.js": {
    "block into a JS array ([...])": 1

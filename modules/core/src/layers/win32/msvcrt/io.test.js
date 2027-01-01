@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -14,7 +13,6 @@ import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { heapGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
-import { liesIn } from '../../../system/buffer-now.js';
 
 const O_RDONLY = 0x0000;
 const O_WRONLY = 0x0001;
@@ -1411,26 +1409,30 @@ test('text written while another write of text waits for its room goes out whole
         [...bytesOf('bbbbbbbbb\r\n'), ...asWritten('b'), ...asWritten('b')]);
 });
 
-test('a stream consumes its Cellar window directly and a pending fill cannot outlive close',
+test('a stream keeps one window in the program\'s heap, and a pending fill cannot outlive close',
     async()=>{
         const memory = fakeMemory();
-        const run = await trackedRun();
-        const guest = memory.guest;
-        guest.run = run;
-        guest.view = ()=>assert.fail('reassembled the read-ahead window');
+        const { guest } = memory;
         const files = fakeVolume({ 'C:\\game\\a.txt': bytesOf(MYTEXT) },
             { directories: ['C:\\', 'C:\\game'] });
+        /** @type {Set<number>} */
+        const held = new Set();
         const descriptors = createDescriptors({ files, errno: ()=>{}, guest,
-            heap: { allocate: ()=>assert.fail('created another heap window'), free(){} } });
+            heap: { allocate: bytes=>{
+                const at = memory.allocate(bytes);
+                held.add(at);
+                return at;
+            }, free: at=>held.delete(at) } });
         const fns = /** @type {Record<string, any>} */ (createIoFunctions({ ...memory, files,
             errno: ()=>{} }, descriptors));
         const fd = fns._open.handler([memory.put('C:\\game\\a.txt'), O_RDONLY | O_BINARY, 0]);
         const descriptor = /** @type {any} */ (descriptors.get(fd));
         const first = await descriptors.pull(descriptor, 64, true);
-        assert.ok(liesIn(first, run.memory));
-        assert.equal(run.count(), 1);
+        assert.equal(held.size, 1);
+        assert.deepEqual(first, guest.snapshot(descriptor.window.at, first.length));
         const second = await descriptors.pull(descriptor, 64, true);
         assert.equal(String.fromCharCode(...second), 'second line\n');
+        assert.equal(held.size, 1, 'what was read ahead');
         descriptor.ahead = null;
         descriptor.position = 0;
         /** @type {any} */ (files).readInto = async(/** @type {any} */ node,
@@ -1443,10 +1445,9 @@ test('a stream consumes its Cellar window directly and a pending fill cannot out
         };
         const pending = descriptors.pull(descriptor, 64, true);
         fns._close.handler([fd]);
-        assert.equal(run.count(), 0);
+        assert.equal(held.size, 0);
         assert.equal((await pending).length, 0);
         assert.equal(descriptor.ahead, null);
-        run.close();
     });
 
 test('a full volume rejects a BOM, descriptor writes and growth with ENOSPC', ()=>{

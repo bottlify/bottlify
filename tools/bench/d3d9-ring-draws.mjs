@@ -21,6 +21,7 @@
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--put-out]
  *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
  *       [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>] [--rust] [--asks]
+ *       [--whole]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -41,18 +42,19 @@
  * a full bottle puts them out, and fails where the worker finds bytes nowhere.
  * `--makes` adds to a frame that many draws, each from a vertex buffer made for it, filled through
  * its lock and let go of a frame later.
- * `--rust` has the worker play on the core in Rust (`d3d9-core`). `--asks` prints instead what a
- * frame after the warm ones asks of the GPU, by call, the median over them: both cores of one
- * stream side by side say which cuts passes, uploads in pieces or makes groups anew.
- * `--capture` writes instead what the worker was sent, the frames after the warm ones marked,
- * for `tools/read/graphics-replay.mjs`.
- * `--stream` takes another frame: `shader`, every draw through the shaders; `states`, each with
- * six states more, a second texture and twenty registers of constants, as a game's; `still`, three
- * draws of four asking for what the one before had; `appended`, each of vertices and indices the
- * program put after the last draw's in two dynamic buffers before the run, and each line then says
- * how many pieces of them a frame lent. `--floor` says, for one of the first three, the
- * worker's time a draw beside the least the same calls cost (`lib/plain-draws.mjs`), and fails
- * where the two ask the device for different things.
+ * `--whole` has the engine play every record of the ring, none of them taken by the walk in Rust
+ * (`remote/ring-walk.js`). `--rust` has the worker play on the core in Rust (`d3d9-core`).
+ * `--asks` prints instead what a frame after the warm ones asks of the GPU, by call, the median
+ * over them: both cores of one stream side by side say which cuts passes, uploads in pieces or
+ * makes groups anew. `--capture` writes instead what the worker was sent, the frames after the
+ * warm ones marked, for `tools/read/graphics-replay.mjs`. `--stream` takes another frame:
+ * `shader`, every draw through the shaders; `states`, each with six states more, a second texture
+ * and twenty registers of constants, as a game's; `still`, three draws of four asking for what the
+ * one before had; `appended`, each of vertices and indices the program put after the last draw's
+ * in two dynamic buffers before the run, and each line then says how many pieces of them a frame
+ * lent. `--floor` says, for one of the first three, the worker's time a draw beside the least the
+ * same calls cost (`lib/plain-draws.mjs`), and fails where the two ask the device for different
+ * things.
  */
 
 import { createHash } from 'node:crypto';
@@ -81,6 +83,7 @@ const { createCapture } = await import(inGraphics('remote/capture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
 const { lendPlay, lendTally } = await import(inGraphics('remote/lend-tally.js'));
 const { placeRings } = await import(inGraphics('remote/ring.js'));
+const { walkRooms } = await import(inGraphics('remote/ring-walk.js'));
 const { playedDirect3D, recordedDirect3D } = await import(inGraphics('remote/direct3d.js'));
 const { sharedGuest } = await import(inGraphics('remote/lending.fixture.js'));
 const { random } = await import(inGraphics('remote/played-fixtures.js'));
@@ -115,6 +118,8 @@ const rust = args.includes('--rust');
 const { rustTwin } = rust ? await import(inGraphics('d3d9-core/live/twin.fixture.mjs'))
     : { rustTwin: null };
 const asks = args.includes('--asks');
+/** The engine plays every record of the ring itself, none taken by the walk in Rust. */
+const whole = args.includes('--whole');
 if (rust && (floor || !remote))
 {
     throw new Error('--rust is a worker\'s renderer: --mode remote, no --floor');
@@ -357,6 +362,7 @@ async function run(profiler = null, capture = null, kept = null){
         // The engine's write watch, as a run gives it: a static index buffer's ranges are
         // kept by it, and a draw from a dynamic buffer sends only the vertices they name.
         d3d = recordedDirect3D(createDirect3D9, { ...services, holdPages: shared.holdPages,
+            walkRoom: whole ? undefined : walkRooms(shared.run).room,
             watchWrites: shared.watchWrites }, sender);
     }
     else

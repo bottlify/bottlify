@@ -579,8 +579,8 @@ test('a report keeps what the engine says of the calls guest code hands to the h
             .find(layer=>layer.name === name)?.metrics ?? {};
         assert.deepEqual(Object.keys(of('win32').looks ?? {}),
             ['found', 'filtered', 'timed', 'emptied']);
-        assert.deepEqual(Object.keys(of('audio').inGuest ?? {}), ['cursors', 'unlocks', 'off',
-            'asleep', 'offStack', 'stale', 'arguments', 'locked', 'other']);
+        assert.deepEqual(Object.keys(of('audio').inGuest ?? {}), ['cursors', 'statuses', 'unlocks',
+            'off', 'asleep', 'offStack', 'stale', 'arguments', 'locked', 'other']);
         assert.equal(typeof (/** @type {any} */ (of('kernel').sync))?.waits, 'string');
         assert.equal(typeof of('kernel').contended, 'string', 'who waits for whom at a mutex');
         // Nested, so the report takes it from the tables themselves.

@@ -514,11 +514,11 @@ test('with shared memory, what the device plays and nobody wrote is counted stal
     const outputRate = f.api.output().sampleRate;
     const played = playedIn(table, f.run);
     const block = new Float32Array(128 * 2);
-    for (let at = 0; at < Math.ceil(outputRate * 0.3 / 128); at++)
+    for (let at = 0; at < Math.ceil(outputRate * 0.6 / 128); at++)
     {
         mixBlock(played, block, 128);
     }
-    f.advance(300);
+    f.advance(600);
     f.api.pump();
     // The fixture filled the buffer behind the program's back: nothing of it
     // was ever unlocked, so all the device played is stale.
@@ -578,7 +578,8 @@ test('buffers kept loaded and stopped leave the walk; the one played stays', asy
     f.advance(50);
     f.api.pump();
     f.api.pump();
-    assert.equal(f.api.feeding().awake, 1, 'the one playing');
+    const { awake, watched } = f.api.feeding();
+    assert.deepEqual([awake, watched], [0, 1], 'the one playing, which its voice is watched of');
     assert.equal(f.api.buffers().length, 41, 'and every one is still there to be played');
 });
 

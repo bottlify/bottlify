@@ -9,7 +9,7 @@ import { D3DPOOL, D3DRTYPE } from '../d3d9/constants.js';
 import { createReferenceCount } from '../d3d9/resources.js';
 import { bufferKind } from '../internal/held-by.js';
 import { BufferLocks } from './buffer-locks.js';
-import { forgetStrips, noStrips } from './drawn.js';
+import { TURNED, forgetStrips, noStrips } from './drawn.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
 const DYNAMIC = 0x200;
@@ -80,6 +80,7 @@ export class DeviceBuffer {
         this.strips = noStrips();
         /** Told the storage a `Rename` left. @type {((left: number) => void) | undefined} */
         this.renamed = undefined;
+        TURNED.times++;
         home.refers(this, 1);
         home.counts(pool, length);
     }
