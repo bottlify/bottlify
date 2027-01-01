@@ -92,7 +92,7 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
-    describeLinks, describeCodeRoom, describeKnownCode, describeRounds, describeMade,
+    describeLinks, describeCodeRoom, describeKnownCode, describeMetCode, describeRounds, describeMade,
     describeModuleFlow, describeModuleLives, describePageFile, describeRegionPace,
     describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
@@ -1179,6 +1179,7 @@ function describeCork(cork, say){
     say(`    ${describeCodeRoom(cork)}`);
     say(`    ${describeRounds(cork)}`);
     say(`    ${describeKnownCode(cork)}`);
+    describeMetCode(cork).forEach(line=>say(`    ${line}`));
     cork.emitterChecked && say(`    both emitters: ${JSON.stringify(cork.emitterChecked)}`);
     describeRegionPace(cork).forEach(line=>say(`    ${line}`));
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).

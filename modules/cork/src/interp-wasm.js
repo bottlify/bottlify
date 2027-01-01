@@ -465,6 +465,11 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
         },
         starts,
         startIndex: ()=>view.getUint32(index, true),
+        /** Where it counts what it runs (`met_code.rs`): the four places, or four 0 for nowhere. */
+        configureMet(/** @type {number[]} */ ...pages){
+            hot ?? instantiate();
+            hot.configureMet?.(...pages.map(place));
+        },
         setStartIndex(value){
             view.setUint32(index, value >>> 0, true);
         },

@@ -452,6 +452,35 @@ export function describeKnownCode(cork){
 }
 
 /**
+ * What was interpreted by why it was not translated, and where the most of it ran (cork's
+ * `met-code.js`), with `interpretedBy`; no line without it.
+ * @param {any} cork
+ * @returns {string[]}
+ */
+export function describeMetCode(cork){
+    const met = cork?.metCode;
+    if (!met)
+    {
+        return [];
+    }
+    const share = (/** @type {number} */ ran)=>`${(100 * ran / Math.max(1, met.ran)).toFixed(1)} %`;
+    const why = Object.entries(met.byWhy).sort(([, a], [, b])=>b.ran - a.ran)
+        .map(([name, { ran, starts }])=>`${name} ${share(ran)} (${starts} starts)`);
+    return [`interpreted for ${(met.forMs / 1000).toFixed(1)} s: ${(met.ran / 1e6).toFixed(2)} M`
+        + ` instructions in ${met.stretches} stretches, ${met.leftOut} of them from starts there was`
+        + ' no row for',
+    `  why, as it stands now: ${why.join(', ')}`,
+    `  as it ran: ${Object.entries(met.asItRan).map(([name, ran])=>`${name} ${share(ran)}`)
+        .join(', ')}`,
+    `  by how often a start was come to: ${met.often.map((/** @type {any} */ one)=>`${
+        one.most === Infinity || one.most === null ? 'more' : `to ${one.most}`} ${share(one.ran)} (${
+        one.starts})`).join(', ')}`,
+    ...met.top.map((/** @type {any} */ one)=>`  0x${one.address.toString(16).padStart(8, '0')} ${
+        share(one.ran)}, ${one.ran} instructions in ${
+        one.times} over ${one.halvings} halvings: ${one.why}`)];
+}
+
+/**
  * Who made the rounds of the slices: a region entered or code without one interpreted up to the
  * next, in wasm, and what of them was the host's, by why it was asked.
  * @param {any} cork
