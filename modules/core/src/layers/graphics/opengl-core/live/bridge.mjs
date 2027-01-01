@@ -92,6 +92,8 @@ export function rustPlayer(services, module, createDevice){
 /** What is accepted and not all of it done, by what says so (`renderer.rs`, 91).
  * @type {Record<number, string>} */
 const DEPARTS = {
+    0x1004: 'a texture of whole numbers is read as a missing one: no shader reads one yet',
+    0x1005: 'a target of whole numbers is cleared and read back, and not drawn into: lost',
     0x0200: 'the accumulation buffer is accepted and empty: glAccum has no effect',
     0xc40: 'selection and feedback modes are accepted and record nothing: a program that picks'
         + ' objects with them finds no hits',

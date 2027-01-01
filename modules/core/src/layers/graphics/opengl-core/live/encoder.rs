@@ -360,8 +360,7 @@ pub(super) unsafe fn waits(e: &mut Encoder, bytes: u32) {
     }
 }
 
-/// `Image.format` of a depth, and its place among the adapter's formats.
-const DEPTH: u32 = 4;
+use texels::DEPTH;
 
 // Map a GL level to texture storage and a WebGPU copy layout. CPU conversion
 // is needed only for legacy components or when sampling BC is unavailable.
@@ -377,6 +376,8 @@ pub(super) struct Image {
     defined: u16,
     // Given levels past those it had been fitted to: fitted no more.
     grown: bool,
+    // Attached once: what it holds of an alpha is not only what was given.
+    drawn: bool,
 }
 pub(super) unsafe fn share_images(s: &State, out: &mut [Image; texture::CUBE]) {
     let plan = s[buffer::PLAN] as *const Encoder;
@@ -410,6 +411,15 @@ pub(super) unsafe fn complete(s: &State, id: usize, cube: bool) -> bool {
     if last < first { return false; }
     let mask = ((2u32 << last) - (1u32 << first)) as u16;
     image.defined & mask == mask && texture::matching_images(s, id, cube, mask)
+}
+
+pub(super) unsafe fn draw_into(s: &State, id: usize) {
+    let plan = s[buffer::PLAN] as *mut Encoder;
+    if !plan.is_null() { (*image_slot(s, plan, id)).drawn = true; }
+}
+pub(super) unsafe fn drawn_opaque(s: &State, id: usize, internal: u32) -> bool {
+    let plan = s[buffer::PLAN] as *const Encoder;
+    !plan.is_null() && (*image_slot(s, plan, id)).drawn && texels::opaque(internal)
 }
 
 // Zero denotes RGBA, one alpha only, two opaque, three intensity.
@@ -485,10 +495,12 @@ pub unsafe extern "C" fn pack_drawable(bytes: *mut u8, width: usize, height: usi
 
 // A depth's texels as numbers, on their way into it (`draw_depth`), and how those and its
 // stencils are written (41).
-const GIVEN: u32 = 0x1ffff;
-const NUMBERS: u32 = 5;
+pub(super) const GIVEN: u32 = 0x1ffff;
+pub(super) const NUMBERS: u32 = 5; // one channel of floats
 const DEPTH_TEXELS: u32 = 4;
 const STENCILS: u32 = 5;
+/// And how a colour's are, kept in more than eight bits or fewer channels (`texels.rs`).
+pub(super) const AS_KEPT: u32 = 6;
 
 #[no_mangle]
 pub unsafe extern "C" fn image(
@@ -651,7 +663,8 @@ pub unsafe extern "C" fn image(
     }
     // TexImage replaces one level. Keep the other mips and their GPU texels
     // when the new 2D base fits the same storage.
-    let compatible = t.cube == cube && t.w == w && t.h == h && (t.format == DEPTH) == depth;
+    let kept = if depth { DEPTH } else if compressed { 0 } else { texels::stored(fmt) };
+    let compatible = t.cube == cube && t.w == w && t.h == h && (compressed || t.format == kept);
     let preserve = compatible && (cube || (t.defined & !1 != 0 && t.internal == fmt));
     let allocate = first_upload || (!update && level == 0 && !preserve);
     if !update {
@@ -662,13 +675,7 @@ pub unsafe extern "C" fn image(
         if w.max(h) > max.min(8192) {
             return false;
         }
-        let format = if depth {
-            DEPTH
-        } else if compressed && bc && (w | h) & 3 == 0 {
-            (fmt - 0x83f0).max(1)
-        } else {
-            0
-        };
+        let format = if compressed && bc && (w | h) & 3 == 0 { (fmt - 0x83f0).max(1) } else { kept };
         t = Image {
             w,
             h,
@@ -678,12 +685,12 @@ pub unsafe extern "C" fn image(
             format,
             internal: fmt,
             levels: if separate || single { 1 } else { 1 + w.max(h).ilog2() },
-            grown: false,
+            grown: false, drawn: false,
         };
         if !separate { (*image_slot(s, plan, id)) = t; }
         emit(
             40,
-            [gpu, w, h, cube as u32, t.levels, format].as_ptr(),
+            [gpu, w, h, cube as u32, t.levels, texels::named(format)].as_ptr(),
             0,
             0,
         );
@@ -700,7 +707,8 @@ pub unsafe extern "C" fn image(
     let (cols, rows) = ((t.w >> level).max(1), (t.h >> level).max(1));
     if update {
         // A subimage keeps the existing storage, sampler and bind groups.
-        if (!compressed && t.format != 0 && !(depth && t.format == DEPTH)) || w > cols || h > rows || dx > cols - w || dy > rows - h
+        if (!compressed && !texels::plain(t.format) && !(depth && t.format == DEPTH))
+            || w > cols || h > rows || dx > cols - w || dy > rows - h
         {
             return false;
         }
@@ -714,20 +722,22 @@ pub unsafe extern "C" fn image(
         }
         (*image_slot(s, plan, id)).defined |= 1 << level;
     }
-    if source == 0 {
+    // A level of another storage than the rest is no part of a texture that can be sampled.
+    if source == 0 || (!update && !separate && !compressed && t.format != kept) {
         return line || !update;
     }
     let colour = if stored || depth { None } else { buffer::pixels::Colour::capture(s, fmt) };
-    let (x, y, row, convert) = if stored {
+    let (x, y, row, convert) = if stored && !compressed && !texels::four_bytes(t.format) {
+        (w, h, w * texels::bytes(t.format), AS_KEPT)
+    } else if stored {
         (w, h, w * 4, u32::from(listed && !matches!(fmt, 0x1908 | 0x8058 | 0x8d7c | 4)))
     } else if depth {
         let format = [source, bytes, 0, fmt, format, 0, 0, store as u32, rows_in.stride, d[7],
             rows_in.swap as u32, 0];
         return draw_depth(s, id as u32, level, face, [dx, dy, w, h], w == cols && h == rows, format);
-    } else if t.format != 0 {
-        if !compressed {
-            return false;
-        }
+    } else if !compressed && !texels::four_bytes(t.format) {
+        (w, h, w * texels::bytes(t.format), AS_KEPT)
+    } else if compressed && t.format != 0 {
         (padded(w), padded(h), padded(w) / 4 * block, 0)
     } else {
         let op = if compressed {
@@ -739,7 +749,7 @@ pub unsafe extern "C" fn image(
         };
         (w, h, if op == 0 { rows_in.stride } else { w * 4 }, op)
     };
-    if convert != 0 && !store && bytes > 0x7fff_fffc - w * h * 4 {
+    if convert != 0 && !store && bytes > 0x7fff_fffc - w * h * 16 {
         return fail(s, 0x505);
     }
     // A queue write to reused storage must follow draws sampling the old level.
@@ -759,15 +769,16 @@ pub unsafe extern "C" fn image(
             bytes,
             convert,
             fmt,
-            format,
+            // A list has its images as eight bits a channel.
+            if stored { 0x1908 } else if convert == AS_KEPT { d[6] } else { format },
             dx,
             dy,
             store as u32,
             rows_in.stride,
-            d[7],
+            if stored { 0x1401 } else { d[7] },
             rows_in.swap as u32,
             // The synchronous sink passes this snapshot back to unpack_colour.
-            colour.as_ref().map_or(0, |c| c as *const _ as u32),
+            if convert == AS_KEPT { t.format } else { colour.as_ref().map_or(0, |c| c as *const _ as u32) },
         ]
         .as_ptr(),
         0,
@@ -873,7 +884,7 @@ unsafe fn draw_depth(
             depth_copied(s, given[3]);
         }
     }
-    emit(40, [GIVEN, w, h, 0, 1, NUMBERS].as_ptr(), 0, 0);
+    emit(40, [GIVEN, w, h, 0, 1, texels::named(NUMBERS)].as_ptr(), 0, 0);
     write(GIVEN, 0, 0, w * 4, DEPTH_TEXELS);
     let (a, b) = (1. / w as f32, 1. / h as f32);
     let transform = [a, b, -(x as f32) * a, -(y as f32) * b];
@@ -935,6 +946,16 @@ unsafe fn blit(
         framebuffer::transfer(s, src, into, rect, transform, framebuffer::DEEP);
         return;
     }
+    // A copy between textures changes no format, and a window's rectangle is drawn by its own way.
+    let into = id as u32 | level << 20 | face << 24;
+    let drawn_as = |kept| if texels::four_bytes(kept) { 0 } else { kept };
+    if src != 0 && drawn_as(framebuffer::kept_in(s, src)) != drawn_as(framebuffer::kept_in(s, into)) {
+        let (a, b) = (1. / width as f32, 1. / height as f32);
+        let transform = [a, b, (x - dx as i64) as f32 * a, (y - dy as i64) as f32 * b];
+        let rect = [dx + left as u32, dy + bottom as u32, cols as u32, rows as u32];
+        framebuffer::transfer(s, src, into, rect, transform, 0);
+        return;
+    }
     framebuffer::ready_transfers(s);
     let delta = ((y - dy as i64) as u32) << 16 | ((x - dx as i64) as u32 & 65535);
     emit(
@@ -988,7 +1009,7 @@ pub(super) unsafe fn attachment(s: &State, id: usize, level: u32, face: u32) -> 
     }
     let t = *image_slot(s, plan, id);
     if t.defined & (1 << level) == 0
-        || (t.format != 0 && t.format != DEPTH)
+        || (t.format != DEPTH && !texels::drawn(t.format))
         || matches!(t.internal, 0x83f0..=0x83f3)
         || (t.cube && !texture::defined(s, id, face as usize, level))
     {
@@ -1028,7 +1049,7 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
     if last <= first {
         return true;
     }
-    if t.format != 0 || (separate && texture::line_level(s, id, first)[3] != 0) {
+    if !texels::plain(t.format) || texels::whole_numbers(t.format) || (separate && texture::line_level(s, id, first)[3] != 0) {
         return false;
     }
     if !separate && last >= t.levels { grow(s, plan, id); }
@@ -1052,7 +1073,7 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
                 if !texture::define_line(s, id, l, w, internal, 0) {
                     return true;
                 }
-                emit(40, [dst, w, 1, 0, 1, 0].as_ptr(), 0, 0);
+                emit(40, [dst, w, 1, 0, 1, texels::named(texels::stored(internal))].as_ptr(), 0, 0);
             }
             framebuffer::transfer(
                 s,
@@ -1060,7 +1081,7 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
                 dst,
                 [0, 0, w, h],
                 [1. / w as f32, 1. / h as f32, 0., 0.],
-                1,
+                if texels::filtered(t.format) { 1 } else { framebuffer::AVERAGED },
             );
             if !separate {
                 let different = if internal == t.internal { 0 } else { internal as u16 };
@@ -1134,7 +1155,7 @@ pub(super) unsafe fn define_view(s: &mut State, id: usize, root: usize, w: u32, 
     let plan = s[buffer::PLAN] as *mut Encoder;
     let format = image_storage(s, root);
     (*image_slot(s, plan, id)) = Image { w, h, levels, format, internal,
-        cube: texture::cube(s, id), immutable: true, defined, grown: false };
+        cube: texture::cube(s, id), immutable: true, defined, grown: false, drawn: false };
     *texture::field(s, texture::revision(id)) = texture::serial(s);
 }
 
@@ -1204,10 +1225,10 @@ unsafe fn texture_storage(s: &mut State, named: bool, dimensions: u32, target: u
     let format = if texture::depth_format(internal) { DEPTH } else if bc && (w | h) & 3 == 0
         && (0x83f0..=0x83f3).contains(&internal) {
         (internal - 0x83f0).max(1)
-    } else { 0 };
+    } else { texels::stored(internal) };
     (*image_slot(s, plan, id)) = Image { w, h, levels, format, internal, cube, immutable: true, defined,
-        grown: false };
-    emit(40, [id as u32, w, h, cube as u32, levels, format].as_ptr(), 0, 0);
+        grown: false, drawn: false };
+    emit(40, [id as u32, w, h, cube as u32, levels, texels::named(format)].as_ptr(), 0, 0);
 }
 
 // DSA updates target the named slot. The ordinary upload path still owns
@@ -1290,5 +1311,5 @@ pub(super) unsafe fn image_storage(s: &State, id: usize) -> u32 {
 
 pub(super) unsafe fn colour_storage(s: &State, id: usize) -> bool {
     let plan = s[buffer::PLAN] as *const Encoder;
-    !plan.is_null() && id <= texture::LINE && (*image_slot(s, plan, id)).format == 0
+    !plan.is_null() && id <= texture::LINE && texels::plain((*image_slot(s, plan, id)).format)
 }

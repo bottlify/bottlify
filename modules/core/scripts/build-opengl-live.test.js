@@ -6087,11 +6087,32 @@ test('integer buffer clears preserve signedness, stencil and stored clear state'
         const passes = fake.of('beginRenderPass').map(p=>p.descriptor);
         // The first is the pass's own, and the one in it a draw of the colour.
         assert.deepEqual([...passes.map(p=>p.colorAttachments[0]).filter(a=>a?.loadOp === 'clear')
-            .map(a=>a.clearValue), ...fake.of('setBlendConstant').map(({ color: c })=>
-            [c.r, c.g, c.b, c.a])].map(colour=>colour.map(v=>v*255)), colours);
+            .map(a=>a.clearValue.map((/** @type {number} */ v)=>v*255)),
+        ...fake.of('draw').filter(({ args })=>args[3])
+            .map(({ args })=>[...new Uint8Array(Uint32Array.of(args[3]).buffer)])], colours);
         assert.deepEqual([...passes.map(p=>p.depthStencilAttachment)
             .filter(a=>a?.stencilLoadOp === 'clear').map(a=>a.stencilClearValue),
         ...fake.of('setStencilReference').map(set=>set.reference).filter(Boolean)], [254]);
+    }
+});
+
+test('a texture lies in what holds its format, and packed floats in halves where none draws into'
+    + ' them', async t=>{
+    const wanted = [[0x8058, 'rgba8unorm'], [0x8229, 'r8unorm'], [0x8f97, 'rgba8snorm'],
+        [0x881a, 'rgba16float'], [0x822e, 'r32float'], [0x8c3d, 'rgb9e5ufloat'],
+        [0x8c43, 'rgba8unorm-srgb'], [TEX.RGBA8UI, 'rgba8uint'], [0x8c3a, 'rgba16float']];
+    for (const { call, fake } of (await libraries(t)).slice(1))
+    {
+        for (const [k, [internal]] of wanted.entries())
+        {
+            call('glBindTexture', GL.TEXTURE_2D, k + 1);
+            call('glTexStorage2D', GL.TEXTURE_2D, 1, internal, 4, 4);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+        }
+        await call('glFinish');
+        assert.deepEqual(fake.of('createTexture').map(({ descriptor })=>descriptor)
+            .filter(({ size })=>size[0] === 4).map(({ format })=>format),
+        wanted.map(([, format])=>format));
     }
 });
 
@@ -17266,13 +17287,13 @@ test('clear list methods preserve colour and double depth across named clears on
             };
             check([0.125, 0.25, 0.5, 1], depth);
             assert.equal(GL_COMMANDS.runCommands(gl, stream, [], assert.fail), 2);
-            check([0, 0.25, 1, 0.5], listedDepth);
+            check([-1, 0.25, 2, 0.5], listedDepth);
             gl.glPushAttrib(GL.DEPTH_BUFFER_BIT | GL.COLOR_BUFFER_BIT);
             gl.glClearColorv(new Float32Array([1, 0, 0, 1, 99]));
             gl.glClearDepthv(new Float64Array([-2, 99]));
             check([1, 0, 0, 1], 0);
             gl.glPopAttrib();
-            check([0, 0.25, 1, 0.5], listedDepth);
+            check([-1, 0.25, 2, 0.5], listedDepth);
         }
     });
 

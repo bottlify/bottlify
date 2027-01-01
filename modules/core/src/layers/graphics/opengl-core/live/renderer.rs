@@ -163,6 +163,7 @@ mod glsl;
 mod vao;
 mod instances;
 mod texture;
+mod texels;
 mod sampler;
 mod sync;
 mod debug;
@@ -555,7 +556,8 @@ unsafe fn pipeline(s: &mut State) -> Option<usize> {
         let mask = s[at+2];
         if mask == 0 { continue; }
         let cube = mask & 2 != 0;
-        if !encoder::complete(s, s[at+cube as usize] as usize, cube) {
+        let id = s[at+cube as usize] as usize;
+        if texture::counts(s, id) || !encoder::complete(s, id, cube) {
             skipped |= mask << (unit*2);
             s[at+2] = 0;
         }
@@ -633,6 +635,11 @@ unsafe fn pipeline_for_draw(s: &mut State) -> Option<usize> {
         s[end+1]=generation::key(s,2);
         end+=2;
     }
+    // Colours kept in more than eight bits, told from a word of the same place by its top bit.
+    if s[framebuffer::FORMATS] != 0 {
+        s[end] = s[framebuffer::FORMATS] | 1 << 31;
+        end += 1;
+    }
     if glsl::running(s) {
         end = glsl::choice_key(s, end);
     }
@@ -692,7 +699,9 @@ unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option
             raster::report(s, 1 << 13, 0x884c, 0);
         }
         let shadow = shader::shadow(*layout.add(unit));
-        let incomplete = fed
+        let counts = texture::counts(s, id);
+        if counts { raster::report(s, 1 << 17, 0x1004, 0); }
+        let incomplete = fed || counts
             || (shadow && !texture::holds_depth(s, id))
             || (kind != 0 && s[PROGRAM_F] != 0 && !encoder::complete(s, id, kind == 2));
         let mut image = id as u32;
@@ -890,6 +899,10 @@ unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool 
 
 unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source: u32) -> Option<()> {
     if !framebuffer::ready(s) || !framebuffer::has(s,7) {return Some(());}
+    if framebuffer::takes_whole(s) {
+        raster::report(s, 1 << 18, 0x1005, 0);
+        return Some(());
+    }
     if glsl::running(s) {
         // Polygon CPU clipping only knows fixed positions.
         if polygon::needed(s,primitive) { return None; }
@@ -1877,8 +1890,10 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         glMultiTexCoord4f | glMultiTexCoord4fARB => return coordinates(s, a, p, 1, 4),
         glMultiTexCoord4fv | glMultiTexCoord4fvARB => return coordinates(s, a, p, 2, 4),
         glClearColor | glClearAccum => {
-            let at = if op == glClearAccum { ACCUM_CLEAR } else { CLEAR };
-            s[at..at+4].copy_from_slice(&[a,b,c,d].map(|v| f32::from_bits(v).clamp(0.,1.).to_bits()));
+            // A colour is its target's to hold: one of floats takes it whole.
+            if op == glClearColor { s[CLEAR..CLEAR+4].copy_from_slice(&[a,b,c,d]); }
+            else { s[ACCUM_CLEAR..ACCUM_CLEAR+4].copy_from_slice(
+                &[a,b,c,d].map(|v| f32::from_bits(v).clamp(0.,1.).to_bits())); }
         }
         glClearStencil => s[CLEARS] = a,
         glClearDepth => set_clear_depth(s, matrix::double(p, 0)),

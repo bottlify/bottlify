@@ -1834,6 +1834,18 @@
    ]
   },
   {
+   "path": "tools/gates/gl-format-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL renderer in Rust keep a texel as its format has it, read back as floats: past one, below nought, in finer steps than eight bits - given, cleared, copied, blitted, averaged and sampled, on a device of every feature and one of none?",
+   "command": "npm run cdp:formats",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gl-texel-gate.mjs",
    "category": "gates",
    "kind": "gate",

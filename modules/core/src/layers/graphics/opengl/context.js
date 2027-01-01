@@ -1332,8 +1332,7 @@ export function createGlContext(options = {}){
         glClearColor(red, green, blue, alpha){
             if (enter('glClearColor', red, green, blue, alpha))
             {
-                setNumbers(GL.COLOR_CLEAR_VALUE, 4, clamp01(red), clamp01(green), clamp01(blue),
-                    clamp01(alpha));
+                setNumbers(GL.COLOR_CLEAR_VALUE, 4, red, green, blue, alpha);
             }
         },
 
@@ -1346,8 +1345,7 @@ export function createGlContext(options = {}){
         glClearColorv(v){
             if (plain() || enter('glClearColor', v[0], v[1], v[2], v[3]))
             {
-                setNumbers(GL.COLOR_CLEAR_VALUE, 4, clamp01(v[0]), clamp01(v[1]), clamp01(v[2]),
-                    clamp01(v[3]));
+                setNumbers(GL.COLOR_CLEAR_VALUE, 4, v[0], v[1], v[2], v[3]);
             }
         },
 

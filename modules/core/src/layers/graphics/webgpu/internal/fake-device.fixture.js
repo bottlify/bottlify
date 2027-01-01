@@ -46,7 +46,10 @@ const KEPT_FORMATS = /** @type {Record<string, number>} */ ({
     r32float: 4,
     rg32float: 8,
     rgba32float: 16,
-    r8unorm: 1, rgba16uint: 8,
+    r8unorm: 1, rg8unorm: 2, r8snorm: 1, rg8snorm: 2, rgba8snorm: 4, 'rgba8unorm-srgb': 4,
+    r8uint: 1, rg8uint: 2, rgba8uint: 4, r8sint: 1, rg8sint: 2, rgba8sint: 4, r16uint: 2,
+    rg16uint: 4, rgba16uint: 8, r16sint: 2, rg16sint: 4, rgba16sint: 8, r32uint: 4, rg32uint: 8,
+    rgba32uint: 16, r32sint: 4, rg32sint: 8, rgba32sint: 16, rgb10a2uint: 4, rgb9e5ufloat: 4,
 });
 
 /** GPUBufferUsage's two that let a program map a buffer. */

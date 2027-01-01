@@ -10,6 +10,7 @@ import { passEnded, sentEarly } from '../../webgpu/internal/gpu-work.js';
 import { utf8 } from '../../../../system/text.js';
 import { indexKind } from '../../opengl/kept-ranges.js';
 import { FAR, farther, reach } from './far.mjs';
+import { NAMES } from '../../gpu-core/names.mjs';
 
 
 const compare = ['never', 'less', 'equal', 'less-equal',
@@ -135,6 +136,9 @@ export function createDevice(services, s, f, wasm, holder){
     }
     const colourFormat = 'rgba8unorm';
     const depthFormat = 'depth24plus-stencil8';
+    /** What a pass draws into it as: what of sRGB is written as it is given.
+     * @param {string} format */
+    const drawnAs = format=>format.replace('-srgb', '');
     /** A drawable with a depth, to draw with or to read. @param {any} item */
     function deepen(item){
         if (!item.depth)
@@ -211,6 +215,10 @@ export function createDevice(services, s, f, wasm, holder){
     // writes before encoding. Unknown adapters retain the conservative order.
     const batchIndices = /(?:Chrome|Chromium)\//.test(globalThis.navigator?.userAgent ?? '');
     wasm.encoder_init(plan, batchIndices);
+    /** @param {string} name */
+    const can = name=>gpu.features?.has(name) ?? false;
+    wasm.device_can(['rg11b10ufloat-renderable', 'float32-filterable', 'float32-blendable']
+        .reduce((bits, name, k)=>bits | Number(can(name)) << k, 0));
     wasm.attach_buffers(s.byteOffset, plan);
     if (services.inThread)
     {
@@ -446,7 +454,8 @@ export function createDevice(services, s, f, wasm, holder){
         const one = deep && image.format === depthFormat;
         return image.attachments[(one ? 4096 : 0)+face*16+level] ??= image.gpu.createView({
             dimension: '2d', aspect: one ? 'depth-only' : 'all', baseMipLevel: level,
-            mipLevelCount: 1,
+            mipLevelCount: 1, format: image.format && image.format !== depthFormat
+                ? drawnAs(image.format) : undefined,
             baseArrayLayer: face, arrayLayerCount: 1 });
     }
     /** @param {any} width @param {any} height */
@@ -455,10 +464,7 @@ export function createDevice(services, s, f, wasm, holder){
         early('target resized');
         const draw = acquire(holder?.drawKey, width, height, true);
         const readBack = readTarget(draw);
-        if (reader !== target)
-        {
-            release(reader);
-        }
+        reader !== target && release(reader);
         release(target);
         target = draw;
         reader = readBack;
@@ -472,6 +478,8 @@ export function createDevice(services, s, f, wasm, holder){
             drawHeight = height;
         }
     }
+    /** The names of what the pass's colours are in, six bits each. */
+    let targetForms = NAMES.format.indexOf(colourFormat);
     /** @param {any} w @param {number} i @param {number} bits @param {any} offscreen */
     function selectTarget(w, i, bits, offscreen){
         end('another target');
@@ -481,6 +489,7 @@ export function createDevice(services, s, f, wasm, holder){
         drawWidth = w[i+2];
         drawHeight = w[i+3];
         attached.length = 0;
+        targetForms = w[i+7];
         color.view = offscreen && w[i] ? imageView(w[i], attached) : surface.view;
         z.view = offscreen && w[i+1] ? imageView(w[i+1], attached) : depthView;
         const count = bits>>3;
@@ -491,10 +500,7 @@ export function createDevice(services, s, f, wasm, holder){
             entry.loadOp = 'load';
         }
         colourPass.length = count;
-        if (count)
-        {
-            colourPass[0] = color;
-        }
+        count && (colourPass[0] = color);
         render.colorAttachments = colourPass;
         render.depthStencilAttachment = bits & 6 ? z : undefined;
     }
@@ -605,16 +611,36 @@ export function createDevice(services, s, f, wasm, holder){
     }
     /** The pipelines of clears made by a draw, by what they write. @type {Map<number, any>} */
     const clears = new Map();
+    /** @param {number} mask @param {number} channels @param {number} stencil
+     * @param {boolean} packed  its colour, or a channel of it */
+    function clearPipeline(mask, channels, stencil, packed){
+        const key = targetBits | channels << 3 | stencil << 7 | (mask & 0x100) << 7
+            | (targetForms & 63) << 16;
+        let pipeline = clears.get(key);
+        if (!pipeline)
+        {
+            // The depth is the viewport's, and the colour the number of the instance.
+            const module = gpu.createShaderModule({ code: `
+struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u32 }
+@vertex fn v(@builtin(vertex_index) n:u32, @builtin(instance_index) i:u32) -> O {
+    return O(vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),0.,1.), i);
+}
+@fragment fn p(o:O) -> @location(0) vec4f { return ${packed ? 'unpack4x8unorm(o.value)'
+        : 'vec4f(bitcast<f32>(o.value))'}; }` });
+            const face = { passOp: 'replace' };
+            pipeline = gpu.createRenderPipeline({ layout: 'auto', vertex: { module },
+                fragment: { module, targets: targetBits & 1 ? [{
+                    format: NAMES.format[targetForms & 63], writeMask: channels }] : none },
+                depthStencil: targetBits & 6 ? { format: depthFormat, depthCompare: 'always',
+                    depthWriteEnabled: !!(mask & 0x100), stencilFront: face, stencilBack: face,
+                    stencilWriteMask: stencil } : undefined });
+            clears.set(key, pipeline);
+        }
+        return pipeline;
+    }
     /** @param {number} mask @param {number} channels @param {number} stencil */
     function clear(mask, channels, stencil){
-        const x = s[R+4];
-        const y = s[R+5];
-        const w = s[R+6];
-        const h = s[R+7];
-        if (!w || !h)
-        {
-            return;
-        }
+        const x = s[R+4], y = s[R+5], w = s[R+6], h = s[R+7];
         // Among a pass's draws it is a draw of its own: a pass more loads and stores it all.
         if (!pass && !x && !y && w === drawWidth && h === drawHeight
             && (!channels || channels === 15) && (!stencil || stencil === 255))
@@ -622,40 +648,20 @@ export function createDevice(services, s, f, wasm, holder){
             begin(mask);
             return;
         }
-        const key = targetBits | channels << 3 | stencil << 7 | (mask & 0x100) << 7;
-        let pipeline = clears.get(key);
-        if (!pipeline)
-        {
-            // The depth is the viewport's, and the colour the blend's constant.
-            const module = gpu.createShaderModule({ code: `
-@vertex fn v(@builtin(vertex_index) n:u32) -> @builtin(position) vec4f {
-    return vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),0.,1.);
-}
-@fragment fn p() -> @location(0) vec4f { return vec4f(1.); }` });
-            const face = { passOp: 'replace' };
-            const given = { srcFactor: 'constant', dstFactor: 'zero' };
-            pipeline = gpu.createRenderPipeline({ layout: 'auto', vertex: { module },
-                fragment: { module, targets: targetBits & 1 ? [{ format: colourFormat,
-                    writeMask: channels, blend: { color: given, alpha: given } }] : none },
-                depthStencil: targetBits & 6 ? { format: depthFormat, depthCompare: 'always',
-                    depthWriteEnabled: !!(mask & 0x100), stencilFront: face, stencilBack: face,
-                    stencilWriteMask: stencil } : undefined });
-            clears.set(key, pipeline);
-        }
         const p = begin();
-        p.setPipeline(pipeline);
         p.setViewport(0, 0, drawWidth, drawHeight, f[22], f[22]);
         p.setScissorRect(x, y, w, h);
         stencil && p.setStencilReference(s[21]&255);
-        if (channels)
+        const packed = !channels || NAMES.format[targetForms & 63] === colourFormat;
+        for (let k = packed ? 3 : 0; k < 4; k++)
         {
-            constant.r = f[24];
-            constant.g = f[25];
-            constant.b = f[26];
-            constant.a = f[27];
-            p.setBlendConstant(constant);
+            const only = packed ? channels : channels & 1 << k;
+            if (packed || only)
+            {
+                p.setPipeline(clearPipeline(mask, only, stencil, packed));
+                p.draw(3, 1, 0, packed ? s[264244] : s[24+k]);
+            }
         }
-        p.draw(3);
         last = null;
     }
     /** As JavaScript's are, by which a report says what holds them (`webgpu/ledger.js`).
@@ -731,23 +737,29 @@ export function createDevice(services, s, f, wasm, holder){
         part.origin.z = spot.layer;
         return part;
     }
-    /**
-     * @param {any} t @param {any} w @param {any} h @param {boolean} cube @param {any} levels
-     * @param {string} format
-     */
-    function allocate(t, w, h, cube, levels, format){
-        t.gpu && retired.push(t.gpu);
-        t.gpu = gpu.createTexture({ format, size: [w, h, cube ? 6 : 1], mipLevelCount: levels,
-            usage: format === colourFormat || format === depthFormat ? 23 : 7, label: labelOf(t) });
-        t.size = [w, h, cube ? 6 : 1];
+    /** An image's storage, new. @param {any} t @param {number[]} size @param {number} levels
+     * @param {string} format @param {number} usage @param {'2d' | '3d'} [dimension] */
+    function keepIn(t, size, levels, format, usage, dimension = '2d'){
         t.format = format;
+        t.attachments = [];
+        t.inFrame = 0;
+        t.view = t.views = t.alias = null;
+        t.gpu = gpu.createTexture({ format, size, mipLevelCount: levels, dimension, usage,
+            viewFormats: [drawnAs(format)], label: labelOf(t) });
+    }
+    /** What an image is to be in, and used as, by the core's word. @param {number} word
+     * @returns {[string, number]} */
+    const kept = word=>[NAMES.format[word & 127], word & 128 ? 23 : 7];
+    /** @param {any} t @param {number} w @param {number} h @param {boolean} cube
+     * @param {number} levels @param {number} word */
+    function allocate(t, w, h, cube, levels, word){
+        t.gpu && retired.push(t.gpu);
+        t.size = [w, h, cube ? 6 : 1];
+        keepIn(t, t.size, levels, ...kept(word));
         showWhole(t, levels);
     }
     /** The views of a storage made just now. @param {any} t @param {number} levels */
     function showWhole(t, levels){
-        t.attachments = [];
-        t.inFrame = 0;
-        t.views = t.alias = null;
         t.levels = levels;
         t.aspect = t.format === depthFormat ? 'depth-only' : 'all';
         t.view = t.gpu.createView({ dimension: t.size[2] === 6 ? 'cube' : '2d',
@@ -759,8 +771,7 @@ export function createDevice(services, s, f, wasm, holder){
         const [w, h, layers] = t.size;
         end('a texture\'s levels');
         const list = commands();
-        t.gpu = gpu.createTexture({ format: t.format, size: t.size, mipLevelCount: levels,
-            usage: from.usage, label: labelOf(t) });
+        keepIn(t, t.size, levels, t.format, from.usage);
         const block = t.format.startsWith('bc') ? 4 : 1;
         for (let mipLevel = 0; mipLevel < Math.min(levels, t.levels); mipLevel++)
         {
@@ -824,9 +835,7 @@ export function createDevice(services, s, f, wasm, holder){
         addressModeU: addressMode(flags>>4), addressModeV: addressMode(flags>>7),
         addressModeW: addressMode(flags>>10), magFilter: 'nearest', minFilter: 'nearest',
         mipmapFilter: 'nearest' });
-    const formats = [colourFormat, 'bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm',
-        depthFormat, 'r32float'];
-    const bc = gpu.features?.has('texture-compression-bc') ?? false;
+    const bc = can('texture-compression-bc');
     const maxTexture = gpu.limits?.maxTextureDimension2D ?? 8192;
     /** @param {number} required */
     function scratch(required){
@@ -838,9 +847,6 @@ export function createDevice(services, s, f, wasm, holder){
         }
         return uploadAt;
     }
-    const arrayFormats = ['bc4-r-unorm', 'bc4-r-snorm', 'bc5-rg-unorm', 'bc5-rg-snorm',
-        'bc7-rgba-unorm', 'bc7-rgba-unorm-srgb', 'bc6h-rgb-float', 'bc6h-rgb-ufloat',
-        'bc1-rgba-unorm-srgb', 'bc1-rgba-unorm-srgb', 'bc2-rgba-unorm-srgb', 'bc3-rgba-unorm-srgb'];
     /** @param {any} w @param {number} i */
     function writeTexture(w, i){
         const t = imageOf(w[i]);
@@ -859,7 +865,7 @@ export function createDevice(services, s, f, wasm, holder){
         {
             const store = w[i+13];
             const prefix = store ? 0 : round4(bytes);
-            const at = scratch(prefix+x*y*4);
+            const at = scratch(prefix+Math.max(x*4, w[i+5])*y);
             const from = store ? w[i+6] : at;
             if (!store)
             {
@@ -870,6 +876,11 @@ export function createDevice(services, s, f, wasm, holder){
             if (w[i+8] === 2)
             {
                 wasm.unpack(from, dst, x, y, w[i+9]);
+            }
+            else if (w[i+8] === 6)
+            {
+                wasm.unpack_texels(from, dst, x, y, w[i+10], w[i+9], w[i+15], w[i+14], !!w[i+16],
+                    w[i+17]);
             }
             else if (w[i+8] > 3)
             {
@@ -1015,7 +1026,8 @@ export function createDevice(services, s, f, wasm, holder){
         const colorPlan = s[P];
         const targets = colourPass.map((/** @type {any} */ _, /** @type {number} */ k)=>{
             /** @type {any} */
-            const into = { format: colourFormat, writeMask: colorPlan >> (4*k) & 15 };
+            const into = { format: NAMES.format[targetForms >> 6*k & 63],
+                writeMask: colorPlan >> (4*k) & 15 };
             if (colorPlan & (1 << (16+k)))
             {
                 const ops = s[P+2] >>> (1+6*k);
@@ -1229,13 +1241,12 @@ export function createDevice(services, s, f, wasm, holder){
         if (copyTarget !== view || destination.depthSlice !== slice)
         {
             end('a copy');
-            const { layout, pipeline } = transfers.ways[2];
-            frameGroup ??= gpu.createBindGroup({ layout,
+            frameGroup ??= gpu.createBindGroup({ layout: transfers.layouts[5],
                 entries: [{ binding: 0, resource: reader.surface.view }] });
             destination.view = view;
             destination.depthSlice = slice;
             copyPass = commands().beginRenderPass(blitPass);
-            copyPass.setPipeline(pipeline);
+            copyPass.setPipeline(wayOf(5, drawnAs(t.format)));
             copyPass.setBindGroup(0, frameGroup);
             copyTarget = view;
         }
@@ -1255,36 +1266,45 @@ export function createDevice(services, s, f, wasm, holder){
         const reads = { binding: 0, visibility: 2, texture: {} };
         const where = { binding: 2, visibility: 2,
             buffer: { hasDynamicOffset: true, minBindingSize: 16 } };
-        // Of colours, of depths, which nothing filters, and of texels one to one.
-        const ways = [[reads, { binding: 1, visibility: 2, sampler: {} }, where],
-            [{ ...reads, texture: { sampleType: 'unfilterable-float' } }, where], [reads]];
-        transfers = { samplers: [gpu.createSampler(), gpu.createSampler({
+        const loads = { ...reads, texture: { sampleType: 'unfilterable-float' } };
+        const colours = [reads, { binding: 1, visibility: 2, sampler: {} }, where];
+        // By how it reads, as `framebuffer.rs` has it, and last of texels one to one.
+        transfers = { module, ways: new Map(), layouts: [colours, colours, [loads, where],
+            [loads, where], [loads, where], [reads]].map(entries=>
+            gpu.createBindGroupLayout({ entries })),
+        samplers: [gpu.createSampler(), gpu.createSampler({
             minFilter: 'linear', magFilter: 'linear' })],
-        params: gpu.createBuffer({ size: 65536, usage: 72 }),
-        ways: ways.map((entries, k)=>{
-            const layout = gpu.createBindGroupLayout({ entries });
-            return { layout, pipeline: gpu.createRenderPipeline({
-                layout: gpu.createPipelineLayout({ bindGroupLayouts: [layout] }),
-                vertex: { module, entryPoint: k === 2 ? 'rectangle' : 'v' },
-                fragment: { module, entryPoint: 'pdc'[k],
-                    targets: k === 1 ? [] : [{ format: colourFormat }] },
-                depthStencil: k === 1 ? { format: depthFormat, depthWriteEnabled: true,
-                    depthCompare: 'always' } : undefined }) };
-        }) };
+        params: gpu.createBuffer({ size: 65536, usage: 72 }) };
+    }
+    /** @param {number} how @param {string} format  what it draws into */
+    function wayOf(how, format){
+        const { module, ways, layouts } = transfers;
+        const key = how + format;
+        let pipeline = ways.get(key);
+        if (!pipeline)
+        {
+            pipeline = gpu.createRenderPipeline({
+                layout: gpu.createPipelineLayout({ bindGroupLayouts: [layouts[how]] }),
+                vertex: { module, entryPoint: how === 5 ? 'rectangle' : 'v' },
+                fragment: { module, entryPoint: 'ppdumc'[how],
+                    targets: how === 2 ? [] : [{ format }] },
+                depthStencil: how === 2 ? { format, depthWriteEnabled: true,
+                    depthCompare: 'always' } : undefined });
+            ways.set(key, pipeline);
+        }
+        return pipeline;
     }
     /** The images of a transfer. @type {any[]} */
     const ends = [];
     const deepPass = { colorAttachments: [], depthStencilAttachment: { view: null,
         depthLoadOp: 'load', depthStoreOp: 'store', stencilLoadOp: 'load',
         stencilStoreOp: 'store' } };
-    /** @param {any} w @param {number} i @param {number} how  0 nearest, 1 linear, 2 a depth */
+    /** @param {any} w @param {number} i @param {number} how  0 nearest, 1 linear, 2 a depth,
+     *     3 texel by texel, 4 the mean of four */
     function transfer(w, i, how){
         const deep = how === 2;
         end('a copy');
-        if (transferOffset === 65536)
-        {
-            early('transfer parameters full');
-        }
+        transferOffset === 65536 && early('transfer parameters full');
         ends.length = 0;
         const src = w[i] ? imageView(w[i], ends, deep)
             : deep ? deepen(reader).depthRead : reader.surface.view;
@@ -1296,17 +1316,17 @@ export function createDevice(services, s, f, wasm, holder){
             entries = [];
             transferGroups.set(src, entries);
         }
-        const { layout, pipeline } = transfers.ways[how >> 1];
-        const group = entries[how] ??= gpu.createBindGroup({ layout, entries: [
-            { binding: 0, resource: src },
-            ...deep ? [] : [{ binding: 1, resource: transfers.samplers[how] }],
-            { binding: 2, resource: { buffer: transfers.params, size: 16 } },
-        ] });
+        const group = entries[how] ??= gpu.createBindGroup({ layout: transfers.layouts[how],
+            entries: [
+                { binding: 0, resource: src },
+                ...how > 1 ? [] : [{ binding: 1, resource: transfers.samplers[how] }],
+                { binding: 2, resource: { buffer: transfers.params, size: 16 } },
+            ] });
         queue.writeBuffer(transfers.params, transferOffset, w.buffer, (i+6)*4, 16);
         destination.depthSlice = undefined;
         /** @type {any} */ (deep ? deepPass.depthStencilAttachment : destination).view = dst;
         const into = commands().beginRenderPass(deep ? deepPass : blitPass);
-        into.setPipeline(pipeline);
+        into.setPipeline(wayOf(how, deep ? depthFormat : NAMES.format[w[i+10]]));
         into.setBindGroup(0, group, [transferOffset]);
         into.setScissorRect(w[i+2], w[i+3], w[i+4], w[i+5]);
         into.draw(3);
@@ -1698,10 +1718,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             early('read target changed');
             frameGroup = null;
         }
-        if (reader !== target)
-        {
-            release(reader);
-        }
+        reader !== target && release(reader);
         reader = next;
     }
     return { stats, flush, fence, computeRead, readDrawable, selectDrawable,
@@ -1977,13 +1994,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     imagesFor(length).delete(length);
                     if (op === 53 && w[i] && w[i+1])
                     {
-                        const t = texture(length);
-                        const isColour = w[i+2] === 1;
-                        t.format = isColour ? colourFormat : depthFormat;
-                        t.gpu = gpu.createTexture({ size: [w[i], w[i+1]], label: labelOf(t),
-                            format: t.format,
-                            usage: isColour ? 23 : 20 });
-                        t.attachments = [];
+                        keepIn(texture(length), [w[i], w[i+1]], 1, ...kept(w[i+2]));
                     }
                     break;
                 }
@@ -2024,18 +2035,13 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     const t = texture(w[i]);
                     t.gpu && letGo(t.gpu);
                     t.solid = mode === 1;
-                    t.view = t.views = t.alias = null;
-                    t.attachments = [];
-                    t.inFrame = 0;
-                    t.gpu = gpu.createTexture({ label: labelOf(t), mipLevelCount: w[i+4],
-                        format: mode >= 2 ? arrayFormats[mode-2] : colourFormat,
-                        usage: mode >= 2 ? 7 : 23,
-                        dimension: t.solid ? '3d' : '2d', size: [w[i+1], w[i+2], w[i+3]] });
+                    keepIn(t, [w[i+1], w[i+2], w[i+3]], w[i+4], ...kept(w[i+5]),
+                        t.solid ? '3d' : '2d');
                     break;
                 }
                 case 65: moveLevel(w, i); break;
                 case 40:
-                    allocate(texture(w[i]), w[i+1], w[i+2], !!w[i+3], w[i+4], formats[w[i+5]]);
+                    allocate(texture(w[i]), w[i+1], w[i+2], !!w[i+3], w[i+4], w[i+5]);
                     break;
                 case 41: writeTexture(w, i); break;
                 case 42: copy(w, i, mode, length); break;
