@@ -44,7 +44,9 @@ const active = new WeakMap();
 const DEPTH_KEY = 1 << 21;
 /** And this: it is compared as it is read. */
 const COMPARE_KEY = 1 << 22;
-/** What a texture is seen as, by its target's number (`texture.rs` binding). */
+/** The numbers a shader reads of one (`texels.rs` numbers), and what it is seen as by its
+ * target's (`texture.rs` binding). */
+const NUMBERS = ['float', 'uint', 'sint'];
 const VIEWS = ['2d', 'cube', '2d', '3d', '2d-array', 'cube-array', '2d', '2d', '2d-array', '2d'];
 /** The frame of commands being made, any context's: an image that is in it has its number
  * (`inFrame`). */
@@ -371,10 +373,7 @@ export function createDevice(services, s, f, wasm, holder){
         frame ? retired.push(gone) : gone.destroy();
     }
     function submitQueries(){
-        if (resolves.length)
-        {
-            early('queries');
-        }
+        resolves.length && early('queries');
     }
     /** @param {string} why  for a report, as the pass is one more to load and store */
     function end(why){
@@ -519,9 +518,11 @@ export function createDevice(services, s, f, wasm, holder){
         color.loadOp = mask & 0x4000 ? 'clear' : 'load';
         if (mask & 0x4000)
         {
+            const type = clearedAs();
             for (let k = 0; k < 4; k++)
             {
-                color.clearValue[k] = f[24+k];
+                color.clearValue[k] = type === 'f32' ? f[24+k]
+                    : type === 'u32' ? s[24+k] : s[24+k] | 0;
             }
         }
         // Read alone, it is neither loaded nor stored.
@@ -578,10 +579,7 @@ export function createDevice(services, s, f, wasm, holder){
             }
             resolves.length = 0;
         }
-        if (pendingSync !== replayedSync)
-        {
-            queueReplay();
-        }
+        pendingSync !== replayedSync && queueReplay();
         while (recycling.length)
         {
             const b = recycling.pop();
@@ -611,6 +609,9 @@ export function createDevice(services, s, f, wasm, holder){
             retired.pop().destroy();
         }
     }
+    /** What numbers the pass's colour is of. @returns {'u32' | 'i32' | 'f32'} */
+    const clearedAs = (name = NAMES.format[targetForms & 63])=>(name.endsWith('uint') ? 'u32'
+        : name.endsWith('sint') ? 'i32' : 'f32');
     /** The pipelines of clears made by a draw, by what they write. @type {Map<number, any>} */
     const clears = new Map();
     /** @param {number} mask @param {number} channels @param {number} stencil
@@ -622,13 +623,14 @@ export function createDevice(services, s, f, wasm, holder){
         if (!pipeline)
         {
             // The depth is the viewport's, and the colour the number of the instance.
+            const type = clearedAs();
             const module = gpu.createShaderModule({ code: `
 struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u32 }
 @vertex fn v(@builtin(vertex_index) n:u32, @builtin(instance_index) i:u32) -> O {
     return O(vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),0.,1.), i);
 }
-@fragment fn p(o:O) -> @location(0) vec4f { return ${packed ? 'unpack4x8unorm(o.value)'
-        : 'vec4f(bitcast<f32>(o.value))'}; }` });
+@fragment fn p(o:O) -> @location(0) vec4<${type}> { return ${packed
+    ? 'unpack4x8unorm(o.value)' : `vec4<${type}>(bitcast<${type}>(o.value))`}; }` });
             const face = { passOp: 'replace' };
             pipeline = gpu.createRenderPipeline({ layout: 'auto', vertex: { module },
                 fragment: { module, targets: targetBits & 1 ? [{
@@ -743,6 +745,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
      * @param {string} format @param {number} usage @param {'2d' | '3d'} [dimension] */
     function keepIn(t, size, levels, format, usage, dimension = '2d'){
         t.format = format;
+        t.aspect = format === depthFormat ? 'depth-only' : 'all';
         t.attachments = [];
         t.inFrame = 0;
         t.view = t.views = t.alias = null;
@@ -763,7 +766,6 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** The views of a storage made just now. @param {any} t @param {number} levels */
     function showWhole(t, levels){
         t.levels = levels;
-        t.aspect = t.format === depthFormat ? 'depth-only' : 'all';
         t.view = t.gpu.createView({ dimension: t.size[2] === 6 ? 'cube' : '2d',
             aspect: t.aspect });
     }
@@ -785,22 +787,24 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         showWhole(t, levels);
         note(t);
     }
-    /** What is sampled where there is no whole texture. @param {string} dimension  a view's */
-    function missing(dimension){
-        if (!incomplete.has(dimension))
+    /** What is sampled where there is no whole texture. @param {string} dimension  a view's
+     * @param {number} [numbers]  by their place in `NUMBERS` */
+    function missing(dimension, numbers = 0){
+        let made = incomplete.get(dimension + numbers);
+        if (!made)
         {
-            // Fragment programs and GLSL sample opaque black on missing images.
+            // Opaque black, of whole numbers nought: what is sampled of a missing image.
             const n = dimension.startsWith('cube') ? 6 : 1;
-            const size = [1, 1, n];
-            const image = gpu.createTexture({ format: colourFormat, size, usage: 6,
+            const image = gpu.createTexture({ size: [1, 1, n], usage: 6,
+                format: [colourFormat, 'rgba8uint', 'rgba8sint'][numbers],
                 dimension: dimension === '3d' ? '3d' : '2d' });
-            const pixels = new Uint32Array(n).fill(0xff000000);
-            const layout = { bytesPerRow: 4, rowsPerImage: 1 };
-            queue.writeTexture({ texture: image }, pixels, layout, size);
-            incomplete.set(dimension, { texture: image, view: image.createView({ dimension }),
-                sampler: gpu.createSampler({}) });
+            const pixels = new Uint32Array(n).fill(numbers ? 0 : 0xff000000);
+            const rows = { bytesPerRow: 4, rowsPerImage: 1 };
+            queue.writeTexture({ texture: image }, pixels, rows, [1, 1, n]);
+            made = { texture: image, view: image.createView({ dimension }) };
+            incomplete.set(dimension + numbers, made);
         }
-        return incomplete.get(dimension);
+        return made;
     }
     /** @type {any} */
     let noDepth = null;
@@ -1010,14 +1014,12 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             hasDynamicOffset: true, minBindingSize: linked.bytes } }];
         for (const { unit, encoded, target: targetHere } of linked.textures)
         {
-            const deep = encoded & DEPTH_KEY;
-            const compared = encoded & COMPARE_KEY;
+            const [sampleType, type] = encoded & COMPARE_KEY ? ['depth', 'comparison']
+                : encoded & DEPTH_KEY ? ['unfilterable-float', 'non-filtering']
+                    : [NUMBERS[encoded >>> 26 & 3], 'filtering'];
             entries.push({ binding: 1+2*unit, visibility: 3,
-                texture: { viewDimension: targetHere,
-                    sampleType: compared ? 'depth' : deep ? 'unfilterable-float' : 'float' } },
-            { binding: 2+2*unit, visibility: 3,
-                sampler: { type: compared ? 'comparison'
-                    : deep ? 'non-filtering' : 'filtering' } });
+                texture: { viewDimension: targetHere, sampleType } },
+            { binding: 2+2*unit, visibility: 3, sampler: { type } });
         }
         const group = gpu.createBindGroupLayout({ entries });
         /** @param {any} at */
@@ -1095,10 +1097,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             if (name === 0xffffffff)
             {
                 const deep = encoded & COMPARE_KEY;
-                const black = deep ? null : missing(into);
+                const black = deep ? null : missing(into, encoded >>> 26 & 3);
                 entries.push({ binding: 1+unit*2, resource: black?.view ?? missingDepth() },
-                    { binding: 2+unit*2, resource: deep ? sampler(sampledState + unit*4, 8)
-                        : encoded & DEPTH_KEY ? nearest() : black.sampler });
+                    { binding: 2+unit*2,
+                        resource: deep ? sampler(sampledState + unit*4, 8) : nearest() });
                 continue;
             }
             const t = imageOf(name);
@@ -1227,9 +1229,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         if (readSource)
         {
             end('pixels read');
-            const x = w[i+2];
-            const y = w[i+3];
-            const delta = w[i+6];
+            const x = w[i+2], y = w[i+3], delta = w[i+6];
             commands().copyTextureToTexture(readImage(readSource, x+(delta<<16>>16),
                 y+(delta>>16)), { texture: t.gpu, mipLevel: level, origin: [x, y, face] },
             [w[i+4], w[i+5]]);
@@ -1247,7 +1247,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             destination.view = view;
             destination.depthSlice = slice;
             copyPass = commands().beginRenderPass(blitPass);
-            copyPass.setPipeline(wayOf(5, drawnAs(t.format)));
+            copyPass.setPipeline(wayOf(5, drawnAs(t.format), w[i+7]));
             copyPass.setBindGroup(0, frameGroup);
             copyTarget = view;
         }
@@ -1277,17 +1277,18 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             minFilter: 'linear', magFilter: 'linear' })],
         params: gpu.createBuffer({ size: 65536, usage: 72 }) };
     }
-    /** @param {number} how @param {string} format  what it draws into */
-    function wayOf(how, format){
+    /** @param {number} how @param {string} format  what it draws into
+     * @param {number} solid  whether with an alpha of one */
+    function wayOf(how, format, solid){
         const { module, ways, layouts } = transfers;
-        const key = how + format;
+        const key = how + format + solid;
         let pipeline = ways.get(key);
         if (!pipeline)
         {
             pipeline = gpu.createRenderPipeline({
                 layout: gpu.createPipelineLayout({ bindGroupLayouts: [layouts[how]] }),
                 vertex: { module, entryPoint: how === 5 ? 'rectangle' : 'v' },
-                fragment: { module, entryPoint: 'ppdumc'[how],
+                fragment: { module, entryPoint: 'ppdumc'[how], constants: { solid },
                     targets: how === 2 ? [] : [{ format }] },
                 depthStencil: how === 2 ? { format, depthWriteEnabled: true,
                     depthCompare: 'always' } : undefined });
@@ -1327,7 +1328,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         destination.depthSlice = undefined;
         /** @type {any} */ (deep ? deepPass.depthStencilAttachment : destination).view = dst;
         const into = commands().beginRenderPass(deep ? deepPass : blitPass);
-        into.setPipeline(wayOf(how, deep ? depthFormat : NAMES.format[w[i+10]]));
+        const word = w[i+10];
+        into.setPipeline(wayOf(how, deep ? depthFormat : NAMES.format[word & 127], word >> 7));
         into.setBindGroup(0, group, [transferOffset]);
         into.setScissorRect(w[i+2], w[i+3], w[i+4], w[i+5]);
         into.draw(3);

@@ -28,6 +28,8 @@ pub struct Returned {
     room: u32,
     pub bytes: Vec<u8>,
     pub what: What,
+    /// The frame that brings them, and whether they are asked for.
+    frame: u32,
     asked: bool,
     /// Whether they came, once that is known.
     pub came: Option<bool>,
@@ -52,21 +54,26 @@ impl Returns {
         };
         held.clear();
         held.resize(bytes.next_multiple_of(4) as usize, 0);
-        self.all.push_back(Returned { buffer, room, bytes: held, what, asked: false, came: None });
+        self.all.push_back(Returned { buffer, room, bytes: held, what, frame: frame.number,
+            asked: false, came: None });
         buffer
     }
     /// The program's own bytes, behind those that are on their way.
-    pub fn behind(&mut self, bytes: Vec<u8>, what: What) {
-        self.all.push_back(Returned { buffer: NONE, room: 0, bytes, what, asked: true,
+    pub fn behind(&mut self, bytes: Vec<u8>, what: What, frame: u32) {
+        self.all.push_back(Returned { buffer: NONE, room: 0, bytes, what, frame, asked: true,
             came: Some(true) });
     }
-    /// What the frame being made is to have back.
-    pub fn of_frame(&mut self) -> impl Iterator<Item = &mut Returned> {
-        self.all.iter_mut().filter(|one| !one.asked)
+    /// What a frame is to have back.
+    pub fn of_frame(&mut self, frame: u32) -> impl Iterator<Item = &mut Returned> {
+        self.all.iter_mut().filter(move |one| !one.asked && one.frame == frame)
     }
-    /// The frame has gone: its bytes are asked for.
-    pub fn ask(&mut self) {
-        for one in self.of_frame() {
+    /// Whether anything of a frame before one is yet to be given out.
+    pub fn comes_before(&self, frame: u32) -> bool {
+        self.all.front().is_some_and(|one| one.frame < frame)
+    }
+    /// A frame has gone: its bytes are asked for.
+    pub fn ask(&mut self, frame: u32) {
+        for one in self.of_frame(frame) {
             one.asked = true;
             let bytes = one.bytes.len() as u32;
             // They lie still till the answer: the list may move, and what it names does not.
@@ -79,9 +86,14 @@ impl Returns {
             one.came = Some(whether);
         }
     }
-    /// The next whose turn it is, if its bytes are there.
-    pub fn next(&mut self) -> Option<Returned> {
-        self.all.front()?.came?;
+    /// The next whose turn it is, if its bytes are there. None from `reader` on, a frame that is
+    /// yet to read the program's memory as it was.
+    pub fn next(&mut self, reader: Option<u32>) -> Option<Returned> {
+        let first = self.all.front()?;
+        first.came?;
+        if reader.is_some_and(|reader| first.frame >= reader) {
+            return None;
+        }
         self.all.pop_front()
     }
     pub fn spare(&mut self, one: Returned) {

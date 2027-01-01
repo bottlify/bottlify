@@ -51,7 +51,7 @@ pub fn stored(internal: u32) -> u32 {
 
 /// Whether a colour has no alpha, which is one then whatever its storage holds.
 pub fn opaque(internal: u32) -> bool {
-    matches!(internal, 3 | 0x1907) || SIZED_LEVELS
+    matches!(internal, 3 | 0x1907 | 0x2a10 | 0x804f..=0x8054) || SIZED_LEVELS
         .binary_search_by_key(&internal, |row| row[0] as u32)
         .is_ok_and(|at| SIZED_LEVELS[at][1] != 0 && SIZED_LEVELS[at][4] == 0)
 }
@@ -96,8 +96,20 @@ pub fn drawn_as(format: u32) -> u32 {
 }
 
 pub fn whole_numbers(format: u32) -> bool {
-    matches!(TEXELS[format as usize][3], UINT | SINT | RGB10A2)
+    numbers(format) != FLOATS
 }
+
+/// What numbers a shader reads of a format, or writes into it.
+pub fn numbers(format: u32) -> u32 {
+    match TEXELS[format as usize][3] {
+        UINT | RGB10A2 => UNSIGNED,
+        SINT => SIGNED,
+        _ => FLOATS,
+    }
+}
+pub const FLOATS: u32 = 0;
+pub const UNSIGNED: u32 = 1;
+pub const SIGNED: u32 = 2;
 
 /// A program's texels as an image keeps them. `internal` is the format asked for, which says what
 /// of four channels there is.

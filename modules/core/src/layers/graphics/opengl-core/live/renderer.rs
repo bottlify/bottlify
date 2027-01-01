@@ -379,6 +379,13 @@ fn blend_component(plan: u32, op: u32) -> (u32, u32) {
     }
 }
 
+// A target with no alpha has one of one, whatever lies in its storage (OpenGL 3.0, 4.1.8).
+fn by_whole_alpha(plan: u32) -> u32 {
+    if plan == u32::MAX { return plan; }
+    let factor = |code| match code { 6 => 1, 7 | 10 => 0, _ => code };
+    (plan & !255) | factor(plan & 15) | factor(plan >> 4 & 15) << 4
+}
+
 fn blend_targets(s: &mut State, mut enabled: u32) {
     let (mut rgb, mut alpha, mut ops, mut constant) = (0, 0, 0, 0);
     let mut alpha_constant = false;
@@ -393,6 +400,9 @@ fn blend_targets(s: &mut State, mut enabled: u32) {
             let [sr, dr, sa, da] = slot_factors(s, slot);
             (factors(sr, dr, false), factors(sa, da, true))
         };
+        let (color_plan, alpha_plan) = if framebuffer::opaque_target(s, k) {
+            (by_whole_alpha(color_plan), by_whole_alpha(alpha_plan))
+        } else { (color_plan, alpha_plan) };
         let (color, co) = blend_component(color_plan, color_op);
         let (opacity, ao) = blend_component(alpha_plan, alpha_op);
         // WebGPU has one blend constant across all targets. Reject conflicting
@@ -557,7 +567,7 @@ unsafe fn pipeline(s: &mut State) -> Option<usize> {
         if mask == 0 { continue; }
         let cube = mask & 2 != 0;
         let id = s[at+cube as usize] as usize;
-        if texture::counts(s, id) || !encoder::complete(s, id, cube) {
+        if texture::numbers(s, id) != texels::FLOATS || !encoder::complete(s, id, cube) {
             skipped |= mask << (unit*2);
             s[at+2] = 0;
         }
@@ -693,9 +703,9 @@ unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, us
     {
         raster::report(s, 1 << 13, 0x884c, 0);
     }
-    let counts = texture::counts(s, id);
-    if counts { raster::report(s, 1 << 17, 0x1004, 0); }
-    if fed || counts || (shader::shadow(word) && !texture::holds_depth(s, id))
+    let other = texture::numbers(s, id) != shader::numbers(word);
+    if other { raster::report(s, 1 << 17, 0x1004, 0); }
+    if fed || other || (shader::shadow(word) && !texture::holds_depth(s, id))
         || (s[PROGRAM_F] != 0 && !encoder::complete(s, id, slot == 1))
     {
         return None;
@@ -905,7 +915,7 @@ unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool 
 
 unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source: u32) -> Option<()> {
     if !framebuffer::ready(s) || !framebuffer::has(s,7) {return Some(());}
-    if framebuffer::takes_whole(s) {
+    if framebuffer::takes_whole(s) && !glsl::gives_colours(s) {
         raster::report(s, 1 << 18, 0x1005, 0);
         return Some(());
     }

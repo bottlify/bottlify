@@ -23,6 +23,10 @@ const FOREGROUND = 8;
 /** The cursor's word where it does not say the position (`CURSOR_UNKNOWN`). */
 const UNKNOWN = 0x80008000;
 
+/** What the first word of a thread's queue says (`QUEUE_WORD`). */
+const ASK = 0;
+const UNTIL = 2;
+
 /** The block's address, written into the code's copy of this table where the code is placed. */
 export const USER_WORDS = new Uint32Array(1);
 
@@ -51,8 +55,8 @@ export function GetCursorPos({ u32, setU32, ptr, teb, host, pointerBytes }, poin
 /**
  * int ShowCursor(BOOL bShow)
  *
- * The cursor shows or hides only as the count crosses zero: that step is the
- * host's, which shows the page the picture; any other changes the word alone.
+ * The count alone: that the cursor shows or hides by it the host sees in the word at
+ * its next turn, before the page can show anything.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {u32} show
@@ -62,7 +66,7 @@ export function ShowCursor({ i32, compareExchange, host }, show){
     const at = USER_WORDS[0] + SHOW_COUNT >>> 0;
     const count = i32(at);
     const next = show !== 0 ? count + 1 | 0 : count - 1 | 0;
-    if ((count ^ next) < 0 || (compareExchange(at, count, next) | 0) !== count)
+    if ((compareExchange(at, count, next) | 0) !== count)
     {
         return host();
     }
@@ -88,18 +92,24 @@ export function GetForegroundWindow({ u32, host }){
 
 /**
  * BOOL PeekMessage(LPMSG, HWND, UINT, UINT, UINT), in either encoding: FALSE while the
- * calling thread's word says its queue is empty. A look that filters is the host's.
+ * calling thread's word says its queue is empty, or is till a timer not due yet. One that names a
+ * window is the host's, which knows whether there is such a window.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} message @param {u32} window @param {u32} first
  * @param {u32} last @param {u32} remove
  * @returns {i32}
  */
-export function PeekMessage({ u32, teb, host, pointerBytes }, message, window, first, last,
-    remove) // eslint-disable-line no-unused-vars
+export function PeekMessage({ u32, teb, tscMid, host, pointerBytes }, message,
+    window, first, last, remove) // eslint-disable-line no-unused-vars
 {
-    if (window !== 0 || first !== 0 || last !== 0
-        || u32(teb() + (pointerBytes === 8 ? 0x800 : 0x6cc)) === 0)
+    const word = u32(teb() + (pointerBytes === 8 ? 0x800 : 0x6cc));
+    if (window !== 0 || word === ASK)
+    {
+        return host();
+    }
+    if (word === UNTIL
+        && ((tscMid() - u32(teb() + (pointerBytes === 8 ? 0x804 : 0x6d0))) | 0) >= 0)
     {
         return host();
     }

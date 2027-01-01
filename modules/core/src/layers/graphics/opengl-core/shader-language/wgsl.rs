@@ -27,6 +27,7 @@ use super::shader::*;
 use super::tree::{Direction, Interpolation};
 use super::types::*;
 use super::versions::Stage;
+use super::wgsl_passes::GeometryPass;
 
 /// What was refused: something this implementation has no WGSL for.
 pub type Written<T> = core::result::Result<T, String>;
@@ -50,6 +51,8 @@ pub struct Options<'a> {
     pub storage: Memory<'a>,
     /// The swizzle of the texture a sampler reads, of `rgba01`, where it has one.
     pub swizzle: &'a dyn Fn(usize) -> Option<[u8; 4]>,
+    /// Of a geometry stage, its pass; else the entry point is the caller's.
+    pub geometry: Option<GeometryPass<'a>>,
     /// The key of the function a subroutine uniform names, where the program chose.
     pub subroutine: &'a dyn Fn(&str) -> Option<Rc<str>>,
 }
@@ -97,6 +100,8 @@ pub struct StageText {
     pub code: String,
     /// The uniform structure's members, in `code` already where it has any.
     pub plan: Option<Plan>,
+    /// The entry point of a stage that is a pass.
+    pub entry: Option<String>,
     /// The globals' initializers, which the entry point runs before `main`.
     pub initial: Lines,
     /// The program's samplers, uniform blocks, storage blocks, images and counter buffers it
@@ -388,7 +393,20 @@ impl<'a> Writer<'a> {
     }
 
     pub fn type_of(&self, ty: &Type) -> String {
-        type_name(self.p, ty)
+        match ty {
+            Type::Array(made) => format!("array<{}, {}>", self.type_of(&made.0), made.1),
+            Type::Struct(made) => {
+                // A block of the inputs and one of the outputs may share a name, not members.
+                let before = self.structs.iter()
+                    .filter(|one| matches!(one, Type::Struct(one) if one.name == made.name))
+                    .position(|one| Self::twins(one, ty));
+                match before {
+                    None | Some(0) => type_name(self.p, ty),
+                    Some(k) => format!("{}s{k}_{}", self.p, made.name),
+                }
+            }
+            _ => type_name(self.p, ty),
+        }
     }
 
     pub fn function_name(&self, key: &str) -> Option<&str> {
@@ -427,11 +445,14 @@ impl<'a> Writer<'a> {
 
     /// Two shaders of a stage may each declare a structure: one name, one declaration.
     fn declared(list: &[Type], ty: &Type) -> bool {
-        list.iter().any(|one| {
-            one == ty
-                || (format!("{one}") == format!("{ty}")
-                    && super::link::described(one) == super::link::described(ty))
-        })
+        list.iter().any(|one| Self::twins(one, ty))
+    }
+
+    /// Whether two structures are one in WGSL: by name and by members.
+    fn twins(a: &Type, b: &Type) -> bool {
+        a == b
+            || (format!("{a}") == format!("{b}")
+                && super::link::described(a) == super::link::described(b))
     }
 
     pub fn declare(&mut self, ty: &Type) {
@@ -652,6 +673,18 @@ impl<'a> Writer<'a> {
                 && matches!(&**name, "gl_out" | "gl_TessLevelOuter" | "gl_TessLevelInner");
             lines.push(format!("var<{}> {p}{name}: {};", space(shared), self.type_of(&symbol.ty)));
         }
+        if linked.stage == Stage::Geometry {
+            let sized = self.program.feedback.iter().flat_map(|one| &one.captured)
+                .any(|one| one.path == "gl_PointSize");
+            let number = ("gl_PrimitiveID", "i32");
+            let all = [("gl_Position", "vec4f"), number, ("gl_PointSize", "f32")];
+            for (name, ty) in &all[..2 + sized as usize] {
+                if !linked.uses(name) {
+                    lines.push(format!("var<private> {p}{name}: {ty};"));
+                }
+            }
+            return lines;
+        }
         let read = match linked.stage {
             Stage::Vertex | Stage::TessEvaluation => ("gl_Position", "vec4f"),
             Stage::Fragment if self.program.writes_data => ("gl_FragData", "array<vec4f, 4>"),
@@ -731,6 +764,8 @@ impl<'a> Writer<'a> {
         initial: Lines,
     ) -> Written<StageText> {
         let p = self.p;
+        let asked = self.options.geometry.as_ref();
+        let entry = asked.map(|asked| self.geometry_pass(asked, &initial));
         let mut parts = self.memory()?;
         parts.append(&mut self.declarations);
         let plan = (!self.members.is_empty()).then(|| {
@@ -766,6 +801,7 @@ impl<'a> Writer<'a> {
         Ok(StageText {
             code,
             plan,
+            entry,
             initial,
             samplers,
             blocks,
@@ -836,19 +872,50 @@ fn interpolate(kind: Interpolation, centroid: bool, sample: bool) -> &'static st
     }
 }
 
-/// What the vertex stage passes the fragment stage, a location each, where both are the
-/// program's: its own varyings, then the built-in ones the fragment stage reads. Of `twoSide`
-/// colours the back's follows the front's, and the front's is `to` alone.
+/// What the last stage before the rasterizer passes the fragment stage, a location each, where both
+/// are the program's: its own varyings, then the built-in ones the fragment stage reads. Of
+/// `twoSide` colours the back's follows the front's, and the front's is `to` alone. A geometry
+/// stage's last are where its vertices go, `route` of the viewport and `route` of the layer.
 pub fn passed(program: &Program, flat: bool, two_side: bool) -> Vec<Passed> {
     let mut all = Vec::new();
-    let (Some(vertex), Some(fragment)) =
-        (program.stage(Stage::Vertex), program.stage(Stage::Fragment))
+    let Some(last) = [Stage::Geometry, Stage::TessEvaluation, Stage::Vertex].into_iter()
+        .find_map(|stage| program.stage(stage))
     else {
         return all;
     };
+    let fragment = program.stage(Stage::Fragment);
+    if let Some(fragment) = fragment {
+        passed_to(program, last, fragment, [flat, two_side], &mut all);
+    }
+    if last.stage == Stage::Geometry {
+        let p = prefix(last.stage);
+        let number = fragment.is_some_and(|one| one.uses("gl_PrimitiveID"));
+        for (name, to, goes) in [
+            ("gl_PrimitiveID", "fgl_PrimitiveID", number),
+            ("gl_ViewportIndex", "route x", last.uses("gl_ViewportIndex")),
+            ("gl_Layer", "route y", last.uses("gl_Layer")),
+        ] {
+            if goes {
+                let (ty, from) = ("i32".into(), format!("{p}{name}"));
+                let interpolate = "@interpolate(flat) ";
+                all.push(Passed { ty, from, to: to.into(), interpolate });
+            }
+        }
+    }
+    all
+}
+
+fn passed_to(
+    program: &Program,
+    last: &LinkedStage,
+    fragment: &LinkedStage,
+    [flat, two_side]: [bool; 2],
+    all: &mut Vec<Passed>,
+) {
+    let p = prefix(last.stage);
     for one in &program.varyings {
         let interpolate = interpolate(one.interpolation, one.centroid, one.sample);
-        pass(&format!("v{}", one.from), &format!("f{}", one.to), &one.ty, interpolate, &mut all);
+        pass(&format!("{p}{}", one.from), &format!("f{}", one.to), &one.ty, interpolate, all);
     }
     let shade = if flat { "@interpolate(flat) " } else { "" };
     let colours = [
@@ -861,8 +928,8 @@ pub fn passed(program: &Program, flat: bool, two_side: bool) -> Vec<Passed> {
         }
         for (k, side) in sides.into_iter().take(1 + two_side as usize).enumerate() {
             // Clamped as every vertex's colour is.
-            let from = if vertex.uses(side) {
-                format!("clamp(v{side}, vec4f(0.0f), vec4f(1.0f))")
+            let from = if last.uses(side) {
+                format!("clamp({p}{side}, vec4f(0.0f), vec4f(1.0f))")
             } else {
                 "vec4f(0.0f)".into()
             };
@@ -872,8 +939,8 @@ pub fn passed(program: &Program, flat: bool, two_side: bool) -> Vec<Passed> {
     }
     if fragment.uses("gl_TexCoord") {
         for k in 0..8 {
-            let from = if vertex.uses("gl_TexCoord") {
-                format!("vgl_TexCoord[{k}]")
+            let from = if last.uses("gl_TexCoord") {
+                format!("{p}gl_TexCoord[{k}]")
             } else {
                 "vec4f(0.0f)".into()
             };
@@ -882,8 +949,8 @@ pub fn passed(program: &Program, flat: bool, two_side: bool) -> Vec<Passed> {
         }
     }
     if fragment.uses("gl_FogFragCoord") {
-        let fog = vertex.uses("gl_FogFragCoord");
-        let from = if fog { "vgl_FogFragCoord" } else { "0.0f" }.into();
+        let fog = last.uses("gl_FogFragCoord");
+        let from = if fog { format!("{p}gl_FogFragCoord") } else { "0.0f".into() };
         all.push(Passed {
             ty: "f32".into(),
             from,
@@ -891,11 +958,16 @@ pub fn passed(program: &Program, flat: bool, two_side: bool) -> Vec<Passed> {
             interpolate: "",
         });
     }
-    all
 }
 
 /// A value's scalars and vectors, one after another.
-fn pass(from: &str, to: &str, ty: &Type, interpolate: &'static str, all: &mut Vec<Passed>) {
+pub(super) fn pass(
+    from: &str,
+    to: &str,
+    ty: &Type,
+    interpolate: &'static str,
+    all: &mut Vec<Passed>,
+) {
     let mut part = |step: String, ty: &Type| {
         pass(&format!("{from}{step}"), &format!("{to}{step}"), ty, interpolate, all);
     };

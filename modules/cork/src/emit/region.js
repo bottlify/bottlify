@@ -63,7 +63,7 @@ import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     armFixed, asksBoundary, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
-    forgetAligned,
+    forgetAligned, pushShort,
     fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan,
     readsWrapped, stackWindow, HOST_OPS, FRAME_REACH, fixedOpen,
 } from './memory.js';
@@ -6111,7 +6111,8 @@ export class RegionEmitter extends Reused {
      * A self-looping block whose accesses move by fixed strides
      * (`planLoop`), in two copies: turns whose streams' pages were tested
      * once before them run a copy with no test on those accesses, and when a
-     * test finds a page not clean the checked copy runs to the loop's end.
+     * test finds a page not clean, or few turns are left, the checked copy runs
+     * to the loop's end.
      * The unchecked copy goes back to the test when the turns it was cleared
      * for are spent. Both copies charge, look at the budget and leave as the
      * one loop did; the checked copy is emitted first, so a block that ends
@@ -6120,7 +6121,8 @@ export class RegionEmitter extends Reused {
      * @param {import('../region.js').Block} block @param {number} index
      * @param {{ plan: import('./memory.js').AccessSlots,
      *     streams: import('./memory.js').Stream[],
-     *     turns: number, forward: boolean, ranges: import('./memory.js').Range[] }} streams
+     *     turns: number, forward: boolean, ranges: import('./memory.js').Range[],
+     *     short: import('./memory.js').ShortRun | null }} streams
      */
     emitHoistedLoop(block, index, streams){
         const { b } = this;
@@ -6158,9 +6160,16 @@ export class RegionEmitter extends Reused {
             this.pending = pending;
         }
         this.openLoop(controlName('self', index));
+        this.open('clean', EMPTY);
+        this.open('tested', EMPTY);
+        if (streams.short !== null)
+        {
+            pushShort(this, streams.short);
+            b.brIf(this.depthOf('tested'));
+        }
         emitStreamWindow(this, streams.streams, streams.turns, streams.forward, streams.ranges);
-        b.op(I32.eqz);
-        this.openGuard('streamsFlagged');
+        b.brIf(this.depthOf('clean'));
+        this.close(); // tested
         // The checked copy, to the loop's end.
         this.openLoop(controlName('checked', index));
         this.blockDepth = this.controls.length;
@@ -6193,7 +6202,7 @@ export class RegionEmitter extends Reused {
         b.br(this.depthOf(controlName('checked', index)));
         this.turnEnd(block, index);
         this.close(); // checked
-        this.close(); // streamsFlagged
+        this.close(); // clean
         // The unchecked copy, for as many turns as the test cleared. With no
         // other executor to answer (no interrupt word) the turns are counted
         // on the budget itself: the copy runs while the budget is above what

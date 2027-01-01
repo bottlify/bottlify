@@ -43,9 +43,9 @@ function told(userWords){
     const entry = { sig: 'BOOL Any(VOID)', handler: ()=>1 };
     const bound = NAMES.map(name=>/** @type {any} */ (words.inGuest(name, entry)));
     bound.forEach(one=>one.guest?.({ register: ()=>0x7000 }));
-    words.queueEmpty(thread);
+    words.queueEmpty(thread, Infinity);
     words.stirred(thread.id);
-    words.queueEmpty(thread);
+    words.queueEmpty(thread, Infinity);
     words.stirred(null);
     const counts = [words.addToShowCount(-1), words.addToShowCount(-1), words.showCount()];
     words.threadEnded(thread);

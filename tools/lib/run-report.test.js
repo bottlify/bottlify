@@ -15,6 +15,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeCodeRoom, describeModuleFlow, describeModuleLives, describeRegionPace, describeRounds,
+    describeTinyFloats,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces,
     describeStanding, describeBottle, describeEntryHash,
@@ -110,13 +111,16 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
         segmentBytesPeak: 48 * MIB, placedBytes: 20 * MIB, placedBytesPeak: 40 * MIB,
         hot: 3, hotBytes: 20 * MIB, cold: 1, coldBytes: 6 * MIB, written: 1,
         writtenBytes: 6 * MIB, cooled: 1, raised: 2, gone: 4, refusedRoom: 0, refusedLarge: 0,
-        roomAsked: 5, gaveForDemand: 70 });
+        roomAsked: 5, gaveForDemand: 70, placesAsked: 36, placesStayed: 34, heldWeighed: 2 });
     for (const part of ['budget 160.0 MiB', 'segments 2 (32.0 MiB, at most 48.0)',
         'placed 20.0 MiB (at most 40.0)', 'hot 3', 'cold 1 (6.0 MiB)', 'written 1', 'gone 4',
-        'room asked 5', 'pages given to the run\'s memory 70'])
+        'room asked 5', 'pages given to the run\'s memory 70',
+        'homes of frames asked of it 36 times, kept 34; held memory weighed 2 times'])
     {
         assert.ok(line.includes(part), `${part} in ${line}`);
     }
+    assert.match(describeRunCache({ budget: 0, segments: 0, gone: 0 }),
+        /homes of frames asked of it not measured/);
 });
 
 test('a memory dump taken beside a profile or after a snapshot is said to be spoiled', ()=>{
@@ -504,6 +508,14 @@ test('the module lives line says what is alive past what is held, and an engine 
         '  0x00401000 25.0 % 5.00 ns (2.5 of the mean), module made at 31 s',
         '  0x00402000 75.0 % 1.00 ns (0.5 of the mean), module made at no time told: let go']);
     assert.match(describeRegionPace({})[0], /not measured/);
+});
+
+test('a mode of SSE the program asked for and did not get is told, and so is none', ()=>{
+    assert.equal(describeTinyFloats({}), 'FTZ and DAZ: not measured');
+    assert.match(describeTinyFloats({ tinyFloats: { executor: 0, slices: 0, modes: '', at: 0 } }),
+        /not asked for/);
+    assert.match(describeTinyFloats({ tinyFloats: { executor: 1, slices: 3, modes: 'FTZ and DAZ',
+        at: 0x401000 } }), /FTZ and DAZ asked for and not done, 3 slices of executor 1 .* 0x401000/);
 });
 
 test('the store modules line says what the run keeps and what relinks replaced, or why none', ()=>{

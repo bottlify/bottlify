@@ -55,18 +55,21 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
 | `objects.rs` | each object read from its description |
 | `textures.rs` | what a GPU keeps a format in, a texture's part that is written, and the image a view is |
+| `texels.rs` | texels of a format a GPU has not, as those of the wider one it is kept in, and back |
 | `making.rs` | a draw's pipeline: its key, and one made aside where there is none like it |
 | `bindings.rs` | a stage's layout, and the group of what is bound, found again by what is in it |
 | `frame.rs` | the frame's commands, passes and clears, its uniforms, and writes that follow a draw |
 | `standins.rs` | the images a draw renders into where its depth image is of another size than its targets |
-| `blits.rs` | what is worked out by drawing: levels out of the ones above, and samples made one |
+| `blits.rs` | what is worked out by drawing: levels out of the ones above, samples made one, another format |
+| `shown.rs` | what a back buffer is shown as, where a canvas does not take it as it is |
 | `counts.rs` | occlusion queries: a place for each draw counted, and what the answers add up to |
 | `staged.rs` | staging resources: where a part of one lies in the program's memory |
 | `returns.rs` | what the GPU sends back, answers and bytes alike, given out in the order asked |
 | `said.rs` | what is drawn otherwise, what is lost, and the stop at what it cannot draw |
 
 A frame goes to the GPU whole, once every pipeline it waits for is there (`finish`, then `done`);
-nothing is played meanwhile. A draw whose pipeline the GPU refused is taken out of it. What a frame
+what is called meanwhile is of the next, and frames go in their turn. A draw whose pipeline the GPU
+refused is taken out of it. What a frame
 makes is kept by the next: one drawn again makes nothing and takes no more memory.
 
 **It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
@@ -75,16 +78,17 @@ or wholly the other way:
 - geometry shaders, the tessellator, stream output, compute, and what writes through views;
 - a write into a buffer that begins or ends inside a word;
 - an indirect draw, a predicate;
-- a depth texture read by the program; a copy to the GPU of what is on its way back from it;
-- a texture a GPU has no such texels of: A8, three channels of 32 bits, sixteen bits a pixel, blocks
-  where it samples none, and sixteen normalised bits without texture-formats-tier1;
+- a depth texture read by the program;
+- blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
+  between two textures whose texels are kept in other ways;
 - a typeless texture seen as another format than it is kept in, but for its twin in sRGB; bytes into
   a depth texture; a volume of blocks;
 - a copy between textures of other samples, or between a depth texture and another; of a buffer's
   constants out of what only the GPU has, and one that begins or ends inside a word;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.
 
-A view made outside is taken by number too (`adopt`): what a swap chain shows is not the core's.
+**A swap chain's back buffers** are textures of the core's like any other. `present` ends the frame and
+hands the host the texture a canvas takes: the back buffer, or one it is copied or drawn into.
 
 **What a program maps** lies in its own memory. An unmap in the ring has the core ask its host for
 what was written there since the last look (`guest_writes`, by pages), which `watch` begins as the
@@ -92,7 +96,8 @@ place is given to the buffer. A texture's unmap (`unmapTexture`) sends the rows 
 
 **What a program reads back** is kept nowhere but in its own memory: a copy into a staging resource
 lands there once the frame that makes it has gone, and a map waits for that (`landed`), having the
-frame sent first where it is still being made.
+frame sent first where it is still being made. A copy to the GPU of what has not landed yet begins
+a frame, which waits for it.
 
 ## The gate
 

@@ -175,8 +175,6 @@ pub struct Groups {
     /// The constants of nothing, and where the last draw's streams began, as they were laid.
     zeros: Laid,
     pulled: (Vec<u32>, Laid),
-    /// Views made outside that are gone.
-    left: Vec<Number>,
 }
 
 /// Whether a binding of the first kind reads a texture of the second.
@@ -398,20 +396,16 @@ impl Groups {
         made
     }
 
-    /// A view made outside that no draw to come reads.
-    pub fn leave(&mut self, view: Number) {
-        self.left.push(view);
-    }
     /// After a run: the groups that name what is gone, and those no draw found for long.
     pub fn forget(&mut self, gone: &[Number], frame: &mut Frame) {
-        let now = frame.number;
+        let (now, first) = (frame.number, frame.first());
         let numbers = &mut frame.numbers;
-        let left = core::mem::take(&mut self.left);
         self.groups.retain(|words, group| {
             let names = || words[2..].chunks(5)
-                .any(|one| gone.contains(&one[2]) || left.contains(&one[2]));
-            let none = gone.is_empty() && left.is_empty();
-            let kept = now - group.frame <= RESTS && (none || !names());
+                .any(|one| gone.contains(&one[2]));
+            let none = gone.is_empty();
+            let kept = (now - group.frame <= RESTS || group.frame >= first)
+                && (none || !names());
             if !kept {
                 numbers.let_go(Kind::Group, group.number);
             }

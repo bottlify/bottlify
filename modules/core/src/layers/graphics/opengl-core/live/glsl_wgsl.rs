@@ -107,6 +107,7 @@ impl<'a> Shader<'a> {
             let unit = exe.unit(sampler);
             let texture = &exe.linked.samplers[sampler].texture;
             let target = match (texture.dim, texture.array) {
+                _ if texture.ms => (texture::MS_SLOT + texture.array as usize) as u32,
                 (Dim::Cube, false) => 1,
                 (Dim::D1, _) => 2,
                 (Dim::D3, _) => 3,
@@ -116,7 +117,12 @@ impl<'a> Shader<'a> {
                 _ => 0,
             };
             let compares = if texture.shadow { COMPARES } else { 0 };
-            let word = 1 | (unit as u32) << 2 | NAMED | compares | target << TARGET;
+            let numbers = match texture.sampled {
+                Base::Uint => texels::UNSIGNED,
+                Base::Int => texels::SIGNED,
+                _ => texels::FLOATS,
+            };
+            let word = 1 | (unit as u32) << 2 | NAMED | compares | target << TARGET | numbers << NUMBERS;
             let key = key(self.state, unit, word);
             let name = Some(sampler);
             let slot = match self.names.iter().position(|one| *one == name) {
@@ -301,16 +307,17 @@ impl<'a> Shader<'a> {
         }
         self.start(text)?;
         add!(self, "fmain();\ncol=");
-        self.fragment_color(language.exe, 0)?;
+        self.fragment_color(language.exe, 0, texels::FLOATS)?;
         add!(self, ";");
         Some(())
     }
 
-    /// What the program writes to a draw buffer. A target holds floats: what has fewer
-    /// components has zeros for the others and is opaque.
-    fn fragment_color(&mut self, exe: &Executable, location: usize) -> Option<()> {
+    /// What the program writes to a draw buffer that takes some numbers: what has fewer components
+    /// has zeros for the others and is opaque. Whole ones of another kind, or of none, are zeros,
+    /// as GL leaves them open.
+    fn fragment_color(&mut self, exe: &Executable, location: usize, numbers: u32) -> Option<()> {
         let program = &exe.linked;
-        if program.outputs.is_empty() {
+        if program.outputs.is_empty() && numbers == texels::FLOATS {
             if program.writes_data {
                 add!(self, "fgl_FragData[", location, "]");
             } else {
@@ -326,10 +333,22 @@ impl<'a> Shader<'a> {
                 ty => (k == 0).then_some((name, ty)),
             }
         });
+        let given = |ty: &Type| match ty.base() {
+            Some(Base::Uint) => texels::UNSIGNED,
+            Some(Base::Int) => texels::SIGNED,
+            _ => texels::FLOATS,
+        };
+        let found = found.filter(|one| numbers == texels::FLOATS || given(one.1) == numbers);
         let Some((name, ty)) = found else {
-            add!(self, "vec4f(0.)");
+            add!(self, ["vec4f(0.)", "vec4u()", "vec4i()"][numbers as usize]);
             return Some(());
         };
+        if numbers != texels::FLOATS {
+            let n = ty.components();
+            add!(self, ["", "vec4u(", "vec4i("][numbers as usize], &*name,
+                [",0,0,1)", ",0,1)", ",1)", ")"][n - 1]);
+            return Some(());
+        }
         let n = ty.components();
         let float = !matches!(ty.base(), Some(Base::Int | Base::Uint));
         let cast = if float { "" } else { ["f32", "vec2f", "vec3f", "vec4f"][n - 1] };

@@ -15,13 +15,17 @@ import { threadIdOf } from './messages.js';
  * (`inguest.js`), a dword each, so that no thread reads half of a change: the
  * cursor's position, the input layer's to write; ShowCursor's count, changed by
  * both sides with one exchange; the run's foreground window, written by the
- * run's thread (`manager.js`'s `mirror`). And one a thread, in its block's
- * Win32ClientInfo, where Windows' user32 keeps its own: its queue is empty.
+ * run's thread (`manager.js`'s `mirror`). And two a thread, in its block's
+ * Win32ClientInfo, where Windows' user32 keeps its own: its queue is empty, and until when.
  */
 
 /** The block: the same at either width, no word of it being a pointer. */
 export const USER_WORD = struct([['CURSOR', 'u32'], ['SHOW_COUNT', 'i32'],
     ['FOREGROUND', 'u32']]).at(4);
+
+/** What a thread's first word says: the host is asked, or its queue is empty till it is stirred,
+ * or till its timer is due at the moment the second names. */
+export const QUEUE_WORD = Object.freeze({ ASK: 0, EMPTY: 1, UNTIL: 2 });
 
 /** The cursor's word where it does not say the position: the host is asked. */
 export const CURSOR_UNKNOWN = 0x80008000;
@@ -39,10 +43,10 @@ const GIVEN = Object.freeze(['GetCursorPos', 'ShowCursor', 'GetForegroundWindow'
 
 /**
  * `userWords`: every word, none, or the names of the calls answered by one; `GIVEN` unless said.
- * `whenCursorMoves` tells where the cursor is, now and at every move. `wordsOver`: a word
- * the run's thread can write, or null.
+ * `whenCursorMoves` tells where the cursor is, now and at every move; `wordsOver` gives a word.
  * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
- *     userWords?: boolean | string[], allocate?: Bytes, allocateCode?: Bytes,
+ *     userWords?: boolean | string[], timeStampMhz?: number, allocate?: Bytes,
+ *     allocateCode?: Bytes,
  *     compareExchangeU32?: (address: number, expected: number, value: number) => number,
  *     whenCursorMoves?: (listener: (x: number, y: number) => void) => void,
  *     wordsOver?: (address: number, bytes: number) => Int32Array | null }} UserWordsHost
@@ -62,12 +66,14 @@ export function createUserWords(host, mirrorForeground){
     const queueTold = usable && (wanted === true || wanted.includes('PeekMessage'));
     /** The block's address: 0 before the first bind, and where memory has no room. */
     let block = 0;
+    /** The milliseconds `tscMid` counts one in, 0 where the counter's rate is not said. */
+    const perUnit = host.timeStampMhz ? 2 ** 20 / (host.timeStampMhz * 1000) : 0;
     const clientInfo = (host.pointerSize === 8 ? TEB64 : TEB).WIN32_CLIENT_INFO;
     /** The blocks of the threads whose word says their queue is empty, by id. @type {Map<number, number>} */
     const resting = new Map();
     /** @param {number} thread @param {number} teb */
     const wake = (thread, teb)=>{
-        guest.set32(teb + clientInfo, 0);
+        guest.set32(teb + clientInfo, QUEUE_WORD.ASK);
         resting.delete(thread);
     };
     /** ShowCursor's count while there is no block. */
@@ -95,6 +101,9 @@ export function createUserWords(host, mirrorForeground){
     };
 
     return {
+        /** Whether any call is the guest's to answer. */
+        usable,
+
         /** ShowCursor's count, whichever side changed it last. */
         showCount: ()=>(block === 0 ? showCount : guest.i32(block + USER_WORD.SHOW_COUNT)),
 
@@ -118,16 +127,23 @@ export function createUserWords(host, mirrorForeground){
 
         /**
          * A look at everything in a thread's queue found nothing, and only
-         * `stirred` will change that. @param {any} thread
+         * `stirred` will change that, or a timer. @param {any} thread
+         * @param {number} until  when that is due, in guest time; Infinity for none
          */
-        queueEmpty(thread){
+        queueEmpty(thread, until){
             const id = threadIdOf(thread);
             const teb = thread?.tebAddress ?? 0;
-            if (queueTold && id !== null && teb !== 0 && !resting.has(id))
+            if (!queueTold || id === null || teb === 0 || until !== Infinity && perUnit === 0)
             {
-                guest.set32(teb + clientInfo, 1);
-                resting.set(id, teb);
+                return;
             }
+            // The moment first: the thread reads it only past the other word. Rounded up, or the
+            // last looks before it would all be the host's.
+            until !== Infinity && guest.set32(teb + clientInfo + 4,
+                Math.ceil(until / perUnit) % 2 ** 32);
+            guest.set32(teb + clientInfo, until === Infinity ? QUEUE_WORD.EMPTY
+                : QUEUE_WORD.UNTIL);
+            resting.set(id, teb);
         },
 
         /** The thread's queue, or every one for null, may have something. @param {number | null} thread */

@@ -37,12 +37,14 @@ mod returns;
 mod said;
 mod sampling;
 mod shader;
+mod shown;
 mod sm4;
 mod staged;
 mod stages;
 mod standins;
 #[path = "../gpu-core/table.rs"]
 mod table;
+mod texels;
 mod textures;
 mod translate;
 #[path = "../shader-core/wgsl.rs"]
@@ -144,10 +146,11 @@ pub extern "C" fn update_texture(number: u32, subresource: u32, bytes: usize) {
 pub extern "C" fn unmap_texture(number: u32, subresource: u32, place: u32) {
     device().unmap_texture(number, subresource, place);
 }
-/// What a map of a resource waits for: nothing, 1 bytes on their way, 2 the frame being made.
+/// Whether a map of a resource waits for bytes on their way. What the frame being made is to bring
+/// it goes now.
 #[no_mangle]
-pub extern "C" fn waits_for(number: u32) -> u32 {
-    device().waits_for(number)
+pub extern "C" fn lands(number: u32) -> bool {
+    device().lands(number)
 }
 /// A part of a subresource into another: the room has where it goes, whether there is a box of the
 /// source, and its six words.
@@ -195,13 +198,19 @@ pub extern "C" fn play(words: usize) -> bool {
 }
 /// The frame is whole. Whether it waits: it goes as the last of its pipelines is there.
 #[no_mangle]
-pub extern "C" fn finish(show: u32) -> bool {
-    device().finish(show);
-    device().waits()
+pub extern "C" fn finish() -> bool {
+    device().finish(table::NONE);
+    device().frame.waits()
+}
+/// The same of a frame whose back buffer is to be seen.
+#[no_mangle]
+pub extern "C" fn present(number: u32) -> bool {
+    device().present(number);
+    device().frame.waits()
 }
 #[no_mangle]
 pub extern "C" fn waits() -> bool {
-    device().waits()
+    device().frame.waits()
 }
 /// What was asked of the table aside is there, or never will be.
 #[no_mangle]

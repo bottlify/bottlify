@@ -1639,7 +1639,7 @@ test('a loop whose ways part and join charges a turn once down its likeliest way
         }
     }
     // Two turns a wasm turn, each 3 + 1 + 3 down A at its end, and the other way the 2 it has
-    // more where it joins; round them the blocks' copies, a block a charge.
+    // more where it joins, round them the blocks' copies, a block a charge.
     assert.deepEqual(charges, [3, 1, 3, 2, 7, 2, 7, 1]);
 });
 

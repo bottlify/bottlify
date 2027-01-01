@@ -158,11 +158,12 @@ const CAUSES = {
         w.call('WaitForSingleObject', [held('thread'), INFINITE]);
     },
 };
-/** Come with the clock: every look crosses until then, and how many is the machine's speed. */
+/** Come with the clock: how many looks there are until then is the machine's speed. */
 const TIMED = ['a timer', 'a hover, posted once its time has come'];
 
 const USER32 = ['RegisterClassA', 'CreateWindowExA', 'DefWindowProcA', 'PeekMessageA',
-    'PeekMessageW', 'DispatchMessageA', 'PostMessageA', 'PostThreadMessageA', 'PostQuitMessage',
+    'PeekMessageW', 'GetMessageA', 'DispatchMessageA', 'PostMessageA', 'PostThreadMessageA',
+    'PostQuitMessage',
     'InvalidateRect', 'RedrawWindow', 'ShowWindow', 'SetWindowPos', 'SetTimer', 'KillTimer',
     'SetCursorPos', 'TrackMouseEvent', 'SendMessageA', 'SendNotifyMessageA',
     'SetWindowsHookExA', 'SetWindowLongA'];
@@ -237,7 +238,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
     }
 }
 
-test('a look that filters by window or by message is the host\'s, the queue resting or not',
+test('a look that filters by window is the host\'s, one that filters by message the guest\'s',
     { timeout: 60_000 }, async()=>{
         const looks = 50;
         for (const bits of /** @type {const} */ ([32, 64]))
@@ -250,12 +251,64 @@ test('a look that filters by window or by message is the host\'s, the queue rest
                     w.call('PeekMessageA', [at('msg'), 0, 0, 0, 0]);
                 }
             }), PEEKS);
-            assert.ok(calls >= looks * 2 && calls < looks * 2 + 20, `${bits} bits: ${calls} of`
+            assert.ok(calls >= looks && calls < looks + 20, `${bits} bits: ${calls} of`
                 + ` ${looks * 3} looks crossed`);
             // Why each look crossed, none missed (`win32.looks` in a game's report).
-            assert.equal(why.filtered, looks * 2);
+            assert.equal(why.filtered, looks);
             assert.equal(why.timed, 0);
             assert.equal(why.found + why.filtered + why.emptied, calls);
+        }
+    });
+
+test('the look after the last message was taken is the guest\'s, however it was taken',
+    { timeout: 60_000 }, async()=>{
+        const TURNS = 50;
+        for (const bits of /** @type {const} */ ([32, 64]))
+        {
+            const executable = program(bits, w=>{
+                for (let turn = 0; turn < TURNS; turn++)
+                {
+                    w.call('PostMessageA', [held('window'), APP + 1, turn, 4]);
+                    w.call('PostMessageA', [held('window'), APP + 2, turn, 4]);
+                    peek(w);
+                    w.foldWord('msg', WPARAM(w));
+                    turn % 2 === 0 ? peek(w) : w.call('GetMessageA', [at('msg'), 0, 0, 0]);
+                    w.foldWord('msg', MESSAGE(w));
+                    peek(w);
+                    w.fold();
+                }
+            });
+            const inGuest = await run(executable, PEEKS);
+            assert.equal(inGuest.code, (await run(executable, PEEKS, IN_HOST)).code);
+            assert.ok(inGuest.looks.emptied < 5, `${inGuest.looks.emptied} of ${TURNS}`);
+        }
+    });
+
+test('while a timer is set, a look before it is due is the guest\'s', { timeout: 60_000 },
+    async()=>{
+        const TICKS = 6;
+        for (const bits of /** @type {const} */ ([32, 64]))
+        {
+            const executable = program(bits, w=>{
+                w.call('SetTimer', [held('window'), 9, 30, 0]);
+                for (let tick = 0; tick < TICKS; tick++)
+                {
+                    awaitMessage(w, WM_TIMER);
+                }
+                // A sooner one than the word names, and then none.
+                w.call('SetTimer', [held('window'), 10, 60_000, 0]);
+                w.call('KillTimer', [held('window'), 9]);
+                rest(w);
+                w.call('SetTimer', [held('window'), 11, 10, 0]);
+                awaitMessage(w, WM_TIMER);
+                w.foldWord('msg', WPARAM(w));
+                w.call('KillTimer', [held('window'), 11]);
+                rest(w);
+            });
+            const inGuest = await run(executable, PEEKS);
+            assert.equal(inGuest.code, (await run(executable, PEEKS, IN_HOST)).code);
+            assert.ok(inGuest.calls < 60, `${bits} bits: ${inGuest.calls} looks crossed, by`
+                + ` ${JSON.stringify(inGuest.looks)}`);
         }
     });
 

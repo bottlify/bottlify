@@ -57,6 +57,7 @@ const linear = v=>(v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 /** @type {Kept[]} */
 const FORMATS = [
     { name: 'RGBA8', internal: 0x8058, format: RGBA, keeps: unorm(255), drawn: true },
+    { name: 'RGB8', internal: 0x8051, format: RGB, keeps: unorm(255), drawn: true },
     { name: 'R8', internal: 0x8229, format: RED, keeps: unorm(255), drawn: true },
     { name: 'RG8', internal: 0x822b, format: RG, keeps: unorm(255), drawn: true },
     { name: 'RGBA8_SNORM', internal: 0x8f97, format: RGBA, keeps: snorm },
@@ -78,7 +79,14 @@ const FORMATS = [
     { name: 'SRGB8_ALPHA8', internal: 0x8c43, format: RGBA, keeps: unorm(255),
         seen: v=>linear(unorm(255)(v)), drawn: true },
 ];
+const RGBA8 = FORMATS[0];
 const CHANNELS = { [RED]: 1, [RG]: 2, [RGB]: 3, [RGBA]: 4 };
+/** Of whole numbers, those a float does not hold among them: name, format, sign, a colour. */
+const WHOLE = /** @type {[string, number, string, number[]][]} */ ([
+    ['RGBA8UI', 0x8d7c, 'u', [255, 1, 128, 77]], ['RGBA8I', 0x8d8e, '', [-128, 127, -1, 5]],
+    ['RGBA16I', 0x8d88, '', [-32768, 32767, -7, 9]],
+    ['RGBA32UI', 0x8d70, 'u', [4294967291, 16777217, 0, 12]],
+    ['RGBA32I', 0x8d82, '', [-2147483647, 16777217, -1, 12]]]);
 /** One texel of each: past one, below nought, between two steps of eight bits. */
 const TEXELS = [[5.5, -2.25, 0.1234, 1], [0.001, 1.5, 3.75, 0.5], [0, 1, 0.5, 0.25],
     [-0.75, 0.7, 100.5, 2]];
@@ -109,7 +117,7 @@ const FRESH = [['glBindFramebuffer', FRAMEBUFFER, 0], ['glDisable', TEXTURE_2D],
 const CLEAR = [2.5, -1.5, 0.31, 4];
 
 /** @typedef {{ name: string, calls: any[][], within: number,
- *     side?: number, wanted: (k: number) => number[] }} Case
+ *     side?: number, words?: any, wanted: (k: number) => number[] }} Case
  *     `wanted`: four numbers, by the texel */
 
 /** @returns {Case[]} */
@@ -143,6 +151,36 @@ export function cases(){
             calls: [...FRESH, ...made(kept, 1), ...made(kept, 2, true), ...attached(2, 0x8ca9),
                 ...attached(1, 0x8ca8), ['glBlitFramebuffer', 0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE,
                     0x4000, 0x2600], ['glBindFramebuffer', 0x8ca8, 2], READ] });
+        // What has no alpha has one of one, whatever its storage was given.
+        const bare = CHANNELS[kept.format] < 4;
+        const pale = [...FRESH, ...made(kept, 1, true), ...attached(1),
+            ['glClearColor', f(0.25), f(0.5), f(0.75), f(0.25)], ['glClear', 0x4000]];
+        const held = filled([0.25, 0.5, 0.75].slice(0, CHANNELS[kept.format]), kept.keeps);
+        bare && all.push({ name: `${kept.name} cleared and copied into RGBA8`, within: 1 / 255,
+            wanted: ()=>held, calls: [...pale, ['glBindTexture', TEXTURE_2D, 2], ...NEAREST,
+                ['glCopyTexImage2D', TEXTURE_2D, 0, 0x8058, 0, 0, SIDE, SIDE, 0], HELD] },
+        // Through one more with no alpha, whose own storage is copied as it lies.
+        { name: `${kept.name} cleared, copied into its like and that into RGBA8`, within: 1 / 255,
+            wanted: ()=>held, calls: [...pale, ['glBindTexture', TEXTURE_2D, 2], ...NEAREST,
+                ['glCopyTexImage2D', TEXTURE_2D, 0, kept.internal, 0, 0, SIDE, SIDE, 0],
+                ['glBindFramebuffer', FRAMEBUFFER, 2], ['glFramebufferTexture2D', FRAMEBUFFER,
+                    COLOUR, TEXTURE_2D, 2, 0], ['glBindTexture', TEXTURE_2D, 3], ...NEAREST,
+                ['glCopyTexImage2D', TEXTURE_2D, 0, 0x8058, 0, 0, SIDE, SIDE, 0], HELD] },
+        { name: `${kept.name} cleared and blitted into RGBA8`, within: 1 / 255, wanted: ()=>held,
+            calls: [...pale, ...made(RGBA8, 2, true), ...attached(2, 0x8ca9),
+                ['glBlitFramebuffer', 0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE, 0x4000, 0x2600],
+                ['glBindFramebuffer', 0x8ca8, 2], READ] });
+        const source = [1, 0.5, 0.25, 0.5];
+        // By DST_ALPHA and the rest of it, and by SRC_ALPHA_SATURATE, which is none of it then.
+        kept.seen || /32F/.test(kept.name) || bare && [[0x304, 0x305, 1, 0], [0x308, 1, 0, 1]]
+            .forEach(([from, to, a, b])=>all.push({ within: 2 ** -6,
+                name: `${kept.name} blended by its alpha, 0x${from.toString(16)}`,
+                wanted: ()=>filled(held.slice(0, CHANNELS[kept.format]).map((v, n)=>
+                    source[n] * a + v * b), kept.keeps),
+                calls: [...pale, ['glViewport', 0, 0, SIDE, SIDE], ['glEnable', 0xbe2],
+                    ['glBlendFunc', from, to], ['glColor4f', ...source.map(f)], ['glRectf', f(-1),
+                        f(-1), f(1), f(1)], ['glDisable', 0xbe2],
+                    ['glViewport', 0, 0, SIZE, SIZE], READ] }));
         // A row of it alone, and two of its channels: a draw, where the whole is the pass's own.
         // A pass rounds to a packed float as the GPU likes: down, or to the nearest.
         const rounded = kept.name.startsWith('R11F') ? 2 ** -6 : within;
@@ -163,6 +201,25 @@ export function cases(){
                 ['glGenerateMipmap', TEXTURE_2D], ['glGetTexImage', TEXTURE_2D, 1, RGBA, FLOAT,
                     { answer: 64 }]] });
     }
+    for (const [name, internal, sign, numbers] of WHOLE)
+    {
+        const clear = [`glClearBuffer${sign}iv`, 0x1800, 0, { bytes: [...new Uint8Array(
+            Int32Array.from(numbers).buffer)] }];
+        const calls = [...FRESH, ['glBindTexture', TEXTURE_2D, 1], ...NEAREST, ['glTexImage2D',
+            TEXTURE_2D, 0, internal, SIDE, SIDE, 0, 0x8d99, sign ? 0x1405 : 0x1404, 0],
+        ...attached(1), clear];
+        const read = ['glGetTexImage', TEXTURE_2D, 0, 0x8d99, sign ? 0x1405 : 0x1404,
+            { answer: SIDE * SIDE * 16 }];
+        const words = sign ? Uint32Array : Int32Array;
+        all.push({ name: `${name} cleared`, within: 0, words, wanted: ()=>numbers,
+            calls: [...calls, read] },
+        { name: `${name} cleared in part`, within: 0, words,
+            wanted: k=>numbers.map((v, n)=>(k >> 2 === 1 && n % 2 === 0 ? 3 : v)),
+            calls: [...calls, ['glEnable', 0xc11], ['glScissor', 0, 1, SIDE, 1],
+                ['glColorMask', 1, 0, 1, 0], [clear[0], 0x1800, 0, { bytes: [3, 0, 0, 0, 3, 0, 0, 0,
+                    3, 0, 0, 0, 3, 0, 0, 0] }], ['glDisable', 0xc11],
+                ['glColorMask', 1, 1, 1, 1], read] });
+    }
     return all;
 }
 
@@ -172,7 +229,7 @@ export function cases(){
  * @param {Case} one @param {number[]} bytes  four floats a texel
  */
 export function differing(one, bytes){
-    const held = new Float32Array(new Uint8Array(bytes).buffer);
+    const held = new (one.words ?? Float32Array)(new Uint8Array(bytes).buffer);
     let count = 0;
     let first = '';
     for (let k = 0; k < (one.side ?? SIDE) ** 2; k++)

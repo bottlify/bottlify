@@ -77,7 +77,7 @@ export function createStreamRows({ guest, allocate, compareExchange, changes, fi
         },
         /** The change word of a descriptor's file, before its bytes are read. @param {Descriptor} of */
         looked(of){
-            const held = on ? changes() : null;
+            const held = changes();
             if (held !== null)
             {
                 const names = Atomics.load(held.words, CHANGE_KINDS);
@@ -89,6 +89,14 @@ export function createStreamRows({ guest, allocate, compareExchange, changes, fi
                 }
                 of.was = Atomics.load(held.words, of.kind);
             }
+        },
+        /** Whether the file may be another than it was as its bytes were read, or nothing tells.
+         * @param {Descriptor} of */
+        changed(of){
+            const held = changes();
+            return held === null || of.kind < 0
+                || Atomics.load(held.words, CHANGE_KINDS) !== of.named
+                || Atomics.load(held.words, of.kind) !== of.was;
         },
         /** Whether a call in the guest is copying out of a descriptor's window yet, in which
          * nothing is written meanwhile. @param {Descriptor} of */

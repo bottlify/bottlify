@@ -470,6 +470,22 @@ export function describeRounds(cork){
 }
 
 /**
+ * Whether the program had SSE take the smallest numbers for zero, which is not done
+ * (`tiny-floats.js`): its tails of sound are then computed slowly and to another answer.
+ * @param {any} cork
+ */
+export function describeTinyFloats(cork){
+    const met = cork?.tinyFloats;
+    if (met === undefined)
+    {
+        return 'FTZ and DAZ: not measured';
+    }
+    return met.slices === 0 ? 'FTZ and DAZ: not asked for as a slice ended'
+        : `FTZ and DAZ: ${met.modes} asked for and not done, ${met.slices} slices of executor ${
+            met.executor} ended so, the first at 0x${met.at.toString(16)}`;
+}
+
+/**
  * What the engine was given to compile against the room it has for it, and what of it turns over:
  * code held back for want of room (`codeRoom`) is told from a program that needs none.
  * @param {any} cork
@@ -1144,6 +1160,9 @@ export function describeRunCache(figures){
         + ` refused for room ${figures.refusedRoom ?? 0}, too large ${figures.refusedLarge ?? 0},`
         + ` room asked ${figures.roomAsked ?? 'not measured'},`
         + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'},`
+        + ` homes of frames asked of it ${figures.placesAsked === undefined ? 'not measured'
+            : `${figures.placesAsked} times, kept ${figures.placesStayed}; held memory weighed`
+                + ` ${figures.heldWeighed} times`},`
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
             : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
                 holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`

@@ -491,9 +491,10 @@ pub unsafe extern "C" fn attach_image(
             return;
         }
         if texture::is_buffer(s, id)
-            || texture::layered(s, id)
+            || (texture::layered(s, id) && texture::slot(s, id) != texture::MS_SLOT)
             || cube != texture::cube(s, id)
-            || (!cube && ty != if texture::rectangle(s, id) { 0x84f5 } else { 0xde1 })
+            || (!cube && ty != if texture::rectangle(s, id) { 0x84f5 }
+                else if texture::slot(s, id) == texture::MS_SLOT { 0x9100 } else { 0xde1 })
         {
             fail(s, 0x502);
             return;
@@ -502,7 +503,11 @@ pub unsafe extern "C" fn attach_image(
             fail(s, 0x501);
             return;
         }
-        id as u32 | (level << 20) | (ty.saturating_sub(0x8515) << 24)
+        // One of samples has one level, and lies as an array of one layer.
+        if ty == 0x9100 {
+            if level != 0 { fail(s, 0x501); return; }
+            id as u32 | ARRAY
+        } else { id as u32 | (level << 20) | (ty.saturating_sub(0x8515) << 24) }
     };
     set_attachment(s, i, p, point_id, image);
 }
@@ -544,9 +549,14 @@ pub unsafe fn kept_in(s: &State, key: u32) -> u32 {
     encoder::image_storage(s, id)
 }
 
-/// Whether a colour of the pass takes whole numbers, which no shader here gives yet.
+/// What numbers a colour of the pass takes (`texels::numbers`).
+pub fn numbers(s: &State, k: usize) -> u32 {
+    texels::numbers(s[FORMATS] >> (6 * k) & 63)
+}
+
+/// Whether any takes whole ones, which only a program of GLSL gives.
 pub fn takes_whole(s: &State) -> bool {
-    (0..s[OUTPUTS]).any(|k| texels::whole_numbers(s[FORMATS] >> (6 * k) & 63))
+    (0..s[OUTPUTS] as usize).any(|k| numbers(s, k) != texels::FLOATS)
 }
 
 /// Whether an image's colours have no alpha, by the same key; the window's are as they are.
@@ -557,6 +567,16 @@ pub unsafe fn opaque(s: &State, key: u32) -> bool {
         else if key & (1 << 17) != 0 { texture::line_of(s, key & 0x1ffff) }
         else if key & RENDER != 0 { table(s).renders[id].format }
         else { encoder::image_level(s, id, 0, key >> 20 & 15).2 })
+}
+
+/// Whether a copy writes an alpha of one.
+pub unsafe fn solid(s: &State, src: u32, dst: u32) -> bool {
+    opaque(s, src) || opaque(s, dst)
+}
+
+/// Whether a colour of the pass has no alpha.
+pub fn opaque_target(s: &State, k: usize) -> bool {
+    offscreen(s) && unsafe { opaque(s, s[ATTACHED + k]) }
 }
 
 unsafe fn shape(s: &State, a: u32) -> (u32, u32, u32) {
@@ -570,7 +590,8 @@ unsafe fn shape(s: &State, a: u32) -> (u32, u32, u32) {
         if texture::block_bytes(fmt) != 0 || matches!(fmt, 0x83f0..=0x83f3) {
             return (0, 0, 0);
         }
-        return (w, h, if texture::depth_or_stencil(fmt) { 0 } else { 1 });
+        let many = texture::slot(s, id) >= texture::MS_SLOT && texture::depth_or_stencil(fmt);
+        return (w, h, if many { kind(fmt) } else { !texture::depth_or_stencil(fmt) as u32 });
     }
     encoder::attachment(s, id, (a >> 20) & 15, a >> 24)
 }
@@ -686,7 +707,7 @@ pub unsafe fn ready(s: &mut State) -> bool {
                 }
             }
         }
-        let z = f.points[4].max(f.points[5]);
+        let z = device_image(f.points[4].max(f.points[5]));
         let bits = (count != 0) as u32
             | (((f.points[4] != 0) as u32) << 1)
             | (((f.points[5] != 0) as u32) << 2);
@@ -1266,6 +1287,9 @@ const TRANSFER: &str = r#"
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var filtering: sampler;
 @group(0) @binding(2) var<uniform> transform: vec4f;
+// Of two images of which one has no alpha: what is written is opaque.
+override solid: bool = false;
+fn out(c:vec4f) -> vec4f { return vec4f(c.rgb, select(c.a, 1., solid)); }
 fn corner(n:u32) -> vec4f {
     return vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),0.,1.);
 }
@@ -1273,7 +1297,7 @@ fn corner(n:u32) -> vec4f {
 @fragment fn p(@builtin(position) xy:vec4f) -> @location(0) vec4f {
     let uv = xy.xy*transform.xy+transform.zw;
     if(any(uv<vec2f(0.)) || any(uv>=vec2f(1.))) {discard;}
-    return textureSampleLevel(source, filtering, uv, 0.);
+    return out(textureSampleLevel(source, filtering, uv, 0.));
 }
 @fragment fn d(@builtin(position) xy:vec4f) -> @builtin(frag_depth) f32 {
     let uv = xy.xy*transform.xy+transform.zw;
@@ -1283,15 +1307,15 @@ fn corner(n:u32) -> vec4f {
 @fragment fn u(@builtin(position) xy:vec4f) -> @location(0) vec4f {
     let uv = xy.xy*transform.xy+transform.zw;
     if(any(uv<vec2f(0.)) || any(uv>=vec2f(1.))) {discard;}
-    return textureLoad(source, vec2i(uv*vec2f(textureDimensions(source))), 0);
+    return out(textureLoad(source, vec2i(uv*vec2f(textureDimensions(source))), 0));
 }
 @fragment fn m(@builtin(position) xy:vec4f) -> @location(0) vec4f {
     let last = textureDimensions(source)-1;
     let at = vec2u(xy.xy)*2;
     let to = min(at+1, last);
-    return (textureLoad(source, min(at, last), 0)+textureLoad(source, to, 0)
+    return out((textureLoad(source, min(at, last), 0)+textureLoad(source, to, 0)
         +textureLoad(source, vec2u(to.x,min(at.y,last.y)), 0)
-        +textureLoad(source, vec2u(min(at.x,last.x),to.y), 0))*.25;
+        +textureLoad(source, vec2u(min(at.x,last.x),to.y), 0))*.25);
 }
 struct Out {
     @builtin(position) pos: vec4f,
@@ -1302,7 +1326,7 @@ struct Out {
 }
 @fragment fn c(in: Out) -> @location(0) vec4f {
     let xy = vec2i(in.pos.xy) + in.delta;
-    return textureLoad(source, vec2i(xy.x, i32(textureDimensions(source).y)-1-xy.y), 0);
+    return out(textureLoad(source, vec2i(xy.x, i32(textureDimensions(source).y)-1-xy.y), 0));
 }
 "#;
 // The device's pipelines for these, and for a copy of a rectangle (42), made before the first.
@@ -1339,7 +1363,8 @@ pub unsafe fn transfer(
     let [a, b, c, d] = transform.map(f32::to_bits);
     emit(
         56,
-        [src, dst, x, y, w, h, a, b, c, d, texels::drawn_as(kept_in(s, dst))].as_ptr(),
+        [src, dst, x, y, w, h, a, b, c, d, texels::drawn_as(kept_in(s, dst))
+            | ((how != DEEP && solid(s, src, dst)) as u32) << 7].as_ptr(),
         11,
         how,
     );
@@ -1489,7 +1514,9 @@ pub(super) const LEFT_OUT: usize = IMAGE_HERE + 1;
 pub(super) const FORMATS: usize = LEFT_OUT + 1;
 /// The colour of a clear, of eight bits a channel: one that is a draw takes it with the draw.
 pub(super) const CLEAR_WORD: usize = FORMATS + 1;
-const _: () = assert!(CLEAR_WORD < HIGH_UNITS);
+/// Of what the clear's numbers are: floats, 1 signed, 2 not.
+pub(super) const CLEARS_WHOLE: usize = CLEAR_WORD + 1;
+const _: () = assert!(CLEARS_WHOLE < HIGH_UNITS);
 // Its place is the adapter's too (`device.mjs`, clear).
 const _: () = assert!(CLEAR_WORD == 264244);
 
@@ -1564,7 +1591,7 @@ pub unsafe fn clear(s: &mut State, p: &[u32], mode: u32) {
         }
     }
     if mode & 0x500 != 0 {
-        let z = f.points[4].max(f.points[5]);
+        let z = device_image(f.points[4].max(f.points[5]));
         emit(51, [0, z, w, h, 0, 0, 0, 0].as_ptr(), s[BITS] & 6, 1);
         emit(1, p.as_ptr(), 1, mode & !0xf4000);
         s[DIRTY] = 1;
@@ -1608,9 +1635,11 @@ pub unsafe extern "C" fn clear_output(
     ];
     if mask == 0x4000 {
         s[ONLY] = index + 1;
+        // The program's own numbers: a float holds whole ones to 2^24 alone.
         for (j, v) in [x, y, z, w].iter().enumerate() {
-            s[CLEAR + j] = (*v as f32).to_bits()
+            s[CLEAR + j] = if kind == 0 { (*v as f32).to_bits() } else { *v as i64 as u32 }
         }
+        s[CLEARS_WHOLE] = kind;
     }
     if mask & 0x100 != 0 {
         s[CLEARZ] = (x.clamp(0., 1.) as f32).to_bits()
@@ -1623,6 +1652,7 @@ pub unsafe extern "C" fn clear_output(
     s[CLEARZ] = old[4];
     s[CLEARS] = old[5];
     s[ONLY] = 0;
+    s[CLEARS_WHOLE] = 0;
 }
 
 // Raw device copies use an existing image name, independent of framebuffer

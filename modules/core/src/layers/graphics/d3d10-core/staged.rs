@@ -6,6 +6,7 @@
 
 //! Resources the program maps and nothing draws with. Their bytes are the program's, where it has
 //! them in its own memory, and are kept nowhere else.
+use crate::texels::Made;
 use crate::textures::{Kept, Part, Shape};
 use alloc::vec::Vec;
 
@@ -22,6 +23,8 @@ pub struct Staged {
     /// What is on its way into it, and the frame the last of that is of.
     pub waits: u32,
     pub frame: u32,
+    /// The last frame that reads it once it is there.
+    pub read: u32,
 }
 
 /// Rows of bytes in the program's memory.
@@ -102,8 +105,8 @@ pub struct Landing {
     pub from: From,
 }
 pub enum From {
-    /// Rows so far apart in the bytes, the first `skip` in.
-    Bytes { skip: u32, pitch: u32 },
+    /// Rows so far apart in the bytes, the first `skip` in, of texels kept so.
+    Bytes { skip: u32, pitch: u32, made: Made },
     /// Another place in the program's memory, read when it is this one's turn.
     Memory(Lines),
 }
@@ -111,11 +114,11 @@ impl Landing {
     pub fn land(&self, bytes: &mut Vec<u8>) {
         match self.from {
             From::Memory(from) => self.to.store(&from.read()),
-            From::Bytes { skip, pitch } => {
+            From::Bytes { skip, pitch, made } => {
                 let row = self.to.row as usize;
                 for line in 0..(self.to.rows * self.to.slices) as usize {
                     let at = skip as usize + line * pitch as usize;
-                    bytes.copy_within(at..at + row, line * row);
+                    made.give_back(bytes, at, line * row, row);
                 }
                 self.to.store(&bytes[..self.to.bytes()]);
             }

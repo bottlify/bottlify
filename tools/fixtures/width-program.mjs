@@ -208,7 +208,12 @@ export async function run(executable, crossed, options = {}, during = undefined)
     const app = await createApp({ executable, ...options });
     /** Each time the page was told to show or hide the cursor. @type {boolean[]} */
     const shown = [];
-    app.on('cursor', (/** @type {any} */ cursor)=>shown.push(cursor?.shown !== false));
+    /** And at what time of the clock. @type {number[]} */
+    const shownAt = [];
+    app.on('cursor', (/** @type {any} */ cursor)=>{
+        shown.push(cursor?.shown !== false);
+        shownAt.push(performance.now());
+    });
     try
     {
         const running = app.run({ timeoutMs: 100_000 });
@@ -224,7 +229,7 @@ export async function run(executable, crossed, options = {}, during = undefined)
                 sum + Number(parts[1]), 0);
         const { looks } = /** @type {any[]} */ (await app.debug.tables())
             .find(layer=>layer.name === 'win32').metrics;
-        return { code, calls, shown, looks };
+        return { code, calls, shown, shownAt, looks };
     }
     finally
     {

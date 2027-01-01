@@ -35,6 +35,9 @@ const texelsOf = ({ texture, viewDescriptor: of = {} })=>{
     }).map(([at, bytes])=>`${at}=${hash(bytes)}`).filter(one=>!one.endsWith('=zeros')).sort()
         .join(' ');
 };
+/** A texture shown, and what is in it. @param {any} texture */
+export const shownOf = texture=>`${texture.format} ${texture.width}x${texture.height} ${
+    texelsOf({ texture })}`;
 /** The sides of the level a view is of. @param {any} view */
 const sidesOf = ({ texture, viewDescriptor: of = {} })=>[texture.width, texture.height].map(side=>
     Math.max(1, side >> (of.baseMipLevel ?? 0)));

@@ -138,7 +138,8 @@ impl Counts {
     }
     /// The answers of a frame's draws, or that there will be none.
     pub fn answered(&mut self, draws: &[Counted], answers: &[u8], whether: bool, said: &mut Said) {
-        for (draw, answer) in draws.iter().zip(answers.chunks(8)) {
+        let asked = draws.iter().zip(answers.chunks(8)).filter(|one| !one.0.queries.is_empty());
+        for (draw, answer) in asked {
             let passed = answer.iter().rev().fold(0, |all: u64, &byte| all << 8 | byte as u64);
             // A GPU that says only that some passed says one: then it is every pixel there is.
             let passed = if passed == 1 && draw.area > 1 {

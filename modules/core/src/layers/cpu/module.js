@@ -519,6 +519,10 @@ export function createCpuModule(){
             // asks for is put once and read there in place (`createRemoteExecutor`).
             const cache = moduleHost.requireApi('cache');
             const { loss, memoryRefused } = accountLosses(config, log);
+            /** What the program asked and is done otherwise. @param {string} detail */
+            const departs = detail=>{
+                config?.divergence ? config.divergence('cpu', detail) : log.warn('cpu', detail);
+            };
 
             /**
              * Who is told the guest's memory grew (`onGrow`), kept from before
@@ -1317,7 +1321,7 @@ export function createCpuModule(){
                         memoryRoom: cache.room, onMemoryRefused: memoryRefused,
                         // A space's cold frames go to the run's cache (`pageFile`), and
                         // an image mapped from a file is read where it lies there.
-                        pageFile: cache.pageFile, onLoss: loss,
+                        pageFile: cache.pageFile, onLoss: loss, onDeparture: departs,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onNoTables: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStacksTested: (/** @type {string} */ detail)=>log.warn('cpu', detail),
@@ -1387,7 +1391,7 @@ export function createCpuModule(){
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
-                                pageFile: cache.pageFile, lost: loss, warm: warmBody,
+                                pageFile: cache.pageFile, lost: loss, departs, warm: warmBody,
                                 thread: config?.outlived?.thread,
                                 known: knownAt(index),
                                 // cold: once an executor

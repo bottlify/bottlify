@@ -7051,6 +7051,7 @@ export function createGpuRenderer(services){
         const key = levelKey(level, face);
         // An array's layer is named where a cube's face is; its level is one.
         const layered = texture.target === TEX.TEXTURE_2D_ARRAY
+            || texture.target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY
             || texture.target === TEX.TEXTURE_1D_ARRAY
             || texture.target === TEX.TEXTURE_CUBE_MAP_ARRAY;
         const image = texture.levels.get(layered ? levelKey(level) : key);
@@ -8059,6 +8060,7 @@ export function createGpuRenderer(services){
     {
         const surfaces = recordingInto(context);
         const layered = texture.target === TEX.TEXTURE_2D_ARRAY
+            || texture.target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY
             || texture.target === TEX.TEXTURE_1D_ARRAY
             || texture.target === TEX.TEXTURE_CUBE_MAP_ARRAY;
         const image = texture.levels.get(levelKey(level, layered ? 0 : face));

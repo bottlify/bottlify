@@ -288,7 +288,7 @@ sequenceDiagram
   they come from are filled by [Rust](../../modules/core/src/layers/win32/kernel32/heap-rust/lib.rs)
   over the run's memory) and its freed blocks up to 1 MiB, which wait on a shelf of their heap for
   the next of their size ([long-blocks-guest.js](../../modules/core/src/layers/win32/kernel32/long-blocks-guest.js):
-  ten megabytes a heap at most, the arena's again after ten seconds untouched or once it has no
+  eleven megabytes a heap at most, the arena's again after ten seconds untouched or once it has no
   other room), and events, mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
   SetEvent and ResetEvent change it and a wait on it alone (WaitForSingleObject,
   WaitForMultipleObjects of one handle, and their Ex forms) takes a signalled one with
@@ -307,11 +307,12 @@ sequenceDiagram
   keeps. user32 has words of its own there (`win32.userWords` says which calls they answer, all
   below but PeekMessage by default). GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
-  changes its count there, the host called only as the count crosses zero and the cursor shows or
-  hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
-  written with the run's own as the foreground moves. PeekMessage of a whole queue answers there while the thread's word says the queue is
-  empty: the host says so after a look that found nothing, and takes it back at anything that may
-  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown
+  changes its count there, and the host sees whether the cursor shows by it as its next turn begins, before
+  the page goes on: a cursor hidden and shown again in between is told of to no one. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
+  written with the run's own as the foreground moves. PeekMessage that names no window answers there while the thread's word says the queue
+  is empty: the host says so after a look that found nothing or took the last message, and takes it back at anything that may
+  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown.
+  While a timer is set the word holds till the moment it is due, which the guest tells by `rdtsc`
   ([`user-words.js`](../../modules/core/src/layers/win32/user32/user-words.js)). Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
   build ([`core/scripts/guest-code/`](../../modules/core/scripts/guest-code/)): the compiled bytes sit beside the source as `*.x86.js`. The
   JavaScript stays the host's handler and the reference a test holds the x86 to, and
@@ -323,6 +324,12 @@ sequenceDiagram
   are made ([`guest-code.js`](../../modules/core/src/system/guest-code.js)), and code asked for at
   a width not loaded is an error naming it. D3DX's vector, matrix and quaternion math and
   its effect setters, msvcrt's string, float and math functions and GLU are written so.
+- **What a call into the host costs.** In a loop that does nothing else under a microsecond and a
+  half ([`call-cost.mjs`](../../tools/bench/call-cost.mjs)). In a game several times more, as its own
+  data has put the engine's code and tables out of the processor's cache by the next call: with
+  16 MB stored into between two calls IsWindow took 7.0 us in the host and GetCursorPos 13.5, medians,
+  against 0.5 and 0.9 in a loop (node 24.24, a 4-core VM at 2.1 GHz, 2027-01-01). So what counts there
+  is how much a call touches. A thread on another executor waits for the engine's thread besides.
 - **When a function is missing.** Each name has a stub of its own. If it is known how many bytes of
   arguments to take off (an `@N` decoration, a C++ name, a cdecl library, or a library the program
   brought), it simply returns 0. Otherwise the program stops with `unimplemented import`, and the
