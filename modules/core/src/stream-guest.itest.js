@@ -267,9 +267,10 @@ function notedBy(steps, word){
         step]);
 }
 
-/** @param {Uint8Array} executable @param {boolean} guest */
-async function run(executable, guest){
-    const { bundle, cleanup } = await countedBundle(filesOf());
+/** @param {Uint8Array} executable @param {boolean} guest
+ * @param {Record<string, Uint8Array>} [files] */
+async function run(executable, guest, files = filesOf()){
+    const { bundle, cleanup } = await countedBundle(files);
     const app = await createApp({ executable, bundle, exitNotice: false, windows: 'win10',
         ...guest ? {} : { win32: { handleWords: false } } });
     try
@@ -278,7 +279,7 @@ async function run(executable, guest){
         const { crtHanded } = /** @type {any[]} */ (await app.diagnostics('win32'))
             .find(layer=>layer.name === 'win32').metrics;
         return { words: wordsOf(await app.files.read(JOURNAL)),
-            handed: countsOf(crtHanded) };
+            handed: countsOf(crtHanded), lines: crtHanded };
     }
     finally
     {
@@ -332,9 +333,125 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.ok(came.host > SEEDS * 100 && came.guest * 2 < came.host,
                 `${came.guest} calls of ${came.host} came to the host: the guest answers the rest`);
             assert.ok(['past the window', 'bytes given back', 'the file has another holder']
-                .every(why=>reasons[why] > 0), JSON.stringify(reasons));
+                .every(why=>Object.keys(reasons).some(one=>one.startsWith(why))),
+            JSON.stringify(reasons));
         });
 }
+
+/** One stream read to its end, `size` bytes at a time. @param {32 | 64} bits @param {number} size
+ * @param {number} times */
+const readThrough = (bits, size, times)=>widthProgram(bits, {
+    imports: { 'msvcrt.dll': ['fopen', 'fread', 'malloc'], 'KERNEL32.dll': ['ExitProcess'] },
+    data: { stream: 8, left: 8, buffer: 8 },
+    text: { name: 'C:\\a.bin', mode: 'rb' },
+}, w=>{
+    w.call('malloc', [size]);
+    w.keep('buffer');
+    w.call('fopen', [at('name'), at('mode')]);
+    w.keep('stream');
+    w.store('left', 0, times);
+    w.label('again');
+    w.call('fread', [held('buffer'), 1, size, held('stream')]);
+    w.put(...bits === 32 ? [0x83, 0xc4, 0x10] : []); // add esp, 16
+    w.add('left', -1);
+    w.compare('left', 0, 0);
+    w.jump('jnz', 'again');
+    w.exit();
+});
+
+test('a stream read on is read ahead further, whatever the size of its reads', async()=>{
+    const FILE = 1 << 20;
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        // 4096 is a whole number of some of them and of others not.
+        for (const size of [16, 1000, 1024, 3000, 5000])
+        {
+            const { handed } = await run(readThrough(bits, size, Math.floor(FILE / size)), true,
+                { 'a.bin': patterned(FILE) });
+            assert.ok(sumOf(handed) < 30, `${bits} bits, by ${size}: ${JSON.stringify(handed)}`);
+            assert.ok(Object.keys(handed).every(why=>/, on, |^no row|elsewhere.* KB$/.test(why)),
+                JSON.stringify(handed));
+        }
+    }
+});
+
+/** A stream read on by 1000 bytes, its file written by a handle five and ten kilobytes past
+ * it, and read on over both places. @param {32 | 64} bits */
+const writtenAhead = bits=>widthProgram(bits, {
+    imports: { 'msvcrt.dll': ['fopen', 'fread'],
+        'KERNEL32.dll': ['CreateFileA', 'SetFilePointer', 'WriteFile', 'ExitProcess'] },
+    data: { stream: 8, left: 8, to: 8, buffer: 1000, writer: 8, done: 8, out: 8, read: 60_000,
+        mark: [0xee, 0xee, 0xee, 0xee] },
+    text: { name: 'C:\\a.bin', mode: 'rb', journal: JOURNAL },
+}, w=>{
+    w.call('fopen', [at('name'), at('mode')]);
+    w.keep('stream');
+    w.store('left', 0, 40);
+    w.label('again');
+    w.call('fread', [at('buffer'), 1, 1000, held('stream')]);
+    w.add('left', -1);
+    w.compare('left', 0, 0);
+    w.jump('jnz', 'again');
+    w.call('CreateFileA', [at('name'), 0x40000000, 7, 0, 3, 0, 0]);
+    w.keep('writer');
+    for (const place of [40_000 + 5000, 40_000 + 10_000])
+    {
+        w.call('SetFilePointer', [held('writer'), place, 0, 0]);
+        w.call('WriteFile', [held('writer'), at('mark'), 4, at('done'), 0]);
+    }
+    w.address('read');
+    w.keep('to');
+    w.store('left', 0, 60);
+    w.label('on');
+    w.call('fread', [held('to'), 1, 1000, held('stream')]);
+    w.add('to', 1000);
+    w.add('left', -1);
+    w.compare('left', 0, 0);
+    w.jump('jnz', 'on');
+    w.call('CreateFileA', [at('journal'), 0x40000000, 0, 0, 2, 0, 0]);
+    w.keep('out');
+    w.call('WriteFile', [held('out'), at('read'), 60_000, at('done'), 0]);
+    w.exit();
+});
+
+test('bytes written past the four kilobytes a stream holds on Windows are read as written',
+    async()=>{
+        const file = patterned(1 << 20);
+        const wanted = Buffer.from(file.slice(40_000, 100_000));
+        wanted.fill(0xee, 5000, 5004);
+        wanted.fill(0xee, 10_000, 10_004);
+        for (const bits of /** @type {const} */ ([32, 64]))
+        {
+            for (const guest of [true, false])
+            {
+                const { words } = await run(writtenAhead(bits), guest, { 'a.bin': file });
+                const read = Buffer.from(Uint32Array.from(/** @type {number[]} */ (words)).buffer);
+                const where = read.findIndex((byte, k)=>byte !== wanted[k]);
+                assert.equal(where, -1, `${bits} bits, ${guest ? 'the guest' : 'the host'}`);
+                assert.equal(read.length, wanted.length);
+            }
+        }
+    });
+
+test('a report says how many of the files asked for were opened', async()=>{
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const executable = widthProgram(bits, {
+            imports: { 'msvcrt.dll': ['fopen', '_wfopen'], 'KERNEL32.dll': ['ExitProcess'] },
+            text: { name: 'C:\\a.bin', none: 'C:\\none.bin', mode: 'rb' },
+            data: { wide: [0x6e, 0, 0x6f, 0, 0, 0] },
+        }, w=>{
+            w.call('fopen', [at('none'), at('mode')]);
+            w.call('fopen', [at('name'), at('mode')]);
+            w.call('_wfopen', [at('wide'), at('wide')]);
+            w.call('fopen', [at('none'), at('mode')]);
+            w.exit();
+        });
+        const { lines } = await run(executable, true, { 'a.bin': patterned(64) });
+        // A mode that is none asks for no file.
+        assert.equal(lines.fopen, 'not opened 2; opened 1', `${bits} bits`);
+    }
+});
 
 const WORDS = 15_000;
 /** Two threads that read one stream a word at a time, each into a room of its own.

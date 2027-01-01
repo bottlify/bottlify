@@ -1051,6 +1051,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           Tells the listener where the pointer is, now and at every move, for the
  *           guest's own GetCursorPos (`user-words.js`).
  * @property {boolean | string[]} [userWords]  Which calls answer from words in the guest.
+ * @property {number} [timeStampMhz]  The rate the program's `rdtsc` counts at, in MHz.
  * @property {(bytes: number) => number} [allocateCode]  Pages for guest code.
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  * @property {(address: number, bytes: number) => Int32Array | null} [wordsOver]
@@ -8956,13 +8957,9 @@ export function createWindowFunctions(host){
     const peekQueued = (out, filter, thread, unicode)=>{
         const entry = filter.remove ? takeThrough(filter, thread) : lookThrough(filter, thread);
         const whole = filter.hwnd === ANY_WINDOW && filter.first === 0 && filter.last === 0;
-        const restful = host.queue.restful?.() === true;
-        if (entry === null && whole && restful)
-        {
-            userWords.queueEmpty(thread);
-        }
+        const isResting = entry === null && whole && restNow(thread);
         host.queue.looked?.(entry !== null ? 'found' : !whole ? 'filtered'
-            : restful ? 'emptied' : 'timed');
+            : isResting ? 'emptied' : 'timed');
         return promised(entry) ? answerLater(entry, out, filter, thread, unicode)
             : answerPeek(out, entry, filter.remove, thread, unicode);
     };
@@ -9027,8 +9024,29 @@ export function createWindowFunctions(host){
             return 0;
         }
         writeMessage(guest, out, retrieved(taken, unicode), L);
+        remove && restAfter(thread);
         const answer = showGotMessage(out, remove, thread);
         return promised(answer) ? afterHooks(answer, 1) : 1;
+    };
+
+    /** A message was taken: where it was the last, the look that follows, which most loops end
+     * with, is the guest's to answer. What was drawn and not shown is that look's to show.
+     * @param {unknown} thread */
+    const restAfter = thread=>{
+        if (userWords.usable && !presentPending
+            && host.queue.waiting(threadIdOf(thread)) === 0)
+        {
+            restNow(thread);
+        }
+    };
+
+    /** A thread's queue is empty, and the guest may say so till something stirs it or a timer is
+     * due: false where one is. @param {unknown} thread */
+    const restNow = thread=>{
+        const until = host.queue.restsUntil?.(threadIdOf(thread)) ?? -Infinity;
+        const isResting = until > (host.now?.() ?? 0);
+        isResting && userWords.queueEmpty(thread, until);
+        return isResting;
     };
 
     /** What kernel32 is asked of MsgWaitForMultipleObjects's handles, one list for all: it is
@@ -9114,6 +9132,7 @@ export function createWindowFunctions(host){
         /** @param {any} entry */
         const answer = entry=>{
             writeMessage(guest, out, retrieved(entry, unicode), L);
+            restAfter(thread);
             return andThen(showGotMessage(out, true, thread),
                 ()=>(entry.message === WM_QUIT ? 0 : 1));
         };

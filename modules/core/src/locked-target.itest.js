@@ -405,7 +405,7 @@ function turnsProgram(bits, seed){
         },
         text: { className: 'STATIC', logName: 'C:\\turns.bin', bytesName: 'C:\\bytes.bin' },
         data: { hwnd: 8, root: 8, device: 8, target: 8, back: 8, present: 72, rect: 16, bits: 8,
-            file: 8, bytes: 8, wrote: 8, log: LOG * 8 },
+            file: 8, bytes: 8, copied: 16, wrote: 8, log: LOG * 8 },
     }, w=>{
         let at8 = 0;
         /** EAX kept in the program's log. */
@@ -474,8 +474,9 @@ function turnsProgram(bits, seed){
                 }
                 w.keep('bits');
             };
-            // Most touch nothing, as a program that only holds the card back.
-            for (let step = draw(5) ? 0 : 1 + draw(5); step > 0; step--)
+            // Most touch nothing, as a program that only holds the card back; the rest are enough
+            // by themselves, wherever the block after the pixels lies.
+            for (let step = draw(5) > 1 ? 0 : 1 + draw(5); step > 0; step--)
             {
                 const place = PLACES[draw(PLACES.length)];
                 const what = draw(13);
@@ -495,8 +496,8 @@ function turnsProgram(bits, seed){
                     w.call('SetFilePointer', [held('bytes'), 0, 0, 0]);
                     w.call('WriteFile', [held('bytes'), held('bits'), 64, at('wrote'), 0]);
                     w.call('SetFilePointer', [held('bytes'), 0, 0, 0]);
-                    w.call('ReadFile', [held('bytes'), at('rect'), 16, at('wrote'), 0]);
-                    w.foldWord('rect', 12);
+                    w.call('ReadFile', [held('bytes'), at('copied'), 16, at('wrote'), 0]);
+                    w.foldWord('copied', 12);
                     w.put(0x89, 0xf8); // mov eax, edi
                     note();
                 }

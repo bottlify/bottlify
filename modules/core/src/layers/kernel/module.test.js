@@ -231,13 +231,17 @@ async function makeRunningKernel(slots, size = STACK_SIZE){
     const memory = fakeMemory();
     /** @type {[number, number][]} */
     const noted = [];
+    /** Where threads went on, and with what. @type {any[]} */
+    const resumed = [];
     const cpu = {
         ...fakeCpu(),
         /** @param {number} base @param {number} bytes */
         noteStack: (base, bytes)=>noted.push([base, bytes]),
         captureContext: ()=>({}),
         restoreContext: ()=>{},
-        resumeContextAt: ()=>{},
+        resumeContextAt: (/** @type {any} */ _, /** @type {any} */ where)=>{
+            resumed.push({ ...where });
+        },
         runSlice: ()=>0,
         eip: ()=>0,
     };
@@ -249,7 +253,7 @@ async function makeRunningKernel(slots, size = STACK_SIZE){
             provide: ()=>{},
         }),
     );
-    return { kernel, memory, noted };
+    return { kernel, memory, noted, resumed };
 }
 
 test('a fiber stack comes from the thread stack pool, is known to the translator, and goes back'
@@ -266,6 +270,30 @@ test('a fiber stack comes from the thread stack pool, is known to the translator
     const again = kernel.allocateStack({});
     assert.equal(again?.base, stack.base, 'the one given back is given out again');
     assert.equal(memory.regions.length, 2);
+});
+
+test('a thread goes on where it was sent, its answer whole, whatever its size', async()=>{
+    const { kernel, resumed } = await makeRunningKernel(2);
+    const thread = kernel.createThread({ entry: 0x00402000, name: 'sent' });
+    for (const [returnValue, low] of /** @type {[number | bigint, number][]} */ ([
+        [0x1234567890abcdefn, 0x90abcdef], [7, 7], [0, 0], [0xffffffffffffffffn, 0xffffffff]]))
+    {
+        // Past 4 GiB, as a 64-bit program's are.
+        kernel.scheduleResume(thread, { eip: 0x140001202, esp: 0x1_0000_2000, returnValue });
+        assert.equal(thread.waitResult, low, 'what a context read meanwhile has');
+        resumed.length = 0;
+        kernel.runOnce();
+        assert.deepEqual(resumed.map(({ eip, esp, returnValue: answer })=>[eip, esp, answer]),
+            [[0x140001202, 0x1_0000_2000, returnValue]]);
+        assert.deepEqual([thread.parkedReturn, thread.resumeStack, thread.waitResult],
+            [null, null, null], 'and it is sent once');
+    }
+    // The next wait answers for itself: of it only the low half is said.
+    thread.parkedReturn = 0x401000;
+    thread.waitResult = 5;
+    resumed.length = 0;
+    kernel.runOnce();
+    assert.deepEqual(resumed.map(({ returnValue })=>returnValue), [5]);
 });
 
 test('a thread that exits gives its stack back, and the next thread is given it', async()=>{

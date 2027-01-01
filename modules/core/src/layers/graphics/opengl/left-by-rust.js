@@ -31,6 +31,12 @@ function leftOfSampler({ dim, array, shadow }){
                 ? 'a comparison in a texture that is not a 2D one' : null;
 }
 
+/** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
+const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
+    ['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
+    ['feedback', 'transform feedback'], ['storageBlocks', 'a storage block'],
+    ['images', 'an image'], ['counters', 'an atomic counter']]);
+
 /**
  * The first thing of a program Rust leaves undrawn, in words, or null for one it draws whole.
  *
@@ -39,16 +45,38 @@ function leftOfSampler({ dim, array, shadow }){
  * @returns {string | null}
  */
 export function leftByRust(linked, spirv = false){
-    const bytes = 16 * linked.storeWords
-        + linked.blocks.reduce((sum, block)=>sum + block.size, 0);
-    const has = (/** @type {readonly unknown[] | undefined} */ list)=>(list?.length ?? 0) > 0;
-    return spirv ? 'a SPIR-V shader' : linked.compute ? 'a compute shader'
-        : linked.geometry ? 'a geometry shader' : linked.tessEvaluation ? 'a tessellation shader'
-            : linked.feedback ? 'transform feedback' : has(linked.storageBlocks)
-                ? 'a storage block' : has(linked.images) ? 'an image' : has(linked.counters)
-                    ? 'an atomic counter' : linked.outputs.some(one=>one.index === 1)
-                        ? 'a second source of blending'
-                        : linked.samplers.map(one=>leftOfSampler(one.type)).find(Boolean)
-                            ?? (linked.samplers.length > TEXTURES ? 'more than 16 textures'
-                                : bytes > UNIFORM_BYTES ? 'uniforms past 64 KB' : null);
+    if (spirv)
+    {
+        return 'a SPIR-V shader';
+    }
+    for (const [part, words] of WHOLE)
+    {
+        const one = linked[part];
+        if (Array.isArray(one) ? one.length > 0 : one)
+        {
+            return words;
+        }
+    }
+    for (const { index } of linked.outputs)
+    {
+        if (index === 1)
+        {
+            return 'a second source of blending';
+        }
+    }
+    for (const { type } of linked.samplers)
+    {
+        const left = leftOfSampler(type);
+        if (left !== null)
+        {
+            return left;
+        }
+    }
+    let bytes = 16 * linked.storeWords;
+    for (const { size } of linked.blocks)
+    {
+        bytes += size;
+    }
+    return linked.samplers.length > TEXTURES ? 'more than 16 textures'
+        : bytes > UNIFORM_BYTES ? 'uniforms past 64 KB' : null;
 }

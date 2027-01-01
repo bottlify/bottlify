@@ -93,6 +93,7 @@ import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
     describeLinks, describeCodeRoom, describeKnownCode, describeRounds, describeMade,
+    describeTinyFloats,
     describeModuleFlow, describeModuleLives, describePageFile, describeRegionPace,
     describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
@@ -1178,6 +1179,7 @@ function describeCork(cork, say){
     say(`    ${describeModuleFlow(cork)}`);
     say(`    ${describeCodeRoom(cork)}`);
     say(`    ${describeRounds(cork)}`);
+    say(`    ${describeTinyFloats(cork)}`);
     say(`    ${describeKnownCode(cork)}`);
     cork.emitterChecked && say(`    both emitters: ${JSON.stringify(cork.emitterChecked)}`);
     describeRegionPace(cork).forEach(line=>say(`    ${line}`));
