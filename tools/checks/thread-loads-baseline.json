@@ -1304,6 +1304,7 @@
   "core/src/layers/graphics/seam/block.js",
   "core/src/layers/graphics/webgpu/backend.js",
   "core/src/layers/graphics/webgpu/features.js",
+  "core/src/layers/graphics/webgpu/gpu-flags.js",
   "core/src/layers/graphics/webgpu/internal/astc.js",
   "core/src/layers/graphics/webgpu/internal/binding-sets.js",
   "core/src/layers/graphics/webgpu/internal/bindings.js",
