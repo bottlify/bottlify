@@ -174,6 +174,7 @@ test('%g chooses its form by the exponent at its precision, and drops the fracti
     ()=>{
         assert.equal(render('%g', slots(0.0005)), '0.0005');
         assert.equal(render('%g', slots(0.00005)), '5e-005');
+        assert.equal(render('%G', slots(5e-10)), '5E-010', 'the exponent keeps its zero');
         assert.equal(render('%g', slots(999999999999999)), '1e+015');
         assert.equal(render('%.15g', slots(999999999999999)), '999999999999999');
         assert.equal(render('%2.4g', slots(8.6)), '8.6');

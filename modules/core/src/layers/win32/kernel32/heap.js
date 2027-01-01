@@ -33,6 +33,7 @@ import {
     CONTROL, GUEST_HEAP, globalAllocCode, globalFreeCode, heapAllocCode, heapFreeCode,
     heapReAllocCode, heapSizeCode, zeroedTo,
 } from './guest-heap.js';
+import { CALL, countedCall } from './heap-handed.js';
 import {
     bindLong, globalAllocLongCode, globalFreeLongCode, heapAllocLongCode, heapFreeLongCode,
     heapReAllocLongCode, heapSizeLongCode,
@@ -2897,27 +2898,23 @@ export function createHeapFunctions(host){
         globalAlloc: ['GlobalAlloc', p=>globalAllocLongCode(p, processHeap)],
         globalFree: ['GlobalFree', p=>globalFreeLongCode(p, processHeap)],
     };
+    /** By the export, why its guest routine hands a call over (`heap-handed.js`).
+     * @type {Record<string, [number, (args: number[]) => number]>} */
+    const reasons = guestHeap && host.handed ? {
+        HeapAlloc: [CALL.HEAP_ALLOC, ([of, flags, bytes])=>
+            guestHeap.whyHanded(false, of >>> 0, flags, bytes)],
+        HeapFree: [CALL.HEAP_FREE, ([of, flags, block])=>
+            guestHeap.whyHanded(true, of >>> 0, flags, wholeAddress(block))],
+        HeapReAlloc: [CALL.HEAP_REALLOC, ([of, , block, bytes])=>
+            guestHeap.whyResized(of >>> 0, wholeAddress(block), bytes)],
+    } : {};
     /** An export's handler as its guest routine hands over to it. @param {keyof typeof table} name
      * @returns {(args: number[]) => any} */
     const handedOver = name=>{
         const { handler } = /** @type {any} */ (table)[name];
-        const call = ['HeapAlloc', 'HeapFree'].indexOf(name);
-        return call >= 0 && host.handed && guestHeap
-            ? timed(handler, /** @type {0 | 1} */ (call), host.handed, guestHeap) : handler;
-    };
-    /**
-     * HeapAlloc's or HeapFree's, counted by why it came and timed (`heap-handed.js`).
-     *
-     * @param {(args: number[]) => any} handler @param {0 | 1} call
-     * @param {NonNullable<typeof host.handed>} handed @param {NonNullable<typeof guestHeap>} small
-     */
-    const timed = (handler, call, handed, small)=>(/** @type {number[]} */ args)=>{
-        const why = small.whyHanded(call === 1, args[0] >>> 0, args[1], wholeAddress(args[2]));
-        const bytes = small.handedBytes();
-        const from = performance.now();
-        const answer = handler(args);
-        handed.note(call, why, bytes, performance.now() - from);
-        return answer;
+        const reason = reasons[name];
+        return reason && guestHeap && host.handed
+            ? countedCall(handler, reason[0], reason[1], guestHeap, host.handed) : handler;
     };
     /**
      * An export's guest routine where the small blocks are the guest's, and

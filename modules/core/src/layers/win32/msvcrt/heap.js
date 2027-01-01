@@ -27,6 +27,7 @@ import {
 import {
     bindLong, callocLongCode, freeLongCode, mallocLongCode, msizeLongCode, reallocLongCode,
 } from '../kernel32/guest-heap-long.js';
+import { CALL, countedCall } from '../kernel32/heap-handed.js';
 import { wholeAddress } from '../common/pointers.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -48,6 +49,8 @@ export const LATER_HEAP = Symbol('later heap functions');
  *     Where the small blocks are the guest's own: malloc, free, calloc,
  *     realloc and _msize are then guest code over `heapHandle`'s heap, each
  *     falling back to its handler here.
+ * @property {import('../kernel32/heap-handed.js').HeapHanded} [heapHanded]  Told of each call
+ *     those hand over.
  * @property {() => number} [heapHandle]
  * @property {(bytes: number) => number} [allocateCode]
  * @property {<T>(part: string, place: () => T) => T} [sharedPart]  Runs `place` in a part
@@ -247,6 +250,30 @@ export function createHeapFunctions(host){
      * @type {Record<'malloc' | 'new' | 'free' | 'calloc' | 'realloc' | 'msize', number> | null}
      */
     let routines = null;
+    /** A handler as the guest's routine hands over to it.
+     * @param {{ handler: Function }} entry @returns {any} */
+    const handedOver = entry=>(host.guestHeap && host.heapHanded && host.heapHandle
+        ? countedOver(entry, host.guestHeap, host.heapHanded, host.heapHandle) : entry.handler);
+    /** The same, counted by why the call came (`heap-handed.js`).
+     * @param {{ handler: Function }} entry @param {NonNullable<HeapHost['guestHeap']>} small
+     * @param {NonNullable<HeapHost['heapHanded']>} heapHanded @param {() => number} heapHandle */
+    const countedOver = (entry, small, heapHanded, heapHandle)=>{
+        /** @type {[object, number, (args: number[]) => number][]} */
+        const reasons = [ // cold: once a routine placed
+            [allocator, CALL.MALLOC, ([bytes])=>small.whyHanded(false, heapHandle(), 0, bytes)],
+            [newAllocator, CALL.MALLOC, ([bytes])=>small.whyHanded(false, heapHandle(), 0, bytes)],
+            [deallocator, CALL.FREE, ([block])=>
+                small.whyHanded(true, 0, 0, wholeAddress(block))],
+            [table.calloc, CALL.CALLOC, ([count, size])=>
+                small.whyHanded(false, heapHandle(), 0, (count >>> 0) * (size >>> 0))],
+            [table.realloc, CALL.REALLOC, ([block, bytes])=>
+                small.whyResized(heapHandle(), wholeAddress(block), bytes >>> 0)],
+        ];
+        const reason = reasons.find(([of])=>of === entry); // cold: the same
+        return reason === undefined ? entry.handler : countedCall(
+            /** @type {(args: number[]) => any} */ (entry.handler), reason[1], reason[2], small,
+            heapHanded);
+    };
     /** @param {{ register: (label: string, trap: any) => number }} builder */
     const placedRoutines = builder=>{
         if (routines)
@@ -267,7 +294,7 @@ export function createHeapFunctions(host){
         const place = (label, entry, code)=>{
             const trap = builder.register(label, {
                 convention: 'cdecl', ...entry.sig ? { sig: entry.sig } : {},
-                argBytes: argBytesOf(entry), handler: entry.handler,
+                argBytes: argBytesOf(entry), handler: handedOver(entry),
                 returns: entry.returns, ...entry.sizes ? { sizes: entry.sizes } : {},
             });
             if (placement === null || !guestHeap.isHeap(heap))
@@ -292,7 +319,6 @@ export function createHeapFunctions(host){
         routines = host.sharedPart ? host.sharedPart('<C runtime heap>', placeAll) : placeAll();
         return routines;
     };
-    /** @param {'malloc' | 'new' | 'free' | 'calloc' | 'realloc' | 'msize'} which */
     /**
      * The same routines in x86-64 for a 64-bit process, each placed with its
      * module by the loader: the export each hands over to, and the routine
@@ -329,7 +355,7 @@ export function createHeapFunctions(host){
                     // Its shape the signature's where it has one (`shapeOf`): a size_t
                     // past a dword refused, an address answered widened with zeros.
                     convention: 'cdecl', sig: entry.sig, argBytes: argBytesOf(entry),
-                    handler: entry.handler, returns: entry.returns,
+                    handler: handedOver(entry), returns: entry.returns,
                     ...entry.sizes ? { sizes: entry.sizes } : {},
                 });
             },
