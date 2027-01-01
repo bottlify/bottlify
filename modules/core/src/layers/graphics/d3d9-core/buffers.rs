@@ -16,7 +16,15 @@ extern "C" {
     fn make_buffer(slot: usize, bytes: usize, index: u32);
     // `free` where no kept draw reads what is written. Answers KEPT, or what became of the
     // storage where one does: FRESH, another that none reads, or FENCED, written between passes.
-    fn write_buffer(slot: usize, offset: usize, ptr: usize, bytes: usize, free: u32) -> u32;
+    fn write_buffer(
+        slot: usize,
+        offset: usize,
+        ptr: usize,
+        bytes: usize,
+        free: u32,
+        below: usize,
+        above: usize,
+    ) -> u32;
     fn drop_buffer(slot: usize);
     // No draw to come reads the storage until its bytes are written again.
     fn idle_buffer(slot: usize);
@@ -144,7 +152,13 @@ impl Buffer {
         let free = unsafe { self.read_in != SUBMIT }
             || offset >= self.read[1]
             || offset + size <= self.read[0];
-        match unsafe { write_buffer(slot, offset, self.start + offset, size, free as u32) } {
+        // What waits is not worth a copy where the storage is another's from here on: a program
+        // that discards its buffer whole and draws from the start of it had the rest copied.
+        let (below, above) =
+            if rest[1] == 0 { (lo, hi) } else { (lo.min(rest[0]), hi.max(rest[1])) };
+        match unsafe {
+            write_buffer(slot, offset, self.start + offset, size, free as u32, below, above)
+        } {
             FRESH => self.read = [0; 2],
             FENCED => {
                 self.read = [0, usize::MAX];

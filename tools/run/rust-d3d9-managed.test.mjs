@@ -29,7 +29,7 @@ const draw = [record('BeginScene'), record('DrawPrimitiveUP', 5, 2, 1, 28, ...ve
 const mark = record('Texture.AddDirtyRect', 1, 1, 6, 6, 10, 10);
 
 /** @param {import('node:test').TestContext} t */
-function setup(t, batchSubmits = true){
+function setup(t){
     const { gpu, services } = machine({});
     /** @type {any[]} */
     const writes = [];
@@ -60,7 +60,7 @@ function setup(t, batchSubmits = true){
         rustFactory(services,
             (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
                 /** @type {any} */ settings)=>
-                createProbeSync(device, wasm, w, h, { ...settings, batchSubmits }), ()=>{});
+                createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
     const out = {}, made = {};
     assert.equal(factory.make({ ...services, gpuDevice }).CreateDevice({ ...PARAMETERS }, out), 0);
@@ -103,20 +103,17 @@ function setup(t, batchSubmits = true){
 const whole = value=>[[0, 0, 0, 0, 16, 16, 1, value], [1, 0, 0, 0, 8, 8, 1, value+1]];
 /** @param {any} value */
 const part = value=>[[0, 6, 6, 0, 4, 4, 1, value], [1, 3, 3, 0, 2, 2, 1, value+1]];
-for (const batch of [false, true])
-{
-    test('managed dirty region precedes the dependent draw in its packet, batch=' + batch, t=>{
-        const { send, texture } = setup(t, batch);
-        assert.deepEqual(send([mark, ...draw], [texture]), part(10));
-        assert.deepEqual(send(draw), []);
-    });
-    test('managed eviction restores all levels, batch=' + batch, t=>{
-        const { send, device } = setup(t, batch);
-        assert.equal(device.EvictManagedResources(), 0);
-        assert.deepEqual(send(draw), whole(10));
-        assert.deepEqual(send(draw), []);
-    });
-}
+test('managed dirty region precedes the dependent draw in its packet', t=>{
+    const { send, texture } = setup(t);
+    assert.deepEqual(send([mark, ...draw], [texture]), part(10));
+    assert.deepEqual(send(draw), []);
+});
+test('managed eviction restores all levels', t=>{
+    const { send, device } = setup(t);
+    assert.equal(device.EvictManagedResources(), 0);
+    assert.deepEqual(send(draw), whole(10));
+    assert.deepEqual(send(draw), []);
+});
 test('direct AddDirtyRect still updates only its rectangle', t=>{
     const { send, texture } = setup(t);
     assert.equal(texture.AddDirtyRect({ left: 6, top: 6, right: 10, bottom: 10 }), 0);

@@ -82,12 +82,12 @@ test('Recorder creates no WASM instance until ProcessVertices, then reuses one i
 });
 
 /** @param {import('node:test').TestContext} t */
-function fixture(t, batchSubmits = false){
+function fixture(t){
     const { gpu, services, gpuDevice } = setup(t);
     const factory = rustFactory(services,
         (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
             /** @type {any} */ settings)=>
-            createProbeSync(device, wasm, w, h, { ...settings, batchSubmits }), ()=>{});
+            createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
     /** @type {any} */
     const out = {};

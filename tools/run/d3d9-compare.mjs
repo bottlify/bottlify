@@ -4,24 +4,20 @@
  * See LICENSE for details
  */
 
-/** node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] [--software] */
-import { build } from 'esbuild';
+/** node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--software] */
+import { bundlePage } from '../lib/bundle-page.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { unexpected } from '../lib/known-differences.mjs';
 
 const legacy = process.argv.includes('--legacy');
 const page = legacy ? './d3d87-page.mjs' : './d3d9-page.mjs';
-const batchSubmits = process.argv.includes('--batch-submits');
 /** On a machine with no card: slower many times. */
 const software = process.argv.includes('--software');
-const run = "import('/compare.js').then(m=>m.run(" + batchSubmits + '))';
-const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
-    external: ['node:fs/promises'],
-    entryPoints: [fileURLToPath(new URL(page, import.meta.url))] });
+const run = "import('/compare.js').then(m=>m.run())";
+const bundle = await bundlePage(new URL(page, import.meta.url));
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
 /** @type {Map<string, any[]>} */
@@ -109,7 +105,7 @@ async function chrome(url){
     {
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     }
-    return { adapter: browser.adapter, batchSubmits, ...result.value };
+    return { adapter: browser.adapter, ...result.value };
 }
 try
 {

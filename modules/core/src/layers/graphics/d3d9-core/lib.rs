@@ -62,6 +62,7 @@ extern "C" {
         y: u32,
         width: u32,
         height: u32,
+        high: usize,
         vs: u32,
         ps: u32,
         bindings: *const Bindings,
@@ -542,6 +543,7 @@ enum Op {
         ib: usize,
         first: u32,
         base: i32,
+        high: usize,
         view: [u32; 6],
         scissor: [u32; 4],
     },
@@ -584,6 +586,7 @@ impl Op {
                 ib,
                 first,
                 base,
+                high,
                 view: [vx, vy, vw, vh, n, f],
                 scissor: [x, y, r, b],
             } => {
@@ -611,6 +614,7 @@ impl Op {
                     y,
                     r - x,
                     b - y,
+                    high,
                     vs,
                     ps,
                     bindings,
@@ -649,6 +653,7 @@ struct Batch<'a> {
     last: [[(usize, usize); KEPT_BLOCKS]; 3],
     has_draw: bool,
     upload_from: usize,
+    sent: [usize; 4],
     split: bool,
     emitting: bool,
     played: bool,
@@ -799,6 +804,13 @@ impl CombinerChain {
     }
 }
 
+// Of the draws by a vertex shader, for a report: how many, how many of them in software, and the
+// bytes of constants sent, their own and those past the hardware's.
+static mut VERTEX_SENT: [f64; 4] = [0.; 4];
+#[no_mangle]
+pub extern "C" fn vertex_sent() -> *const f64 {
+    addr_of!(VERTEX_SENT).cast()
+}
 impl Batch<'_> {
     // At most two aligned blocks per draw (globals, VS, PS). The largest
     // pair is a fully lit fixed fragment and a VS with all aux registers.
@@ -806,6 +818,9 @@ impl Batch<'_> {
         + 2 * fixed::CLIP_WORDS + 2 * 63;
 
     unsafe fn emit_part(&self) {
+        for (all, sent) in (*addr_of_mut!(VERTEX_SENT)).iter_mut().zip(self.sent) {
+            *all += sent as f64;
+        }
         if self.has_draw {
             upload(
                 addr_of!(WORD_ARENA).cast::<u32>().add(self.upload_from),
@@ -834,6 +849,7 @@ impl Batch<'_> {
             unsafe { self.emit_part() }
         }
         self.len = 0;
+        self.sent = [0; 4];
         self.cursor = self.base;
         self.upload_from = WORDS;
         self.has_draw = false;
@@ -841,6 +857,7 @@ impl Batch<'_> {
         self.last = [[(0, 0); KEPT_BLOCKS]; 3];
         self.stages.vs.offset = None;
         self.stages.ps.offset = None;
+        self.stages.high_at = None;
     }
 
     fn physical(&self, owner: usize) -> Checked<usize> {
@@ -1207,6 +1224,7 @@ impl Batch<'_> {
             let clip = self.clip_mask();
             let registers = words + 8 + stages::aux_words(aux);
             let size = registers + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
+            self.sent[2] += size * 4;
             let before = self.cursor;
             let at = self.reserve(size, 64)?;
             let pos = at - self.base;
@@ -1216,7 +1234,11 @@ impl Batch<'_> {
                 &[2. / w as f32, -2. / h as f32, 0. - x as f32, 0. - y as f32].map(f32::to_bits),
             );
             self.tail[pos + words + 4..pos + words + 7].copy_from_slice(&self.state.point);
-            self.tail[pos + words + 7] = 0;
+            self.tail[pos + words + 7] = if aux & stages::HIGH_READ != 0 {
+                ((stages::LOW + self.stages.high_read()) as f32).to_bits()
+            } else {
+                0
+            };
             if aux != 0 {
                 stages::upload_extra(
                     self.extra.as_ref(),
@@ -1232,6 +1254,16 @@ impl Batch<'_> {
             self.stages.vs.offset = Some(at * 4);
             at * 4
         };
+        self.sent[0] += 1;
+        self.sent[1] += self.stages.software as usize;
+        let high = self.stages.high_read() * 4;
+        if high != 0 && self.stages.high_at.is_none() {
+            let at = self.reserve(high, 64)?;
+            let pos = at - self.base;
+            self.stages.upload_high(&mut self.tail[pos..pos + high]);
+            self.stages.high_at = Some(at * 4);
+            self.sent[3] += high * 4;
+        }
         Ok(vs)
     }
     // Append two vec4s after all existing PS registers, including auxiliary
@@ -1425,7 +1457,7 @@ impl Batch<'_> {
         // Among other calls the data goes beside the uniforms: sent from where
         // it lies, it would take the calls after it along.
         let moved = external == 0 && !standalone;
-        self.make_room(1, Self::UNIFORM_ROOM + self.stages.vs.used.saturating_sub(256) * 4 + indices
+        self.make_room(1, Self::UNIFORM_ROOM + self.stages.high_read() * 4 + indices
             + if moved { data.len() } else { 0 });
         let at = if moved {
             let start = self.reserve(data.len(), 1)?;
@@ -1714,7 +1746,7 @@ impl Batch<'_> {
         }
         let rewrite = base < 0 || widen;
         let indices = if let Some((_, each)) = list { n * each } else if rewrite { vertices } else { 0 };
-        self.make_room(1, Self::UNIFORM_ROOM + self.stages.vs.used.saturating_sub(256) * 4 + indices);
+        self.make_room(1, Self::UNIFORM_ROOM + self.stages.high_read() * 4 + indices);
         let mut count = vertices;
         let mut index = 0;
         if let Some((_, each)) = list {
@@ -1861,6 +1893,8 @@ impl Batch<'_> {
             ib,
             first,
             base,
+            // Bound in any case, and read where the draw's own constants say there is any.
+            high: self.stages.high_at.unwrap_or(uniform),
             view: s.view,
             scissor,
         })
@@ -2577,6 +2611,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         last: [[(0, 0); KEPT_BLOCKS]; 3],
         has_draw: false,
         upload_from: WORDS,
+        sent: [0; 4],
         split: false,
         emitting,
         played: api != 0,

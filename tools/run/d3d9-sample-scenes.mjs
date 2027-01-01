@@ -37,8 +37,7 @@ export const pixel = (volume, op = 66)=>Uint32Array.of(0xffff0300,
     0x02000001, 0x800f0001, 0xa0e40000, 0x0000002b,
     0x02000001, 0x800f0800, 0x80e40001, 0xffff);
 
-/** @param {any} batchSubmits */
-export async function run(batchSubmits){
+export async function run(){
     const adapter = await navigator.gpu.requestAdapter();
     const gpu = await adapter.requestDevice({ requiredLimits: gpuLimitsOf(adapter) });
     const module = await WebAssembly.compile(await (await fetch('/d3d9.wasm')).arrayBuffer());
@@ -64,7 +63,7 @@ export async function run(batchSubmits){
             return at;
         } };
     const factory = rustFactory(services, (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ settings)=>
-        createProbeSync(device, module, w, h, { ...settings, batchSubmits }), ()=>{});
+        createProbeSync(device, module, w, h, settings), ()=>{});
     /** @type {any} */
     const made = {};
     ok(factory.make(services).CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD,

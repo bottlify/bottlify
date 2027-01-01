@@ -9,9 +9,9 @@ From the repository root, with the development dependencies installed, run
 ```sh
 node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs
 node tools/run/d3d9-compare.mjs --preview=d3d9.png
-node tools/run/d3d9-compare.mjs --batch-submits
+node tools/run/d3d9-compare.mjs
 # On a machine with no graphics card: a minute, not seconds
-node tools/run/d3d9-compare.mjs --batch-submits --software
+node tools/run/d3d9-compare.mjs --software
 # With safaridriver already listening on a local port, for example 56478
 node tools/run/d3d9-compare.mjs --safari=56478 --preview=safari.png
 ```
@@ -54,9 +54,9 @@ offscreen attachments. For a compiled WebAssembly.Module use
 `createProbeSync(device, compiledModule, width, height)`. Call
 `probe.setDefaultSurfaces(colorId, depthId)` to alias the default attachments
 to guest object IDs for SetRenderTarget and SetDepthStencilSurface. The synchronous
-`probe.flush()` returns the COPY_SRC color texture. By default each batch submits during replay.
-With a fifth argument of `{ batchSubmits: true }`, replay can pack several batches into one
-aligned uniform upload and one submission. Flush before presenting or waiting for the GPU.
+`probe.flush()` returns the COPY_SRC color texture. A frame's batches
+go in one submission, their constants and vertices in as few aligned uploads as hold them. Flush
+before presenting or waiting for the GPU.
 Live packets that exceed command or uniform staging space validate completely
 before replaying in ordered parts. This reuses the same 2 MiB arena and the
 original object list, with one final binding update. Normal packets still take

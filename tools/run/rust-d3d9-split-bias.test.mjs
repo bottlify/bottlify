@@ -103,7 +103,7 @@ function deferred(){
         (/** @type {any} */ slot, /** @type {any} */ off, /** @type {any} */ ptr,
             /** @type {any} */ length)=>void writes.push([slot, off, length]);
     gpu.draw = (/** @type {any[]} */ ...args)=>{
-        const state = new Uint32Array(core.memory.buffer, args[19], 64);
+        const state = new Uint32Array(core.memory.buffer, args[20], 64);
         draws.push([args[2], state[59], state[62], args.at(-1)]);
     };
     const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);

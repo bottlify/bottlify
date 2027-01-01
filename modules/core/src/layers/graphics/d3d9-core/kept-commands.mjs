@@ -99,7 +99,7 @@ export class KeptCommands {
         /** @type {KeptDescriptor[]} */
         this.passes = [];
         this.opened = 0;
-        this.offset = new Uint32Array(1);
+        this.offset = new Uint32Array(2);
         this.colour = { r: 0, g: 0, b: 0, a: 0 };
     }
 
@@ -213,15 +213,18 @@ export class KeptCommands {
         this.numbers[this.count++] = height;
     }
 
-    /** @param {number} slot @param {any} group @param {Uint32Array} [offsets]  Of these, the one
-     *     at `from` is taken now. @param {number} [from] */
-    setBindGroup(slot, group, offsets, from = 0){
+    /** @param {number} slot @param {any} group @param {Uint32Array} [offsets]  Of these `count`
+     *     from `from` are taken now, two at the most.
+     * @param {number} [from] @param {number} [count] */
+    setBindGroup(slot, group, offsets, from = 0, count = 1){
         this.begin(offsets ? GROUP_AT : GROUP);
         this.hold(group);
         this.numbers[this.count++] = slot;
         if (offsets)
         {
+            this.numbers[this.count++] = count;
             this.numbers[this.count++] = offsets[from];
+            this.numbers[this.count++] = offsets[from + 1];
         }
     }
 
@@ -352,9 +355,10 @@ export class KeptCommands {
                     pass.setBindGroup(n[i++], o[k++]);
                     break;
                 case GROUP_AT:
-                    offset[0] = n[i + 1];
-                    pass.setBindGroup(n[i], o[k++], offset, 0, 1);
-                    i += 2;
+                    offset[0] = n[i + 2];
+                    offset[1] = n[i + 3];
+                    pass.setBindGroup(n[i], o[k++], offset, 0, n[i + 1]);
+                    i += 4;
                     break;
                 case VERTICES:
                     pass.setVertexBuffer(n[i], o[k++], n[i + 1]);
