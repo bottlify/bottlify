@@ -18,6 +18,12 @@ wrapper, setup instantiates the same stateless
 resource bytes over the same memory, links its raw `env.reference(i32,i32,i32)->i32`,
 and supplies the original `resources.word`. No JS function sits on this edge.
 
+Use `createRecorder10(run, resources, options)` for W10. It checks the current
+owner's 64-byte request size and calls `own_recording(word)` once immediately
+after open, before allocating any object or recording work. The returned fields,
+signatures and memory sizes are unchanged. The original constructor keeps the
+W6 descriptor interface for existing consumers. There is no runtime switch.
+
 Rust reads the versioned resource ABI 0x52310002 in place. Its header, object and
 lease rows occupy 40, 38 and 7 words. The checksums include the byte address. Coordinate
 any change of that layout with this reader. Only the resource module changes those
@@ -198,7 +204,8 @@ The W6 `block(w,id,1)` remains the state-only variant.
 
 `checked_command(w,ctx,op,input,out,timeLo,timeHi)` refuses conflicting reads and
 writes before issuing an immediate command or appending to a journal. The W6
-`command` has the same signature and retains the original hazard flags. Strict
+`command` has the same signature and retains the original hazard flags on
+`createDevice10`. The W10 recorder enforces strict checks on both calls. Strict
 issue and list playback require misc bit 16 for a GPU indirect buffer. The clock
 is unsigned nanoseconds. Normalise non-instanced draws to one instance, base and
 start instance zero. Boxes contain left, top, front, right, bottom, back. Include
@@ -354,8 +361,8 @@ Use passes.record to check the completed request against the recorder's own limi
 
 ### Effects and resource scheduling
 
-The W6 device header and pipeline layout consumed by [effects-rust](../effects-rust/README.md)
-and the W7 effect stream remain unchanged. Consume creation requests at the named
+The W6 device fields and pipeline layout consumed by [effects-rust](../effects-rust/README.md)
+and the W7 effect stream retain their offsets. Consume creation requests at the named
 owner. Pass binding result pairs and the pairs after the Release count to
 `effect_refs(w,pairs)` once. It checks every prefix for repeated IDs before changing
 any reference. Zero pairs are padding. For Apply keep the published FX10 stream
@@ -367,9 +374,11 @@ journal. Allow the full size even for a setter-only immediate batch. The deferre
 case takes empty output and uses size minus 16 journal bytes. An FX publication
 already committed its dirty bits. Retry device consumption of those same bytes.
 
+### Descriptor interface
+
 `resource_call(w,batch,index,step,out)` validates and describes one operation without
 changing either owner. Start at step zero for each zero-based packet. Stop at 5.
-For a successful deferred UAV setter also use the context ID as batch and all ones
+Only with W6, for a deferred UAV setter also use the context ID as batch and all ones
 as index immediately after recording, before the next context call. This borrows
 the last journal payload for the initial count applied at recording time. Execute
 applies that count again, like pipeline.js. The ten output words are
@@ -409,8 +418,111 @@ Pointer additions above count words. An absent box is an empty span, a present
 box is 24 bytes. Empty reply may request pixels (10), mip bytes (11) or a GPU
 count (13) from the owner. Only advance on 0. Revision checks reject stale calls
 including repeated mutations. Minimum LOD leaves revision unchanged, so the
-scheduler owns exactly-once progress. A device acknowledgement releases pins,
-it does not execute any pending operation.
+scheduler owns exactly-once progress on W6. A device acknowledgement releases pins.
+
+### W10 engine replay
+
+The recorder executes [resource actions](../resources-rust/README.md#device-resource-actions)
+through the existing raw Wasm import `reference(resourcesWord,requestWord,6)`.
+It fills the ten descriptor words internally followed by phase, reply span, row
+pitch and zero. The scratch area is 16 aligned words in the batch or deferred
+object row, cleared before return even on a wait. Its first word must fit a u32
+word address. The payload and reply keep their full byte addresses. The device,
+resource table, pool, shader storage, lists, batches and supplied reply must be
+resident and disjoint. The sealed batch bytes stay immutable.
+
+The recorder uses reserved header word 26 for the pending ID (zero on W6,
+all ones while idle). A batch row uses words 9..12 for serial, next packet,
+step and byte offset from the first packet. Words 13..28 are the request.
+Only the device owns these fields. Read progress through the exports below.
+
+1. Publish with the existing immediate command, setter, Execute, Apply or block
+   method. `pending_batch(w)` returns the outstanding batch ID, zero when idle
+   or invalid. It survives intervening changes to `last_id`. An empty batch
+   just needs ack using its published ID. A second publication and deferred OM
+   or UAV setters wait with 15 while work is pending. Other state-only calls
+   can proceed. Recording a deferred UAV setter already validates all initial
+   counts and applies them in order, including repeated views. Execute applies
+   them again. Do not separately execute the W6 descriptors on this device.
+2. Read `replay_cursor(w,batch,out)` into ten words. They are batch ID, serial,
+   zero-based packet index, zero-based step, packet count, number of owner
+   actions in this packet, opcode and the current packet span. When drained,
+   index equals count and the last five words are zero. The cursor is readable
+   through waits and until ack. Each packet takes max(1, action count) steps.
+   The words are sufficient to resume without scanning completed packets in
+   the scheduler. `resource_call` can still describe a pending owner step.
+3. Call `replay(w,batch,index,step,phase,reply,pitch)` with that exact position.
+   Phase 0 preflights without advancing. Phase 1 repeats validation, commits
+   one owner action if present and advances only on success. Each invocation
+   checks the sealed stream, including repeated pin claims, then hazards,
+   leases and projected generations of the remaining suffix before dispatch.
+   The owner checks the selected
+   action and its grants. Multiple counter writes in a packet have separate
+   steps. Successful steps stay committed on a later wait. Retrying an old
+   position gives -4 even for SetResourceMinLOD. A stale suffix cannot be
+   fixed by replaying the prefix. Keep one writer and serialize other owner
+   mutations, including map loans and renames.
+4. Initially supply four zeros for reply and pitch. On 10 supply resolved
+   pixels and their row pitch, on 11 tightly packed lower mips, on 13 the
+   GPU counter bytes. Keep the grant stable for the call. A short owner
+   reply returns 6. Only Resolve accepts a pitch. With no owner action,
+   phase 1 is the scheduler's receipt for that packet. Validate before
+   submitting external work and complete all its pieces once before giving
+   the receipt or marking its first counter. Never resubmit the draw for a
+   subsequent counter step. Manage reader loans independently.
+5. `ack(w,batch,count)` refuses unfinished batches with 15. After the last
+   step another batch may publish in a separate span. Keep each batch, all
+   borrowed objects and any separate reader loans alive through their last
+   use. Retire a drained batch once every downstream consumer has finished.
+   There is no cancellation that drops unconsumed data.
+
+For a deferred map, first snapshot with `unmap_deferred` release zero. Lend
+the whole buffer as op 17 inline data. Preserve the spare through short grants
+or journal refusals. Only after a successful append can the caller return
+that spare with release one and an empty output, or keep it for NO_OVERWRITE.
+
+### Shader input and ordinary draw records
+
+`shader_request(w,batch,index,stage,out)` emits the current
+[shader wire](../../d3d10-core/wire.rs) from pinned DXBC, omitting SO metadata.
+Stages 0..5 select VS GS PS HS DS CS for `translate_shader`, CS only on dispatch.
+Stage 6 gives `link_program` mode 0 for an ordinary VS and optional PS. Both
+use default translation options and linking assumes one sample. An absent
+requested shader returns 5. The shader module has its own memory. Transport
+and translation are external to this device.
+
+`draw_record(w,batch,index,input,out)` accepts ops 1..3, 5 and 6 without GS,
+HS or DS. Supply VS and PS IDs then the two counted `Reply.entries` arrays
+from the linker, excluding both WGSL strings and the final attributes.
+The device checks IDs, visibility, lengths, binding ranges, duplicates and
+resource classes. It preserves the exact input after the numeric rows.
+For both methods use zero output bytes to ask for the byte count, then lend
+the full output for a zero status. Identity and revision triples have backing
+ID, revision and extent in bytes. All offsets below count words.
+
+| Words | Draw record |
+| --- | --- |
+| 0..7 | 0x44520001, byte size, batch, index, op, input offset, VS and PS row counts |
+| 8..15 | VS, PS, layout, rasterizer, blend, depth state, topology, API |
+| 16..20 | Count, instances, first, signed base, first instance. Zeros for Auto or GPU args |
+| 21..30 | Argument triple, offset, GPU flag, IB triple, format, offset |
+| 31..38 | Four blend factors, mask, stencil reference, predicate ID and value |
+| 48..209 | Viewport count and 16 six-word rows, scissor count and 16 four-word rows |
+| 210..369 | 32 VB rows, each a triple, stride and byte offset |
+| 370..477 | Eight RTVs and DSV, twelve words each |
+| 480 onward | Sixteen words per binding, VS then PS, followed by input |
+
+Target rows contain view, triple, format, mip, first slice, count, width,
+height, samples and DSV flags. Binding rows start with stage (0 or 2),
+binding, wire kind, subtype, object ID, triple and object revision. CBs
+append byte offset, readable bytes and declared bytes. Views append format,
+mip, levels, first, count, element size and dimension. Missing slots retain
+the entry identity with zero object fields. CBs use 0..13, SRVs 16..143,
+samplers 144..159 and SRV ranges 160..287. PS UAVs, ranges and counters
+use 288..351, 352..415 and 416..479. Range and counter rows identify the
+original view. The consumer must supply the actual auxiliary storage.
+Use `linked_request` alongside this record for the existing passes interface,
+which carries VS GS HS DS CS and layout and has no PS slot.
 
 ### Status
 
@@ -427,10 +539,12 @@ void call. Surface losses and unsupported work to the integrating journal.
 | 2 | Complete input, including descriptor, inline data or query reply |
 | 3 | Output capacity, without changing any inputs |
 | 4 | Journal space or retirement of children before close |
-| 6 | Flushed and acknowledged work before another GetData |
+| 6 | Flushed work for GetData, more reply bytes for replay |
 | 7..9 | Complete readback, retire reader, or unmap/close DC respectively |
+| 10, 11, 13 | Resolve pixels, mip chain or counter reply for replay |
 | 12 | Unsupported typed UAV clear, no retry with the same format |
 | 14 | Host indirect bytes depend on a GPU write or unavailable conversion |
+| 15 | Complete outstanding replay steps before publishing or retiring |
 
 Retry refusals leave both owners and all caller spans unchanged. Journal capacity
 is fixed at setup. A full journal needs a list boundary or a differently sized
@@ -479,7 +593,7 @@ test-only. Keep the existing device, effects, resources and passes gates separat
 
 [resolve.itest.js](resolve.itest.js) needs only generated device and resource
 bytes from these engine owners. It accepts the W6 resource interface and uses
-`owner.resolve` directly in the gate. The device never calls reference mode 6.
+`owner.resolve` directly in the gate. This constructor does not use mode 6.
 From `modules/core`, run this gate separately after central generation.
 
 ```sh
@@ -507,6 +621,48 @@ The legal multisampled source will return -1. Separately remove just the source
 storage check. The depth-bound R16 source will then publish a batch instead of
 returning -1.
 
+### W10 replay gate
+
+[replay.itest.js](replay.itest.js) is separate. Generate current device10,
+resources, effect10 and passes bytes for both widths and keep the existing
+`d3d10-core/d3d10.wasm` available. From `modules/core` run just this gate
+with memory64 support and workspace preload. It requires no GPU.
+
+```sh
+gate=src/layers/graphics/d3d10/device-rust/replay.itest.js
+node --import ../cork/src/testing/workspace.preload.js --test --test-concurrency=1 "$gate"
+```
+
+Both Cellar widths exercise D3D10 immediate writes after public Release and
+eight seeded D3D11 programs with five nested Execute edges, a repeated child,
+two executions, mapped snapshots, updates, whole and partial copies and LOD.
+The first inline update crosses 4 GiB on memory64. Later packets, inputs,
+held resources and reply grants use addresses above it. The JS comparison
+observes renderer bytes and LOD after each successful reference operation.
+JS has no numeric resource revision. Expected versions start at one and
+count the actual nonempty writes observed on each resource. The gate also
+compares JS UAV clears, CPU mips, initial hidden counts and FX10 uploads.
+
+The gate drives actual effect creation, Apply and Release, translates the
+captured VS and links a replacement PS in the existing shader Wasm. It compares
+WGSL and binding entries to JS, feeds CB, structured SRV and range rows to
+`draw_record` and submits a host indirect draw with the translated VS register
+count to passes-rust. It checks state after clearing bindings and dropping references.
+A separate list updates and copies indexed draw arguments, stops behind a reader,
+then compares the projected host indirect record before and after the copy. It
+also checks signed bases, direct draws, GPU indirect metadata and DrawAuto.
+Resolve, GPU mips and counter replies are supplied fixtures. Validation,
+duplicate steps and waits check the answer and snapshots of caller memory,
+device and owner, including the pool. A final isolated stale generation in
+the second packet prevents the first commit and retirement. That run closes
+with the batch still pinned intentionally.
+
+Two independent mutation checks for central verification, rebuilding each time.
+In `replay` change the mode argument of `dispatch(h, r, mode, reply, n, pitch)`
+to zero. The first update will advance the cursor without changing the pool
+or revision. Separately change `put(o, NEXT_STEP, step + 1)` to store `step`.
+The cursor after the first initial count will still report step zero instead of one.
+
 ## НЕ НАПИСАНО
 
 - device.js, states.js, validity.js and d3d11/context.js still need native pointer
@@ -518,31 +674,25 @@ returning -1.
   automatic splitting or unbounded growth. Nested validation checks all live lists
   when a nested edge is present. Planning may rescan long prefixes many times.
 - pipeline.js, slot-calls.js and stateblock.js still need guest scatter into separate
-  optional arrays, divergence reporting, the scheduler's immediate counter consumption
-  after a deferred setter and forwarding of SO bind records on Apply. Existing
+  optional arrays, divergence reporting and forwarding of SO bind records on Apply. Existing
   state-only callers do not schedule SO. D3D10 weak lifetimes and D3D11 internal
   holds are separate from guest bridge counts.
 - resources.js, gpuformats.js, held-bytes.js, uavclear.js and render.js still need
   scheduler integration with resources-rust for creation, map loans, renaming,
-  owner actions above, GPU readback, format conversion and matching revisions.
-  The device imports only reference. It cannot itself commit data or provide
-  GPU replies. Status 14 can require a new execution boundary. There is no
+  scheduling replay steps, GPU readback, format conversion and matching revisions.
+  The device executes owner actions but cannot produce GPU replies. Status 14
+  can require a new execution boundary. There is no
   mid-list suspension or supply of GPU-dependent argument bytes. Uint clears
   are traced for raw, structured and R32 integer words only. Buffer alias tests
   are conservative at backing granularity.
-- Direct device-driven owner execution remains pending. The proposed extension
-  `reference(r:i32,requestWord:i32,6:i32)->i32` is implemented on the W9
-  [resource side](../resources-rust/README.md#device-resource-actions).
-  Use a disjoint resident 16-word request with the ten descriptor words above,
-  phase (0 validate only, 1 commit), reply lo/hi/bytes, row pitch and reserved
-  zero. Validate the entire request, target, source, versions, leases, payload
-  and reply before changing bytes. Return the existing owner status or -4 for
-  stale versions. Both phases must leave all bytes unchanged on refusal. Only
-  phase 1 success performs one action. Serialize through the same scheduler
-  cursor, with no callbacks or reverse import. W6 accepts modes 1..5. This
-  device still uses only those modes.
-- binding.js, draw-records.js, commands.js and render.js still need the translated
-  binding plan, GPU objects for absent slots, creation and population of range
+- Replay is serial per device. It rescans pin claims and unconsumed prefixes
+  on each step. With many small packets a step can be quadratic in batch size.
+  No bounded-time indexing for large batches, automatic recovery
+  from external generation changes or rollback of completed work. Pass receipts,
+  reply provenance and completion of independent readers are scheduler obligations.
+- binding.js, draw-records.js, commands.js and render.js still need shader transport,
+  nondefault linking options, adapted typed views, proof of linker reply provenance,
+  GPU objects for absent slots, creation and population of range
   uniforms, samplers, counter storage, texture twins, ordinary raster work, resident reader
   loans, ring transport, notifications and retirement. Access flags cover all
   bound slots on the relevant stages. They can overestimate shader accesses.

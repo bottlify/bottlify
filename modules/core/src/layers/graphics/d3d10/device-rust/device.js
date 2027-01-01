@@ -13,8 +13,8 @@ import { DEVICE10_32, DEVICE10_64 } from './device.bytes.js';
 /** @typedef {[...Span, ...Span]} Pair */
 /** @typedef {(word: number) => number} Owner */
 /** @typedef {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'memory' | 'give'>} Run */
-/** @typedef {Pick<ReturnType<typeof import('../resources-rust/resources.js').createResources>,
- *     'word'>} Resources */
+/** @typedef {ReturnType<typeof import('../resources-rust/resources.js').createResources>} Pool */
+/** @typedef {Pick<Pool, 'word'>} Resources */
 /** @typedef {{ slots?: number, places?: number, journal?: number, flags?: number,
  *     tier?: number, rg11?: number }} Setup */
 /** @typedef {{
@@ -92,11 +92,38 @@ import { DEVICE10_32, DEVICE10_64 } from './device.bytes.js';
  *     apply_effect: (w: number, ctx: number, ...ranges: Pair) => number,
  *     effect_refs: (w: number, ...input: Span) => number
  * }} Effects */
+/** @typedef {{
+ *     own_recording: Owner, pending_batch: Owner,
+ *     replay_cursor: (w: number, batch: number, ...out: Span) => number,
+ *     replay: (w: number, batch: number, index: number, step: number, phase: number,
+ *         ...args: [...Span, number]) => number,
+ *     shader_request: (w: number, batch: number, index: number, stage: number,
+ *         ...out: Span) => number,
+ *     draw_record: (w: number, batch: number, index: number, ...ranges: Pair) => number
+ * }} Recording */
 /** @typedef {Device & Objects & Queries & Pipeline & Records & Validation & Capabilities
- *     & Playback & Effects} Kernel */
+ *     & Playback & Effects & Recording} Kernel */
 
 /** @type {Setup} */
 const DEFAULTS = Object.freeze({});
+
+/**
+ * @param {Run} run @param {Pool} resources @param {Setup} [options]
+ */
+export function createRecorder10(run, resources, options = DEFAULTS){
+    if (resources.api.request_bytes() !== 64)
+    {
+        throw new Error('d3d10: incompatible resource request size');
+    }
+    const device = createDevice10(run, resources, options);
+    if (device.api.own_recording(device.word) !== 0)
+    {
+        device.release();
+        throw new Error('d3d10: cannot address the resource request');
+    }
+    // cold: return the original setup object with its direct Wasm exports.
+    return device;
+}
 
 /**
  * Cold setup only. The stateless resource instance addresses the existing owner's words.

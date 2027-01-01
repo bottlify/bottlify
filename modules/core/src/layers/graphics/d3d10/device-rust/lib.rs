@@ -209,6 +209,9 @@ const CURRENT: u32 = 13;
 const RECORDED: u32 = 14;
 const SUBMITTED: u32 = 15;
 const TOTALS: u32 = 16;
+// Zero keeps the original descriptor-only ABI. ALL means the recorder is idle.
+const PENDING: u32 = TOTALS + 10;
+const IN_FLIGHT: i32 = 15;
 const FORMATS: u32 = 100;
 const CAPS: u32 = 27;
 const HEAD: u32 = CAPS + FORMATS * 4 + 1;
@@ -236,6 +239,11 @@ const BLOCK: u32 = 16;
 const SAVED: u32 = 17;
 const LIST: u32 = 18;
 const BATCH: u32 = 19;
+const NEXT_PACKET: u32 = DATA + 1;
+const NEXT_STEP: u32 = DATA + 2;
+const NEXT_BYTE: u32 = DATA + 3;
+// Only deferred contexts and batches lend this unused part of their sealed row.
+const REQUEST: u32 = DATA + 4;
 
 // All IDs come first so a pipeline can be retained or released in one walk.
 const STAGE: u32 = 159;
@@ -343,8 +351,42 @@ unsafe fn head(word: u32) -> usize {
             || overlap(p, size(h), wide(o, ADDRESS), get(o, LENGTH)) {
             return 0;
         }
+        if get(h, PENDING) != 0 && matches!(get(o, KIND), BATCH | DEFERRED) {
+            for j in REQUEST..REQUEST + 16 {
+                if get(o, j) != 0 { return 0; }
+            }
+        }
+    }
+    let active = get(h, PENDING);
+    if active != 0 && active != ALL {
+        let b = object(h, active);
+        if active < LOCAL || b == 0 || get(b, KIND) != BATCH { return 0; }
     }
     h
+}
+
+unsafe fn pending(h: usize) -> bool {
+    let id = get(h, PENDING);
+    id != 0 && id != ALL
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pending_batch(word: u32) -> u32 {
+    let h = head(word);
+    if h != 0 && pending(h) { get(h, PENDING) } else { 0 }
+}
+
+// Choose the consumer once on a fresh device. The owner's request address
+// is a word index even on memory64. Check the last possible row up front.
+#[no_mangle]
+pub unsafe extern "C" fn own_recording(word: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    if get(h, PENDING) != 0 || get(h, SERIAL) != 0 || get(h, RECORDED) != 0 { return ARG; }
+    if at(row(h, get(h, SLOTS) - 1), REQUEST) as u64 / 4 > ALL as u64 { return BAD; }
+    put(h, PENDING, ALL);
+    seal(h, HEAD);
+    0
 }
 
 unsafe fn spare(h: usize) -> u32 {
@@ -967,6 +1009,20 @@ unsafe fn packets_valid(h: usize, mut q: usize, mut n: u32) -> bool {
         }
         let args = explicit(op, count, extra);
         if args != get(q, 4) || args > total || total > IDS + 128 { return false; }
+        if get(h, PENDING) != 0 {
+            if op >= SET && validate_slots(h, op - SET, get(q, 5), count, extra,
+                payload(q)) != 0 { return false; }
+            let mut j = args;
+            if snapshot(op) {
+                for i in 0..IDS {
+                    if get(image(q), i) == 0 { continue; }
+                    if j == total || get(uses(q), j * USE + 5) != i
+                        || get(uses(q), j * USE + 6) != access(op, i) { return false; }
+                    j += 1;
+                }
+            }
+            if j != total { return false; }
+        }
         for j in 0..total {
             let u = at(uses(q), j * USE);
             let id = get(u, 0);
@@ -1037,6 +1093,38 @@ unsafe fn stream(h: usize, id: u32, kind: u32, out: usize, length: u32) -> usize
     o
 }
 
+// A batch owns one pin per occurrence, even for repeated slots. Validate
+// the whole claim before releasing any of it. The stream is already bounded.
+unsafe fn enough_pins(h: usize, o: usize) -> bool {
+    let first = body(o);
+    let mut q = first;
+    let mut left = get(o, LENGTH) - STREAM;
+    let mut seen = 0;
+    while left != 0 {
+        for i in 0..use_count(q) {
+            let id = get(uses(q), i * USE);
+            if id == 0 { continue; }
+            seen += 1;
+            let pins = get(object(h, id), PINS);
+            if pins >= seen { continue; }
+            let mut required = 1;
+            let mut p = first;
+            loop {
+                let end = if p == q { i } else { use_count(p) };
+                for j in 0..end {
+                    required += (get(uses(p), j * USE) == id) as u32;
+                }
+                if required > pins { return false; }
+                if p == q { break; }
+                p += get(p, 0) as usize;
+            }
+        }
+        left -= get(q, 0);
+        q += get(q, 0) as usize;
+    }
+    true
+}
+
 unsafe fn sealed_stream(h: usize, o: usize) -> bool {
     let a = wide(o, ADDRESS) as usize;
     let n = get(o, LENGTH);
@@ -1047,7 +1135,27 @@ unsafe fn sealed_stream(h: usize, o: usize) -> bool {
         let shape = expansion(body(o), n - STREAM, get(o, ID));
         return shape == wide(o, EXPANDED) && (shape as u32) < LOCAL - STREAM;
     }
-    true
+    let mut pos = STREAM;
+    let mut index = 0;
+    while pos < n {
+        let q = a + pos as usize;
+        if get(q, 1) == NEST { return false; }
+        if get(h, PENDING) != 0 {
+            let words = if needs_arguments(q) {
+                3 + (get(q, 1) == 5) as u32 + 2 * (get(q, 1) == 6) as u32
+            } else { 0 };
+            if get(q, 9) != words { return false; }
+            for j in 0..use_count(q) {
+                let id = get(uses(q), j * USE);
+                if id != 0 && get(object(h, id), PINS) == 0 { return false; }
+            }
+        }
+        if get(o, NEXT_PACKET) == index && get(o, NEXT_BYTE) != pos - STREAM { return false; }
+        pos += get(q, 0);
+        index += 1;
+    }
+    index == get(a, 3) && (get(o, NEXT_PACKET) < index || get(o, NEXT_PACKET) == index
+        && get(o, NEXT_BYTE) == n - STREAM && get(o, NEXT_STEP) == 0)
 }
 
 unsafe fn expansion(mut q: usize, mut n: u32, parent: u32) -> u64 {
@@ -1146,11 +1254,18 @@ unsafe fn emit(h: usize, p: usize, op: u32, start: u32, count: u32, extra: u32,
         if matches!(op, 135..=137) {
             let status = preflight(h, op, a, p, count, extra);
             if status != 0 { return status; }
+            if get(h, PENDING) != 0 {
+                if pending(h) { return IN_FLIGHT; }
+                let o = object(h, get(p, HOLDER));
+                let status = initial_counts(h, o, op - SET, count, extra, a, n);
+                if status != 0 { return status; }
+            }
         }
         let q = journal(p) + get(p, USED) as usize;
         packet(h, q, p, op, start, count, extra, a, n, length);
         append(h, p, length);
     } else {
+        if pending(h) { return IN_FLIGHT; }
         if room < STREAM + length { return OUTPUT; }
         let status = preflight(h, op, a, p, count, extra);
         if status != 0 { return status; }
@@ -1290,6 +1405,7 @@ unsafe fn issue(word: u32, ctx: u32, op: u32, lo: u32, hi: u32, n: u32,
     if ignored(h, ctx) { return IGNORED; }
     let status = valid_call(h, op, a, n);
     if status != 0 { return status; }
+    let strict = strict || get(h, PENDING) != 0;
     if strict && matches!(op, 5..=7) && get(a, 2) != 0
         && get(object(h, get(a, 0)), DESC + 4) & 16 == 0 { return -1; }
     if strict && snapshot(op) && hazards(h, p, op, a) != 0 { return HAZARD; }
@@ -1372,6 +1488,7 @@ pub unsafe extern "C" fn execute(word: u32, ctx: u32, list: u32, restore: u32,
         put(payload(q), 1, (restore != 0) as u32);
         append(h, p, length);
     } else {
+        if pending(h) { return IN_FLIGHT; }
         if bytes < STREAM + n { return OUTPUT; }
         let status = plan_list(h, o, n);
         if status != 0 { return status; }
@@ -1439,6 +1556,7 @@ unsafe fn play(h: usize, o: usize, out: usize, n: u32, clock: u64) {
         count += 1;
     }
     put(out, 3, count);
+    if get(h, PENDING) != 0 && count != 0 { put(h, PENDING, get(o, ID)); }
     keep(o, out, STREAM + n);
     seal(h, HEAD);
 }
@@ -1479,6 +1597,8 @@ pub unsafe extern "C" fn ack(word: u32, id: u32, count: u32) -> i32 {
     if !checked_stream(h, o) { return STATE; }
     let a = wide(o, ADDRESS) as usize;
     if get(a, 3) != count { return STALE; }
+    if get(h, PENDING) != 0 && get(o, NEXT_PACKET) != count { return IN_FLIGHT; }
+    if get(h, PENDING) != 0 && !enough_pins(h, o) { return STATE; }
     retain_stream(h, a + STREAM as usize, get(o, LENGTH) - STREAM, 4);
     zero(o, OBJECT * 4);
     let mut through = get(h, RECORDED);
@@ -1842,6 +1962,7 @@ unsafe fn block_action(word: u32, id: u32, op: u32, publish: bool, out: u64, n: 
     }
     if op == 1 && get(o, CAPTURED) == 0 { return 0; }
     if publish && selected(m, 33, 0) != 0 {
+        if pending(h) { return IN_FLIGHT; }
         let length = packet_bytes(133, 32, 4);
         if n < STREAM + length { return OUTPUT; }
         let next = spare(h);
@@ -2856,7 +2977,12 @@ unsafe fn clear_status(h: usize, id: u32, float: bool) -> i32 {
 }
 
 unsafe fn preflight(h: usize, op: u32, a: usize, p: usize, count: u32, extra: u32) -> i32 {
-    if matches!(op, 135..=137) {
+    check_access(h, op, a, p, count, extra, true, false)
+}
+
+unsafe fn check_access(h: usize, op: u32, a: usize, p: usize, count: u32, extra: u32,
+    reserve: bool, sealed: bool) -> i32 {
+    if reserve && matches!(op, 135..=137) {
         let k = op - SET;
         let first = targets(k, count);
         for i in first..rows(k, count, extra) {
@@ -2876,7 +3002,7 @@ unsafe fn preflight(h: usize, op: u32, a: usize, p: usize, count: u32, extra: u3
             if status != 0 { return status; }
         }
         for i in 0..IDS {
-            let id = binding(h, p, i);
+            let id = if sealed { get(p, i) } else { binding(h, p, i) };
             let mode = access(op, i);
             if id == 0 || id >= LOCAL || mode == 0 { continue; }
             let v = object(h, id);
@@ -2885,7 +3011,8 @@ unsafe fn preflight(h: usize, op: u32, a: usize, p: usize, count: u32, extra: u3
                 && get(v, DESC + 2) & aspects == aspects;
             let status = busy(h, id, ALL, mode == 2 && !readonly, true);
             if status != 0 { return status; }
-            if mode == 2 && has_counter(v) && counter_stage(p, op) && get(v, REV) == ALL {
+            if reserve && mode == 2 && has_counter(v) && counter_stage(p, op)
+                && get(v, REV) == ALL {
                 return FULL;
             }
         }
@@ -2951,7 +3078,11 @@ unsafe fn previous(h: usize, root: usize, first: usize, offset: u32) -> usize {
 unsafe fn projected(h: usize, root: usize, first: usize, end: u32, id: u32) -> u32 {
     let o = object(h, id);
     let view = get(o, KIND) == 128;
-    let mut revision = get(o, REV);
+    get(o, REV).saturating_add(increments(h, root, first, end, id, view))
+}
+
+unsafe fn increments(h: usize, root: usize, first: usize, end: u32, id: u32, view: bool) -> u32 {
+    let mut revision = 0u32;
     let mut pos = 0;
     while pos < end {
         let q = previous(h, root, first, pos);
@@ -3272,6 +3403,7 @@ pub unsafe extern "C" fn apply_effect(word: u32, ctx: u32, lo: u32, hi: u32, byt
         if length > get(h, ROOM) - get(p, USED) { return JOURNAL; }
         journal(p) + get(p, USED) as usize
     } else {
+        if pending(h) { return IN_FLIGHT; }
         if n < size as u32 { return OUTPUT; }
         id = spare(h);
         if id == 0 || get(h, RECORDED) == ALL { return FULL; }
@@ -3382,6 +3514,10 @@ pub unsafe extern "C" fn resource_call(word: u32, batch: u32, index: u32, step: 
     if q == 0 { return STALE; }
     let dst = addr(lo, hi);
     if !external(h, dst, n) { return BAD; }
+    describe_action(h, q, index, step, dst as usize, n)
+}
+
+unsafe fn describe_action(h: usize, q: usize, index: u32, step: u32, out: usize, n: u32) -> i32 {
     if get(q, 8) != 0 { return HAZARD; }
     let op = get(q, 1);
     let a = payload(q);
@@ -3420,7 +3556,6 @@ pub unsafe extern "C" fn resource_call(word: u32, batch: u32, index: u32, step: 
         if action == 25 { value = get(a, (get(u, 5) & !LOCAL) + 1); }
     }
     if n < 40 { return OUTPUT; }
-    let out = dst as usize;
     put(out, 0, action);
     put(out, 1, get(u, 0));
     put(out, 2, if action >= 25 { counter_version } else { get(u, 2) });
@@ -3430,6 +3565,192 @@ pub unsafe extern "C" fn resource_call(word: u32, batch: u32, index: u32, step: 
     put(out, 7, get(q, 2));
     put(out, 8, value);
     put(out, 9, get(u, 1));
+    0
+}
+
+// A synchronous call borrows exactly these words. Restore the sealed zero
+// padding even on a wait. No owner operation can retain the request address.
+unsafe fn dispatch(h: usize, request: usize, phase: u32, reply: u64, n: u32, pitch: u32) -> i32 {
+    put(request, 10, phase);
+    pair(request, 11, reply);
+    put(request, 13, n);
+    put(request, 14, pitch);
+    put(request, 15, 0);
+    let status = reference(get(h, OWNER), (request / 4) as u32, 6);
+    zero(request, 64);
+    status
+}
+
+// A deferred setter affects hidden counts before Finish. Check every pair
+// before changing the first. Preflight has reserved all repeated increments.
+unsafe fn initial_counts(h: usize, o: usize, k: u32, count: u32, extra: u32,
+    a: usize, n: u32) -> i32 {
+    let r = at(o, REQUEST);
+    for phase in 0..2 {
+        for i in targets(k, count)..rows(k, count, extra) {
+            let j = input_index(k, count, i);
+            let id = get(a, j);
+            let value = get(a, j + 1);
+            if id == 0 || value == ALL { continue; }
+            let v = object(h, id);
+            put(r, 0, 25);
+            put(r, 1, id);
+            put(r, 2, get(v, REV));
+            pair(r, 3, 0);
+            pair(r, 5, a as u64);
+            put(r, 7, n);
+            put(r, 8, value);
+            put(r, 9, get(v, 9));
+            let status = dispatch(h, r, phase, 0, 0, 0);
+            if status != 0 { return status; }
+        }
+    }
+    0
+}
+
+unsafe fn action_count(h: usize, q: usize) -> u32 {
+    let op = get(q, 1);
+    if op == 21 || writes(h, op, payload(q)) { return 1; }
+    let mut count = 0;
+    for i in 0..use_count(q) {
+        count += counter_write(h, q, i) as u32;
+    }
+    count
+}
+
+// A partially consumed setter may name one view more than once. Undo only
+// its successful steps when comparing the suffix with the sealed projections.
+unsafe fn consumed(h: usize, first: usize, id: u32, mut step: u32) -> u32 {
+    let mut done = 0;
+    for i in 0..use_count(first) {
+        if step == 0 { break; }
+        if counter_write(h, first, i) {
+            done += (get(uses(first), i * USE) == id) as u32;
+            step -= 1;
+        }
+    }
+    done
+}
+
+unsafe fn remaining(h: usize, o: usize) -> i32 {
+    if !enough_pins(h, o) { return STATE; }
+    let first = body(o) + get(o, NEXT_BYTE) as usize;
+    let n = get(o, LENGTH) - STREAM - get(o, NEXT_BYTE);
+    let step = get(o, NEXT_STEP);
+    let mut pos = 0;
+    while pos < n {
+        let q = first + pos as usize;
+        let op = get(q, 1);
+        if get(q, 8) != 0 { return HAZARD; }
+        for j in 0..use_count(q) {
+            let u = at(uses(q), j * USE);
+            let id = get(u, 0);
+            if id == 0 { continue; }
+            let v = object(h, id);
+            if id >= LOCAL { continue; }
+            let b = backing(h, id);
+            if get(b, ID) != get(u, 1) || get(b, 7) != get(u, 3) { return STALE; }
+            let delta = increments(h, 0, first, pos, get(b, ID), false);
+            if get(b, REV).checked_add(delta) != Some(get(u, 2)) { return STALE; }
+            if get(v, KIND) == 128 {
+                let done = consumed(h, first, id, step);
+                let changes = increments(h, 0, first, pos, id, true) + counter_steps(h, q, id, j);
+                if get(v, REV) <= done || (get(v, REV) - done).checked_add(changes)
+                    != Some(get(u, 4)) { return STALE; }
+                if counter_write(h, q, j) && get(u, 4) == ALL { return FULL; }
+            }
+            if j == 0 && writes(h, op, payload(q)) && get(u, 2) >= ALL - get(b, 27) {
+                return FULL;
+            }
+        }
+        let status = check_access(h, op, payload(q), image(q), get(q, 6), get(q, 7),
+            pos != 0 || step == 0, true);
+        if status != 0 { return status; }
+        pos += get(q, 0);
+    }
+    0
+}
+
+// Readable even while the next action is waiting on a lease or GPU data.
+#[no_mangle]
+pub unsafe extern "C" fn replay_cursor(word: u32, batch: u32, lo: u32, hi: u32, n: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    let o = object(h, batch);
+    if get(h, PENDING) == 0 || batch < LOCAL || o == 0 || get(o, KIND) != BATCH { return STALE; }
+    if !checked_stream(h, o) { return STATE; }
+    let dst = addr(lo, hi);
+    if !external(h, dst, n) { return BAD; }
+    if n < 40 { return OUTPUT; }
+    let out = dst as usize;
+    let index = get(o, NEXT_PACKET);
+    let count = get(wide(o, ADDRESS) as usize, 3);
+    let q = body(o) + get(o, NEXT_BYTE) as usize;
+    let mut actions = 0;
+    if index < count {
+        actions = action_count(h, q);
+        if get(h, PENDING) != batch || get(o, NEXT_STEP) >= actions.max(1) { return STATE; }
+    }
+    put(out, 0, batch);
+    put(out, 1, get(o, DATA));
+    put(out, 2, index);
+    put(out, 3, get(o, NEXT_STEP));
+    put(out, 4, count);
+    put(out, 5, actions);
+    put(out, 6, if index < count { get(q, 1) } else { 0 });
+    pair(out, 7, if index < count { q as u64 } else { 0 });
+    put(out, 9, if index < count { get(q, 0) } else { 0 });
+    0
+}
+
+// One scheduler receipt per owner action, or one for a packet with none.
+// Both identity and position are mandatory even for a non-versioned LOD.
+#[no_mangle]
+pub unsafe extern "C" fn replay(word: u32, batch: u32, index: u32, step: u32, phase: u32,
+    lo: u32, hi: u32, n: u32, pitch: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    if !pending(h) || get(h, PENDING) != batch { return STALE; }
+    let o = object(h, batch);
+    if !checked_stream(h, o) { return STATE; }
+    let count = get(wide(o, ADDRESS) as usize, 3);
+    if index != get(o, NEXT_PACKET) || step != get(o, NEXT_STEP) || index >= count {
+        return STALE;
+    }
+    if phase > 1 { return ARG; }
+    let reply = addr(lo, hi);
+    let pos = get(o, NEXT_BYTE);
+    let q = body(o) + pos as usize;
+    let op = get(q, 1);
+    let actions = action_count(h, q);
+    if step >= actions.max(1) { return STATE; }
+    if !external(h, reply, n) || (reply == 0) != (n == 0)
+        || n != 0 && (actions == 0 || !matches!(op, 18..=20))
+        || pitch != 0 && (op != 19 || n == 0) { return BAD; }
+    let status = remaining(h, o);
+    if status != 0 { return status; }
+    if actions != 0 {
+        let r = at(o, REQUEST);
+        for mode in 0..=phase {
+            let status = describe_action(h, q, index, step, r, 40);
+            if status != 0 { return status; }
+            let status = dispatch(h, r, mode, reply, n, pitch);
+            if status != 0 { return status; }
+        }
+    }
+    if phase == 0 { return 0; }
+    if step + 1 < actions {
+        put(o, NEXT_STEP, step + 1);
+    } else {
+        put(o, NEXT_STEP, 0);
+        put(o, NEXT_PACKET, index + 1);
+        put(o, NEXT_BYTE, pos + get(q, 0));
+        if index + 1 == count {
+            put(h, PENDING, ALL);
+            seal(h, HEAD);
+        }
+    }
+    seal(o, OBJECT);
     0
 }
 
@@ -3669,5 +3990,290 @@ pub unsafe extern "C" fn linked_request(word: u32, batch: u32, index: u32,
     for i in 0..extra {
         auxiliary(h, q, at(aux, i * 8), at(table, (bindings + i) * 10));
     }
+    0
+}
+
+unsafe fn captured_shader(h: usize, q: usize, stage: u32) -> bool {
+    let slot = stage * STAGE;
+    let id = get(image(q), slot);
+    if id == 0 { return true; }
+    let o = object(h, id);
+    let u = use_at(q, slot);
+    id >= LOCAL && o != 0 && get(o, KIND) == SHADER + stage && get(o, PINS) != 0
+        && u != 0 && get(u, 0) == id && get(o, DATA + 1) >= 32
+        && get(o, DATA + 1) <= get(o, LENGTH)
+}
+
+// The shader module has its own memory. Produce its actual wire format here
+// so a transport need only copy a bounded message to the translator's reserve.
+unsafe fn shader_wire(h: usize, id: u32, dst: usize) -> u64 {
+    if id == 0 {
+        if dst != 0 { put(dst, 0, 0); }
+        return 4;
+    }
+    let o = object(h, id);
+    let bytes = get(o, DATA + 1);
+    let size = 36 + ((bytes as u64 + 3) & !3);
+    if dst != 0 {
+        put(dst, 0, 1);
+        put(dst, 1, bytes);
+        transfer(at(dst, 2), wide(o, ADDRESS) as usize, bytes);
+        zero(at(dst, 2) + bytes as usize, size as u32 - bytes - 8);
+    }
+    size
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn shader_request(word: u32, batch: u32, index: u32, stage: u32,
+    lo: u32, hi: u32, n: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    let q = batch_packet(h, batch, index);
+    if q == 0 { return STALE; }
+    let op = get(q, 1);
+    if !(1..=7).contains(&op) || stage > 6 || (stage == 5) != matches!(op, 4 | 7) {
+        return ARG;
+    }
+    if get(q, 8) != 0 { return HAZARD; }
+    let p = image(q);
+    let link = stage == 6;
+    if link && (get(p, STAGE) != 0 || get(p, STAGE * 3) != 0 || get(p, STAGE * 4) != 0) {
+        return -1;
+    }
+    let first = get(p, if link { 0 } else { STAGE * stage });
+    let second = get(p, STAGE * 2);
+    if first == 0 { return IGNORED; }
+    if !captured_shader(h, q, if link { 0 } else { stage })
+        || link && !captured_shader(h, q, 2) { return STATE; }
+    let vs = shader_wire(h, first, 0);
+    // Link mode, two programs, then eleven default linking options.
+    let bytes = if link { 4 + vs + shader_wire(h, second, 0) + 44 } else { vs };
+    if bytes >= LOCAL as u64 { return FULL; }
+    let dst = addr(lo, hi);
+    if !external(h, dst, n) { return BAD; }
+    if n == 0 { return bytes as i32; }
+    if n < bytes as u32 { return OUTPUT; }
+    let out = dst as usize;
+    if link {
+        put(out, 0, 0);
+        shader_wire(h, first, at(out, 1));
+        shader_wire(h, second, at(out, 1) + vs as usize);
+        let options = out + (bytes - 44) as usize;
+        zero(options, 44);
+        put(options, 7, 1);
+    } else {
+        shader_wire(h, first, out);
+    }
+    0
+}
+
+const DRAW_TAG: u32 = 0x4452_0001;
+const DRAW_FIXED: u32 = 480;
+const DRAW_ROW: u32 = 16;
+
+// Rows retain the shader binding number, the object, the whole backing
+// triple, view revision and the range that can actually be read.
+unsafe fn draw_binding(h: usize, q: usize, stage: u32, e: usize, dst: usize) -> i32 {
+    let binding = get(e, 0);
+    let kind = get(e, 2);
+    let ty = get(e, 3);
+    let base = STAGE * stage;
+    let slot = if binding < 14 {
+        if kind != 0 || ty != 0 || get(e, 4) == 0 || get(e, 4) > 65536
+            || get(e, 4) & 15 != 0 { return ARG; }
+        base + 145 + binding
+    } else if (16..144).contains(&binding) {
+        if !(kind == 0 && ty == 2 || kind == 2) { return ARG; }
+        base + 17 + binding - 16
+    } else if (144..160).contains(&binding) {
+        if kind != 3 { return ARG; }
+        base + 1 + binding - 144
+    } else if (160..288).contains(&binding) {
+        if kind != 0 || ty != 0 { return ARG; }
+        base + 17 + binding - 160
+    } else if stage == 2 && (288..480).contains(&binding) {
+        if binding < 352 {
+            if !(kind == 0 && ty == 1 || kind == 1) { return ARG; }
+        } else if kind != 0 || ty != (binding >= 416) as u32 { return ARG; }
+        PIXEL + (binding - 288) % 64
+    } else { return -1; };
+    let u = use_at(q, slot);
+    if dst != 0 {
+        put(dst, 0, stage);
+        put(dst, 1, binding);
+        put(dst, 2, kind);
+        put(dst, 3, ty);
+    }
+    if u == 0 { return 0; }
+    let id = get(u, 0);
+    if dst != 0 { transfer(at(dst, 4), u, 20); }
+    if kind == 3 { return 0; }
+    let v = object(h, id);
+    let b = backing(h, id);
+    if (get(b, KIND) == 1) != (kind == 0) || binding >= 416 && !has_counter(v) {
+        return ARG;
+    }
+    if dst == 0 { return 0; }
+    if binding < 14 {
+        let window = WINDOWS + stage * 28 + binding * 2;
+        let from = get(image(q), window).saturating_mul(16);
+        let seen = get(image(q), window + 1).saturating_mul(16);
+        let declared = get(e, 4);
+        put(dst, 9, from);
+        put(dst, 10, get(u, 3).saturating_sub(from).min(seen).min(declared));
+        put(dst, 11, declared);
+    } else {
+        put(dst, 9, get(v, DESC));
+        transfer(at(dst, 10), at(v, 10), 20);
+        put(dst, 15, get(v, DESC + 1));
+    }
+    0
+}
+
+// Consume the two counted entry arrays from link_program, without its WGSL
+// or attributes. Check variable-length storage format strings before skipping.
+unsafe fn draw_groups(h: usize, q: usize, a: usize, bytes: u32, out: usize) -> i32 {
+    let mut i = 2;
+    let mut rows = 0;
+    for group in 0..2 {
+        let stage = group * 2;
+        let shader = get(image(q), STAGE * stage);
+        if get(a, group) != shader { return STALE; }
+        if i >= bytes / 4 { return INPUT; }
+        let count = get(a, i);
+        if count > 480 || shader == 0 && count != 0 { return ARG; }
+        if out != 0 { put(out, 6 + group, count); }
+        i += 1;
+        let start = i;
+        for _ in 0..count {
+            let left = bytes / 4 - i;
+            if left < 4 { return INPUT; }
+            let e = at(a, i);
+            let kind = get(e, 2);
+            if get(e, 1) != group + 1 || kind > 3 { return ARG; }
+            let len = if kind == 0 { 5 } else if kind == 3 { 4 } else { 6 };
+            if left < len { return INPUT; }
+            let ty = get(e, 3);
+            let mut size = len;
+            if kind == 1 {
+                let name = get(e, 5);
+                if ty > 1 || get(e, 4) > 4 || name == 0 || name > 64 { return ARG; }
+                size += (name + 3) / 4;
+                if left < size { return INPUT; }
+            } else if kind == 2 {
+                if ty > 4 || get(e, 4) > 4 || get(e, 5) > 1 { return ARG; }
+            } else if ty > 2 { return ARG; }
+            let mut prior = start;
+            while prior < i {
+                let old = at(a, prior);
+                if get(old, 0) == get(e, 0) { return ARG; }
+                prior += match get(old, 2) {
+                    0 => 5,
+                    1 => 6 + (get(old, 5) + 3) / 4,
+                    2 => 6,
+                    _ => 4,
+                };
+            }
+            let dst = if out == 0 { 0 } else { at(out, DRAW_FIXED + DRAW_ROW * rows) };
+            let status = draw_binding(h, q, stage, e, dst);
+            if status != 0 { return status; }
+            rows += 1;
+            i += size;
+        }
+    }
+    if i * 4 != bytes { return ARG; }
+    (DRAW_FIXED + DRAW_ROW * rows) as i32
+}
+
+// The pass ABI ends at the compute and geometry work. Keep ordinary raster
+// state and pixel bindings beside it, with no pointer back into a live table.
+#[no_mangle]
+pub unsafe extern "C" fn draw_record(word: u32, batch: u32, index: u32, lo: u32, hi: u32,
+    bytes: u32, out_lo: u32, out_hi: u32, n: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    let q = batch_packet(h, batch, index);
+    if q == 0 { return STALE; }
+    let op = get(q, 1);
+    if !matches!(op, 1..=3 | 5 | 6) { return ARG; }
+    if get(q, 8) != 0 { return HAZARD; }
+    let raw = addr(lo, hi);
+    let dst = addr(out_lo, out_hi);
+    if !external(h, raw, bytes) || !external(h, dst, n) || overlap(raw, bytes, dst, n) {
+        return BAD;
+    }
+    if bytes < 16 { return INPUT; }
+    let p = image(q);
+    if get(p, STAGE) != 0 || get(p, 3 * STAGE) != 0 || get(p, 4 * STAGE) != 0 { return -1; }
+    if get(p, 0) == 0 { return IGNORED; }
+    if !captured_shader(h, q, 0) || !captured_shader(h, q, 2) { return STATE; }
+    if op >= 5 {
+        let expected = if needs_arguments(q) { op - 1 } else { 0 };
+        if get(q, 9) != expected { return STATE; }
+    }
+    let a = raw as usize;
+    let words = draw_groups(h, q, a, bytes, 0);
+    if words < DRAW_FIXED as i32 { return words; }
+    let prefix = words as u32;
+    let size = prefix * 4 + bytes;
+    if n == 0 { return size as i32; }
+    if n < size { return OUTPUT; }
+    let out = dst as usize;
+    zero(out, prefix * 4);
+    put(out, 0, DRAW_TAG);
+    put(out, 1, size);
+    put(out, 2, batch);
+    put(out, 3, index);
+    put(out, 4, op);
+    put(out, 5, prefix);
+    put(out, 8, get(p, 0));
+    put(out, 9, get(p, STAGE * 2));
+    transfer(at(out, 10), at(p, IL), 16);
+    put(out, 14, get(p, TOPO));
+    put(out, 15, get(owner(h), 2));
+    if matches!(op, 1 | 2) {
+        transfer(at(out, 16), payload(q), 20);
+    } else if op >= 5 {
+        pass_buffer(at(out, 21), uses(q));
+        transfer(at(out, 24), at(payload(q), 1), 8);
+        if get(q, 9) != 0 {
+            transfer(at(out, 16), at(q, 10), get(q, 9) * 4);
+            if op == 5 {
+                put(out, 20, get(out, 19));
+                put(out, 19, 0);
+            }
+        }
+    }
+    let ib = use_at(q, IB);
+    if ib != 0 { pass_buffer(at(out, 26), ib); }
+    transfer(at(out, 29), at(p, INDEX), 8);
+    transfer(at(out, 31), at(p, FACTOR), 24);
+    put(out, 37, get(p, PRED));
+    put(out, 38, get(p, VALUE));
+    transfer(at(out, 48), at(p, VP), (PIPE - VP) * 4);
+    for j in 0..32 {
+        let u = use_at(q, VB + j);
+        let stream = at(out, 210 + j * 5);
+        if u != 0 { pass_buffer(stream, u); }
+        transfer(at(stream, 3), at(p, STRIDES + j * 2), 8);
+    }
+    for j in 0..9 {
+        let u = use_at(q, RT + j);
+        if u == 0 { continue; }
+        let v = object(h, get(u, 0));
+        let b = backing(h, get(u, 0));
+        let target = at(out, 370 + j * 12);
+        transfer(target, u, 16);
+        put(target, 4, get(v, DESC));
+        put(target, 5, get(v, 10));
+        put(target, 6, get(v, 12));
+        put(target, 7, get(v, 13));
+        put(target, 8, extent(b, get(v, 10), 0));
+        put(target, 9, extent(b, get(v, 10), 1));
+        put(target, 10, if get(b, KIND) == 3 { get(b, DESC + 5) } else { 1 });
+        if j == 8 && eleven(h) { put(target, 11, get(v, DESC + 2)); }
+    }
+    draw_groups(h, q, a, bytes, out);
+    transfer(at(out, prefix), a, bytes);
     0
 }
