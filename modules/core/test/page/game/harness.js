@@ -29,13 +29,18 @@ import { enginePacing } from '../../../src/host/engine-pacing.js';
 import { openEngineEnd, openPageEnd, placePageLink } from '../../../src/host/page-link.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
 import { losesReadback, requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
+import { measureRefresh } from '../../../src/host/screen.js';
 import { giveCanvas } from '../../../src/layers/graphics/remote/screen-there.js';
 import { executorsOut } from '../../../src/process/figures.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { createLogReader } from '../../../src/layers/log/reader.js';
+import { tellOpen } from '../../../src/system/link-tell.js';
 import { createInputRoute } from '../../../src/layers/input/route.js';
 import { drainTable, packCapture, toBase64 } from './sound-drain.js';
+
+/** The run's look at its display (`measureRefresh`). */
+let stopMeasuring = ()=>{};
 
 /** How much of each unbounded collection survives the trip back out. */
 const LIMITS = {
@@ -1872,6 +1877,11 @@ export function createHarness(canvas, how = {}){
                     failed: message=>errors.push(`present:${message}`),
                 }))
             {
+                // As the player's page does, by this worker's own animation frames.
+                stopMeasuring();
+                stopMeasuring = measureRefresh(/** @type {any} */ (globalThis), ms=>{
+                    tellOpen(answer.link.link, 'graphics', 'refreshes', [ms]);
+                });
                 screenRead = await screenReader(answer, (presents, frameIndex)=>
                     presentFrame(app, request, presentState, { surface: null, frameIndex }));
                 return { ...answer, shows: true };
