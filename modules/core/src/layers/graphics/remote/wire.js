@@ -85,6 +85,10 @@ export const SECTION = { ALLOCS: 1, REPLIES: 2, REFUSED: 4, LENT: 16 };
 /** How the caller waits for a call: not at all, for its answer, or when the played side holds it. */
 export const WAIT = { NONE: 0, ANSWER: 1, PACED: 2 };
 
+/** The most that stays unsent while the played side is not told of its root (`opens`): a program
+ * sets little before it draws, and the ring has to have room for a call's record after it. */
+export const HELD_BYTES = 1 << 16;
+
 /**
  * What a value of the device's is on the wire: its number, `SERVICE_REF` for
  * a service of the caller's, or undefined for anything else -- which is sent

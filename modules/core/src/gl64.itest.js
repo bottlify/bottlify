@@ -83,12 +83,19 @@ async function draws(t, executable){
     /** @param {number[]} values */
     const reached = values=>gpu.of('writeBuffer').some((/** @type {any} */ call)=>
         holds(call.bytes, floatBytes(values)));
-    assert.ok(reached([0.2, 0.4, 0.6, 1]), 'the clear colour reaches the device');
+    // As a pass's own clear in Rust; drawn by the JavaScript an image past 4 GiB keeps to here.
+    const cleared = gpu.of('beginRenderPass').some((/** @type {any} */ { descriptor })=>{
+        const value = descriptor.colorAttachments[0].clearValue;
+        return Array.isArray(value) && holds(floatBytes(value), floatBytes([0.2, 0.4, 0.6, 1]));
+    });
+    assert.ok(cleared || reached([0.2, 0.4, 0.6, 1]), 'the clear colour reaches the device');
     assert.ok(reached([1, 0.5, 0.25]), 'and the triangle\'s colour');
     assert.ok(reached([0.5, -0.5]), 'and its corners');
     assert.ok(reached([0.625, -0.625]), 'the corners of the one drawn from arrays');
     assert.ok(reached([0.125, 0.375, 0.875, 1]), 'and its colour');
-    assert.ok(gpu.of('draw').length >= 2, 'the clear and the triangles are drawn');
+    const vertices = [...gpu.of('draw'), ...gpu.of('drawIndexed')].reduce((sum, one)=>
+        sum + one.args[0], 0);
+    assert.ok(vertices >= 6, `the triangles are drawn: ${vertices} vertices`);
 }
 
 for (const rust of [false, true])

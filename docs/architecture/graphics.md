@@ -699,7 +699,10 @@ flowchart TB
   none can be, the page gives the canvas itself and the report says why. A frame that does not
   reach the canvas is a loss, each reason said once.
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
-  engine thread and a warning goes to the console. What the device still
+  engine thread and a warning goes to the console. OpenGL is played there by the graphics thread's
+  own player, each call as it is made
+  ([`remote/here.js`](../../modules/core/src/layers/graphics/remote/here.js)); a 64-bit program whose
+  image lies past 4 GiB keeps to the JavaScript renderer. What the device still
   owes when it is lost (a pipeline, a shader's messages, a buffer mapped) is refused there and then,
   so nothing waits for it for ever, and an answer owed for over five seconds is said once
   (`webgpu/internal/device-answers.js`). A lost WebGPU device is not recovered for the

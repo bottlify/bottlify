@@ -92,7 +92,7 @@ test('a window over a full-screen GL picture is seen over it, the picture around
         // The recording device keeps what reaches a texture, not what a GL
         // clear would draw: the frame is whatever its texture holds.
         const frame = gpu.of('copyTextureToTexture').find((/** @type {any} */ copy)=>
-            String(copy.source.texture.descriptor?.label).startsWith('gl-shown'))?.source.texture;
+            String(copy.source.texture.descriptor?.label).startsWith('gl-'))?.source.texture;
         assert.ok(frame?.bytes, 'the GL frame reached the presenter');
         /** @param {Uint8Array} bytes @param {number} x @param {number} y */
         const pixel = (bytes, x, y)=>[...bytes.subarray((y * 640 + x) * 4, (y * 640 + x) * 4 + 4)];
