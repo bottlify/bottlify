@@ -9,7 +9,9 @@
  * player page (`run/play/`) from the engine's build, the canvas in the graphics worker, and the
  * browser's own screenshot of it compared pixel for pixel with the same program's whose frames
  * come back to the engine's thread. The other picture gates take their frames from a sink and
- * never give the canvas away.
+ * never give the canvas away. Two programs that draw frame after frame are counted beside them:
+ * the canvas is given a picture each refresh of the display and no more, by the frame's own submit
+ * where the program keeps to the display.
  *
  *     node tools/gates/player-gate.mjs [--only NAME] [--seconds 40] [--headed] [--rust]
  *         [--bitmap]
@@ -28,6 +30,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
 import { STILL } from '../fixtures/still-programs.mjs';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
@@ -131,6 +134,34 @@ export async function packBottle(folder, name, program){
 }
 
 /**
+ * A page's workers, and theirs: each on a session of its own, `first` evaluated in it before a line
+ * of its own.
+ *
+ * @param {CdpEndpoint} cdp @param {string} first
+ */
+function workersOf(cdp, first){
+    const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+    /** Their sessions, by their files' names. @type {Record<string, string>} */
+    const workers = {};
+    const off = cdp.on('Target.attachedToTarget', ({ sessionId: worker, targetInfo })=>{
+        const file = targetInfo.url.split('/').at(-1);
+        // Each in turn, and the worker's first line after them all.
+        Promise.all([
+            cdp.send('Target.setAutoAttach', auto, worker),
+            ...targetInfo.type === 'worker' ? [cdp.send('Runtime.evaluate',
+                { expression: first }, worker)] : [],
+            cdp.send('Runtime.runIfWaitingForDebugger', {}, worker),
+        ]).catch(()=>{});
+        if (targetInfo.type === 'worker')
+        {
+            workers[file] = worker;
+        }
+    });
+    return { workers, off,
+        watch: (/** @type {string} */ sessionId)=>cdp.send('Target.setAutoAttach', auto, sessionId) };
+}
+
+/**
  * The page's canvas once it stands still, and where the program `ends` again with the next in the
  * same canvas: the browser's screenshots of it, as PNG in base64. One that draws `later` has its
  * page hidden and shown twice: with no frame meanwhile, and for the frame.
@@ -147,24 +178,7 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
         crashed ||= from === sessionId;
     });
     await cdp.send('Inspector.enable', {}, sessionId);
-    // The page's workers, and theirs: each on a session of its own.
-    const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
-    /** The workers' sessions, by their files' names. @type {Record<string, string>} */
-    const workers = {};
-    const offWorkers = cdp.on('Target.attachedToTarget', ({ sessionId: worker, targetInfo })=>{
-        const file = targetInfo.url.split('/').at(-1);
-        // Each in turn, and the worker's first line after them all.
-        Promise.all([
-            cdp.send('Target.setAutoAttach', auto, worker),
-            ...targetInfo.type === 'worker' ? [cdp.send('Runtime.evaluate',
-                { expression: COUNTS }, worker)] : [],
-            cdp.send('Runtime.runIfWaitingForDebugger', {}, worker),
-        ]).catch(()=>{});
-        if (targetInfo.type === 'worker')
-        {
-            workers[file] = worker;
-        }
-    });
+    const { workers, off: offWorkers, watch } = workersOf(cdp, COUNTS);
     /** What that worker asked of the browser's GPU. @param {string} file */
     const askedOf = async file=>{
         const { result } = await cdp.send('Runtime.evaluate', { returnByValue: true,
@@ -175,7 +189,7 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
         }
         return result.value;
     };
-    await cdp.send('Target.setAutoAttach', auto, sessionId);
+    await watch(sessionId);
     /**
      * The memories a worker still reaches, garbage collected before: once a run ended all of them,
      * and while one is on the shared ones, which are runs' - a renderer in Rust has its own.
@@ -349,6 +363,101 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
     }
 }
 
+/** What a worker gives its canvas and its GPU's queue, counted from the first look on. A worker
+ * stopped before its first line has not these interfaces yet, and the engine keeps the queue's
+ * method as it makes its device: looked at from the worker's start until it answers. */
+const GIVEN = `(()=>{
+    if (globalThis.__given || !globalThis.GPUQueue)
+    {
+        return globalThis.__given && { ...__given, at: performance.now() };
+    }
+    const given = globalThis.__given = { pictures: 0, submits: 0 };
+    const counted = (type, name, of)=>{
+        const was = type?.prototype[name];
+        if (was)
+        {
+            type.prototype[name] = function(...args){
+                given[of]++;
+                return was.apply(this, args);
+            };
+        }
+    };
+    counted(globalThis.GPUCanvasContext, 'getCurrentTexture', 'pictures');
+    counted(globalThis.GPUQueue, 'submit', 'submits');
+})()`;
+/** Programs that draw frame after frame, and whether each waits for its display. A still one says
+ * nothing of a canvas that stopped at its first picture. */
+const MOVING = { 'moving-fast': { frames: 4000, vsync: false },
+    'moving-paced': { frames: 300, vsync: true } };
+/** Pictures a second a canvas on a display of 60 Hz is given, at the least and the most. */
+const PICTURES = [45, 80];
+
+/**
+ * How many pictures the canvas of a program that moves is given a second, and how many submits
+ * each of its frames takes, over the run without its first and last half second.
+ *
+ * @param {CdpEndpoint} cdp @param {string} url @param {number} seconds
+ */
+async function movingOf(cdp, url, seconds){
+    const { targetId, sessionId } = await openPage(cdp, url);
+    const { workers, off, watch } = workersOf(cdp, '');
+    await watch(sessionId);
+    const ask = (/** @type {string} */ expression)=>evaluate(cdp, sessionId, expression);
+    const deadline = Date.now() + seconds * 1000;
+    /** @type {{ pictures: number, submits: number, at: number }[]} */
+    const looks = [];
+    try
+    {
+        while (await ask('document.getElementById(\'start\')?.hidden !== false'))
+        {
+            await pause(200);
+        }
+        await ask('document.getElementById(\'start\').click()');
+        for (let status = ''; !/^exited/.test(status); status = await ask(STATUS))
+        {
+            if (Date.now() > deadline || /^failed/.test(status))
+            {
+                throw new Error(`the program did not end: ${status}`);
+            }
+            await pause(looks.length > 0 ? 250 : 5);
+            const session = workers['graphics.worker.js'];
+            const { result } = session ? await cdp.send('Runtime.evaluate', { returnByValue: true,
+                expression: GIVEN }, session) : { result: {} };
+            result.value && looks.push(result.value);
+        }
+        const moving = looks.filter((look, k)=>k > 0 && look.submits > looks[k - 1].submits)
+            .slice(2, -2);
+        if (moving.length < 3)
+        {
+            throw new Error(`not measured: ${moving.length} looks while it moved`);
+        }
+        const [first, last] = [moving[0], /** @type {any} */ (moving.at(-1))];
+        const took = (last.at - first.at) / 1000;
+        return { pictures: (last.pictures - first.pictures) / took,
+            submits: (last.submits - first.submits) / took };
+    }
+    finally
+    {
+        off();
+        await cdp.send('Target.closeTarget', { targetId }).catch(()=>{});
+    }
+}
+
+/** What is wrong with what a moving program's canvas was given; empty for nothing.
+ * @param {{ pictures: number, submits: number }} given @param {boolean} vsync */
+export function movingFaults({ pictures, submits }, vsync){
+    const [least, most] = PICTURES;
+    return [
+        ...pictures < least ? [`the canvas is given ${pictures.toFixed(1)} pictures a second`] : [],
+        ...pictures > most ? [`the canvas is given ${pictures.toFixed(1)} pictures a second,`
+            + ' more than its display shows'] : [],
+        ...vsync && submits > pictures * 1.2 ? [`a frame takes ${(submits / pictures).toFixed(2)}`
+            + ' submits: its picture is not put on the canvas by its own'] : [],
+        ...!vsync && submits < most * 1.5 ? [`not measured: ${submits.toFixed(0)} frames a second`
+            + ' are not more than the display shows'] : [],
+    ];
+}
+
 /**
  * What is left on the GPU by the pages that are gone: null once every device they made was
  * destroyed, which a browser's graphics process may otherwise keep.
@@ -500,9 +609,12 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
     bitmap = false } = {})
 {
     const names = Object.keys(STILL).filter(name=>!only || name === only);
-    if (names.length === 0)
+    // By bitmaps the page takes them as it can.
+    const moving = bitmap ? [] : Object.entries(MOVING).filter(([name])=>!only || name === only);
+    if (names.length + moving.length === 0)
     {
-        throw new Error(`no program ${only}: ${Object.keys(STILL).join(', ')}`);
+        throw new Error(`no program ${only}: ${
+            [...Object.keys(STILL), ...Object.keys(MOVING)].join(', ')}`);
     }
     refuseStaleBuild();
     const folder = mkdtempSync(join(tmpdir(), 'bottlify-player-'));
@@ -519,6 +631,10 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
         for (const name of names)
         {
             await packBottle(folder, name, STILL[name].program());
+        }
+        for (const [name, how] of moving)
+        {
+            await packBottle(folder, name, glFramesProgram({ ...how, draws: 2 }));
         }
         server = await servePlayer({ bundles: join(folder, 'bundles') });
         const base = `http://127.0.0.1:${server.port}/`;
@@ -588,6 +704,21 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
                             Buffer.from(data, 'base64'))));
                     failed.push(`${name}: ${faults.join('; ')}`);
                 }
+            }
+            catch (e){
+                failed.push(`${name}: ${e instanceof Error ? e.message : e}`);
+            }
+        }
+        for (const [name, { vsync }] of moving)
+        {
+            try
+            {
+                const given = await movingOf(cdp, `${base}?bottle=${name}&graphics=canvas`
+                    + `&rust=${rust ? '1' : 'direct3d'}`, seconds);
+                said.push(`${name}: ${given.pictures.toFixed(1)} pictures and`
+                    + ` ${given.submits.toFixed(1)} submits a second`);
+                const faults = movingFaults(given, vsync);
+                faults.length && failed.push(`${name}: ${faults.join('; ')}`);
             }
             catch (e){
                 failed.push(`${name}: ${e instanceof Error ? e.message : e}`);

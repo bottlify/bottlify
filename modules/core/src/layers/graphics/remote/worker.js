@@ -886,7 +886,9 @@ export function serveGraphics(scope, deps){
         });
         const backend = createBackend({ device, queue: device.queue, run: memory,
             onScreen: { wrote: screenOn.wrote, overwriting: screenOn.overwriting,
-                submitting: shows=>screenOn.submitting(shows ? playing ?? null : null) },
+                submitting: shows=>screenOn.submitting(shows ? playing ?? null : null),
+                finishing: (encoder, surface, at)=>screenOn.finishing(encoder, surface, playing,
+                    at || playingAt, device) },
             presentTo: (/** @type {any} */ frame)=>{
                 // Given up in the frame shown, it is held again as soon as there is room.
                 reserve.keep();
