@@ -114,6 +114,24 @@ test('two handles on one file see each other and keep their own positions', ()=>
         'including through a read that was already in progress');
 });
 
+test('a file that is not there, asked whether it is, is refused with nothing thrown', ()=>{
+    const { tree, files } = mounted();
+    const asks = { asksWhetherThere: true };
+    const gone = ['Game', 'New.DAT'];
+    for (const disposition of [Disposition.OPEN_EXISTING, Disposition.TRUNCATE_EXISTING])
+    {
+        assert.equal(openFile(files, tree, gone, { ...asks, disposition }), undefined);
+    }
+    // Nothing is held of it: one that lets nobody else in is given the name.
+    const alone = openFile(files, tree, gone, { ...asks, disposition: Disposition.CREATE_NEW,
+        share: { read: false, write: false } });
+    // Any other refusal is said as it was.
+    assert.throws(()=>openFile(files, tree, gone, asks), { code: 'SHARING_VIOLATION' });
+    files.close(alone);
+    assert.throws(()=>openFile(files, tree, ['Game'], asks), { code: 'IS_A_DIRECTORY' });
+    assert.ok(openFile(files, tree, gone, asks));
+});
+
 test('each disposition does what its name says', ()=>{
     const { tree, files } = mounted();
     const existing = ['Game', 'Data.BIN'];
