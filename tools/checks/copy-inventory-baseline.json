@@ -24,6 +24,9 @@
   "src/gog/content.js": {
    "block into a JS array (Array.from)": 1
   },
+  "src/host/page-graphics.js": {
+   "cloned to another thread (postMessage)": 8
+  },
   "src/host/process-worker.js": {
    "cloned to another thread (postMessage)": 2
   },
