@@ -531,6 +531,13 @@ pub(crate) unsafe fn volume_upload(
     s: &mut State, w: u32, h: u32, d: u32, flat: bool, fmt: u32, ty: u32, offset: u32,
 ) -> Result<(u32, Rows, u32), u32> {
     let (pixel, align) = texel_layout(colour_of(fmt).0, ty)?;
+    if offset != 0 && s[framebuffer::IMAGE_HERE] != 0 {
+        // A list's, kept with no room between its rows.
+        let stride = w * pixel;
+        let lines = if flat { d } else { h };
+        let rows = Rows { stride, bytes: stride * lines, swap: s[framebuffer::IMAGE_HERE] == 2, ..Rows::default() };
+        return Ok((offset, rows, if flat { stride } else { stride * h }));
+    }
     if offset == 0 || w == 0 || h == 0 || d == 0 {
         return Ok((0, Rows::default(), 0));
     }
@@ -551,6 +558,13 @@ pub(crate) unsafe fn volume_upload(
     span.first += stride * skip;
     let (source, _) = resolve_upload(s, offset, span, align, true)?;
     Ok((source, rows, stride))
+}
+
+impl Rows {
+    /// What a row of so many texels takes, with no room after it.
+    pub(crate) fn bytes_of(&self, w: u32, format: u32, ty: u32) -> u32 {
+        texel_layout(colour_of(format).0, ty).map_or(0, |(pixel, _)| pixel * w)
+    }
 }
 
 unsafe fn resolve_upload(s: &mut State, offset: u32, rows: Rows, align: u32, line: bool)

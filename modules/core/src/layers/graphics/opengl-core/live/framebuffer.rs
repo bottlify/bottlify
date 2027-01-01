@@ -851,6 +851,7 @@ pub(super) unsafe fn restore_buffers(s: &mut State, v: &[u32], read: bool) {
 }
 #[no_mangle]
 pub unsafe extern "C" fn draw_buffers(s: &mut State, addr: *const u32, n: usize) {
+    lists::not_kept(s, "glDrawBuffers");
     if !check(s) {
         return;
     }
@@ -1621,6 +1622,7 @@ pub unsafe extern "C" fn clear_output(
     z: f64,
     w: f64,
 ) {
+    lists::not_kept(s, "glClearBuffer");
     if !check(s) {
         return;
     }

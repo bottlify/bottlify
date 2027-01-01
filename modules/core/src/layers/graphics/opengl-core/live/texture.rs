@@ -2035,6 +2035,7 @@ unsafe fn transfer_blocks(base: u32, packed: u32, block: u32, cols: u32, rows: u
 #[no_mangle]
 pub unsafe extern "C" fn compressed_volume(s: &mut State, target: u32, level: u32, fmt: u32,
     w: u32, h: u32, d: u32, bytes: u32, data: u32, sub: bool, x: u32, y: u32, z: u32, native: bool) {
+    lists::not_kept(s, "glCompressedTexImage3D");
     if !checked(s) { return; }
     let proxy = !sub && target == 0x900b;
     if !matches!(target, 0x8c1a | 0x9009) && !proxy {
@@ -2148,6 +2149,8 @@ pub unsafe extern "C" fn image_3d(s: &mut State, t: u32, l: u32, fmt: u32, borde
     w: u32, h: u32, d: u32, format: u32, ty: u32, pixels: u32) {
     if !checked(s) { return; }
     if matches!(t, 0x8c18 | 0x8c19) { fail(s, 0x500); return; }
+    if proxy_volume(t).is_none()
+        && lists::save_volume(s, [0, t, l, fmt, border, 0, w, h, d, format, ty], pixels) { return; }
     define_volume(s, t, l, fmt, border, w, h, d, format, ty, pixels);
 }
 
@@ -2176,8 +2179,21 @@ unsafe fn define_volume(s: &mut State, t: u32, l: u32, fmt: u32, border: u32,
 pub unsafe extern "C" fn sub_image_3d(s: &mut State, t: u32, l: u32, x: u32, y: u32, z: u32,
     w: u32, h: u32, d: u32, format: u32, ty: u32, pixels: u32) {
     if !checked(s) { return; }
+    if t != 0x8c18 && lists::save_volume(s, [1, t, l, x, y, z, w, h, d, format, ty], pixels) { return; }
     let Some(id) = volume_id(s, t).filter(|&id| !rows(s, id)) else { fail(s, 0x500); return; };
     sub_image_volume(s, id, l, x, y, z, w, h, d, format, ty, pixels);
+}
+
+/// What `lists::save_volume` kept of either call, done.
+pub unsafe fn listed_volume(s: &mut State, args: &[u32], texels: u32) {
+    let [update, t, l, a, b, c, w, h, d, format, ty] = core::array::from_fn(|k| args[k]);
+    if update == 0 {
+        define_volume(s, t, l, a, b, w, h, d, format, ty, texels);
+    } else if let Some(id) = volume_id(s, t) {
+        sub_image_volume(s, id, l, a, b, c, w, h, d, format, ty, texels);
+    } else {
+        fail(s, 0x500);
+    }
 }
 
 /// glTexImage2D and glTexSubImage2D of a 1D array, whose height is its layers.
@@ -2265,7 +2281,7 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
         Ok(v) => v,
         Err(code) => { fail(s, code); return; }
     } };
-    let store = s[buffer::pixels::UNPACK] != 0;
+    let store = s[buffer::pixels::UNPACK] != 0 || s[framebuffer::IMAGE_HERE] != 0;
     // One layer's, of which a 1D array's is one row of them all.
     let bytes = rows.bytes - rows.first - if flat && source != 0 { stride * (d - 1) } else { 0 };
     if !store && bytes > 0x7fff_fffc - w * h * 4 { fail(s, 0x505); return; }
