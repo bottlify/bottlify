@@ -1725,6 +1725,7 @@ export function createScheduler(options){
         {
             needOpening = 0;
         }
+        need.glance(at, needOpening !== 0);
         if (!need.over(at))
         {
             return;
