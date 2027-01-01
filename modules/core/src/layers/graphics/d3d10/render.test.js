@@ -2460,6 +2460,23 @@ test('a B8G8R8X8 target keeps its unused byte an alpha of one: cleared so, never
     assert.equal(pipeline.descriptor.fragment.targets[0].writeMask, 0x7);
 });
 
+test('a part of a B8G8R8X8 texture is uploaded with its unused byte an alpha of one too', async()=>{
+    const h = harness();
+    /** @type {{ resource?: any }} */
+    const made = {};
+    assert.equal(h.device.CreateTexture2D({ ...TEXTURE_2X2, Format: DXGI_FORMAT.B8G8R8X8_UNORM,
+        BindFlags: D3D10_BIND.SHADER_RESOURCE },
+    [{ pSysMem: new Uint8Array(16).fill(0x11), SysMemPitch: 8, SysMemSlicePitch: 0 }], made), S_OK);
+    h.device.UpdateSubresource(made.resource, 0, { left: 1, top: 0, front: 0, right: 2, bottom: 1,
+        back: 1 }, new Uint8Array(4).fill(0x22), 4, 0);
+    await h.present();
+    const { texture } = h.gpu.of('createTexture').find((/** @type {any} */ call)=>
+        call.descriptor.format === 'bgra8unorm' && call.texture.bytes?.length === 16
+        && call.texture.bytes[0] === 0x11);
+    assert.deepEqual([...texture.bytes.subarray(0, 8)], [0x11, 0x11, 0x11, 0xff,
+        0x22, 0x22, 0x22, 0xff]);
+});
+
 test('an A8 target comes back to a staging copy as the alpha of the RGBA it is kept as'
     + ' (test_render_a8)', async()=>{
     const h = harness();

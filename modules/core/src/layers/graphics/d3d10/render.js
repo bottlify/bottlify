@@ -2186,6 +2186,15 @@ export function createRenderer(services){
         };
     };
 
+    /** Texels whose fourth byte nobody uses, it an alpha of one. @param {Uint8Array} data */
+    const withoutAlpha = data=>{
+        for (let at = 3; at < data.length; at += 4)
+        {
+            data[at] = 0xff;
+        }
+        return data;
+    };
+
     /**
      * A subresource's host bytes as the GPU texture holds them: as they are,
      * or converted where the texture keeps another format.
@@ -2200,12 +2209,7 @@ export function createRenderer(services){
             : null;
         if (!conversion && layout.opaque)
         {
-            const data = bytes.slice();
-            for (let at = 3; at < data.length; at += 4)
-            {
-                data[at] = 0xff;
-            }
-            return { data, bytesPerRow: geometry.rowPitch };
+            return { data: withoutAlpha(bytes.slice()), bytesPerRow: geometry.rowPitch };
         }
         if (!conversion)
         {
@@ -2336,7 +2340,8 @@ export function createRenderer(services){
                         (z * region.rows + row) * region.rowBytes);
                 }
             }
-            texels = { data, bytesPerRow: region.rowBytes };
+            texels = { data: layout.opaque ? withoutAlpha(data) : data,
+                bytesPerRow: region.rowBytes };
         }
         else
         {
