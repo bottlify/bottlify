@@ -428,7 +428,7 @@ export function createRuntimeBy(emitter, env){
                 stackCodeSeen('stackFar', 'a stack past 4 GiB');
             }
             const entry = entries.entryOf(eip, top);
-            if (entry < 0 && (entries.isSpecialised(eip) || entries.isBlocked(eip)))
+            if (entry < 0 && entries.elsewhere(eip))
             {
                 // A region exists here for another top, or holds a block here
                 // it cannot enter itself (an x87 block with no known state, or

@@ -154,6 +154,11 @@ export const SETTINGS = {
             + ' `{ take(bytes), give(bytes), wanted() }`. A module is taken as it is made and given'
             + ' back as it is collected; `wanted`: how many times as hot as usual code is to be'
             + ' before it is translated. Without it, once.' },
+    mapIn: { kind: 'host', value: /** @type {(() => any) | null} */ (null),
+        shown: 'none',
+        doc: 'The interpreter\'s module over the runtime\'s memory, asked for at the first entry:'
+            + ' the entry map is its own there (`entries.rs`). Without it, or with no run\'s'
+            + ' memory, the map is JavaScript\'s.' },
     // The keeping's code is one whatever runtimes run it: paid once, by it.
     sharedCharge: { kind: 'host',
         value: /** @type {{ take(bytes: number): boolean, give(bytes: number): void } | null} */

@@ -680,6 +680,7 @@ test('a 64-bit program at the base a linker gives it, past 4 GiB, runs translate
     assert.equal(cork.code, 60_000_000 & 0xff);
     // A start was compared by its low 32 bits with the whole of its address: never met again.
     assert.ok(cork.cork.translatedShare > 0.9, `${cork.cork.translatedShare} translated`);
+    assert.equal(cork.cork.entriesKept, 'Rust', 'its entry map is the interpreter\'s');
 });
 
 test('a 64-bit program\'s msvcrt sin, atan2, acos and pow run as guest code, crossing nothing',
