@@ -1128,7 +1128,7 @@ test('host matrices and typed vector arguments preserve double precision', ()=>{
 });
 
 function library(t, directRoot, free, shared, attributes, deviceOptions, callGuest){
-    const { screen, recordDraws, onPlayedContext, onContext, rustModel, divergence,
+    const { screen, recordDraws, onPlayedContext, onContext, rustModel, divergence, onPlace,
         contextCount = 1, teb = 0, ...options } =
         deviceOptions ?? {};
     function observe(root, receive){
@@ -1175,6 +1175,7 @@ function library(t, directRoot, free, shared, attributes, deviceOptions, callGue
                 const address = cursor;
                 cursor += (size+15)&~15;
                 assert.ok(cursor <= memory.buffer.byteLength);
+                onPlace?.(memory, address, size);
                 return address;
             }, give(){} };
             fake = createFakeDevice(options);
@@ -15178,6 +15179,79 @@ test('glDrawPixels uses saved fog distance and leaves the next primitive viewpor
         }
     });
 
+/** The calls the JavaScript puts in a display list and Rust does at once, on purpose: what each
+ * changes is an object or how arrays lie, which the specification leaves out of lists (5.4). */
+const DONE_AT_ONCE = {
+    'of a buffer': ['glMapBufferRange', 'glMapNamedBufferRange', 'glClearBufferData',
+        'glClearBufferSubData', 'glCopyBufferSubData', 'glCopyNamedBufferSubData',
+        'glFlushMappedBufferRange', 'glFlushMappedNamedBufferRange'],
+    'of a framebuffer, a texture or a program': ['glFramebufferTextureLayer', 'glTextureView',
+        'glUniformBlockBinding'],
+    'of how arrays are read, which a kept draw has with it': ['glVertexAttribDivisor',
+        'glVertexAttribDivisorARB'],
+};
+
+test('every call the JavaScript keeps in a display list is kept in Rust', async t=>{
+    /** Of the first of the two in Rust, the direct one. @type {Uint32Array | undefined} */
+    let words;
+    let model;
+    const [js, rust] = await libraries(t, undefined, [], {
+        onPlace: (memory, at, size)=>{ words ??= new Uint32Array(memory.buffer, at, size >> 2); },
+        onContext: gl=>{ model ??= gl; } });
+    // Draws have a gate of their own (`cdp:language`): what they keep hangs on the arrays.
+    const names = [...js.names].filter(name=>/^gl[A-Z]/.test(name)
+        && !/List|^gl(Finish|Flush)$|Draw(Arrays|Elements|Range|Trans)/.test(name));
+    const image = [GL.TEXTURE_2D, 0, GL.RGBA8, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0];
+    // What is wrong with a call may be said as the list is made: of these some way is right.
+    const ways = name=>[0, 1, 2, 64].map(one=>Array(20).fill(one)).concat(
+        /^glTexParameter/.test(name) ? [[GL.TEXTURE_2D, GL.TEXTURE_WRAP_S,
+            name.endsWith('v') ? 512 : GL.REPEAT]]
+            : /^glPixelMap/.test(name) ? [[0xc76, 2, 512]]
+                : name === 'glTexImage2D' ? [image] : []);
+    rust.call('glNewList', 1, GL.COMPILE);
+    const before = words.slice();
+    rust.call('glShadeModel', GL.FLAT);
+    // Where the words of the list being made are counted: a call's three and one of its own.
+    const length = words.findIndex((value, k)=>value === 4 && before[k] === 0 && words[k - 1]
+        && !before[k - 1] && words[k + 1] > 4);
+    rust.call('glEndList');
+    assert.ok(length > 0);
+    // A call may have no answer for such words: what it kept by then is the question.
+    const tried = (/** @type {() => void} */ made)=>{
+        try
+        {
+            made();
+        }
+        catch {} // eslint-disable-line no-empty
+    };
+    const inRust = (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+        rust.call('glNewList', 1, GL.COMPILE);
+        tried(()=>rust.call(name, ...args));
+        const kept = words[length] > 0;
+        rust.call('glEndList');
+        return kept;
+    };
+    /** A list is played back by the context's own methods, here one that only says so. */
+    const inJavaScript = (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+        js.call('glNewList', 1, GL.COMPILE);
+        tried(()=>js.call(name, ...args));
+        js.call('glEndList');
+        let kept = false;
+        const own = Object.entries(model).filter(([key, value])=>typeof value === 'function'
+            && key !== 'glCallList' && key !== 'raised' && Object.getOwnPropertyDescriptor(model,
+            key)?.writable);
+        own.forEach(([key])=>{ model[key] = ()=>{ kept = true; }; });
+        tried(()=>js.call('glCallList', 1));
+        own.forEach(([key, value])=>{ model[key] = value; });
+        return kept;
+    };
+    const kept = names.filter(name=>ways(name).some(args=>inJavaScript(name, args)));
+    assert.ok(kept.length > 650, `${kept.length} kept`);
+    assert.ok(!inJavaScript('glGetError', []) && !inRust('glGetError', []));
+    assert.deepEqual(kept.filter(name=>!ways(name).some(args=>inRust(name, args))).sort(),
+        Object.values(DONE_AT_ONCE).flat().sort());
+});
+
 test('display list definitions, ranges, errors and queries match JS on both paths', async t=>{
     let played;
     const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
@@ -15248,6 +15322,10 @@ test('a display list keeps the calls that are no records, each done as it is cal
         ['glPixelTransferf', [0xd14, ...floats(0.5)], [], float(0xd14)],
         ['glPixelMapfv', [0xc76, 2, from], floats(0.25, 0.75), map],
         ['glPolygonStipple', [from], Array(32).fill(0x0f3355aa), pattern],
+        ['glTexParameteri', [GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP], [],
+            ()=>call('glGetTexParameteriv', GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, out)],
+        ['glTexParameterfv', [GL.TEXTURE_2D, 0x1004, from], floats(0.5, 0.25, 1, 1),
+            ()=>call('glGetTexParameterfv', GL.TEXTURE_2D, 0x1004, out)],
         ['glDrawBuffers', [1, from], [GL.NONE], ()=>call('glGetIntegerv', GL.DRAW_BUFFER, out)],
         ['glPrimitiveRestartIndex', [77], [],
             ()=>call('glGetIntegerv', GL.PRIMITIVE_RESTART_INDEX, out)],

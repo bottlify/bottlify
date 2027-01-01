@@ -988,6 +988,11 @@ pub unsafe extern "C" fn set_texture_parameter(
     s: &mut State, target_id: u32, key: u32, named: bool, integer: bool, count: usize,
     x: f64, y: f64, z: f64, w: f64,
 ) -> bool {
+    if !named {
+        let [[a, b], [c, d], [e, f], [g, h]] = [x, y, z, w].map(listed::halves);
+        let words = [target_id, key, integer as u32, count as u32, a, b, c, d, e, f, g, h];
+        if listed::keep_words(s, Listed::TextureParameter, &words) { return true; }
+    }
     let Some((id, _)) = query_target(s, target_id, named, false) else {
         return true;
     };
