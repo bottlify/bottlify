@@ -60,9 +60,9 @@ const OBJECT = new RegExp('^(shareLists|copyAttribs|listBytes|queryClock|deviceQ
     + '|Renderbuffer|NamedFramebuffer|Check(Named)?Framebuffer|DrawBuffer|ReadBuffer'
     + '|Get(Query|Sync|(Named)?Framebuffer|Renderbuffer|VertexArray|[A-Za-z0-9]+i_v)))');
 
-/** Select a fixed signature once, including the grants that replace pointers.
+/** Create one fixed-signature wrapper per object export when the owner opens.
  * @param {string} name @param {(...args: number[]) => number} entry @returns {Kernel[string]} */
-function objectEntry(name, entry){
+function createObjectEntry(name, entry){
     if (name === 'glAreTexturesResident')
     {
         return (root, id, n, a, b, l, x, y, m)=>signed(n) && grant(a, b, l) && grant(x, y, m)
@@ -184,7 +184,7 @@ export function openGlContexts(run, report){
     {
         if (OBJECT.test(name))
         {
-            const invoke = objectEntry(name, entry);
+            const invoke = createObjectEntry(name, entry);
             objects[name] = (id, a, b, c, d, e, f, g)=>root && count(id)
                 ? invoke(root, id, a, b, c, d, e, f, g) : -1;
         }
