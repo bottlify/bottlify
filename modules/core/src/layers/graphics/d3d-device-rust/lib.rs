@@ -9667,3 +9667,2148 @@ pub unsafe extern "C" fn format7(
     output(out, 0, format);
     OK
 }
+
+// DirectDraw owns its surface graph in one placement per process. Links are word offsets
+// inside this placement. Only generation-tagged numbers cross its boundary.
+mod direct_draw {
+    use super::{address, answer, clear, fits, get, guest_fits, input, memory_bytes, output,
+        overlaps, pair, pointer, put, valid_guest, word, BAD7 as BAD, DD7 as DD, MAX_SPAN,
+        NEED_BYTES, OK, OUT_OF_MEMORY as FULL, PALETTED7, UNSUPPORTED, WRONG_LAYOUT};
+    use core::ptr::{copy, copy_nonoverlapping, read_unaligned, write_unaligned};
+
+    const MAGIC: u32 = 0x4444_0001;
+    const COUNT: u32 = 1;
+    const USED: u32 = 2;
+    const SERIAL: u32 = 3;
+    const WIDTH: u32 = 4;
+    const HOST: u32 = 5;
+    const GUEST: u32 = 7;
+    const RANGE: u32 = 9;
+    const SIZE: u32 = 11;
+    const HEADER: u32 = 12;
+    const ROW: u32 = 532;
+    const LIMIT: u32 = 4096;
+    const KIND: u32 = 1;
+    const ROOT: u32 = 1;
+    const SURFACE: u32 = 2;
+    const PALETTE: u32 = 3;
+    const CLIP: u32 = 4;
+    const REFS: u32 = 2;
+    const OWNER: u32 = 3;
+    const VERSION: u32 = 4;
+    const CAPS: u32 = 5;
+    const W: u32 = 6;
+    const H: u32 = 7;
+    const COUNTS: u32 = 8; // indexed by the interface's count group, 1..7
+    const LEVEL: u32 = 16;
+    const EXCLUSIVE: u32 = 17;
+    const INACTIVE: u32 = 18;
+    const MODE: u32 = 19;
+    const NATIVE_W: u32 = 20;
+    const NATIVE_H: u32 = 21;
+    const CHILDREN: u32 = 22;
+    const OPTIONS: u32 = 23;
+    const SIGNED_PITCH: u32 = 2;
+    const ENTRIES: u32 = 16;
+    const PIXELS: u32 = ENTRIES + 256;
+    const LISTED: u32 = 6;
+    const RECT_COUNT: u32 = 7;
+    const CHANGED: u32 = 8;
+    const WINDOW: u32 = 9;
+    const WINDOW_SET: u32 = 10;
+    const WINDOW_AREA: u32 = 11;
+
+    const CAPS2: u32 = 16;
+    const PF: u32 = 17;
+    const FLAGS: u32 = PF + 1;
+    const CODE: u32 = PF + 2;
+    const BITS: u32 = PF + 3;
+    const RED: u32 = PF + 4;
+    const GREEN: u32 = PF + 5;
+    const BLUE: u32 = PF + 6;
+    const PITCH: u32 = 25;
+    const BASE: u32 = 26;
+    const LENGTH: u32 = 28;
+    const USER: u32 = 29;
+    const IMPLICIT: u32 = 30;
+    const LEVELS: u32 = 31;
+    const BACKS: u32 = 32;
+    const MODE_BITS: u32 = 33;
+    const LOST: u32 = 34;
+    const UNIQUE: u32 = 35;
+    const SHOWS: u32 = 36;
+    const DIRTY: u32 = 37;
+    const PAL: u32 = 38;
+    const CLIPPER: u32 = 39;
+    const DC: u32 = 40;
+    const PRIORITY: u32 = 41;
+    const MIP: u32 = 42;
+    const FACE: u32 = 43;
+    const SIBLING: u32 = 44;
+    const DEPTH: u32 = 45;
+    const DEPTH_VIA: u32 = 46;
+    const DEPTH_HELD: u32 = 47;
+    const PREV: u32 = 48;
+    const NEXT: u32 = 49;
+    const VIA: u32 = 50;
+    const HELD: u32 = 51;
+    const LINK: u32 = 52; // 1 implicit, 2 reversed
+    const GIVEN: u32 = 53;
+    const KEYS: u32 = 54;
+    const LAST: u32 = 55;
+    const VALUES: u32 = 56;
+    const HISTORY: u32 = 60;
+    const LOCKS: u32 = 64;
+    const AREAS: u32 = 65;
+    const GAMMA_SET: u32 = 145;
+    const GAMMA: u32 = 146;
+    const PAST: u32 = GAMMA + 384;
+    const _: () = assert!(PAST + 2 == ROW);
+
+    const BACK: u32 = 4;
+    const COMPLEX: u32 = 8;
+    const FLIP: u32 = 16;
+    const FRONT: u32 = 32;
+    const PRIMARY: u32 = 0x200;
+    const SYSTEM: u32 = 0x800;
+    const TEXTURE: u32 = 0x1000;
+    const VIDEO: u32 = 0x4000;
+    const VISIBLE: u32 = 0x8000;
+    const Z: u32 = 0x20000;
+    const MIPMAP: u32 = 0x400000;
+    const MANAGED: u32 = 0x20010;
+    const CUBE: u32 = 0x200;
+    const FACES: u32 = 0xfc00;
+    const SUB: u32 = 0x10000;
+    const INVALID_CAPS: u32 = DD + 100;
+    const FORMAT: u32 = DD + 145;
+    const RECT: u32 = DD + 150;
+    const BUSY: u32 = DD + 430;
+    const GONE: u32 = DD + 450;
+    const WRONG_MODE: u32 = DD + 587;
+    const AGGREGATE: u32 = 0x8004_0110;
+
+    #[no_mangle]
+    pub extern "C" fn dd_bytes(count: u32) -> u32 {
+        if count == 0 || count > LIMIT { 0 } else { (HEADER + count * ROW) * 4 }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_open(
+        h: u32, bytes: u32, count: u32, width: u32, hl: u32, hh: u32, gl: u32, gh: u32,
+        sl: u32, sh: u32,
+    ) -> u32 {
+        if bytes == 0 || bytes != dd_bytes(count) || !fits(h, bytes / 4)
+            || !valid_guest(h, bytes, width, address(hl, hh), address(gl, gh), address(sl, sh)) {
+            return WRONG_LAYOUT;
+        }
+        clear(h, bytes / 4);
+        put(h, MAGIC);
+        put(h + COUNT, count);
+        put(h + WIDTH, width);
+        put(h + HOST, hl);
+        put(h + HOST + 1, hh);
+        put(h + GUEST, gl);
+        put(h + GUEST + 1, gh);
+        put(h + RANGE, sl);
+        put(h + RANGE + 1, sh);
+        put(h + SIZE, bytes);
+        OK
+    }
+
+    fn version(v: u32) -> bool { matches!(v, 1 | 2 | 4 | 7) }
+
+    fn surface_version(v: u32) -> bool { v == 3 || version(v) }
+
+    fn row(h: u32, index: u32) -> u32 { h + HEADER + index * ROW }
+
+    unsafe fn end(h: u32) -> u32 { row(h, get(h + USED)) }
+
+    unsafe fn link(h: u32, p: u32, kind: u32) -> bool {
+        p >= row(h, 0) && p < end(h) && (p - row(h, 0)) % ROW == 0 && get(p + KIND) == kind
+    }
+
+    unsafe fn find(h: u32, id: u32, kind: u32) -> u32 {
+        let i = id % LIMIT;
+        if id == 0 || i >= get(h + USED) { return 0; }
+        let p = row(h, i);
+        if get(p) == id && (kind == 0 || get(p + KIND) == kind) { p } else { 0 }
+    }
+
+    unsafe fn number(p: u32) -> u32 { if p == 0 { 0 } else { get(p) } }
+
+    unsafe fn room(h: u32, n: u32) -> bool {
+        if n > get(h + COUNT) || get(h + SERIAL) > u32::MAX / LIMIT - n { return false; }
+        let mut free = get(h + COUNT) - get(h + USED);
+        for i in 0..get(h + USED) {
+            free += (get(row(h, i)) == 0) as u32;
+        }
+        free >= n
+    }
+
+    unsafe fn make(h: u32, kind: u32, owner: u32, v: u32) -> u32 {
+        let mut i = 0;
+        while i < get(h + USED) && get(row(h, i)) != 0 { i += 1; }
+        let p = row(h, i);
+        clear(p, ROW);
+        put(h + SERIAL, get(h + SERIAL) + 1);
+        put(h + USED, get(h + USED).max(i + 1));
+        put(p, get(h + SERIAL) * LIMIT + i);
+        put(p + KIND, kind);
+        put(p + OWNER, owner);
+        put(p + VERSION, v);
+        put(p + REFS, 1);
+        if kind == ROOT || kind == SURFACE {
+            put(p + COUNTS + if kind == SURFACE && v == 2 { 1 } else { v }, 1);
+        }
+        p
+    }
+
+    unsafe fn outside(h: u32, at: u64, size: u32) -> bool {
+        at != 0 && at.checked_add(size as u64).is_some_and(|past| past <= memory_bytes())
+            && !overlaps(at, size, h as u64 * 4, dd_bytes(get(h + COUNT)))
+    }
+
+    // Only two program-owned pixel allocations may overlap. Control structures, scratch
+    // and granted runtime buffers must stay outside every live surface.
+    unsafe fn span(h: u32, at: u64, ready: u32, size: u32, user: bool) -> u32 {
+        if !outside(h, at, size) { return BAD; }
+        for i in 0..get(h + USED) {
+            let p = row(h, i);
+            if get(p + KIND) == SURFACE && (!user || get(p + USER) == 0)
+                && overlaps(at, size, pair(p + BASE), get(p + LENGTH)) { return BAD; }
+        }
+        if ready < size { NEED_BYTES | size } else { OK }
+    }
+
+    unsafe fn guest(h: u32, at: u64, size: u32) -> u64 {
+        let len = pair(h + RANGE);
+        let value = if len == 0 { at } else {
+            let Some(off) = at.checked_sub(pair(h + HOST)) else { return 0 };
+            if off >= len || len - off < size as u64 { return 0; }
+            pair(h + GUEST) + off
+        };
+        if guest_fits(get(h + WIDTH), value, size as u64) { value } else { 0 }
+    }
+
+    fn block(flags: u32, code: u32) -> u32 {
+        if flags & 4 == 0 { return 0; }
+        if code & 0xffffff != 0x545844 || !(49..=53).contains(&(code >> 24)) { return 1; }
+        if code >> 24 == 49 { 8 } else { 16 }
+    }
+
+    unsafe fn blocks(p: u32) -> u32 { block(get(p + FLAGS), get(p + CODE)) }
+
+    fn line(w: u32, bits: u32, block: u32) -> u32 {
+        if block != 0 { w.div_ceil(4) * block }
+        else if bits == 0 { w }
+        else if bits < 8 { (w * bits).div_ceil(8) }
+        else { w * bits.div_ceil(8) }
+    }
+
+    fn dimensions(w: u32, height: u32) -> bool {
+        w != 0 && w <= MAX_SPAN / 8 && height != 0 && height <= MAX_SPAN
+    }
+
+    unsafe fn pitch_allowed(root: u32, pitch: i32) -> bool {
+        pitch >= 0 || get(root + OPTIONS) & SIGNED_PITCH != 0
+    }
+
+    unsafe fn geometry(h: u32, p: u32) -> bool {
+        let w = get(p + W);
+        let height = get(p + H);
+        let bits = get(p + BITS);
+        let b = blocks(p);
+        let stride = get(p + PITCH) as i32;
+        let pitch = stride.unsigned_abs();
+        let size = get(p + LENGTH);
+        let rows = if b == 0 { height } else { height.div_ceil(4) };
+        dimensions(w, height) && bits <= 32 && b != 1 && get(p + USER) <= 1
+            && pitch_allowed(get(p + OWNER), stride)
+            && pitch >= line(w, bits, b) && size <= MAX_SPAN
+            && (b == 0 || get(p + PITCH) == line(w, bits, b))
+            && pitch as u64 * rows as u64 <= size as u64 && outside(h, pair(p + BASE), size)
+            && pair(p + BASE) + size as u64 == pair(p + PAST)
+    }
+
+    unsafe fn valid(h: u32) -> bool {
+        if !fits(h, HEADER) || get(h) != MAGIC { return false; }
+        let size = dd_bytes(get(h + COUNT));
+        if size == 0 || get(h + SIZE) != size || !fits(h, size / 4) || get(h + USED) > get(h + COUNT)
+            || get(h + SERIAL) > u32::MAX / LIMIT
+            || !valid_guest(h, size, get(h + WIDTH), pair(h + HOST), pair(h + GUEST),
+                pair(h + RANGE)) { return false; }
+        let mut chains = 0;
+        let mut surfaces = 0u32;
+        for i in 0..get(h + USED) {
+            let p = row(h, i);
+            let kind = get(p + KIND);
+            if kind == 0 {
+                if get(p) != 0 { return false; }
+                continue;
+            }
+            if get(p) < LIMIT || get(p) % LIMIT != i || get(p) / LIMIT > get(h + SERIAL)
+                || (kind != ROOT && get(p + REFS) == 0) || get(p + REFS) > 0x7fff_ffff
+                || !version(get(p + VERSION)) { return false; }
+            if kind == SURFACE || kind == ROOT {
+                let mut refs = 0u64;
+                for g in 1..=7 { refs += get(p + COUNTS + g) as u64; }
+                if refs != get(p + REFS) as u64 { return false; }
+            }
+            if kind == ROOT {
+                if !dimensions(get(p + W), get(p + H)) || !matches!(get(p + MODE), 8 | 16 | 32)
+                    || get(p + CHILDREN) > get(h + USED) || get(p + LEVEL) > 1
+                    || get(p + INACTIVE) > 1 || get(p + EXCLUSIVE) > 1 || get(p + OPTIONS) > 3
+                    || !dimensions(get(p + NATIVE_W), get(p + NATIVE_H)) { return false; }
+                let mut children = 0;
+                for j in 0..get(h + USED) {
+                    let q = row(h, j);
+                    if get(q + OWNER) == p && matches!(get(q + KIND), SURFACE | PALETTE) {
+                        children += 1;
+                    }
+                }
+                if children != get(p + CHILDREN) { return false; }
+                continue;
+            }
+            if kind == CLIP {
+                if get(p + RECT_COUNT) > 128 || get(p + LISTED) > 1 || get(p + CHANGED) > 1
+                    || get(p + WINDOW_SET) > 1
+                    || (get(p + LISTED) == 0 && get(p + RECT_COUNT) != 0) { return false; }
+                continue;
+            }
+            if !link(h, get(p + OWNER), ROOT) { return false; }
+            if kind == PALETTE { continue; }
+            if kind != SURFACE || !geometry(h, p) || get(p + LOCKS) > 16 || get(p + LOST) > 1
+                || get(p + LINK) > 2 || get(p + KEYS) > 15 || get(p + LAST) > 15
+                || get(p + VIA) > 7 || get(p + HELD) > 7 || get(p + DEPTH_VIA) > 7
+                || get(p + DEPTH_HELD) > 7 || get(p + IMPLICIT) > 1 || get(p + PF) != 32
+                || get(p + LEVELS) > 32 || get(p + GAMMA_SET) > 1
+                || get(p + KEYS) & !get(p + LAST) != 0 { return false; }
+            for field in PAL..=CLIPPER {
+                let q = get(p + field);
+                if q != 0 && !link(h, q, PALETTE + field - PAL) { return false; }
+            }
+            for field in MIP..=NEXT {
+                if field == DEPTH_VIA || field == DEPTH_HELD { continue; }
+                let q = get(p + field);
+                if q == 0 { continue; }
+                if !link(h, q, SURFACE) || q == p || get(q + OWNER) != get(p + OWNER)
+                    || (field == NEXT && get(q + PREV) != p)
+                    || (field == PREV && get(q + NEXT) != p)
+                    || (field <= SIBLING && (get(q) <= get(p) || get(q + IMPLICIT) != 1)) {
+                    return false;
+                }
+            }
+            // Reciprocal links make chains disjoint. A cycle has no head to count it from.
+            surfaces += 1;
+            if get(p + PREV) == 0 {
+                let mut q = p;
+                while q != 0 {
+                    chains += 1;
+                    if chains > get(h + USED) || !link(h, q, SURFACE) { return false; }
+                    q = get(q + NEXT);
+                }
+            }
+        }
+        chains == surfaces
+    }
+
+    unsafe fn present(p: u32) {
+        if get(p + CAPS) & (PRIMARY | VISIBLE) == PRIMARY | VISIBLE {
+            put(p + SHOWS, get(p + SHOWS).wrapping_add(1));
+        }
+    }
+
+    unsafe fn change(p: u32, written: bool) {
+        put(p + UNIQUE, get(p + UNIQUE).wrapping_add(1));
+        if written { put(p + DIRTY, get(p + DIRTY).wrapping_add(1)); }
+    }
+
+    unsafe fn owner_full(root: u32, v: u32) -> bool {
+        v >= 4 && get(root + REFS) == 0x7fff_ffff
+    }
+
+    unsafe fn child(root: u32, v: u32) {
+        put(root + CHILDREN, get(root + CHILDREN) + 1);
+        if v >= 4 {
+            put(root + COUNTS + v, get(root + COUNTS + v) + 1);
+            put(root + REFS, get(root + REFS) + 1);
+        }
+    }
+
+    unsafe fn inactive(root: u32) -> bool {
+        get(root + EXCLUSIVE) != 0 && get(root + INACTIVE) != 0
+    }
+
+    unsafe fn can_lose(p: u32) -> bool {
+        get(p + CAPS) & SYSTEM == 0 && get(p + CAPS2) & MANAGED == 0
+    }
+
+    unsafe fn restore(p: u32) -> u32 {
+        if !can_lose(p) { return OK; }
+        let root = get(p + OWNER);
+        if inactive(root) || (get(p + MODE_BITS) != 0 && (get(p + W) != get(root + W)
+            || get(p + H) != get(root + H) || get(p + MODE_BITS) != get(root + MODE))) {
+            return WRONG_MODE;
+        }
+        put(p + LOST, 0);
+        OK
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_root(
+        h: u32, id: u32, op: u32, a: u32, b: u32, c: u32, d: u32, lo: u32, hi: u32, ready: u32,
+    ) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        let out = address(lo, hi);
+        if op == 0 {
+            if id != 0 || !version(a) || !dimensions(b, c) || d > 3 { return BAD; }
+            let hr = span(h, out, ready, 4, false);
+            if hr != OK { return hr; }
+            if !room(h, 1) { return FULL; }
+            let root = make(h, ROOT, 0, a);
+            put(root + W, b);
+            put(root + H, c);
+            put(root + NATIVE_W, b);
+            put(root + NATIVE_H, c);
+            put(root + MODE, 32);
+            put(root + OPTIONS, d);
+            output(out, 0, get(root));
+            return OK;
+        }
+        let r = find(h, id, ROOT);
+        if r == 0 { return BAD; }
+        let lose;
+        match op {
+            1 => {
+                let exclusive = (a >> 4) & 1;
+                lose = (exclusive == 1 && get(r + EXCLUSIVE) == 0)
+                    || (a & 17 == 0 && get(r + EXCLUSIVE) == 1 && b != 0);
+                if exclusive == 0 || get(r + EXCLUSIVE) == 0 { put(r + INACTIVE, 0); }
+                put(r + EXCLUSIVE, exclusive);
+                put(r + LEVEL, 1);
+            }
+            2 | 3 => {
+                let w = if op == 2 { a } else { get(r + NATIVE_W) };
+                let height = if op == 2 { b } else { get(r + NATIVE_H) };
+                let bits = if op == 2 { c } else { 32 };
+                if w == 0 || height == 0 { return OK; }
+                if !matches!(bits, 8 | 16 | 32) { return DD + 120; }
+                if !dimensions(w, height) { return BAD; }
+                lose = w != get(r + W) || height != get(r + H) || bits != get(r + MODE);
+                put(r + W, w);
+                put(r + H, height);
+                put(r + MODE, bits);
+            }
+            4 => {
+                if a > 1 { return BAD; }
+                put(r + INACTIVE, a);
+                lose = inactive(r);
+            }
+            5 => {
+                if inactive(r) { return WRONG_MODE; }
+                lose = false;
+            }
+            6 | 7 => {
+                let hr = span(h, out, ready, if op == 6 { 32 } else { 4 }, false);
+                if hr != OK { return hr; }
+                let mut count = 0;
+                let mut primary = 0;
+                let mut bytes = 0u64;
+                let mut found = 0;
+                for i in 0..get(h + USED) {
+                    let p = row(h, i);
+                    if get(p + KIND) != SURFACE || get(p + OWNER) != r { continue; }
+                    count += 1;
+                    if get(p + CAPS) & PRIMARY != 0 && (primary == 0 || get(p) < primary) {
+                        primary = get(p);
+                    }
+                    if get(p + CAPS) & VIDEO != 0 {
+                        bytes += (get(p + PITCH) as i32).unsigned_abs() as u64 * get(p + H) as u64;
+                    }
+                    if get(p) > a && (found == 0 || get(p) < found) { found = get(p); }
+                }
+                if op == 7 {
+                    if found == 0 { return DD + 255; }
+                    output(out, 0, found);
+                } else {
+                    output(out, 0, count);
+                    output(out, 1, primary);
+                    pointer(out + 8, bytes, 8);
+                    output(out, 4, get(r + W));
+                    output(out, 5, get(r + H));
+                    output(out, 6, get(r + MODE));
+                    output(out, 7, get(r + REFS));
+                }
+                return OK;
+            }
+            _ => return UNSUPPORTED,
+        }
+        let mut hr = OK;
+        if lose || op == 5 {
+            for i in 0..get(h + USED) {
+                let p = row(h, i);
+                if get(p + KIND) == SURFACE && get(p + OWNER) == r && can_lose(p) {
+                    if lose { put(p + LOST, 1); } else { hr |= restore(p); }
+                }
+            }
+        }
+        hr
+    }
+
+    fn caps_ok(c: u32, c2: u32, flags: u32, backs: u32, v: u32, exclusive: bool) -> u32 {
+        if c & (SYSTEM | VIDEO) == SYSTEM | VIDEO || (c & 0x10000 != 0 && c2 & 16 == 0)
+            || (c2 & MANAGED != 0 && c & (SYSTEM | VIDEO | TEXTURE) != TEXTURE) {
+            return INVALID_CAPS;
+        }
+        if (c2 & CUBE != 0) != (c2 & FACES != 0) {
+            return if c2 & CUBE != 0 { BAD } else { INVALID_CAPS };
+        }
+        if c & FLIP != 0 || flags & 32 != 0 {
+            if c & (FLIP | COMPLEX | FRONT | BACK) != FLIP | COMPLEX || flags & 32 == 0
+                || backs == 0 { return INVALID_CAPS; }
+        } else if c & (COMPLEX | MIPMAP) == COMPLEX && c2 & CUBE == 0 {
+            return INVALID_CAPS;
+        }
+        if c & MIPMAP != 0 && (c & TEXTURE == 0 || (flags & 0x20000 != 0 && c & COMPLEX == 0)) {
+            return INVALID_CAPS;
+        }
+        if c & PRIMARY != 0 {
+            if c & (TEXTURE | BACK) != 0 || (v != 1 && c & FRONT != 0) { return INVALID_CAPS; }
+            if c & FLIP != 0 && !exclusive { return DD + 225; }
+        } else if c & BACK != 0 && v != 1 { return INVALID_CAPS; }
+        if c & 128 != 0 { DD + 260 } else { OK }
+    }
+
+    fn desc_size(width: u32, newer: bool) -> u32 {
+        108 + (width - 4) * 3 + if newer { 16 } else { 0 }
+    }
+
+    fn format_offset(width: u32) -> u32 { 18 + (width - 4) / 2 }
+
+    unsafe fn default_format(p: u32, bits: u32, depth: bool) {
+        clear(p, 8);
+        put(p, 32);
+        put(p + 3, if depth && bits == 24 { 32 } else { bits });
+        if depth {
+            put(p + 1, 0x400);
+            put(p + 5, u32::MAX >> (32 - bits));
+        } else {
+            put(p + 1, if bits == 8 { 0x60 } else { 0x40 });
+            if bits != 8 {
+                put(p + 4, if bits == 16 { 0xf800 } else { 0xff0000 });
+                put(p + 5, if bits == 16 { 0x7e0 } else { 0xff00 });
+                put(p + 6, if bits == 16 { 31 } else { 255 });
+            }
+        }
+    }
+
+    unsafe fn load_format(p: u32, at: u64, f: u32) {
+        put(p + PF, 32);
+        for j in 1..8 { put(p + PF + j, input(at, f + j)); }
+    }
+
+    unsafe fn user_pointer(at: u64, width: u32) -> u64 {
+        if width == 4 { input(at, 9) as u64 } else { address(input(at, 10), input(at, 11)) }
+    }
+
+    unsafe fn assign(p: u32, base: u64, length: u32, user: u32) {
+        let past = base + length as u64;
+        put(p + BASE, base as u32);
+        put(p + BASE + 1, (base >> 32) as u32);
+        put(p + PAST, past as u32);
+        put(p + PAST + 1, (past >> 32) as u32);
+        put(p + LENGTH, length);
+        put(p + USER, user);
+    }
+
+    unsafe fn origin(p: u32) -> u64 {
+        let pitch = get(p + PITCH) as i32;
+        pair(p + BASE) + if pitch < 0 { (get(p + H) - 1) as u64 * pitch.unsigned_abs() as u64 }
+            else { 0 }
+    }
+
+    unsafe fn key(p: u32, which: u32, remove: bool, low: u32, high: u32) -> u32 {
+        if get(p + VERSION) == 7 && get(p + CAPS2) & SUB != 0 { return DD + 603; }
+        let bit = which & !1;
+        if !matches!(bit, 2 | 4 | 8 | 16) { return BAD; }
+        let index = bit.trailing_zeros() - 1;
+        let mask = bit >> 1;
+        if remove {
+            put(p + KEYS, get(p + KEYS) & !mask);
+        } else {
+            // The older destination-key path remembers even a refused colour space.
+            put(p + LAST, get(p + LAST) | mask);
+            put(p + HISTORY + index, low);
+            if which & 1 != 0 && low != high { return DD + 220; }
+            put(p + KEYS, get(p + KEYS) | mask);
+            put(p + VALUES + index, low);
+        }
+        OK
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_create(
+        h: u32, owner: u32, v: u32, outer: u32, unsupported_format: u32,
+        dl: u32, dh: u32, readable: u32, bl: u32, bh: u32, resident: u32,
+        ol: u32, oh: u32, writable: u32,
+    ) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        let root = find(h, owner, ROOT);
+        if root == 0 || !version(v) || unsupported_format > 1 { return BAD; }
+        if outer != 0 { return AGGREGATE; }
+        if get(root + LEVEL) == 0 { return DD + 212; }
+        let at = address(dl, dh);
+        let out = address(ol, oh);
+        let base = address(bl, bh);
+        let width = get(h + WIDTH);
+        let size = desc_size(width, v >= 4);
+        let a = span(h, at, readable, size, false);
+        let b = span(h, out, writable, 4, false);
+        if a == BAD || b == BAD || overlaps(at, size, out, 4) { return BAD; }
+        if a != OK { return a; }
+        if input(at, 0) != size { return BAD; }
+        let f = format_offset(width);
+        let flags = input(at, 1);
+        let mut c = input(at, f + 8);
+        let c2 = if v >= 4 { input(at, f + 9) } else { 0 };
+        let count = input(at, 5);
+        let m = input(at, 6);
+        let named = flags & 0x1000 != 0;
+        if get(root + OPTIONS) & 1 != 0 {
+            if c & Z != 0 && (flags & 64 != 0 || (named && input(at, f + 1) & 0x400 != 0)) {
+                let z = if flags & 64 != 0 { m } else { input(at, f + 3) };
+                if !matches!(z, 16 | 32) { return FORMAT; }
+            }
+            if c & (SYSTEM | VIDEO | PRIMARY) == 0 { c |= SYSTEM; }
+        }
+        if unsupported_format != 0 && named && c & TEXTURE != 0 {
+            if c & VIDEO != 0 { return FORMAT; }
+            if c2 & MANAGED == 0 { c |= SYSTEM; }
+        }
+        let hr = caps_ok(c, c2, flags, count, v, get(root + EXCLUSIVE) != 0);
+        if hr != OK { return hr; }
+        let primary = c & PRIMARY != 0;
+        let w = if primary { get(root + W) } else { input(at, 3) };
+        let height = if primary { get(root + H) } else { input(at, 2) };
+        if (!primary && flags & 6 != 6) || !dimensions(w, height) { return BAD; }
+        if (flags & 0x4000 != 0 && input(at, f - 6) != input(at, f - 5))
+            || (flags & 0x10000 != 0 && input(at, f - 2) != input(at, f - 1)) {
+            return DD + 220;
+        }
+        let depth = c & Z != 0 && flags & 0x1040 == 64;
+        if depth && !matches!(m, 16 | 24 | 32) { return if m == 0 { BAD } else { FORMAT }; }
+        let given = named && !primary;
+        let bits = if depth { if m == 24 { 32 } else { m } }
+            else if given { input(at, f + 3) } else { get(root + MODE) };
+        let block = if given { block(input(at, f + 1), input(at, f + 2)) } else { 0 };
+        let mut levels = 0;
+        if c & MIPMAP != 0 {
+            let side = if v == 7 { w.max(height) } else { w.min(height) };
+            let full = 32 - side.leading_zeros();
+            levels = if c & COMPLEX == 0 { 1 } else if flags & 0x20000 == 0 { full } else { m };
+            if levels == 0 || levels > full { return BAD; }
+        }
+        if block == 1 || bits > 32 { return FORMAT; }
+        if block != 0 && (w | height) & 3 != 0 { return BAD; }
+        if c & 0x4000000 != 0 && c & TEXTURE == 0 { return INVALID_CAPS; }
+        let user = flags & 0x800 != 0;
+        let given_pitch = input(at, 4);
+        let pitch = given_pitch as i32;
+        let row_bytes = line(w, bits, block);
+        if user {
+            if c & (VIDEO | COMPLEX) != 0 { return INVALID_CAPS; }
+            if v < 4 || user_pointer(at, width) == 0 { return BAD; }
+            if block != 0 {
+                let sized = flags & 0x80000 != 0
+                    && given_pitch as u64 >= row_bytes as u64 * height.div_ceil(4) as u64;
+                if if v == 7 { flags & 8 != 0 || !sized } else { flags & 8 == 0 && !sized } {
+                    return BAD;
+                }
+            } else if flags & 8 == 0 || given_pitch & 3 != 0 || pitch.unsigned_abs() < row_bytes
+                || !pitch_allowed(root, pitch) { return BAD; }
+        }
+        if width == 8 && v == 7 && c & TEXTURE != 0 { return 0x8000_4002; }
+        if c2 & MANAGED != 0 { c |= SYSTEM; }
+        if c & SYSTEM == 0 { c |= VIDEO | 0x1000_0000; }
+        if primary { c |= VISIBLE; }
+        if c & FLIP != 0 { c |= FRONT; }
+        let backs = if c & FLIP == 0 { 0 } else { count };
+        let faces = (c2 & FACES).count_ones().max(1);
+        let chain = levels.max(1);
+        let tops = faces * chain;
+        if backs > LIMIT || !room(h, tops + backs) || owner_full(root, v) { return FULL; }
+        let align = if width == 8 && c & SYSTEM != 0 { 3 } else { 7 };
+        let mut front = 0;
+        let mut previous = 0;
+        let mut face_tail = 0;
+        // The first pass prices the entire creation. Only the second takes numbers or links.
+        for pass in 0..2 {
+            let mut total = 0u64;
+            let mut mask = c2 & FACES;
+            for i in 0..tops + backs {
+                let back = i >= tops;
+                let level = if back { 0 } else { i % chain };
+                let x = (w >> level).max(1);
+                let y = (height >> level).max(1);
+                let row = line(x, bits, block);
+                let provided = user && i == 0;
+                let stride = if block != 0 { row } else if provided { given_pitch }
+                    else { (row + align) & !align };
+                let rows = if provided && block != 0 { y.div_ceil(4) } else { y };
+                let len = (stride as i32).unsigned_abs() as u64 * rows as u64;
+                if pass != 0 {
+                    let p = make(h, SURFACE, root, v);
+                    assign(p, base + total, len as u32, provided as u32);
+                    put(p + W, x);
+                    put(p + H, y);
+                    put(p + PITCH, stride);
+                    put(p + IMPLICIT, (i != 0) as u32);
+                    put(p + UNIQUE, 1);
+                    if given { load_format(p, at, f); }
+                    else { default_format(p + PF, if depth { m } else { bits }, depth); }
+                    if primary && (i == 0 || back) { put(p + MODE_BITS, bits); }
+                    if back {
+                        let caps = c & !(PRIMARY | VISIBLE | FRONT);
+                        put(p + CAPS, if i == tops { caps | BACK } else { caps });
+                        put(p + CAPS2, c2);
+                        if i == tops { previous = front; }
+                        put(previous + NEXT, p);
+                        put(previous + LINK, 1);
+                        put(p + PREV, previous);
+                    } else {
+                        put(p + CAPS, c);
+                        put(p + CAPS2, (c2 & !FACES) | (mask & mask.wrapping_neg())
+                            | if level > 0 { SUB } else { 0 });
+                        put(p + LEVELS, levels - level);
+                        if i == 0 {
+                            front = p;
+                            face_tail = p + FACE;
+                            put(p + BACKS, backs);
+                        } else if level == 0 {
+                            put(face_tail, p);
+                            face_tail = p + SIBLING;
+                        } else { put(previous + MIP, p); }
+                        if level + 1 == chain { mask &= mask.wrapping_sub(1); }
+                    }
+                    previous = p;
+                }
+                total += len;
+                if total > MAX_SPAN as u64 { return FULL; }
+            }
+            if pass == 0 {
+                let length = total as u32;
+                if b != OK { return b; }
+                if base == 0 { return NEED_BYTES | length; }
+                let hr = span(h, base, resident, length, user && tops == 1);
+                if hr == BAD || overlaps(at, size, base, length) || overlaps(out, 4, base, length) {
+                    return BAD;
+                }
+                if user {
+                    let ptr = guest(h, base, length);
+                    let offset = if block == 0 && pitch < 0 {
+                        (height - 1) as u64 * pitch.unsigned_abs() as u64
+                    } else { 0 };
+                    if ptr == 0 || user_pointer(at, width) != ptr + offset { return BAD; }
+                }
+                if hr != OK { return hr; }
+            }
+        }
+        child(root, v);
+        put(root + CHILDREN, get(root + CHILDREN) + tops + backs - 1);
+        if flags & 0x4000 != 0 { key(front, 2, false, input(at, f - 6), 0); }
+        if flags & 0x10000 != 0 { key(front, 8, false, input(at, f - 2), 0); }
+        output(out, 0, get(front));
+        OK
+    }
+
+    unsafe fn group(p: u32, via: u32) -> u32 {
+        if via != 0 { return via; }
+        let v = get(p + VERSION);
+        if v == 2 && get(p + KIND) == SURFACE { 1 } else { v }
+    }
+
+    unsafe fn ref_cell(p: u32, via: u32) -> u32 {
+        if get(p + KIND) <= SURFACE { p + COUNTS + group(p, via) } else { p + REFS }
+    }
+
+    unsafe fn retain(p: u32, via: u32) -> u32 {
+        let cell = ref_cell(p, via);
+        let count = get(cell) + 1;
+        if cell != p + REFS { put(p + REFS, get(p + REFS) + 1); }
+        put(cell, count);
+        count
+    }
+
+    unsafe fn release(p: u32, via: u32) -> u32 {
+        if p == 0 || get(p + REFS) == 0 { return 0; }
+        let cell = ref_cell(p, via);
+        if get(cell) == 0 { return 0; }
+        let count = get(cell) - 1;
+        if cell != p + REFS { put(p + REFS, get(p + REFS) - 1); }
+        put(cell, count);
+        count
+    }
+
+    unsafe fn head(mut p: u32) -> u32 {
+        while get(p + PREV) != 0 { p = get(p + PREV); }
+        p
+    }
+
+    unsafe fn back_count(p: u32) -> u32 {
+        if get(p + BACKS) == 0 || get(p + PREV) != 0 { return get(p + BACKS); }
+        let mut count = 0;
+        let mut q = get(p + NEXT);
+        while q != 0 {
+            count += 1;
+            q = get(q + NEXT);
+        }
+        count
+    }
+
+    unsafe fn successor(p: u32, q: u32, via: u32, held: u32, link: u32) {
+        put(p + NEXT, q);
+        put(p + VIA, via);
+        put(p + HELD, held);
+        put(p + LINK, link);
+        if q != 0 { put(q + PREV, p); }
+    }
+
+    unsafe fn leave(p: u32) {
+        if get(p + NEXT) == 0 && get(p + PREV) == 0 {
+            put(p + CAPS, get(p + CAPS) & !(get(p + GIVEN) | FRONT | FLIP));
+            put(p + GIVEN, 0);
+        }
+    }
+
+    unsafe fn restyle(p: u32) {
+        let mut q = head(p);
+        if get(q + NEXT) == 0 { leave(q); return; }
+        let front = get(q + CAPS) & !get(q + GIVEN) & BACK == 0;
+        let mut i = 0;
+        while q != 0 {
+            let mine = get(q + CAPS) & !get(q + GIVEN);
+            let add = FLIP | if front && i == 0 { FRONT } else if front && i == 1 { BACK }
+                else { 0 };
+            put(q + GIVEN, add & !mine);
+            put(q + CAPS, mine | add);
+            q = get(q + NEXT);
+            i += 1;
+        }
+    }
+
+    unsafe fn drop_binding(p: u32, field: u32) {
+        let old = get(p + field);
+        if old != 0 {
+            if field == PAL && get(p + CAPS) & PRIMARY != 0 {
+                put(old + CAPS, get(old + CAPS) & !16);
+            }
+            put(p + field, 0);
+            release(old, 0);
+        }
+    }
+
+    // Drain zero-count rows iteratively. A face or mip dies with its top even if enumeration
+    // left a count on it. A back buffer with a separate reference survives.
+    unsafe fn collect(h: u32) {
+        loop {
+            let mut changed = false;
+            for i in 0..get(h + USED) {
+                let p = row(h, i);
+                let kind = get(p + KIND);
+                if kind == 0 || get(p + REFS) != 0 || (kind == ROOT && get(p + CHILDREN) != 0) {
+                    continue;
+                }
+                if kind == SURFACE {
+                    drop_binding(p, PAL);
+                    drop_binding(p, CLIPPER);
+                    let next = get(p + NEXT);
+                    if next != 0 {
+                        put(next + PREV, 0);
+                        if get(p + LINK) != 2 { release(next, get(p + HELD)); }
+                    }
+                    let prev = get(p + PREV);
+                    if prev != 0 {
+                        let reverse = get(prev + LINK) == 2;
+                        let held = get(prev + HELD);
+                        successor(prev, 0, 0, 0, 0);
+                        if reverse { release(prev, held); leave(prev); }
+                    }
+                    release(get(p + DEPTH), get(p + DEPTH_HELD));
+                    let level = get(p + MIP);
+                    if level != 0 { put(level + REFS, 0); }
+                    let mut q = get(p + FACE);
+                    while q != 0 {
+                        put(q + REFS, 0);
+                        q = get(q + SIBLING);
+                    }
+                }
+                if kind == SURFACE || kind == PALETTE {
+                    let root = get(p + OWNER);
+                    let v = get(p + VERSION);
+                    if v >= 4 && (kind == PALETTE || get(p + IMPLICIT) == 0) {
+                        release(root, v);
+                    }
+                    put(root + CHILDREN, get(root + CHILDREN).saturating_sub(1));
+                }
+                // Extra Releases can consume an association's last reference.
+                for j in 0..get(h + USED) {
+                    let q = row(h, j);
+                    if get(q + KIND) != SURFACE { continue; }
+                    if kind == SURFACE {
+                        if get(q + DEPTH) == p { put(q + DEPTH, 0); }
+                        if get(q + MIP) == p { put(q + MIP, 0); }
+                        if get(q + FACE) == p { put(q + FACE, get(p + SIBLING)); }
+                        if get(q + SIBLING) == p { put(q + SIBLING, get(p + SIBLING)); }
+                    } else if kind == PALETTE && get(q + PAL) == p { put(q + PAL, 0); }
+                    else if kind == CLIP && get(q + CLIPPER) == p { put(q + CLIPPER, 0); }
+                }
+                clear(p, ROW);
+                changed = true;
+            }
+            if !changed { break; }
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_ref(h: u32, id: u32, op: u32, via: u32) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        let p = find(h, id, 0);
+        if p == 0 || via > 7 || (get(p + KIND) == ROOT && via != 0 && !version(via)) {
+            return BAD;
+        }
+        match op {
+            0 => get(ref_cell(p, via)),
+            1 => if get(p + REFS) == 0x7fff_ffff { FULL } else { retain(p, via) },
+            2 => {
+                let left = release(p, via);
+                if get(p + REFS) == 0 { collect(h); }
+                left
+            }
+            3 if get(p + KIND) == SURFACE => {
+                if get(ref_cell(p, 0)) != 0 {
+                    release(p, 0);
+                    retain(p, via);
+                }
+                OK
+            }
+            4 => get(p + REFS),
+            _ => BAD,
+        }
+    }
+
+    fn palette_size(caps: u32) -> u32 {
+        if caps & 256 != 0 { 2 } else if caps & 512 != 0 { 4 }
+        else if caps & 1 != 0 { 16 } else { 256 }
+    }
+
+    unsafe fn entry(p: u32, i: u32, mut value: u32) {
+        let caps = get(p + CAPS);
+        if palette_size(caps) == 256 && caps & 64 == 0 {
+            if i == 0 { value = 0; }
+            if i == 255 { value = 0xffffff; }
+        }
+        put(p + ENTRIES + i, value);
+        put(p + PIXELS + i, (value & 255) << 16 | (value & 0xff00) | ((value >> 16) & 255));
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_palette(
+        h: u32, id: u32, op: u32, a: u32, count: u32, v: u32, outer: u32,
+        lo: u32, hi: u32, ready: u32, ol: u32, oh: u32, writable: u32,
+    ) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        let at = address(lo, hi);
+        let out = address(ol, oh);
+        if op == 0 {
+            if outer != 0 { return AGGREGATE; }
+            let root = find(h, id, ROOT);
+            if root == 0 || !version(v) { return BAD; }
+            if get(root + LEVEL) == 0 { return DD + 212; }
+            let n = palette_size(a);
+            let bytes = count.min(n) * 4;
+            let src = if bytes == 0 { OK } else { span(h, at, ready, bytes, false) };
+            let dst = span(h, out, writable, 4, false);
+            if dst == BAD || (bytes != 0 && overlaps(at, bytes, out, 4)) { return BAD; }
+            if src != OK { return src; }
+            if dst != OK { return dst; }
+            if !room(h, 1) || owner_full(root, v) { return FULL; }
+            let p = make(h, PALETTE, root, v);
+            put(p + CAPS, a);
+            for i in 0..n { entry(p, i, if i < count { input(at, i) } else { 0 }); }
+            child(root, v);
+            output(out, 0, get(p));
+            return OK;
+        }
+        let p = find(h, id, PALETTE);
+        if p == 0 || op > 4 { return BAD; }
+        let size = palette_size(get(p + CAPS));
+        if op != 4 && (a > size || count > size - a) { return BAD; }
+        let hr = span(h, at, ready, if op == 4 { 4 } else { count * 4 }, false);
+        if hr != OK { return hr; }
+        if op == 4 { output(at, 0, get(p + CAPS)); }
+        else if op == 1 {
+            for i in 0..count { entry(p, a + i, input(at, i)); }
+            if get(p + CAPS) & 16 != 0 {
+                for i in 0..get(h + USED) {
+                    let q = row(h, i);
+                    if get(q + KIND) == SURFACE && get(q + PAL) == p { present(q); }
+                }
+            }
+        } else if count != 0 {
+            answer(at, p + if op == 2 { ENTRIES } else { PIXELS } + a, count);
+        }
+        OK
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_clip(
+        h: u32, id: u32, op: u32, a: u32, lo: u32, hi: u32, ready: u32,
+    ) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        let at = address(lo, hi);
+        if op == 0 {
+            if a != 0 { return AGGREGATE; }
+            let hr = span(h, at, ready, 4, false);
+            if hr != OK { return hr; }
+            if !room(h, 1) { return FULL; }
+            output(at, 0, get(make(h, CLIP, 0, 7)));
+            return OK;
+        }
+        let p = find(h, id, CLIP);
+        if p == 0 { return BAD; }
+        if op == 1 || op == 5 {
+            if op == 1 && get(p + WINDOW) != 0 { return DD + 567; }
+            if op == 5 && (get(p + WINDOW) == 0 || a > 1) { return BAD; }
+            if a > 128 { return FULL; }
+            if a != 0 {
+                let hr = span(h, at, ready, a * 16, false);
+                if hr != OK { return hr; }
+                let dest = if op == 5 { WINDOW_AREA } else { ENTRIES };
+                copy_nonoverlapping(at as *const u8, word(p + dest).cast(), (a * 16) as usize);
+            }
+            if op == 5 {
+                put(p + WINDOW_SET, a);
+            } else {
+                put(p + LISTED, (at != 0) as u32);
+                put(p + RECT_COUNT, a);
+            }
+            put(p + CHANGED, 1);
+        } else if op == 2 {
+            let n = get(p + RECT_COUNT);
+            let hr = span(h, at, ready, 8 + n * 16, false);
+            if hr != OK { return hr; }
+            output(at, 0, get(p + LISTED));
+            output(at, 1, n);
+            answer(at + 8, p + ENTRIES, n * 4);
+        } else if op == 3 {
+            let value = get(p + CHANGED);
+            put(p + CHANGED, 0);
+            return value;
+        } else if op == 4 {
+            put(p + WINDOW, a);
+            put(p + WINDOW_SET, 0);
+            put(p + CHANGED, 1);
+        } else { return UNSUPPORTED; }
+        OK
+    }
+
+    unsafe fn bind(h: u32, p: u32, id: u32, field: u32) -> u32 {
+        let q = find(h, id, if field == PAL { PALETTE } else { CLIP });
+        if id != 0 && q == 0 { return BAD; }
+        if field == PAL {
+            if get(p + VERSION) == 7 && get(p + CAPS2) & SUB != 0 { return DD + 603; }
+            if q != 0 {
+                if get(q + OWNER) != get(p + OWNER) { return BAD; }
+                if get(q + CAPS) & 1024 != 0 && get(p + CAPS) & TEXTURE == 0 { return DD + 592; }
+                if get(p + FLAGS) & PALETTED7 == 0 { return FORMAT; }
+            }
+        }
+        if q != 0 && get(q + REFS) == 0x7fff_ffff { return FULL; }
+        if q != 0 { retain(q, 0); }
+        drop_binding(p, field);
+        put(p + field, q);
+        if field == PAL && q != 0 {
+            if get(p + CAPS) & PRIMARY != 0 { put(q + CAPS, get(q + CAPS) | 16); }
+            present(p);
+        }
+        collect(h);
+        OK
+    }
+
+    unsafe fn attach(p: u32, q: u32, via: u32, held: u32) -> u32 {
+        let depth = get(q + CAPS) & Z != 0;
+        let unequal = get(q + W) != get(p + W) || get(q + H) != get(p + H);
+        if p == q || (via == 7 && !depth) || (via != 0 && depth && unequal)
+            || (get(p + DEPTH) == q && group(p, get(p + DEPTH_VIA)) != group(p, via)) {
+            return DD + 10;
+        }
+        if get(p + NEXT) == q || get(p + DEPTH) == q
+            || (get(q + NEXT) == p && get(p + NEXT) == 0 && get(q + PREV) == 0) {
+            return DD + 410;
+        }
+        if get(q + REFS) == 0x7fff_ffff { return FULL; }
+        if depth {
+            if get(p + DEPTH) != 0 { return DD + 10; }
+            put(p + DEPTH, q);
+            put(p + DEPTH_VIA, via);
+            put(p + DEPTH_HELD, held);
+        } else {
+            if get(p + CAPS) & (PRIMARY | SYSTEM) == PRIMARY
+                && get(get(p + OWNER) + EXCLUSIVE) == 0 { return DD + 225; }
+            if get(q + PREV) != 0 || get(q + NEXT) != 0 || unequal { return DD + 10; }
+            let after = get(p + NEXT);
+            if get(q + CAPS) & FRONT != 0 && after == 0 && get(p + PREV) == 0 {
+                successor(q, p, via, held, 2);
+            } else {
+                if after != 0 {
+                    successor(q, after, get(p + VIA), get(p + HELD), get(p + LINK));
+                }
+                successor(p, q, via, held, 0);
+            }
+            restyle(p);
+        }
+        retain(q, held);
+        OK
+    }
+
+    unsafe fn detach(p: u32, q: u32, via: u32) -> u32 {
+        if get(p + DEPTH) == q {
+            let made = get(p + DEPTH_VIA);
+            if via != 0 && made != 0 && via != made { return DD + 460; }
+            put(p + DEPTH, 0);
+            release(q, get(p + DEPTH_HELD));
+            return OK;
+        }
+        if get(p + MIP) == q { return DD + 20; }
+        if get(q + NEXT) == p && get(q + LINK) == 2 {
+            let held = get(q + HELD);
+            successor(q, 0, 0, 0, 0);
+            put(p + PREV, 0);
+            release(q, held);
+            leave(q);
+            leave(p);
+            return OK;
+        }
+        if get(p + NEXT) != q {
+            if (get(q + NEXT) == p && get(q + LINK) != 1)
+                || (get(p + PREV) != 0 && head(p) == q) { return DD + 20; }
+            return DD + 460;
+        }
+        if get(p + LINK) != 0 { return DD + 20; }
+        if via != 0 && get(p + VIA) != 0 && get(p + VIA) != via { return DD + 460; }
+        let held = get(p + HELD);
+        successor(p, get(q + NEXT), get(q + VIA), get(q + HELD), get(q + LINK));
+        successor(q, 0, 0, 0, 0);
+        put(q + PREV, 0);
+        release(q, held);
+        leave(q);
+        restyle(p);
+        OK
+    }
+
+    unsafe fn wanted(q: u32, caps: u32, caps2: u32) -> bool {
+        q != 0 && get(q + CAPS) & caps == caps && get(q + CAPS2) & caps2 == caps2
+    }
+
+    unsafe fn attached(p: u32, caps: u32, caps2: u32) -> u32 {
+        let mut q = get(p + MIP);
+        if wanted(q, caps, caps2) { return q; }
+        q = get(p + NEXT);
+        if q == 0 && get(p + PREV) != 0 { q = head(p); }
+        if wanted(q, caps, caps2) { return q; }
+        q = get(p + DEPTH);
+        if wanted(q, caps, caps2) { return q; }
+        q = get(p + FACE);
+        while q != 0 && !wanted(q, caps, caps2) { q = get(q + SIBLING); }
+        q
+    }
+
+    unsafe fn enumerated(p: u32, mut index: u32) -> u32 {
+        let mut n = 0;
+        let mut q = get(p + FACE);
+        while q != 0 {
+            n += 1;
+            q = get(q + SIBLING);
+        }
+        if index < n {
+            q = get(p + FACE);
+            for _ in 0..n - index - 1 { q = get(q + SIBLING); }
+            return q;
+        }
+        index -= n;
+        for i in 0..3 {
+            let field = if i == 0 { MIP } else if i == 1 { NEXT } else { DEPTH };
+            let q = get(p + field);
+            if q != 0 {
+                if index == 0 { return q; }
+                index -= 1;
+            }
+        }
+        0
+    }
+
+    unsafe fn flip(p: u32, target: u32) -> u32 {
+        if get(p + CAPS) & FLIP == 0 || get(p + NEXT) == 0 || get(p + PREV) != 0
+            || p == target || (target != 0 && head(target) != p) { return DD + 582; }
+        if get(p + LOST) != 0 { return GONE; }
+        if get(p + CAPS) & (PRIMARY | SYSTEM) == PRIMARY
+            && get(get(p + OWNER) + EXCLUSIVE) == 0 { return DD + 225; }
+        // A flip transfers ownership with the allocation. A member must have room for the
+        // incoming rows at its own pitch, including when a manual attachment differs.
+        let mut q = p;
+        loop {
+            let next = if target == 0 { get(q + NEXT) } else if q == p { target } else { 0 };
+            let from = if next == 0 { p } else { next };
+            let rows = if blocks(q) != 0 { get(q + H).div_ceil(4) } else { get(q + H) };
+            if (get(q + PITCH) as i32).unsigned_abs() as u64 * rows as u64
+                > get(from + LENGTH) as u64 { return BAD; }
+            if next == 0 { break; }
+            q = next;
+        }
+        let first = pair(p + BASE);
+        let length = get(p + LENGTH);
+        let user = get(p + USER);
+        q = p;
+        loop {
+            let next = if target == 0 { get(q + NEXT) } else if q == p { target } else { 0 };
+            if next == 0 {
+                assign(q, first, length, user);
+                break;
+            }
+            assign(q, pair(next + BASE), get(next + LENGTH), get(next + USER));
+            q = next;
+        }
+        present(p);
+        OK
+    }
+
+    unsafe fn describe(p: u32, at: u64, width: u32, newer: bool, ptr: u64, lock: bool) {
+        let f = format_offset(width);
+        let root = get(p + OWNER);
+        let backs = back_count(p);
+        let levels = get(p + LEVELS);
+        let keys = get(p + KEYS);
+        let compressed = blocks(p) != 0;
+        let mode = !lock && get(p + CAPS) & PRIMARY != 0 && get(p + BITS) != get(root + MODE);
+        let depth = !newer && !mode && get(p + FLAGS) & 0x400 != 0 && get(p + BITS) != 0;
+        let mut flags = 7 | if compressed { 0x80000 } else { 8 };
+        flags |= if depth { 64 } else { 0x1000 };
+        if backs != 0 { flags |= 32; }
+        if levels != 0 { flags |= 0x20000; }
+        if keys & 1 != 0 { flags |= 0x4000; }
+        if keys & 4 != 0 { flags |= 0x10000; }
+        let pitch = if !compressed { get(p + PITCH) } else if get(p + USER) != 0 { u32::MAX }
+            else { get(p + PITCH) * get(p + H).div_ceil(4) };
+        output(at, 1, flags);
+        output(at, 2, get(p + H));
+        output(at, 3, get(p + W));
+        output(at, 4, pitch);
+        output(at, 5, backs);
+        output(at, 6, if depth { get(p + BITS) } else { levels });
+        pointer(at + 32 + width as u64, ptr, width);
+        for i in 0..2 {
+            output(at, f - 6 + i, if keys & 1 == 0 { 0 } else { get(p + VALUES) });
+            output(at, f - 2 + i, if keys & 4 == 0 { 0 } else { get(p + VALUES + 2) });
+        }
+        let pf = at + f as u64 * 4;
+        if mode {
+            let bits = get(root + MODE);
+            output(pf, 0, 32);
+            output(pf, 1, if bits == 8 { 0x60 } else { 0x40 });
+            output(pf, 2, 0);
+            output(pf, 3, bits);
+            output(pf, 4, if bits == 16 { 0xf800 } else if bits == 32 { 0xff0000 } else { 0 });
+            output(pf, 5, if bits == 16 { 0x7e0 } else if bits == 32 { 0xff00 } else { 0 });
+            output(pf, 6, if bits == 16 { 31 } else if bits == 32 { 255 } else { 0 });
+            output(pf, 7, 0);
+        } else { answer(pf, p + PF, 8); }
+        output(at, f + 8, get(p + CAPS));
+        if newer {
+            output(at, f + 9, get(p + CAPS2));
+            output(at, f + 12, 0);
+        }
+    }
+
+    unsafe fn replace(
+        h: u32, p: u32, at: u64, size: u32, base: u64, resident: u32,
+    ) -> u32 {
+        let width = get(h + WIDTH);
+        let f = format_offset(width);
+        let flags = input(at, 1);
+        let ptr = user_pointer(at, width);
+        if flags & !0x180f != 0 || flags & 0x800 == 0 || ptr == 0 { return BAD; }
+        if flags & 1 != 0 && input(at, f + 8) != 0 { return INVALID_CAPS; }
+        let w = if flags & 4 != 0 { input(at, 3) } else { get(p + W) };
+        let height = if flags & 2 != 0 { input(at, 2) } else { get(p + H) };
+        let pitch = if flags & 8 != 0 { input(at, 4) } else { get(p + PITCH) } as i32;
+        let named = flags & 0x1000 != 0;
+        let bits = if named { input(at, f + 3) } else { get(p + BITS) };
+        let b = if named { block(input(at, f + 1), input(at, f + 2)) } else { blocks(p) };
+        if !dimensions(w, height) || bits > 32 || b == 1 || (flags & 4 == 0) != (flags & 8 == 0)
+            || pitch & 3 != 0 || !pitch_allowed(get(p + OWNER), pitch)
+            || pitch.unsigned_abs() < line(w, bits, b)
+            || (b != 0 && pitch as u32 != line(w, bits, b)) { return BAD; }
+        let rows = if b == 0 { height } else { height.div_ceil(4) };
+        let length = pitch.unsigned_abs() as u64 * rows as u64;
+        if length > MAX_SPAN as u64 { return FULL; }
+        let size_needed = length as u32;
+        if base == 0 { return NEED_BYTES | size_needed; }
+        let hr = span(h, base, resident, size_needed, true);
+        let first = guest(h, base, size_needed);
+        let off = if pitch < 0 { (height - 1) as u64 * pitch.unsigned_abs() as u64 } else { 0 };
+        if first == 0 || first + off != ptr || overlaps(base, size_needed, at, size) { return BAD; }
+        if hr != OK { return hr; }
+        assign(p, base, size_needed, 1);
+        put(p + W, w);
+        put(p + H, height);
+        put(p + PITCH, pitch as u32);
+        if named { load_format(p, at, f); }
+        change(p, false);
+        OK
+    }
+
+    unsafe fn coord(rect: u64, p: u32, i: u32) -> i32 {
+        if rect != 0 { input(rect, i) as i32 }
+        else if i < 2 { 0 } else { get(p + W + i - 2) as i32 }
+    }
+
+    unsafe fn lock_index(p: u32, rect: u64) -> u32 {
+        for i in 0..get(p + LOCKS) {
+            let mut j = 0;
+            while j < 4 && coord(rect, p, j) as u32 == get(p + AREAS + i * 5 + j) { j += 1; }
+            if j == 4 { return i; }
+        }
+        get(p + LOCKS)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_desc(
+        h: u32, id: u32, op: u32, v: u32, flags: u32,
+        dl: u32, dh: u32, ready: u32, rl: u32, rh: u32, available: u32, resident: u32,
+    ) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        let p = find(h, id, SURFACE);
+        if p == 0 || !surface_version(v) || op > 3 { return BAD; }
+        let at = address(dl, dh);
+        let rect = address(rl, rh);
+        let width = get(h + WIDTH);
+        let n = get(p + LOCKS);
+        if op == 3 {
+            if flags != 0 { return BAD; }
+            if get(p + CAPS) & (SYSTEM | PRIMARY) != SYSTEM || get(p + CAPS2) & MANAGED != 0 {
+                return DD + 592;
+            }
+        }
+        if (op == 1 || op == 2) && rect != 0 {
+            let hr = span(h, rect, available, 16, false);
+            if hr != OK { return hr; }
+        }
+        if op == 2 {
+            if n == 0 { return DD + 584; }
+            let index = if rect == 0 { n - 1 } else { lock_index(p, rect) };
+            if index == n { return DD + 584; }
+            let slot = p + AREAS + index * 5;
+            change(p, get(slot + 4) == 0);
+            copy(word(slot + 5), word(slot), ((n - index - 1) * 5) as usize);
+            clear(p + AREAS + (n - 1) * 5, 5);
+            put(p + LOCKS, n - 1);
+            present(p);
+            return OK;
+        }
+        let small = desc_size(width, false);
+        let large = desc_size(width, true);
+        let mut size = if v >= 4 { large } else { small };
+        if op == 1 {
+            let hr = span(h, at, ready, 4, false);
+            if hr != OK { return hr; }
+            let given = input(at, 0);
+            if given != small && given != large && !(get(p + VERSION) == 7
+                && get(p + CAPS) & (TEXTURE | VIDEO) == TEXTURE) { return BAD; }
+            size = if given >= large { large } else { small };
+            if rect != 0 && overlaps(at, size, rect, 16) { return BAD; }
+        }
+        let hr = span(h, at, ready, size, false);
+        if hr != OK { return hr; }
+        if op != 1 && input(at, 0) != size { return BAD; }
+        if op == 3 { return replace(h, p, at, size, rect, available); }
+        if op == 0 {
+            describe(p, at, width, size == large, 0, false);
+            return OK;
+        }
+        if get(p + LOST) != 0 { return GONE; }
+        let x = coord(rect, p, 0);
+        let y = coord(rect, p, 1);
+        let right = coord(rect, p, 2);
+        let bottom = coord(rect, p, 3);
+        let malformed = x < 0 || y < 0 || right > get(p + W) as i32 || bottom > get(p + H) as i32
+            || right < x || bottom < y;
+        let busy = get(p + DC) != 0 || lock_index(p, rect) < n;
+        let forgiving = get(p + VERSION) == 7
+            && get(p + CAPS) & (SYSTEM | TEXTURE) == SYSTEM | TEXTURE;
+        if busy || (malformed && !forgiving) {
+            pointer(at + 32 + width as u64, 0, width);
+            return if busy { BUSY } else { BAD };
+        }
+        if n == 16 { return FULL; }
+        let len = get(p + LENGTH);
+        let first = guest(h, pair(p + BASE), len);
+        let offset = (origin(p) - pair(p + BASE)) as i64
+            + y as i64 * get(p + PITCH) as i32 as i64 + x as i64 * get(p + BITS).div_ceil(8) as i64;
+        if first == 0 || offset < 0 || offset >= len as i64 { return BAD; }
+        if resident < len { return NEED_BYTES | len; }
+        let slot = p + AREAS + n * 5;
+        for i in 0..4 { put(slot + i, coord(rect, p, i) as u32); }
+        put(slot + 4, flags & 16);
+        put(p + LOCKS, n + 1);
+        describe(p, at, width, size == large, first + offset as u64, true);
+        OK
+    }
+
+    // A held DC keeps this snapshot even as the palette changes or goes away.
+    unsafe fn dc_palette(h: u32, p: u32, out: u64) {
+        let mut palette = 0;
+        if get(p + BITS).div_ceil(8) == 1 {
+            palette = get(p + PAL);
+            if palette == 0 {
+                let mut first = 0;
+                for i in 0..get(h + USED) {
+                    let q = row(h, i);
+                    if get(q + KIND) == SURFACE && get(q + OWNER) == get(p + OWNER)
+                        && get(q + CAPS) & PRIMARY != 0 && get(q + PAL) != 0
+                        && (first == 0 || get(q) < first) {
+                        palette = get(q + PAL);
+                        first = get(q);
+                    }
+                }
+            }
+        }
+        if palette == 0 { output(out, 0, 0); } else {
+            let count = palette_size(get(palette + CAPS));
+            output(out, 0, count);
+            answer(out + 4, palette + PIXELS, count);
+        }
+    }
+
+    unsafe fn inspect(p: u32, out: u64) {
+        output(out, 0, get(p + REFS));
+        output(out, 1, get(p + CAPS));
+        output(out, 2, get(p + CAPS2));
+        output(out, 3, get(p + W));
+        output(out, 4, get(p + H));
+        output(out, 5, get(p + PITCH));
+        pointer(out + 24, origin(p), 8);
+        output(out, 8, get(p + LENGTH));
+        output(out, 9, get(p + USER));
+        output(out, 10, get(p + IMPLICIT));
+        output(out, 11, get(p + LEVELS));
+        output(out, 12, back_count(p));
+        output(out, 13, get(p + LOCKS));
+        output(out, 14, get(p + DC));
+        output(out, 15, get(p + LOST));
+        output(out, 16, get(p + UNIQUE));
+        output(out, 17, get(p + DIRTY));
+        output(out, 18, get(p + SHOWS));
+        output(out, 19, number(get(p + PAL)));
+        output(out, 20, number(get(p + CLIPPER)));
+        output(out, 21, number(get(p + MIP)));
+        output(out, 22, number(get(p + NEXT)));
+        output(out, 23, number(get(p + PREV)));
+        output(out, 24, number(get(p + DEPTH)));
+        output(out, 25, get(p + VERSION));
+        output(out, 26, number(get(p + OWNER)));
+        output(out, 27, get(p + LINK));
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_surface(
+        h: u32, id: u32, op: u32, a: u32, b: u32, c: u32, d: u32, lo: u32, hi: u32, ready: u32,
+    ) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        let p = find(h, id, SURFACE);
+        if p == 0 { return BAD; }
+        let at = address(lo, hi);
+        let size = if op == 0 { 112 } else if op == 10 || op == 11 { 8 }
+            else if op == 19 || op == 20 { 1536 } else if op == 22 { 32 } else { 4 };
+        if matches!(op, 0 | 3 | 4 | 6 | 8 | 10 | 11 | 17 | 19 | 20 | 22) {
+            let hr = span(h, at, ready, size, false);
+            if hr != OK { return hr; }
+        }
+        match op {
+            0 => inspect(p, at),
+            1 | 2 | 12 => {
+                let q = find(h, a, SURFACE);
+                if (q == 0 && (a != 0 || op == 1)) || (q != 0 && get(q + OWNER) != get(p + OWNER)) {
+                    return BAD;
+                }
+                if op == 12 { return flip(p, q); }
+                if b > 7 || c > 7 { return BAD; }
+                if op == 1 { return attach(p, q, b, c); }
+                if q != 0 {
+                    let hr = detach(p, q, b);
+                    if hr != OK { return hr; }
+                } else {
+                    if get(p + DEPTH) != 0 { detach(p, get(p + DEPTH), 0); }
+                    while get(p + NEXT) != 0 && detach(p, get(p + NEXT), 0) == OK {}
+                }
+                collect(h);
+            }
+            3 | 4 | 6 | 8 => {
+                if op == 3 && get(p + LOST) != 0 { return GONE; }
+                let q = if op == 3 { attached(p, a, b) } else if op == 4 { enumerated(p, a) }
+                    else if op == 6 { get(p + PAL) } else { get(p + CLIPPER) };
+                if q == 0 {
+                    return if op == 6 { DD + 572 } else if op == 8 { DD + 568 } else { DD + 255 };
+                }
+                if op != 4 {
+                    if get(q + REFS) == 0x7fff_ffff { return FULL; }
+                    retain(q, 0);
+                }
+                output(at, 0, get(q));
+            }
+            5 | 7 => return bind(h, p, a, if op == 5 { PAL } else { CLIPPER }),
+            9 => {
+                if b > 1 { return BAD; }
+                return key(p, a, b == 0, c, d);
+            }
+            10 | 11 => {
+                let mask = if op == 10 { KEYS } else { LAST };
+                if !matches!(a, 2 | 4 | 8 | 16) || get(p + mask) & (a >> 1) == 0 {
+                    return DD + 215;
+                }
+                let index = a.trailing_zeros() - 1;
+                let value = get(p + (if op == 10 { VALUES } else { HISTORY }) + index);
+                output(at, 0, value);
+                output(at, 1, value);
+            }
+            13 => return if get(p + LOST) != 0 { GONE } else { OK },
+            14 => {
+                let hr = restore(p);
+                if hr != OK || !can_lose(p) { return hr; }
+                let mut member = p;
+                loop {
+                    let mut q = get(member + MIP);
+                    while q != 0 {
+                        restore(q);
+                        q = get(q + MIP);
+                    }
+                    if get(member + LINK) != 1 || get(member + NEXT) == 0 { break; }
+                    member = get(member + NEXT);
+                    if restore(member) != OK { break; }
+                }
+            }
+            15 => {
+                if get(p + DC) != 0 { return DD + 620; }
+                if get(p + LOST) != 0 { return GONE; }
+                if get(p + FLAGS) & 0x60 == 0 || a == 0 { return DD + 587; }
+                if at != 0 {
+                    let hr = span(h, at, ready, 1028, false);
+                    if hr != OK { return hr; }
+                }
+                if b < get(p + LENGTH) { return NEED_BYTES | get(p + LENGTH); }
+                if at != 0 { dc_palette(h, p, at); }
+                put(p + DC, a);
+            }
+            16 => {
+                if get(p + DC) == 0 { return DD + 586; }
+                put(p + DC, 0);
+                change(p, true);
+                present(p);
+            }
+            17 | 18 => {
+                if get(p + CAPS) & TEXTURE == 0 { return DD + 130; }
+                if get(p + CAPS2) & MANAGED == 0 || get(p + CAPS2) & SUB != 0
+                    || (get(p + CAPS2) & CUBE != 0 && get(p + IMPLICIT) != 0) { return BAD; }
+                if op == 17 { output(at, 0, get(p + PRIORITY)); } else { put(p + PRIORITY, a); }
+            }
+            19 => {
+                if get(p + GAMMA_SET) != 0 { answer(at, p + GAMMA, 384); }
+                else {
+                    for i in 0..768 {
+                        write_unaligned((at as *mut u16).add(i), ((i % 256) * 257) as u16);
+                    }
+                }
+            }
+            20 => {
+                copy_nonoverlapping(at as *const u8, word(p + GAMMA).cast(), 1536);
+                put(p + GAMMA_SET, 1);
+            }
+            21 => change(p, true),
+            22 => {
+                if input(at, 0) != 32 { return BAD; }
+                answer(at, p + PF, 8);
+            }
+            23 => put(p + LOST, 1),
+            _ => return UNSUPPORTED,
+        }
+        OK
+    }
+
+    // S3TC uses the same integer rounding and endpoint order as media/internal/s3tc.js.
+    // The encoder reuses sixteen RGBA words of the caller's scratch for each touched block.
+    fn channel(c0: u32, c1: u32, i: u32, four: bool, shift: u32, max: u32) -> u32 {
+        let a = (c0 >> shift) & max;
+        let b = (c1 >> shift) & max;
+        let den = if i < 2 { max } else if four { 3 * max } else { 2 * max };
+        let level = if i == 0 { a } else if i == 1 { b } else if !four { a + b }
+            else if i == 2 { 2 * a + b } else { a + 2 * b };
+        (level * 255 + den / 2) / den
+    }
+
+    fn colour(c0: u32, c1: u32, i: u32, four: bool) -> u32 {
+        if i == 3 && !four { return 0; }
+        channel(c0, c1, i, four, 11, 31) | channel(c0, c1, i, four, 5, 63) << 8
+            | channel(c0, c1, i, four, 0, 31) << 16 | 0xff00_0000
+    }
+
+    fn alpha(a: u32, b: u32, i: u32) -> u32 {
+        if i == 0 { return a; }
+        if i == 1 { return b; }
+        if a <= b && i >= 6 { return if i == 6 { 0 } else { 255 }; }
+        let n = if a > b { 7 } else { 5 };
+        ((n + 1 - i) * a + (i - 1) * b + n / 2) / n
+    }
+
+    unsafe fn decode(at: u64, kind: u32, k: u32) -> u32 {
+        let offset = if kind == 1 { at } else { at + 8 };
+        let ends = input(offset, 0);
+        let c0 = ends & 65535;
+        let c1 = ends >> 16;
+        let index = input(offset, 1) >> (2 * k) & 3;
+        let value = colour(c0, c1, index, kind != 1 || c0 > c1);
+        if kind == 1 { return value; }
+        let bits = read_unaligned(at as *const u64);
+        let a = if kind <= 3 { (bits >> (k * 4) as u64) as u32 & 15 }
+            else { return (value & 0xffffff) | alpha(bits as u32 & 255,
+                (bits >> 8) as u32 & 255, (bits >> (16 + 3 * k)) as u32 & 7) << 24 };
+        (value & 0xffffff) | ((a * 17) << 24)
+    }
+
+    fn red(v: u32) -> i32 { (v & 255) as i32 }
+    fn green(v: u32) -> i32 { ((v >> 8) & 255) as i32 }
+    fn blue(v: u32) -> i32 { ((v >> 16) & 255) as i32 }
+
+    fn packed(r: i32, g: i32, b: i32) -> u32 {
+        let r = r.clamp(0, 255) as u32;
+        let g = g.clamp(0, 255) as u32;
+        let b = b.clamp(0, 255) as u32;
+        ((r * 31 + 127) / 255) << 11 | ((g * 63 + 127) / 255) << 5 | (b * 31 + 127) / 255
+    }
+
+    fn endpoint(v: u32) -> u32 { packed(red(v), green(v), blue(v)) }
+
+    unsafe fn endpoints(tile: u64, punch: bool) -> u32 {
+        let mut n = 0;
+        let mut r = 0;
+        let mut g = 0;
+        let mut b = 0;
+        for i in 0..16 {
+            let v = input(tile, i);
+            if punch && v >> 31 == 0 { continue; }
+            n += 1;
+            r += red(v);
+            g += green(v);
+            b += blue(v);
+        }
+        // A fully transparent DXT1 block has no colour samples.
+        if n <= 0 { return 0; }
+        r /= n;
+        g /= n;
+        b /= n;
+        let mut rr = 0i32;
+        let mut gg = 0i32;
+        let mut bb = 0i32;
+        let mut rg = 0i32;
+        let mut rb = 0i32;
+        let mut gb = 0i32;
+        for i in 0..16 {
+            let v = input(tile, i);
+            if punch && v >> 31 == 0 { continue; }
+            let dr = red(v) - r;
+            let dg = green(v) - g;
+            let db = blue(v) - b;
+            rr += dr * dr;
+            gg += dg * dg;
+            bb += db * db;
+            rg += dr * dg;
+            rb += dr * db;
+            gb += dg * db;
+        }
+        let first = rr >= gg && rr >= bb;
+        let mut x = if first { rr } else if gg >= bb { rg } else { rb };
+        let mut y = if first { rg } else if gg >= bb { gg } else { gb };
+        let mut z = if first { rb } else if gg >= bb { gb } else { bb };
+        for i in 0..4 {
+            let largest = x.unsigned_abs().max(y.unsigned_abs()).max(z.unsigned_abs());
+            let scale = ((largest / 256 + 1) as i32).max(1);
+            x /= scale;
+            y /= scale;
+            z /= scale;
+            if i != 3 {
+                let xx = x * rr + y * rg + z * rb;
+                let yy = x * rg + y * gg + z * gb;
+                z = x * rb + y * gb + z * bb;
+                x = xx;
+                y = yy;
+            }
+        }
+        let mut least = i32::MAX;
+        let mut most = i32::MIN;
+        let mut low = 0;
+        let mut high = 0;
+        for i in 0..16 {
+            let v = input(tile, i);
+            if punch && v >> 31 == 0 { continue; }
+            let along = red(v) * x + green(v) * y + blue(v) * z;
+            if along < least { least = along; low = v; }
+            if along > most { most = along; high = v; }
+        }
+        endpoint(high) << 16 | endpoint(low)
+    }
+
+    unsafe fn matched(tile: u64, ends: u32, four: bool, punch: bool) -> u64 {
+        let mut indices = 0u32;
+        let mut error = 0;
+        for k in 0..16 {
+            let v = input(tile, k);
+            if punch && v >> 31 == 0 {
+                indices |= 3 << (k * 2);
+                continue;
+            }
+            let mut best = 0;
+            let mut least = i32::MAX;
+            for i in 0..(if four { 4 } else { 3 }) {
+                let entry = colour(ends >> 16, ends & 65535, i, four);
+                let r = red(v) - red(entry);
+                let g = green(v) - green(entry);
+                let b = blue(v) - blue(entry);
+                let d = r * r + g * g + b * b;
+                if d < least { least = d; best = i; }
+            }
+            indices |= best << (k * 2);
+            error += least;
+        }
+        address(indices, error as u32)
+    }
+
+    unsafe fn refine(tile: u64, ends: u32, indices: u32) -> u32 {
+        let mut aa = 0;
+        let mut ab = 0;
+        let mut bb = 0;
+        let mut r0 = 0;
+        let mut r1 = 0;
+        let mut g0 = 0;
+        let mut g1 = 0;
+        let mut b0 = 0;
+        let mut b1 = 0;
+        for k in 0..16 {
+            let v = input(tile, k);
+            let i = (indices >> (2 * k)) & 3;
+            let a = if i == 0 { 3 } else if i == 1 { 0 } else { 4 - i as i32 };
+            let b = 3 - a;
+            aa += a * a;
+            ab += a * b;
+            bb += b * b;
+            r0 += a * red(v);
+            r1 += b * red(v);
+            g0 += a * green(v);
+            g1 += b * green(v);
+            b0 += a * blue(v);
+            b1 += b * blue(v);
+        }
+        let den = aa * bb - ab * ab;
+        // Only a positive determinant gives two independent endpoint weights.
+        if den <= 0 { return ends; }
+        let first = packed((r0 * bb - r1 * ab) * 3 / den, (g0 * bb - g1 * ab) * 3 / den,
+            (b0 * bb - b1 * ab) * 3 / den);
+        let last = packed((r1 * aa - r0 * ab) * 3 / den, (g1 * aa - g0 * ab) * 3 / den,
+            (b1 * aa - b0 * ab) * 3 / den);
+        first.max(last) << 16 | first.min(last)
+    }
+
+    unsafe fn encode(at: u64, tile: u64, kind: u32) {
+        let mut high = 0;
+        let mut low = 255;
+        let mut alphas = 0u64;
+        for i in 0..16 {
+            let a = input(tile, i) >> 24;
+            high = high.max(a);
+            low = low.min(a);
+            alphas |= (((a * 15 + 127) / 255) as u64) << (4 * i);
+        }
+        let punch = kind == 1 && low < 128;
+        let mut ends = endpoints(tile, punch);
+        if ((ends >> 16) < (ends & 65535)) != punch { ends = ends.rotate_left(16); }
+        let four = !punch && (kind != 1 || ends >> 16 > ends & 65535);
+        let m = matched(tile, ends, four, punch);
+        let mut indices = m as u32;
+        if four && m >> 32 != 0 {
+            let better = refine(tile, ends, indices);
+            if better >> 16 != better & 65535 {
+                let next = matched(tile, better, true, false);
+                if (next >> 32) < (m >> 32) { ends = better; indices = next as u32; }
+            }
+        }
+        let offset = if kind == 1 { at } else { at + 8 };
+        output(offset, 0, ends.rotate_left(16));
+        output(offset, 1, indices);
+        if kind == 1 { return; }
+        if kind > 3 {
+            alphas = (high | low << 8) as u64;
+            if high != low {
+                for k in 0..16 {
+                    let a = input(tile, k) >> 24;
+                    let mut best = 0;
+                    let mut least = 256;
+                    for i in 0..8 {
+                        let distance = a.abs_diff(alpha(high, low, i));
+                        if distance < least { least = distance; best = i; }
+                    }
+                    alphas |= (best as u64) << (16 + k * 3);
+                }
+            }
+        }
+        write_unaligned(at as *mut u64, alphas);
+    }
+
+    unsafe fn rgb(p: u32) -> u32 {
+        if blocks(p) != 0 { return 0xffffff; }
+        if get(p + FLAGS) & 64 == 0 { return 0; }
+        get(p + RED) | get(p + GREEN) | get(p + BLUE)
+    }
+
+    unsafe fn mask(p: u32, i: u32) -> u32 {
+        if blocks(p) != 0 { return 255 << (i * 8); }
+        if i == 3 && get(p + FLAGS) & 1 == 0 { return 0; }
+        get(p + RED + i)
+    }
+
+    unsafe fn key_mask(p: u32) -> u32 {
+        let m = rgb(p);
+        if m == 0 || blocks(p) != 0 { u32::MAX } else { m }
+    }
+
+    unsafe fn unit(p: u32) -> u32 {
+        if blocks(p) != 0 { 4 } else { get(p + BITS).div_ceil(8) }
+    }
+
+    unsafe fn converts(src: u32, dst: u32) -> bool {
+        if blocks(src) != 0 { return true; }
+        if rgb(src) == 0 || rgb(dst) == 0 { return false; }
+        unit(src) != unit(dst) || mask(src, 0) != mask(dst, 0) || mask(src, 1) != mask(dst, 1)
+            || mask(src, 2) != mask(dst, 2)
+            || (mask(src, 3) != 0 && mask(src, 3) != mask(dst, 3))
+    }
+
+    fn max_field(mask: u32) -> u32 {
+        u32::MAX >> (mask.leading_zeros() + mask.trailing_zeros())
+    }
+
+    unsafe fn convert(value: u32, src: u32, dst: u32) -> u32 {
+        let mut out = 0u32;
+        for i in 0..4 {
+            let mut to = mask(dst, i);
+            if i == 3 && to == 0 && blocks(src) != 0 {
+                let spare = (u32::MAX >> (32 - unit(dst) * 8)) & !rgb(dst);
+                if spare != 0 && spare >> spare.trailing_zeros() == max_field(spare) { to = spare; }
+            }
+            if to == 0 { continue; }
+            let from = mask(src, i);
+            let full = max_field(to);
+            let level = if from == 0 { full } else {
+                let n = max_field(from);
+                let part = (value >> from.trailing_zeros()) & n;
+                ((part as u64 * full as u64 + (n / 2) as u64) / n as u64) as u32
+            };
+            out = out.wrapping_add(level << to.trailing_zeros());
+        }
+        out
+    }
+
+    unsafe fn read_pixel(at: u64, bpp: u32) -> u32 {
+        if bpp == 4 { return input(at, 0); }
+        if bpp == 1 { return *(at as *const u8) as u32; }
+        let value = read_unaligned(at as *const u16) as u32;
+        if bpp == 2 { value } else { value | (*((at + 2) as *const u8) as u32) << 16 }
+    }
+
+    unsafe fn write_pixel(at: u64, bpp: u32, value: u32) {
+        if bpp == 4 { output(at, 0, value); }
+        else if bpp == 2 { write_unaligned(at as *mut u16, value as u16); }
+        else { *(at as *mut u8) = value as u8; }
+    }
+
+    unsafe fn clip_count(clip: u32) -> u32 {
+        if clip == 0 { 0 } else if get(clip + WINDOW) != 0 { get(clip + WINDOW_SET) }
+        else { get(clip + RECT_COUNT) }
+    }
+
+    unsafe fn visible(clip: u32, x: u32, y: u32) -> bool {
+        let count = clip_count(clip);
+        if count == 0 { return true; }
+        let start = if get(clip + WINDOW) != 0 { WINDOW_AREA } else { ENTRIES };
+        for i in 0..count {
+            let at = clip + start + i * 4;
+            if x as i32 >= get(at) as i32 && y as i32 >= get(at + 1) as i32
+                && (x as i32) < get(at + 2) as i32 && (y as i32) < get(at + 3) as i32 {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn keyed(value: u32, range: u64, mask: u32) -> bool {
+        let v = value & mask;
+        v >= (range as u32 & mask) && v <= ((range >> 32) as u32 & mask)
+    }
+
+    unsafe fn ready_for_blit(p: u32, copies: bool) -> u32 {
+        if get(p + LOST) != 0 { return GONE; }
+        if get(p + DC) != 0 || get(p + LOCKS) != 0 { return BUSY; }
+        if get(p + BITS) < 8 && (blocks(p) == 0 || !copies || get(p + BITS) != 0) {
+            return UNSUPPORTED;
+        }
+        OK
+    }
+
+    // cutSource multiplies by a binary64 quotient before flooring each cut separately.
+    fn cut(distance: i64, whole: i64, asked: i64) -> i64 {
+        let value = distance as f64 * (whole as f64 / asked as f64);
+        let truncated = value as i64;
+        truncated - ((truncated as f64) > value) as i64
+    }
+
+    fn sample(i: u32, from: u32, to: u32, mirror: bool) -> u32 {
+        let at = if from == to { i } else { (i as u64 * from as u64 / to.max(1) as u64) as u32 };
+        if mirror { from - 1 - at } else { at }
+    }
+
+    unsafe fn pixel_address(p: u32, x: u32, y: u32, bpp: u32) -> u64 {
+        origin(p).wrapping_add_signed(y as i64 * get(p + PITCH) as i32 as i64) + (x * bpp) as u64
+    }
+
+    unsafe fn texel(p: u32, x: u32, y: u32, bpp: u32) -> u32 {
+        let block = blocks(p);
+        if block == 0 { return read_pixel(pixel_address(p, x, y, bpp), bpp); }
+        let at = pair(p + BASE) + ((y / 4) * get(p + PITCH) + (x / 4) * block) as u64;
+        decode(at, (get(p + CODE) >> 24) - 48, (y % 4) * 4 + x % 4)
+    }
+
+    unsafe fn transfer(
+        dst: u32, src: u32, clip: u32, dx: u32, dy: u32, dw: u32, dh: u32,
+        sx: u32, sy: u32, sw: u32, sh: u32, mirror: u32, fill: u32, depth: bool,
+        source_key: bool, sk: u64, dest_key: bool, dk: u64, convert_rgb: bool,
+        scratch: u64, snapshot: u32,
+    ) {
+        let bpp = unit(dst);
+        let source_unit = if src == 0 { 0 } else { unit(src) };
+        let sm = if source_key { key_mask(src) } else { 0 };
+        let dm = key_mask(dst);
+        let z = if depth && get(dst + FLAGS) & 0x400 != 0 && get(dst + GREEN) != 0 {
+            get(dst + GREEN)
+        } else { u32::MAX };
+        if snapshot != 0 {
+            for y in 0..sh {
+                for x in 0..sw {
+                    output(scratch, y * sw + x, texel(src, sx + x, sy + y, source_unit));
+                }
+            }
+        }
+        let tile = scratch + snapshot as u64;
+        let block = blocks(dst);
+        let kind = if block == 0 { 0 } else { (get(dst + CODE) >> 24) - 48 };
+        let step = if block == 0 { 1 } else { 4 };
+        let mut top = dy / step * step;
+        while top < dy + dh {
+            let mut left = dx / step * step;
+            while left < dx + dw {
+                let at = if block == 0 { pixel_address(dst, left, top, bpp) }
+                    else { pair(dst + BASE) + (top / 4 * get(dst + PITCH) + left / 4 * block) as u64 };
+                for k in 0..step * step {
+                    let x = (left + k % step).min(get(dst + W) - 1);
+                    let y = (top + k / step).min(get(dst + H) - 1);
+                    let old = if block != 0 { decode(at, kind, (y - top) * 4 + x - left) }
+                        else if dest_key || depth { read_pixel(at, bpp) } else { 0 };
+                    if block != 0 { output(tile, k, old); }
+                    if x < dx || y < dy || x >= dx + dw || y >= dy + dh || !visible(clip, x, y)
+                        || (dest_key && !keyed(old, dk, dm)) { continue; }
+                    let mut value = fill;
+                    if src != 0 {
+                        let u = sample(x - dx, sw, dw, mirror & 2 != 0);
+                        let v = sample(y - dy, sh, dh, mirror & 4 != 0);
+                        value = if snapshot != 0 { input(scratch, v * sw + u) }
+                            else { texel(src, sx + u, sy + v, source_unit) };
+                        if source_key && keyed(value, sk, sm) { continue; }
+                        if convert_rgb { value = convert(value, src, dst); }
+                    }
+                    if depth { value = (old & !z) | (value & z); }
+                    if block == 0 { write_pixel(at, bpp, value); } else { output(tile, k, value); }
+                }
+                if block != 0 { encode(at, tile, kind); }
+                left += step;
+            }
+            top += step;
+        }
+    }
+
+    const FILL: u32 = 0x400;
+    const ZFILL: u32 = 0x2000000;
+    const ROP: u32 = 0x20000;
+    const SOURCE_KEY: u32 = 0x8000;
+    const DEST_KEY: u32 = 0x2000;
+    const SOURCE_FX: u32 = 0x10000;
+    const DEST_FX: u32 = 0x4000;
+
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_blt(
+        h: u32, destination: u32, source: u32, v: u32, fast: u32, flags: u32, x: i32, y: i32,
+        dl: u32, dh: u32, dr: u32, sl: u32, sh: u32, sr: u32, fl: u32, fh: u32, fr: u32,
+        readable: u32, writable: u32, wl: u32, wh: u32, available: u32,
+    ) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        let dst = find(h, destination, SURFACE);
+        let src = find(h, source, SURFACE);
+        if dst == 0 || !surface_version(v) || fast > 1 || (src == 0 && (source != 0 || fast != 0)) {
+            return BAD;
+        }
+        let clip = get(dst + CLIPPER);
+        if fast != 0 && clip != 0 { return DD + 574; }
+        let flags = if fast != 0 { (flags & 1) << 15 | (flags & 2) << 12 } else { flags };
+        let fills = flags & (FILL | ZFILL);
+        if fills == ZFILL && get(dst + CAPS) & Z == 0 { return BAD; }
+        let hr = ready_for_blit(dst, src != 0);
+        if hr != OK { return hr; }
+        if src != 0 {
+            let hr = ready_for_blit(src, true);
+            if hr != OK { return hr; }
+        }
+        if clip != 0 && get(clip + LISTED) == 0 && get(clip + WINDOW) == 0 { return DD + 205; }
+        if fast == 0 && src != 0 && get(src + OWNER) != get(dst + OWNER) {
+            for j in 1..8 {
+                if get(src + PF + j) != get(dst + PF + j) { return UNSUPPORTED; }
+            }
+        }
+        let dest_rect = if fast == 0 { address(dl, dh) } else { 0 };
+        let src_rect = address(sl, sh);
+        let fx = if fast == 0 { address(fl, fh) } else { 0 };
+        let stored_src = src != 0 && get(src + KEYS) & 4 != 0;
+        let stored_dst = get(dst + KEYS) & 1 != 0;
+        if fast == 0 && ((flags & SOURCE_KEY != 0 && (!stored_src || flags & SOURCE_FX != 0))
+            || (flags & DEST_KEY != 0 && (!stored_dst || flags & DEST_FX != 0))
+            || (flags & (SOURCE_FX | DEST_FX) != 0 && fx == 0)) { return BAD; }
+        if unit(dst) == 3 { return UNSUPPORTED; }
+        if ((fills != 0 || flags & ROP != 0) && fx == 0) || (fills != 0 && src != 0)
+            || (flags & FILL != 0 && flags & ROP != 0)
+            || (fills == 0 && flags & ROP == 0 && src == 0) { return BAD; }
+        let a = if dest_rect == 0 { OK } else { span(h, dest_rect, dr, 16, false) };
+        let b = if src_rect == 0 { OK } else { span(h, src_rect, sr, 16, false) };
+        let c = if fx == 0 { OK } else { span(h, fx, fr, 28, false) };
+        if a == BAD || b == BAD || c == BAD { return BAD; }
+        if a != OK { return a; }
+        if b != OK { return b; }
+        if c != OK { return c; }
+        let mut sx = if src == 0 { 0 } else { coord(src_rect, src, 0) as i64 };
+        let mut sy = if src == 0 { 0 } else { coord(src_rect, src, 1) as i64 };
+        let mut ex = if src == 0 { 0 } else { coord(src_rect, src, 2) as i64 };
+        let mut ey = if src == 0 { 0 } else { coord(src_rect, src, 3) as i64 };
+        let left = if fast != 0 { x as i64 } else { coord(dest_rect, dst, 0) as i64 };
+        let top = if fast != 0 { y as i64 } else { coord(dest_rect, dst, 1) as i64 };
+        let right = if fast != 0 { left + ex - sx } else { coord(dest_rect, dst, 2) as i64 };
+        let bottom = if fast != 0 { top + ey - sy } else { coord(dest_rect, dst, 3) as i64 };
+        let dx = left.max(0);
+        let dy = top.max(0);
+        let end_x = right.min(get(dst + W) as i64);
+        let end_y = bottom.min(get(dst + H) as i64);
+        let empty = dx >= end_x || dy >= end_y;
+        let clipped = dx != left || dy != top || end_x != right || end_y != bottom;
+        if fast == 0 {
+            if left > right || top > bottom || ((clipped || empty) && clip_count(clip) == 0) {
+                return RECT;
+            }
+            if empty {
+                change(dst, true);
+                present(dst);
+                return OK;
+            }
+        }
+        let rop = if flags & ROP != 0 && fills == 0 { input(fx, 1) } else { 0xcc0020 };
+        let solid = rop == 0x42 || rop == 0xff0062;
+        if !solid && rop != 0xcc0020 { return DD + 280; }
+        let mirror = if flags & 0x800 != 0 && fx != 0 && !solid { input(fx, 2) } else { 0 };
+        if mirror & !6 != 0 { return UNSUPPORTED; }
+        if (flags & FILL != 0 && get(dst + CAPS) & Z != 0)
+            || (fills == 0 && !solid && src == 0) { return BAD; }
+        let copy = !solid && fills == 0;
+        let depth = fills == ZFILL;
+        let fill = if solid { if rop == 0x42 { 0 } else { u32::MAX } }
+            else if fills != 0 { input(fx, 0) } else { 0 };
+        let source_key = copy && (flags & SOURCE_FX != 0 || (flags & SOURCE_KEY != 0 && stored_src));
+        let sk = if !source_key { 0 } else if flags & SOURCE_FX != 0 {
+            address(input(fx, 3), input(fx, 4))
+        } else {
+            let value = get(src + VALUES + 2);
+            address(value, value)
+        };
+        let older = fast == 0 && v < 4;
+        let has_dest = if older { src != 0 && get(src + LAST) & 1 != 0 } else { stored_dst };
+        let dest_key = !depth && (flags & DEST_FX != 0 || (flags & DEST_KEY != 0 && has_dest));
+        let dk = if !dest_key { 0 } else if flags & DEST_FX != 0 {
+            address(input(fx, 5), input(fx, 6))
+        } else {
+            let value = if older { get(src + HISTORY) } else { get(dst + VALUES) };
+            address(value, value)
+        };
+        // BltFast has no decoder in the reference. Two zero-byte formats copy empty rows.
+        let empty_rows = fast != 0 && get(src + BITS) == 0 && get(dst + BITS) == 0;
+        let convert_rgb = copy && !empty_rows && converts(src, dst);
+        if copy && !empty_rows {
+            if fast != 0 && (blocks(src) != 0 || blocks(dst) != 0) { return UNSUPPORTED; }
+            if (blocks(src) != 0 && rgb(dst) == 0)
+                || (convert_rgb && (source_key || (fast != 0 && flags & SOURCE_KEY != 0)))
+                || (!convert_rgb && (unit(src) != unit(dst) || unit(src) == 3)) {
+                return UNSUPPORTED;
+            }
+            if clipped && fast == 0 {
+                let sw = ex - sx;
+                let sh = ey - sy;
+                sx += cut(dx - left, sw, right - left);
+                sy += cut(dy - top, sh, bottom - top);
+                ex -= cut(right - end_x, sw, right - left);
+                ey -= cut(bottom - end_y, sh, bottom - top);
+            }
+        }
+        if (fast != 0 && (clipped || empty)) || (src != 0 && (sx < 0 || sy < 0 || sx >= ex
+            || sy >= ey || ex > get(src + W) as i64 || ey > get(src + H) as i64)) { return RECT; }
+        if empty_rows {
+            change(dst, true);
+            present(dst);
+            return OK;
+        }
+        let sw = (ex - sx) as u32;
+        let sh = (ey - sy) as u32;
+        let alias = copy && overlaps(pair(src + BASE), get(src + LENGTH),
+            pair(dst + BASE), get(dst + LENGTH));
+        let snapshot = if alias { sw as u64 * sh as u64 * 4 } else { 0 };
+        let needed = snapshot + if blocks(dst) != 0 { 64 } else { 0 };
+        if needed > MAX_SPAN as u64 { return FULL; }
+        let work = address(wl, wh);
+        let mut hr = OK;
+        if needed != 0 && work != 0 {
+            let bytes = needed as u32;
+            hr = span(h, work, available, bytes, false);
+            if hr == BAD || (dest_rect != 0 && overlaps(work, bytes, dest_rect, 16))
+                || (src_rect != 0 && overlaps(work, bytes, src_rect, 16))
+                || (fx != 0 && overlaps(work, bytes, fx, 28)) { return BAD; }
+        }
+        if copy && readable < get(src + LENGTH) { return NEED_BYTES | get(src + LENGTH); }
+        if writable < get(dst + LENGTH) { return NEED_BYTES | get(dst + LENGTH); }
+        if needed != 0 && work == 0 { return NEED_BYTES | needed as u32; }
+        if hr != OK { return hr; }
+        transfer(dst, if copy { src } else { 0 }, clip, dx as u32, dy as u32,
+            (end_x - dx) as u32, (end_y - dy) as u32, sx as u32, sy as u32, sw, sh, mirror,
+            fill, depth, source_key, sk, dest_key, dk, convert_rgb, work, snapshot as u32);
+        change(dst, true);
+        present(dst);
+        OK
+    }
+}

@@ -987,7 +987,237 @@ copies, successful draws and stats then remain committed.
   and optional stencil bytes. Pack 0 writes floats and optional stencil DWORDs.
   All spans must be disjoint, including when a renderer could pack in place.
 
+## Wave 8 · DirectDraw
+
+`direct-draw.js` exports `createDirectDrawState(run, { rows, pointerSize, guestRange })`.
+Use one per process on the engine thread. This is a separate Cellar placement named
+`ddraw` in the same memory, using the same two device builds. The earlier Direct3D
+placement, signatures and layout stay unchanged. No runtime registration. Setup returns
+`head`, `bytes`, `native` and `dispose()`. All calls below are direct wasm exports on
+`native`. Pass the current **word** head first. Disconnect imports before disposal.
+The object numbers are valid only within this placement and never reused here.
+
+The guest pointer size is mandatory. The optional mapping has the same
+`{ backing, address, bytes }` convention as the D3D entry. Only pointers inside
+descriptors are guest addresses. A span below means three i32 arguments, Cellar byte
+address low then high, then resident bytes. Use three zeros for an absent span.
+The caller supplies stable, contiguous spans, exclusive across the entire call.
+The placement is private and resident. Argument and result spans exclude it and all
+live pixel allocations. Independent placements cannot check each other's reservations.
+The owner must keep those disjoint. Control inputs may coincide with other read-only
+inputs. Scratch and outputs may never overlap inputs or each other.
+
+Interpret results as unsigned HRESULTs except for counts, booleans and sizes. Invalid
+numbers or ranges give E_INVALIDARG. A damaged placement gives 0xffffffff. A short
+grant returns 0x40000000 plus the required byte count of that span. Advance the
+short prefix and retry the same call. No number, reference, lock, palette entry,
+pixel, scratch or output changes on a shortage. For Lock the four-byte size is read
+first. For Blt the order is destination RECT, source RECT, effects, source pixels,
+destination pixels, scratch. Each surface grant covers the whole current allocation
+from its lowest byte. Geometry, mode, flip and metadata calls need no pixel grant.
+The caller keeps storage reserved until released or replaced, even on mode loss.
+All slots and scalar operands are i32. Pass zero for unused fields.
+
+### Placement, roots and references
+
+- `dd_bytes(rows)` accepts 1..4096 object rows. `dd_open(head, bytes, rows, width,
+  hostLo, hostHi, guestLo, guestHi, sizeLo, sizeHi)` takes a fresh placement. Layout
+  0x44440001 reserves 12 words and 532 per row, including locks and gamma for a
+  surface, both palette representations for a palette, or the clip list for a clipper.
+  A surface holds the low and high base at words 26..27, byte length at 28 and
+  exclusive end at 530..531. The three must agree before a call uses the row.
+  At most 1048575 numbers can be issued over the placement's lifetime. Capacity
+  exhaustion gives E_OUTOFMEMORY. There is no global allocator.
+- `dd_root(head, id, op, a, b, c, d, out)` op 0 with id zero creates a root and
+  writes its DWORD number. Pass generation 1, 2, 4 or 7, native width, height,
+  options. Bit 0 selects emulation, bit 1 enables the signed-pitch extension below.
+  Op 1 applies cooperative flags in a and a puts-mode-back boolean in b. Op 2 sets
+  width, height, bits (8, 16 or 32). Op 3 restores the initial 32-bit mode. Op 4
+  sets inactive (0/1). Op 5 restores all eligible surfaces, reporting WRONGMODE
+  even when other surfaces came back. A size or depth change, acquiring exclusive
+  mode or losing activation while exclusive takes video memory away. System and
+  managed surfaces survive. Activation alone does not restore lost memory.
+- Root op 6 writes eight DWORDs, surface count, first primary number, video byte
+  count low and high, mode width, height, depth and total root references. Op 7
+  writes the first live surface number after a in creation order, or DDERR_NOTFOUND.
+  Start at zero. These numbers are borrowed.
+- `dd_ref(head, id, op, via)` uses op 0 for count, 1 for AddRef, 2 for Release,
+  3 to transfer an existing creation-group reference to another interface, 4 for
+  the total count. Zero selects the creation group. Surface count groups are 1..7
+  supplied by the interface owner. A surface made by 2 starts in group 1. Roots
+  keep groups 1, 2, 4 and 7. Palettes and clippers each have one count. Counts
+  stop at 0x7fffffff. Only generations 4 and 7 retain a root on creation of a
+  palette or an explicit surface. Root storage remains while children exist.
+  Release drains the graph iteratively. Mips and faces go with their top regardless
+  of enumeration references. A retained back buffer survives its front.
+
+### Surface construction, descriptors and locks
+
+`dd_create(head, root, version, outer, unsupportedFormat, descriptor, storage, out)`
+takes a nonzero aggregation indicator for CLASS_E_NOAGGREGATION and a 0/1 result
+of the device's texture format check (one for unsupported). Pass the exact
+DDSURFACEDESC for 1/2 or DDSURFACEDESC2 for 4/7. The sizes are 108/124 on x86,
+120/136 on x64. A success writes the front or top DWORD number. The creation first
+checks the caps, dimensions, keys, format, placement, chain, count and complete
+byte requirement. A null storage span requests that requirement. A non-null
+span supplies the complete grant, already initialized by its owner. No pixels
+are cleared here. Allocation order is first face and all its levels, other requested
+faces in ascending bit order each with all its levels, then back buffers. There is
+no inter-surface padding. An implicit level or buffer has its own row and range.
+
+Pitch is rounded up to eight bytes, four for x64 system memory. DXT1 uses eight
+bytes per 4 by 4 block, DXT2..5 sixteen. A runtime DXT allocation reserves pitch
+times height as in objects.js. The reported linear size uses block rows. Supplied
+DXT memory needs only the blocks and reports 0xffffffff. Mips halve both extents
+with a minimum of one, stopping by the shorter side before 7 and the longer side
+on 7. An x64 generation 7 texture returns E_NOINTERFACE. A primary takes its
+shape and format from the mode. Its chain remembers the creation mode for Restore.
+
+`dd_desc(head, surface, op, version, flags, descriptor, areaOrStorage, resident)`
+uses op 0 for GetSurfaceDesc, 1 Lock, 2 Unlock and 3 SetSurfaceDesc. Here and in
+`dd_blt`, interface 3 also works and takes the older layout. RECT is four
+signed DWORDs, left, top, right, bottom. Null means whole for Lock and latest for
+Unlock. Lock accepts either layout by size and checks the full selected span even
+for the generation 7 system texture size exception. Descriptor padding, unreported
+fields and the supplied size survive. The lock pointer is the mapped corner.
+Busy and malformed rectangle errors clear only lpSurface. SURFACELOST leaves the
+descriptor alone. Storage or mapping errors leave it alone too. A DC blocks Lock.
+Distinct rectangles may coexist up to 16. A duplicate is busy. Unlock increments
+uniqueness even for read-only access. Only writable releases advance the write count.
+Op 3 requires zero call flags and a new memory span in place of the RECT.
+
+For DDSD_LPSURFACE the descriptor must name the mapped origin of the supplied
+span. Only program-owned pixel spans can alias each other. Ordinary creation and
+replacement reject negative pitches as JS does. With root option 2 a negative
+DWORD-aligned pitch is accepted for unpacked program memory. Supply the lowest
+address as storage and the highest row's address as lpSurface. Every row must fit.
+The same option check applies to stored strides. A negative stride on an ordinary
+root invalidates the placement even if the absolute stride still fits its grant.
+
+### Surface methods
+
+`dd_surface(head, surface, op, a, b, c, d, data)` uses the operations below.
+Object outputs are DWORD numbers. Gets take a reference except inspection and enumeration.
+
+| Op | Method | Arguments or output |
+| --- | --- | --- |
+| 0 | Inspect | 28 DWORDs listed below |
+| 1 | AddAttachedSurface | other number, calling count group, held count group |
+| 2 | DeleteAttachedSurface | other number or zero for all explicit links, calling group |
+| 3 | GetAttachedSurface | wanted caps, caps2 (pass zero for old calls), output number |
+| 4 | EnumAttachedSurfaces | zero-based index, borrowed output number |
+| 5, 7 | SetPalette, SetClipper | number or zero to clear |
+| 6, 8 | GetPalette, GetClipper | output number |
+| 9 | SetColorKey | DDCKEY flags, present (0/1), low, high |
+| 10, 11 | GetColorKey, last key | direction, output low and high |
+| 12 | Flip | target number or zero, flags ignored |
+| 13, 14 | IsLost, Restore | no data |
+| 15 | Acquire DC | supplied handle, resident bytes, optional 1028-byte palette snapshot |
+| 16 | ReleaseDC | releases the held handle |
+| 17, 18 | GetPriority, SetPriority | DWORD output or value in a |
+| 19, 20 | GetGammaRamp, SetGammaRamp | 768 consecutive 16-bit values |
+| 21, 22, 23 | ChangeUniquenessValue, GetPixelFormat, mark lost | 22 takes a sized 32-byte output |
+
+Inspection words in order are total refs, caps, caps2, width, height, signed pitch,
+Cellar row-zero low and high, allocation bytes, program memory, implicit, levels,
+back count, lock count, DC handle, lost, uniqueness, write count, visible presentation
+count, palette, clipper, mip successor, flip successor, flip predecessor, depth,
+creation version, root and link kind (0 ordinary, 1 implicit, 2 reversed).
+Indexed DC acquisition writes a count and that many RGB DWORDs from the current
+palette or the primary's palette. Missing or non-indexed palettes write a zero count.
+Subsequent palette changes leave this snapshot alone.
+
+The implicit flip chain is a line. GetAttachedSurface wraps at its tail. Enumeration
+visits other faces in reverse order then mip, flip and depth. Detaching an inserted
+member splices through its successor. Untargeted Flip rotates allocations by one.
+A targeted Flip exchanges just that member and the front. Flip follows objects.js
+for locked members. Blt and BltFast refuse either locked or DC-held endpoint.
+Restore follows implicit mip and flip links. RestoreAll visits every live member.
+
+### Palettes, clip lists and transfers
+
+- `dd_palette(head, id, op, a, count, version, outer, data, out)` op 0 takes a
+  root, caps in a, up to count PALETTEENTRY DWORDs in data and a number output.
+  Missing entries start at zero. Other ops take a palette. Op 1 sets entries,
+  2 gets entries, 3 gets RGB pixels, all at start a for count DWORDs in data.
+  Op 4 writes caps to data. Widths are 2, 4, 16 and 256 entries. Unless ALLOW256,
+  endpoints of the 256-entry palette stay black and white. Binding a primary sets
+  its palette's primary bit. Entry changes reach every bound primary immediately.
+  A final Release clears remaining associations even after an extra Release.
+- `dd_clip(head, id, op, a, data)` op 0 creates a clipper, taking outer in a and a
+  number output. Op 1 sets a RECTs (up to 128), null for no list, non-null with zero
+  count for a listed empty region. Op 2 writes listed, count and those RECTs. Op 3
+  returns and clears changed. Op 4 sets HWND in a. Op 5 supplies the window owner's
+  already visible client RECT (a = 1) or none (a = 0). The explicit list survives.
+- `dd_blt(head, dst, src, version, fast, flags, x, y, destRect, srcRect, effects,
+  readable, writable, scratch)` uses zero source for a fill. Blt takes fast 0,
+  DDBLT flags and optional RECTs. Effects is an optional seven-DWORD record holding
+  fill color or depth, ROP, DDFX, source low/high, destination low/high. BltFast
+  takes fast 1, DDBLTFAST flags, signed destination x/y and optional source RECT.
+  Pass current source and destination allocation grants in readable and writable.
+  Supply scratch only for overlapping allocations (four bytes per pixel of the
+  cut source rectangle) and DXT destinations (64 further bytes for one tile).
+  A null scratch requests the size. Scratch contents after success are unspecified.
+
+SetColorKey keeps separate directions 2, 4, 8 and 16. Without COLORSPACE high
+is ignored. With it an unequal range gives NOCOLORKEYHW and changes the historical
+low value only. Interfaces 1/2/3 Blt check the destination binding then use the
+source's historical destination key. Other Blt and all BltFast use the actual
+destination. Blt rejects conflicting or missing keys. BltFast ignores absent
+bindings. Overrides compare both endpoints inclusively after masking each by the
+RGB union, or all bits without RGB masks. Source matches skip and destination
+matches allow the write. Depth fill keeps stencil bits. BLACKNESS, WHITENESS and
+SRCCOPY follow the JS order of checks.
+
+A nonempty destination clip list allows cutting to the surface. The source loses
+the corresponding margins, each floored separately using the JS binary64 ratio.
+The cut source must then fit. Sampling floors the scaled index before horizontal
+or vertical reflection. Only pixels in the union of destination RECTs land. A
+source clipper has no effect. BltFast refuses any destination clipper. RGB copies
+convert channel widths and preserve unused bits on same-color copies without
+source alpha. DXT1..5 Blt decodes on demand and refits only intersected blocks,
+including partial ones. BltFast between two zero-byte DXT formats has the JS
+empty-row success. Other compressed BltFast pairs are refused.
+
+### DirectDraw differences and limits
+
+- Grants are supplied by the caller. The JS allocator takes separate allocations.
+  Each creation and scratch request is limited to 0x3fffffff bytes, width to
+  0x07ffffff and height to 0x3fffffff. At most 32 bits per pixel. SetSurfaceDesc
+  rejects pitches shorter than one row and malformed block strides. A Lock origin
+  escaping the grant is refused even for an empty or otherwise forgiven RECT.
+- Flips move allocation lengths and ownership with addresses. The JS object only
+  exchanges addresses. An incoming allocation too small for a member is refused.
+  Foreign-root attachments and palette bindings are refused. Cross-root Blt needs
+  identical formats. Read-only inputs may alias, unlike output and scratch grants.
+- Stored keys are single colors. Range comparisons apply to Blt overrides. Sub-byte
+  blits, 24-bit destinations, source keys on converted copies and DDFX rotations
+  beyond the two mirrors are unsupported as in the reference. The generation 7
+  sublevel refuses SetPalette and SetColorKey. Its getters report its own bindings.
+  The counters in inspection stand for write and present notifications only.
+
 ## Gates
+
+The separate wave 8 gate `ddraw.itest.js` requires regenerated `PARTS.d3dDevice`
+bytes and the workspace preload. It uses real Cellar memory32 and memory64, with
+both guest widths on memory64 and nonzero high words. It compares objects.js,
+structs.js and blit.js, including seeded creation, flip and pixel programs. It
+checks bytes around descriptors and every pixel allocation, nested locks, palette
+snapshots, partial DXT blocks, stale IDs, aliases, capacity and interrupted grants.
+Directed block cases check DXT1 with zero or one contributing texel, a flat DXT5
+colour whose endpoint fit is singular, and mirrored sampling into a single pixel.
+Keep the integer divisors positive in `endpoints`, `refine` and `sample`. A panic
+path can retain source locations in the wasm data section even for valid blits.
+The BGR24 cases use nine pixel bytes per row and distinct padding on each row.
+Blt and BltFast refuse a three-byte destination with DDERR_UNSUPPORTED, including
+an out-of-bounds source RECT. Both convert unkeyed BGR24 input to RGB565 and ARGB32.
+The gate compares complete rows and checks selected encoded colors independently.
+Ordinary creation rejects a negative pitch both as a signed JS value and through
+the packed generation 4 and 7 descriptors. SetSurfaceDesc also rejects it. For the
+opt-in extension the oracle reverses complete guarded rows before and after JS.
+Two mutations expected to fail are changing the inclusive upper bound in `keyed`
+to strict less-than and replacing `change(p, get(slot + 4) == 0)` in Unlock with
+`change(p, true)`. No build, test or mutation run here.
 
 `guest.itest.js` keeps x86 and x64 owners live in one real memory64 run. It compares
 the x86 D3D9 seam's creation, reset and swap-chain structures with high Cellar
@@ -1168,8 +1398,18 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
   The legacy object namespace is shared within one placement only. Final material
   release still needs a live legacy device to invoke op 23.
 
-- DirectDraw surface creation/lifetime as COM objects, palettes, blits and the other
-  section 3.5 methods. Wave 7 registers only the facts and storage needed by D3D.
+- DirectDraw COM creation, IID mapping, identity and vtables, aggregation plumbing,
+  callback enumeration, private data, guest routines and dispatch. No joining of
+  DirectDraw numbers, palette data, attachments or lifetime to the earlier D3D7
+  surface registrations. No guest heap grant provider, page faults, pinning, write
+  watch, freeing or return notifications. No decoding the guest DDBLTFX union,
+  RGNDATA, COM pointer outputs or legacy pointer-based Unlock by the guest seam.
+- DirectDraw window and focus management, cooperative level planning and arbitration,
+  registry and desktop mode tracking, HWND client clipping, DC and DIB creation,
+  gamma service, raster timing, presentation and frame pacing. No GPU format
+  discovery, render-target readback, accelerated fills, depth or pixel watchers,
+  texture upload, command records, wait scheduling or activation. No overlay
+  service, caps enumeration, device identification or reporting glue.
 - IDirect3D7 root 0..2 identity and shared DD references, 3 EnumDevices strings and
   callbacks, 4..5 guest creation/publication, 6 EnumZBufferFormats callbacks and
   7 actual GPU eviction. Device 0 QueryInterface, 4 EnumTextureFormats callbacks
