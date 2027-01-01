@@ -384,7 +384,7 @@ export function createKernelModule(){
             state.switcher = createSwitcher({ cpu, memory });
             const hostClock = createHostClock(()=>cpu.virtualNow());
             // A clock a test moves has no date to be held to but its own.
-            state.clock = createClock({ now: hostClock.now,
+            state.clock = createClock({ run: config?.run, now: hostClock.now,
                 date: config?.clock?.now ? null : hostClock.date, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
@@ -1837,6 +1837,7 @@ export function createKernelModule(){
                 current.handles?.dispose();
                 current.processes?.dispose();
                 current.scheduler?.dispose();
+                current.clock?.dispose();
             }
             current = null;
         },

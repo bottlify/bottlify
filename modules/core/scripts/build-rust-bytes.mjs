@@ -30,6 +30,8 @@ import { sourcesOfRoot } from '../../../tools/lib/wasm-atomics.mjs';
 const SRC = new URL('../src/', import.meta.url);
 /** The modules: the source and the bytes, from `src`, and what the two arrays are called. */
 export const PARTS = Object.freeze({
+    clock: { source: 'layers/kernel/internal/clock-rust/lib.rs',
+        target: 'layers/kernel/internal/clock.bytes.js', name: 'CLOCK' },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     inflate: { source: 'system/inflate-rust/lib.rs', target: 'system/inflate.bytes.js',

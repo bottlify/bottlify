@@ -14,6 +14,8 @@
 
 /** Milliseconds, as `readHost` last read them on this thread. */
 export const HOST_MS = new Float64Array(1);
+/** Its halves, to be put elsewhere with no number made of them. */
+export const HOST_HALVES = new Uint16Array(HOST_MS.buffer);
 
 /** Reads `performance.now()` into `HOST_MS`. */
 export const readHost = ()=>{
