@@ -9,7 +9,7 @@
 use crate::frame::Numbers;
 use crate::making::Can;
 use crate::objects::{Range, Target, View};
-use crate::said::{cannot, Said};
+use crate::said::{lacks, Said};
 use crate::staged::Staged;
 use crate::texels::Made;
 use crate::table::{self, *};
@@ -292,13 +292,15 @@ fn shape(request: &mut Request, bind: impl FnOnce(&mut Request) -> (u32, u32), c
         return Shape::bytes(width);
     }
     let volume = dimension == VOLUME;
-    let Some(kept) = kept(format, bind, can) else {
-        cannot(&format!("a texture of format {format}, which this GPU has no such texels of, bound \
+    let kept = kept(format, bind, can).unwrap_or_else(|| {
+        lacks(&format!("a texture of format {format}, which this GPU has no such texels of, bound \
             as {bind:#x}, dimension {dimension}; {width}x{height}x{depth}, levels {levels}, layers \
             {layers}"));
-    };
+        Kept { format: Format::Rgba8Unorm, twin: Format::None, bytes: 4, held: 4, edge: 1,
+            made: Made::AsTheyAre }
+    });
     if volume && kept.edge > 1 {
-        cannot(&format!("a volume of compressed blocks, DXGI format {format}; \
+        lacks(&format!("a volume of compressed blocks, DXGI format {format}; \
             {width}x{height}x{depth}, levels {levels}"));
     }
     let most = width.max(height).max(if volume { depth } else { 1 }).max(1);
@@ -374,8 +376,11 @@ pub fn seen(image: &Image, format: u32, can: &Can) -> (Format, Aspect) {
     }
     match kept(format, 0, can) {
         Some(Kept { format, .. }) if format == own || format == twin => (format, Aspect::All),
-        _ => cannot(&format!("a view as DXGI format {format} of a texture of {}; {}", image.shape,
-            image.sides())),
+        _ => {
+            lacks(&format!("a view as DXGI format {format} of a texture of {}; {}", image.shape,
+                image.sides()));
+            (own, Aspect::All)
+        }
     }
 }
 
@@ -529,19 +534,20 @@ pub fn copied(from: (&Shape, u32, Option<[u32; 6]>), to: (&Shape, u32, [u32; 3])
     let mapped = source.kept.format == Format::None || image.kept.format == Format::None;
     let alike = alike(source.kept.format, image.kept.format);
     let whole = area.is_none() && [x, y, z] == [0; 3];
-    let refused = |what: &str| -> ! {
-        cannot(&format!("a copy between {what}: from {source} to {image}; of {} subresource \
+    let refused = |what: &str| {
+        lacks(&format!("a copy between {what}: from {source} to {image}; of {} subresource \
             {subresource} {area:?} to {} subresource {into} at {x},{y},{z}", source.sides(),
-            image.sides()))
+            image.sides()));
+        None
     };
     if source.samples != image.samples || (source.samples > 1 && !(whole && alike)) {
-        refused("textures of other samples");
+        return refused("textures of other samples");
     }
     if (source.kept.depth() || image.kept.depth()) && !(whole && (alike || mapped)) {
-        refused("a depth texture and another, or a part of one");
+        return refused("a depth texture and another, or a part of one");
     }
     if source.kept.bytes != image.kept.bytes {
-        refused("texels of other sizes");
+        return refused("texels of other sizes");
     }
     let (level, layer) = (subresource % source.levels, subresource / source.levels);
     let (to_level, to_layer) = (into % image.levels, into / image.levels);

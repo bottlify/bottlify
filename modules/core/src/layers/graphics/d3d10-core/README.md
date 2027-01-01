@@ -113,6 +113,13 @@ references it takes (`../remote/replay.js`). `../remote/d3d10-played.itest.js`, 
 and `../seam/d3d10-ring.itest.js` hold all of that way to the JavaScript, and `node
 tools/gates/player-gate.mjs --only once-d3d11 --rust-as direct3d10` shows it in a browser.
 
+**What a program would stop at**, all of it in one run: `graphics.rust: 'direct3d10-census'`
+(`census.mjs`). The JavaScript draws as it did, and the core beside it is given the same calls on a
+GPU that does nothing. What it has not is left out and counted: a line in the journal as a kind is
+first met, and all of them in the report's `d3d10Lacks`, with how many times, in which frames and
+the numbers of the first. Frames are slower by it. It reads zeros for what the program maps, so
+what hangs on those bytes alone it does not see.
+
 ## The gate
 
 `drawing.itest.js` plays 300 programs made from a seed - objects of every kind, state in any order,

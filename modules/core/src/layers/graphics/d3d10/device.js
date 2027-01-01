@@ -178,7 +178,8 @@ const PREDICATE_QUERIES = new Set([
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
  * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  counts what a swap
  *     chain's present queues, and holds one past the bound
- * @property {(options: DeviceOptions, eleven: boolean) => any} [live]  what draws in the place of
+ * @property {(options: DeviceOptions, eleven: boolean, own: { renderer: () => any,
+ *     state: () => any }) => any} [live]  what draws in the place of
  *     the renderer and of the bindings kept here (`d3d10-core/live.mjs`), of the side that plays
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
@@ -816,10 +817,8 @@ function createDevice(options = {}){
     const textureOptions = { compressed: options.compressedTextures ?? false,
         formatsTier1: options.formatsTier1, rg11b10Renderable: options.rg11b10Renderable };
     const sharing = sharingOf(options);
-    // Drawn by a core that keeps what is bound itself (`d3d10-core/live.mjs`).
-    const live = options.live?.(options, options.api === 'd3d11') ?? null;
-    /** @type {ReturnType<typeof createRenderer>} */
-    const renderer = live ? live.renderer : createRenderer({
+    const d3d11 = options.api === 'd3d11';
+    const ownRenderer = ()=>createRenderer({
         backend: options.backend ?? null,
         shaders: options.shaders,
         sharing,
@@ -838,6 +837,13 @@ function createDevice(options = {}){
         frames: options.frames,
         side: options.side,
     });
+    // Direct3D 10's device keeps the rasterizer state it binds alive past the
+    // program's last reference, and nothing else (test_state_refcounting).
+    const ownState = ()=>createPipelineState({ diverge, keepsBound: d3d11, keepsRasterizer: true });
+    // Drawn by a core that keeps what is bound itself (`d3d10-core/live.mjs`).
+    const live = options.live?.(options, d3d11, { renderer: ownRenderer, state: ownState }) ?? null;
+    /** @type {ReturnType<typeof createRenderer>} */
+    const renderer = live ? live.renderer : ownRenderer();
     const statistics = createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
@@ -875,12 +881,8 @@ function createDevice(options = {}){
     const namesNoMemory = data=>!!data && data.some(entry=>!entry || !entry.pSysMem);
 
     /** Whether Direct3D 11 made the device, which decides what it answers to. */
-    const d3d11 = options.api === 'd3d11';
-    // Direct3D 10's device keeps the rasterizer state it binds alive past the
-    // program's last reference, and nothing else (test_state_refcounting).
     /** @type {ReturnType<typeof createPipelineState>} */
-    const state = live ? live.state
-        : createPipelineState({ diverge, keepsBound: d3d11, keepsRasterizer: true });
+    const state = live ? live.state : ownState();
     const featureLevel = options.featureLevel ?? D3D_FEATURE_LEVEL.LEVEL_10_0;
     /** The newest shader model the device takes, as 0xMm (`dxbc.js`). */
     const shaderModel = !d3d11 ? 0x40
@@ -2744,7 +2746,7 @@ function createDevice(options = {}){
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects, from, to){
-            return live ? live.commands(records, objects, from, to)
+            return live?.commands ? live.commands(records, objects, from, to)
                 : D3D10_COMMANDS.runCommands(this, records, objects, refusedNowhere, from, to);
         },
 

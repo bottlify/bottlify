@@ -34,11 +34,13 @@ export const PLAYED_APIS = Object.freeze({
     opengl: ()=>import('./plays-opengl.js'),
 });
 
-/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'opengl'} RustAsked
- *     `graphics.rust` */
+/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'direct3d10-census'
+ *     | 'opengl'} RustAsked  `graphics.rust` */
 
 /** Direct3D 10 and 11 drawn by their core whole, and not their shaders alone. */
 const WHOLE = 'd3d10-whole';
+/** What that core has not, counted beside the JavaScript. */
+const CENSUS = 'd3d10-census';
 
 /**
  * The same in Rust, for the APIs that have it: loaded in place of the part above, never beside it,
@@ -52,15 +54,17 @@ export const RUST_APIS = Object.freeze({
     d3d9: ()=>import('./plays-d3d9-rust.js'),
     d3d10: ()=>import('./plays-d3d10-rust.js'),
     [WHOLE]: ()=>import('./plays-d3d10-whole.js'),
+    [CENSUS]: ()=>import('./plays-d3d10-census.js'),
     opengl: ()=>import('./plays-opengl-rust.js'),
 });
 /** What each name asks for. @type {Readonly<Record<string, readonly string[]>>} */
 const ASKED = Object.freeze({ direct3d: ['d3d7', 'd3d8', 'd3d9'], direct3d9: ['d3d9'],
-    direct3d10: ['d3d10'], opengl: ['opengl'] });
+    direct3d10: ['d3d10'], 'direct3d10-census': ['d3d10'], opengl: ['opengl'] });
 
 /** Which of `RUST_APIS` plays an API a run asked for so.
  * @param {RustAsked | undefined} asked @param {string} api */
-export const rustPartOf = (asked, api)=>(api === 'd3d10' && asked === 'direct3d10' ? WHOLE : api);
+export const rustPartOf = (asked, api)=>(api !== 'd3d10' ? api : asked === 'direct3d10' ? WHOLE
+    : asked === 'direct3d10-census' ? CENSUS : api);
 
 /**
  * Whether a process draws an API in Rust, of either width of pointer: OpenGL's module takes a

@@ -27,7 +27,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { gpuReads, idle } from '../seam/frames-contract.itest.js';
 import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
-import { rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
+import { rustCensus, rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { constantPixelShader, guestMemory, random, WIDTHS } from './played-fixtures.js';
@@ -399,6 +399,9 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 4].map(
         byCore.drawn.forEach((/** @type {any} */ one, /** @type {number} */ at)=>
             assert.deepEqual(one, own.drawn[at], `${at}: what every draw the core made read`));
         assert.equal(byCore.drawn.length, own.drawn.length);
+        // What the core has not is counted beside the JavaScript, which draws as it did.
+        const counted = await run(seed, 140, true, bits, undefined, rustCensus);
+        assert.deepEqual(counted, own);
         assert.deepEqual(byCore.divergences, own.divergences);
     });
 }

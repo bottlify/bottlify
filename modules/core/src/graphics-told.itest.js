@@ -105,3 +105,43 @@ test('what the core of Direct3D 10 and 11 has not stops the program by name', { 
             await thread.terminate();
         }
     });
+
+test('what the core has not is counted in one run, drawn in JavaScript to its end',
+    { timeout: 120000 }, async()=>{
+        const gpu = createFakeDevice();
+        const { thread, openWorker } = graphicsThread({ frames: 'none' });
+        /** @type {string[]} */
+        const said = [];
+        try
+        {
+            const app = await createApp({ executable: eleven(32)(),
+                graphics: { rust: 'direct3d10-census' },
+                device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
+                    canvas: gpu.canvas, openWorker,
+                    adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
+            try
+            {
+                app.on('divergence', (/** @type {any} */ one)=>said.push(one.detail));
+                assert.equal(await app.run({ timeoutMs: 60000 }), 0);
+                const told = ()=>app.debug.tables().find((/** @type {any} */ one)=>
+                    one.name === 'graphics').metrics;
+                for (let look = 0; look < 500 && !told().d3d10Lacks; look++)
+                {
+                    await setTimeout(20);
+                }
+                assert.match(told().d3d10Lacks, new RegExp('^\\d{3,} calls asked of it; 50 times, '
+                    + 'frames 0 to 9, from [\\d.]+ s: a draw through a geometry shader$'));
+                assert.match(told().drawnBy, /^d3d10 in JavaScript, .*counted beside it: 1$/);
+                assert.deepEqual(said,
+                    ['the core has not, frame 0: a draw through a geometry shader']);
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        }
+        finally
+        {
+            await thread.terminate();
+        }
+    });

@@ -16,7 +16,7 @@ use crate::ir::Statement;
 use crate::link::Pass;
 use crate::objects::{translated, Blending, Object, Program, Target};
 use crate::pipeline::{self, describe, Asked, Blend, Depth, Made, Raster, Refused};
-use crate::said::{cannot, Said};
+use crate::said::{lacks, Said};
 use crate::shader::{dimension, returned, Options, Shader};
 use crate::table::{self, *};
 use alloc::collections::BTreeMap;
@@ -306,7 +306,8 @@ impl Pipelines {
             }
         };
         if !vs.uavs.is_empty() || !ps.uavs.is_empty() {
-            cannot("a shader that writes through views");
+            lacks("a shader that writes through views");
+            return Err("it writes through views".into());
         }
 
         let mut asked = ask(state, can);
