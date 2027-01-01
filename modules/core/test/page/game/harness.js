@@ -2604,6 +2604,7 @@ export function createHarness(canvas, how = {}){
             // The messages the worker posted back by type, and the calls this
             // thread waited on it for: with the batches, its messages both ways.
             receivedFromWorker: graphics.worker?.received ?? null,
+            readBackFromWorker: graphics.worker?.readBack ?? null,
             waitsOnWorker: graphics.worker?.waits ?? null,
             // Of those bytes, the guest memory copied in by what copied it, and
             // the calls whose records the batches hold, heaviest first.
