@@ -14577,7 +14577,7 @@ test('a list keeps the images of 1D arrays and volumes with their texels, and bl
         call('glCallList', 8);
         say('called again');
         await held('solid', solid);
-        const array = GL.TEXTURE_2D_ARRAY;
+        const array = TEX.TEXTURE_2D_ARRAY;
         const blocks = async(/** @type {string} */ what)=>{
             bytes.fill(0xcc, to, to + 32);
             await call('glGetCompressedTexImage', array, 0, to);
@@ -14585,11 +14585,12 @@ test('a list keeps the images of 1D arrays and volumes with their texels, and bl
             assert.equal(bytes[to + 9], 153, 'the part over the whole');
         };
         call('glBindTexture', array, 7);
+        call('glCompressedTexImage3D', array, 0, 0x8dbb, 4, 4, 2, 0, 16, 0);
         bytes.set(Array.from({ length: 24 }, (_, k)=>k * 9 & 255), from);
         call('glNewList', 9, GL.COMPILE);
-        call('glCompressedTexImage3D', array, 0, 0x83f0, 4, 4, 2, 0, 16, from);
-        call('glCompressedTexSubImage3D', array, 0, 0, 0, 1, 4, 4, 1, 0x83f0, 8, from + 16);
-        call('glCompressedTexImage3D', array, 0, 0x83f0, 4, 4, 2, 0, 15, from);
+        call('glCompressedTexImage3D', array, 0, 0x8dbb, 4, 4, 2, 0, 16, from);
+        call('glCompressedTexSubImage3D', array, 0, 0, 0, 1, 4, 4, 1, 0x8dbb, 8, from + 16);
+        call('glCompressedTexImage3D', array, 0, 0x8dbb, 4, 4, 2, 0, 15, from);
         call('glEndList');
         say('blocks kept');
         bytes.fill(0x55, from, from + 24);
