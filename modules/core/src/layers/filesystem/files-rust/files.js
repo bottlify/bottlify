@@ -181,9 +181,28 @@ export function openFileTree(run, { word, slots }){
         return kernel.tree(word, slots, local, ticket, op, arg, ms, msHigh, size, sizeHigh,
             a, ah, units, ready, b, bh, more, present, out, high, capacity, room);
     };
+    /** @type {(...words: number[]) => number} */
+    const io = (op, id, number, flags, offset, offsetHigh, ms, high, length,
+        a, ah, bytesA, ready, b, bh, pages, present, out, oh, capacity, room)=>
+    {
+        if (!live)
+        {
+            return numbers.BAD_LAYOUT;
+        }
+        if (!isWord(op) || !isWord(id) || !isWord(number) || !isWord(flags)
+            || !isWord(offset) || !isWord(offsetHigh) || !isWord(ms) || !isWord(high)
+            || !isWord(length) || !isSpan(a, ah, bytesA, ready)
+            || !isSpan(b, bh, pages, present) || !isSpan(out, oh, capacity, room))
+        {
+            return numbers.BAD_RANGE;
+        }
+        return kernel.io(word, slots, local, ticket, op, id, number, flags, offset, offsetHigh,
+            ms, high, length, a, ah, bytesA, ready, b, bh, pages, present,
+            out, oh, capacity, room);
+    };
     // cold: one object per worker attachment, reused for all tree calls until disposal.
     return {
-        numbers, local, bytes, call, handles: kernel.handle_capacity(slots),
+        numbers, local, bytes, call, io, handles: kernel.handle_capacity(slots),
         dispose(){
             if (live)
             {

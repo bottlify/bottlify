@@ -1,6 +1,6 @@
 # Files in Rust
 
-Paths, the shared tree, open files and contiguous resident transfers are off by default.
+Paths, the shared tree, open files, transfers and file-backed views are off by default.
 Only differential gates call them. Enabling the filesystem as a whole belongs to integration.
 
 ## Calling it
@@ -122,8 +122,9 @@ even if Cellar reuses both places and the volume issues the same ticket. Repeate
 disposal does nothing. Discard the volume descriptor when the owner releases it.
 
 The tree has a fixed slot budget including its root. `tree_bytes(slots)` gives the
-exact allocation. In this version it is 1080 bytes plus 580 per node and 1116 per
-handle row. Each node includes room for a 255-unit name. Slots return to a free
+exact allocation. Tree version 0x465403 uses 1100 bytes plus 580 per node and 2020 per
+handle row including its share of the page index. Each node includes room for a
+255-unit name. Slots return to a free
 list. A directory's children form a treap ordered by
 folded UTF-16. Paths are assembled from parent links. A file number is independent
 of a slot and survives a move. The root is 5, others start at 64 on first request and
@@ -220,6 +221,7 @@ Negated Win32 errors include `FILE_EXISTS` (-80) on create-new and `INVALID_HAND
 | Operation | Inputs and successful answer |
 | --- | --- |
 | `OPEN_FILE` | Return token. Write last error (0 or 183) then the granted mask. |
+| `OPEN_ASYNC` | Same arguments. Open in overlapped mode, optionally unbuffered. |
 | `IS_OPEN` | A is the path. Return 1 if any open still holds this name, otherwise 0. |
 | `GRANTED` | Return the mapped mask, including 0x1f01ff for all rights. |
 | `DUPLICATE` | Y holds desired access and options. Return the resulting token. |
@@ -227,7 +229,10 @@ Negated Win32 errors include `FILE_EXISTS` (-80) on create-new and `INVALID_HAND
 | `HANDLE_ID` | Return the tree's file number, assigning it as `FILE_ID` does. |
 | `POSITION`, `FILE_SIZE` | Output two words, low then high. |
 | `SEEK` | X is signed distance, Y origin. Output the new position in two words. |
+| `SEEK_LONG` | Sign-extend X low alone. X high must be zero. Same origin and output. |
+| `LEGACY_SEEK` | As above for _llseek. An invalid origin gives NEGATIVE_SEEK. |
 | `SET_END` | X is modified milliseconds. Cut or extend to the position. |
+| `FLUSH_FILE` | Validate the file handle. Ordinary file writes have no stream buffer. |
 | `LOCK_RANGE`, `LOCK_SHARED`, `UNLOCK_RANGE` | X is unsigned start, Y unsigned length. |
 | `MOVE_HELD` | A is the destination. Y is 1 to replace. The alias must have DELETE. |
 | `DELETE_PENDING` | Y is 1 to mark or 0 to clear pending deletion. Requires DELETE. |
@@ -243,6 +248,8 @@ and TRUNCATE_EXISTING. The last requires GENERIC_WRITE itself. Generic rights,
 MAXIMUM_ALLOWED and the implicit wait and attribute rights follow `kernel32/files.js`
 and `kernel32/access.js`. Supported flags are the settable attributes, the ignored
 directory bit, BACKUP_SEMANTICS and DELETE_ON_CLOSE.
+`OPEN_ASYNC` also accepts FILE_FLAG_OVERLAPPED (implicit) and FILE_FLAG_NO_BUFFERING.
+`OPEN_FILE` keeps its previous flag checks. Duplicates share the mode.
 
 ### Sharing and key limits
 
@@ -299,6 +306,131 @@ aliases start at EOF. Both operations advance the shared position by the count
 from the transfer start. A cut shortens the stored prefix. Extension reads as zeros
 and the next write beyond the prefix zeroes the gap before publishing the new size.
 
+## Page loans
+
+`openFileTree` exposes one more numeric entry, using the same volume, lock, work
+area, ticket and file tokens as `call`. The arguments after the operation are
+unsigned words. Split each address, file offset and timestamp low word first.
+
+```js
+const answer = tree.io(op, token, number, flags, offsetLo, offsetHi, msLo, msHi, length,
+    aLo, aHi, bytes, resident, bLo, bHi, pages, present, outLo, outHi, k.IO_WORDS, ready);
+```
+
+Use zero for unused fields. A is a contiguous guest byte span, B an aligned array
+of page descriptors, out an aligned six-word reply. The last two counts of each
+span are capacity and resident prefix, in bytes, descriptors and words respectively.
+`NEED_A`, `NEED_B` and `NEED_REPLY` request the missing suffix. A transfer uses
+the entire requested A length. A map needs residency only through the view's end.
+For I/O use the file number from `HANDLE_ID`, including for section operations.
+The number guards against stale loans across deletion and name reuse. The caller
+must pin the **current** file pages, even across a concurrent change of cursor.
+Loans expire on return. The keeper must retain changed bytes, including dirty pages,
+and ensure that another caller cannot present an older copy of the same number.
+
+One page is `PAGE_MASK + 1` bytes (4096). B has at most 4096 entries in strictly
+increasing file-offset order. Each occupies `LOAN_WORDS` words.
+
+| Words | Meaning |
+| --- | --- |
+| 0, 1 | Aligned page offset in the file. |
+| 2, 3 | Run byte address of that page's first byte. Zero for zero room. |
+| 4 | Capacity through the last byte lent, at most one page. |
+| 5 | Resident source bytes from the start of the page, at most capacity. |
+| 6 | 0 read, 1 mutable, 2 permanent disk-full on write, 3 read failure. |
+
+The tree, all attached workspaces, A, B, reply, page capacities and live views
+must be disjoint. Rust validates all loans, even unused ones. The caller excludes
+concurrent writes to descriptors and to bytes under examination and supplies
+exclusive destinations. The module retains no pointer into B. It keeps only page
+metadata and the live view addresses. No second cache or guest buffer is allocated.
+
+`NEED_PAGE` writes **only words 1 through 5** of the reply. They give the file number,
+page offset low/high, source prefix required, and mutable capacity required (zero
+for a read). Bring those bytes, provide the room, and issue the operation again.
+A retry checks the current cursor and identity again. A whole-page overwrite can
+ask for room alone. A partial write preserving a suffix needs the old page through
+that suffix. Reads need only the part through the last requested stored byte. Missing
+pages in holes read as zeros. Every required page and every new index row is checked
+before the first transfer, including for a read or a map that settles dirty views.
+The count, file, views, cursor and tree survive a miss byte for byte.
+
+To settle a marked view, Rust first checks for readable bytes. If any are
+missing, it asks for the stored prefix through the last byte to compare across
+eligible views, or through the end of the requested read if that is farther.
+Bytes in holes compare as zeros. Only a difference can require a mutable page,
+including any stored suffix to preserve. This can take two requests. Each retry
+compares the current view and loan bytes again. An unchanged range needs no
+write permission, index row or revision, even on a full disk. Its file metadata
+stays unchanged.
+
+| Operation | Inputs and successful answer |
+| --- | --- |
+| `PAGE_READ`, `PAGE_WRITE` | File token, A and B. Reply 0 is the count. Advance the shared cursor. |
+| `READ_AT`, `WRITE_AT` | As above at offset. Reply 1 is completion status. |
+| `LEGACY_READ`, `LEGACY_WRITE` | _lread and _lwrite counts. Write uses the cursor even for append. |
+| `PAGE_INFO` | Number and aligned offset. Reply 0 is valid bytes, 1 is dirty revision or zero. |
+| `PAGE_SAVED` | Same, flags is the nonzero revision saved. A stale acknowledgement returns BUSY. |
+| `SETTLE_VIEWS` | Number, offset and length in the file, B. Zero length means through EOF. |
+
+For transfers, maps and flushes pass the modification time to use if the operation
+writes. Explicit offsets advance a synchronous cursor and leave an overlapped cursor
+alone. Append-only WriteFile still starts at EOF. Unbuffered overlapped completion
+returns `IO_PENDING` **after** committing, with STATUS_END_OF_FILE for a nonempty
+read returning zero. Other completion statuses are zero. A null nonempty guest span
+gives NO_ACCESS on read or INVALID_USER_BUFFER on write. Ordinary Win32 failures
+clear the count, legacy failures leave it untouched. A short read succeeds.
+
+Each node has a contiguous prefix and a sorted index of changed pages shared across
+opens. Cutting drops whole pages and clips the surviving prefix, invalidating a
+pending save of that tail. Extending never revives discarded data. An acknowledged
+page wholly represented by the contiguous prefix releases its index row. Sparse
+pages can retain rows when clean. The index holds 16 rows per handle slot across the
+volume. Revision exhaustion at 0xffffffff and index exhaustion give `NO_ROOM`.
+The original contiguous calls use the page path while views, section holds or index
+rows exist. Their B is still a flat loan and must cover any page that needs settling.
+An original flat read has no timestamp argument and uses zero for a mapped write-back.
+
+## File mappings
+
+These are ordinary unnamed data sections of numbered files. Token types are separate
+as in the kernel table. Allow one section and one view per handle slot independently.
+The caller supplies the reserved view address in A, on a 64 KiB granule, and pins
+it until unmap succeeds, even if the opening attachment goes away. The volume refuses
+disposal while any section or view remains. Joining checks retained addresses under
+the volume lock and can encounter contention.
+
+| Operation | Inputs and successful answer |
+| --- | --- |
+| `CREATE_MAPPING` | File token, flags = protection, offset = maximum size (zero uses EOF). Return section token. Reply 0..3 = size low/high, grant, attributes. |
+| `CLOSE_MAPPING` | Section token. Drop this hold independently of its views. |
+| `MAP_VIEW` | Section token, flags = FILE_MAP access, aligned offset, length (zero for remainder), A and B. Reply 0..3 = address low/high, length, protection. |
+| `VIEW_INFO` | Number zero, offset = interior address. Reply = file number, length, file offset low/high, original protection, page marked (0 or 1). |
+| `DIRTY_VIEW` | Offset = address, length = bytes written. Mark every touched page. Zero length touches nothing. |
+| `FLUSH_VIEW` | Offset = interior address, length = bytes, B. Clip to view end, zero through end. |
+| `UNMAP_VIEW` | Offset = exact base, B. Settle the whole view before releasing it. |
+
+View calls take token zero after the map. A zero-sized file mapped without a maximum
+returns -1006 (ERROR_FILE_INVALID). This is why `io` has its own `NEED_REPLY` code.
+The data section size limit is 16 TiB less 64 KiB. Read-write sections grow the
+file immediately. A write-copy section can extend past EOF without growing the file.
+Mapped files may grow but cannot shrink or be overwritten by a truncating open.
+Deletion, disposition and replacement see the holds. A writable section or any view
+of it requires future opens with data access to share writing. A read-only section
+adds no sharing requirement. A view keeps its own hold after both handles close.
+The pending-name walk runs on final handle closes as in files.js. If the last hold
+is a view, unmap leaves the name pending until the next such close.
+
+Report guest writes through `DIRTY_VIEW` before the next operation. A write-copy
+page becomes private at its first write. Handle writes update overlapping views
+except private pages. Reads and new views settle the intersecting written pages in
+map order. Flush compares the marked bytes and propagates only differing runs so a
+second writer's unrelated edits survive. A flush cutting a page leaves it marked
+until the full page or whole view is settled, even if the flushed bytes agree.
+A disk-full refusal keeps the view and all dirty bits for retry. A view flush
+writes to the file in the run. Saving those page revisions to persistent storage
+is separate.
+
 ## Gate
 
 Use rustc 1.100.1 and the existing `files` part in `scripts/build-rust-bytes.mjs`.
@@ -345,6 +477,21 @@ deleted names through the last alias close, name reuse, pending deletion, unwrit
 aliases, failed truncation, exhaustion and malformed spans. A Rust capacity case
 checks sharing, locks and unlink at 260 and 261 units on both widths.
 
+`paging.itest.js` is the separate page and mapping gate. It needs the workspace
+preload, memory64, and the real Cellar keeper fixture used by the production page
+file. Run it alone under the same scheduling reservation. It uses the actual
+filesystem module, volume, file handlers, mapping handlers and view agreement.
+The guest fixture supplies address reservations, completion observations and write
+watch pages. Two seeded runs per width repeat directly and with interruptions.
+The gate compares answers, sizes, cursors, page bytes, all view bytes and final
+tree and loan memory. The seven-byte fixture denies writes in the production
+mapping path and checks a partial flush, failed unmap, reversion and overlapping
+writers of different lengths. A separate case fills the page index before an
+unchanged flush and unmap. Other cases include partial residency and late misses,
+disk full, copy-on-write, delayed deletion, stale tokens and saves, view lifetime
+across reattachment, sparse windows above 4 GiB on both widths, and a guest
+buffer crossing 4 GiB on memory64.
+
 ## НЕ НАПИСАНО
 
 * Activation, run reporting and guest ABI adapters, including ANSI and OEM conversion,
@@ -357,8 +504,8 @@ checks sharing, locks and unlink at 260 and 261 units on both widths.
 * Dynamic capacity, saved number restoration, crash recovery, directory change watches,
   current-directory restrictions, native directory query cursors and guest find
   structures. Listings currently require room for the whole result.
-* Kernel HANDLE publication, cross-process inheritance, process teardown, section
-  holds and mapped-file checks, native opens, extended disposition/rename flags,
+* Kernel HANDLE publication, cross-process inheritance, process teardown, native
+  opens, extended disposition/rename flags,
   POSIX deletion, devices, reparse resolution and sharing across separate trees
   or with JS opens. Pending deletion uses the node.
   Moving or explicitly unlinking a pending name returns `UNSUPPORTED`, as do lock
@@ -366,8 +513,22 @@ checks sharing, locks and unlink at 260 and 261 units on both widths.
   outside the differential contract. Positioning uses exact 64-bit integers.
   JS loses precision beyond its safe integer range. A positive seek overflowing u64
   returns `UNSUPPORTED`.
-* Cellar keeper lookup, publication, eviction and cache-miss driving, scattered
-  pages, overlapped I/O, completion and waits. Resident transfers require a pinned
-  contiguous prefix and byte counts up to 0x7fffffff. The guest ABI adapter still
-  owns optional output pointers, access faults and last-error publication.
-* Mappings, ISO, profiles, calendar conversion and persistence.
+* Cellar keeper lookup, pinning and publication, eviction, cache-miss driving,
+  grouping 4 KiB loans into the page file's 1 MiB pieces, persistence of size
+  changes and dirty data. The revision is a save acknowledgement guard. It does
+  not pin a body or certify the provenance of a loan. Flat-only writes remain
+  synchronous loans without revision tracking. Guest spans are contiguous and
+  limited to 0x7fffffff bytes. Guest scatter/gather, native I/O status blocks,
+  ReadFileEx and WriteFileEx routines, OVERLAPPED decoding, ports, events, waits,
+  pipes and consoles remain outside this entry. The guest adapter still owns
+  optional pointers, guard and access faults, ambiguous DWORD returns, last
+  error, and invalidating guest code after a write.
+* Named and anonymous sections, SEC_IMAGE, native section calls, duplicated
+  section handles and reduced grants, placeholder replacement, virtual address
+  allocation, protection changes, write-watch wiring, lazy frame mapping, turn
+  scheduling and cross-process teardown. The view path copies into a pinned span
+  of at most 16 MiB. It settles by 4 KiB page instead of grouping comparisons in
+  64 KiB pieces. JS write-back is incremental. Here a later shortage commits
+  no earlier pages. The integrating caller must report any error returned by
+  implicit settlement. Unrelated trees have independent address spaces.
+* ISO, profiles, calendar conversion and persistence.
