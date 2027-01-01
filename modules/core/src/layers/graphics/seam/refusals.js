@@ -13,6 +13,7 @@
  */
 
 import { wholeAddress } from '../../../system/address.js';
+import { LateAnswer } from '../../../system/late-answer.js';
 
 /** The failures a device method answers with, by name. */
 const HRESULT_NAMES = new Map([
@@ -62,6 +63,16 @@ export function loudRefusals(api, divergence){
     // Apart: the closure here would cost every call of the device's a scope.
     /** @param {string} name @param {Promise<any>} answer @param {number[]} [args] */
     const sayLater = (name, answer, args)=>answer.then(hr=>say(name, hr, args));
-    return (name, answer, args)=>(answer instanceof Promise ? sayLater(name, answer, args)
-        : say(name, answer, args));
+    return (name, answer, args)=>{
+        if (!(answer instanceof Promise))
+        {
+            return say(name, answer, args);
+        }
+        if (answer instanceof LateAnswer)
+        {
+            say(name, answer.value, args);
+            return answer;
+        }
+        return sayLater(name, answer, args);
+    };
 }

@@ -1537,6 +1537,18 @@ a turn, executors 2: 10 threads 2.58 us, 100 threads 2.84 us, 1000 threads 2.66 
 
 From `node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24`. Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.
 
+### What does mixing a block of sound cost the audio thread, by the voices playing, in Rust and in the JavaScript it replaced?
+
+[`bench/sound-mix.mjs`](bench/sound-mix.mjs): `node tools/bench/sound-mix.mjs [--runs 9] [--blocks 1000]`
+
+```
+  1 voices, 22050 Hz, 1 ch:  Rust 1.3 (1.2-1.9), first 738;  JavaScript 5.1 (5.0-5.7), first 863
+ 30 voices, 22050 Hz, 1 ch:  Rust 30.1 (29.6-30.4), first 43;  JavaScript 98.0 (97.3-100.7), first 157
+ 60 voices, 44100 Hz, 2 ch:  Rust 65.1 (65.0-65.5), first 79;  JavaScript 221.2 (219.4-226.2), first 286
+```
+
+From `node tools/bench/sound-mix.mjs, Node 22.24.0, a 4-core VM at 2.1 GHz with no other work, 2027-01-01`. Microseconds a block of 128 frames: the median, the least and the most of nine runs, and the first block of a device just made, which has its code compiled in it. A block lasts 2667 us at 48 kHz, and the browser's own share comes out of that too: a click is heard where the first or the most comes near it.
+
 ### What does the road to the guest's memory cost a program that lives in its heap: at a constant, where the bottle's memory is one run, or by the frame table?
 
 [`bench/memory-road.mjs`](bench/memory-road.mjs): `node tools/bench/memory-road.mjs [--memory 512,1024] [--heap 200] [--stretch 32] [--repeats 16] [--passes 6] [--rounds 6] [--walk scattered,ordered] [--page]`
@@ -2183,6 +2195,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`generators/bc-corpus.mjs`](generators/bc-corpus.mjs) - Rewrite the BC6H/BC7 decoder corpus (`node tools/generators/bc-corpus.mjs`)
 - [`generators/tess-corpus.mjs`](generators/tess-corpus.mjs) - Rewrite the tessellator's corpus from Microsoft's reference tessellator (`node tools/generators/tess-corpus.mjs`)
 - [`generators/gl-registry.mjs`](generators/gl-registry.mjs) - Rewrite OpenGL's command sizes from Khronos' gl.xml (`node tools/generators/gl-registry.mjs`)
+- [`generators/glsl-corpus.mjs`](generators/glsl-corpus.mjs) - Write down every shader the OpenGL tests compile, for the gate of the shading language in Rust (`node tools/generators/glsl-corpus.mjs`)
 - [`generators/glsl-functions.mjs`](generators/glsl-functions.mjs) - Rewrite GLSL's built-in functions from the GLSL specification (`node tools/generators/glsl-functions.mjs`)
 - [`generators/steam-interfaces.mjs`](generators/steam-interfaces.mjs) - Rewrite the Steamworks interfaces' vtables from the SDK headers (`node tools/generators/steam-interfaces.mjs`)
 - [`generators/windows-libraries.mjs`](generators/windows-libraries.mjs) - Rewrite the loader's list of the libraries Windows itself carries, from Wine's configure.ac (`node tools/generators/windows-libraries.mjs <configure.ac>`)

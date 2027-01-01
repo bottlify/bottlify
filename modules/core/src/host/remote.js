@@ -219,6 +219,12 @@ export async function createRemoteApp(wiring){
     let frame = { width: canvas?.width ?? 0, height: canvas?.height ?? 0 };
     let frames = 0;
     let gone = false;
+    /** @type {() => void} */
+    let over = ()=>{};
+    /** Settles once the app is disposed of, or its engine failed. @type {Promise<void>} */
+    const disposed = new Promise(resolve=>{
+        over = resolve;
+    });
     /** Why the worker went, told to every request after it, not only those waiting then. */
     let goneWhy = /** @type {Error & { reason?: string }} */ (new Error(''));
     /** What is asked once it went, refused with why. @param {string} what */
@@ -561,6 +567,7 @@ export async function createRemoteApp(wiring){
             beforeLink.length = 0;
             handlers.clear();
             sinks.clear();
+            over();
         }
     };
     worker.onmessage = receive;
@@ -634,6 +641,7 @@ export async function createRemoteApp(wiring){
     let left = null;
 
     return {
+        disposed,
         /**
          * Runs the program to completion. Resolves with its exit code once
          * this side's last relay to the keeper is done, so the keeper holds
@@ -1014,15 +1022,16 @@ export async function createRemoteApp(wiring){
             return left.systemLibraries ?? [];
         },
 
+        /** @returns {Promise<boolean>}  whether its worker has nothing of the canvas to keep */
         async dispose(){
             if (gone)
             {
-                return;
+                return false;
             }
             try
             {
                 stopInput();
-                await request('dispose');
+                return await request('dispose');
             }
             finally
             {

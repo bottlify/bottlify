@@ -451,7 +451,7 @@ impl Entries {
         true
     }
 
-    unsafe fn entry_of(&mut self, eip: u32, top: u32) -> i32 {
+    pub unsafe fn entry_of(&mut self, eip: u32, top: u32) -> i32 {
         if self.last != NONE && eip == self.last_eip && top == self.last_top {
             return self.last;
         }
@@ -463,6 +463,27 @@ impl Entries {
                 self.last
             }
         }
+    }
+
+    /// Whether the address has an entry at a top it was not asked for at, or is a block some region
+    /// holds and cannot enter.
+    pub unsafe fn elsewhere(&self, eip: u32) -> bool {
+        self.specialised.has(eip) || self.blocked.has(eip)
+    }
+
+    /// Where an entry's region is in the function table, all ones for nowhere.
+    #[cfg(target_arch = "wasm32")]
+    pub unsafe fn table_of(&self, index: i32) -> u32 {
+        self.get(index as u32 & ROW_OF, TABLE)
+    }
+
+    /// Of an entry that lives, its label and its region's place in the function table, entered
+    /// once more.
+    #[cfg(target_arch = "wasm32")]
+    pub unsafe fn enter(&mut self, index: i32) -> (u32, u32) {
+        let row = index as u32 & ROW_OF;
+        *self.word(row, HEAT) += 1;
+        (self.get(row, MARKS) & 0xffff, self.get(row, TABLE))
     }
 }
 
@@ -541,7 +562,7 @@ pub unsafe extern "C" fn entryOf(e: *mut Entries, eip: u32, top: u32) -> i32 {
 /// holds and cannot enter.
 #[no_mangle]
 pub unsafe extern "C" fn entryElsewhere(e: *const Entries, eip: u32) -> u32 {
-    ((*e).specialised.has(eip) || (*e).blocked.has(eip)) as u32
+    (*e).elsewhere(eip) as u32
 }
 
 /// An entry the address has, whatever top it is for.

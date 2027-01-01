@@ -20,7 +20,8 @@
  * where the shaders of Direct3D 10 and 11 are then in Rust too.
  *
  * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
- * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them.
+ * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them: the
+ * programs are played all the same, and judged by all but their pictures.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -45,8 +46,10 @@ const FLAGS = [SOFTWARE, [...SOFTWARE, '--disable-vulkan-surface']];
 /** The way compared with, and the player's. */
 const WAYS = /** @type {const} */ (['pixels', 'canvas']);
 
-/** The engine's worker, which plays one program after another. */
+/** The engine's worker: each program's own, but where it shows the frames itself. */
 const ENGINE = 'engine.worker.js';
+/** The page among its workers. */
+const PAGE = 'the page';
 
 /** What a program's pictures are of, by `picturesOf`: as it stands, and the next program's. */
 const MOMENTS = ['', ' in the next program'];
@@ -59,8 +62,8 @@ const HIDDEN_FOR = 1500;
 const pause = ms=>new Promise(done=>setTimeout(done, ms));
 
 /**
- * Run in a worker before its first line: what it asks of the browser's GPU is counted, and each
- * device made or destroyed is told to the page that stays (`DEVICES`).
+ * Run in a worker before its first line: what it asks of the browser's GPU, and each device made
+ * or destroyed, is told to the page that stays (`DEVICES`), which an ended worker is not there to.
  */
 const COUNTS = `(()=>{
     const gpu = navigator.gpu;
@@ -69,17 +72,21 @@ const COUNTS = `(()=>{
     {
         return;
     }
-    const asked = globalThis.__gpuAsked = { adapters: 0, devices: 0 };
+    // Each at its first use: this runs while the worker waits for the debugger, before its first
+    // line, and Chrome 159's tab dies of either there.
+    const by = ()=>location.pathname.split('/').at(-1);
+    let channel = null;
+    const told = { postMessage: what=>
+        (channel ??= new BroadcastChannel('gpu-devices')).postMessage(what) };
     gpu.requestAdapter = async function(...args){
-        asked.adapters++;
+        told.postMessage({ by: by(), asked: 'adapters' });
         const adapter = await askAdapter.apply(gpu, args);
         const askDevice = adapter?.requestDevice;
         if (adapter)
         {
             adapter.requestDevice = function(...how){
-                asked.devices++;
+                told.postMessage({ by: by(), asked: 'devices' });
                 return askDevice.apply(adapter, how).then(device=>{
-                    const told = new BroadcastChannel('gpu-devices');
                     const id = Math.random();
                     const { destroy } = device;
                     told.postMessage({ id, made: true });
@@ -95,10 +102,16 @@ const COUNTS = `(()=>{
     };
 })()`;
 
-/** In the page that stays: the devices made by the others and not destroyed. */
+/** In the page that stays: the devices made by the others and not destroyed, and what was asked
+ * by each worker's file. */
 const DEVICES = `new BroadcastChannel('gpu-devices').onmessage = ({ data })=>{
-    globalThis.__gpuDevices ??= { made: 0, left: new Set() };
-    const { left } = globalThis.__gpuDevices;
+    globalThis.__gpuDevices ??= { made: 0, left: new Set(), asked: {} };
+    const { left, asked } = globalThis.__gpuDevices;
+    if (data.asked)
+    {
+        (asked[data.by] ??= { adapters: 0, devices: 0 })[data.asked]++;
+        return;
+    }
     data.made ? (globalThis.__gpuDevices.made++, left.add(data.id)) : left.delete(data.id);
 }; true`;
 
@@ -137,11 +150,11 @@ export async function packBottle(folder, name, program){
  * page hidden and shown twice: with no frame meanwhile, and for the frame.
  *
  * @param {CdpEndpoint} cdp @param {string} url @param {boolean} ends @param {number} seconds
- * @param {boolean} kept  its graphics worker lives on past the run as the engine's does, and is
- *     to hold none of it
- * @param {boolean} later
+ * @param {boolean} kept  its graphics worker lives on past the run, and is to hold none of it: the
+ *     engine's thread ends with it
+ * @param {boolean} later @param {boolean} falls
  */
-async function picturesOf(cdp, url, ends, seconds, kept, later){
+async function picturesOf(cdp, url, ends, seconds, kept, later, falls){
     const { targetId, sessionId } = await openPage(cdp, url);
     let crashed = false;
     const off = cdp.on('Inspector.targetCrashed', (_params, from)=>{
@@ -151,7 +164,7 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
     // The page's workers, and theirs: each on a session of its own.
     const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
     /** The workers' sessions, by their files' names. @type {Record<string, string>} */
-    const workers = {};
+    const workers = { [PAGE]: sessionId };
     const offWorkers = cdp.on('Target.attachedToTarget', ({ sessionId: worker, targetInfo })=>{
         const file = targetInfo.url.split('/').at(-1);
         // Each in turn, and the worker's first line after them all.
@@ -166,16 +179,12 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
             workers[file] = worker;
         }
     });
-    /** What that worker asked of the browser's GPU. @param {string} file */
-    const askedOf = async file=>{
-        const { result } = await cdp.send('Runtime.evaluate', { returnByValue: true,
-            expression: 'globalThis.__gpuAsked' }, workers[file]);
-        if (typeof result.value?.devices !== 'number')
+    const offEnded = cdp.on('Target.detachedFromTarget', ({ sessionId: worker })=>{
+        for (const file of Object.keys(workers).filter(one=>workers[one] === worker))
         {
-            throw new Error(`what ${file} asked of the GPU was not counted`);
+            delete workers[file];
         }
-        return result.value;
-    };
+    });
     await cdp.send('Target.setAutoAttach', auto, sessionId);
     /**
      * The memories a worker still reaches, garbage collected before: once a run ended all of them,
@@ -267,9 +276,13 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
     try
     {
         await until('the page', ()=>ask('document.getElementById(\'start\')?.hidden === false'));
+        /** The engine's session of the program played last. */
+        let playedBy = '';
         const play = async()=>{
+            playedBy = '';
             await ask('document.getElementById(\'start\').click()');
             await until('the last frame', async()=>{
+                playedBy ||= workers[ENGINE];
                 const status = await ask(STATUS);
                 if (/^failed/.test(status) || !ends && /^exited/.test(status))
                 {
@@ -281,12 +294,15 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
         };
         const pictures = [];
         // Another program in the same canvas, which was given away for good.
-        for (let programs = ends ? 2 : 1; programs > 0; programs--)
+        for (let programs = ends || falls ? 2 : 1; programs > 0; programs--)
         {
             pictures.push(await play());
             // It says it exited before its app is disposed of, and the worker out of the run.
             const runs = ends ? 0 : 1;
-            for (const file of [ENGINE, ...kept ? ['graphics.worker.js'] : []])
+            kept && ends && await until('the end of its engine\'s thread', async()=>
+                playedBy !== workers[ENGINE]);
+            for (const file of [ENGINE, ...ends ? [PAGE] : [],
+                ...kept ? ['graphics.worker.js'] : []])
             {
                 let held = -1;
                 await until(`${file} with the memory of ${runs} runs`, async()=>{
@@ -295,6 +311,16 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
                 }).catch(async e=>{
                     throw new Error(`${e.message}, it holds ${held}${await holders(file)}`);
                 });
+            }
+            if (falls && programs > 1)
+            {
+                // The canvas is with the page's graphics worker and outlives the engine; one that
+                // shows the frames itself would take it along, and is let end.
+                kept && await cdp.send('Runtime.evaluate', { expression:
+                    'setTimeout(()=>{ throw new Error(\'broken on purpose\'); }, 0)' },
+                workers[ENGINE]);
+                kept && await until('the failure told', async()=>/^failed/.test(await ask(STATUS)));
+                await ask('window.bottlify.dispose().then(()=>true)');
             }
         }
         const presentedNow = async()=>(await ask('window.bottlify.presented()')).count;
@@ -339,13 +365,13 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
         const { count, notRecorded } = ends
             ? { count: 'its frames', notRecorded: kept || undefined }
             : await ask('window.bottlify.presented()');
-        return { pictures, count, inWorker: notRecorded !== undefined,
-            engineAsked: await askedOf(ENGINE) };
+        return { pictures, count, inWorker: notRecorded !== undefined };
     }
     finally
     {
         off();
         offWorkers();
+        offEnded();
         await cdp.send('Target.closeTarget', { targetId }).catch(()=>{});
     }
 }
@@ -468,6 +494,18 @@ async function browserThatShows(headed, page){
 }
 
 /**
+ * A browser on the software adapter whose screenshots lack the canvas.
+ *
+ * @param {boolean} headed @param {string} page  any of the server's
+ */
+async function browserWithout(headed, page){
+    const browser = await launchWithGpu({ headed, extraFlags: SOFTWARE.slice(0, 1) });
+    const cdp = new CdpEndpoint(browser.browserWs);
+    await cdp.open();
+    return { browser, cdp, sessionId: (await openPage(cdp, page)).sessionId };
+}
+
+/**
  * The player runs the build and not the sources: one older than a source of the product's would
  * be judged in the place of what is in the tree.
  */
@@ -524,15 +562,13 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
         server = await servePlayer({ bundles: join(folder, 'bundles') });
         const base = `http://127.0.0.1:${server.port}/`;
         shows = await browserThatShows(headed, base);
-        if (!shows)
-        {
-            return { available: false, said, failed };
-        }
+        const pictured = shows !== null;
+        shows ??= await browserWithout(headed, base);
         const { cdp, sessionId } = shows;
         await evaluate(cdp, sessionId, DEVICES);
         for (const name of names)
         {
-            const { samples, ends = false, ownDevice = false, concurrency = 1,
+            const { samples, ends = false, falls = false, ownDevice = false, concurrency = 1,
                 executors = 1, later = null }
                 = STILL[name];
             try
@@ -541,17 +577,25 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
                 const shown = [];
                 /** @type {string[]} */
                 const gone = [];
+                /** What each way's engines asked of the GPU. @type {{ adapters: number,
+                 *     devices: number }[]} */
+                const asked = [];
                 for (const way of WAYS)
                 {
                     shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`
                         + `&concurrency=${concurrency}&cores=${executors}`
                         + (way === 'canvas' ? `&rust=${rust ? '1' : 'direct3d'}` : '')
                         + (bitmap && way === 'canvas' ? '&shown=bitmap' : ''),
-                    ends, seconds, way === 'canvas', later !== null).catch(e=>{
+                    ends, seconds, way === 'canvas', later !== null, falls).catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
                     }));
                     const left = await devicesLeft(cdp, sessionId);
                     left && gone.push(`${way}: ${left}`);
+                    asked.push(await evaluate(cdp, sessionId, `(()=>{
+                        const all = globalThis.__gpuDevices?.asked ?? {};
+                        const its = all['${ENGINE}'] ?? { adapters: 0, devices: 0 };
+                        delete all['${ENGINE}'];
+                        return its; })()`));
                 }
                 const faults = shown.flatMap(({ inWorker }, i)=>(
                     inWorker === (WAYS[i] === 'canvas') ? []
@@ -559,16 +603,21 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
                 faults.push(...gone);
                 // The worker's draws and shows: the engine has one only for a program that draws
                 // on its thread, and where the frames come back to it.
-                for (const [i, { engineAsked: { adapters, devices } }] of shown.entries())
+                for (const [i, { adapters, devices }] of asked.entries())
                 {
-                    const wanted = WAYS[i] === 'canvas' && !ownDevice ? 0 : ends ? 2 : 1;
+                    const wanted = WAYS[i] === 'canvas' && !ownDevice ? 0 : ends || falls ? 2 : 1;
                     faults.push(...adapters === wanted && devices === wanted ? []
                         : [`${WAYS[i]}: the engine asked for ${adapters} adapters and ${devices}`
                             + ` devices, not ${wanted}`]);
                 }
-                for (const [at, when] of (later ? HIDDEN_MOMENTS : MOMENTS.slice(0, ends ? 2 : 1))
+                for (const [at, when] of (later ? HIDDEN_MOMENTS : MOMENTS.slice(0, ends || falls
+                    ? 2 : 1))
                     .entries())
                 {
+                    if (!pictured)
+                    {
+                        break;
+                    }
                     const { sizes, differing, first, wrong } = await compare(cdp, sessionId,
                         shown.map(({ pictures })=>pictures[at]),
                         later && at === 2 ? later : samples);
@@ -594,7 +643,7 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
                 failed.push(`${name}: ${e instanceof Error ? e.message : e}`);
             }
         }
-        return { available: true, said, failed };
+        return { available: pictured, said, failed };
     }
     finally
     {
@@ -615,7 +664,7 @@ if (isMain(import.meta.url))
         seconds: number(argv, '--seconds', 40), headed: argv.includes('--headed'),
         rust: argv.includes('--rust'), bitmap: argv.includes('--bitmap') });
     said.forEach(line=>console.log(line));
-    if (!available)
+    if (!available && failed.length === 0)
     {
         console.error('not measured: no WebGPU canvas of this browser is in its screenshots');
         process.exit(3);

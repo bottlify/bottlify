@@ -9,6 +9,7 @@ import {
     answerHigh, argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
+import { LateAnswer } from '../../../system/late-answer.js';
 import { isDriven } from './drive.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { KeptList } from '../../../system/kept-list.js';
@@ -1764,7 +1765,8 @@ class Dispatcher {
             {
                 kinds[at] = WAITING;
                 late = true;
-                if (this.guestFault !== null && !entry.hook)
+                // A late answer is refused by nobody but who takes a step ahead of it.
+                if (this.guestFault !== null && !entry.hook && !(result instanceof LateAnswer))
                 {
                     result = /** @type {Promise<number>} */ (result)
                         .catch(entry.raisesLate ??= this.lateRaise(entry.name));
