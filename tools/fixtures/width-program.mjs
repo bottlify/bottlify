@@ -31,7 +31,7 @@ export const random = seed=>{
     };
 };
 
-/** What a place is given as, a data entry or eight bytes of the main routine's own frame. */
+/** What a place is given as, a data entry or sixteen bytes of the main routine's own frame. */
 export const at = (/** @type {Place} */ place)=>({ address: place });
 /** What a data entry holds. */
 export const held = (/** @type {string} */ name)=>({ of: name });
@@ -156,13 +156,13 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                         put(0xff, 0x10);
                     },
                 };
-                // The home space, room for twelve arguments and the frame's eight bytes, RSP a
+                // The home space, room for twelve arguments and the frame's sixteen bytes, RSP a
                 // multiple of 16 at a call.
-                put(...long ? [0x48, 0x83, 0xec, 0x68] : []);
+                put(...long ? [0x48, 0x83, 0xec, 0x78] : []);
                 if (keepsFrame)
                 {
-                    // sub esp, 8; mov ebp, esp / lea rbp, [rsp+96]; xor edi, edi
-                    put(...long ? [0x48, 0x8d, 0x6c, 0x24, 0x60] : [0x83, 0xec, 0x08, 0x89, 0xe5],
+                    // sub esp, 16; mov ebp, esp / lea rbp, [rsp+96]; xor edi, edi
+                    put(...long ? [0x48, 0x8d, 0x6c, 0x24, 0x60] : [0x83, 0xec, 0x10, 0x89, 0xe5],
                         0x31, 0xff);
                 }
                 body(w);
@@ -180,10 +180,10 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
             });
             names.forEach((name, index)=>{
                 const from = ROUTINES_AT + index * ROUTINE;
-                // add rsp, 104; mov eax, the answer; ret, a stdcall one's arguments popped
+                // add rsp, 120; mov eax, the answer; ret, a stdcall one's arguments popped
                 const { args, answers = 0, body } = routines[name];
                 const bytes = [...written(body, ROUTINE - 8),
-                    ...long ? [0x48, 0x83, 0xc4, 0x68] : [], 0xb8, ...u32(answers),
+                    ...long ? [0x48, 0x83, 0xc4, 0x78] : [], 0xb8, ...u32(answers),
                     ...long ? [0xc3] : [0xc2, args * 4, 0x00]];
                 bytes.forEach((byte, i)=>{
                     image[from + i] = byte;

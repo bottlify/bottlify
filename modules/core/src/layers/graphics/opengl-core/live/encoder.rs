@@ -575,15 +575,7 @@ pub unsafe extern "C" fn image(
     let depth = !compressed && texture::depth_format(fmt);
     let given = kind != 4 && (d[if kind == 1 { 7 } else { 8 }] != 0 || s[buffer::pixels::UNPACK] != 0);
     if depth {
-        if !matches!(d[6], 0x1902 | 0x84f9) { return fail(s, 0x502); }
-        let types = if d[6] == 0x84f9 {
-            matches!(d[7], 0x84fa | 0x8dad)
-        } else {
-            matches!(d[7], 0x1400..=0x1406 | 0x140b)
-        };
-        if !types || (d[6] == 0x84f9) != matches!(fmt, 0x84f9 | 0x88f0 | 0x8cad) {
-            return fail(s, if types { 0x502 } else { 0x500 });
-        }
+        if let Err(code) = texture::depth_transfer(fmt, d[6], d[7]) { return fail(s, code); }
         // A list keeps an image as colours.
         let listed = kind <= 3 && lists::playing(s);
         if line || kind == 6 || (given && listed) { return fail(s, 0x502); }
@@ -1130,6 +1122,16 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
         }
     }
     true
+}
+
+/// Has the device keep an image so that a shader may store into it, where it does not yet: then
+/// what was bound of it is another's.
+pub(super) unsafe fn store_into(s: &mut State, key: u32, level: u32) {
+    if emit(99, core::ptr::null(), key, level) != 0 {
+        framebuffer::invalidate(s);
+        s[GROUPS..texture::NAMES].fill(0);
+        emit(15, s.as_ptr(), 0, 0);
+    }
 }
 
 // A mutable image is made with room for its whole chain, as what it will have

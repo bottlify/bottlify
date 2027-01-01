@@ -775,12 +775,13 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * such call, one running a callback of the call's among them.
          *
          * @param {any} thread
-         * @returns {{ eip: number, esp: number, registers: Record<string, any> | null } | null}
+         * @returns {{ eip: number, esp: number, registers: Record<string, any> | null,
+         *     callStack?: number } | null}  `callStack`: where the call's return address lay
          */
         goesOnAt(thread){
             const call = thread.awaitingHost === true ? hostCalls(thread).last() : undefined;
             return call === undefined ? null : call.sent ?? { eip: wholeAddress(call.hostReturn),
-                esp: call.restingStack, registers: null };
+                esp: call.restingStack, registers: null, callStack: call.callerStack };
         },
 
         /**

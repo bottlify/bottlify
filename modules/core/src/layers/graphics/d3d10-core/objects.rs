@@ -66,6 +66,9 @@ pub struct Laid {
 
 pub struct Buffer {
     pub size: u32,
+    pub usage: u32,
+    /// Where the program has its bytes, if it maps it.
+    pub place: u64,
     pub indices: bool,
     /// None of a constant buffer, whose bytes are laid at each draw from `kept`.
     pub gpu: Number,
@@ -82,15 +85,21 @@ pub struct Buffer {
 #[derive(Clone, Copy)]
 pub struct Range {
     pub texture: u32,
+    /// The same of all that are one memory seen in several formats.
+    pub memory: u32,
     /// Its slices are no layers: any of them is all there is of a level.
     pub volume: bool,
     pub levels: (u32, u32),
     pub layers: (u32, u32),
 }
 impl Range {
+    /// One level, of one layer or of a volume.
+    pub fn one(level: u32, layer: u32) -> Self {
+        Self { texture: 0, memory: 0, volume: false, levels: (level, 1), layers: (layer, 1) }
+    }
     pub fn meets(&self, other: &Self) -> bool {
         let meet = |a: (u32, u32), b: (u32, u32)| a.0 < b.0 + b.1 && b.0 < a.0 + a.1;
-        self.texture == other.texture && meet(self.levels, other.levels)
+        self.memory == other.memory && meet(self.levels, other.levels)
             && (self.volume || meet(self.layers, other.layers))
     }
 }
@@ -152,7 +161,9 @@ impl Target {
     }
 }
 
+#[derive(Default)]
 pub enum Object {
+    #[default]
     None,
     Program(Program),
     Layout(Layout),
@@ -271,10 +282,11 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
         RASTER => raster(request),
         SAMPLER => Object::Sampler(SamplerState { words: request.some(), made: [NONE; 2] }),
         BUFFER => {
-            let [size, _, bind] = request.some();
+            let [size, usage, bind] = request.some();
+            let place = request.place();
             let constant = bind & BIND_CONSTANT != 0;
             let room = size.next_multiple_of(4).max(4);
-            Object::Buffer(Buffer { size, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
+            Object::Buffer(Buffer { size, usage, place, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
                 kept: if constant { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
                 laid: Laid::default(), touched: 0 })
         }

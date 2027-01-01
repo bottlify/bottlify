@@ -2469,6 +2469,9 @@ reservation's own; `VirtualProtect` hands back the page's real old protection, a
 that reaches an uncommitted page (`ERROR_INVALID_ADDRESS`), a protection that is no single base
 one with at most `PAGE_GUARD`/`PAGE_NOCACHE`/`PAGE_WRITECOMBINE`, and copy-on-write, which private
 memory cannot have (`ERROR_INVALID_PARAMETER`), as Windows does (Wine's kernel32:virtual). A
+thread's stack is an allocation of its own, `PAGE_READWRITE`, wherever it lies. A heap's pages read
+`PAGE_READWRITE` till `VirtualProtect` gives them another, and what lies there runs all the same: a
+32-bit program made before data execution prevention makes code in its heap and never asks. A
 loaded image, and a view of a `SEC_IMAGE` section, answers as Windows maps one: `MEM_IMAGE` from its base, allocated
 `PAGE_EXECUTE_WRITECOPY`, its headers `PAGE_READONLY`, each section by its characteristics (a
 writable one copy-on-write unless shared), a page no section covers `PAGE_NOACCESS`, read from the
@@ -3839,7 +3842,7 @@ process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
 **A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
 renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
-program that writes storage or makes geometry or tessellation
+program that reads storage in its vertex shader, has an image of one dimension, or makes geometry or tessellation
 (roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
 them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
 with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
@@ -3854,7 +3857,8 @@ in Rust, and goes when it draws all JavaScript does. *2027-01-01.*
 `graphics.rust: 'glsl'` is what the default becomes once a game of GLSL was played by it: who draws hangs
 on the programs linked by that same moment, not on the names looked for, so GLEW costs nothing. One that
 has what Rust leaves undrawn (`opengl/left-by-rust.js`) sends all the process's OpenGL to JavaScript, for
-good: contexts share their objects, and a renderer cannot take over another's. One linked later is a loss.
+good: contexts share their objects, and a renderer cannot take over another's. One linked later is a loss,
+counted in the report's `glslLate`.
 
 **A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
 the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
@@ -3908,3 +3912,22 @@ format the GPU has not is kept in a wider one (`d3d10-core/texels.rs`), and a co
 maps is read out of that: the fourth byte of B8G8R8X8, which Direct3D leaves unused, comes back as 255,
 and -32768 of a signed sixteen-bit channel as -32767, as both are -1.0. The device in JavaScript
 answers so of what the GPU drew, and with the program's own bytes of what it did not. *2027-01-01.*
+
+**A383. Temporary: VirtualQuery tells of a thread's stack as given whole, with no guard and no
+reserve.** Windows gives a stack's top pages, one guard page under them and the rest reserved, and
+StackLimit in the thread block moves down as it grows; here every page of the reserve is given and
+writable from the start, and StackLimit is its lowest. A program that finds a stack's end by walking
+down while pages are writable (Boehm's collector) finds the right one; one that looks for the guard
+page, or counts what of a stack is given, does not. It stands until a push that touches a guard page
+can be told (A285), and goes with that. *2027-01-01.*
+
+**A384. Temporary: `VirtualAlloc` with no address places a block where it fits best, not lowest.** Windows
+gives the lowest free address that holds it. Here the heap's spans are kept by size and the smallest
+class that has one is taken (`heap.js` `fit`; the lowest only from 256 MiB on), so a small block goes
+into a hole between two reservations, 0x50240000 in a test, while all below is free. What it risks: a
+program that gives an address back and asks for it again is refused (`ERROR_INVALID_ADDRESS`) where
+another thread's block went there meanwhile, as `pages-given-zero.itest.js` met it twice in 21
+runs of one seed; and a protection or a loader that counts on low addresses finds others. To be
+settled: the lowest fit for what `VirtualAlloc` places, the heap's own blocks staying by size, held
+against Wine's kernel32:virtual and against what a take costs once there are thousands of holes.
+*2027-01-01.*

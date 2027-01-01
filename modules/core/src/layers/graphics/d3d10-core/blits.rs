@@ -42,20 +42,22 @@ pub struct Level {
     pub level: u32,
     pub layer: u32,
     pub format: Format,
+    pub aspect: Aspect,
 }
 
 #[derive(Default)]
 pub struct Blits {
     pipelines: BTreeMap<(Way, u32), Number>,
     layouts: BTreeMap<Way, Number>,
-    /// Images of a level, by the texture, the level, the layer and the format.
-    levels: BTreeMap<[u32; 4], Number>,
+    /// Images of a level, by the texture, the level, the layer, the format and the aspect.
+    levels: BTreeMap<[u32; 5], Number>,
     sampler: Number,
 }
 
 impl Blits {
-    fn level(&mut self, image: &Image, of: Level, frame: &mut Frame) -> Number {
-        let key = [image.serial, of.level, of.layer, of.format as u32];
+    pub fn level(&mut self, image: &Image, of: Level, frame: &mut Frame) -> Number {
+        let key = [image.serial, of.level, of.layer, of.format as u32,
+            of.aspect as u32];
         *self.levels.entry(key).or_insert_with(|| {
             frame.numbers.make(Kind::View, &Words::view(&table::View {
                 texture: image.gpu,
@@ -63,7 +65,7 @@ impl Blits {
                 shape: if image.volume { ViewDimension::Three } else { ViewDimension::Two },
                 levels: (of.level, 1),
                 layers: (of.layer, 1),
-                aspect: Aspect::All,
+                aspect: of.aspect,
             }))
         })
     }
@@ -101,7 +103,7 @@ impl Blits {
     {
         *self.pipelines.entry((way, format as u32)).or_insert_with(|| {
             let module = frame.numbers.make(Kind::Shader, &Words::shader(way.text()));
-            let number = pipelines.ask(&Words::pipeline(&Pipeline {
+            let number = pipelines.ask(Kind::Pipeline, &Words::pipeline(&Pipeline {
                 layouts: &[layout],
                 vertex: module,
                 fragment: module,
@@ -151,7 +153,7 @@ impl Blits {
             let target = Target { image, from: 0, format: to.1.format, width: side(0),
                 height: side(1), samples: 1, mask: 15, read_only: 0,
                 slice: to.0.volume.then_some(slice),
-                of: Range { texture: to.0.serial, volume: to.0.volume, levels: (to.1.level, 1),
+                of: Range { texture: to.0.serial, memory: to.0.serial, volume: to.0.volume, levels: (to.1.level, 1),
                     layers: (if to.0.volume { slice } else { to.1.layer }, 1) } };
             // A pass of its own: one going on has a viewport that is not this one's.
             frame.close();

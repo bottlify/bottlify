@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "3a3af2a46",
+  "commit": "18eb27170",
   "node": "v24.24.0"
  },
  "scenarios": {
@@ -389,13 +389,10 @@
     "sites": {
      "(no JS caller)": 214,
      "answered modules/core/src/layers/bridge/internal/callback.js": 133,
-     "called modules/core/src/layers/graphics/remote/channel.js": 201,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 89.1,
      "lookAsync cellar/src/bell.js": 155,
      "nextTurn cellar/src/bell.js": 88.5,
      "rounds modules/cork/src/runtime/runtime.js": 6.69,
      "run modules/core/src/process/controller.js": 427,
-     "settleLater modules/core/src/layers/bridge/module.js": 88,
      "sleptAsync cellar/src/bell.js": 93.1
     },
     "sometimes": {
@@ -408,31 +405,13 @@
    },
    "graphics": {
     "sites": {
-     "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 7.06,
      "(no JS caller)": 397,
      "forget modules/core/src/layers/graphics/internal/spill.js": 3.25,
      "lookAsync cellar/src/bell.js": 207,
      "sleptAsync cellar/src/bell.js": 128,
-     "woken cellar/src/bell.js": 8.1
+     "woken cellar/src/bell.js": 0.88
     },
-    "numbers": 186,
-    "debts": {
-     "issue modules/core/src/layers/graphics/opengl-core/live/device.mjs": {
-      "bytes": 120,
-      "was": 0,
-      "owner": "OpenGL in Rust: goes as its queue is played there"
-     },
-     "context.<computed> modules/core/src/layers/graphics/opengl-core/live/bridge.mjs": {
-      "bytes": 80,
-      "was": 0,
-      "owner": "OpenGL in Rust: goes as its queue is played there"
-     },
-     "namedMark cellar/src/pages.js": {
-      "bytes": 207,
-      "was": 0,
-      "owner": "OpenGL in Rust: a store that grows and shrinks each frame takes its copy anew"
-     }
-    }
+    "numbers": 186
    },
    "translator": {
     "sites": {
@@ -547,15 +526,11 @@
     "sites": {
      "(no JS caller)": 206,
      "answered modules/core/src/layers/bridge/internal/callback.js": 133,
-     "call modules/core/src/layers/graphics/remote/replay.js": 9.81,
-     "called modules/core/src/layers/graphics/remote/channel.js": 202,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 102,
      "lookAsync cellar/src/bell.js": 134,
      "make modules/core/src/layers/graphics/opengl/commands.js": 2.85,
      "nextTurn cellar/src/bell.js": 82.9,
      "rounds modules/cork/src/runtime/runtime.js": 9.08,
      "run modules/core/src/process/controller.js": 407,
-     "settleLater modules/core/src/layers/bridge/module.js": 105,
      "sleptAsync cellar/src/bell.js": 87,
      "takeBound modules/core/src/layers/graphics/opengl/context.js": 2.76,
      "enterRegion modules/cork/src/emit/module.js": 1.41
@@ -570,31 +545,13 @@
    },
    "graphics": {
     "sites": {
-     "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 8.29,
      "(no JS caller)": 368,
      "forget modules/core/src/layers/graphics/internal/spill.js": 3.12,
      "lookAsync cellar/src/bell.js": 245,
      "sleptAsync cellar/src/bell.js": 146,
-     "woken cellar/src/bell.js": 14.1
+     "woken cellar/src/bell.js": 1.99
     },
-    "numbers": 230,
-    "debts": {
-     "issue modules/core/src/layers/graphics/opengl-core/live/device.mjs": {
-      "bytes": 120,
-      "was": 0,
-      "owner": "OpenGL in Rust: goes as its queue is played there"
-     },
-     "context.<computed> modules/core/src/layers/graphics/opengl-core/live/bridge.mjs": {
-      "bytes": 80,
-      "was": 0,
-      "owner": "OpenGL in Rust: goes as its queue is played there"
-     },
-     "namedMark cellar/src/pages.js": {
-      "bytes": 207,
-      "was": 0,
-      "owner": "OpenGL in Rust: a store that grows and shrinks each frame takes its copy anew"
-     }
-    }
+    "numbers": 230
    },
    "translator": {
     "sites": {},
@@ -606,22 +563,18 @@
     "sites": {
      "(no JS caller)": 209,
      "answered modules/core/src/layers/bridge/internal/callback.js": 104,
-     "called modules/core/src/layers/graphics/remote/channel.js": 196,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 78.8,
      "fault modules/cork/src/interp-wasm.js": 27.7,
      "figures cellar/src/pages.js": 3.52,
      "frameOf modules/core/src/layers/cpu/internal/cork-host.js": 20.4,
      "glScissor modules/core/src/layers/graphics/opengl/exports.js": 3.44,
      "longNow cellar/src/pages.js": 3.74,
      "lookAsync cellar/src/bell.js": 116,
-     "make modules/core/src/layers/graphics/opengl/commands.js": 58.4,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 3.96,
      "nextTurn cellar/src/bell.js": 90.2,
      "recordOf modules/core/src/layers/memory/internal/page-holds.js": 26.7,
      "rounds modules/cork/src/runtime/runtime.js": 11.2,
      "run modules/core/src/process/controller.js": 425,
      "sayInTurn cellar/src/bell.js": 3.52,
-     "settleLater modules/core/src/layers/bridge/module.js": 95,
      "sleepIn cellar/src/bell.js": 3.89,
      "sleptAsync cellar/src/bell.js": 91.6,
      "sweepNext cellar/src/keeper.js": 3.78,
@@ -653,12 +606,10 @@
      "mark cellar/src/stamps.js": 3.77
     },
     "numbers": 187,
-    "debts": {
-     "context.<computed> modules/core/src/layers/graphics/opengl-core/live/bridge.mjs": {
-      "bytes": 80,
-      "was": 0,
-      "owner": "OpenGL in Rust: goes as its queue is played there"
-     }
+    "sleep": {
+     "bytes": 280,
+     "most": 4,
+     "owner": "Cellar's bell: Atomics.waitAsync answers with an object and a promise, and `then` makes one more"
     }
    },
    "translator": {
@@ -671,16 +622,12 @@
     "sites": {
      "(no JS caller)": 289,
      "answered modules/core/src/layers/bridge/internal/callback.js": 101,
-     "called modules/core/src/layers/graphics/remote/channel.js": 199,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 77.5,
-     "leave modules/core/src/layers/cpu/internal/cork-host.js": 13.5,
      "lookAsync cellar/src/bell.js": 189,
      "make modules/core/src/layers/graphics/remote/replay.js": 6.64,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 7.75,
      "nextTurn cellar/src/bell.js": 26.8,
      "rounds modules/cork/src/runtime/runtime.js": 30.2,
      "run modules/core/src/process/controller.js": 437,
-     "settleLater modules/core/src/layers/bridge/module.js": 102,
      "sleptAsync cellar/src/bell.js": 102,
      "unwrapInto modules/core/src/layers/graphics/remote/replay.js": 14.7,
      "wakeAsleep cellar/src/bell.js": 29.2,
@@ -710,19 +657,7 @@
     "sometimes": {
      "repackRows modules/core/src/layers/graphics/webgpu/internal/textures.js": 21.4
     },
-    "numbers": 215,
-    "debts": {
-     "context.<computed> modules/core/src/layers/graphics/opengl-core/live/bridge.mjs": {
-      "bytes": 80,
-      "was": 0,
-      "owner": "OpenGL in Rust: goes as its queue is played there"
-     },
-     "writeTexture modules/core/src/layers/graphics/opengl-core/live/device.mjs": {
-      "bytes": 132,
-      "was": 0,
-      "owner": "OpenGL in Rust: goes as its queue is played there"
-     }
-    }
+    "numbers": 215
    },
    "translator": {
     "sites": {

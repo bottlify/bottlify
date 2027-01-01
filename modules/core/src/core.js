@@ -12,11 +12,12 @@ import { normalizeConfig } from './system/config.js';
 
 /**
  * Whether a report wanted a page that is not in memory: it reads what is there alone (the cpu
- * layer's `look`).
+ * layer's `look`), or one the disk never gave back (`inPage`), and is most wanted then.
  *
  * @param {unknown} e
  */
-const wantsMemory = e=>/** @type {any} */ (e)?.name === 'NotInMemory';
+const wantsMemory = e=>/** @type {any} */ (e)?.name === 'NotInMemory'
+    || /** @type {any} */ (e)?.inPage !== undefined;
 /**
  * The figures `names` of a layer. A layer gives one that reads the program's memory as a getter:
  * where its page is out it is left out and named in `issues`, and the layer's others are told.
@@ -71,10 +72,12 @@ export async function assembleModules(config = {}, modules = undefined){
      * Disposes the given entries last-first, each one even when another throws.
      *
      * @param {typeof plan} entries
-     * @returns {Promise<unknown[]>} Every cause, in the order they happened.
+     * @returns {Promise<{ causes: unknown[], said: string[] }>}  what was thrown, and whose
      */
     async function disposeReverse(entries){
         const causes = [];
+        /** Each that failed and why, for the one line most readers see. @type {string[]} */
+        const said = [];
         for (const entry of [...entries].reverse())
         {
             try
@@ -83,9 +86,10 @@ export async function assembleModules(config = {}, modules = undefined){
             }
             catch (e){
                 causes.push(e);
+                said.push(`${entry.name} (${e instanceof Error ? e.message : String(e)})`);
             }
         }
-        return causes;
+        return { causes, said };
     }
 
     /** @type {typeof plan} */
@@ -170,10 +174,11 @@ export async function assembleModules(config = {}, modules = undefined){
         },
         dispose(){
             disposing ??= (async()=>{
-                const causes = await disposeReverse(created);
+                const { causes, said } = await disposeReverse(created);
                 if (causes.length > 0)
                 {
-                    throw new AggregateError(causes, `${causes.length} modules failed to dispose`);
+                    throw new AggregateError(causes, `${causes.length} modules failed to dispose: ${
+                        said.join('; ')}`);
                 }
             })();
             return disposing;

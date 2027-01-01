@@ -368,6 +368,10 @@ const ringLine = direct3d10=>{
     return `${rings.join('; ') || 'no ring'}${unattached ? `; unattached ${unattached}` : ''}`;
 };
 
+/** @param {any} renderer  Direct3D 10's diagnostics @returns {string | null} */
+const lacksLine = renderer=>(renderer?.coreLacks ? `${renderer.coreAsked} calls asked of it; ${
+    renderer.coreLacks.join(' | ') || 'it has them all'}` : null);
+
 /**
  * What this layer holds of the tab's memory, by zone (`memory-zones.js`): of the heaps, what is
  * not measured yet; and the devices' buffers and textures as their ledgers count them, a zone of
@@ -485,7 +489,7 @@ export function createGraphicsModule(){
              * the run's: a given one is attached, never disposed here.
              *
              * @type {{ backend: any, factories: any, created: string[], seam: any,
-             *     indexReads: import('./d3d8/drawn.js').IndexReads,
+             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any,
              *     blockCompression: any,
@@ -496,6 +500,8 @@ export function createGraphicsModule(){
             const state = {
                 /** The index ranges looked up for Direct3D 8 and 9 draws. */
                 indexReads: noIndexReads(),
+                /** What the core of Direct3D 10 has not is counted (`d3d10-core/census.mjs`). */
+                census: config?.rust === 'direct3d10-census',
                 remote: null,
                 bring: ()=>null,
                 blockCompression: null,
@@ -741,7 +747,7 @@ export function createGraphicsModule(){
             };
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
                 state.glHere = apiCode.get('openglHere').openglHere(factory, rootServices, {
-                    run: config?.run, device: device?.device, inRust: glInRust,
+                    run: config?.run, device: device?.device, rust: config?.rust,
                     ram: /** @type {Uint8Array} */ (memory.shared()),
                     table: { frames: memory.framesAt(), frameCount: memory.frameCount(),
                         base: memory.ramStart(), entryBytes: config?.run.entryBytes },
@@ -2204,6 +2210,8 @@ export function createGraphicsModule(){
                     // Whether Direct3D 8 and 9 draw in the graphics worker, and
                     // how many roots it plays.
                     worker,
+                    ...instance.census ? { d3d10Lacks: lacksLine(
+                        instance.seam.diagnostics()?.direct3d10?.renderer) } : {},
                     // Kept flat, where a report drops the structure above.
                     workerAnswers: worker ? worker.answers : null,
                     // How much of Direct3D 8's and 9's rings the engine's device was spared.
@@ -2249,7 +2257,10 @@ export function createGraphicsModule(){
                         // Which renderer draws each API's roots, and how many it has had.
                         drawnBy: worker ? worker.gpuMemory?.drawnBy
                             ?? 'not said: the worker has not answered'
-                            : 'this thread, in JavaScript',
+                            : `this thread, ${instance.glHere?.drawnBy() ?? 'in JavaScript'}`,
+                        // GLSL programs with what Rust leaves undrawn, linked once it drew: an
+                        // earlier one would have had JavaScript draw (`graphics.rust`).
+                        glslLate: seam?.glslLate ?? null,
                         // What held a Direct3D core in Rust, and for how long at the worst.
                         rustSpent: worker?.gpuMemory?.rustSpent ?? null,
                         readyPipelines: worker?.gpuMemory?.readyPipelines ?? null,
@@ -2261,6 +2272,9 @@ export function createGraphicsModule(){
                         // Direct3D 10's and 11's rings, flat, where a report drops the
                         // structure above.
                         d3d10Rings: ringLine(seam?.direct3d10),
+                        // What its core in Rust has not, where that is counted
+                        // (`d3d10-core/census.mjs`).
+                        d3d10Lacks: lacksLine(seam?.direct3d10?.renderer),
                         // The bytes its resources hold in the bottle where they are drawn; the
                         // recording side's are the cache's `heldByName`.
                         d3d10Held: seam?.direct3d10?.renderer?.held ?? null,

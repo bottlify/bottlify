@@ -29,10 +29,9 @@
  * that has to queue, a lost race -- crosses. One ownership protocol serves
  * every kind: the host, as soon as it touches an object, takes the word for
  * itself by setting HOST with a compare-exchange, so a guest mid-way through
- * its own fails its exchange and crosses. Events and semaphores carry
- * their state in that same word even while the host owns it. A mutex
- * requires its thread reference and can exceed the guest's recursion or
- * owner limits. Those fields stay local until it can be handed back.
+ * its own fails its exchange and crosses. The state stays in that same word
+ * while the host has it, but for a mutex whose owner or count the word has no
+ * room for (`LOCAL`), which the host keeps beside it and never hands back.
  * A queued waiter needs a wake from the host, so the word stays with
  * the host until the queue drains.
  *
@@ -40,6 +39,8 @@
  */
 
 import { RoomRefused, createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { placeWords, runWords, wordsAt } from '../../../system/placed-words.js';
+import { schedKernelOf } from './sched-kernel.js';
 import { SyncKind } from './sync.js';
 
 /**
@@ -48,6 +49,10 @@ import { SyncKind } from './sync.js';
  * more than this.
  */
 const BEFORE_ROOM = 1024;
+
+/** Of a kind's row (`owned.rs`): how many words the host has, how often one was taken and given
+ * back, and the row's own words. */
+export const [KEEPS, TAKEN, GIVEN, ROW_WORDS] = [5, 6, 7, 8];
 
 export const EVENT_WORD = Object.freeze({
     /** The event is signalled. */
@@ -65,6 +70,10 @@ export const MUTEX_WORD = Object.freeze({
     RECURSION: 0x7f,
     /** Where the owner's id starts. */
     OWNER_SHIFT: 8,
+    /** The host's: no owner, and the last one ended with it. */
+    ABANDONED: 0x1,
+    /** The host's: the owner's id of one the host keeps the owner and the count of. */
+    LOCAL: 0xffffff,
 });
 
 export const SEMAPHORE_WORD = Object.freeze({
@@ -76,18 +85,15 @@ export const SEMAPHORE_WORD = Object.freeze({
     SIZE: 8,
 });
 
-/** Thread ids a mutex's word can carry. */
-const MAX_OWNER = 1 << 24;
-
 /**
  * How one kind's state goes into and out of its word.
- *
  * @typedef {Object} WordKind
  * @property {number} host  the HOST bit
  * @property {number} size  bytes an object's words take
- * @property {(object: any) => number} initial
- * @property {(object: any) => number | null} release  null if only the host may answer
+ * @property {(object: any) => number} initial  as the host has it, less HOST
+ * @property {(word: number) => boolean} goes  whether the guest can answer by it
  * @property {(word: number, object: any) => void} [take]
+ * @property {(mutex: any, owner: any, recursion: number) => number} [owned]
  */
 
 /**
@@ -102,56 +108,117 @@ const MAX_OWNER = 1 << 24;
  * @param {(id: number) => any} threadById  a live thread of this process, or null
  * @returns {Record<string, WordKind>}
  */
-const kinds = (memory, threadById)=>({
-    [SyncKind.EVENT]: {
-        host: EVENT_WORD.HOST, size: 4,
-        initial: event=>(event.signalled ? EVENT_WORD.SIGNALLED : 0)
-            | (event.manualReset ? EVENT_WORD.MANUAL : 0),
-        release: event=>memory.readU32(event.word) & (EVENT_WORD.SIGNALLED | EVENT_WORD.MANUAL),
-    },
-    [SyncKind.MUTEX]: {
-        host: MUTEX_WORD.HOST, size: 4,
-        initial: mutex=>{
-            mutex.hostOwner = mutex.owner;
-            mutex.hostDepth = mutex.recursion;
-            return 0;
+const kinds = (memory, threadById)=>{
+    const always = ()=>true;
+    /** A mutex's word less HOST, of the owner and count given. @param {any} mutex
+     * @param {any} owner @param {number} recursion */
+    const mutexWord = (mutex, owner, recursion)=>{
+        if (owner === null)
+        {
+            return mutex.abandoned ? MUTEX_WORD.ABANDONED : 0;
+        }
+        // One in its holder's chain (`acquire`) is the host's: the word names this process's
+        // threads alone, and a release in the guest would leave it in the chain.
+        const local = mutex.heldBefore !== undefined || owner.id >= MUTEX_WORD.LOCAL
+            || owner.id <= 0 || recursion < 1 || recursion > MUTEX_WORD.RECURSION;
+        mutex.hostOwner = local ? owner : null;
+        mutex.hostDepth = local ? recursion : 0;
+        return (local ? MUTEX_WORD.LOCAL << MUTEX_WORD.OWNER_SHIFT
+            : (owner.id << MUTEX_WORD.OWNER_SHIFT) | recursion) >>> 0;
+    };
+    return {
+        [SyncKind.EVENT]: {
+            host: EVENT_WORD.HOST, size: 4, goes: always,
+            initial: event=>(event.signalled ? EVENT_WORD.SIGNALLED : 0)
+                | (event.manualReset ? EVENT_WORD.MANUAL : 0),
         },
-        take: (word, mutex)=>{
-            const id = word >>> MUTEX_WORD.OWNER_SHIFT;
-            const owner = id === 0 ? null : threadById(id) ?? null;
-            if (id !== 0 && owner === null)
-            {
-                mutex.abandoned = true;
-            }
-            mutex.hostOwner = owner;
-            mutex.hostDepth = owner === null ? 0 : word & MUTEX_WORD.RECURSION;
+        [SyncKind.MUTEX]: {
+            host: MUTEX_WORD.HOST, size: 4,
+            initial: mutex=>mutexWord(mutex, mutex.owner, mutex.recursion),
+            owned: mutexWord,
+            /** Its owner may have ended, and nobody told the word. */
+            take: (word, mutex)=>{
+                const id = word >>> MUTEX_WORD.OWNER_SHIFT;
+                if (id !== 0 && id !== MUTEX_WORD.LOCAL && (threadById(id) ?? null) === null)
+                {
+                    mutex.abandoned = true;
+                    memory.writeU32(mutex.word, MUTEX_WORD.HOST | MUTEX_WORD.ABANDONED);
+                }
+            },
+            goes: word=>(word >>> MUTEX_WORD.OWNER_SHIFT === 0
+                ? (word & MUTEX_WORD.RECURSION) === 0
+                : word >>> MUTEX_WORD.OWNER_SHIFT !== MUTEX_WORD.LOCAL),
         },
-        release: mutex=>{
-            if (mutex.abandoned)
-            {
-                return null;
-            }
-            const { hostOwner: owner, hostDepth: recursion } = mutex;
-            if (owner === null)
-            {
-                return 0;
-            }
-            // One in its holder's chain (`acquire`) is the host's: the word names this process's
-            // threads alone, and a release in the guest would leave it in the chain.
-            return mutex.heldBefore !== undefined || owner.id >= MAX_OWNER || owner.id <= 0
-                || recursion < 1 || recursion > MUTEX_WORD.RECURSION
-                ? null : ((owner.id << MUTEX_WORD.OWNER_SHIFT) | recursion) >>> 0;
+        [SyncKind.SEMAPHORE]: {
+            host: SEMAPHORE_WORD.HOST, size: SEMAPHORE_WORD.SIZE, goes: always,
+            initial: semaphore=>{
+                memory.writeU32(semaphore.word + 4, semaphore.maximum >>> 0);
+                return semaphore.count << SEMAPHORE_WORD.COUNT_SHIFT;
+            },
         },
-    },
-    [SyncKind.SEMAPHORE]: {
-        host: SEMAPHORE_WORD.HOST, size: SEMAPHORE_WORD.SIZE,
-        initial: semaphore=>{
-            memory.writeU32(semaphore.word + 4, semaphore.maximum >>> 0);
-            return semaphore.count << SEMAPHORE_WORD.COUNT_SHIFT;
-        },
-        release: semaphore=>memory.readU32(semaphore.word) & ~SEMAPHORE_WORD.HOST,
-    },
-});
+    };
+};
+
+/** What the taker of posts is told (`posts.rs`): where the handles' words and the first span's
+ * lie, the address of that span's first, its places and how many words it has. */
+const POST_TABLES = 5;
+
+/** Words that lie one after another: the first's address and its word in the run's memory, how
+ * many, and the kinds there with the most objects of each.
+ * @typedef {{ from: number, at: number, count: number, kinds: [string, number][] }} Span */
+
+/**
+ * The rows of the kinds whose words lie in the run's memory (`owned.rs`), each told to `words`,
+ * and what the taker of posts is told of the first span.
+ * @param {import('../../../system/slot-rows.js').Run} run
+ * @param {{ pin: (kind: string, where: Pinned) => void }} words
+ * @param {number} handlesAt  the handles' words, by word @param {Span[]} spans
+ * @returns {{ at: number, tables: number }}  what was placed, in bytes; the posts' part, by word
+ */
+// cold: once a process.
+export function pinWords(run, words, handlesAt, spans){
+    let room = POST_TABLES;
+    for (const { count, kinds: here } of spans)
+    {
+        room += count;
+        for (const [, most] of here)
+        {
+            room += ROW_WORDS + most;
+        }
+    }
+    const placed = placeWords(run, room, 'owned');
+    const first = placed.at / 4;
+    const all = wordsAt(placed).fill(0);
+    const reach = runWords(run);
+    const kernel = schedKernelOf(run.memory);
+    let next = first + POST_TABLES;
+    all.set([handlesAt, spans[0].at, spans[0].from, next, spans[0].count]);
+    for (const { from, at, count, kinds: here } of spans)
+    {
+        const places = next;
+        next += count;
+        for (const [kind, most] of here)
+        {
+            const row = next;
+            all.set([at, places, kind === SyncKind.SEMAPHORE ? SEMAPHORE_WORD.HOST
+                : EVENT_WORD.HOST, kind === SyncKind.MUTEX ? 1 : 0, row + ROW_WORDS],
+            row - first);
+            words.pin(kind, { from, at, places, row, kernel,
+                read: index=>reach(index)[index] >>> 0 });
+            next += ROW_WORDS + most;
+        }
+    }
+    // cold: once a process.
+    return { at: placed.at, tables: first };
+}
+
+/**
+ * Where a kind's words lie in the run's memory, for the scheduler's Rust (`owned.rs`): the
+ * first's address and its word there, the place of each that is waited for, the kind's row, and
+ * how a word of the run's is read.
+ * @typedef {{ from: number, at: number, places: number, row: number,
+ *     read: (index: number) => number, kernel: import('./sched-kernel.js').SchedKernel }} Pinned
+ */
 
 /**
  * @param {SyncWordsMemory} memory
@@ -180,6 +247,7 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
          */
         placed: [],
         kept: 0,
+        pinned: /** @type {Pinned | null} */ (null),
         /**
          * Words handed back to the guest, and taken by the host again; and the
          * calls on objects made with no slot left, each a crossing the guest
@@ -189,14 +257,6 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
     }]));
     /** The same in a list: a walk of a map makes its iterator. */
     const all = [...tables.values()];
-    /** Where the events' and semaphores' words lie in the run's memory, by word, for the
-     * scheduler's Rust, and the place of each that is waited for.
-     * `tables`, by word, is what it is told of them by, and `read` a word of the run's.
-     * @typedef {{ from: number, at: number, places: number, count: number, tables: number,
-     *     read: (index: number) => number,
-     *     kernel: import('./sched-kernel.js').SchedKernel }} Pinned */
-    /** @type {Pinned | null} */
-    let pinned = null;
     /** Set while the host keeps every word (`detach`). */
     let detached = false;
 
@@ -228,16 +288,21 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
      * @param {any} object
      */
     const take = object=>{
-        if (object.stateAt > 0)
+        if (object.wordAt > 0)
         {
-            const { kernel, tables: at, read } = /** @type {Pinned} */ (pinned);
-            const was = read(object.stateAt);
-            return (was & KINDS[object.kind].host) !== 0 ? was
-                : kernel.word_take(at, object.stateAt - /** @type {Pinned} */ (pinned).at) >>> 0;
+            const { kernel, row, read, at } = /** @type {Pinned} */ (tableOf(object).pinned);
+            const was = read(object.wordAt);
+            if ((was & KINDS[object.kind].host) !== 0)
+            {
+                return was;
+            }
+            const said = kernel.word_take(row, object.wordAt - at) >>> 0;
+            KINDS[object.kind].take?.(said, object);
+            return said;
         }
         if (object.hostKeeps)
         {
-            return object.kind === SyncKind.MUTEX ? 0 : memory.readU32(object.word);
+            return memory.readU32(object.word);
         }
         const kind = KINDS[object.kind];
         let was = memory.readU32(object.word);
@@ -269,22 +334,25 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
         {
             return;
         }
-        const word = KINDS[object.kind].release(object);
-        if (word === null)
+        const kind = KINDS[object.kind];
+        const word = memory.readU32(object.word);
+        if (!kind.goes(word))
         {
             return;
         }
-        store(object, word);
+        store(object, word & ~kind.host);
         const table = tableOf(object);
         object.hostKeeps = false;
         swapInto(table, object, --table.kept);
-        if (object.kind === SyncKind.MUTEX)
-        {
-            // Once the guest owns it the owner may change at any instruction.
-            object.hostOwner = null;
-            object.hostDepth = 0;
-        }
         table.counts.givenBack++;
+    };
+
+    /** What a mutex the host has says of itself. @param {any} mutex @param {any} owner
+     * @param {number} recursion */
+    const say = (mutex, owner, recursion)=>{
+        take(mutex);
+        store(mutex, MUTEX_WORD.HOST | /** @type {any} */ (KINDS[SyncKind.MUTEX]).owned(mutex, owner,
+            recursion));
     };
 
     // Shared once per kernel. Neither these accessors nor event and
@@ -319,28 +387,44 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
             },
         },
         [SyncKind.MUTEX]: {
+            /** Both at once, which is one write of its word. */
+            held: {
+                /** @this {any} @param {any} owner @param {number} recursion */
+                value(owner, recursion){
+                    say(this, owner, recursion);
+                },
+            },
             owner: {
                 /** @this {any} */
                 get(){
                     take(this);
-                    return this.hostOwner;
+                    const word = memory.readU32(this.word);
+                    const id = word >>> MUTEX_WORD.OWNER_SHIFT;
+                    if (id === 0 || id === MUTEX_WORD.LOCAL)
+                    {
+                        return id === 0 ? null : this.hostOwner;
+                    }
+                    const owner = threadById(id) ?? null;
+                    owner === null && KINDS[SyncKind.MUTEX].take?.(word, this);
+                    return owner;
                 },
                 /** @this {any} @param {any} value */
                 set(value){
-                    take(this);
-                    this.hostOwner = value;
+                    say(this, value, value === null ? 0 : this.recursion);
                 },
             },
             recursion: {
                 /** @this {any} */
                 get(){
                     take(this);
-                    return this.hostDepth;
+                    const word = memory.readU32(this.word);
+                    const id = word >>> MUTEX_WORD.OWNER_SHIFT;
+                    return id === 0 ? 0 : id === MUTEX_WORD.LOCAL ? this.hostDepth
+                        : word & MUTEX_WORD.RECURSION;
                 },
                 /** @this {any} @param {number} value */
                 set(value){
-                    take(this);
-                    this.hostDepth = value;
+                    say(this, this.owner, value);
                 },
             },
         },
@@ -369,24 +453,28 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
         const bit = 31 - Math.clz32(free & -free);
         table.occupied.set(table.first, 0, (mask | (1 << bit)) >>> 0);
         object.word = table.base + (table.first * 32 + bit) * kind.size;
-        const index = pinned === null || object.kind === SyncKind.MUTEX ? -1
-            : (object.word - pinned.from) / 4;
-        if (pinned !== null && index >= 0 && index < pinned.count)
-        {
-            object.stateAt = pinned.at + index;
-            object.placeAt = pinned.places + index;
-        }
+        const { pinned } = table;
         table.used++;
         object.place = table.placed.push(object) - 1;
-        const initial = kind.initial(object);
-        if (object.stateAt > 0)
+        const initial = kind.initial(object) >>> 0;
+        if (pinned !== null)
         {
+            const index = (object.word - pinned.from) / 4;
+            object.wordAt = pinned.at + index;
+            object.placeAt = pinned.places + index;
+            // A mutex's owner is not in it as one waits for it (`waits.rs`).
+            object.stateAt = object.kind === SyncKind.MUTEX ? 0 : object.wordAt;
             // Nobody's before, and nobody knows it yet.
-            memory.writeU32(object.word, initial >>> 0);
+            const goes = kind.goes(initial);
+            memory.writeU32(object.word, goes ? initial : 0);
             Object.defineProperties(object, fields[object.kind]);
+            object.waiters.placeMoved(object);
             // Somebody may wait for it already, or the host keep every word.
-            object.waiters.stateMoved(object);
-            (detached || object.waiters.place > 0) && take(object);
+            if (detached || object.waiters.place > 0 || !goes)
+            {
+                take(object);
+                goes || store(object, kind.host | initial);
+            }
             return;
         }
         object.hostKeeps = true;
@@ -397,9 +485,15 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
     };
 
     /** @param {any} object */
-    const keeps = object=>(object.stateAt > 0
-        ? (/** @type {Pinned} */ (pinned).read(object.stateAt) & KINDS[object.kind].host) !== 0
+    const keeps = object=>(object.wordAt > 0
+        ? (/** @type {Pinned} */ (tableOf(object).pinned).read(object.wordAt)
+            & KINDS[object.kind].host) !== 0
         : object.hostKeeps === true);
+
+    /** What a kind's row counted (`owned.rs`). @param {Pinned} pinned */
+    // cold: a report.
+    const ownedBy = ({ row, read })=>({ hostKeeps: read(row + KEEPS),
+        taken: read(row + TAKEN), givenBack: read(row + GIVEN) });
 
     /** From the border down: one given back leaves the places before it as they are. */
     const giveBackAll = ()=>{
@@ -410,10 +504,10 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
             {
                 giveBack(table.placed[at]);
             }
-        }
-        if (pinned !== null && !detached)
-        {
-            pinned.kernel.words_back(pinned.tables);
+            if (table.pinned !== null && !detached)
+            {
+                table.pinned.kernel.words_back(table.pinned.row);
+            }
         }
     };
     const giveBackKept = ()=>{
@@ -422,9 +516,9 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
     };
 
     return {
-        /** Told before `attach`. @param {Pinned} where */
-        pin(where){
-            pinned = where;
+        /** Told before `attach`. @param {string} kind @param {Pinned} where */
+        pin(kind, where){
+            /** @type {any} */ (tables.get(kind)).pinned = where;
         },
 
         /**
@@ -516,10 +610,10 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
             // Host ownership precedes reading the guest's last change.
             // The caller replaces the accessors before any reuse.
             take(object);
-            if (object.stateAt > 0)
+            if (object.wordAt > 0)
             {
-                const { kernel, tables: at, at: from } = /** @type {Pinned} */ (pinned);
-                kernel.word_forget(at, object.stateAt - from);
+                const { kernel, row, at } = /** @type {Pinned} */ (table.pinned);
+                kernel.word_forget(row, object.wordAt - at);
             }
             else
             {
@@ -544,13 +638,11 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
                     table.occupied = null;
                 }
                 table.first = table.used = table.slots = 0;
-                // One another process still holds keeps the state it had: the host's from
-                // here on, and no word of this process's written again.
+                // The host's from here on, and no word written or read: a process that ends has
+                // made its objects plain (`settle` in `sync.js`), and they have none.
                 for (let at = table.kept; at < table.placed.length; at++)
                 {
-                    const object = table.placed[at];
-                    KINDS[object.kind].take?.(memory.readU32(object.word), object);
-                    object.hostKeeps = true;
+                    table.placed[at].hostKeeps = true;
                 }
                 detached = true;
                 table.placed.length = 0;
@@ -587,11 +679,13 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
          * @returns {Record<string, { words: number, slots: number, hostKeeps: number,
          *     detached: boolean, givenBack: number, taken: number, pastRoom: number }>}
          */
-        diagnostics: ()=>Object.fromEntries([...tables].map(([kind, table])=>[kind, {
-            words: table.used, slots: table.slots,
-            hostKeeps: pinned !== null && kind !== SyncKind.MUTEX
-                ? table.placed.filter(keeps).length : table.kept, detached,
-            ...table.counts }])),
+        diagnostics: ()=>Object.fromEntries([...tables].map(([kind, table])=>{
+            const { taken, givenBack, hostKeeps } = table.pinned === null
+                ? { taken: table.counts.taken, givenBack: table.counts.givenBack,
+                    hostKeeps: table.kept } : ownedBy(table.pinned);
+            return [kind, { words: table.used, slots: table.slots, hostKeeps, detached,
+                givenBack, taken, pastRoom: table.counts.pastRoom }];
+        })),
         /** Whether the host has an object's word now. @param {any} object */
         keeps,
     };

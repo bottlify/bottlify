@@ -28,7 +28,7 @@ export function inventory(){
     const mentions = new Set();
     for (const file of ['renderer.rs', 'matrix.rs', 'immediate.rs', 'read_state.rs',
         'raster.rs', 'polygon.rs', 'framebuffer.rs', 'texture.rs', 'assembly.rs', 'glsl.rs',
-        'vao.rs', 'instances.rs', 'client.rs',
+        'vao.rs', 'instances.rs', 'listed.rs', 'client.rs',
         'buffer.rs', 'mapped.rs', 'generation.rs', 'lighting.rs', 'paged.rs',
         'environment.rs', 'fog.rs', 'pixels.rs', 'clear_buffer.rs'])
     {

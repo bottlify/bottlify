@@ -90,16 +90,18 @@ export function createHandleWords(write, own){
          */
         opened(handle, type, object, access = null){
             const address = wordOf(handle);
-            if (address !== null && access === null && typeof object?.word === 'number'
-                && own(object))
+            // What is made of an event and is none, a completion port, has the event's word.
+            if (address !== null && access === null && Object.hasOwn(TAGS, type)
+                && typeof object?.word === 'number' && own(object))
             {
                 write(address, (object.word | TAGS[type]) >>> 0);
             }
         },
 
         /**
-         * A handle's word names a row of its open file's (`win32/kernel32/file-rows.js`), whose
-         * address has no kind in its low bits. @param {number} handle @param {number} row
+         * A handle's word names a row of its open file's (`win32/kernel32/file-rows.js`) or its
+         * port's (`port-guest.js`), whose address has no kind in its low bits.
+         * @param {number} handle @param {number} row
          * @returns {number | null} where the word is
          */
         give(handle, row){

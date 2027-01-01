@@ -802,7 +802,7 @@ test('a store into code drops only the regions whose bytes it changed, and asks 
             'the loop as its bytes are now');
     });
 
-test('a host write into a page with no code keeps no copy of it; one beside code does',
+test('a host write drops a page\'s code at its first alone, and only where there is some',
     async()=>{
         const m = machine({ precise: true });
         m.write(CODE, COUNTDOWN);
@@ -815,14 +815,18 @@ test('a host write into a page with no code keeps no copy of it; one beside code
         }
         m.runtime.stored(0x40000, 0x10000);
         let d = m.runtime.diagnostics();
-        assert.equal(d.codePageCopies, 0, 'nothing kept of pages without code');
         assert.equal(d.regions, 1);
         assert.equal(d.invalidations, 0);
-        // Beside the loop, on its page: kept, to judge the next store there by.
+        // Beside the loop, on its page.
         m.runtime.stored(CODE + 0x800, 4);
         d = m.runtime.diagnostics();
-        assert.equal(d.codePageCopies, 1);
-        assert.equal(m.runtime.entryOf(CODE), -1, 'a page met first goes whole, as before');
+        assert.equal(d.invalidations, 1);
+        assert.equal(m.runtime.entryOf(CODE), -1, 'a page met first goes whole');
+        m.runtime.noteHot(CODE);
+        assert.equal(await m.runtime.translatePending(), 1);
+        m.runtime.stored(CODE + 0x800, 4);
+        assert.equal(m.runtime.diagnostics().invalidations, 1);
+        assert.ok(m.runtime.entryOf(CODE) >= 0, 'what it is made of is known since');
     });
 
 test('a volatile page is translated again once its hold is over', async()=>{

@@ -253,6 +253,32 @@ export const describeReadSwitches = ({ readSwitchesBy: by })=>
             `${why} ${switched}, came back ${returned}`).join('; ')}`;
 
 /**
+ * The waits for pages of the run's memory that took a second and more, on any thread, and what a
+ * take was last refused over; and the regions of code let go of as the way code reads changed.
+ *
+ * @param {{ frameBacking?: any, formChanges?: number }} cork
+ */
+export function describePageWaits({ frameBacking, formChanges }){
+    const pages = frameBacking?.pages;
+    const long = pages?.longWaits;
+    const last = pages?.refused;
+    const code = `code let go of as its way of reading changed: ${formChanges === undefined
+        ? 'not measured' : `${formChanges} regions`}`;
+    if (!long)
+    {
+        return `waits for pages past a second: not measured; ${code}`;
+    }
+    const { longest } = long;
+    return `waits for pages past a second: ${long.times}, ${Math.round(long.ms)} ms in all`
+        + (longest ? `, the longest ${Math.round(longest.ms)} ms for ${longest.wanted} by thread ${
+            longest.thread}${longest.heldBy === 0 ? '' : `, held up by ${longest.heldBy}`}` : '')
+        + `; pages kept for the cache's floor ${pages.floorStops} times`
+        + `; refused ${last ? `${last.times} times, last ${last.wanted} by ${last.by}: free ${
+            last.free}, the frames' ${last.frames}, the cache's ${last.cache}, of ${
+            last.taken + last.free}` : 'never'}; ${code}`;
+}
+
+/**
  * The calls the executors past the process's own waited for the process to answer, the longest in
  * all first. Past the handler's own time (`byFunction`) a wait is the way there and back, and the
  * process's thread busy meanwhile.
@@ -483,6 +509,17 @@ export function describeMetCode(cork){
         + ` halvings: ${one.why}`)];
 }
 
+/** Where an executor's time went, all of it from its start. @param {any} spent */
+const describeSpent = spent=>{
+    const seconds = (/** @type {number | undefined} */ ms)=>(ms === undefined ? 'not measured'
+        : `${(ms / 1000).toFixed(1)} s`);
+    return `of ${seconds(spent?.wallMs)}: in slices ${seconds(spent?.slicesMs)} (answers waited for`
+        + ` ${seconds(spent?.answerWaitMs)},`
+        + ` ${spent?.inChainYields ?? 'not measured'} turns of its queue`
+        + ` ${seconds(spent?.inChainYieldMs)}),`
+        + ` between them ${seconds(spent?.idleMs)}, forming there ${seconds(spent?.feedMs)}`;
+};
+
 /**
  * What an executor said of itself as it worked (`interpretedBy`), unasked and so there though its
  * report is not: what it interpreted and why, and its regions' pace.
@@ -491,7 +528,8 @@ export function describeMetCode(cork){
  */
 export function describeBrief({ index, brief }){
     return !brief ? [] : [`e${index} at work, ${(brief.agoMs / 1000).toFixed(1)} s before this:`
-        + ` ${describeShare(brief)}`, `  ${describeKnownCode(brief)}`,
+        + ` ${describeShare(brief)}`, `  ${describeSpent(brief.spent)}`,
+    `  ${describeKnownCode(brief)}`,
     ...describeMetCode(brief).map(line=>`  ${line}`),
     ...describeRegionPace(brief).map(line=>`  ${line}`)];
 }
@@ -528,6 +566,25 @@ export function describeTinyFloats(cork){
     return met.slices === 0 ? 'FTZ and DAZ: not asked for as a slice ended'
         : `FTZ and DAZ: ${met.modes} asked for and not done, ${met.slices} slices of executor ${
             met.executor} ended so, the first at 0x${met.at.toString(16)}`;
+}
+
+/**
+ * How much of its time a program spends in code with x87 arithmetic, and at which precision, by
+ * the regions its slices ended in: Direct3D 7 to 9 set single on the thread that made the device,
+ * and single is the dearer here. @param {any} cork
+ */
+export function describeX87(cork){
+    const ends = cork?.x87Ends, of = cork?.sliceEnds;
+    const all = (of?.flat ?? 0) + (of?.table ?? 0);
+    if (ends === undefined || all === 0)
+    {
+        return 'x87 precision: not measured';
+    }
+    const share = (/** @type {number} */ n)=>`${(100 * n / all).toFixed(0)}%`;
+    return `x87 precision: of ${all} slices that ended in translated code ${
+        share(ends.floats + ends.single)} did in code at single (${
+        share(ends.single)} of them all rounded from doubles), ${share(ends.wide)} at double or`
+        + ` extended, ${share(ends.tested)} where it changes`;
 }
 
 /**
@@ -1207,7 +1264,9 @@ export function describeRunCache(figures){
         + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'},`
         + ` homes of frames asked of it ${figures.placesAsked === undefined ? 'not measured'
             : `${figures.placesAsked} times, kept ${figures.placesStayed}; held memory weighed`
-                + ` ${figures.heldWeighed} times`},`
+                + ` ${figures.heldWeighed} times, bodies let go of for a home`
+                + ` ${figures.cooledForPlace ?? 'not measured'}`},`
+        + ` ${describeHeld(figures.held)},`
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
             : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
                 holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`
@@ -1228,6 +1287,24 @@ export function describeRunCache(figures){
                     || figures.spacesPeakAt === figures.placedBytesPeak ? ''
                     : `, the spaces weighed at ${mib(figures.spacesPeakAt)} MiB`)
                 + describeSpaces(figures.spacesPeak));
+}
+
+/**
+ * The memory held in the cache, which nothing moves: by the first part of its names, the largest
+ * first.
+ *
+ * @param {Record<string, { holds: number, bytes: number, placedBytes: number,
+ *     mostBytes: number }> | undefined} held
+ */
+function describeHeld(held){
+    if (held === undefined)
+    {
+        return 'held memory not measured';
+    }
+    const all = Object.entries(held).sort(([, one], [, other])=>other.mostBytes - one.mostBytes);
+    return `held memory ${all.length === 0 ? 'none' : all.map(([name, one])=>`${name} ${one.holds}`
+        + ` of ${mib(one.bytes)} MiB in ${mib(one.placedBytes)}, at most ${mib(one.mostBytes)}`)
+        .join('; ')}`;
 }
 
 /** What rounding to blocks costs a space: a share of the blocks it holds. */

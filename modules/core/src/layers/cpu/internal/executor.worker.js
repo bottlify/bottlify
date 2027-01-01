@@ -66,8 +66,12 @@ import { tellOpen } from '../../../system/link-tell.js';
 
 /** How long the executor waits in place for the next slice before its event loop does. */
 const IDLE_MS = 2;
-/** The longest it goes from slice to slice without a turn of its event loop. */
+/** The longest it goes from slice to slice without a turn of its event loop while something it
+ * waits for comes by one: a translator's answer, a module compiled, a timer of its translator's. */
 const YIELD_MS = 4;
+/** And while nothing it knows of does. A turn holds the program for a tenth of a millisecond and
+ * more, and in steady play 250 a second brought nothing. */
+const QUIET_MS = 50;
 /**
  * The longest it keeps a thread past its slice without a word to the process,
  * while nothing waits for an executor (`goOn`): what the process knows of the
@@ -113,7 +117,8 @@ let storeRelay = null;
  */
 const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, faultWaitMs: 0,
     held: 0, idleMs: 0, slices: 0, traps: 0, posted: 0,
-    faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0,
+    faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0, inChainYields: 0,
+    turnsBetween: 0,
     ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
@@ -159,14 +164,18 @@ const executorAccount = cork=>{
     return account;
 };
 
+/** Where its time went. */
+// cold: for a report
+const spentNow = ()=>({ ...spent, wallMs: performance.now() - spent.startedAt,
+    waits: waits?.figures() ?? null });
+
 /** What its translator did and where its time went, for the process's account.
  * @param {boolean} [whole]  with what the regions are walked for */
 const report = whole=>(running === null ? null : {
     ...executorAccount(whole ? running.corkDiagnostics() : running.corkFigures()),
     interpreterReused,
     leftInstructions: running.leftInstructions(),
-    spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-        waits: waits?.figures() ?? null },
+    spent: spentNow(),
     storeRecords: { ...storeRelay?.counts } });
 
 /**
@@ -275,8 +284,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         keepKnown: (/** @type {Uint8Array} */ body)=>{
             across('known', [body]);
         },
-        tellInterpreted: (/** @type {string} */ brief)=>{
-            across('brief', [brief]);
+        tellInterpreted: (/** @type {Record<string, any>} */ brief)=>{
+            across('brief', [JSON.stringify(Object.assign(brief, { spent: spentNow() }))]);
         },
         // The images its process mapped are read here, where their files lie in the run's
         // cache; a cold body is brought back by the process, which reaches the keeper.
@@ -474,7 +483,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     link.tell('executor', 'built', []);
     // Keep clock readings across waits without boxing them on every slice.
     const time = { idleFrom: 0, chained: 0, fedAt: 0, sliceEnd: 0, yieldFrom: 0,
-        yieldedAt: performance.now() };
+        yieldedAt: performance.now(), lookedAt: 0 };
     spent.startedAt = time.yieldedAt;
     /** The slice the process put on it, null while none. @type {Int32Array | null} */
     let run = null;
@@ -534,12 +543,29 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         time.yieldedAt = performance.now();
         return time.yieldedAt - from;
     };
+    /** Whether the event loop is to have its turn. What came over the link is served without one.
+     * @param {number} now */
+    const loopDue = now=>{
+        if (now - time.lookedAt < YIELD_MS)
+        {
+            return false;
+        }
+        time.lookedAt = now;
+        if (now - time.yieldedAt >= QUIET_MS || host.awaits())
+        {
+            return true;
+        }
+        link.pump();
+        return false;
+    };
     const turnedBetween = ()=>{
         spent.yieldMs += turned(time.yieldFrom);
+        spent.turnsBetween++;
         goOn();
     };
     const turnedInChain = ()=>{
         spent.inChainYieldMs += turned(time.sliceEnd);
+        spent.inChainYields++;
         feed();
         goOn();
     };
@@ -587,7 +613,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                     ? runOut() : 0;
                 return true;
             }
-            if (time.sliceEnd - time.yieldedAt >= YIELD_MS)
+            if (loopDue(time.sliceEnd))
             {
                 link.bell.turnThen(turnedInChain);
                 return false;
@@ -629,7 +655,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                 }
                 stage = 'take';
                 const now = performance.now();
-                if (now - time.yieldedAt >= YIELD_MS)
+                if (loopDue(now))
                 {
                     // Even a steady stream of requests must let translations arrive.
                     time.yieldFrom = now;

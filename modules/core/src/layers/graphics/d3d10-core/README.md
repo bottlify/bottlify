@@ -1,13 +1,13 @@
 # Direct3D 10 and 11 in Rust
 
-What stands: the shaders and the pipelines, which the renderer in JavaScript asks for, and ordinary
-drawing by itself (*Drawing* below), which no program runs on yet.
+What stands: ordinary drawing whole (*Drawing* below), which a run asks for by `graphics.rust:
+'direct3d10'`; and the shaders and the pipelines by themselves, for the renderer in JavaScript.
 
 **Shaders and pipelines.** A compiled program of Shader Model 4 or 5 (DXBC) is translated into WGSL and
 linked with the stages it is drawn with, and a draw's states, streams and targets become every field
 of its pipeline. The renderer is still `../d3d10/render.js`; it asks either
 `../d3d10/wgsl.js` and `../d3d10/pipeline-description.js` or this core, which answer the same, and takes this one where `graphics.rust` is
-`'direct3d10'` or `true` (`../remote/plays-d3d10-rust.js`), in programs of either width.
+`true` (`../remote/plays-d3d10-rust.js`), in programs of either width.
 
 ```sh
 node modules/core/scripts/build-d3d10-core.mjs          # the module, with rustc 1.100.1
@@ -53,6 +53,9 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | --- | --- |
 | `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
+| `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
+| `kin.rs` | a typeless texture seen in several formats: a texture each, and which has what was last written |
+| `depths.rs` | a program's bytes into a depth texture, drawn into it, and out of one by a compute stage |
 | `objects.rs` | each object read from its description |
 | `textures.rs` | what a GPU keeps a format in, a texture's part that is written, and the image a view is |
 | `texels.rs` | texels of a format a GPU has not, as those of the wider one it is kept in, and back |
@@ -78,11 +81,11 @@ or wholly the other way:
 - geometry shaders, the tessellator, stream output, compute, and what writes through views;
 - a write into a buffer that begins or ends inside a word;
 - an indirect draw, a predicate;
-- a depth texture read by the program;
+- a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
   between two textures whose texels are kept in other ways;
-- a typeless texture seen as another format than it is kept in, but for its twin in sRGB; bytes into
-  a depth texture; a volume of blocks;
+- a typeless texture of many samples, or kept as wider texels, seen in a second format; a volume of
+  blocks;
 - a copy between textures of other samples, or between a depth texture and another; of a buffer's
   constants out of what only the GPU has, and one that begins or ends inside a word;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.
@@ -98,6 +101,26 @@ place is given to the buffer. A texture's unmap (`unmapTexture`) sends the rows 
 lands there once the frame that makes it has gone, and a map waits for that (`landed`), having the
 frame sent first where it is still being made. A copy to the GPU of what has not landed yet begins
 a frame, which waits for it.
+
+## In a run
+
+`live.mjs` stands in the device (`../d3d10/device.js`) in the place of the renderer and of what it holds
+bound, on the side that plays (`../remote/plays-d3d10-whole.js`). The objects and the rules of the API
+stay in JavaScript; each object has a number the core gives (`name`) and ends in the core as it ends
+there, but while a view sees it or, by Direct3D 11, while it is bound. The program's ring goes to the
+core as it is, the objects in it by number; a call beside it becomes the same record. What is bound
+is known to the core alone: a getter is answered by the side that records, and the other is sent the
+references it takes (`../remote/replay.js`). `../remote/d3d10-played.itest.js`, `d3d11-played.itest.js`
+and `../seam/d3d10-ring.itest.js` hold all of that way to the JavaScript, and `node
+tools/gates/player-gate.mjs --only once-d3d11 --rust-as direct3d10` shows it in a browser.
+
+**What a program would stop at**, all of it in one run: `graphics.rust: 'direct3d10-census'`
+(`census.mjs`). The JavaScript draws as it did, and the core beside it is given the same calls on a
+GPU that does nothing. What it has not is left out and counted: a line in the journal as a kind is
+first met, and all of them in the report's `d3d10Lacks`, with how many times, in which frames and
+the numbers of the first. Frames are slower by it. It reads zeros for what the program maps, so
+what hangs on those bytes alone it does not see.
+A new word the core stops with needs a program in `census-words.itest.js`, which is red without it.
 
 ## The gate
 

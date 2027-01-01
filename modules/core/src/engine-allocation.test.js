@@ -10,7 +10,7 @@ import { createDoorbell, createMemory, openDoorbell } from '@bottlify/cellar';
 import { allocationPerAwait, heapPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { createSharedCode, sharedCodeBytes }
     from '../../cork/src/runtime/shared-code.js';
-import { openTsc, placeTsc } from './layers/cpu/internal/tsc.js';
+import { MACHINE, TSC_CELLS_BYTES, UPTIME, openTsc, placeTsc } from './layers/cpu/internal/tsc.js';
 import { createApp } from './app.js';
 import { parkedCallers } from './process/run-waits.js';
 import { processController } from './process/controller.js';
@@ -39,20 +39,22 @@ test('engine allocation per event loop turn beyond the doorbell itself', async t
 
 test('engine allocation per publication of the shared guest clock', async t=>{
     const place = placeTsc(run);
-    const clock = openTsc(place, run.identity);
-    const moved = new Float64Array(2);
+    const at = run.place(TSC_CELLS_BYTES);
+    const clock = openTsc({ memory: run.memory, at, place, originMs: 0, baseMs: 0,
+        ticksPerMs: 1000 });
+    clock.cells[UPTIME] = 2 ** 31;
     const publish = ()=>{
-        moved[0]++;
-        moved[1] += 2;
-        clock.publish(moved);
+        clock.cells[UPTIME]++;
+        clock.cells[MACHINE]++;
+        clock.moved();
+        clock.count();
     };
     const bytes = await heapPerCall(publish);
-    const seen = new Float64Array(2);
-    assert.equal(clock.read(seen), true);
-    assert.deepEqual(seen, moved);
+    assert.equal(clock.last(), clock.cells[UPTIME] * 1000);
     t.diagnostic(String(bytes));
     assert.ok(bytes < 8);
-    run.give(place.line.at);
+    run.give(at);
+    run.give(place.at);
 });
 
 test('engine allocation per slice taking shared code writes', async t=>{

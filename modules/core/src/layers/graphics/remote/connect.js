@@ -349,14 +349,15 @@ export async function lendBackend(worker, cache, bottle){
     return { prefix: served.prefix };
 }
 
+/** @typedef {import('./shown.js').Shown} Shown */
 /**
  * @typedef {Object} Connection
  * @property {() => boolean} drew   whether a root of its plays on the worker
- * @property {(data: any, timing?: ReturnType<import('./shown.js').Shown['timing']>)
- *     => void} frame
+ * @property {(data: any, timing?: ReturnType<Shown['timing']>) => void} frame
  * @property {(reason?: string, message?: string, recent?: string[]) => void} lost  the device
  * @property {(message: string, seen: number) => void} refused  GPU rejected a frame
  * @property {(message: string) => void} unshown  a frame the worker made is not shown
+ * @property {(message: string) => void} unloaded  another draws than the run asked for
  * @property {(message: string) => void} late  the GPU has owed an answer for long
  */
 
@@ -517,6 +518,8 @@ function join(worker, connection, run, link){
             },
             /** @param {string} message */
             unshown: message=>showing(connections)?.unshown(message),
+            /** @param {string} message */
+            unloaded: message=>showing(connections)?.unloaded(message),
             /** @param {string} message */
             late: message=>showing(connections)?.late(message),
             // One GPU, told once, by whichever connection shows it.
@@ -821,6 +824,7 @@ export function connectGraphicsWorker(options){
             lost?.();
         },
         unshown: message=>divergence?.('graphics', message, 'loss'),
+        unloaded: message=>divergence?.('graphics', message, 'loss'),
         late: message=>divergence?.('graphics', message),
         refused: (message, seen)=>divergence?.('graphics', `the GPU refused a frame: ${message}`
             + (seen > 1 ? ` (x${seen})` : ''), 'loss'),
@@ -963,6 +967,7 @@ export function connectGraphicsWorker(options){
                             {
                                 asked.left ??= what;
                             }
+                            return services.keepsVertices?.(asked) ?? true;
                         } }, sender,
                     lending ? holdPages : undefined);
                 case 'd3d7':

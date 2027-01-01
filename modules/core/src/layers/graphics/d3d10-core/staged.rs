@@ -12,14 +12,15 @@ use alloc::vec::Vec;
 
 #[link(wasm_import_module = "host")]
 extern "C" {
-    fn guest_read(place: u32, into: *mut u8, bytes: u32);
-    fn guest_store(place: u32, from: *const u8, bytes: u32);
+    // A place is an address of the program's, past 4 GiB in a process of 64 bits: a double holds it.
+    fn guest_read(place: f64, into: *mut u8, bytes: u32);
+    fn guest_store(place: f64, from: *const u8, bytes: u32);
 }
 
 pub struct Staged {
     pub shape: Shape,
     /// Where its bytes lie, its rows one after another.
-    pub place: u32,
+    pub place: u64,
     /// What is on its way into it, and the frame the last of that is of.
     pub waits: u32,
     pub frame: u32,
@@ -30,7 +31,7 @@ pub struct Staged {
 /// Rows of bytes in the program's memory.
 #[derive(Clone, Copy)]
 pub struct Lines {
-    pub place: u32,
+    pub place: u64,
     /// The bytes of a row, from one to the next, and from a slice to the next.
     pub row: u32,
     pub pitch: u32,
@@ -40,17 +41,17 @@ pub struct Lines {
 }
 impl Lines {
     /// Each run of bytes that lie together: where, how many, and where among all they begin.
-    fn each(&self, mut run: impl FnMut(u32, u32, usize)) {
+    fn each(&self, mut run: impl FnMut(u64, u32, usize)) {
         let whole = self.row == self.pitch;
         for z in 0..self.slices {
-            let place = self.place + z * self.slice;
+            let place = self.place + (z * self.slice) as u64;
             let first = (z * self.rows * self.row) as usize;
             if whole {
                 run(place, self.row * self.rows, first);
                 continue;
             }
             for y in 0..self.rows {
-                run(place + y * self.pitch, self.row, first + (y * self.row) as usize);
+                run(place + (y * self.pitch) as u64, self.row, first + (y * self.row) as usize);
             }
         }
     }
@@ -62,7 +63,7 @@ impl Lines {
         let mut all = alloc::vec![0u8; self.bytes()];
         self.each(|place, bytes, at| {
             let into = &mut all[at..at + bytes as usize];
-            unsafe { guest_read(place, into.as_mut_ptr(), bytes) };
+            unsafe { guest_read(place as f64, into.as_mut_ptr(), bytes) };
         });
         all
     }
@@ -70,7 +71,7 @@ impl Lines {
     pub fn store(&self, all: &[u8]) {
         self.each(|place, bytes, at| {
             let from = &all[at..at + bytes as usize];
-            unsafe { guest_store(place, from.as_ptr(), bytes) };
+            unsafe { guest_store(place as f64, from.as_ptr(), bytes) };
         });
     }
 }
@@ -90,8 +91,8 @@ impl Staged {
             }).sum()
         };
         let apart = if shape.volume { slice } else { before(shape.levels) };
-        Lines { place: self.place + z * apart + before(part.level) + y / edge * pitch
-            + x / edge * bytes, row: part.size[0] / edge * bytes, pitch, slice,
+        let at = z * apart + before(part.level) + y / edge * pitch + x / edge * bytes;
+        Lines { place: self.place + at as u64, row: part.size[0] / edge * bytes, pitch, slice,
             rows: part.size[1] / edge, slices: part.size[2] }
     }
 }

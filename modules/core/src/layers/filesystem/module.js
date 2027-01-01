@@ -1514,6 +1514,8 @@ export function createFilesystemModule(){
                  * @param {string} [options.disposition]  One of Disposition.
                  * @param {boolean} [options.inherited]  A handle another process
                  *     opened and handed on: the same open file, its terms agreed.
+                 * @param {boolean} [options.asksWhetherThere]  A file that is not there is
+                 *     answered `undefined` and not thrown.
                  */
                 open(path, options = {}){
                     if (!live())
@@ -1531,6 +1533,7 @@ export function createFilesystemModule(){
                             options.shareDelete === true),
                         disposition: options.disposition ?? Disposition.OPEN_EXISTING,
                         inherited: options.inherited === true,
+                        asksWhetherThere: options.asksWhetherThere === true,
                     });
                 },
 

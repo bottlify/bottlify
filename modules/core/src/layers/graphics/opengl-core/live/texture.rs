@@ -648,6 +648,19 @@ pub unsafe extern "C" fn bind_image_textures(
     }
 }
 
+/// What an image unit has a shader store into: the texture, its level, whether every layer of it or
+/// one, which, and as what format.
+pub fn image_unit(s: &State, unit: usize) -> Option<(usize, u32, bool, u32, u32)> {
+    let [name, level, layered, layer, _, format] = *s.get(image_at(unit)..image_at(unit + 1))
+        .filter(|_| unit < IMAGE_UNITS)? else { return None };
+    Some((live(s, name)?, level, layered != 0, layer, format))
+}
+
+/// The image a level of a texture is, by the key the device has it under, and the level in it.
+pub unsafe fn level_place(s: &State, id: usize, level: u32) -> (u32, u32) {
+    if layered(s, id) { (volume_key(id, level), 0) } else { physical(s, id, level) }
+}
+
 pub fn image_value(s: &mut State, unit: usize, key: u32) -> Option<u32> {
     if unit >= IMAGE_UNITS {
         fail(s, 0x501);
@@ -1306,7 +1319,7 @@ pub(super) unsafe fn last_level(s: &State, id: usize, mips: bool) -> Option<usiz
     Some(level)
 }
 
-fn is_solid(s: &State, id: usize) -> bool {
+pub fn is_solid(s: &State, id: usize) -> bool {
     id == VOLUME || kind(s, id) == THREE
 }
 
@@ -1756,7 +1769,7 @@ const LESS_EQUAL: u32 = 4;
 
 pub(super) fn holds_depth(s: &State, id: usize) -> bool {
     let base = if word(s, page(id)) == 0 { 0. } else { unsafe { (*detail(s, id)).levels[2] } };
-    depth_format(unsafe { encoder::image_level(s, id, 0, base as u32).2 })
+    depth_format(unsafe { extent(s, id, base as u32)[3] })
 }
 
 pub(super) fn depth_mode(s: &State, id: usize) -> u32 {
@@ -1768,7 +1781,23 @@ pub(super) fn depth_or_stencil(fmt: u32) -> bool {
         .is_ok_and(|i| SIZED_LEVELS[i][5] != 0 || SIZED_LEVELS[i][6] != 0)
 }
 
+/// Whether a program's depths of a format and a type go into a depth texture, or the error.
+pub(super) fn depth_transfer(fmt: u32, format: u32, ty: u32) -> Result<(), u32> {
+    let types = match format {
+        0x1902 => matches!(ty, 0x1400..=0x1406 | 0x140b),
+        0x84f9 => matches!(ty, 0x84fa | 0x8dad),
+        _ => return Err(0x502),
+    };
+    if !types { return Err(0x500); }
+    if (format == 0x84f9) == matches!(fmt, 0x84f9 | 0x88f0 | 0x8cad) { Ok(()) } else { Err(0x502) }
+}
+
 fn volume_transfer(s: &mut State, fmt: u32, format: u32, ty: u32) -> bool {
+    if depth_format(fmt) {
+        let taken = depth_transfer(fmt, format, ty);
+        if let Err(code) = taken { fail(s, code); }
+        return taken.is_ok();
+    }
     let integer = SIZED_LEVELS.binary_search_by_key(&fmt, |row| row[0] as u32)
         .is_ok_and(|i| matches!(SIZED_LEVELS[i][8], 0x1404 | 0x1405));
     let (colour, whole) = buffer::pixels::colour_of(format);
@@ -2019,6 +2048,7 @@ unsafe fn transfer_blocks(base: u32, packed: u32, block: u32, cols: u32, rows: u
 #[no_mangle]
 pub unsafe extern "C" fn compressed_volume(s: &mut State, target: u32, level: u32, fmt: u32,
     w: u32, h: u32, d: u32, bytes: u32, data: u32, sub: bool, x: u32, y: u32, z: u32, native: bool) {
+    lists::not_kept(s, "glCompressedTexImage3D");
     if !checked(s) { return; }
     let proxy = !sub && target == 0x900b;
     if !matches!(target, 0x8c1a | 0x9009) && !proxy {
@@ -2132,6 +2162,8 @@ pub unsafe extern "C" fn image_3d(s: &mut State, t: u32, l: u32, fmt: u32, borde
     w: u32, h: u32, d: u32, format: u32, ty: u32, pixels: u32) {
     if !checked(s) { return; }
     if matches!(t, 0x8c18 | 0x8c19) { fail(s, 0x500); return; }
+    if proxy_volume(t).is_none()
+        && lists::save_volume(s, [0, t, l, fmt, border, 0, w, h, d, format, ty], pixels) { return; }
     define_volume(s, t, l, fmt, border, w, h, d, format, ty, pixels);
 }
 
@@ -2140,7 +2172,9 @@ unsafe fn define_volume(s: &mut State, t: u32, l: u32, fmt: u32, border: u32,
     let proxy = proxy_volume(t);
     let Some(id) = proxy.or_else(|| volume_id(s, t)) else { fail(s, 0x500); return; };
     let mut detail = read(s, id);
-    if detail.immutable != 0 { fail(s, 0x502); return; }
+    // Depths are in layers, never in a volume.
+    let solid = matches!(t, 0x806f | 0x8070);
+    if detail.immutable != 0 || (solid && depth_or_stencil(fmt)) { fail(s, 0x502); return; }
     if !volume_transfer(s, fmt, format, ty) { return; }
     let fits = fits_volume(t, w, h, d);
     if l >= 14 || border != 0 || w.max(h).max(d) > i32::MAX as u32
@@ -2158,8 +2192,21 @@ unsafe fn define_volume(s: &mut State, t: u32, l: u32, fmt: u32, border: u32,
 pub unsafe extern "C" fn sub_image_3d(s: &mut State, t: u32, l: u32, x: u32, y: u32, z: u32,
     w: u32, h: u32, d: u32, format: u32, ty: u32, pixels: u32) {
     if !checked(s) { return; }
+    if t != 0x8c18 && lists::save_volume(s, [1, t, l, x, y, z, w, h, d, format, ty], pixels) { return; }
     let Some(id) = volume_id(s, t).filter(|&id| !rows(s, id)) else { fail(s, 0x500); return; };
     sub_image_volume(s, id, l, x, y, z, w, h, d, format, ty, pixels);
+}
+
+/// What `lists::save_volume` kept of either call, done.
+pub unsafe fn listed_volume(s: &mut State, args: &[u32], texels: u32) {
+    let [update, t, l, a, b, c, w, h, d, format, ty] = core::array::from_fn(|k| args[k]);
+    if update == 0 {
+        define_volume(s, t, l, a, b, w, h, d, format, ty, texels);
+    } else if let Some(id) = volume_id(s, t) {
+        sub_image_volume(s, id, l, a, b, c, w, h, d, format, ty, texels);
+    } else {
+        fail(s, 0x500);
+    }
 }
 
 /// glTexImage2D and glTexSubImage2D of a 1D array, whose height is its layers.
@@ -2174,7 +2221,8 @@ pub unsafe fn rows_image(s: &mut State, p: &[u32], update: bool) -> bool {
     true
 }
 
-/// glGenerateMipmap of an array: each layer's levels from the one before.
+/// glGenerateMipmap of an array or a volume: each layer's levels from the one before, and a
+/// volume's slices from two of its.
 pub unsafe fn array_mipmap(s: &mut State, id: usize) -> bool {
     let mut d = read(s, id);
     let [_, _, base, max] = d.levels;
@@ -2182,35 +2230,38 @@ pub unsafe fn array_mipmap(s: &mut State, id: usize) -> bool {
     if first as f64 != base || first >= d.volumes.len() { return true; }
     let [w, h, layers, fmt] = d.volumes[first].map(u32::from);
     if w == 0 { return true; }
-    if is_solid(s, id) {
-        glsl::lose("the levels of a 3D texture are not made (glGenerateMipmap)");
-        return true;
-    }
+    let solid = is_solid(s, id);
     let kept = texels::stored(fmt);
     if block_bytes(fmt) != 0 || depth_or_stencil(fmt) || texels::whole_numbers(kept) || !texels::drawn(kept) {
         return fail(s, 0x502);
     }
     let most = if d.immutable != 0 { d.immutable as u32 - 1 } else { d.volumes.len() as u32 - 1 };
-    let last = (max as u32).min(first as u32 + w.max(h).ilog2()).min(most);
-    let size = |level: u32| [(w >> (level - first as u32)).max(1), (h >> (level - first as u32)).max(1)];
+    let most_side = w.max(h).max(if solid { layers } else { 1 });
+    let last = (max as u32).min(first as u32 + most_side.ilog2()).min(most);
+    let size = |level: u32| {
+        let by = level - first as u32;
+        [(w >> by).max(1), (h >> by).max(1), if solid { (layers >> by).max(1) } else { layers }]
+    };
     if d.immutable == 0 && last > first as u32 {
         for level in first as u32 + 1..=last {
-            let [w, h] = size(level);
+            let [w, h, layers] = size(level);
             d.volumes[level as usize] = [w, h, layers, fmt].map(|v| v as u16);
             release_blocks(core::mem::take(&mut d.blocks[level as usize]));
-            allocate_volume(volume_key(id, level), fmt, w, h, layers, false);
+            allocate_volume(volume_key(id, level), fmt, w, h, layers, solid);
         }
         d.gathered = 0;
         if !save(s, id, d) { return true; }
         *field(s, revision(id)) = serial(s);
     }
     framebuffer::invalidate(s);
-    let how = if texels::filtered(kept) { 1 } else { framebuffer::AVERAGED };
+    let how = if solid { framebuffer::AVERAGED_DEEP } else if texels::filtered(kept) { 1 }
+        else { framebuffer::AVERAGED };
     for level in first as u32 + 1..=last {
-        let [w, h] = size(level);
+        let [w, h, layers] = size(level);
         for layer in 0..layers {
-            framebuffer::transfer(s, volume_key(id, level - 1) | layer << 20, volume_key(id, level) | layer << 20,
-                [0, 0, w, h], [1. / w as f32, 1. / h as f32, 0., 0.], how);
+            let (from, z) = if solid { (0, 2. * layer as f32) } else { (layer, 0.) };
+            framebuffer::transfer(s, volume_key(id, level - 1) | from << 20, volume_key(id, level) | layer << 20,
+                [0, 0, w, h], [1. / w as f32, 1. / h as f32, z, 0.], how);
         }
     }
     true
@@ -2235,11 +2286,15 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
     [w, h, d]: [u32; 3], fmt: u32, format: u32, ty: u32, pixels: u32, define: Option<Detail>) {
     if s[buffer::PLAN] == 0 { fail(s, 0x505); return; }
     let flat = rows(s, id);
-    let (source, rows, stride) = match buffer::pixels::volume_upload(s, w, h, d, flat, format, ty, pixels) {
+    let depth = depth_format(fmt);
+    if depth && (pixels != 0 || s[buffer::pixels::UNPACK] != 0) {
+        glsl::lose("depths given to an array of depth textures (glTexImage3D) are not taken");
+    }
+    let (source, rows, stride) = if depth { Default::default() } else { match buffer::pixels::volume_upload(s, w, h, d, flat, format, ty, pixels) {
         Ok(v) => v,
         Err(code) => { fail(s, code); return; }
-    };
-    let store = s[buffer::pixels::UNPACK] != 0;
+    } };
+    let store = s[buffer::pixels::UNPACK] != 0 || s[framebuffer::IMAGE_HERE] != 0;
     // One layer's, of which a 1D array's is one row of them all.
     let bytes = rows.bytes - rows.first - if flat && source != 0 { stride * (d - 1) } else { 0 };
     if !store && bytes > 0x7fff_fffc - w * h * 4 { fail(s, 0x505); return; }
@@ -2310,7 +2365,7 @@ fn view_class(fmt: u32) -> u16 {
         .map_or(0, |i| COPY_FORMATS[i][1])
 }
 
-unsafe fn extent(s: &State, id: usize, level: u32) -> [u32; 4] {
+pub unsafe fn extent(s: &State, id: usize, level: u32) -> [u32; 4] {
     if layered(s, id) { return volume_level(s, id, level); }
     if is_buffer(s, id) {
         let [w, h, _, _] = volume_level(s, id, level);

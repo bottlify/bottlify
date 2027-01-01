@@ -6,15 +6,17 @@
 
 //! A device: the objects of a program, what it has bound, and its draws made into a frame's
 //! commands. This is the one owner of that state; nobody outside keeps a second.
-use crate::bindings::{Bound, Groups, Pulls};
+use crate::bindings::{Groups, Pulls};
 use crate::blits::Blits;
 use crate::counts::Counts;
+use crate::depths::Depths;
 use crate::frame::{any_usage, Frame};
 use crate::link::Pass;
 use crate::making::{Can, Pipelines, State, DEFAULT_DEPTH};
 use crate::objects::{self, Object, Program, Range, Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
-use crate::said::{cannot, Said};
+use crate::said::{lacks, Said};
 use crate::returns::{Returned, Returns, What};
+use crate::setting::{Setting, Stream, Viewport, SLOTS, TARGETS};
 use crate::shown::Shown;
 use crate::standins::StandIns;
 use crate::table::*;
@@ -24,16 +26,14 @@ use alloc::format;
 use alloc::vec::Vec;
 
 /// An object, and a number no other object had: two that were one number in turn are not one.
+#[derive(Default)]
 pub struct Held {
     pub serial: u32,
     pub object: Object,
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct Stream {
-    pub buffer: u32,
-    pub stride: u32,
-    pub offset: u32,
+    /// The views of it there are.
+    pub seen: u32,
+    /// Whether the core gave its number.
+    named: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -55,45 +55,26 @@ const PAST: u32 = 2048 + 16;
 /// The streams a GPU takes, and the rectangles Direct3D does.
 pub const STREAMS: usize = 8;
 const RECTANGLES: usize = 16;
-const SLOTS: usize = 32;
-const TARGETS: usize = 8;
 const FIRST_PATCH_LIST: u32 = 33;
-
-#[derive(Clone, Copy)]
-struct Viewport {
-    corner: [f32; 2],
-    size: [f32; 2],
-    depths: [f32; 2],
-}
+/// D3D10_USAGE_DEFAULT.
+const DEFAULT: u32 = 0;
 
 pub struct Device {
     pub objects: Vec<Held>,
-    serials: u32,
-    vertex: Bound,
-    pixel: Bound,
-    geometry: u32,
-    layout: u32,
-    blending: u32,
-    depth: u32,
-    raster: u32,
-    topology: u32,
-    streams: [Stream; SLOTS],
-    indices: u32,
-    index_format: u32,
-    index_offset: u32,
-    targets: [u32; TARGETS],
-    target_count: usize,
-    depth_target: u32,
-    factor: [f32; 4],
-    sample_mask: u32,
-    stencil: u32,
-    viewports: Vec<Viewport>,
-    scissors: Vec<[i32; 4]>,
+    pub serials: u32,
+    /// What is bound and set, and what was put aside, by its place from one on.
+    now: Setting,
+    aside: Vec<Option<Setting>>,
+    /// Let go of by the program, and bound or seen through a view yet.
+    going: Vec<u32>,
+    /// Places of objects that are gone, to be given again.
+    free: Vec<u32>,
     pub can: Can,
     pub pipelines: Pipelines,
     pub groups: Groups,
     pub frame: Frame,
     pub blits: Blits,
+    pub depths: Depths,
     pub counts: Counts,
     pub returns: Returns,
     stand_ins: StandIns,
@@ -106,33 +87,18 @@ pub struct Device {
 impl Device {
     pub fn new(can: Can) -> Self {
         Self {
-            objects: [Held { serial: 0, object: Object::None }].into(),
+            objects: [Held::default()].into(),
             serials: 0,
-            vertex: Bound::default(),
-            pixel: Bound::default(),
-            geometry: 0,
-            layout: 0,
-            blending: 0,
-            depth: 0,
-            raster: 0,
-            topology: 0,
-            streams: [Stream::default(); SLOTS],
-            indices: 0,
-            index_format: 0,
-            index_offset: 0,
-            targets: [0; TARGETS],
-            target_count: 0,
-            depth_target: 0,
-            factor: [1.0; 4],
-            sample_mask: u32::MAX,
-            stencil: 0,
-            viewports: Vec::new(),
-            scissors: Vec::new(),
+            now: Setting::default(),
+            aside: Vec::new(),
+            going: Vec::new(),
+            free: Vec::new(),
             can,
             pipelines: Pipelines::default(),
             groups: Groups::default(),
             frame: Frame::new(),
             blits: Blits::default(),
+            depths: Depths::default(),
             counts: Counts::default(),
             returns: Returns::default(),
             stand_ins: StandIns::default(),
@@ -162,27 +128,61 @@ impl Device {
         }
         let at = number as usize;
         while self.objects.len() <= at {
-            self.objects.push(Held { serial: 0, object: Object::None });
+            self.objects.push(Held::default());
         }
-        self.let_go(number);
+        self.end(number);
         self.serials += 1;
-        self.objects[at] = Held { serial: self.serials, object };
+        if let Some(seen) = seen_by(&object) {
+            self.objects[seen as usize].seen += 1;
+        }
+        let held = &mut self.objects[at];
+        (held.serial, held.object) = (self.serials, object);
         true
+    }
+    /// A number no object has, for one to be made.
+    pub fn name(&mut self) -> u32 {
+        let number = self.free.pop().unwrap_or_else(|| {
+            self.objects.push(Held::default());
+            self.objects.len() as u32 - 1
+        });
+        self.objects[number as usize].named = true;
+        number
+    }
+    /// What is bound and set put aside, and another that was taken in its place, or a fresh one of
+    /// zero: where the first is.
+    pub fn exchange(&mut self, next: u32) -> u32 {
+        let next = next.checked_sub(1).and_then(|at| self.aside[at as usize].take());
+        let before = core::mem::replace(&mut self.now, next.unwrap_or_default());
+        let at = self.aside.iter().position(Option::is_none).unwrap_or_else(|| {
+            self.aside.push(None);
+            self.aside.len() - 1
+        });
+        self.aside[at] = Some(before);
+        at as u32 + 1
+    }
+    /// What was put aside is not asked for again; or, of zero, all that is bound and set is undone.
+    pub fn forget(&mut self, at: u32) {
+        match at.checked_sub(1) {
+            Some(at) => self.aside[at as usize] = None,
+            None => self.now = Setting::default(),
+        }
     }
 
     /// A texture, or what is seen of one.
     fn read_texture(&mut self, kind: u32, request: &mut Request) -> Option<Object> {
-        let numbers = &mut self.frame.numbers;
         if kind == objects::TEXTURE {
-            // Apart from the numbers the core's own textures have.
-            let serial = (self.serials + 1) | 1 << 31;
+            let numbers = &mut self.frame.numbers;
+            let serial = (self.serials + 1) | textures::OF_PROGRAM;
             return Some(Object::Image(textures::image(request, serial, &self.can, numbers,
                 &mut self.said)));
         }
         let number = request.word();
-        let Object::Image(image) = &self.objects.get(number as usize)?.object else {
+        let number = self.seen_as(number, request.peek()).unwrap_or(number);
+        let numbers = &mut self.frame.numbers;
+        let Object::Image(image) = &mut self.objects.get_mut(number as usize)?.object else {
             return None;
         };
+        image.kin.settled = true;
         if kind == objects::TEXTURE_VIEW {
             return Some(Object::View(textures::view(number, image, request, &self.can, numbers)));
         }
@@ -196,8 +196,53 @@ impl Device {
         })
     }
 
-    /// An object nothing is bound to any more. What the GPU has of it goes with the frame.
+    /// The program has no reference to it any more. It is there while a view sees it, and while it is
+    /// bound where that is kept: everything by Direct3D 11, and a rasterizer state by both.
     pub fn let_go(&mut self, number: u32) {
+        if self.is_held(number) {
+            self.going.push(number);
+        } else {
+            self.end(number);
+        }
+    }
+    pub fn take_back(&mut self, number: u32) {
+        self.going.retain(|&one| one != number);
+    }
+    fn is_held(&mut self, number: u32) -> bool {
+        let held = &self.objects[number as usize];
+        held.seen > 0 || self.is_kin_seen(number) || ((self.can.keeps || matches!(held.object, Object::Raster(..)))
+            && (self.now.binds(number)
+                || self.aside.iter_mut().flatten().any(|one| one.binds(number))))
+    }
+    /// Those let go of that nothing holds any more.
+    fn sweep(&mut self) {
+        let mut at = 0;
+        while at < self.going.len() {
+            let number = self.going[at];
+            if self.is_held(number) {
+                at += 1;
+            } else {
+                self.going.swap_remove(at);
+                self.end(number);
+                // It may have seen one before it in the list.
+                at = 0;
+            }
+        }
+    }
+    /// An object is gone. What the GPU has of it goes with the frame.
+    fn end(&mut self, number: u32) {
+        if matches!(self.objects[number as usize].object, Object::None) {
+            return;
+        }
+        self.now.unbind(number);
+        self.aside.iter_mut().flatten().for_each(|one| one.unbind(number));
+        if let Some(seen) = seen_by(&self.objects[number as usize].object) {
+            let seen = &mut self.objects[seen as usize].seen;
+            *seen = seen.saturating_sub(1);
+        }
+        if core::mem::take(&mut self.objects[number as usize].named) {
+            self.free.push(number);
+        }
         let held = core::mem::replace(&mut self.objects[number as usize].object, Object::None);
         let serial = self.objects[number as usize].serial;
         match held {
@@ -219,6 +264,7 @@ impl Device {
                 }
             }
             Object::Image(image) => {
+                image.kin.all.iter().filter(|&&one| one != number).for_each(|&one| self.end(one));
                 self.blits.forget(image.serial, &mut self.frame);
                 self.frame.leave(Kind::Texture, image.gpu);
                 self.stand_ins.forget(image.serial, &mut self.frame);
@@ -275,29 +321,29 @@ impl Device {
                 first_instance: w[3], ..draw }),
             call::DRAW_INDEXED_INSTANCED => self.draw(Draw { indexed: true, instances: w[1],
                 first: w[2], base: w[3] as i32, first_instance: w[4], ..draw }),
-            call::VERTEX_PROGRAM => self.vertex.program = w[0],
-            call::PIXEL_PROGRAM => self.pixel.program = w[0],
-            call::GEOMETRY_PROGRAM => self.geometry = w[0],
-            call::LAYOUT => self.layout = w[0],
-            call::RASTER => self.raster = w[0],
-            call::TOPOLOGY => self.topology = w[0],
-            call::DEPTH => (self.depth, self.stencil) = (w[0], w[1]),
-            call::VERTEX_CONSTANTS => set(&mut self.vertex.constants, w),
-            call::PIXEL_CONSTANTS => set(&mut self.pixel.constants, w),
-            call::VERTEX_SAMPLERS => set(&mut self.vertex.samplers, w),
-            call::PIXEL_SAMPLERS => set(&mut self.pixel.samplers, w),
+            call::VERTEX_PROGRAM => self.now.vertex.program = w[0],
+            call::PIXEL_PROGRAM => self.now.pixel.program = w[0],
+            call::GEOMETRY_PROGRAM => self.now.geometry = w[0],
+            call::LAYOUT => self.now.layout = w[0],
+            call::RASTER => self.now.raster = w[0],
+            call::TOPOLOGY => self.now.topology = w[0],
+            call::DEPTH => (self.now.depth, self.now.stencil) = (w[0], w[1]),
+            call::VERTEX_CONSTANTS => set(&mut self.now.vertex.constants, w),
+            call::PIXEL_CONSTANTS => set(&mut self.now.pixel.constants, w),
+            call::VERTEX_SAMPLERS => set(&mut self.now.vertex.samplers, w),
+            call::PIXEL_SAMPLERS => set(&mut self.now.pixel.samplers, w),
             call::VERTEX_VIEWS | call::PIXEL_VIEWS => self.set_views(slot == call::PIXEL_VIEWS, w),
             // What a geometry shader reads matters to none till one is drawn with.
             call::GEOMETRY_CONSTANTS | call::GEOMETRY_VIEWS | call::GEOMETRY_SAMPLERS => (),
             call::STREAMS => self.set_streams(w),
             call::INDICES => {
-                (self.indices, self.index_format, self.index_offset) = (w[0], w[1], w[2]);
+                (self.now.indices, self.now.index_format, self.now.index_offset) = (w[0], w[1], w[2]);
             }
             call::TARGETS => self.set_targets(w),
             call::BLENDING => {
-                self.blending = w[0];
-                self.sample_mask = w[1];
-                self.factor = match w.get(3..7) {
+                self.now.blending = w[0];
+                self.now.sample_mask = w[1];
+                self.now.factor = match w.get(3..7) {
                     Some(factor) if w[2] != 0 => floats(factor),
                     _ => [1.0; 4],
                 };
@@ -313,15 +359,16 @@ impl Device {
                         depths: [near, far],
                     }
                 };
-                rectangles(&mut self.viewports, w, 6, of);
+                rectangles(&mut self.now.viewports, w, 6, of);
             }
-            call::SCISSORS => rectangles(&mut self.scissors, w, 4, |w| {
+            call::SCISSORS => rectangles(&mut self.now.scissors, w, 4, |w| {
                 core::array::from_fn(|at| w[at] as i32)
             }),
             // Of every layer a view has.
             call::CLEAR_COLOUR => {
                 for layer in 0.. {
                     let Some(target) = self.layer(w[0], layer) else { break };
+                    self.reach(target.from, &target.of, true, !target.of.volume);
                     self.frame.clear_colour(target, floats(&w[1..]));
                     self.touch(target.from);
                 }
@@ -339,9 +386,16 @@ impl Device {
                 let bytes = unsafe {
                     core::slice::from_raw_parts(w[4..].as_ptr().cast(), (w.len() - 4) * 4)
                 };
+                if matches!(&self.objects[w[0] as usize].object,
+                    Object::Buffer(buffer) if buffer.usage != DEFAULT)
+                {
+                    self.said.diverge("UpdateSubresource on anything but a default-usage resource \
+                        is ignored");
+                    return true;
+                }
                 self.update(w[0], 0, &bytes[..bytes.len().min(w[3] as usize)]);
             }
-            call::UNMAP => self.unmap(w[0], w[1], w[2]),
+            call::UNMAP => self.unmap(w[0], w[1] as u64, w[2]),
             _ => return false,
         }
         true
@@ -377,7 +431,7 @@ impl Device {
             return;
         }
         for at in 0..count {
-            self.streams[first + at] = Stream { buffer: of[at], stride: of[count + at],
+            self.now.streams[first + at] = Stream { buffer: of[at], stride: of[count + at],
                 offset: of[2 * count + at] };
         }
     }
@@ -386,17 +440,17 @@ impl Device {
     /// none, and takes it from the stages as its target is bound.
     fn set_targets(&mut self, w: &[u32]) {
         let count = (w[0] as usize).min(TARGETS);
-        self.depth_target = w[1];
-        self.targets = [0; TARGETS];
-        for (target, &number) in self.targets.iter_mut().zip(&w[2..]).take(count) {
+        self.now.depth_target = w[1];
+        self.now.targets = [0; TARGETS];
+        for (target, &number) in self.now.targets.iter_mut().zip(&w[2..]).take(count) {
             *target = number;
         }
-        self.target_count = count;
+        self.now.target_count = count;
         for pixel in [false, true] {
             for slot in 0..128 {
-                let bound = if pixel { &self.pixel } else { &self.vertex };
+                let bound = if pixel { &self.now.pixel } else { &self.now.vertex };
                 if bound.views[slot] != 0 && self.drawn_into(bound.views[slot]) {
-                    let bound = if pixel { &mut self.pixel } else { &mut self.vertex };
+                    let bound = if pixel { &mut self.now.pixel } else { &mut self.now.vertex };
                     bound.views[slot] = 0;
                     self.said.diverge("a shader resource bound as a target is unbound from the \
                         shader stages, as the runtime does");
@@ -411,7 +465,7 @@ impl Device {
                 self.said.diverge("a shader resource of a resource bound as a target is set as \
                     none, as the runtime forces it to");
             }
-            let bound = if pixel { &mut self.pixel } else { &mut self.vertex };
+            let bound = if pixel { &mut self.now.pixel } else { &mut self.now.vertex };
             if let Some(slot) = bound.views.get_mut(w[0] as usize + at) {
                 *slot = if hidden { 0 } else { view };
             }
@@ -423,8 +477,8 @@ impl Device {
         };
         let meets = |of: &Range| view.of.meets(of);
         let kept = if view.stencil { READ_ONLY_STENCIL } else { READ_ONLY_DEPTH };
-        self.targets.iter().filter_map(|&one| self.target(one)).any(|one| meets(&one.of))
-            || self.target(self.depth_target)
+        self.now.targets.iter().filter_map(|&one| self.target(one)).any(|one| meets(&one.of))
+            || self.target(self.now.depth_target)
                 .is_some_and(|one| one.read_only & kept == 0 && meets(&one.of))
     }
 
@@ -438,43 +492,44 @@ impl Device {
     }
 
     fn draw(&mut self, draw: Draw) {
-        let format = match self.index_format {
+        let format = match self.now.index_format {
             WIDE_INDICES => IndexFormat::Uint32,
             SHORT_INDICES => IndexFormat::Uint16,
             _ => IndexFormat::None,
         };
         let width = if format == IndexFormat::Uint32 { 4 } else { 2 };
-        if draw.indexed && self.index_offset % width != 0 {
+        if draw.indexed && self.now.index_offset % width != 0 {
             self.said.lose(&format!("a draw's indices begin at byte {}, inside an index of {}",
-                self.index_offset, if width == 4 { "uint32" } else { "uint16" }));
+                self.now.index_offset, if width == 4 { "uint32" } else { "uint16" }));
             return;
         }
-        if self.geometry != 0 {
-            cannot("a draw through a geometry shader");
+        if self.now.geometry != 0 {
+            // Counted, the draw goes on without it: it may ask for more that there is not.
+            lacks("a draw through a geometry shader");
         }
-        if self.topology >= FIRST_PATCH_LIST {
-            cannot("a draw through the tessellator");
+        if self.now.topology >= FIRST_PATCH_LIST {
+            lacks("a draw through the tessellator");
         }
         // The stage before the rasterizer may send its primitives to a layer and a viewport: it is
         // drawn once for each, each keeping its own.
         let (mut positioned, mut layered, mut routed) = (true, false, false);
-        if let Some(program) = self.program(self.vertex.program) {
+        if let Some(program) = self.program(self.now.vertex.program) {
             (positioned, layered, routed) = (program.positioned, program.layered, program.routed);
         }
         if !positioned {
-            if self.pixel.program != 0 {
+            if self.now.pixel.program != 0 {
                 self.said.diverge("a draw whose vertices carry no SV_Position is not rasterized, \
                     its pixel shader bound or not");
             }
             return;
         }
         let layers = if layered {
-            self.targets.iter().chain([&self.depth_target])
+            self.now.targets.iter().chain([&self.now.depth_target])
                 .filter_map(|&one| Some(self.target(one)?.of.layers.1)).max().unwrap_or(1)
         } else {
             1
         };
-        let viewports = if routed { self.viewports.len().max(1) as u32 } else { 1 };
+        let viewports = if routed { self.now.viewports.len().max(1) as u32 } else { 1 };
         for layer in 0..layers {
             for index in 0..viewports {
                 self.rasterize(&draw, format, (layers > 1).then_some((layer, layers)),
@@ -487,13 +542,14 @@ impl Device {
     fn ready_textures(&mut self) {
         for pixel in [false, true] {
             for at in 0.. {
-                let bound = if pixel { &self.pixel } else { &self.vertex };
+                let bound = if pixel { &self.now.pixel } else { &self.now.vertex };
                 let Object::Program(program) = &self.objects[bound.program as usize].object else {
                     break;
                 };
                 let Some(texture) = program.textures.get(at) else { break };
                 let view = bound.views.get(texture.slot as usize).copied().unwrap_or(0);
                 if let Object::View(view) = self.objects[view as usize].object {
+                    self.reach(view.from, &view.of, false, false);
                     self.frame.settle(view.of.texture, &mut self.said);
                     self.touch(view.from);
                 }
@@ -506,10 +562,10 @@ impl Device {
     {
         let at = layer.map_or(0, |one| one.0);
         let mut colours = [None; TARGETS];
-        for (colour, &number) in colours.iter_mut().zip(&self.targets[..self.target_count]) {
+        for (colour, &number) in colours.iter_mut().zip(&self.now.targets[..self.now.target_count]) {
             *colour = self.layer(number, at);
         }
-        let mut depth = self.layer(self.depth_target, at);
+        let mut depth = self.layer(self.now.depth_target, at);
         // The first of them sizes the pass: a draw with no colour writes depth alone.
         let Some(sizing) = colours.iter().flatten().next().copied().or(depth) else { return };
         let size = |one: &Target| (one.width, one.height);
@@ -528,7 +584,7 @@ impl Device {
         let colours = &colours[..count];
         let mut stands = false;
         let first = colours.iter().flatten().next();
-        let tests = match &self.objects[self.depth as usize].object {
+        let tests = match &self.objects[self.now.depth as usize].object {
             Object::Depth(depth) => depth,
             _ => &DEFAULT_DEPTH,
         };
@@ -547,20 +603,25 @@ impl Device {
             }
         }
         let index = route.map_or(0, |one| one.0) as usize;
-        let Some(viewport) = self.viewports.get(index).copied()
+        let Some(viewport) = self.now.viewports.get(index).copied()
             .filter(|one| one.size[0] > 0.0 && one.size[1] > 0.0) else { return };
-        if self.program(self.vertex.program).is_none() {
+        if self.program(self.now.vertex.program).is_none() {
             return;
         }
-        let Some(topology) = self.topology.checked_sub(1).and_then(Topology::at) else {
-            self.said.diverge(&format!("primitive topology {} cannot be drawn", self.topology));
+        let topology = if self.now.topology >= FIRST_PATCH_LIST {
+            Some(Topology::Triangles)
+        } else {
+            self.now.topology.checked_sub(1).and_then(Topology::at)
+        };
+        let Some(topology) = topology else {
+            self.said.diverge(&format!("primitive topology {} cannot be drawn", self.now.topology));
             return;
         };
-        let scissors = match &self.objects[self.raster as usize].object {
+        let scissors = match &self.objects[self.now.raster as usize].object {
             Object::Raster(_, scissors) => *scissors,
             _ => false,
         };
-        let scissor = self.scissors.get(index).copied();
+        let scissor = self.now.scissors.get(index).copied();
         // A viewport past the rectangles set has an empty one.
         if scissors && route.is_some() && scissor.is_none() {
             return;
@@ -569,23 +630,24 @@ impl Device {
 
         self.ready_textures();
         for target in colours.iter().flatten().chain(&depth) {
+            self.reach(target.from, &target.of, true, false);
             self.touch(target.from);
         }
         let pipeline = self.pipelines.of(&State {
             objects: &self.objects,
-            vertex: &self.vertex,
-            pixel: &self.pixel,
-            layout: self.layout,
-            blending: self.blending,
-            depth: self.depth,
-            raster: self.raster,
+            vertex: &self.now.vertex,
+            pixel: &self.now.pixel,
+            layout: self.now.layout,
+            blending: self.now.blending,
+            depth: self.now.depth,
+            raster: self.now.raster,
             topology,
             strip: if draw.indexed { format } else { IndexFormat::None },
-            streams: &self.streams,
+            streams: &self.now.streams,
             colours,
             over: depth.as_ref(),
             samples: sizing.samples,
-            sample_mask: self.sample_mask,
+            sample_mask: self.now.sample_mask,
             layer: layer.map(|(index, count)| Pass { index, count }),
             viewport: route.map(|(index, count)| Pass { index, count }),
         }, &self.can, &mut self.groups, &mut self.frame, &mut self.said);
@@ -635,14 +697,14 @@ impl Device {
         };
         let drawn_into = colours.iter().flatten().next().copied().or(depth).unwrap_or(sizing);
         self.frame.scissor(&within(cut, size(&drawn_into)));
-        self.frame.stencil(self.stencil);
-        self.frame.blend(&self.factor);
+        self.frame.stencil(self.now.stencil);
+        self.frame.blend(&self.now.factor);
 
         // The streams the stage reads itself, each whole, and where its elements begin.
         let mut words = [0u32; 4 * (SLOTS + 1)];
         let mut buffers = [NONE; SLOTS];
         for (at, &slot) in pipeline.pulled.iter().enumerate() {
-            let stream = self.streams[slot as usize];
+            let stream = self.now.streams[slot as usize];
             if let Object::Buffer(buffer) = &mut self.objects[stream.buffer as usize].object {
                 buffer.touched = self.frame.number;
                 buffers[at] = buffer.gpu;
@@ -656,13 +718,13 @@ impl Device {
         }
         let all = (pulled + pipeline.based as usize).max(1) * 4;
         let pulls = Pulls { words: &words[..all], buffers: &buffers[..pulled] };
-        for (slot, bound) in [&self.vertex, &self.pixel].into_iter().enumerate() {
+        for (slot, bound) in [&self.now.vertex, &self.now.pixel].into_iter().enumerate() {
             self.groups.bind(slot, &pipeline.bindings[slot], bound, &pulls, &mut self.objects,
                 &mut self.frame, &mut self.said);
         }
 
         for (at, of) in pipeline.streams.iter().enumerate() {
-            let stream = self.streams[of.slot as usize];
+            let stream = self.now.streams[of.slot as usize];
             match &mut self.objects[stream.buffer as usize].object {
                 Object::Buffer(buffer) if buffer.gpu != NONE => {
                     buffer.touched = self.frame.number;
@@ -691,7 +753,7 @@ impl Device {
             }
         }
         if draw.indexed {
-            let Object::Buffer(buffer) = &mut self.objects[self.indices as usize].object else {
+            let Object::Buffer(buffer) = &mut self.objects[self.now.indices as usize].object else {
                 self.said.lose("an indexed draw with no index buffer is skipped");
                 return;
             };
@@ -700,7 +762,7 @@ impl Device {
                 return;
             }
             buffer.touched = self.frame.number;
-            let offset = self.index_offset.min(buffer.room);
+            let offset = self.now.index_offset.min(buffer.room);
             self.frame.indices(buffer.gpu, format, offset, buffer.room - offset);
         }
         let number = pipeline.number;
@@ -736,12 +798,14 @@ impl Device {
     /// the last of what it waits for is there; what is called till then is of the next.
     pub fn finish(&mut self, show: Number) {
         self.frame.end(&mut self.said);
+        self.sweep();
         self.counts.resolve(&mut self.returns, &mut self.frame);
         self.frame.stand(show);
         self.go();
     }
     /// The same, and a back buffer is to be seen of it.
     pub fn present(&mut self, number: u32) {
+        self.reach(number, &Range::one(0, 0), false, false);
         let show = match &self.objects[number as usize].object {
             Object::Image(image) => self.shown.of(image, (&mut self.blits, &mut self.pipelines,
                 &mut self.groups, &mut self.frame), &mut self.said),
@@ -807,6 +871,16 @@ impl Device {
             }
         }
         self.returns.spare(one);
+    }
+}
+
+/// What an object is a view of.
+fn seen_by(object: &Object) -> Option<u32> {
+    match object {
+        Object::View(view) => Some(view.from),
+        Object::Target(target, _) => Some(target.from),
+        Object::BufferView(view) => Some(view.buffer),
+        _ => None,
     }
 }
 

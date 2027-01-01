@@ -382,6 +382,8 @@ const EMITTED = {
     324: '3b59afe641104cbb',
     325: 'a7d5fef843d1953e',
     326: 'f870ea46d02544e5',
+    // A product, or a sum, of singles that a sum takes next is not tested by itself.
+    327: 'e1a97a900adbcf24',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

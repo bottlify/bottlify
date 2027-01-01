@@ -11,12 +11,13 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
-    describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
+    describeAccounts, describeLinks, describeAwaitedAnswers, describePageWaits,
+    describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeCodeRoom, describeBrief, describeMetCode,
     describeModuleFlow, describeModuleLives, describeRegionPace,
-    describeRounds, describeTinyFloats,
+    describeRounds, describeTinyFloats, describeX87,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces,
     describeStanding, describeBottle, describeEntryHash,
@@ -112,11 +113,17 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
         segmentBytesPeak: 48 * MIB, placedBytes: 20 * MIB, placedBytesPeak: 40 * MIB,
         hot: 3, hotBytes: 20 * MIB, cold: 1, coldBytes: 6 * MIB, written: 1,
         writtenBytes: 6 * MIB, cooled: 1, raised: 2, gone: 4, refusedRoom: 0, refusedLarge: 0,
-        roomAsked: 5, gaveForDemand: 70, placesAsked: 36, placesStayed: 34, heldWeighed: 2 });
+        roomAsked: 5, gaveForDemand: 70, placesAsked: 36, placesStayed: 34, heldWeighed: 2,
+        cooledForPlace: 1, held: {
+            shaders: { holds: 9, bytes: 9 * 4096, placedBytes: MIB, mostBytes: 2 * MIB },
+            uniforms: { holds: 3, bytes: 3 * MIB, placedBytes: 3 * MIB, mostBytes: 5 * MIB } } });
     for (const part of ['budget 160.0 MiB', 'segments 2 (32.0 MiB, at most 48.0)',
         'placed 20.0 MiB (at most 40.0)', 'hot 3', 'cold 1 (6.0 MiB)', 'written 1', 'gone 4',
         'room asked 5', 'pages given to the run\'s memory 70',
-        'homes of frames asked of it 36 times, kept 34; held memory weighed 2 times'])
+        'homes of frames asked of it 36 times, kept 34; held memory weighed 2 times,'
+            + ' bodies let go of for a home 1',
+        'held memory uniforms 3 of 3.0 MiB in 3.0, at most 5.0; shaders 9 of 0.0 MiB in 1.0,'
+            + ' at most 2.0'])
     {
         assert.ok(line.includes(part), `${part} in ${line}`);
     }
@@ -512,6 +519,12 @@ test('the module lives line says what is alive past what is held, and an engine 
 });
 
 test('a mode of SSE the program asked for and did not get is told, and so is none', ()=>{
+    assert.equal(describeX87({}), 'x87 precision: not measured');
+    assert.equal(describeX87({ sliceEnds: { flat: 0, table: 0 }, x87Ends: {} }),
+        'x87 precision: not measured');
+    assert.match(describeX87({ sliceEnds: { flat: 150, table: 50 }, x87Ends: { floats: 90,
+        single: 10, wide: 20, tested: 2 } }),
+    /of 200 slices .* 50% did in code at single \(5% .* 10% at double .* 1% where/);
     assert.equal(describeTinyFloats({}), 'FTZ and DAZ: not measured');
     assert.match(describeTinyFloats({ tinyFloats: { executor: 0, slices: 0, modes: '', at: 0 } }),
         /not asked for/);
@@ -777,6 +790,21 @@ test('the switches of reads are told by reason with those that came back', ()=>{
     assert.match(describeReadSwitches({}), /by reason not measured$/);
 });
 
+test('the long waits for pages and what one was last refused over are told, or unmeasured', ()=>{
+    assert.equal(describePageWaits({ formChanges: 2, frameBacking: { pages: { floorStops: 5,
+        longWaits: { times: 3, ms: 3025.4, longest: { ms: 1011, wanted: 2, thread: 2, heldBy: 0 } },
+        refused: { times: 7, wanted: 4, by: 'pages', free: 4, frames: 90, cache: 10,
+            taken: 196 } } } }),
+    'waits for pages past a second: 3, 3025 ms in all, the longest 1011 ms for 2 by thread 2;'
+        + ' pages kept for the cache\'s floor 5 times; refused 7 times, last 4 by pages: free 4,'
+        + ' the frames\' 90, the cache\'s 10, of 200; code let go of as its way of reading changed:'
+        + ' 2 regions');
+    assert.match(describePageWaits({ formChanges: 0, frameBacking: { pages: { floorStops: 0,
+        longWaits: { times: 0, ms: 0, longest: null }, refused: null } } }),
+    /^waits for pages past a second: 0, 0 ms in all; .*; refused never; .*: 0 regions$/);
+    assert.match(describePageWaits({}), /not measured; .*not measured$/);
+});
+
 test('each process of a run is told with its own counts, one that said nothing with why', ()=>{
     const sum = { retired: 900_000, regions: 3, modules: 2, refused: { 'f0 01': 4 } };
     const emitters = { taken: { regions: 8, bytes: 5, ms: 1 },
@@ -846,7 +874,11 @@ test('an executor at work is told by what it said itself, one that said nothing 
     assert.deepEqual(describeBrief({ index: 1, brief: null }), []);
     const said = describeBrief({ index: 1, brief: { agoMs: 1200, retired: 50, allRetired: 100,
         translatedShare: 0.5, interpreted: 50, metCode: null, regionPace: null,
-        knownCode: { listed: 3, asked: 2, met: 5, came: 1, alike: 1 } } });
+        knownCode: { listed: 3, asked: 2, met: 5, came: 1, alike: 1 },
+        spent: { wallMs: 9000, slicesMs: 7000, answerWaitMs: 1500, inChainYieldMs: 300,
+            idleMs: 1000 } } });
     assert.match(said[0], /^e1 at work, 1\.2 s before this: share 50\.0% .*interpreted 50/);
-    assert.match(said[1], /known code: 3 regions/);
+    assert.match(said[1], /of 9\.0 s: in slices 7\.0 s .* 1\.5 s, .* 0\.3 s\), between them 1\.0 s/);
+    assert.match(said[1], /forming there not measured/);
+    assert.match(said[2], /known code: 3 regions/);
 });

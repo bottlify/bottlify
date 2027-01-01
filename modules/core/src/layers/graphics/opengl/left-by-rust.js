@@ -23,17 +23,21 @@ const UNIFORM_BYTES = 65536 - 4 * 4 * 128;
 /** The textures a pipeline binds (`shader.rs` TEXTURES). */
 const TEXTURES = 16;
 
-/** @param {import('./glsl-types.js').SamplerType} type @returns {string | null} */
-function leftOfSampler({ dim, array, shadow }){
-    return shadow && (array || dim === 'Cube' || dim === '1D')
-        ? 'a comparison in a texture that is not a 2D one' : null;
-}
+/** What came too late: linked once Rust drew already, by what it is (`remote/opengl.js`).
+ * @type {Map<string, number>} */
+const late = new Map();
+
+/** A program Rust leaves, linked after who draws was settled for it. @param {string} what */
+export const leftTooLate = what=>void late.set(what, (late.get(what) ?? 0) + 1);
+
+/** Those, on a report's line: each is drawn in part or not at all. */
+// cold: for a report.
+export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
 
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
 const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
     ['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
-    ['feedback', 'transform feedback'], ['storageBlocks', 'a storage block'],
-    ['images', 'an image'], ['counters', 'an atomic counter']]);
+    ['feedback', 'transform feedback']]);
 
 /**
  * The first thing of a program Rust leaves undrawn, in words, or null for one it draws whole.
@@ -62,12 +66,19 @@ export function leftByRust(linked, spirv = false){
             return 'a second source of blending';
         }
     }
-    for (const { type } of linked.samplers)
+    for (const { stages } of linked.storageBlocks ?? [])
     {
-        const left = leftOfSampler(type);
-        if (left !== null)
+        // Read in copies of a size known beforehand: only the fragment stage has the buffer.
+        if (stages.vertex)
         {
-            return left;
+            return 'a storage block in a vertex shader';
+        }
+    }
+    for (const { type } of linked.images ?? [])
+    {
+        if (type.dim === '1D')
+        {
+            return 'an image of one dimension';
         }
     }
     let bytes = 16 * linked.storeWords;
