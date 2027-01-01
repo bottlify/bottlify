@@ -35,6 +35,7 @@ import {
     toHalfWidth, jisLevel,
 } from './kana.js';
 import { partsOf, signed } from '../../../system/signature.js';
+import { ownedByAll } from './thread-own.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -47,9 +48,9 @@ const MAX_WIDE = 1 << 16;
  *           write, and the routines that run in the guest when they answer as
  *           handlers (`guestEntry`): in a 64-bit process the string pointer
  *           `mbsrtowcs` and `wcsrtombs` advance is a quadword.
+ * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {(code: number) => void} [errno]  Where a failure says why.
- * @property {(bytes: number) => number} [allocate]  The heap a duplicate is
- *           made on; without it `_wcsdup` stays unexported.
+ * @property {(bytes: number) => number} [allocate]  a duplicate's heap; none, no `_wcsdup`
  */
 
 /** WEOF, and what no class is answered for. */
@@ -129,11 +130,9 @@ export function createWideFunctions(host){
         guest.setBytes(pointer, bytes);
     };
 
-    /**
-     * wcstok's saved position: one stream for the runtime, apart from
-     * strtok's, kept as strtok keeps its own (`strings.js`).
-     */
-    let wideTokenAt = 0;
+    /** Where the calling thread's last wcstok left off, apart from strtok's; 0 for nowhere. */
+    // cold: once a thread.
+    const token = (host.ofThread ?? ownedByAll)(()=>({ at: 0 }));
 
     /**
      * A unit through a byte table of the C locale's, which folds ASCII alone:
@@ -315,16 +314,17 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([string, delimiters])=>{
+                const left = token();
                 if (wholeAddress(string) !== 0)
                 {
-                    wideTokenAt = wholeAddress(string);
+                    left.at = wholeAddress(string);
                 }
-                if (wideTokenAt === 0)
+                if (left.at === 0)
                 {
                     return 0;
                 }
                 const separators = new Set(guest.wstr(delimiters, MAX_WIDE * 2));
-                const rest = guest.wstr(wideTokenAt, MAX_WIDE * 2);
+                const rest = guest.wstr(left.at, MAX_WIDE * 2);
                 let start = 0;
                 while (start < rest.length && separators.has(rest[start]))
                 {
@@ -332,7 +332,7 @@ export function createWideFunctions(host){
                 }
                 if (start === rest.length)
                 {
-                    wideTokenAt = 0;
+                    left.at = 0;
                     return 0;
                 }
                 let end = start;
@@ -340,17 +340,17 @@ export function createWideFunctions(host){
                 {
                     end++;
                 }
-                const token = wideTokenAt + start * 2;
+                const found = left.at + start * 2;
                 if (end < rest.length)
                 {
-                    guest.set16(wideTokenAt + end * 2, 0);
-                    wideTokenAt += (end + 1) * 2;
+                    guest.set16(left.at + end * 2, 0);
+                    left.at += (end + 1) * 2;
                 }
                 else
                 {
-                    wideTokenAt = 0;
+                    left.at = 0;
                 }
-                return token;
+                return found;
             },
         },
 
@@ -686,14 +686,13 @@ export function createWideClassificationFunctions(){
 
 /**
  * @typedef {Object} MultiByteFunctionsHost
- * @property {import('../common/guest.js').Guest} guest  What the handlers read
- *     and write, and the routines that run in the guest when they answer as
- *     handlers (`guestEntry`).
+ * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
+ * @property {import('../common/guest.js').Guest} guest  the handlers', and the routines' that run
+ *     in the guest when they answer as handlers (`guestEntry`)
  * @property {(code: number) => void} [errno]
  * @property {(name: string) => number} [addressOf]
- *     Where the runtime's own export of that name was placed, zero before it
- *     is: `_mbctype` is rewritten there when the page changes. Absent, the
- *     table a program reads stays the one it was placed with.
+ *     Where the runtime's own export of that name lies, zero before it does: `_mbctype` is
+ *     rewritten there when the page changes, and else stays as it was placed.
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {import('./mbcs.js').MultiBytePage} [page]
  *     The code page, where the rest of the runtime reads by it too.
