@@ -32,12 +32,12 @@ const factor = [undefined, 'zero', 'one', 'src', 'one-minus-src', 'src-alpha',
     'src-alpha-saturated', null, null, 'constant', 'one-minus-constant'];
 
 /** What the thread's devices spent on work that can hold it: how often, and the milliseconds in
- * all and at the worst. A run of records takes in what it made on its way. */
+ * all and at the worst. The runs of records are the phase profile's: a clock read is made anew. */
 const spent = (/** @type {string} */ name)=>({ name, calls: 0, ms: new Float64Array(2) });
-const RECORDS = spent('runs of records'), TAKEN = spent('textures taken for a fence');
+const TAKEN = spent('textures taken for a fence');
 const TRANSLATED = spent('shaders translated'), PIPELINES = spent('pipelines asked for');
 const BACK = spent('back buffers read back'), TARGETS = spent('other targets read back');
-/** @param {typeof RECORDS} on @param {number} from  when it began */
+/** @param {typeof TAKEN} on @param {number} from  when it began */
 function spend(on, from){
     const took = performance.now() - from;
     on.calls++;
@@ -54,7 +54,7 @@ const CUTS = new Map();
 const HELD = new Set();
 /** Their line of a report. */
 export const spentLine = ()=>[
-    ...[RECORDS, TAKEN, TRANSLATED, PIPELINES, BACK, TARGETS].map(
+    ...[TAKEN, TRANSLATED, PIPELINES, BACK, TARGETS].map(
         ({ name, calls, ms: [ms, worst] })=>`${name} ${calls} in ${Math.round(ms)} ms, `
             + `the longest ${worst.toFixed(1)}`),
     `passes ended by: ${[...CUTS].sort((a, b)=>b[1] - a[1])
@@ -2660,10 +2660,8 @@ export function createProbeSync(device, compiledModule, width, height,
             {
                 return completed(core.replay_objects(length, objectIds.length));
             }
-            const began = performance.now();
             const result = completed(api === 9 ? core.replay_played(length, objectIds.length)
                 : core.replay_legacy(api, length, objectIds.length));
-            spend(RECORDS, began);
             const undrawn = core.undrawn();
             if (undrawn > 0)
             {
