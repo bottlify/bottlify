@@ -1,7 +1,6 @@
 # An executor's loop, whole in Rust
 
-Status: plan, no code. 2027-01-01. The kernel's side wrote it, the translator's answered; it waits for
-the owner's word.
+Status: taken 2027-01-01, no code yet. The kernel's part and the translator's are each its own's.
 What is not measured is marked so.
 
 **What it is.** A slice, its end by a wait or by its budget, the choice of a thread, the change to it,
@@ -35,6 +34,17 @@ the thread's row, its saved block and how long it runs. `trap_waits` is as agree
 All the scheduler decides by is in words, and nothing of it in JavaScript beside: a field of a thread's
 object reads the word. Today one thread writes them. From the fourth part each executor does, under one
 lock of the head (Cellar's owned lock), held for a choice and never across a slice, a sleep or a call.
+
+**Who holds it may be stopped by the browser in the middle of a choice.** The lock says whose it is. Another
+looks for a short while, then sleeps on it with an end; at each end it asks whether the holder's thread is
+still there. Alive, it is waited for: nobody takes a choice half made from a thread that will go on with it.
+Gone, its lock is broken as Cellar breaks those of a thread that left, and the program is stopped with the
+name of what was half done. How long the look and the sleep are, and how long one waited at the most, are
+numbers of the report. The gate holds one executor inside the lock and has another come for it.
+
+**Who stands where is read from the words alone**, by whoever asks, with nothing asked of a loop: each
+executor's thread, since when, and whether it is in a slice, in a call (which), in a choice, asleep, or waits
+for the lock. An executor at work for seconds answers no message, and a report said so and no more.
 
 ## What a change of threads has beside the saved block
 
@@ -70,7 +80,7 @@ thread sleeps by its bell.
 | a call that is not one of these waits | Call of Duty 4's second executor: 146 thousand in a run; what they are is **not measured**. Doom 3 in play, one executor: some 350 a second | the layers'; each goes as its function does |
 | a turn of the event loop, by which translations, messages of the link and the browser's land | every 4 ms of work, 250 a second an executor, whether anything came or not | translator: who posts to the thread writes a word first, and the turn is taken where the word says so. In steady play few should be left, an expectation |
 | a start found hot, a batch to form or to publish | with new code alone; in steady play none | translator: the list of starts goes to Rust, publishing stays |
-| the section of the frames left, so that another thread may put a frame out | must be within some ms: a loop that never leaves it holds every other executor's wait for room | translator, by Cellar's crate; until then an exit by the clock |
+| the section of the frames left, so that another thread may put a frame out | within 2 ms of its entry (a number to be held by a test, and measured first: a region's run to its next look at the budget is added to it): a loop that never leaves it holds every other executor's wait for room | translator, by Cellar's crate; until then an exit by the clock |
 | counts of hot starts halved | once in 2^26 instructions interpreted | translator: a loop over bytes |
 | the memory grew, a word of the four above changed, code was written by another | rare; a page with code and data beside it is an exception | stays |
 | a fault, a closed or held page, a frame's bytes on their way | rare in play | stays |
