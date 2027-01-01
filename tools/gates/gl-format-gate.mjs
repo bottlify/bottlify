@@ -81,6 +81,12 @@ const FORMATS = [
 ];
 const RGBA8 = FORMATS[0];
 const CHANNELS = { [RED]: 1, [RG]: 2, [RGB]: 3, [RGBA]: 4 };
+/** Of whole numbers, those a float does not hold among them: name, format, sign, a colour. */
+const WHOLE = /** @type {[string, number, string, number[]][]} */ ([
+    ['RGBA8UI', 0x8d7c, 'u', [255, 1, 128, 77]], ['RGBA8I', 0x8d8e, '', [-128, 127, -1, 5]],
+    ['RGBA16I', 0x8d88, '', [-32768, 32767, -7, 9]],
+    ['RGBA32UI', 0x8d70, 'u', [4294967291, 16777217, 0, 12]],
+    ['RGBA32I', 0x8d82, '', [-2147483647, 16777217, -1, 12]]]);
 /** One texel of each: past one, below nought, between two steps of eight bits. */
 const TEXELS = [[5.5, -2.25, 0.1234, 1], [0.001, 1.5, 3.75, 0.5], [0, 1, 0.5, 0.25],
     [-0.75, 0.7, 100.5, 2]];
@@ -111,7 +117,7 @@ const FRESH = [['glBindFramebuffer', FRAMEBUFFER, 0], ['glDisable', TEXTURE_2D],
 const CLEAR = [2.5, -1.5, 0.31, 4];
 
 /** @typedef {{ name: string, calls: any[][], within: number,
- *     side?: number, wanted: (k: number) => number[] }} Case
+ *     side?: number, words?: any, wanted: (k: number) => number[] }} Case
  *     `wanted`: four numbers, by the texel */
 
 /** @returns {Case[]} */
@@ -195,6 +201,25 @@ export function cases(){
                 ['glGenerateMipmap', TEXTURE_2D], ['glGetTexImage', TEXTURE_2D, 1, RGBA, FLOAT,
                     { answer: 64 }]] });
     }
+    for (const [name, internal, sign, numbers] of WHOLE)
+    {
+        const clear = [`glClearBuffer${sign}iv`, 0x1800, 0, { bytes: [...new Uint8Array(
+            Int32Array.from(numbers).buffer)] }];
+        const calls = [...FRESH, ['glBindTexture', TEXTURE_2D, 1], ...NEAREST, ['glTexImage2D',
+            TEXTURE_2D, 0, internal, SIDE, SIDE, 0, 0x8d99, sign ? 0x1405 : 0x1404, 0],
+        ...attached(1), clear];
+        const read = ['glGetTexImage', TEXTURE_2D, 0, 0x8d99, sign ? 0x1405 : 0x1404,
+            { answer: SIDE * SIDE * 16 }];
+        const words = sign ? Uint32Array : Int32Array;
+        all.push({ name: `${name} cleared`, within: 0, words, wanted: ()=>numbers,
+            calls: [...calls, read] },
+        { name: `${name} cleared in part`, within: 0, words,
+            wanted: k=>numbers.map((v, n)=>(k >> 2 === 1 && n % 2 === 0 ? 3 : v)),
+            calls: [...calls, ['glEnable', 0xc11], ['glScissor', 0, 1, SIDE, 1],
+                ['glColorMask', 1, 0, 1, 0], [clear[0], 0x1800, 0, { bytes: [3, 0, 0, 0, 3, 0, 0, 0,
+                    3, 0, 0, 0, 3, 0, 0, 0] }], ['glDisable', 0xc11],
+                ['glColorMask', 1, 1, 1, 1], read] });
+    }
     return all;
 }
 
@@ -204,7 +229,7 @@ export function cases(){
  * @param {Case} one @param {number[]} bytes  four floats a texel
  */
 export function differing(one, bytes){
-    const held = new Float32Array(new Uint8Array(bytes).buffer);
+    const held = new (one.words ?? Float32Array)(new Uint8Array(bytes).buffer);
     let count = 0;
     let first = '';
     for (let k = 0; k < (one.side ?? SIDE) ** 2; k++)
