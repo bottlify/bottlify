@@ -697,15 +697,36 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const { image: source, level: mip, layer } = stored(imageOf(w[i+2]), w[i+3], w[i+4]);
         const count = w[i+5], layers = w[i+6];
         t.alias ??= [];
-        t.alias[level] = { source, mip, layer };
-        if (count)
+        t.alias[level] = { source, mip, layer, shown: count ? {
+            dimension: layers === 6 ? 'cube' : '2d', baseMipLevel: mip,
+            mipLevelCount: count, baseArrayLayer: layer, arrayLayerCount: layers } : null };
+        showAlias(t, level);
+    }
+    /** @param {any} t @param {number} level */
+    function showAlias(t, level){
+        const { source, shown } = t.alias[level];
+        if (shown)
         {
             t.views ??= [];
-            t.views[level] = source.gpu.createView({
-                dimension: layers === 6 ? 'cube' : '2d', baseMipLevel: mip,
-                mipLevelCount: count, baseArrayLayer: layer, arrayLayerCount: layers });
+            t.views[level] = source.gpu.createView(shown);
             level || (t.view = t.views[0]);
         }
+    }
+    /** Has an image be one a shader may store into: whether it is another from now on.
+     * @param {number} key @param {number} mip */
+    function storeInto(key, mip){
+        const image = rootOf(imageOf(key), mip);
+        if (image.gpu.usage & 8)
+        {
+            return 0;
+        }
+        resizeChain(image, image.gpu.mipLevelCount, image.gpu.usage | 8);
+        for (const t of imagesFor(key).values())
+        {
+            t.alias?.forEach((/** @type {any} */ one, /** @type {number} */ level)=>
+                one.source === image && showAlias(t, level));
+        }
+        return 1;
     }
     /** A level's image is a place in another's storage from now on. @param {any} w @param {number} i */
     function moveLevel(w, i){
@@ -773,22 +794,24 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         t.view = t.gpu.createView({ dimension: t.size[2] === 6 ? 'cube' : '2d',
             aspect: t.aspect });
     }
-    /** An image's storage with so many levels, those there are copied. @param {any} t @param {number} levels */
-    function resizeChain(t, levels){
-        const from = t.gpu;
-        const [w, h, layers] = t.size;
+    /** An image's storage with so many levels, those there are copied. @param {any} t
+     * @param {number} levels @param {number} [usage] */
+    function resizeChain(t, levels, usage = t.gpu.usage){
+        const from = t.gpu, whole = t.view && t.size;
+        const { dimension, width, height, depthOrArrayLayers: layers } = from;
         end('a texture\'s levels');
         const list = commands();
-        keepIn(t, t.size, levels, t.format, from.usage);
+        keepIn(t, [width, height, layers], levels, t.format, usage, dimension);
         const block = t.format.startsWith('bc') ? 4 : 1;
-        for (let mipLevel = 0; mipLevel < Math.min(levels, t.levels); mipLevel++)
+        for (let mipLevel = 0; mipLevel < Math.min(levels, from.mipLevelCount); mipLevel++)
         {
             list.copyTextureToTexture({ texture: from, mipLevel }, { texture: t.gpu, mipLevel },
-                [Math.ceil(Math.max(1, w >> mipLevel) / block) * block,
-                    Math.ceil(Math.max(1, h >> mipLevel) / block) * block, layers]);
+                [Math.ceil(Math.max(1, width >> mipLevel) / block) * block,
+                    Math.ceil(Math.max(1, height >> mipLevel) / block) * block,
+                    dimension === '3d' ? Math.max(1, layers >> mipLevel) : layers]);
         }
         retired.push(from);
-        showWhole(t, levels);
+        whole && showWhole(t, levels);
         note(t);
     }
     /** What is sampled where there is no whole texture. @param {string} dimension  a view's
@@ -1431,11 +1454,33 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     // Compute uses GL's own store objects. Upgrade vertex/index-only buffers
     // on first use, copying on the queue to preserve earlier GPU writes.
     const kernels = new Map();
-    /** The layout of a group of buffers a stage writes. @param {number[]} bindings
+    /** What a word says of an image (`glsl_kept.rs`). @param {number} word */
+    const shownAs = word=>({ format: NAMES.format[word >> 8 & 127],
+        dimension: NAMES.viewDimension[word >> 16 & 15] });
+    /** The layout of a group of what a stage writes. @param {number[]} words
      * @param {number} visibility @param {any[]} [more] */
-    const storeLayout = (bindings, visibility, more = [])=>gpu.createBindGroupLayout({
-        entries: [...bindings.map(binding=>({ binding, visibility,
-            buffer: { type: 'storage' } })), ...more] });
+    const storeLayout = (words, visibility, more = [])=>gpu.createBindGroupLayout({
+        entries: [...words.map(word=>({ binding: word & 255, visibility, ...word >> 8
+            ? { storageTexture: { format: shownAs(word).format,
+                viewDimension: shownAs(word).dimension,
+                access: ['read-only', 'write-only', 'read-write'][word >> 20] } }
+            : { buffer: { type: 'storage' } } })), ...more] });
+    /** An image a shader may write, for no key a texel nothing keeps. @param {number} word
+     * @param {number} key @param {number} mip @param {number} layers */
+    function writableImage(word, key, mip, layers){
+        const { format, dimension } = shownAs(word);
+        if (!key)
+        {
+            const sink = gpu.createTexture({ size: [1, 1, 1], format, usage: 8,
+                dimension: dimension === '3d' ? '3d' : '2d' });
+            retired.push(sink);
+            return sink.createView({ dimension });
+        }
+        const { image, level, layer } = stored(imageOf(key), mip, layers & 0xffff);
+        note(image);
+        return image.gpu.createView({ format, dimension, baseMipLevel: level, mipLevelCount: 1,
+            baseArrayLayer: layer, arrayLayerCount: layers >>> 16 });
+    }
     /** One a shader may write, for no name a sink. @param {any} id @param {any} [size] */
     function writable(id, size){
         const old = id ? storeOf(id) : gpu.createBuffer({ size, usage: 128 });
@@ -1456,8 +1501,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** What a packet names of them (`glsl_compute.rs` stored).
      * @param {any} w @param {number} at @param {number} count @returns {any[]} */
     const storeEntries = (w, at, count)=>Array.from({ length: count }, (_, k)=>{
-        const [binding, id, offset, size] = w.subarray(at+4*k, at+4*k+4);
-        return { binding, resource: { buffer: writable(id, size), offset, size } };
+        const [word, id, offset, size] = w.subarray(at+4*k, at+4*k+4);
+        return { binding: word & 255, resource: word >> 8 ? writableImage(word, id, offset, size)
+            : { buffer: writable(id, size), offset, size } };
     });
     /** Those of the one draw that waits. @type {any} */
     let writtenHere = null;
@@ -1981,6 +2027,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 58: resize(w[i], w[i+1]); break;
                 case 51: selectTarget(w, i, length, mode); break;
                 case 64: resizeChain(imageOf(length), mode); break;
+                case 99: return storeInto(length, mode);
                 case 63: end('a depth read beside its draws'); z.depthReadOnly = !!length; break;
                 case 53:
                 case 54:

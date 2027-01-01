@@ -557,6 +557,75 @@ function bindWritten({ gl, store }){
     };
 }
 
+/**
+ * A texture a case's fragments have as an image of unit 1, sampled by a draw before theirs: its
+ * storage is made for sampling alone.
+ *
+ * @param {Side} side @param {ImageCase} of
+ * @returns {() => void} what shows the level's layer in the window
+ */
+function bindImage({ gl, texels }, of){
+    const { internal, numbers = '', depth = 0, solid = false, level = 0,
+        layered = false, layer = 0, kept = false, hidden = false } = of;
+    const target = solid ? GL.TEXTURE_3D : depth ? TEX.TEXTURE_2D_ARRAY : GL.TEXTURE_2D;
+    const [own] = gl.glGenTextures(1);
+    const side = SIDE << level;
+    const [format, type] = [numbers ? RGBA_INTEGER : GL.RGBA,
+        numbers === 'i' ? GL.BYTE : GL.UNSIGNED_BYTE];
+    gl.glActiveTextureARB(GL.TEXTURE0 + 3);
+    gl.glBindTexture(target, own);
+    gl.glTexParameteri(target, GL.TEXTURE_MIN_FILTER, level ? GL.NEAREST_MIPMAP_NEAREST
+        : GL.NEAREST);
+    gl.glTexParameteri(target, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    gl.glTexParameteri(target, GL.TEXTURE_MAX_LEVEL, level);
+    if (kept)
+    {
+        gl.glTexStorage2D(target, level + 1, internal, side, side);
+    }
+    for (let k = 0; k <= level; k++)
+    {
+        const wide = side >> k, deep = solid ? Math.max(1, depth >> k) : depth || 1;
+        const given = texels(Uint8Array.from({ length: wide * wide * deep * 4 },
+            (_, n)=>(n * 7 + k * 40) % 120));
+        depth ? gl.glTexImage3D(target, k, internal, wide, wide, deep, 0, format, type, given)
+            : kept ? gl.glTexSubImage2D(target, k, 0, 0, wide, wide, format, type, given)
+                : gl.glTexImage2D(target, k, internal, wide, wide, 0, format, type, given);
+    }
+    const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
+        fragment: `#version 130
+            uniform ${numbers}sampler${solid ? '3D' : depth ? '2DArray' : '2D'} of;
+            uniform int layer; void main() {
+            ivec2 at = ivec2(gl_FragCoord.xy);
+            gl_FragColor = ${numbers ? 'vec4' : ''}(texelFetch(of, ${depth
+    ? 'ivec3(at, layer)' : 'at'}, ${level}))${numbers ? ' / 127.0' : ''}; }` });
+    const show = ()=>{
+        gl.glDisable(GL.DEPTH_TEST);
+        gl.glUseProgram(shows);
+        gl.uniform(gl.glGetUniformLocation(shows, 'of'), 1, [3], 'i', 1);
+        gl.uniform(gl.glGetUniformLocation(shows, 'layer'), 1, [layer], 'i', 1);
+        gl.glRectf(-1, -1, 1, 1);
+    };
+    const used = gl.glGetIntegerv(GL.CURRENT_PROGRAM)[0];
+    show();
+    gl.glUseProgram(used);
+    gl.glBindImageTexture(1, own, level, layered, layered ? 0 : layer, GL.READ_WRITE, internal);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    return ()=>{
+        hidden || show();
+        gl.glUseProgram(0);
+        gl.glDeleteProgram(shows);
+        gl.glBindImageTexture(1, 0, 0, false, 0, GL.READ_ONLY, GL.RGBA8);
+        gl.glDeleteTextures([own]);
+    };
+}
+
+/**
+ * @typedef {{ internal: number, numbers?: '' | 'i' | 'u', depth?: number, solid?: boolean,
+ *     level?: number, layered?: boolean, layer?: number, kept?: boolean, hidden?: boolean
+ *     }} ImageCase  `kept`: by glTexStorage2D; `hidden`: the case's own colours are looked at;
+ *     `layer`: the one bound, or shown where all are
+ */
+
 /** @param {any} gl @param {boolean | undefined} points @param {number} corner  an attribute */
 function triangles(gl, points, corner){
     gl.glBegin(points ? GL.POINTS : GL.TRIANGLES);
@@ -607,9 +676,10 @@ async function drawn(side, c){
     gl.glEnable(GL.DEPTH_TEST);
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
-    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : null;
+    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side)
+        : c.image ? bindImage(side, c.image) : null;
     const corner = gl.glGetAttribLocation(program, 'corner');
-    c.written ? gl.glRectf(-1, -1, 1, 1) : triangles(gl, c.points, corner);
+    c.expected ? gl.glRectf(-1, -1, 1, 1) : triangles(gl, c.points, corner);
     show?.();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
     unbind?.();
@@ -650,7 +720,7 @@ export async function drawBoth(gpu, cases){
         const choice = left;
         for (const k of [1, 0])
         {
-            if (answers[1]?.said.length > 0 || (k === 0 && c.written))
+            if (answers[1]?.said.length > 0 || (k === 0 && c.expected))
             {
                 break;
             }

@@ -26,8 +26,8 @@ const eleven = (bits, geometry = true)=>()=>
     d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry });
 /** A shader Rust leaves undrawn. */
 const READS_IMAGE = `#version 430 compatibility
-layout(rgba8) uniform image2D kept;
-void main() { gl_FragColor = imageLoad(kept, ivec2(0)); }`;
+layout(rgba8) uniform readonly image1D kept;
+void main() { gl_FragColor = imageLoad(kept, 0); }`;
 const SHADERS = 'JavaScript, its shaders by Rust';
 // Unsaid, what draws OpenGL is by what the program asked for before it drew.
 /** @type {[() => Uint8Array, any, string, string?][]} */
@@ -36,7 +36,8 @@ const RUNS = [
     [glslProgram, undefined, 'JavaScript, as it asked for GLSL'],
     [glslProgram, 'glsl',
         'Rust, as no program it linked before it drew has what Rust leaves'],
-    [()=>glslProgram(READS_IMAGE), 'glsl', 'JavaScript, as a program it linked has an image'],
+    [()=>glslProgram(READS_IMAGE), 'glsl',
+        'JavaScript, as a program it linked has an image of one dimension'],
     [FIXED, 'glsl', 'Rust'],
     [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), true, SHADERS, 'd3d10'],
     [eleven(32, false), 'direct3d10', 'Rust', 'd3d10'],
@@ -110,7 +111,7 @@ for (const worker of [true, false])
         worker ? 'with' : 'without'} a graphics worker`, { timeout: 120000 },
     ()=>reported(glslProgram(READS_IMAGE, true), 'glsl', worker, told=>{
         assert.match(told.drawnBy, /opengl in Rust, as no program/);
-        assert.match(told.glslLate, /^an image \d+$/);
+        assert.match(told.glslLate, /^an image of one dimension \d+$/);
     }));
 }
 

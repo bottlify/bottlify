@@ -36,8 +36,9 @@ const TOLERANCE = 2;
 /** What hangs on the texture bound, not on the program. */
 const NUMBERS = /a sampler reads a texture of other numbers than its own/;
 /** Why the renderer in Rust may say it does not draw a program. */
-const LEFT = [/is a \w+, whose textures are not drawn/, /it has an image/,
-    NUMBERS, /ends where its buffer/, /reads \d+ textures, more than/];
+const LEFT = [/is a \w+, whose textures are not drawn/, /an image of/,
+    /a shader's image: its unit has no texture/, NUMBERS, /ends where its buffer/,
+    /reads \d+ textures, more than/];
 
 const PLAIN_VERTEX = `#version 120
 void main() {
@@ -280,11 +281,74 @@ function writtenCases(){
     ]).map(([name, declared, body, write])=>{
         const bytes = Uint8Array.from({ length: 1024 }, (_, k)=>k * 7 % 251);
         write(new Uint32Array(bytes.buffer));
-        return { name: `written: ${name}`, seed: 5, vertex: PLAIN_VERTEX, written: [...bytes],
+        return { name: `written: ${name}`, seed: 5, vertex: PLAIN_VERTEX, written: true,
+            expected: [...bytes],
             fragment: `#version 430 compatibility
             ${declared}
             void main() { ${body} gl_FragColor = vec4(0.5); }` };
     });
+}
+
+/**
+ * What the fragments of a whole window store into an image and load of one, the image shown by a
+ * draw after theirs. Held to what OpenGL says it is: the JavaScript samples such a texture in the
+ * pass that writes it, which WebGPU refuses, and takes a pipeline of another format's for its.
+ *
+ * @returns {Case[]}
+ */
+function imageCases(){
+    const at = 'ivec2 at = ivec2(gl_FragCoord.xy);';
+    const colour = 'vec4(float(at.x) / 16.0, float(at.y) / 16.0, 0.25, 1.0)';
+    const stored = (/** @type {string} */ value)=>`imageStore(own, at, ${value});`;
+    const all = 'imageStore(own, ivec3(at, 2), vec4(0.75, float(at.x) / 16.0, 0.5, 1.0));';
+    /** @typedef {(x: number, y: number) => number[]} Shown  a texel of the window, in bytes */
+    /** @type {Shown} */
+    const byPlace = (x, y)=>[x * 255 / 16, y * 255 / 16, 63.75, 255];
+    /** @type {Shown} */
+    const inAll = x=>[191.25, x * 255 / 16, 127.5, 255];
+    /** What the texture was given. @type {Shown} */
+    const given = (x, y)=>[0, 1, 2, 3].map(k=>((y * 16 + x) * 4 + k) * 7 % 120);
+    const plain = 'rgba8) writeonly uniform image2D', internal = 0x8058;
+    return /** @type {[string, string, string, any, Shown][]} */ ([
+        ['written', plain, stored(colour), { internal }, byPlace],
+        ['written, of glTexStorage2D', plain, stored(colour), { internal, kept: true }, byPlace],
+        ['written in part', plain, `if (at.x > 7) ${stored(colour)}`, { internal },
+            (x, y)=>(x > 7 ? byPlace : given)(x, y)],
+        ['read', 'rgba8) readonly uniform image2D',
+            'gl_FragColor = imageLoad(own, at.yx).bgra;', { internal, hidden: true }, (x, y)=>{
+                const [r, g, b, a] = given(y, x);
+                return [b, g, r, a];
+            }],
+        ['a level written', plain, stored(colour), { internal, level: 1 }, byPlace],
+        ['halves', 'rgba16f) writeonly uniform image2D', stored(colour), { internal: 0x881a },
+            byPlace],
+        ['floats', 'rgba32f) writeonly uniform image2D', stored(colour), { internal: 0x8814 },
+            byPlace],
+        ['signed', 'rgba8_snorm) writeonly uniform image2D', stored(colour),
+            { internal: 0x8f97 }, byPlace],
+        ['one float read and written', 'r32f) uniform image2D',
+            stored('imageLoad(own, at) + vec4(float(at.x) / 32.0)'), { internal: 0x822e },
+            (x, y)=>[given(x, y)[0] + x * 255 / 32, 0, 0, 255]],
+        ['whole numbers', 'rgba8ui) writeonly uniform uimage2D', stored('uvec4(at, 90, 127)'),
+            { internal: 0x8d7c, numbers: 'u' },
+            (x, y)=>[x, y, 90, 127].map(v=>v * 255 / 127)],
+        ['signed numbers', 'rgba8i) writeonly uniform iimage2D', stored('ivec4(at * 7, 9, 99)'),
+            { internal: 0x8d8e, numbers: 'i' },
+            (x, y)=>[x * 7, y * 7, 9, 99].map(v=>v * 255 / 127)],
+        ['a layer', plain, stored(colour), { internal, depth: 4, layer: 3 }, byPlace],
+        ['every layer', 'rgba8) writeonly uniform image2DArray', all,
+            { internal, depth: 4, layer: 2, layered: true }, inAll],
+        ['a volume', 'rgba8) writeonly uniform image3D', all,
+            { internal, depth: 4, solid: true, layer: 2, layered: true }, inAll],
+        ['its size', plain,
+            'gl_FragColor = vec4(vec2(imageSize(own)) / 64.0, at.x / 16, 1.0);',
+            { internal, hidden: true }, ()=>[63.75, 63.75, 0, 255]],
+    ]).map(([name, declared, body, image, shown])=>({ name: `an image: ${name}`, seed: 5,
+        vertex: PLAIN_VERTEX, image,
+        expected: Array.from({ length: 256 }, (_, k)=>shown(k & 15, k >> 4)).flat(),
+        fragment: `#version 430 compatibility
+        layout(binding = 1, ${declared} own;
+        void main() { ${at} gl_FragColor = vec4(0.5); ${body} }` }));
 }
 
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
@@ -295,7 +359,7 @@ function writtenCases(){
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
  *     made?: boolean, tall?: number },
- *     written?: number[], depths?: { sampler: number, target: number, layers: number } }} Case */
+ *     written?: boolean, expected?: number[], image?: import('./gl-language-draw.mjs').ImageCase, depths?: { sampler: number, target: number, layers: number } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -470,7 +534,7 @@ async function main(){
     };
     const sets = { state: stateCases(),
         formats: [...formatCases(), ...targetCases(), ...sampleCases(),
-            ...storeCases(), ...depthCases(), ...rowCases(),
+            ...storeCases(), ...depthCases(), ...rowCases(), ...imageCases(),
             // Last: a case may read what the window holds, and the JavaScript draws none of these.
             ...writtenCases()],
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
@@ -498,7 +562,7 @@ async function main(){
                 const some = cases.slice(first, first + 50);
                 const { results } = sound(await call('languageRun', some));
                 some.forEach((c, k)=>{
-                    const [js, rust, left] = c.written ? [{ linked: true, pixels: c.written,
+                    const [js, rust, left] = c.expected ? [{ linked: true, pixels: c.expected,
                         said: [], refused: null, error: 0 }, ...results[k].slice(1)] : results[k];
                     const lost = rust.said.some((/** @type {string} */ one)=>
                         LEFT.some(re=>re.test(one) && !NUMBERS.test(one)));

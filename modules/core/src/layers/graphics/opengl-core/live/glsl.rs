@@ -24,7 +24,10 @@ mod spirv;
 mod uniforms;
 #[path = "glsl_compute.rs"]
 mod compute;
-pub use uniforms::{bind_kept, command, fill, kept, lead, lose, Layout, MEMBERS};
+#[path = "glsl_kept.rs"]
+mod kept;
+pub use kept::{bind_kept, kept, ready_kept, MOST};
+pub use uniforms::{command, fill, lead, lose, Layout, MEMBERS};
 
 const TABLE: usize = 5845;
 pub const CURRENT: usize = 5846;

@@ -1396,9 +1396,9 @@ pub const TEXTURES: usize = 16;
 pub const COUNT_AT: usize = TEXTURES_AT + TEXTURES;
 pub const LEAD_AT: usize = COUNT_AT + 1;
 const TEXT_AT: usize = LEAD_AT + 1;
-/// How many buffers the fragment stage writes, and the binding of each in the second group.
+/// How many buffers and images the fragment stage writes, and a word of each (`glsl_kept.rs`).
 const KEPT_AT: usize = TEXT_AT + 2;
-const SLOT_WORDS: usize = KEPT_AT + 1 + 16;
+const SLOT_WORDS: usize = KEPT_AT + 1 + glsl::MOST;
 
 /// The text of the state's pipeline, `slots` filled for its draws: its length, or an error below.
 #[no_mangle]
@@ -1431,7 +1431,7 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
         let kept = glsl::kept(&*state);
         slots[KEPT_AT] = kept.len() as u32;
         for (to, one) in slots[KEPT_AT + 1..].iter_mut().zip(kept) {
-            *to = one.binding() as u32;
+            *to = one.word();
         }
     }
     slots[TEXT_AT] = code.as_ptr() as u32;
