@@ -1607,6 +1607,15 @@
    "tests": []
   },
   {
+   "path": "tools/gates/past-run-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Is a run's memory let go of once it is over, though V8 compiled its core into code every run shares?",
+   "command": "npm run cdp:past",
+   "tests": []
+  },
+  {
    "path": "tools/gates/tess-gate.mjs",
    "category": "gates",
    "kind": "gate",
