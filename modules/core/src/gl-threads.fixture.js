@@ -24,7 +24,7 @@ import { createBackend } from './layers/graphics/webgpu/backend.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { playedAtOnce } from './layers/graphics/remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from './layers/graphics/remote/opengl.js';
-import { GL_COMMANDS } from './layers/graphics/opengl/commands.js';
+import { GL_CALLS, GL_COMMANDS } from './layers/graphics/opengl/commands.js';
 import { createOpengl } from './layers/graphics/opengl/exports.js';
 import { GL } from './layers/graphics/opengl/constants.js';
 import { heldOtherwise } from './layers/graphics/opengl/held-state.fixture.js';
@@ -150,7 +150,7 @@ const machine = (engine, space = null)=>{
     };
     /** @type {Map<string, { at: number, length: number }>} */
     const routines = new Map();
-    Object.keys(GL_COMMANDS.COMMANDS).forEach((name, index)=>{
+    GL_CALLS.forEach((name, index)=>{
         const at = ROUTINES + index * ROUTINE_SPAN;
         const code = commandCode(at, TRAP, { ...GL_COMMANDS.COMMANDS[name],
             slot: GL_COMMANDS.commandSlot(name), thread: true });

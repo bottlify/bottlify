@@ -844,7 +844,7 @@ export function createOpengl(services){
     let ringLeft = 0;
     /** And of these, the ones of runs whose binds and pointers were left out too. */
     let ringUnbound = 0;
-    const drawsLeft = createDrawsLeft();
+    const drawsLeft = createDrawsLeft(guest);
     /** A block's words where its reader has them by address alone, copied by each. */
     const COPIED = { words: new Int32Array(SHADOW.SIZE >> 2), at: 0 };
     /** @param {number} block */

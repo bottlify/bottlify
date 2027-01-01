@@ -78,6 +78,7 @@ for (const [name, shape] of Object.entries({
     'a texture patched before each draw': { patches: true },
     'a texture of its own patched before each draw': { patches: 'each', draws: 15 },
     'buffers, a list of indices each': { buffered: true, lists: true },
+    'lights, each in a scissor box of its own': { buffered: true, lights: true },
     'buffers and textures made and deleted': { makes: true },
     'stores of every size, four writes a frame aside': { stream: true },
 }))

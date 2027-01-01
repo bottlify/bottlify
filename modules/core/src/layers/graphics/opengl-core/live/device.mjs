@@ -6,7 +6,7 @@
 
 /** WebGPU sink for the Rust GL worker. All GL records have already been decoded.
  * Rust produces WGSL. The browser owns native handles and the device queue. */
-import { sentEarly } from '../../webgpu/internal/gpu-work.js';
+import { passEnded, sentEarly } from '../../webgpu/internal/gpu-work.js';
 import { utf8 } from '../../../../system/text.js';
 import { indexKind } from '../../opengl/kept-ranges.js';
 import { FAR, farther, reach } from './far.mjs';
@@ -267,7 +267,7 @@ export function createDevice(services, s, f, wasm, holder){
     const mapping = new Set();
     /** @param {any} ids */
     function resolveList(ids){
-        end();
+        end('a query');
         const { set, count } = measuring;
         measuring = null;
         const size = count*8;
@@ -324,7 +324,12 @@ export function createDevice(services, s, f, wasm, holder){
             early('queries');
         }
     }
-    function end(){
+    /** @param {string} why  for a report, as the pass is one more to load and store */
+    function end(why){
+        if (pass)
+        {
+            passEnded(why);
+        }
         copyPass?.end();
         copyPass = copyTarget = null;
         if (pass && measuring)
@@ -418,7 +423,7 @@ export function createDevice(services, s, f, wasm, holder){
     }
     /** @param {any} w @param {number} i @param {number} bits @param {any} offscreen */
     function selectTarget(w, i, bits, offscreen){
-        end();
+        end('another target');
         drawingOffscreen = !!offscreen;
         z.depthReadOnly = false;
         targetBits = bits & 7;
@@ -451,7 +456,7 @@ export function createDevice(services, s, f, wasm, holder){
         {
             return pass;
         }
-        end();
+        end('a clear');
         color.loadOp = mask & 0x4000 ? 'clear' : 'load';
         if (mask & 0x4000)
         {
@@ -478,9 +483,9 @@ export function createDevice(services, s, f, wasm, holder){
     /** The frame's commands go now, for `why` (`gpu-work.js`). @param {string} why */
     function early(why){
         frame && sentEarly(why);
-        flush();
+        flush(false, false, why);
     }
-    function flush(present = false, wrap = false){
+    function flush(present = false, wrap = false, why = present ? 'the frame\'s end' : 'a submit'){
         if (immediateEnd > immediateSent)
         {
             if (immediateAt + immediateEnd > heap.byteLength)
@@ -497,7 +502,7 @@ export function createDevice(services, s, f, wasm, holder){
         }
         wasm.submit(plan, wrap);
         transferOffset = 0;
-        end();
+        end(why);
         if (present)
         {
             commands();
@@ -683,7 +688,7 @@ export function createDevice(services, s, f, wasm, holder){
         const from = t.gpu;
         const kept = Math.min(levels, t.levels);
         const [w, h, layers] = t.size;
-        end();
+        end('a texture\'s levels');
         const list = commands();
         t.gpu = gpu.createTexture({ format: t.format, size: t.size, mipLevelCount: levels,
             usage: from.usage, label: labelOf(t) });
@@ -810,7 +815,7 @@ export function createDevice(services, s, f, wasm, holder){
         {
             // Draws before it in the frame sample the old texels, and the queue would write
             // ahead of them all: it is copied among them.
-            end();
+            end('a texture written');
             [patch.origin.x, patch.origin.y, patch.origin.z] = to.origin;
             patch.texture = to.texture;
             patch.format = to.texture.format;
@@ -872,7 +877,7 @@ export function createDevice(services, s, f, wasm, holder){
     let pixelCopy;
     /** @param {any} w @param {number} i @param {any} source */
     function snapshotPixels(w, i, source){
-        end();
+        end('pixels read');
         const width = w[i+2], height = w[i+3];
         const image = gpu.createTexture({ format: colourFormat, usage: 6,
             size: [width || 1, height || 1] });
@@ -1189,7 +1194,7 @@ struct Out {
         note(t);
         if (readSource)
         {
-            end();
+            end('pixels read');
             const x = w[i+2];
             const y = w[i+3];
             const delta = w[i+6];
@@ -1204,7 +1209,7 @@ struct Out {
         const slice = t.solid ? face : undefined;
         if (copyTarget !== view || destination.depthSlice !== slice)
         {
-            end();
+            end('a copy');
             if (!blit)
             {
                 createBlit();
@@ -1254,7 +1259,7 @@ struct Out {
     const ends = [];
     /** @param {any} w @param {number} i @param {any} linear */
     function transfer(w, i, linear){
-        end();
+        end('a copy');
         if (transferOffset === 65536)
         {
             early('transfer parameters full');
@@ -1298,7 +1303,7 @@ struct Out {
     }
     /** @param {any} w @param {number} i @param {any} from @param {any} to */
     function copyImage(w, i, from, to){
-        end();
+        end('a copy');
         const source = readImage(from, w[i], w[i+1]);
         const into = readImage(to, w[i+2], w[i+3], surface);
         const size = [w[i+4], w[i+5], w[i+6]];
@@ -1336,7 +1341,7 @@ struct Out {
         {
             if (bytes)
             {
-                end();
+                end('texels computed');
                 buffer = gpu.createBuffer({ size: bytes, usage: 9 });
                 commands().copyTextureToBuffer(readImage(source, x, top),
                     { buffer, bytesPerRow: pitch, rowsPerImage: rows },
@@ -1634,7 +1639,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
         const buffer = gpu.createBuffer({ size: bytes, usage: 9 });
         try
         {
-            end();
+            end('a submit');
             commands().copyTextureToBuffer({ texture: item.surface.texture },
                 { buffer, bytesPerRow: pitch }, [width, height]);
             early('samples read');
@@ -1786,7 +1791,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                             // Submit old reads before resetting the upload
                             // watermark. Retained CPU indices are unchanged.
                             sentEarly('index room grew');
-                            flush(false, true);
+                            flush(false, true, 'a submit');
                             index.destroy();
                         }
                         indexCapacity = Math.max(16384, 1 << (32-Math.clz32(bytes-1)));
@@ -1802,7 +1807,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     }
                     if (mode)
                     {
-                        end();
+                        end('a query');
                         measuring = { set: gpu.createQuerySet({ type: 'occlusion', count: 2 }),
                             count: 0 };
                     }
@@ -1821,7 +1826,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 }
                 // Rust has resolved names, state changes, pass boundaries, offsets
                 // and pending writes. The adapter only addresses native objects.
-                case 20: end(); begin(); break;
+                case 20: end('a long pass in Safari'); begin(); break;
                 case 21:
                     last = pipelines.get(length);
                     pass.setPipeline(last.handle);
@@ -1941,7 +1946,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 58: resize(w[i], w[i+1]); break;
                 case 51: selectTarget(w, i, length, mode); break;
                 case 64: resizeChain(imageOf(length), mode); break;
-                case 63: end(); z.depthReadOnly = !!length; break;
+                case 63: end('a depth read beside its draws'); z.depthReadOnly = !!length; break;
                 case 53:
                 case 54:
                 case 50: {
@@ -1970,7 +1975,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 }
                 case 16:
-                    flush(false, true);
+                    flush(false, true, 'a submit');
                     if (mode)
                     {
                         immediateSent = immediateEnd = 0;

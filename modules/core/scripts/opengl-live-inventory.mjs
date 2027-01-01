@@ -10,7 +10,7 @@
  * a command with a handler can still reject individual argument forms. */
 import { readFileSync } from 'node:fs';
 import { isMain } from '../../../tools/lib/common.mjs';
-import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
+import { GL_CALLS, GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
 import { createOpengl } from '../src/layers/graphics/opengl/exports.js';
 import { OTHER_NAMES } from '../src/layers/graphics/opengl/proofs.js';
 import { glRun } from '../src/layers/graphics/opengl/run.fixture.js';
@@ -38,7 +38,7 @@ export function inventory(){
             mentions.add(match[0]);
         }
     }
-    const names = new Set([...library.implemented, ...Object.keys(GL_COMMANDS.COMMANDS)]);
+    const names = new Set([...library.implemented, ...GL_CALLS]);
     return [...names].sort().map(name=>({
         name, reference: library.implemented.includes(name),
         contextAlias: OTHER_NAMES[name] ?? null,

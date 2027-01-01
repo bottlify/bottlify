@@ -465,7 +465,8 @@ flowchart TB
   after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
-  written it again. `glDrawArrays` copies such arrays into its record (`seam/gl-inguest.js`):
+  written it again. `glDrawArrays`, and `glDrawElements` with its
+  indices, copies such arrays into its record (`seam/gl-inguest.js`):
   the run of memory that holds them all, up to a page; more is the host's. The indices, up to 72 KiB, are copied when no element buffer is bound. The
   routines that bind buffers, set pointers and enable arrays keep what the draw's routine
   checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its

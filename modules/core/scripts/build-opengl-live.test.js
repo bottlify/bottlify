@@ -17,6 +17,7 @@ import { linkStages } from '../src/layers/graphics/opengl-core/live/shaders.mjs'
 import { createFakeDevice } from '../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { KEPT_FRAMES, playedKeep } from '../src/layers/graphics/opengl/kept-ranges.js';
 import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
+import { copiedDraws } from '../src/layers/graphics/opengl/copied-elements.fixture.js';
 
 import { INDEXED_BUFFER_TARGETS } from '../src/layers/graphics/opengl/context-uniform-buffers.js';
 import { packImage } from '../src/layers/graphics/opengl/context-pixels.js';
@@ -2633,6 +2634,40 @@ test('blend state, winding and low-byte masks agree with the reference through c
     check(GL.COLOR_WRITEMASK);
     send('glDepthMask', 2);
     check(GL.DEPTH_WRITEMASK);
+});
+
+test('a draw by its record gives the GPU what the same draw of the program\'s memory does', ()=>{
+    let memory = new Uint8Array(0);
+    for (let seed = 1; seed <= 4; seed++)
+    {
+        const whole = sink({ snapshot: (at, length, into, to)=>
+            into.set(memory.subarray(at, at + length), to) }, true, true);
+        const copied = sink({ snapshot: ()=>assert.fail('the program\'s memory is read') }, true,
+            true);
+        for (const [k, draw] of copiedDraws(seed, 60).entries())
+        {
+            memory = draw.memory;
+            const calls = draw.calls.map(call=>record(call.name, ...call.args));
+            const played = [[whole, 4, record('glDrawElements', ...draw.args)],
+                [copied, 0, [...draw.record]]].map(([to, mode, packet])=>{
+                assert.equal(to.play(0, ...calls), calls.length);
+                to.fake.calls.length = 0;
+                assert.equal(to.play(mode, packet), 1);
+                assert.equal(to.play(0, record(1005)), 1);
+                // Where a list of indices lies is each one's own affair: one may find it kept.
+                const order = to.fake.of('setIndexBuffer').at(-1)?.buffer;
+                return [...to.fake.of('writeBuffer').filter(call=>call.buffer !== order)
+                    .map(call=>['written', call.bytes]),
+                ...to.fake.calls.filter(call=>/^draw/.test(call.op)).map(({ op, args })=>
+                    (op === 'draw' ? [op, args] : [op, [...new Uint32Array(order.bytes.buffer,
+                        order.bytes.byteOffset + 4 * args[2], args[0])], args[3] ?? 0]))];
+            });
+            assert.ok(played[0].some(([op])=>/^draw/.test(op)), `${seed}, ${k} is drawn`);
+            assert.deepEqual(played[1], played[0], `seed ${seed}, draw ${k}: ${draw.args}`);
+        }
+        whole.target.close();
+        copied.target.close();
+    }
 });
 
 test('blend constants update within a pipeline and zero factors still enable blending', ()=>{

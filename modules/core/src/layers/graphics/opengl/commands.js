@@ -477,7 +477,7 @@ const TABLE = {
     // --- draws from buffer objects, their indices copied ---
     // And from the program's memory: the run of it that holds the vertices, by its address and
     // its bytes, copied (`seam/gl-inguest.js`).
-    glDrawArrays: { args: 5, given: 3, arrays: true,
+    glDrawArrays: { args: 5, given: 3, arrays: true, copies: 'arrays',
         make: (context, c)=>{
             if (context.passedOn(c.arg(0) >>> 0, Math.min(c.arg(1) | 0, c.arg(2) | 0)))
             {
@@ -493,7 +493,7 @@ const TABLE = {
             context.drawCarried(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0, c.arg(3) >>> 0,
                 c.window(bytes));
         } },
-    glDrawElements: { args: 4, kept: true,
+    glDrawElements: { args: 4, kept: true, copies: 'elements',
         elements: { count: 1, type: 2, indices: 3, most: GL_RECORD_BYTES },
         make: (context, c)=>{
             if (elementsPassedOn(context, c, c.arg(1) | 0, c.arg(2) >>> 0))
@@ -502,6 +502,19 @@ const TABLE = {
             }
             context.glDrawElements(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0,
                 ringed(context, c, 'glDrawElements', 1, 2, 3));
+        } },
+    // The same with indices and vertices of the program's memory, all in the record, which
+    // glDrawElements' own routine makes (`seam/gl-inguest.js`): no export. Its last argument
+    // is the indices' bytes, in whole dwords.
+    glDrawElementsCopied: { args: 4, inner: true,
+        make: (context, c)=>{
+            if (context.passedOn(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0))
+            {
+                return;
+            }
+            const list = c.arg(3) >>> 0;
+            context.drawElementsCopied(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0,
+                c.indices(list), c.window(c.bytes - list, list));
         } },
     glDrawRangeElementsEXT: { args: 6, kept: true,
         elements: { count: 3, type: 4, indices: 5, most: GL_RECORD_BYTES },
@@ -755,6 +768,10 @@ addProofs();
 const NAMES = /** @type {[string, number][]} */ (Object.keys(TABLE).map(name=>[name, 0]));
 
 export const GL_COMMANDS = commandSet(NAMES, TABLE);
+
+/** The ring's calls that are a program's own: not those another's routine makes (`inner`). */
+export const GL_CALLS = Object.keys(GL_COMMANDS.COMMANDS).filter(name=>
+    !GL_COMMANDS.COMMANDS[name].inner);
 
 /** The elements draws by their record's slot: an array, read for every record played. */
 const ELEMENTS = /** @type {(import('../d3d8/commands.js').CommandEntry | undefined)[]} */ ([]);

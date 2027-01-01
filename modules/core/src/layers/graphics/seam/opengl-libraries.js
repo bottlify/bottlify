@@ -13,7 +13,7 @@
 
 import { ARGUMENT_WORDS, declarationOf } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
-import { GL_COMMANDS } from '../opengl/commands.js';
+import { GL_CALLS } from '../opengl/commands.js';
 import { glCommandCode, trapJump } from './routines/gl-command.js';
 import { COMPILED } from './gl-inguest.calls.js';
 
@@ -73,7 +73,7 @@ export function createOpenglLibraries(services){
         // the ring of the calling thread's context (`opengl/commands.js`),
         // falling back on the same handler when it has none or no room. They run
         // unbroken: another thread's entry into the host may read what they write.
-        for (const name of Object.keys(GL_COMMANDS.COMMANDS))
+        for (const name of GL_CALLS)
         {
             const entry = openglEntries[name];
             /** @param {32 | 64} bits */
