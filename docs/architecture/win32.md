@@ -305,8 +305,8 @@ sequenceDiagram
   keeps. user32 has words of its own there (`win32.userWords` says which calls they answer, all
   below but PeekMessage by default). GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
-  changes its count there, the host called only as the count crosses zero and the cursor shows or
-  hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
+  changes its count there, and the host sees whether the cursor shows by it as its next turn begins, before
+  the page goes on: a cursor hidden and shown again in between is told of to no one. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
   written with the run's own as the foreground moves. PeekMessage of a whole queue answers there while the thread's word says the queue is
   empty: the host says so after a look that found nothing, and takes it back at anything that may
   be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown
@@ -321,6 +321,12 @@ sequenceDiagram
   are made ([`guest-code.js`](../../modules/core/src/system/guest-code.js)), and code asked for at
   a width not loaded is an error naming it. D3DX's vector, matrix and quaternion math and
   its effect setters, msvcrt's string, float and math functions and GLU are written so.
+- **What a call into the host costs.** In a loop that does nothing else under a microsecond and a
+  half ([`call-cost.mjs`](../../tools/bench/call-cost.mjs)). In a game several times more, as its own
+  data has put the engine's code and tables out of the processor's cache by the next call: with
+  16 MB stored into between two calls IsWindow took 7.0 us in the host and GetCursorPos 13.5, medians,
+  against 0.5 and 0.9 in a loop (node 24.24, a 4-core VM at 2.1 GHz, 2027-01-01). So what counts there
+  is how much a call touches. A thread on another executor waits for the engine's thread besides.
 - **When a function is missing.** Each name has a stub of its own. If it is known how many bytes of
   arguments to take off (an `@N` decoration, a C++ name, a cdecl library, or a library the program
   brought), it simply returns 0. Otherwise the program stops with `unimplemented import`, and the

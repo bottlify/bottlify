@@ -1456,10 +1456,15 @@ export function createWin32Module(){
                 system.windows = windowDirectory;
             }
             leaveWindows = ()=>windowDirectory.detach(processId);
+            /** Who looks at the guest's words at each turn (`turns`), while the program is there.
+             * @type {(() => void)[]} */
+            const turning = [];
             // A process's windows end with it, for every other process too,
             // and so does the table a handle is duplicated into.
-            endTasks.push(()=>leaveWindows(), ()=>leaveTable(), ()=>leaveNames(),
-                ()=>config?.releaseCursor?.());
+            endTasks.push(()=>leaveWindows(), ()=>leaveTable(), ()=>leaveNames(), ()=>{
+                turning.length = 0;
+                config?.releaseCursor?.();
+            });
             // The guest's clock, because a timer is due against the clock the
             // program itself reads, and the input layer's key state, because a
             // hot key fires on a combination and only the layer that sees the
@@ -6446,6 +6451,7 @@ export function createWin32Module(){
                     // it answered before, which is that nothing is pressed.
                     cursor: config?.cursor,
                     whenCursorMoves: config?.whenCursorMoves,
+                    whenTurns: listener=>void turning.push(listener),
                     // What user32's guest code reads lies in the program's memory.
                     userWords: config?.userWords,
                     // One the run's own thread writes too, where the memory is the run's.
@@ -8021,6 +8027,13 @@ export function createWin32Module(){
                 crtHanded: ()=>crtHanded.diagnostics(),
                 /** The program rests: what can be let go of meanwhile, a little. */
                 rests: ()=>allocator.giveBackOld?.(),
+                /** A turn of the run begins: what the program changed with no call is seen. */
+                turns: ()=>{
+                    for (let at = 0; at < turning.length; at++)
+                    {
+                        turning[at]();
+                    }
+                },
                 /** The run's constant tables this process made, read from the cache and kept. */
                 runTables: ()=>tables.figures(),
                 /** Calls across processes this one sends, runs and has waiting. */

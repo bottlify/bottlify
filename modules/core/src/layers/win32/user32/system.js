@@ -1344,6 +1344,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             hotSpot: { ...shape.hotSpot }, bgra: shape.bgra } : { shown });
     };
 
+    // The guest changes the count with no call (`inguest.js`): seen at the host's next turn.
+    host.whenTurns?.(()=>{
+        if ((userWords.showCount() >= 0 && !cursorIsNull) !== cursorShown)
+        {
+            reportCursor();
+        }
+    });
+
     /** GetCaretBlinkTime's answer, which SetCaretBlinkTime changes. */
     let caretBlinkTime = CARET_BLINK_TIME;
 
