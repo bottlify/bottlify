@@ -233,6 +233,9 @@ const COMPILED_KEPT = 256;
 /** The extensions a shader's #extension may enable: what the front end has of each. */
 const SHADER_EXTENSIONS = Object.keys(GLSL_EXTENSIONS);
 
+/** The GLSL programs linked on this thread, for a report. */
+export const glslPrograms = { linked: 0 };
+
 /**
  * @param {readonly string[]} sources @param {ShaderStage} stage
  * @returns {{ ok: boolean, log: string, unit: ShaderUnit | null }}
@@ -1199,6 +1202,7 @@ export function installShaderCalls(context, kernel){
                 geometry: units(GL.GEOMETRY_SHADER), fragment: units(GL.FRAGMENT_SHADER) };
             giveBackExecutable(program.executable);
             program.executable = executable;
+            glslPrograms.linked++;
         },
 
         /** @param {number} programName */

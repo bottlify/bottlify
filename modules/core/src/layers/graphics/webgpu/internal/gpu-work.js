@@ -34,6 +34,17 @@ export function drewPast(api, say){
         + ' are lost');
 }
 
+/** Calls and shaders a renderer in Rust could not do that are right, by what it said, in this
+ * thread. @type {Map<string, number>} */
+const refused = new Map();
+
+/** One such. @param {string} what @returns {boolean} whether it is the first of its kind */
+export function refusedInRust(what){
+    const before = refused.get(what) ?? 0;
+    refused.set(what, before + 1);
+    return before === 0;
+}
+
 /** For a report's line. @param {Map<string, number>} counts */
 const describeCounts = counts=>
     [...counts].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
@@ -90,7 +101,7 @@ export function countWork(device){
         return `${sums[PASSES]} passes, ${sums[SUBMITS]} submits, ${sums[WRITES]} writeBuffer of ${
             (sums[WRITTEN] / 2 ** 20).toFixed(1)} MB, ${sums[TEXTURES]} writeTexture; sent before a`
             + ` frame's end: ${describeCounts(early)}; draws with an index past their vertices:`
-            + ` ${describeCounts(past)}`;
+            + ` ${describeCounts(past)}; right and refused in Rust: ${describeCounts(refused)}`;
     };
     return describeWork;
 }
