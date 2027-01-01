@@ -41,6 +41,13 @@ test('a start hot in one slice is a candidate once it is hot in a later one too'
     assert.ok(jump(START, 64) > 0);
 });
 
+test('a start past 4 GiB is met again as any other', ()=>{
+    const hot = createHotStarts(new Uint8Array(SLOTS), 64);
+    assert.equal(hot.still(0x140001000), false);
+    hot.next();
+    assert.equal(hot.still(0x140001000), true);
+});
+
 test('of a slice\'s hot starts the first is the first in the next, wherever that begins', ()=>{
     const { hot, jump } = machine(64);
     /** Turns of a loop until one of its starts is a candidate. @param {number[]} starts */

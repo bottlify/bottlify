@@ -52,7 +52,7 @@ export function createHotStarts(counts, threshold){
                 return true;
             }
             const at = Math.imul(address, 0x9e3779b1) >>> 20;
-            const waits = times[at] > 0 && starts[at] === address && slices[at] >= since;
+            const waits = times[at] > 0 && starts[at] === address >>> 0 && slices[at] >= since;
             if (waits && (slices[at] < slice || times[at] >= AT_WORK - 1))
             {
                 times[at] = PASSED;
