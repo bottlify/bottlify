@@ -1767,6 +1767,8 @@ export function serveGraphics(scope, deps){
         newest.clear();
         readBack?.buffer.destroy();
         readBack = null;
+        // It waits to write its pipelines down, and holds the run's cache by it.
+        ready?.close();
         backendRooms.releaseAll();
         const before = shownBy;
         shownBy = null;
@@ -1796,7 +1798,6 @@ export function serveGraphics(scope, deps){
             {
                 close();
                 letGoHeld();
-                ready?.close();
                 pipelinesKept = null;
                 backendCache?.close();
                 backendCache = null;
