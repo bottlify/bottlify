@@ -893,7 +893,7 @@ test('a draw has a shader that discards only while the alpha test is on and can 
         }
         assert.deepEqual(seen, [false, false, true, false, true, false]);
         const stage = shaded ? 'ps_main' : 'shade';
-        assert.ok(spentLine().includes(`{"${stage}":[4],"${stage} discard":[2]}`),
+        assert.ok(spentLine().includes(`${stage},4; ${stage} discard,2`),
             spentLine());
         assert.deepEqual(gpu.errors, []);
         probe.destroy();

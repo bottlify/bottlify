@@ -295,11 +295,11 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     const shades = {};
     const held = ()=>{
-        const [draws, software, own, past] =
-            new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
-        return `${images.held()}; vertex shaders: ${draws} draws, ${software} in software, ${
-            Math.round(own / draws)} B of constants each and ${Math.round(past / draws)} past c255,`
-            + ` written up to c${core.highest_written()}; pixel stages: ${Object.entries(shades).join('; ')}`;
+        const [draws, soft, own, far] = new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
+        return `${images.held()}; vertex shaders: ${draws} draws, ${soft} in software, ${
+            Math.round(own / draws)} B of constants each and ${Math.round(far / draws)} past c255,`
+            + ` written up to c${core.highest_written()}; pixel stages: ${
+                Object.entries(shades).join('; ')}`;
     };
     HELD.add(held);
     const queries = queryAdapter(device, options);
