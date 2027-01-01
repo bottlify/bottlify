@@ -51,6 +51,9 @@ const IMMEDIATE = new RegExp('^gl(Vertex|Color[34P]|SecondaryColor|Normal|TexCoo
     + '|EdgeFlag|Index|FogCoord|Rect|ProvokingVertex|ArrayElement|InterleavedArrays'
     + '|GetVertexAttrib|GetPointerv)');
 
+const PIXELS = new RegExp('^(pixel|gl((Getn?)?(Tex(?!Coord)|Buffer(Sub)?Data|PixelMap)'
+    + '|CopyTex|ClearTex|Readn?Pixels|GenerateMipmap|Pixel(Zoom|Transfer|Storef)))');
+
 const OBJECT = new RegExp('^(shareLists|copyAttribs|listBytes|queryClock|deviceQueries|queryIssue'
     + '|completeQuery|signalSync|gl(Gen|Delete|Create|Bind|Is(?!Enabled)|AreTexturesResident'
     + '|NewList|EndList|CallList|ListBase|BeginQuery|EndQuery|QueryCounter|BeginConditional'
@@ -152,14 +155,19 @@ function place(run, bytes){
  *
  * @param {Run} run
  * @param {(operation: number, status: number) => void} [report]  the run's loss reporter
+ * @param {number} [pixelBytes]  bytes for live and retained image and buffer stores
  */
-export function openGlContexts(run, report){
+export function openGlContexts(run, report, pixelBytes = 1 << 20){
     const raw = /** @type {Kernel} */ (/** @type {unknown} */ (
         rustModule(run.memory, GL_CONTEXT_32, GL_CONTEXT_64)));
     const bytes = raw.contextBytes();
     const length = raw.directoryBytes();
-    let root = place(run, length);
-    checked(raw.start(root, length));
+    if (!count(pixelBytes) || !count(length + pixelBytes))
+    {
+        throw new RangeError('Invalid OpenGL pixel capacity');
+    }
+    let root = place(run, length + pixelBytes);
+    checked(raw.startPixels(root, length, pixelBytes));
     // These samples distinguish hosts that round ordinary and large angles differently.
     checked(raw.probeRotation(root, Math.cos(55.43773247860372 * Math.PI / 180),
         Math.cos(-420.7405660673976 * Math.PI / 180),
@@ -172,17 +180,24 @@ export function openGlContexts(run, report){
         return checked(status);
     }
 
-    // Reject malformed host arguments before wasm truncates them. No argument arrays
-    // are made on a call. A retained function sees root zero once the owner has closed.
+    // The existing context tables check host arguments before wasm truncates them.
+    // The pixel table is a set of direct wasm imports. Its caller supplies the root.
     /** @type {Kernel} */
     const kernel = {};
     /** @type {Kernel} */
     const immediate = {};
     /** @type {Kernel} */
     const objects = {};
+    /** @type {Kernel} */
+    const pixels = {};
     for (const [name, entry] of Object.entries(raw))
     {
-        if (OBJECT.test(name))
+        if (PIXELS.test(name))
+        {
+            // cold: retain the original wasm exports for direct numeric imports.
+            pixels[name] = entry;
+        }
+        else if (OBJECT.test(name))
         {
             const invoke = createObjectEntry(name, entry);
             objects[name] = (id, a, b, c, d, e, f, g)=>root && count(id)
@@ -317,6 +332,9 @@ export function openGlContexts(run, report){
         kernel,
         immediate,
         objects,
+        pixels,
+        get pixelRoot(){ return root; },
+        directoryBytes: length + pixelBytes,
         immediateLayout: raw.immediateLayout(),
         immediateHeader: raw.immediateHeader(),
         immediateStride: raw.immediateStride(),

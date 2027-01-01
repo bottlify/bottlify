@@ -6,7 +6,7 @@ Only the gate imports the old context.
 
 ## Entry and ownership
 
-`openGlContexts(run, report)` in `context.js` instantiates one module per engine thread with
+`openGlContexts(run, report, pixelBytes = 1 << 20)` instantiates one module per engine thread with
 `system/rust-module.js`. Each `create(major, minor, profile, flags, extensions, compatibility)`
 places one context in the run and returns a positive number scoped to this owner. Supply
 the chosen GL profile and flags, the unfiltered extension count and a 0/1 for the presence
@@ -44,7 +44,8 @@ context number and the same arguments as above. The placement owner calls `start
 with a fresh directory of `directoryBytes()` bytes. Each `init(root, head, bytes, ...)` takes
 a separate, exclusive, eight-byte aligned place of `contextBytes()` bytes by word number,
 followed by the six creation arguments. Its first word holds `contextLayout()`. Only the
-first attachment sets the drawable-dependent state. `release(root, id)` returns the place
+first attachment sets the viewport, scissor and pixel format. Every attachment updates the
+frame dimensions used for reads. `release(root, id)` returns the place
 as an unsigned word number, zero if already gone. Call `finish(root)` before giving the
 directory back. Only the trusted placement owner may initialise or release these places.
 
@@ -73,6 +74,7 @@ the reference. Negative answers require action by the caller before continuing.
 | -13 | Fixed storage, serial numbers or playback budget exhausted |
 | -14 | Supply a nanosecond sample with queryClock and retry |
 | -15 | A query result or fence needs the device owner |
+| -16 | In owner.pixels only, supply a frame or device bytes. Handle before checked |
 | Other negative answers | The magnitude gives the total grant required in bytes |
 
 ### Immediate mode ABI
@@ -195,7 +197,7 @@ Between those calls, invoke `probeRotation(root, cosA, cosB, sinC)` once. Comput
 radian argument as `degrees * Math.PI / 180` in that order. The three angles in degrees
 are 55.43773247860372, -420.7405660673976 and 11311962.003819644. A zero status means
 the probe was recorded. An omitted or unmatched probe leaves rotations unsupported.
-The directory layout is 0x474c4404. The context prefix still reports 0x474c4303.
+The directory layout is 0x474c4406. The context prefix still reports 0x474c4303.
 Both sizes changed. Use `directoryBytes()` and `contextBytes()` and eight-byte alignment.
 Recreate all places together. For diagnostics, `contextGroupOffset()` supplies the byte
 offset of the current u32 share-group slot within a context. The cold owner exposes it
@@ -260,7 +262,8 @@ at setup. Only Rust owns the names, links, saved rows, commands and completion s
   default parameter calls. `glDrawBuffers(id, count, lo, hi, room)` takes up to four
   u32 selectors. The COLOR_BUFFER_BIT and PIXEL_MODE_BIT stacks restore the published
   draw and read values. A later framebuffer publication reads the object's selectors.
-  Window attachment answers use the attached pixel format. No pixels are allocated.
+  Window attachment answers use the attached pixel format. Texture attachments resolve the
+  image by the original object serial, face and level. Renderbuffers still have only metadata.
 
 #### Lists and stream publication
 
@@ -319,6 +322,121 @@ Both waits take sync, flags and timeoutLo, timeoutHi. An unsignalled fence can b
 with zero flags and timeout. `signalSync(id, sync)` completes it once. Device completion
 and clock inputs are numeric ABI entries. Neither path invokes the browser.
 
+### Pixel ABI
+
+The cold owner exposes unwrapped wasm functions in `owner.pixels`. Prepend
+`owner.pixelRoot, id` to context calls in this table. The first is a word number. Pass
+actual i32 words and f32 values, including both halves of every address on either width.
+The previous tables still take just the context id. In particular use
+`owner.kernel.glPixelStorei(id, pname, value)` and the existing bind, share and error calls.
+Capture the root only for the lifetime of this owner. Raw wasm calls have no JS argument
+checks or reporting. The caller handles negative statuses before consuming any output.
+Outside this table -16 retains its original meaning of a sixteen-byte input shortage.
+
+The placement is one directory followed immediately by `pixelBytes` bytes of storage.
+`owner.directoryBytes` includes the tail. A direct owner reserves that whole span and calls
+`startPixels(root, directoryBytes(), pixelBytes)` instead of `start`. The latter remains
+valid with zero storage. Every grant, including a previous wave's query or stream, excludes
+the whole span. Initialise fresh places on version changes. Use a larger positive capacity
+at setup for large resources. The JS owner caps the combined size at 0x7fffffff.
+
+- Use the GL argument order after the two leading words. Each pointer becomes
+  `lo, hi, room`, a stable contiguous byte grant. An unaligned pointer is valid.
+  Setters return zero. Query vectors return a component count. Reads of images, buffers
+  and maps return bytes through the last pixel or element, including skips and padding.
+  A short host grant returns -2. An undersized GL robust buffer raises INVALID_OPERATION.
+  A zero client pointer defines a blank level, skips a subimage or suppresses output.
+- `glPixelStoref` rounds the f32 argument as Math.round does, including negative zero.
+  Alignments accept only 1, 2, 4 and 8. Swap and LSB flags treat NaN and both zeros as
+  false. Counts reject negative values and retain NaN, positive infinity and large
+  integers in f64 for queries and the client stack. The i32 setter stays exact.
+  Nonpositive or NaN row lengths and image heights use the rectangle dimensions.
+  A nonempty transfer checks the last row against the grant before any byte access.
+- `glPixelTransferi/f`, `glPixelZoom`,
+  `glPixelMapfv/uiv/usv` and the corresponding `glGetPixelMap*` and `glGetnPixelMap*`
+  use the live transfer state. Map setters take map, count, grant. A bounded map read
+  takes map, byte limit, grant. PIXEL_MODE_BIT restores zoom, scales, biases, index
+  shift and offset, mapping enables and the read selector. CLIENT_PIXEL_STORE_BIT
+  restores both layouts. The map tables themselves stay with the context. Index and
+  stencil map u32 reads truncate and keep the low word, with nonfinite values becoming
+  zero. The u16 reads clamp to 0 through 65535 and return zero for NaN. Release checks
+  slot bounds and ownership before freeing a table or dropping any object reference.
+- `glTexParameteri/f/iv/fv`, `glGetTexParameteriv/fv`, `glGetTexLevelParameteriv/fv`
+  and `pixelComplete(target)` use the active unit. Each context has one default object
+  per target across units and distinct proxies. Named levels and parameters follow
+  the shared object serial. Scalar parameter, transfer and zoom commands can be listed.
+- `glTexImage*`, `glTexSubImage*` and `glTexStorage*` take the 1D, 2D and 3D spellings.
+  This includes rectangles, arrays, individual cube faces, cube arrays and proxy
+  definitions. Immutable storage defines all requested levels and faces at once.
+  `glGenerateMipmap` checks the cube before generation. GENERATE_MIPMAP updates only
+  the changed face. Each level averages the base directly, omitting odd trailing
+  texels. Arrays keep all layers. Only a volume halves its depth.
+- `glGetTexImage` and `glGetnTexImage` take a target or face. `glGetTextureImage` and
+  `glGetTextureSubImage` take a name. The box is six words x, y, z, width, height,
+  depth after level. Named cube reads count faces from positive X. Bounded and named
+  calls put the GL byte limit just before the destination grant.
+- `glClearTexImage` and `glClearTexSubImage` take a name and level, the same six words
+  for a subimage, format, type and one tightly packed pixel grant. Zero supplies four
+  zero components. The unpack buffer and unpack layout do not apply.
+- `glReadPixels` and `glReadnPixels` append a frame grant after the destination grant.
+  `glCopyTexImage1D/2D` and `glCopyTexSubImage1D/2D/3D` append just the frame grant.
+  Supply the entire attached surface, top row first, four BGRA bytes or one little-endian
+  float32 depth per pixel. The two grants must be disjoint. Clipping yields zero before
+  colour transfer. Depth goes through an eight-bit red sample as in context-pixels.js.
+  Missing frame bytes at address zero give -16. Retry with the frame after prior draws.
+- `glBufferDataARB(target, size, lo, hi, room, usage)` takes an i32 byte count.
+  `glBufferSubDataARB` and `glGetBufferSubDataARB` take target, offsetLo, offsetHi,
+  size and grant. With PIXEL_PACK_BUFFER or PIXEL_UNPACK_BUFFER bound, image and map
+  pointers in that direction are byte offsets, including zero. Pass room zero for
+  offsets. A range outside the store raises INVALID_OPERATION before conversion.
+- `glTexBuffer(target, internal, buffer)` and `glTexBufferRange` use the buffer number
+  as in context-textures.js. Range appends offsetLo, offsetHi, sizeLo, sizeHi.
+  Replacing the store changes subsequent reads. Deletion gives size zero until reuse
+  of the name. `pixelBufferImage(lo, hi, room)` writes the active unit's model bytes,
+  up to 2^23 texels, 8192 per full row, zero in the unused tail of the last row.
+  RGB32 gains a fourth component of one. RGBA16 keeps eight bytes per buffer texel.
+
+#### Storage and retry
+
+`pixelToken(root, id, target, level)` returns the positive generation of the bound level,
+cube face or buffer store, zero if absent. For TEXTURE_BUFFER it returns the store behind
+the texture. Read the range and format from the level queries before publishing a record.
+Use `pixelNamedToken(root, id, texture, level, face)` for a named image without binding
+it. Face is zero for a non-cube or an index from zero through five for a cube.
+The following calls take **root and token without a context id**. The directory outlives
+every reader. Only its engine owner changes the rows or reference counts.
+
+| pixelInfo(root, token, field) | Answer |
+| --- | --- |
+| 0 | Bytes in this generation |
+| 1, 2 | Absolute low and high byte address words, interpret as unsigned |
+| 3 | One while device bytes are needed |
+| 4 | Reader count |
+| 5 | Internal format, zero for buffer storage |
+| 6, 7, 8 | Width, height and depth |
+
+Before handing off bytes call `pixelHold(root, token)`. One acquires a reference, zero
+means stale and -16 requires readback. Pair each success with `pixelRelease(root, token)`.
+The last release frees a retired store. Holds survive updates, redefinition, deletion,
+name reuse and context release. `finish` refuses outstanding stores. Never publish an
+unheld address. An unheld in-place buffer update can preserve the token.
+
+For a device write to an unheld store call `pixelDevice(root, token)` and retain the
+**new** token. Zero refuses stale, held or already pending stores. Operations that need
+its old contents now return -16. Identify pending sources with pixelToken and field 3,
+including all touched faces and any PBO. Call `pixelSupply(root, newToken, lo, hi, room)`
+with the complete tightly packed model bytes. One accepts them once, zero ignores an
+old or duplicate delivery. Retry the original operation unchanged. A whole replacement
+can discard a pending generation. A failed operation never initiates a read or enqueues
+work. The owner orders writes and completions.
+
+The directory has 2047 image or buffer rows including retired generations, 511 parameter
+rows and 16 contexts with private map tables of ten times 256 entries. Slots return on
+release. Tokens increase to 0x7fffffff. The byte store uses the first contiguous gap
+large enough for the entire command. Allow for live old data, held versions and all
+new mip levels. Metadata also reserves one new row per definition before replacement.
+Capacity exhaustion or fragmentation returns -13. No compaction can move a reader's bytes.
+
 ## Implemented
 
 - All 468 records of the initial state table, version and profile queries, live matrix
@@ -357,21 +475,27 @@ and clock inputs are numeric ABI entries. Neither path invokes the browser.
 - WGL handle selection, current-thread checks, last-error mapping, runtime reporting,
   scene and resource snapshots, command-ring publication, renderer replay and GPU submission.
   The immediate record can be assembled without a drawable. It carries no draw state.
-- Pixel phase needs texture and sampler parameters, environments, generation planes,
-  levels, immutable stores and views, image units, compression and format conversion,
-  transfers, pack/unpack buffers, mipmaps, renderbuffer backing, clears, blits, readback
-  and attachment validation against real image levels. A texture has no defined level
-  here, so attaching one gives INCOMPLETE_ATTACHMENT. No texture pixels or pixel commands
-  are retained by a list yet.
+- Explicit compressed block uploads, block subimages, compression, decoding and block
+  readback, compressed immutable storage, texture views, multisample storage, image
+  units, sampler object parameters, integer border-colour variants, texture environments
+  and generation planes. No CopyImageSubData, DrawPixels, CopyPixels, bitmap, raster
+  position, accumulation, renderbuffer pixels, framebuffer clears, blits or resolves.
+- Device synchronisation, draw snapshots, dirty rectangles and automatic discovery of
+  device writes. ReadPixels and framebuffer copies require the supplied CPU plane in
+  attached dimensions. They do not select a device FBO or fetch from an attachment.
+  Texture attachment status has no layered, sample-count or texture-view validation.
+- Recording image payloads, pixel maps and vector texture setters in display lists.
+  No colour-index bitmap path, stencil transfer or index shift during conversion.
+  Depth scale and bias are query state. More pixel differences are listed below.
 - Program phase needs shader and program namespaces, ARB programs, compilation and linking,
   uniforms, attribute locations and shader inputs, blocks, pipelines, transform feedback,
   draw validation and program snapshots. Generic current values and vertex formats alone
   do not execute a shader.
-- Buffer stores, mapping and copies, DrawArrays, DrawElements, buffer-backed ArrayElement
-  (returns -3), discontiguous grants, instanced and indirect draws, remaining DSA forms
+- Immutable buffer storage, mapping, buffer copies, DrawArrays, DrawElements, buffer-backed
+  ArrayElement (returns -3), discontiguous grants, instanced and indirect draws, remaining DSA forms
   and EXT aliases. Guest address translation and lifetime belong to the caller. Pointer
   queries give the translated address. Multibind row packing needs a guest-side producer.
-- Applying lighting and colour material, evaluators and pixel maps, derived draw matrices,
+- Applying lighting and colour material, evaluators, derived draw matrices,
   remaining setters, indexed state and queries, strings and debug callbacks.
 - Query buffer writes, drawing under a condition, poll-triggered replay, GPU counters,
   asynchronous waits, flush, deadlines, cancellation and waits surviving sync deletion.
@@ -380,10 +504,35 @@ and clock inputs are numeric ABI entries. Neither path invokes the browser.
 - Recording, copying, stack restoration and deletion effects for the missing operations
   above. Unsupported operations must stop at the owner. No JS fallback or runtime switch.
 
+### Pixel model and differences
+
+- Legacy colour formats keep RGBA8 even for RGB16, RGBA16 and RGB10_A2. Normalised,
+  signed normalised, integer, half, float, sRGB, packed RGB, depth and stencil formats
+  follow formats.js and texture-transfer.js. An ordinary TexImage request for RGTC,
+  BPTC or sRGB S3TC keeps its uncompressed twin. Legacy S3TC requests keep RGBA bytes
+  and report the requested block size. They do not produce blocks.
+- Legacy rows use alignment, row length and pixel and row skips. The legacy unpacker
+  swaps components, the legacy packer ignores swap. The general layout also takes
+  image height, image skips and pack swap. Sized reads skip colour transfer. Bound
+  legacy reads apply it before mapping luminance and intensity to red. Named reads use
+  the stored model. Pack holes are zeroed as in the JS arrays. A zero width or height
+  can still give padding alone on the legacy packImage path.
+- The local JS image readers return arrays. Rust writes directly to a grant or pack
+  store. Rust accepts unpack offset zero where the JS texture loader can treat it as
+  null, and rejects PBO overruns where that loader can silently omit the upload.
+  A nonempty transfer needing a NaN or oversized skip refuses the guest grant with -2
+  instead of attempting a JS array allocation. Begin and profile checks precede
+  parameter checks. Failed image definitions do not trigger automatic mip generation.
+- The CPU reference derives blank levels for formats without ordinary eight-bit
+  components. Three-component byte levels use its three-byte averaging step. Rust keeps
+  a full widened output stride where the JS derived array can end early. Malformed or
+  missing cube slices are refused before a multi-face read or clear. No GPU filtering,
+  loss reporting, or promise completion runs in this module.
+
 ## Gate
 
 Central runner only. Regenerate glContext for both widths with rustc 1.100.1 before
-running the six integration files with the installed Cellar. Run one test at a time
+running the seven integration files with the installed Cellar. Run one test at a time
 across both machines, outside measurements. The VM lock alone cannot coordinate hosts.
 
 ```sh
@@ -442,3 +591,27 @@ Two mutations for the central runner, each with a fresh build, are to lower the 
 in `invoke` from 64 to 63 (the translation of recursive list 5 changes), and to skip
 `detach_bound` for TEX in `delete` (the bound framebuffer still names the deleted array
 texture). Neither mutation is part of the source.
+
+`pixels.itest.js` is the separate wave 5 gate. Keep the wave 4 flags. The Cellar
+fixture uses an actual reached allocation above 4 GiB on memory64 and checks the
+distinct low-word guard after transfers. It needs no GPU. Repeated refusal snapshots
+include the pixel tail, context and guest memory. Eight seeds per width run the
+layout table in 2D and again with volume cases. The oracle uses createGlContext,
+the real guest port, and packImage for the DLL's legacy output step. For PBO image
+destinations the gate places the reference reader's returned bytes in its buffer
+with glBufferSubDataARB and compares the entire store. Extra cases check zero and
+oversized offsets, texture-buffer ranges, clipped framebuffer reads, changed supply
+bytes, multi-face clear, immutable storage, deletion and held generations. The gate
+also checks nonfinite and large pixel-store and index-map values, Begin error priority,
+padding after a zero-height read, and repeated release with a corrupt or foreign map slot.
+
+Each of these independent wave 5 mutations requires new bytes.
+
+1. In `Client::row_start` replace the selection of `images` by `let images = 0.0;`.
+   Sized uploads and reads with nonzero image skips should change guarded output bytes.
+2. Remove the `sub && old.device != 0` refusal from `upload`. The two pending
+   TexSubImage2D attempts should fail the expected -16 and state snapshot checks.
+3. Use `v as i64 as u32` for all of `index_word`. The first I_TO_I u32 result for
+   2^64 should change from zero to 0xffffffff.
+4. Remove `&& !value.is_nan()` from the flag in `pixel_store`. PACK_SWAP_BYTES should
+   incorrectly read back as one after a NaN argument.

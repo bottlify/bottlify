@@ -116,7 +116,9 @@ attributes!(Server {
         cull_face: u32, front_face: u32, front_mode: u32, back_mode: u32,
         factor: f64, units: f64, clamp: f64,
     }
-    PIXEL => { read_buffer: u32, map_color: u32, map_stencil: u32 }
+    PIXEL => {
+        read_buffer: u32, map_color: u32, map_stencil: u32, transfer: [f64; 16],
+    }
     LIGHTING => {
         local_viewer: u32, light_two_side: u32, shade: u32, control: u32,
         material_face: u32, material_mode: u32, model_ambient: Vector,
@@ -145,10 +147,11 @@ attributes!(Server {
 
 attributes!(Client {
     PIXEL_STORE => {
-        unpack_swap: u32, unpack_lsb: u32, unpack_row: u32, unpack_rows: u32,
-        unpack_pixels: u32, unpack_alignment: u32, unpack_height: u32, unpack_images: u32,
-        pack_swap: u32, pack_lsb: u32, pack_row: u32, pack_rows: u32,
-        pack_pixels: u32, pack_alignment: u32, pack_height: u32, pack_images: u32,
+        unpack_swap: u32, unpack_lsb: u32, unpack_alignment: u32,
+        unpack_row: f64, unpack_rows: f64, unpack_pixels: f64,
+        unpack_height: f64, unpack_images: f64,
+        pack_swap: u32, pack_lsb: u32, pack_alignment: u32,
+        pack_row: f64, pack_rows: f64, pack_pixels: f64, pack_height: f64, pack_images: f64,
     }
     ARRAYS => {
         active: u32, arrays: u32, coordinates: u32, array: u32, element: u32,
@@ -192,13 +195,16 @@ struct Context {
     produced: u32,
     steps: u32,
     required: u32,
+    frame_width: u32,
+    frame_height: u32,
+    map_set: u32,
 }
 
 // Context numbers live for one owner. A place can be returned and used again
 // immediately. Only the directory and its links ever supply a place to a GL call.
 const BUCKETS: usize = 64;
 // The prefix of a context stays at layout 3. Only this directory owns the longer places.
-const DIRECTORY: u32 = 0x474c_4404;
+const DIRECTORY: u32 = 0x474c_4406;
 
 #[repr(C)]
 struct Directory {
@@ -211,6 +217,9 @@ struct Directory {
     tape: Tape,
     trial: Context,
     provisional: Names,
+    pixel_bytes: u32,
+    pixel_check: u32,
+    maps: [MapSet; MAP_SETS],
 }
 
 #[no_mangle]
@@ -260,6 +269,7 @@ pub unsafe extern "C" fn start(root: u32, bytes: i32) -> i32 {
     }
     write_bytes(dir, 0, 1);
     (*dir).layout = DIRECTORY;
+    (*dir).pixel_check = !0;
     (*dir).tape.init();
     0
 }
@@ -267,6 +277,9 @@ pub unsafe extern "C" fn start(root: u32, bytes: i32) -> i32 {
 unsafe fn directory<'a>(root: u32) -> Option<&'a mut Directory> {
     let dir = &mut *place::<Directory>(root)?;
     (dir.layout == DIRECTORY && dir.names.high < SLOTS as u32
+        && dir.pixel_check == !dir.pixel_bytes && dir.pixel_bytes <= i32::MAX as u32
+        && root as u64 * 4 + directoryBytes() as u64 + dir.pixel_bytes as u64 <= memory_bytes()
+        && dir.names.book.count < IMAGES as u32
         && dir.tape.free <= COMMANDS as u32).then_some(dir)
 }
 
@@ -290,7 +303,7 @@ pub unsafe extern "C" fn probeRotation(root: u32, cos_a: f64, cos_b: f64, sin_c:
 #[no_mangle]
 pub unsafe extern "C" fn finish(root: u32) -> i32 {
     let Some(dir) = directory(root) else { return BAD_CONTEXT };
-    if dir.first.iter().any(|&head| head != 0) {
+    if dir.first.iter().any(|&head| head != 0) || dir.names.book.count != 0 {
         return BAD_CONTEXT;
     }
     dir.layout = 0;
@@ -307,7 +320,7 @@ unsafe fn find<'a>(root: u32, id: u32, remove: bool) -> Option<&'a mut Context> 
     let mut newer = u32::MAX;
     while *link != 0 {
         let at = u64::from(*link) * 4;
-        if overlaps(at, at + u64::from(contextBytes()), root, directoryBytes()) {
+        if overlaps(at, at + u64::from(contextBytes()), root, directoryBytes() + dir.pixel_bytes) {
             return None;
         }
         let c = &mut *place::<Context>(*link)?;
@@ -341,9 +354,15 @@ pub unsafe extern "C" fn release(root: u32, id: u32) -> u32 {
     let Some(c) = find(root, id, false) else { return 0 };
     let Some(dir) = directory(root) else { return 0 };
     if !dir.valid_owner(c) { return 0; }
+    if c.map_set != 0 {
+        let Some(set) = dir.maps.get_mut((c.map_set - 1) as usize) else { return 0 };
+        if set.owner != id { return 0; }
+        set.owner = 0;
+    }
     dir.names.drop_ref(c.objects.draw.serial);
     dir.names.drop_ref(c.objects.read.serial);
     dir.names.drop_ref(c.objects.render.serial);
+    dir.names.book.release_local(id);
     dir.leave(c.group);
     dir.tape.discard(c.list.serial);
     for row in &mut dir.names.rows {
@@ -424,6 +443,8 @@ pub unsafe extern "C" fn init(
     s.dither = 1;
     s.multisample = 1;
     s.raster_valid = 1;
+    for i in 2..8 { s.transfer[2 * i] = 1.0; }
+    s.transfer[7] = 1.0;
     s.line_width = 1.0;
     s.point_size = 1.0;
     s.pattern = 0xffff;
@@ -471,6 +492,8 @@ pub unsafe extern "C" fn attach(
     if width < 0 || height < 0 || double > 1 || depth > 32 {
         return BAD_CONTEXT;
     }
+    c.frame_width = width as u32;
+    c.frame_height = height as u32;
     if c.attached == 0 {
         c.attached = 1;
         c.depth_bits = depth;
@@ -820,34 +843,48 @@ call!(glClientActiveTextureARB(c, unit: u32), true, {
     0
 });
 
-call!(glPixelStorei(c, q: u32, value: i32), false, {
+// The DLL rounds a float before parameter validation. Preserve the resulting
+// number for typed queries, even if it is too large to use in a grant.
+fn pixel_store(c: &mut Context, q: u32, value: f64) -> i32 {
     let a = &mut c.client;
+    let flag = (value != 0.0 && !value.is_nan()) as u32;
     let field = match q {
-        0x0cf0 => &mut a.unpack_swap,
-        0x0cf1 => &mut a.unpack_lsb,
+        0x0cf0 | 0x0cf1 | 0x0d00 | 0x0d01 => {
+            match q {
+                0x0cf0 => a.unpack_swap = flag,
+                0x0cf1 => a.unpack_lsb = flag,
+                0x0d00 => a.pack_swap = flag,
+                _ => a.pack_lsb = flag,
+            }
+            return 0;
+        }
+        0x0cf5 | 0x0d05 => {
+            if value != 1.0 && value != 2.0 && value != 4.0 && value != 8.0 {
+                return c.fail(INVALID_VALUE);
+            }
+            if q == 0x0cf5 { a.unpack_alignment = value as u32; }
+            else { a.pack_alignment = value as u32; }
+            return 0;
+        }
         0x0cf2 => &mut a.unpack_row,
         0x0cf3 => &mut a.unpack_rows,
         0x0cf4 => &mut a.unpack_pixels,
-        0x0cf5 => &mut a.unpack_alignment,
         0x806d => &mut a.unpack_images,
         0x806e => &mut a.unpack_height,
-        0x0d00 => &mut a.pack_swap,
-        0x0d01 => &mut a.pack_lsb,
         0x0d02 => &mut a.pack_row,
         0x0d03 => &mut a.pack_rows,
         0x0d04 => &mut a.pack_pixels,
-        0x0d05 => &mut a.pack_alignment,
         0x806b => &mut a.pack_images,
         0x806c => &mut a.pack_height,
         _ => return c.fail(INVALID_ENUM),
     };
-    *field = match q {
-        0x0cf0 | 0x0cf1 | 0x0d00 | 0x0d01 => (value != 0) as u32,
-        0x0cf5 | 0x0d05 if !matches!(value, 1 | 2 | 4 | 8) => return c.fail(INVALID_VALUE),
-        _ if value < 0 => return c.fail(INVALID_VALUE),
-        _ => value as u32,
-    };
+    if value < 0.0 { return c.fail(INVALID_VALUE); }
+    *field = value;
     0
+}
+
+call!(glPixelStorei(c, q: u32, value: i32), false, {
+    pixel_store(c, q, value as f64)
 });
 
 const BYTE: u32 = 1;
@@ -893,7 +930,8 @@ unsafe fn available(
     dir: &Directory, root: u32, owner: Option<&Context>, at: u64, bytes: u32, reuse: bool,
 ) -> bool {
     let Some(end) = at.checked_add(bytes as u64) else { return false };
-    if at == 0 || end > memory_bytes() || overlaps(at, end, root, directoryBytes()) {
+    let protected = directoryBytes() + dir.pixel_bytes;
+    if at == 0 || end > memory_bytes() || overlaps(at, end, root, protected) {
         return false;
     }
     for (bucket, &first) in dir.first.iter().enumerate() {
@@ -904,7 +942,7 @@ unsafe fn available(
                 return false;
             }
             let start = u64::from(head) * 4;
-            if overlaps(start, start + u64::from(contextBytes()), root, directoryBytes()) {
+            if overlaps(start, start + u64::from(contextBytes()), root, protected) {
                 return false;
             }
             let own = owner.filter(|c| head == word(c));
@@ -1182,8 +1220,7 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x0c54 => scalar!(4352), // FOG_HINT
         0x8192 => scalar!(4352), // GENERATE_MIPMAP_HINT
         0x84ef => scalar!(4352), // TEXTURE_COMPRESSION_HINT
-        0x0d16 => scalar!(1), // ZOOM_X
-        0x0d17 => scalar!(1), // ZOOM_Y
+        0x0d12..=0x0d1f => scalar!(s.transfer[(q & 15) as usize]),
         0x8068 => scalar!(s.textures[(s.active & 15) as usize][0]),
         0x8069 => scalar!(s.textures[(s.active & 15) as usize][1]),
         0x8514 => scalar!(s.textures[(s.active & 15) as usize][4]),
@@ -1409,32 +1446,11 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x886d => scalar!(128), // MAX_TESS_EVALUATION_INPUT_COMPONENTS
         0x8e1e => scalar!(41984), // MAX_COMBINED_TESS_CONTROL_UNIFORM_COMPONENTS
         0x8e1f => scalar!(41984), // MAX_COMBINED_TESS_EVALUATION_UNIFORM_COMPONENTS
-        0x0d12 => scalar!(0), // INDEX_SHIFT
-        0x0d13 => scalar!(0), // INDEX_OFFSET
-        0x0d14 => scalar!(1), // RED_SCALE
-        0x0d15 => scalar!(0), // RED_BIAS
-        0x0d18 => scalar!(1), // GREEN_SCALE
-        0x0d19 => scalar!(0), // GREEN_BIAS
-        0x0d1a => scalar!(1), // BLUE_SCALE
-        0x0d1b => scalar!(0), // BLUE_BIAS
-        0x0d1c => scalar!(1), // ALPHA_SCALE
-        0x0d1d => scalar!(0), // ALPHA_BIAS
-        0x0d1e => scalar!(1), // DEPTH_SCALE
-        0x0d1f => scalar!(0), // DEPTH_BIAS
         0x0dd0 => values!(2, false, 0, 1, 0, 0), // MAP1_GRID_DOMAIN
         0x0dd1 => scalar!(1), // MAP1_GRID_SEGMENTS
         0x0dd2 => values!(4, false, 0, 1, 0, 1), // MAP2_GRID_DOMAIN
         0x0dd3 => values!(2, false, 1, 1, 0, 0), // MAP2_GRID_SEGMENTS
-        0x0cb0 => scalar!(1), // PIXEL_MAP_I_TO_I_SIZE
-        0x0cb1 => scalar!(1), // PIXEL_MAP_S_TO_S_SIZE
-        0x0cb2 => scalar!(1), // PIXEL_MAP_I_TO_R_SIZE
-        0x0cb3 => scalar!(1), // PIXEL_MAP_I_TO_G_SIZE
-        0x0cb4 => scalar!(1), // PIXEL_MAP_I_TO_B_SIZE
-        0x0cb5 => scalar!(1), // PIXEL_MAP_I_TO_A_SIZE
-        0x0cb6 => scalar!(1), // PIXEL_MAP_R_TO_R_SIZE
-        0x0cb7 => scalar!(1), // PIXEL_MAP_G_TO_G_SIZE
-        0x0cb8 => scalar!(1), // PIXEL_MAP_B_TO_B_SIZE
-        0x0cb9 => scalar!(1), // PIXEL_MAP_A_TO_A_SIZE
+        0x0cb0..=0x0cb9 => scalar!(c.map_count(q & 15)),
         0x825a => scalar!(0), // PROGRAM_PIPELINE_BINDING
         0x90eb => scalar!(256), // MAX_COMPUTE_WORK_GROUP_INVOCATIONS
         0x8262 => scalar!(16384), // MAX_COMPUTE_SHARED_MEMORY_SIZE
@@ -3753,6 +3769,7 @@ struct Names {
     rows: [Object; SLOTS],
     serial: u32,
     high: u32,
+    book: ImageBook,
 }
 
 impl Names {
@@ -3824,6 +3841,10 @@ impl Names {
 
 impl Directory {
     fn valid_owner(&self, c: &Context) -> bool {
+        if c.map_set != 0 {
+            let Some(set) = self.maps.get((c.map_set - 1) as usize) else { return false };
+            if set.owner != c.id || set.count.iter().any(|&v| v > 256) { return false; }
+        }
         if !self.names.group_valid(c.group) || !c.list.valid()
             || c.list.serial > self.names.serial || c.objects.issued > i32::MAX as u32
         {
@@ -3855,6 +3876,9 @@ impl Directory {
         for row in &mut self.names.rows {
             if row.owner == group && !matches!(row.kind, GROUP | VAO | QUERY | 0) {
                 if row.kind == LIST { self.tape.discard(row.serial); }
+                if matches!(row.kind, TEX | BUFFER) {
+                    self.names.book.release(row.serial as u64);
+                }
                 row.kind = 0;
             }
         }
@@ -3940,6 +3964,11 @@ impl Context {
     unsafe fn names<'a>(&self) -> &'a mut Names {
         let dir = (self.root as usize * 4) as *mut Directory;
         if self.phase == TRIAL { &mut (*dir).provisional } else { &mut (*dir).names }
+    }
+
+    unsafe fn catalog(&self) -> &Names {
+        let dir = (self.root as usize * 4) as *const Directory;
+        if self.phase == TRIAL { &(*dir).provisional } else { &(*dir).names }
     }
 
     unsafe fn vaos<'a>(&self) -> &'a mut [VertexArray; VAOS] {
@@ -4192,10 +4221,11 @@ unsafe fn delete(c: &mut Context, kind: u32, count: i32, at: u64, room: u32) -> 
             }
             _ => {}
         }
-        if matches!(kind, FBO | RBO) {
+        if matches!(kind, FBO | RBO | TEX) {
             names.edit(slot).name = 0;
             names.collect(slot);
         } else {
+            if kind == BUFFER { names.book.release(serial as u64); }
             names.edit(slot).kind = 0;
         }
     }
@@ -4786,18 +4816,22 @@ unsafe fn parameter_command(
 // Every scalar command uses the same checked method as the original entry.
 // Input pointers are gone by this point, even for ArrayElement and matrix loads.
 macro_rules! commands {
-    ($($name:ident($($lane:literal),*)),+ $(,)?) => {
+    ($($name:ident($($lane:literal),*)),+ ; $($extra:ident($($arg:literal),*)),+ $(,)?) => {
         #[allow(non_camel_case_types)]
         #[repr(u32)]
         enum Op {
             $($name,)+
             Attribute, Parameter, End, Load, Multiply, Clip, translate, scale, rotate, ortho,
             frustum, Call, Offsets, DrawTargets,
+            $($extra,)+
         }
 
         unsafe fn scalar_command(c: &mut Context, cmd: &Command) -> i32 {
             $(if cmd.op == Op::$name as u32 {
                 return Context::$name(c, $(cmd.args[$lane] as _),*);
+            })+
+            $(if cmd.op == Op::$extra as u32 {
+                return Context::$extra(c, $(cmd.args[$arg] as _),*);
             })+
             special_command(c, cmd)
         }
@@ -4818,7 +4852,9 @@ commands!(
     glMatrixMode(0), glPushMatrix(), glPopMatrix(), glLoadIdentity(),
     glColorMaterial(0,1), glProvokingVertex(0), glBindTexture(0,1), glListBase(0),
     glReadBuffer(0), glDrawBuffer(0), glVertexAttribDivisor(0,1),
-    glFramebufferTextureLayer(0,1,2,3,4),
+    glFramebufferTextureLayer(0,1,2,3,4);
+    glPixelTransferf(0,1), glPixelTransferi(0,1), glPixelZoom(0,1),
+    glTexParameteri(0,1,2), glTexParameterf(0,1,2),
 );
 
 unsafe fn special_command(c: &mut Context, cmd: &Command) -> i32 {
@@ -5407,7 +5443,7 @@ impl Names {
         if serial == 0 { return; }
         for i in 1..=self.high {
             let row = self.edit(i);
-            if matches!(row.kind, FBO | RBO) && row.serial == serial {
+            if matches!(row.kind, FBO | RBO | TEX) && row.serial == serial {
                 row.refs = row.refs.saturating_sub(1);
                 self.collect(i);
                 return;
@@ -5420,7 +5456,9 @@ impl Names {
         if row.name != 0 || row.refs != 0 { return; }
         let frame = row.kind == FBO;
         let serial = row.serial;
+        let texture = row.kind == TEX;
         row.kind = 0;
+        if texture { self.book.release(serial as u64); }
         if frame {
             for i in 1..=self.high {
                 let a = self.edit(i);
@@ -5463,20 +5501,20 @@ impl Names {
         for i in 1..=self.high {
             let a = self.row(i);
             if a.kind != ATTACHMENT || a.first != frame { continue; }
-            // Texture levels are absent until a pixel store has supplied one.
-            let rb = self.row(self.by_serial(RBO, a.last));
-            let bits = render_bits(rb.detail);
+            let bits = self.attachment_bits(a);
+            let w = self.attachment_size(a, false);
+            let h = self.attachment_size(a, true);
             let wanted = match a.name {
                 DEPTH_POINT => { depth = a.last; 2 }
                 STENCIL_POINT => { stencil = a.last; 4 }
                 _ => { colour = true; 1 }
             };
-            if bits & wanted == 0 || rb.first == 0 || rb.last == 0 { return 0x8cd6; }
+            if bits & wanted == 0 || w == 0 || h == 0 { return 0x8cd6; }
             if width == 0 {
-                width = rb.first;
-                height = rb.last;
+                width = w;
+                height = h;
             }
-            differ |= width != rb.first || height != rb.last;
+            differ |= width != w || height != h;
         }
         if width == 0 {
             return if fbo.detail != 0 && fbo.aux != 0 { 0x8cd5 } else { 0x8cd7 };
@@ -5568,7 +5606,7 @@ unsafe fn attach_image(
             continue;
         }
         if index == 0 { index = names.insert(ATTACHMENT, c.group, p, actual); }
-        if kind == RBO { names.edit(slot).refs += 1; }
+        names.edit(slot).refs += 1;
         let a = names.edit(index);
         a.first = frame;
         a.last = serial;
@@ -5623,8 +5661,9 @@ call!(glGetFramebufferAttachmentParameteriv(c, target: u32, point: u32, q: u32,
         0x8cd4 if texture => if a.target == 0x8513 { 0 } else { a.aux },
         0x8da7 if texture => a.samples,
         0x8210..=0x8217 if a.kind != 0 => {
-            let rb = names.row(names.by_serial(RBO, a.last));
-            let bits = if rb.first > 0 && rb.last > 0 { render_bits(rb.detail) } else { 0 };
+            let bits = if names.attachment_size(a, false) > 0 && names.attachment_size(a, true) > 0 {
+                names.attachment_bits(a)
+            } else { 0 };
             match q {
                 0x8210 => 0x2601,
                 0x8211 => 0x8c17,
@@ -6095,4 +6134,2278 @@ call!(glUnlockArraysEXT(c), false, {
     c.client.lock_count = 0;
     c.client.lock_epoch = 0;
     0
+});
+
+// The placement owner supplies a tail after the directory once. Even old calls that
+// know nothing of images must refuse any grant reaching into it.
+#[no_mangle]
+pub unsafe extern "C" fn startPixels(root: u32, bytes: i32, capacity: i32) -> i32 {
+    if capacity < 0 || bytes != directoryBytes() as i32
+        || root as u64 * 4 + bytes as u64 + capacity as u64 > memory_bytes()
+    {
+        return BAD_CONTEXT;
+    }
+    let status = start(root, bytes);
+    if status != 0 { return status; }
+    let dir = &mut *((root as usize * 4) as *mut Directory);
+    dir.pixel_bytes = capacity as u32;
+    dir.pixel_check = !dir.pixel_bytes;
+    0
+}
+
+const NEED_PIXELS: i32 = -16;
+const IMAGES: usize = 2048;
+const SETTINGS: usize = 512;
+const MAP_SETS: usize = 16;
+const BUFFER_KEY: u32 = u32::MAX;
+const CUBE: u32 = 0x8513;
+const VOLUME: u32 = 0x806f;
+const ROWS: u32 = 0x8c18;
+const CUBES: u32 = 0x9009;
+const RECTANGLE: u32 = 0x84f5;
+const TEX_BUFFER: u32 = 0x8c2a;
+const RED: u32 = 0x1903;
+const ALPHA: u32 = 0x1906;
+const RGB: u32 = 0x1907;
+const RGBA: u32 = 0x1908;
+const RG: u32 = 0x8227;
+const BGR: u32 = 0x80e0;
+const BGRA: u32 = 0x80e1;
+const LUMINANCE: u32 = 0x1909;
+const LA: u32 = 0x190a;
+const INTENSITY: u32 = 0x8049;
+const Z_COMPONENT: u32 = 0x1902;
+const STENCIL_INDEX: u32 = 0x1901;
+const Z_STENCIL: u32 = 0x84f9;
+
+#[repr(C)]
+struct MapSet {
+    owner: u32,
+    count: [u32; 10],
+    values: [[f64; 256]; 10],
+}
+
+// Rows in ascending byte order. A held incarnation loses its owner on replacement
+// but keeps its address, token and contents until the last reader releases it.
+#[repr(C)]
+struct Image {
+    owner: u64,
+    key: u32,
+    target: u32,
+    internal: u32,
+    border: u32,
+    w: u32,
+    h: u32,
+    d: u32,
+    offset: u32,
+    length: u32,
+    token: u32,
+    held: u32,
+    device: u32,
+}
+
+#[repr(C)]
+struct Sampling {
+    owner: u64,
+    mask: u32,
+    immutable: u32,
+    value: [f64; 24],
+    buffer: u32,
+    internal: u32,
+    offset: u32,
+    size: u32,
+}
+
+#[repr(C)]
+struct ImageBook {
+    count: u32,
+    issued: u32,
+    images: [Image; IMAGES],
+    settings: [Sampling; SETTINGS],
+}
+
+fn face_of(target: u32) -> u32 {
+    if (0x8515..=0x851a).contains(&target) { target - 0x8515 } else { 0 }
+}
+
+fn texture_target(target: u32) -> u32 {
+    if (0x8515..=0x851a).contains(&target) { return CUBE; }
+    match target {
+        0x8063 => 0xde0, 0x8064 => 0xde1, 0x8070 => VOLUME, 0x84f7 => RECTANGLE,
+        0x851b => CUBE, 0x8c19 | 0x8c1b => target - 1, 0x900b => CUBES,
+        _ => target,
+    }
+}
+
+fn proxy(target: u32) -> bool {
+    texture_target(target) != target && !(0x8515..=0x851a).contains(&target)
+}
+
+fn dimensions(target: u32) -> u32 {
+    match texture_target(target) {
+        0xde0 => 1,
+        0xde1 | ROWS | RECTANGLE | CUBE => 2,
+        VOLUME | 0x8c1a | CUBES => 3,
+        _ => 0,
+    }
+}
+
+fn image_key(target: u32, level: u32) -> u32 {
+    if level >= 32 { return BUFFER_KEY - 1; }
+    (face_of(target) << 5) | level
+}
+
+impl Context {
+    fn pixel_base(&self) -> u64 { self.root as u64 * 4 + directoryBytes() as u64 }
+
+    unsafe fn capacity(&self) -> u32 {
+        (*((self.root as usize * 4) as *const Directory)).pixel_bytes
+    }
+
+    fn texture_name(&self, target: u32) -> u32 {
+        let slot = texture_slot(texture_target(target));
+        self.server.textures[(self.server.active & 15) as usize].get(slot).copied().unwrap_or(0)
+    }
+
+    // Only named textures are shared. Object zero is common to the units of
+    // this context, and each proxy has its own level table.
+    unsafe fn texture_id(&self, target: u32) -> u64 {
+        let name = self.texture_name(target);
+        if name == 0 || proxy(target) {
+            let tag = if proxy(target) { target } else { texture_target(target) };
+            return address(self.id, tag);
+        }
+        let names = self.catalog();
+        let row = names.row(names.find(TEX, self.group, name));
+        if row.target != texture_target(target) { return 0; }
+        row.serial as u64
+    }
+
+    unsafe fn buffer_id(&self, target: u32) -> u64 {
+        let name = match buffer_slot(target) {
+            0 => self.client.array,
+            1 => self.client.element,
+            15 => return 0,
+            slot => self.objects.buffers[slot % 15],
+        };
+        let names = self.catalog();
+        let row = names.row(names.find(BUFFER, self.group, name));
+        if row.target == 0 { 0 } else { row.serial as u64 }
+    }
+}
+
+impl ImageBook {
+    fn active(&self) -> &[Image] {
+        &self.images[1..1 + self.count.min(IMAGES as u32 - 1) as usize]
+    }
+
+    fn valid(&self, capacity: u32) -> bool {
+        let none = &self.images[0];
+        let defaults = &self.settings[0];
+        if self.count >= IMAGES as u32 || self.issued > i32::MAX as u32
+            || none.owner != 0 || none.key != 0 || none.target != 0 || none.internal != 0
+            || none.token != 0 || none.length != 0 || none.offset != 0 || none.device != 0
+            || none.w != 0 || none.h != 0 || none.d != 0 || none.border != 0 || none.held != 0
+            || defaults.owner != 0 || defaults.mask != 0 || defaults.immutable != 0
+            || defaults.buffer != 0 || defaults.internal != 0 || defaults.offset != 0
+            || defaults.size != 0
+        {
+            return false;
+        }
+        let mut end = 0;
+        for row in self.active() {
+            if row.token == 0 || row.token > self.issued || row.offset < end
+                || row.offset > capacity || row.length > capacity - row.offset
+                || row.device > 1 || (row.owner == 0 && row.held == 0)
+                || row.held > i32::MAX as u32 || (row.device != 0 && row.held != 0)
+            {
+                return false;
+            }
+            if row.key == BUFFER_KEY {
+                if row.target | row.internal | row.border | row.w | row.h | row.d != 0
+                    || row.owner >> 32 != 0
+                {
+                    return false;
+                }
+            } else {
+                let target = texture_target(row.target);
+                let tag = row.owner >> 32;
+                if dimensions(target) == 0 || row.key >= 192 || row.key % 32 > 26
+                    || (target != CUBE && row.key >= 32) || row.border > 1
+                    || (dimensions(target) < 3 && row.d != 1) || (target == 0xde0 && row.h != 1)
+                    || (row.target != target && !proxy(row.target))
+                    || (tag != 0 && tag != row.target as u64)
+                    || (proxy(row.target) && tag == 0)
+                    || !fits_image(target, row.w, row.h, row.d) || model_type(row.internal) == 0
+                    || row.length as u64 != image_size(row.target, row.internal, row.w, row.h, row.d)
+                {
+                    return false;
+                }
+            }
+            end = row.offset + row.length;
+        }
+        true
+    }
+
+    fn index(&self, owner: u64, key: u32) -> usize {
+        if owner == 0 { return 0; }
+        self.active().iter().position(|v| v.owner == owner && v.key == key).map_or(0, |i| i + 1)
+    }
+
+    fn image(&self, owner: u64, key: u32) -> &Image {
+        &self.images[self.index(owner, key) & (IMAGES - 1)]
+    }
+
+    fn setting(&self, owner: u64) -> &Sampling {
+        self.settings.iter().find(|s| s.owner == owner).unwrap_or(&self.settings[0])
+    }
+
+    fn configure(&mut self, owner: u64) -> Option<&mut Sampling> {
+        if owner == 0 { return None; }
+        let rows = &mut self.settings[1..];
+        let index = rows.iter().position(|v| v.owner == owner)
+            .or_else(|| rows.iter().position(|v| v.owner == 0))?;
+        let row = rows.get_mut(index)?;
+        if row.owner == 0 {
+            unsafe { write_bytes(row as *mut Sampling, 0, 1); }
+            row.owner = owner;
+        }
+        Some(row)
+    }
+
+    // Plan the entire command, including all faces and all derived levels, before
+    // replacing even one row. A refusal leaves the free space untouched too.
+    #[inline(always)]
+    fn reserve(&self, capacity: u32, bytes: u64, rows: u32) -> Option<u32> {
+        if bytes > capacity as u64 || rows >= IMAGES as u32 - self.count
+            || rows > i32::MAX as u32 - self.issued
+        {
+            return None;
+        }
+        let mut at = 0;
+        for row in self.active() {
+            if row.offset - at >= bytes as u32 { break; }
+            at = row.offset + row.length;
+        }
+        (bytes as u32 <= capacity - at).then_some(at)
+    }
+
+    fn retire(&mut self, i: usize) {
+        if i == 0 || i > self.count as usize { return; }
+        let row = &mut self.images[i & (IMAGES - 1)];
+        row.owner = 0;
+        if row.held != 0 { return; }
+        unsafe {
+            let here = self.images.as_mut_ptr().add(i);
+            core::ptr::copy(here.add(1), here, self.count as usize - i);
+        }
+        self.count -= 1;
+    }
+
+    fn erase(&mut self, owner: u64) {
+        for i in (1..=self.count as usize).rev() {
+            if self.images[i & (IMAGES - 1)].owner == owner { self.retire(i); }
+        }
+    }
+
+    fn release(&mut self, owner: u64) {
+        self.erase(owner);
+        for setting in &mut self.settings[1..] {
+            if setting.owner == owner { setting.owner = 0; }
+        }
+    }
+
+    fn release_local(&mut self, id: u32) {
+        for i in (1..=self.count as usize).rev() {
+            let owner = self.images[i & (IMAGES - 1)].owner;
+            if owner >> 32 != 0 && owner as u32 == id { self.retire(i); }
+        }
+        for setting in &mut self.settings[1..] {
+            if setting.owner >> 32 != 0 && setting.owner as u32 == id { setting.owner = 0; }
+        }
+    }
+
+    // Called only for a reserved range. Zero-sized rows sort ahead of nonempty
+    // rows at the same address.
+    fn define(&mut self, owner: u64, key: u32, target: u32, internal: u32, border: u32,
+        w: u32, h: u32, d: u32, offset: u32, length: u32)
+    {
+        self.retire(self.index(owner, key));
+        let mut i = 1;
+        for old in self.active() {
+            if old.offset > offset || (old.offset == offset && old.length != 0) { break; }
+            i += 1;
+        }
+        unsafe {
+            let here = self.images.as_mut_ptr().add(i);
+            core::ptr::copy(here, here.add(1), self.count as usize + 1 - i);
+        }
+        self.count += 1;
+        self.issued += 1;
+        let row = &mut self.images[i & (IMAGES - 1)];
+        row.owner = owner;
+        row.key = key;
+        row.target = target;
+        row.internal = internal;
+        row.border = border;
+        row.w = w;
+        row.h = h;
+        row.d = d;
+        row.offset = offset;
+        row.length = length;
+        row.token = self.issued;
+        row.held = 0;
+        row.device = 0;
+    }
+}
+
+impl Names {
+    fn attachment_level(&self, a: &Object) -> &Image {
+        let key = if a.target == CUBE { (a.aux << 5) | a.detail } else { a.detail };
+        self.book.image(a.last as u64, key)
+    }
+
+    fn attachment_size(&self, a: &Object, height: bool) -> u32 {
+        if a.target == 0x8d41 {
+            let rb = self.row(self.by_serial(RBO, a.last));
+            if height { rb.last } else { rb.first }
+        } else {
+            let level = self.attachment_level(a);
+            if height { level.h } else { level.w }
+        }
+    }
+
+    fn attachment_bits(&self, a: &Object) -> u32 {
+        if a.target == 0x8d41 { return render_bits(self.row(self.by_serial(RBO, a.last)).detail); }
+        let image = self.attachment_level(a);
+        if image.token == 0 { return 0; }
+        match model_format(image.internal) {
+            Z_COMPONENT => 2, STENCIL_INDEX => 4, Z_STENCIL => 6, _ => 1,
+        }
+    }
+}
+
+macro_rules! pixels {
+    ($name:ident($c:ident $(, $arg:ident: $ty:ty)*), $legacy:expr, $body:block) => {
+        call!($name($c $(, $arg: $ty)*), $legacy, {
+            if !$c.catalog().book.valid($c.capacity()) || !$c.client.valid_store() {
+                return BAD_CONTEXT;
+            }
+            $body
+        });
+    };
+}
+
+// One codec for client pixels and model texels. Legacy colour levels keep
+// RGBA8 even for RGB16 and RGB10_A2. A buffer texture instead uses its native width.
+fn legacy_base(f: u32) -> u32 {
+    match f {
+        1 | LUMINANCE | 0x803f..=0x8042 | 0x84ea | 0x8c46..=0x8c47 => LUMINANCE,
+        2 | LA | 0x8043..=0x8048 | 0x84eb | 0x8c44..=0x8c45 => LA,
+        3 | RGB | 0x2a10 | 0x804f..=0x8054 | 0x83f0 | 0x84ed => RGB,
+        4 | RGBA | 0x8055..=0x805b | 0x83f1..=0x83f3 | 0x84ee => RGBA,
+        ALPHA | 0x803b..=0x803e | 0x84e9 => ALPHA,
+        INTENSITY..=0x804d | 0x84ec => INTENSITY,
+        _ => 0,
+    }
+}
+
+fn legacy_level(target: u32, internal: u32) -> bool {
+    legacy_base(internal) != 0 && dimensions(target) != 3 && texture_target(target) != ROWS
+}
+
+fn legacy_layout(format: u32, ty: u32) -> bool {
+    matches!(format, 0x1900..=0x190a | BGR | BGRA)
+        && matches!(ty, I8..=F32 | 0x1a00 | 0x8032..=0x8036 | 0x8363..=0x8368)
+}
+
+fn channels(format: u32) -> u32 {
+    match colour_format(format) {
+        STENCIL_INDEX..=ALPHA => 1,
+        LUMINANCE => 1,
+        RG | LA | Z_STENCIL => 2,
+        RGB | BGR => 3,
+        RGBA | BGRA => 4,
+        _ => 0,
+    }
+}
+
+fn colour_format(format: u32) -> u32 {
+    match format {
+        0x8d94..=0x8d96 => RED + (format - 0x8d94),
+        0x8228 => RG,
+        0x8d98..=0x8d99 => RGB + (format - 0x8d98),
+        0x8d9a..=0x8d9b => BGR + (format - 0x8d9a),
+        _ => format,
+    }
+}
+
+fn model_format(f: u32) -> u32 {
+    match f {
+        0x8dbb | 0x8dbc => RED,
+        0x8dbd | 0x8dbe => RG,
+        0x8225 | 0x8229..=0x822a | 0x822d..=0x822e | 0x8f94 | 0x8f98 => RED,
+        0x8226 | 0x822b..=0x822c | 0x822f..=0x8230 | 0x8f95 | 0x8f99 => RG,
+        0x8231..=0x8236 => 0x8d94,
+        0x8237..=0x823c => 0x8228,
+        0x8d71 | 0x8d77 | 0x8d7d | 0x8d83 | 0x8d89 | 0x8d8f => 0x8d98,
+        0x8d70 | 0x8d76 | 0x8d7c | 0x8d82 | 0x8d88 | 0x8d8e | 0x906f => 0x8d99,
+        0x8815 | 0x881b | 0x8f96 | 0x8f9a | 0x8c40 | 0x8c41 | 0x8c3a | 0x8c3d => RGB,
+        Z_COMPONENT | 0x81a5..=0x81a7 | 0x8cac => Z_COMPONENT,
+        Z_STENCIL | 0x88f0 | 0x8cad => Z_STENCIL,
+        0x8d48 => STENCIL_INDEX,
+        _ => RGBA,
+    }
+}
+
+const Z24: u32 = 0x10000;
+const Z24S8: u32 = 0x10001;
+
+fn model_type(f: u32) -> u32 {
+    if legacy_base(f) != 0 { return U8; }
+    match f {
+        // Ordinary TexImage keeps the uncompressed twin of these block formats.
+        0x8dbb | 0x8dbd | 0x8c4c..=0x8c4f | 0x8e8c | 0x8e8d => U8,
+        0x8dbc | 0x8dbe => I8,
+        0x8e8e | 0x8e8f => HALF,
+        0x8225 | 0x8226 | 0x8229 | 0x822b | 0x8c40..=0x8c43 | 0x8d48 => U8,
+        0x822a | 0x822c | 0x81a5 => U16,
+        0x822d | 0x822f | 0x881a | 0x881b => HALF,
+        0x822e | 0x8230 | 0x8814 | 0x8815 | 0x81a7 | 0x8cac => F32,
+        0x8231..=0x823c => I8 + (f - 0x8231) % 6,
+        0x8f94..=0x8f97 => I8,
+        0x8f98..=0x8f9b => I16,
+        0x8d70 | 0x8d71 => U32,
+        0x8d76 | 0x8d77 => U16,
+        0x8d7c | 0x8d7d => U8,
+        0x8d82 | 0x8d83 => I32,
+        0x8d88 | 0x8d89 => I16,
+        0x8d8e | 0x8d8f => I8,
+        0x8c3a | 0x8c3d => f + 1,
+        0x906f => PACKED_U,
+        Z_COMPONENT | 0x81a6 => Z24,
+        Z_STENCIL | 0x88f0 => Z24S8,
+        0x8cad => 0x8dad,
+        _ => 0,
+    }
+}
+
+fn packed_bytes(ty: u32) -> u32 {
+    match ty {
+        0x8032 | 0x8362 => 1,
+        0x8033 | 0x8034 | 0x8363..=0x8366 => 2,
+        0x8035 | 0x8036 | 0x8367 | PACKED_U | 0x8c3b | 0x8c3e | 0x84fa | Z24 | Z24S8 => 4,
+        0x8dad => 8,
+        _ => 0,
+    }
+}
+
+fn pixel_width(format: u32, ty: u32) -> u32 {
+    if matches!(ty, I8..=F32 | HALF) { channels(format) * component_width(ty) }
+    else { packed_bytes(ty) }
+}
+
+fn model_width(f: u32) -> u32 {
+    let format = model_format(f);
+    pixel_width(if colour_format(format) == RGB { RGBA } else { format }, model_type(f))
+}
+
+fn image_size(target: u32, f: u32, w: u32, h: u32, d: u32) -> u64 {
+    if proxy(target) { 0 } else { w as u64 * h as u64 * d as u64 * model_width(f) as u64 }
+}
+
+fn transfer_error(internal: u32, format: u32, ty: u32, legacy: bool) -> u32 {
+    let colour = colour_format(format);
+    if legacy && legacy_layout(format, ty) {
+        if (ty == 0x1a00) != (format == 0x1900) { return INVALID_ENUM; }
+        if ty == 0x1a00 { return 0; }
+    } else if channels(format) == 0 || pixel_width(format, ty) == 0 || ty >= Z24 {
+        return INVALID_ENUM;
+    }
+    let paired = match ty {
+        0x8032 | 0x8362..=0x8364 | 0x8c3b | 0x8c3e => colour == RGB,
+        0x8033..=0x8036 | 0x8365..=0x8368 => matches!(colour, RGBA | BGRA),
+        0x84fa | 0x8dad => format == Z_STENCIL,
+        _ => format != Z_STENCIL,
+    };
+    if !paired { return INVALID_OPERATION; }
+    if legacy && legacy_layout(format, ty) { return 0; }
+    let model = model_format(internal);
+    if (format != colour) != (model != colour_format(model))
+        || (format != colour && matches!(ty, F32 | HALF | 0x8c3b | 0x8c3e))
+        || matches!(format, Z_COMPONENT | Z_STENCIL) != matches!(model, Z_COMPONENT | Z_STENCIL)
+        || (format == STENCIL_INDEX) != (model == STENCIL_INDEX)
+    {
+        return INVALID_OPERATION;
+    }
+    0
+}
+
+fn power2(e: i32) -> f64 { f64::from_bits(((1023 + e) as u64) << 52) }
+
+fn binary_exponent(value: f64) -> i32 { ((value.to_bits() >> 52) & 2047) as i32 - 1023 }
+
+fn small_float(value: f64, fraction: u32) -> u32 {
+    let infinity = 31 << fraction;
+    if value.is_nan() { return infinity | 1; }
+    if value <= 0.0 { return 0; }
+    if value.is_infinite() { return infinity; }
+    let exp = binary_exponent(value).max(-14);
+    if exp > 15 { return infinity - 1; }
+    let scaled = value * power2(fraction as i32 - exp);
+    let whole = scaled as u32;
+    let rest = scaled - whole as f64;
+    let rounded = whole + (rest > 0.5 || (rest == 0.5 && whole & 1 != 0)) as u32;
+    ((((exp + 14) as u32) << fraction) + rounded).min(infinity - 1)
+}
+
+fn half_bits(v: f64) -> u32 {
+    if v.is_nan() { return 0x7e00; }
+    let value = v as f32;
+    let sign = (value.to_bits() >> 16) & 0x8000;
+    let abs = value.abs() as f64;
+    sign | if abs >= 65520.0 { 0x7c00 } else { small_float(abs, 10) }
+}
+
+fn shared_rgb(r: f64, g: f64, b: f64) -> u32 {
+    let r = r.max(0.0).min(65408.0);
+    let g = g.max(0.0).min(65408.0);
+    let b = b.max(0.0).min(65408.0);
+    let max = r.max(g).max(b);
+    let mut exp = binary_exponent(max).max(-16) + 16;
+    let mut scale = power2(exp - 24);
+    if max / scale >= 511.5 {
+        exp += 1;
+        scale *= 2.0;
+    }
+    (integer(r / scale) as u32) | ((integer(g / scale) as u32) << 9)
+        | ((integer(b / scale) as u32) << 18) | ((exp as u32) << 27)
+}
+
+fn field_width(ty: u32, i: u32) -> u32 {
+    match ty {
+        0x8032 | 0x8362 => 3 - (i == 2) as u32,
+        0x8363 | 0x8364 => 5 + (i == 1) as u32,
+        0x8033 | 0x8365 => 4,
+        0x8034 | 0x8366 => if i == 3 { 1 } else { 5 },
+        0x8035 | 0x8367 => 8,
+        0x8036 | PACKED_U => if i == 3 { 2 } else { 10 },
+        0x8c3b => 11 - (i == 2) as u32,
+        0x8c3e => 9,
+        0x84fa | Z24S8 | Z24 => if i == 0 { 24 } else { 8 },
+        _ => 0,
+    }
+}
+
+fn field_shift(ty: u32, i: u32, bits: u32) -> u32 {
+    let before = match ty {
+        0x8363 | 0x8364 => 5 * i + (i == 2) as u32,
+        _ => field_width(ty, 0) * i,
+    };
+    if matches!(ty, 0x8032..=0x8036 | 0x8363 | 0x84fa) {
+        (packed_bytes(ty) * 8).saturating_sub(before + bits)
+    } else { before }
+}
+
+unsafe fn read_bits(at: u64, size: u32, swap: bool) -> u32 {
+    if size == 1 { return (at as *const u8).read() as u32; }
+    if size == 2 {
+        let v = read_unaligned(at as *const u16);
+        return (if swap { v.swap_bytes() } else { v }) as u32;
+    }
+    let v = read_unaligned(at as *const u32);
+    if swap { v.swap_bytes() } else { v }
+}
+
+unsafe fn write_bits(at: u64, size: u32, value: u32, swap: bool) {
+    if size == 1 {
+        (at as *mut u8).write(value as u8);
+    } else if size == 2 {
+        let v = value as u16;
+        write_unaligned(at as *mut u16, if swap { v.swap_bytes() } else { v });
+    } else {
+        write_unaligned(at as *mut u32, if swap { value.swap_bytes() } else { value });
+    }
+}
+
+fn channel(format: u32, i: u32) -> u32 {
+    match colour_format(format) {
+        BGR | BGRA if i < 3 => 2 - i,
+        RED..=ALPHA => colour_format(format) - RED,
+        LA if i == 1 => 3,
+        STENCIL_INDEX => 1,
+        _ => i,
+    }
+}
+
+unsafe fn decode(at: u64, format: u32, ty: u32, k: u32, swap: bool, legacy: bool) -> f64 {
+    let colour = colour_format(format);
+    let mut i = 0;
+    if k < 3 && (matches!(colour, LUMINANCE | LA) || (legacy && colour == Z_COMPONENT)) {
+        i = 0;
+    } else {
+        while i < channels(format) && channel(format, i) != k { i += 1; }
+        if i >= channels(format) { return (k == 3) as u32 as f64; }
+    }
+    let raw = format != colour || format == STENCIL_INDEX || (format == Z_STENCIL && i == 1);
+    if ty == 0x8dad {
+        let value = read_bits(at + 4 * i as u64, 4, swap);
+        return if i == 0 { f32::from_bits(value) as f64 } else { (value & 255) as f64 };
+    }
+    let packed = packed_bytes(ty);
+    if packed != 0 {
+        let bits = field_width(ty, i);
+        let mask = (1u32 << bits) - 1;
+        let word = read_bits(at, packed, swap);
+        let v = (word >> field_shift(ty, i, bits)) & mask;
+        if ty == 0x8c3e { return v as f64 * power2((word >> 27) as i32 - 24); }
+        if ty == 0x8c3b {
+            let frac = bits - 5;
+            let e = v >> frac;
+            let m = v & ((1 << frac) - 1);
+            if e == 31 { return if m != 0 { f64::NAN } else { f64::INFINITY }; }
+            let full = if e != 0 { (1 << frac) + m } else { m };
+            return full as f64 * power2(e.max(1) as i32 - 15 - frac as i32);
+        }
+        return if raw { v as f64 } else { v as f64 / mask as f64 };
+    }
+    let size = component_width(ty);
+    let v = read_bits(at + (i * size) as u64, size, swap);
+    if ty == F32 { return f32::from_bits(v) as f64; }
+    if ty == HALF { return half(v as u16); }
+    let shift = 32 - size * 8;
+    if ty & 1 != 0 {
+        return if raw { v as f64 } else { v as f64 / (u32::MAX >> shift) as f64 };
+    }
+    let signed = ((v << shift) as i32 >> shift) as f64;
+    if raw { signed }
+    else if legacy { convert(ty, signed, true).max(0.0) }
+    else { (signed / (i32::MAX >> shift) as f64).max(-1.0) }
+}
+
+fn quantize(v: f64, bits: u32, signed: bool, raw: bool) -> u32 {
+    let max = ((1u64 << (bits - signed as u32)) - 1) as f64;
+    if raw {
+        let min = if signed { -max - 1.0 } else { 0.0 };
+        return (v.max(min).min(max) as i64) as u32;
+    }
+    let min = if signed { -1.0 } else { 0.0 };
+    if v.is_nan() { 0 } else { integer(v.max(min).min(1.0) * max) as u32 }
+}
+
+unsafe fn encode(at: u64, format: u32, ty: u32, swap: bool, r: f64, g: f64, b: f64, a: f64) {
+    if ty == 0x8dad {
+        write_bits(at, 4, (r as f32).to_bits(), swap);
+        write_bits(at + 4, 4, quantize(g, 8, false, true), swap);
+        return;
+    }
+    if ty == 0x8c3e {
+        write_bits(at, 4, shared_rgb(r, g, b), swap);
+        return;
+    }
+    let packed = packed_bytes(ty);
+    let mut word = 0;
+    for i in 0..channels(format) {
+        let value = match channel(format, i) { 0 => r, 1 => g, 2 => b, _ => a };
+        let raw = format != colour_format(format) || format == STENCIL_INDEX
+            || (format == Z_STENCIL && i == 1);
+        if packed != 0 {
+            let bits = field_width(ty, i);
+            let field = if ty == 0x8c3b {
+                small_float(value, bits - 5)
+            } else { quantize(value, bits, false, raw) };
+            word |= field << field_shift(ty, i, bits);
+        } else {
+            let size = component_width(ty);
+            let bits = if ty == F32 { (value as f32).to_bits() }
+                else if ty == HALF { half_bits(value) }
+                else { quantize(value, 8 * size, ty & 1 == 0, raw) };
+            write_bits(at + (i * size) as u64, size, bits, swap);
+        }
+    }
+    if packed != 0 { write_bits(at, packed, word, swap); }
+}
+
+// A count is either an exact nonnegative i32 or a rounded f32. NaN also
+// passes the reference's negative-value check. Validate before narrowing.
+fn valid_count(value: f64) -> bool {
+    if value <= i32::MAX as f64 { value == value as u32 as f64 }
+    else { value.is_nan() || value == value as f32 as f64 }
+}
+
+// One past the largest possible grant serves as an out-of-range factor.
+// A huge row length can still be immaterial for a single row.
+fn layout_count(value: f64) -> u64 {
+    if value <= i32::MAX as f64 { value as u32 as u64 } else { 1 << 31 }
+}
+
+impl Client {
+    fn valid_store(&self) -> bool {
+        matches!(self.pack_alignment, 1 | 2 | 4 | 8)
+            && matches!(self.unpack_alignment, 1 | 2 | 4 | 8)
+            && (self.pack_swap | self.unpack_swap | self.unpack_lsb | self.pack_lsb) <= 1
+            && valid_count(self.pack_row) && valid_count(self.pack_rows)
+            && valid_count(self.pack_pixels) && valid_count(self.pack_images)
+            && valid_count(self.pack_height) && valid_count(self.unpack_row)
+            && valid_count(self.unpack_rows) && valid_count(self.unpack_pixels)
+            && valid_count(self.unpack_images) && valid_count(self.unpack_height)
+    }
+
+    fn pitch(&self, pack: bool, width: u32, pixel: u32) -> u64 {
+        let row = if pack { self.pack_row } else { self.unpack_row };
+        let mask = (if pack { self.pack_alignment } else { self.unpack_alignment }) as u64 - 1;
+        let groups = if row > 0.0 { layout_count(row) } else { width as u64 };
+        (groups * pixel as u64 + mask) & !mask
+    }
+
+    // Only the last byte reached matters. A row length may even be shorter than
+    // the rectangle, and neither padding nor a whole last image is required.
+    fn row_start(&self, pack: bool, general: bool, w: u32, h: u32, pixel: u32,
+        y: u32, z: u32) -> u64
+    {
+        let rows = if pack { self.pack_height } else { self.unpack_height };
+        let images = if !general { 0.0 }
+            else if pack { self.pack_images } else { self.unpack_images };
+        let skip = if pack { self.pack_rows } else { self.unpack_rows };
+        let left = if pack { self.pack_pixels } else { self.unpack_pixels };
+        let height = if rows > 0.0 { layout_count(rows) } else { h as u64 };
+        // The first product fits in u64. Bound the second before multiplying
+        // so neither wasm width needs a double-width product.
+        let row = (layout_count(images) + z as u64) * height + layout_count(skip) + y as u64;
+        let pitch = self.pitch(pack, w, pixel);
+        let limit = i32::MAX as u64;
+        if row != 0 && pitch > limit / row { return limit + 1; }
+        row * pitch + layout_count(left) * pixel as u64
+    }
+
+    fn extent(&self, pack: bool, general: bool, w: u32, h: u32, d: u32, pixel: u32) -> u64 {
+        if w == 0 || h == 0 || d == 0 { return 0; }
+        self.row_start(pack, general, w, h, pixel, h - 1, d - 1) + w as u64 * pixel as u64
+    }
+
+    // packImage also returns any leading padding when a dimension is zero.
+    fn empty_pack(&self, w: u32, h: u32, pixel: u32) -> u64 {
+        // Zero height can subtract a whole row. Keep both terms until they
+        // cancel. Above i32 every possible f32 row already aligns to eight.
+        let pitch = if self.pack_row > i32::MAX as f64 { self.pack_row * pixel as f64 }
+            else { self.pitch(true, w, pixel) as f64 };
+        let total = (self.pack_rows + h as f64 - 1.0) * pitch
+            + (self.pack_pixels + w as f64) * pixel as f64;
+        if total > 0.0 { layout_count(total) } else { 0 }
+    }
+}
+
+unsafe fn guest_grant(c: &Context, at: u64, room: u32, bytes: u64) -> bool {
+    room <= i32::MAX as u32 && bytes <= room as u64
+        && (bytes == 0 || span(c, at, bytes as u32))
+}
+
+impl Context {
+    unsafe fn check_pixels(&self, pack: bool, at: u64, room: u32, bytes: u64) -> i32 {
+        if room > i32::MAX as u32 { return BAD_OUTPUT; }
+        if self.objects.buffers[if pack { 2 } else { 3 }] == 0 {
+            return if at == 0 || guest_grant(self, at, room, bytes) { 0 } else { BAD_OUTPUT };
+        }
+        let owner = self.buffer_id(if pack { 0x88eb } else { 0x88ec });
+        let store = self.catalog().book.image(owner, BUFFER_KEY);
+        if owner == 0 || at > store.length as u64 || bytes > store.length as u64 - at {
+            return INVALID_OPERATION as i32;
+        }
+        if store.device != 0 && bytes != 0 { return NEED_PIXELS; }
+        if pack && store.held != 0 && bytes != 0
+            && self.catalog().book.reserve(self.capacity(), store.length as u64, 1).is_none()
+        {
+            return CAPACITY;
+        }
+        0
+    }
+
+    unsafe fn pixel_address(&self, pack: bool, at: u64) -> u64 {
+        if self.objects.buffers[if pack { 2 } else { 3 }] == 0 { return at; }
+        let owner = self.buffer_id(if pack { 0x88eb } else { 0x88ec });
+        let offset = self.catalog().book.image(owner, BUFFER_KEY).offset;
+        self.pixel_base() + offset as u64 + at
+    }
+
+    // Only after every input and output has passed preflight. Existing readers
+    // keep the old store, even for an update of just one pixel.
+    unsafe fn writable_buffer(&self, owner: u64) -> u64 {
+        let book = &mut self.names().book;
+        let old = book.image(owner, BUFFER_KEY);
+        let from = self.pixel_base() + old.offset as u64;
+        if old.held == 0 { return from; }
+        let length = old.length;
+        let Some(offset) = book.reserve(self.capacity(), length as u64, 1) else { return 0 };
+        let to = self.pixel_base() + offset as u64;
+        core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, length as usize);
+        book.define(owner, BUFFER_KEY, 0, 0, 0, 0, 0, 0, offset, length);
+        to
+    }
+
+    unsafe fn pack_at(&self, at: u64) -> u64 {
+        if self.objects.buffers[2] == 0 { return at; }
+        let base = self.writable_buffer(self.buffer_id(0x88eb));
+        if base == 0 { return 0; }
+        base + at
+    }
+
+    fn pixel_status(&mut self, status: i32) -> i32 {
+        if status > 0 { self.fail(status as u32) } else { status }
+    }
+
+    unsafe fn pack_padding(&mut self, at: u64, room: u32, w: u32, h: u32, pixel: u32) -> i32 {
+        let bytes = self.client.empty_pack(w, h, pixel);
+        if bytes == 0 { return 0; }
+        let status = self.check_pixels(true, at, room, bytes);
+        if status != 0 { return self.pixel_status(status); }
+        let out = self.pack_at(at);
+        if out == 0 { return 0; }
+        write_bytes(out as *mut u8, 0, bytes as usize);
+        bytes as i32
+    }
+
+    unsafe fn map_count(&self, k: u32) -> u32 {
+        if self.map_set == 0 { return 1; }
+        let dir = (self.root as usize * 4) as *const Directory;
+        (*dir).maps[(self.map_set - 1) as usize & (MAP_SETS - 1)].count[k as usize % 10].max(1)
+    }
+
+    unsafe fn map_value(&self, k: u32, index: u32) -> f64 {
+        if self.map_set == 0 { return 0.0; }
+        let dir = (self.root as usize * 4) as *const Directory;
+        let set = &(*dir).maps[(self.map_set - 1) as usize & (MAP_SETS - 1)];
+        if index >= set.count[k as usize % 10] { return 0.0; }
+        set.values[k as usize % 10][index as usize & 255]
+    }
+
+    unsafe fn transferred(&self, value: f64, k: u32) -> f64 {
+        let scale = if k == 0 { 4 } else { 6 + 2 * k as usize };
+        let byte = quantize(value, 8, false, false);
+        let v = (byte as f64 / 255.0 * self.server.transfer[scale & 15]
+            + self.server.transfer[(scale + 1) & 15]).clamp(0.0, 1.0);
+        let mapped = if self.server.map_color != 0 {
+            if v.is_nan() { return 0.0; }
+            let n = self.map_count(6 + k);
+            self.map_value(6 + k, integer(v * (n - 1) as f64) as u32)
+        } else { v };
+        quantize(mapped, 8, false, false) as f64 / 255.0
+    }
+}
+
+fn transfer_parameter(c: &mut Context, q: u32, value: f64) -> i32 {
+    match q {
+        0xd10 => c.server.map_color = (value != 0.0) as u32,
+        0xd11 => c.server.map_stencil = (value != 0.0) as u32,
+        0xd12 | 0xd13 => {
+            c.server.transfer[(q & 15) as usize] = if value.abs() < 4503599627370496.0 {
+                (value as i64 as f64).copysign(value)
+            } else { value };
+        }
+        0xd14 | 0xd15 | 0xd18..=0xd1f => c.server.transfer[(q & 15) as usize] = value,
+        _ => return c.fail(INVALID_ENUM),
+    }
+    0
+}
+
+listed!(glPixelTransferf(c, q: u32, value: f32), true, {
+    transfer_parameter(c, q, value as f64)
+});
+listed!(glPixelTransferi(c, q: u32, value: i32), true, {
+    transfer_parameter(c, q, value as f64)
+});
+listed!(glPixelZoom(c, x: f32, y: f32), true, {
+    c.server.transfer[6] = x as f64;
+    c.server.transfer[7] = y as f64;
+    0
+});
+
+call!(glPixelStoref(c, q: u32, value: f32), false, {
+    let v = value as f64;
+    let rounded = if v.abs() < 8388608.0 { (integer(v) as i64 as f64).copysign(v) } else { v };
+    pixel_store(c, q, rounded)
+});
+
+// Math.trunc(value) >>> 0. Beyond 2^52 the double is already integral.
+// The word query path keeps its low bits and maps nonfinite values to zero.
+fn index_word(v: f64) -> u32 {
+    if v.abs() < 4503599627370496.0 { v as i64 as u32 } else { integer(v) as u32 }
+}
+
+unsafe fn pixel_map(c: &mut Context, map: u32, count: u32, ty: u32, read: bool,
+    size: i32, at: u64, room: u32) -> i32
+{
+    if !(0xc70..=0xc79).contains(&map) { return c.fail(INVALID_ENUM); }
+    let k = map - 0xc70;
+    let n = if read { c.map_count(k) } else { count };
+    if !(1..=256).contains(&n) || (k < 6 && !n.is_power_of_two()) {
+        return c.fail(INVALID_VALUE);
+    }
+    let width = component_width(ty);
+    let bytes = n * width;
+    if read && size < bytes as i32 { return c.fail(INVALID_OPERATION); }
+    let check = c.check_pixels(read, at, room, bytes as u64);
+    if check != 0 { return c.pixel_status(check); }
+    if read {
+        let out = c.pack_at(at);
+        if out == 0 { return 0; }
+        for i in 0..n {
+            let v = c.map_value(k, i);
+            let word = if ty == F32 { (v as f32).to_bits() }
+                else if k >= 2 { quantize(v, width * 8, false, false) }
+                else if ty == U16 { v as u16 as u32 }
+                else { index_word(v) };
+            write_bits(out + (i * width) as u64, width, word, false);
+        }
+        return bytes as i32;
+    }
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    let src = c.pixel_address(false, at);
+    if src == 0 { return 0; }
+    let dir = (c.root as usize * 4) as *mut Directory;
+    let sets = &mut (*dir).maps;
+    if c.map_set == 0 {
+        let Some(slot) = sets.iter().position(|v| v.owner == 0) else { return CAPACITY };
+        c.map_set = slot as u32 + 1;
+        sets[slot].owner = c.id;
+        sets[slot].count.fill(0);
+    }
+    let set = &mut sets[(c.map_set - 1) as usize & (MAP_SETS - 1)];
+    set.count[k as usize % 10] = n;
+    for i in 0..n {
+        let bits = read_bits(src + (i * width) as u64, width, false);
+        let v = if ty == F32 { f32::from_bits(bits) as f64 } else if k < 2 { bits as f64 }
+            else if ty == U16 { bits as f64 / 65535.0 } else { bits as f64 / 4294967295.0 };
+        set.values[k as usize % 10][i as usize & 255] = if k < 2 { v } else { v.clamp(0.0, 1.0) };
+    }
+    0
+}
+
+macro_rules! map_calls {
+    ($put:ident, $get:ident, $bounded:ident, $ty:expr) => {
+        pixels!($put(c, map: u32, count: u32, lo: u32, hi: u32, room: u32), true, {
+            pixel_map(c, map, count, $ty, false, 0, address(lo, hi), room)
+        });
+        pixels!($get(c, map: u32, lo: u32, hi: u32, room: u32), true, {
+            pixel_map(c, map, 0, $ty, true, i32::MAX, address(lo, hi), room)
+        });
+        pixels!($bounded(c, map: u32, size: i32, lo: u32, hi: u32, room: u32), true, {
+            pixel_map(c, map, 0, $ty, true, size, address(lo, hi), room)
+        });
+    };
+}
+
+map_calls!(glPixelMapfv, glGetPixelMapfv, glGetnPixelMapfv, F32);
+map_calls!(glPixelMapusv, glGetPixelMapusv, glGetnPixelMapusv, U16);
+map_calls!(glPixelMapuiv, glGetPixelMapuiv, glGetnPixelMapuiv, U32);
+
+pixels!(glBufferDataARB(c, target: u32, size: i32, lo: u32, hi: u32, room: u32, usage: u32),
+    false, {
+    if !matches!(usage, 0x88e0..=0x88e2 | 0x88e4..=0x88e6 | 0x88e8..=0x88ea) {
+        return c.fail(INVALID_ENUM);
+    }
+    if size < 0 { return c.fail(INVALID_VALUE); }
+    if buffer_slot(target) == 15 { return c.fail(INVALID_ENUM); }
+    let owner = c.buffer_id(target);
+    if owner == 0 { return c.fail(INVALID_OPERATION); }
+    let src = address(lo, hi);
+    if room > i32::MAX as u32 || (src != 0 && !guest_grant(c, src, room, size as u64)) {
+        return BAD_OUTPUT;
+    }
+    let book = &mut c.names().book;
+    let Some(offset) = book.reserve(c.capacity(), size as u64, 1) else { return CAPACITY };
+    let to = (c.pixel_base() + offset as u64) as *mut u8;
+    if size != 0 {
+        if src == 0 { write_bytes(to, 0, size as usize); }
+        else { core::ptr::copy_nonoverlapping(src as *const u8, to, size as usize); }
+    }
+    book.define(owner, BUFFER_KEY, 0, 0, 0, 0, 0, 0, offset, size as u32);
+    let names = c.names();
+    let slot = names.by_serial(BUFFER, owner as u32);
+    names.edit(slot).detail = usage;
+    0
+});
+
+unsafe fn buffer_sub(c: &mut Context, target: u32, offset: u64, size: u32,
+    at: u64, room: u32, get: bool) -> i32
+{
+    if buffer_slot(target) == 15 { return c.fail(INVALID_ENUM); }
+    let owner = c.buffer_id(target);
+    if owner == 0 { return c.fail(INVALID_OPERATION); }
+    let row = c.catalog().book.image(owner, BUFFER_KEY);
+    if offset > row.length as u64 || size as u64 > row.length as u64 - offset {
+        return c.fail(INVALID_VALUE);
+    }
+    if !guest_grant(c, at, room, size as u64) { return BAD_OUTPUT; }
+    if size == 0 { return 0; }
+    if row.device != 0 { return NEED_PIXELS; }
+    if get {
+        let src = c.pixel_base() + row.offset as u64 + offset;
+        core::ptr::copy_nonoverlapping(src as *const u8, at as *mut u8, size as usize);
+        return size as i32;
+    }
+    let base = c.writable_buffer(owner);
+    if base == 0 { return CAPACITY; }
+    core::ptr::copy_nonoverlapping(at as *const u8, (base + offset) as *mut u8, size as usize);
+    0
+}
+
+pixels!(glBufferSubDataARB(c, target: u32, x: u32, y: u32, size: u32,
+    lo: u32, hi: u32, room: u32), false, {
+    buffer_sub(c, target, address(x, y), size, address(lo, hi), room, false)
+});
+pixels!(glGetBufferSubDataARB(c, target: u32, x: u32, y: u32, size: u32,
+    lo: u32, hi: u32, room: u32), false, {
+    buffer_sub(c, target, address(x, y), size, address(lo, hi), room, true)
+});
+
+fn sampling_index(q: u32) -> usize {
+    match q {
+        0x2800..=0x2803 => (q - 0x2800) as usize,
+        0x8072 => 4,
+        0x813a..=0x813d => (q - 0x813a + 5) as usize,
+        0x8501 => 9,
+        0x8066 => 10,
+        0x8191 => 11,
+        0x884b..=0x884d => (q - 0x884b + 12) as usize,
+        0x84fe => 15,
+        0x8e42..=0x8e45 => (q - 0x8e42 + 16) as usize,
+        0x1004 => 20,
+        _ => 24,
+    }
+}
+
+impl Sampling {
+    fn get(&self, target: u32, q: u32) -> f64 {
+        let index = sampling_index(q);
+        if self.mask & (1 << index) != 0 { return self.value[index % 24]; }
+        match q {
+            0x2800 | 0x2801 if matches!(target, TEX_BUFFER | 0x9100 | 0x9102) => 9728.0,
+            0x2801 if target != RECTANGLE => 9986.0,
+            0x2800 | 0x2801 => 9729.0,
+            0x2802 | 0x2803 | 0x8072 => if target == RECTANGLE { 33071.0 } else { 10497.0 },
+            0x813a => -1000.0,
+            0x813b | 0x813d => 1000.0,
+            0x8066 | 0x84fe | 0x8067 => 1.0,
+            0x884b => LUMINANCE as f64,
+            0x884d => 515.0,
+            0x8e42..=0x8e45 => (RED + q - 0x8e42) as f64,
+            0x912f => (self.immutable != 0) as u32 as f64,
+            0x82df => self.immutable as f64,
+            _ => 0.0,
+        }
+    }
+
+    fn set(&mut self, index: usize, v: f64) {
+        self.mask |= 1 << (index % 24);
+        self.value[index % 24] = v;
+    }
+}
+
+fn swizzle(value: f64) -> bool {
+    value == value as u32 as f64 && matches!(value as u32, 0 | 1 | RED..=ALPHA)
+}
+
+unsafe fn sampling(c: &mut Context, target: u32, q: u32, v: f64, vector: bool,
+    y: f64, z: f64, w: f64) -> i32
+{
+    if texture_slot(target) >= 8 { return c.fail(INVALID_ENUM); }
+    let owner = c.texture_id(target);
+    if owner == 0 { return c.fail(INVALID_ENUM); }
+    let i = sampling_index(q);
+    let value = v as u32;
+    let valid = match q {
+        0x1004 => vector,
+        0x8e46 => vector && swizzle(v) && swizzle(y) && swizzle(z) && swizzle(w),
+        0x8e42..=0x8e45 => swizzle(v),
+        0x2800 => value as f64 == v && matches!(value, 0x2600 | 0x2601),
+        0x2801 => value as f64 == v && (matches!(value, 0x2600 | 0x2601)
+            || (target != RECTANGLE && matches!(value, 0x2700..=0x2703))),
+        0x2802 | 0x2803 | 0x8072 => value as f64 == v && (matches!(value, 0x2900 | 0x812d | 0x812f)
+            || (target != RECTANGLE && matches!(value, 0x2901 | 0x8370))),
+        0x884b => value as f64 == v && matches!(value, LUMINANCE | INTENSITY | ALPHA | RED),
+        0x884c => value as f64 == v && matches!(value, 0 | 0x884e),
+        0x884d => value as f64 == v && matches!(value, 0x200..=0x207),
+        0x813c if target == RECTANGLE && v != 0.0 => return c.fail(INVALID_OPERATION),
+        0x813c | 0x813d if v < 0.0 => return c.fail(INVALID_VALUE),
+        0x84fe if !(v >= 1.0) => return c.fail(INVALID_VALUE),
+        _ => i < 24,
+    };
+    if !valid { return c.fail(INVALID_ENUM); }
+    let Some(s) = c.names().book.configure(owner) else { return CAPACITY };
+    if q == 0x1004 {
+        s.set(20, v.clamp(0.0, 1.0));
+        s.set(21, y.clamp(0.0, 1.0));
+        s.set(22, z.clamp(0.0, 1.0));
+        s.set(23, w.clamp(0.0, 1.0));
+    } else if q == 0x8e46 {
+        s.set(16, v);
+        s.set(17, y);
+        s.set(18, z);
+        s.set(19, w);
+    } else {
+        s.set(i, v);
+    }
+    0
+}
+
+listed!(glTexParameteri(c, target: u32, q: u32, v: i32), false, {
+    sampling(c, target, q, v as f64, false, 0.0, 0.0, 0.0)
+});
+listed!(glTexParameterf(c, target: u32, q: u32, v: f32), false, {
+    sampling(c, target, q, v as f64, false, 0.0, 0.0, 0.0)
+});
+unsafe fn parameter_lane(at: u64, kind: u32, q: u32) -> f64 {
+    let bits = read_unaligned(at as *const u32);
+    if kind == F32 { f32::from_bits(bits) as f64 }
+    else { convert(kind, bits as i32 as f64, q == 0x1004) }
+}
+
+unsafe fn parameter_vector(c: &mut Context, target: u32, q: u32, at: u64,
+    room: u32, kind: u32) -> i32
+{
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    let vector = matches!(q, 0x1004 | 0x8e46);
+    if !guest_grant(c, at, room, if vector { 16 } else { 4 }) { return BAD_OUTPUT; }
+    let first = parameter_lane(at, kind, q);
+    if !vector { return sampling(c, target, q, first, false, 0.0, 0.0, 0.0); }
+    sampling(c, target, q, first, true, parameter_lane(at + 4, kind, q),
+        parameter_lane(at + 8, kind, q), parameter_lane(at + 12, kind, q))
+}
+
+pixels!(glTexParameterfv(c, target: u32, q: u32, lo: u32, hi: u32, room: u32), false, {
+    parameter_vector(c, target, q, address(lo, hi), room, F32)
+});
+pixels!(glTexParameteriv(c, target: u32, q: u32, lo: u32, hi: u32, room: u32), false, {
+    parameter_vector(c, target, q, address(lo, hi), room, I32)
+});
+
+unsafe fn sample_answer(c: &mut Context, target: u32, q: u32, kind: u32,
+    at: u64, room: u32) -> i32
+{
+    if texture_slot(target) == 11 { return c.fail(INVALID_ENUM); }
+    let owner = c.texture_id(target);
+    if owner == 0 { return c.fail(INVALID_ENUM); }
+    let s = c.catalog().book.setting(owner);
+    if q == 0x8e46 {
+        return output(c, kind, at, room, 4, false, s.get(target, 0x8e42), s.get(target, 0x8e43),
+            s.get(target, 0x8e44), s.get(target, 0x8e45));
+    }
+    if q == 0x1004 {
+        return output(c, kind, at, room, 4, kind == INT,
+            s.value[20], s.value[21], s.value[22], s.value[23]);
+    }
+    if sampling_index(q) == 24 && !matches!(q, 0x8067 | 0x912f | 0x82db..=0x82df) {
+        return c.fail(INVALID_ENUM);
+    }
+    single(c, kind, at, room, s.get(target, q))
+}
+
+fn buffer_format(f: u32) -> bool {
+    matches!(f, 0x8229..=0x823c | 0x8815 | 0x8d83 | 0x8d71
+        | 0x8058 | 0x805b | 0x881a | 0x8814 | 0x8d8e | 0x8d88 | 0x8d82 | 0x8d7c | 0x8d76 | 0x8d70)
+}
+
+fn buffer_type(f: u32) -> u32 {
+    if f == 0x805b { U16 } else { model_type(f) }
+}
+
+unsafe fn tex_buffer(c: &mut Context, target: u32, f: u32, name: u32,
+    offset: u64, size: u64, range: bool) -> i32
+{
+    if target != TEX_BUFFER || !buffer_format(f) { return c.fail(INVALID_ENUM); }
+    let owner = c.texture_id(target);
+    let names = c.names();
+    let buffer = names.row(names.find(BUFFER, c.group, name));
+    if owner == 0 || (name != 0 && buffer.target == 0) { return c.fail(INVALID_OPERATION); }
+    let length = names.book.image(buffer.serial as u64, BUFFER_KEY).length as u64;
+    if range && name != 0 && (offset > length || size == 0 || size > length - offset
+        || offset & 3 != 0)
+    {
+        return c.fail(INVALID_VALUE);
+    }
+    let Some(s) = names.book.configure(owner) else { return CAPACITY };
+    s.buffer = name;
+    s.internal = if name == 0 { 0 } else { f };
+    s.offset = if name == 0 { 0 } else { offset as u32 };
+    s.size = if range && name != 0 { size as u32 } else { 0 };
+    0
+}
+
+pixels!(glTexBuffer(c, target: u32, f: u32, buffer: u32), false, {
+    tex_buffer(c, target, f, buffer, 0, 0, false)
+});
+pixels!(glTexBufferRange(c, target: u32, f: u32, buffer: u32,
+    x: u32, y: u32, z: u32, w: u32), false, {
+    tex_buffer(c, target, f, buffer, address(x, y), address(z, w), true)
+});
+
+fn depth_width(f: u32) -> u32 {
+    match f {
+        0x81a5 => 16,
+        Z_COMPONENT | 0x81a6 | Z_STENCIL | 0x88f0 => 24,
+        0x81a7 | 0x8cac | 0x8cad => 32,
+        _ => 0,
+    }
+}
+
+#[inline(always)]
+fn component_answer(f: u32, legacy: bool, ty: u32, q: u32) -> Option<u32> {
+    let base = if legacy { legacy_base(f) } else { colour_format(model_format(f)) };
+    let colour = matches!(base, RED | RG | RGB | RGBA);
+    let lum = matches!(base, LUMINANCE | LA);
+    let kind = if colour_format(model_format(f)) != model_format(f) {
+        if ty == PACKED_U || ty & 1 != 0 { U32 } else { I32 }
+    } else if matches!(ty, F32 | HALF | 0x8c3b | 0x8c3e) { F32 }
+    else if matches!(ty, I8 | I16) { 0x8f9c } else { 0x8c17 };
+    let value = match q {
+        0x805c..=0x805f | 0x8c10..=0x8c13 => {
+            let k = if q >= 0x8c10 { q - 0x8c10 } else { q - 0x805c };
+            let present = (colour && k < channels(base)) || (k == 3 && (matches!(base, ALPHA | LA)
+                || (base == INTENSITY && q == 0x805f)));
+            if !present || f == 0 { 0 }
+            else if q >= 0x8c10 { kind }
+            else if packed_bytes(ty) != 0 { field_width(ty, k) }
+            else { component_width(ty) * 8 }
+        }
+        0x8060 => if lum { 8 } else { 0 },
+        0x8061 => if base == INTENSITY { 8 } else { 0 },
+        0x8c14 => if lum { 0x8c17 } else { 0 },
+        0x8c15 => if base == INTENSITY { 0x8c17 } else { 0 },
+        0x884a => depth_width(f),
+        0x88f1 => if matches!(base, STENCIL_INDEX | Z_STENCIL) { 8 } else { 0 },
+        0x8c3f => if f == 0x8c3d { 5 } else { 0 },
+        0x8c16 => if depth_width(f) == 0 { 0 }
+            else if matches!(f, 0x8cac | 0x8cad) { F32 } else { 0x8c17 },
+        0x86a1 => 0,
+        _ => return None,
+    };
+    Some(value)
+}
+
+unsafe fn level_answer(c: &mut Context, target: u32, level: u32, q: u32, kind: u32,
+    at: u64, room: u32) -> i32
+{
+    if target == TEX_BUFFER {
+        if level != 0 { return c.fail(INVALID_VALUE); }
+        let owner = c.texture_id(target);
+        let names = c.catalog();
+        let s = names.book.setting(owner);
+        let buffer = names.row(names.find(BUFFER, c.group, s.buffer));
+        let n = names.book.image(buffer.serial as u64, BUFFER_KEY).length;
+        let size = if buffer.target == 0 { 0 } else if s.size == 0 {
+            n.saturating_sub(s.offset)
+        } else { s.size };
+        let f = s.internal;
+        let value = match q {
+            0x8c2d => s.buffer,
+            0x919d => s.offset,
+            0x919e => size,
+            0x1003 => if f == 0 { 0x8058 } else { f },
+            0x1000 => size / pixel_width(model_format(f), buffer_type(f)).max(1),
+            0x1001 | 0x8071 => (s.buffer != 0) as u32,
+            _ if f == 0 => return c.fail(INVALID_ENUM),
+            _ => match component_answer(f, false, buffer_type(f), q) {
+                Some(v) => v, None => return c.fail(INVALID_ENUM),
+            },
+        };
+        return single(c, kind, at, room, value as f64);
+    }
+    if target == CUBE || (dimensions(target) == 0 && !matches!(target, 0x9100..=0x9103)) {
+        return c.fail(INVALID_ENUM);
+    }
+    if level >= 14 { return c.fail(INVALID_VALUE); }
+    let owner = c.texture_id(target);
+    if owner == 0 { return c.fail(INVALID_ENUM); }
+    let row = c.catalog().book.image(owner, image_key(target, level));
+    let f = row.internal;
+    let blocks = matches!(f, 0x83f0..=0x83f3) && legacy_level(target, f) && !proxy(target);
+    let value = match q {
+        0x1000 => row.w,
+        0x1001 => row.h,
+        0x8071 => row.d,
+        0x1003 => f.max(1),
+        0x1005 => row.border,
+        0x9106 => 0,
+        0x9107 => 1,
+        0x86a1 => blocks as u32,
+        0x86a0 if blocks => row.w.div_ceil(4) * row.h.div_ceil(4) * if f < 0x83f2 { 8 } else { 16 },
+        0x86a0 => return c.fail(INVALID_OPERATION),
+        _ => match component_answer(f, legacy_level(target, f), model_type(f), q) {
+            Some(v) => v, None => return c.fail(INVALID_ENUM),
+        },
+    };
+    single(c, kind, at, room, value as f64)
+}
+
+macro_rules! texture_answers {
+    ($param:ident, $level:ident, $kind:expr) => {
+        pixels!($param(c, target: u32, q: u32, lo: u32, hi: u32, room: u32), false, {
+            sample_answer(c, target, q, $kind, address(lo, hi), room)
+        });
+        pixels!($level(c, target: u32, level: u32, q: u32, lo: u32, hi: u32, room: u32),
+            false, {
+            level_answer(c, target, level, q, $kind, address(lo, hi), room)
+        });
+    };
+}
+
+texture_answers!(glGetTexParameteriv, glGetTexLevelParameteriv, INT);
+texture_answers!(glGetTexParameterfv, glGetTexLevelParameterfv, FLOAT);
+
+fn fits_image(target: u32, w: u32, h: u32, d: u32) -> bool {
+    if target == VOLUME { return w <= 2048 && h <= 2048 && d <= 2048; }
+    w <= 8192 && h <= (if target == ROWS { 256 } else { 8192 })
+        && d <= (if dimensions(target) == 3 { 256 } else { 1 })
+}
+
+fn inside(offset: u32, length: u32, end: u32) -> bool {
+    offset <= end && length <= end - offset
+}
+
+fn chain_steps(target: u32, w: u32, h: u32, d: u32) -> u32 {
+    let edge = w.max(if target == ROWS { 1 } else { h })
+        .max(if target == VOLUME { d } else { 1 });
+    31 - edge.max(1).leading_zeros()
+}
+
+fn mip_height(target: u32, h: u32, step: u32) -> u32 {
+    if target == ROWS { h } else { (h >> step).max(1) }
+}
+
+fn mip_depth(target: u32, d: u32, step: u32) -> u32 {
+    if target == VOLUME { (d >> step).max(1) } else { d }
+}
+
+fn chain_size(target: u32, f: u32, w: u32, h: u32, d: u32, start: u32, steps: u32) -> u64 {
+    let mut total = 0;
+    for step in start..=steps {
+        total += image_size(target, f, (w >> step).max(1), mip_height(target, h, step),
+            mip_depth(target, d, step));
+    }
+    total
+}
+
+unsafe fn store_texel(at: u64, f: u32, r: f64, g: f64, b: f64, a: f64) {
+    let format = model_format(f);
+    let ty = model_type(f);
+    if colour_format(format) == RGB && packed_bytes(ty) == 0 {
+        let wider = if format == RGB { RGBA } else { 0x8d99 };
+        encode(at, wider, ty, false, r, g, b, 1.0);
+    } else {
+        let depth = if f == 0x81a7 { r.max(0.0).min(1.0) } else { r };
+        encode(at, format, ty, false, depth, g, b, a);
+    }
+}
+
+unsafe fn blank_image(at: u64, f: u32, length: u32) {
+    if length == 0 { return; }
+    if colour_format(model_format(f)) != RGB || packed_bytes(model_type(f)) != 0 {
+        write_bytes(at as *mut u8, 0, length as usize);
+        return;
+    }
+    let step = model_width(f) as u64;
+    let mut p = at;
+    while p < at + length as u64 {
+        store_texel(p, f, 0.0, 0.0, 0.0, 1.0);
+        p += step;
+    }
+}
+
+// Average from the base every time. Cascading rounded levels changes both
+// ties and the columns discarded at the far edge of an odd-sized image.
+unsafe fn downsample(src: u64, dst: u64, target: u32, f: u32, width: u32,
+    height: u32, depth: u32, step: u32)
+{
+    let w = (width >> step).max(1);
+    let h = mip_height(target, height, step);
+    let d = mip_depth(target, depth, step);
+    let sx = 1 << step;
+    let sy = if target == ROWS { 1 } else { sx };
+    let sz = if target == VOLUME { sx } else { 1 };
+    let stride = model_width(f);
+    let bytes = w * h * d * stride;
+    if width == 0 || height == 0 || depth == 0 || !matches!(model_type(f), I8 | U8)
+        || f == 0x8d48
+    {
+        blank_image(dst, f, bytes);
+        return;
+    }
+    let lanes = channels(model_format(f));
+    let mut out = dst;
+    for z in 0..d {
+        for y in 0..h {
+            for x in 0..w {
+                for lane in 0..lanes {
+                    let mut sum = 0u64;
+                    let mut count = 0u64;
+                    for k in z * sz..depth.min((z + 1) * sz) {
+                        for j in y * sy..height.min((y + 1) * sy) {
+                            for i in x * sx..width.min((x + 1) * sx) {
+                                let index = ((k * height + j) * width + i) * lanes + lane;
+                                sum += ((src + index as u64) as *const u8).read() as u64;
+                                count += 1;
+                            }
+                        }
+                    }
+                    (out as *mut u8).write(((sum + count / 2) / count.max(1)) as u8);
+                    out += 1;
+                }
+                if lanes < stride {
+                    (out as *mut u8).write(if f == 0x8f96 { 127 } else { 1 });
+                    out += 1;
+                }
+            }
+        }
+    }
+}
+
+unsafe fn make_chain(c: &Context, owner: u64, key: u32, target: u32, f: u32,
+    w: u32, h: u32, d: u32, start: u32, steps: u32, src: u64, mut next: u32) -> u32
+{
+    for step in start..=steps {
+        let width = (w >> step).max(1);
+        let height = mip_height(texture_target(target), h, step);
+        let depth = mip_depth(texture_target(target), d, step);
+        let bytes = image_size(target, f, width, height, depth) as u32;
+        let dst = c.pixel_base() + next as u64;
+        if src == 0 { blank_image(dst, f, bytes); }
+        else { downsample(src, dst, target, f, w, h, d, step); }
+        c.names().book.define(owner, key + step, target, f, 0, width, height, depth, next, bytes);
+        next += bytes;
+    }
+    next
+}
+
+pixels!(glGenerateMipmap(c, target: u32), false, {
+    if dimensions(target) == 0 || target == RECTANGLE || texture_target(target) != target {
+        return c.fail(INVALID_ENUM);
+    }
+    let owner = c.texture_id(target);
+    let book = &c.catalog().book;
+    let s = book.setting(owner);
+    let first = s.get(target, 0x813c);
+    if first != first as u32 as f64 || first >= 32.0 { return 0; }
+    let level = first as u32;
+    let base = book.image(owner, level);
+    if base.token == 0 { return 0; }
+    if base.target != target { return BAD_CONTEXT; }
+    let faces = if target == CUBE { 6 } else { 1 };
+    let steps = chain_steps(target, base.w, base.h, base.d)
+        .min((s.get(target, 0x813d) - first) as u32);
+    if level + steps > 26 { return BAD_CONTEXT; }
+    if matches!(target, CUBE | CUBES) && base.w != base.h { return c.fail(INVALID_OPERATION); }
+    let mut total = 0;
+    for face in 0..faces {
+        let top = book.image(owner, face * 32 + level);
+        if top.token == 0 || top.w != base.w || top.internal != base.internal {
+            return c.fail(INVALID_OPERATION);
+        }
+        if top.target != target { return BAD_CONTEXT; }
+        if top.device != 0 && steps != 0 && base.border == 0 { return NEED_PIXELS; }
+        total += chain_size(target, top.internal, top.w, top.h, top.d, 1, steps);
+    }
+    if steps == 0 || base.border != 0 { return 0; }
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    let Some(mut offset) = book.reserve(c.capacity(), total, steps * faces) else { return CAPACITY };
+    for face in 0..faces {
+        let key = face * 32 + level;
+        let top = c.catalog().book.image(owner, key);
+        offset = make_chain(c, owner, key, target, top.internal, top.w, top.h, top.d, 1,
+            steps, c.pixel_base() + top.offset as u64, offset);
+    }
+    0
+});
+
+fn compressed_internal(f: u32) -> bool {
+    matches!(f, 0x83f0..=0x83f3 | 0x84ed | 0x84ee | 0x8c4c..=0x8c4f
+        | 0x8dbb..=0x8dbe | 0x8e8c..=0x8e8f)
+}
+
+unsafe fn immutable_storage(c: &mut Context, dims: u32, target: u32, levels: u32, f: u32,
+    w: u32, h: u32, d: u32) -> i32
+{
+    if dimensions(target) != dims || (0x8515..=0x851a).contains(&target) {
+        return c.fail(INVALID_ENUM);
+    }
+    if compressed_internal(f) { return UNSUPPORTED; }
+    if model_type(f) == 0 || matches!(f, 1..=4 | ALPHA | LUMINANCE | LA | RGB | RGBA
+        | INTENSITY | Z_COMPONENT | Z_STENCIL | 0x8225 | 0x8226 | 0x84e9..=0x84ec
+        | 0x8c40 | 0x8c42 | 0x8c44 | 0x8c46)
+    {
+        return c.fail(INVALID_ENUM);
+    }
+    if levels == 0 || w == 0 || h == 0 || d == 0 || (levels | w | h | d) > i32::MAX as u32 {
+        return c.fail(INVALID_VALUE);
+    }
+    let real = texture_target(target);
+    if levels > chain_steps(real, w, h, d) + 1 { return c.fail(INVALID_OPERATION); }
+    let owner = c.texture_id(target);
+    if !fits_image(real, w, h, d) || (matches!(real, CUBE | CUBES) && w != h)
+        || (real == CUBES && d % 6 != 0)
+    {
+        if !proxy(target) { return c.fail(INVALID_VALUE); }
+        c.names().book.erase(owner);
+        return 0;
+    }
+    if (real == VOLUME && (depth_width(f) > 0 || f == 0x8d48))
+        || owner == 0 || (!proxy(target) && c.texture_name(target) == 0)
+        || c.catalog().book.setting(owner).immutable != 0
+    {
+        return c.fail(INVALID_OPERATION);
+    }
+    let faces = if real == CUBE { 6 } else { 1 };
+    let bytes = if proxy(target) { 0 } else { chain_size(real, f, w, h, d, 0, levels - 1) };
+    let book = &mut c.names().book;
+    let Some(mut offset) = book.reserve(c.capacity(), bytes * faces as u64, levels * faces)
+        else { return CAPACITY };
+    if !proxy(target) {
+        let Some(s) = book.configure(owner) else { return CAPACITY };
+        s.immutable = levels;
+        c.names().edit(c.group).first = 1;
+    }
+    c.names().book.erase(owner);
+    for face in 0..faces {
+        offset = make_chain(c, owner, face * 32, target, f, w, h, d, 0, levels - 1, 0, offset);
+    }
+    0
+}
+
+pixels!(glTexStorage1D(c, target: u32, levels: u32, f: u32, w: u32), false, {
+    immutable_storage(c, 1, target, levels, f, w, 1, 1)
+});
+pixels!(glTexStorage2D(c, target: u32, levels: u32, f: u32, w: u32, h: u32), false, {
+    immutable_storage(c, 2, target, levels, f, w, h, 1)
+});
+pixels!(glTexStorage3D(c, target: u32, levels: u32, f: u32, w: u32, h: u32, d: u32), false, {
+    immutable_storage(c, 3, target, levels, f, w, h, d)
+});
+
+// A framebuffer grant is the complete top-down BGRA plane (float32 for depth).
+// GL clips before transfer, so a bias can colour an out-of-bounds sample.
+unsafe fn frame_channel(c: &Context, frame: u64, x: i64, y: i64, k: u32, depth: bool) -> f64 {
+    let mut value = 0.0;
+    if x >= 0 && x < c.frame_width as i64 && y >= 0 && y < c.frame_height as i64 {
+        let index = (c.frame_height as u64 - 1 - y as u64) * c.frame_width as u64 + x as u64;
+        let at = frame + index * 4;
+        if depth {
+            let z = read_unaligned(at as *const f32) as f64;
+            return (integer(z * 255.0) & 255) as f64 / 255.0;
+        }
+        value = decode(at, BGRA, U8, k, false, false);
+    }
+    if depth { 0.0 } else { c.transferred(value, k) }
+}
+
+unsafe fn check_frame(c: &Context, frame: u64, room: u32) -> i32 {
+    if c.attached != 1 || c.frame_width > i32::MAX as u32 || c.frame_height > i32::MAX as u32 {
+        return BAD_CONTEXT;
+    }
+    if frame == 0 { return NEED_PIXELS; }
+    let bytes = c.frame_width as u64 * c.frame_height as u64 * 4;
+    if !guest_grant(c, frame, room, bytes) { return BAD_OUTPUT; }
+    0
+}
+
+unsafe fn conform_model(to: u64, f: u32, base: u32, r: f64, g: f64, b: f64, a: f64) {
+    match base {
+        RGB => store_texel(to, f, r, g, b, 1.0),
+        LUMINANCE => store_texel(to, f, r, r, r, 1.0),
+        LA => store_texel(to, f, r, r, r, a),
+        INTENSITY => store_texel(to, f, r, r, r, r),
+        ALPHA => store_texel(to, f, 0.0, 0.0, 0.0, a),
+        _ => store_texel(to, f, r, g, b, a),
+    }
+}
+
+unsafe fn unpack_lane(c: &Context, from: u64, format: u32, ty: u32, k: u32, general: bool,
+    transfer: bool) -> f64
+{
+    let value = decode(from, format, ty, k, c.client.unpack_swap != 0, !general);
+    if transfer { c.transferred(value, k) } else { value }
+}
+
+unsafe fn unpack_texel(c: &Context, to: u64, from: u64, f: u32, format: u32, ty: u32,
+    legacy: bool, general: bool, copy: bool, x: i64, y: i64)
+{
+    let base = legacy_base(f);
+    if copy {
+        conform_model(to, f, if legacy { base } else { 0 },
+            frame_channel(c, from, x, y, 0, false), frame_channel(c, from, x, y, 1, false),
+            frame_channel(c, from, x, y, 2, false), frame_channel(c, from, x, y, 3, false));
+        return;
+    }
+    let transfer = base != 0 && !(legacy && general);
+    conform_model(to, f, base, unpack_lane(c, from, format, ty, 0, general, transfer),
+        unpack_lane(c, from, format, ty, 1, general, transfer),
+        unpack_lane(c, from, format, ty, 2, general, transfer),
+        unpack_lane(c, from, format, ty, 3, general, transfer));
+}
+
+unsafe fn upload(c: &mut Context, dims: u32, target: u32, level: u32, internal: u32,
+    x: u32, y: u32, z: u32, w: u32, h: u32, d: u32, border: u32, format: u32, ty: u32,
+    at: u64, room: u32, sub: bool, copy: bool, fx: i32, fy: i32) -> i32
+{
+    let real = texture_target(target);
+    let test = proxy(target);
+    if dimensions(target) != dims || target == CUBE || (test && (sub || copy)) {
+        return c.fail(INVALID_ENUM);
+    }
+    if real == RECTANGLE && level != 0 { return c.fail(INVALID_VALUE); }
+    let owner = c.texture_id(target);
+    if owner == 0 { return c.fail(INVALID_ENUM); }
+    let key = image_key(target, level);
+    let book = &c.catalog().book;
+    let s = book.setting(owner);
+    if !sub && s.immutable != 0 { return c.fail(INVALID_OPERATION); }
+    let old = book.image(owner, key);
+    if old.token != 0 && old.target != (if test { target } else { real }) {
+        return BAD_CONTEXT;
+    }
+    let f = if sub { old.internal }
+        else if !copy && border == 0 && matches!(real, 0xde1 | CUBE) {
+            match internal { 0x84ed => 0x83f0, 0x84ee => 0x83f3, _ => internal }
+        } else { internal };
+    let legacy = legacy_level(real, f) || model_type(f) == 0;
+    let general = !legacy || !legacy_layout(format, ty);
+    if !copy {
+        let error = transfer_error(f, format, ty, legacy);
+        if error != 0 { return c.fail(error); }
+    }
+    if sub && old.token == 0 { return c.fail(INVALID_OPERATION); }
+    if model_type(f) == 0 || level >= 14 || (w | h | d) > i32::MAX as u32
+        || border > legacy as u32 || (!sub && real == CUBES && (w != h || d % 6 != 0))
+    {
+        return c.fail(INVALID_VALUE);
+    }
+    if sub && (!inside(x, w, old.w) || !inside(y, h, old.h) || !inside(z, d, old.d)) {
+        return c.fail(INVALID_VALUE);
+    }
+    let fits = fits_image(real, w, h, d);
+    if !fits && !test { return c.fail(INVALID_VALUE); }
+    if (real == VOLUME && (depth_width(f) != 0 || f == 0x8d48))
+        || (copy && model_format(f) != colour_format(model_format(f)))
+    {
+        return c.fail(INVALID_OPERATION);
+    }
+    if test {
+        let book = &mut c.names().book;
+        if !fits { book.retire(book.index(owner, key)); return 0; }
+        let Some(offset) = book.reserve(c.capacity(), 0, 1) else { return CAPACITY };
+        book.define(owner, key, target, f, border, w, h, d, offset, 0);
+        return 0;
+    }
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    let empty = w == 0 || h == 0 || d == 0;
+    let pixel = pixel_width(format, ty);
+    let src = if copy && (depth_width(f) != 0 || f == 0x8d48) {
+        // The reference leaves a depth or stencil copy unchanged, or blank
+        // for a new level. It has no colour-to-depth conversion.
+        if sub { return 0; }
+        0
+    } else if copy {
+        if !empty {
+            let check = check_frame(c, at, room);
+            if check != 0 { return check; }
+        }
+        at
+    } else {
+        if !general && matches!(format, 0x1900 | STENCIL_INDEX) { return UNSUPPORTED; }
+        let needed = c.client.extent(false, general, w, h, d, pixel);
+        let check = c.check_pixels(false, at, room, needed);
+        if check != 0 { return c.pixel_status(check); }
+        c.pixel_address(false, at)
+    };
+    if sub && (src == 0 || empty) { return 0; }
+    if sub && old.device != 0 { return NEED_PIXELS; }
+    let width = if sub { old.w } else { w };
+    let height = if sub { old.h } else { h };
+    let depth = if sub { old.d } else { d };
+    let rim = if sub { old.border } else { border };
+    let size = image_size(real, f, width, height, depth);
+    let auto = rim == 0 && s.get(real, 0x8191) != 0.0 && s.get(real, 0x813c) == level as f64;
+    let steps = if auto { chain_steps(real, width, height, depth)
+        .min((s.get(real, 0x813d) - level as f64) as u32) } else { 0 };
+    let reuse = old.token != 0 && old.held == 0 && old.length as u64 == size;
+    let need = if reuse { 0 } else { size };
+    let total = need + chain_size(real, f, width, height, depth, 1, steps);
+    let Some(space) = book.reserve(c.capacity(), total, steps + 1) else { return CAPACITY };
+    let offset = if reuse { old.offset } else { space };
+    let dst = c.pixel_base() + offset as u64;
+    if sub && !reuse {
+        let prior = c.pixel_base() + old.offset as u64;
+        core::ptr::copy_nonoverlapping(prior as *const u8, dst as *mut u8, size as usize);
+    }
+    if src == 0 { blank_image(dst, f, size as u32); }
+    else if !empty {
+        let stride = model_width(f);
+        let direct = !copy && legacy_base(f) == 0 && model_format(f) == format
+            && model_type(f) == ty && !matches!(f, 0x8f94..=0x8f9b | 0x81a7 | 0x8dbc | 0x8dbe)
+            && !matches!(colour_format(format), RGB | Z_STENCIL)
+            && c.client.unpack_swap == 0;
+        for layer in 0..d {
+            for row in 0..h {
+                let into = ((layer + z) * height + y + row) * width + x;
+                let start = dst + (into * stride) as u64;
+                let source = if copy { src } else { src
+                    + c.client.row_start(false, general, w, h, pixel, row, layer) };
+                if direct {
+                    core::ptr::copy_nonoverlapping(source as *const u8, start as *mut u8,
+                        (w * stride) as usize);
+                    continue;
+                }
+                for col in 0..w {
+                    let p = if copy { src } else { source + (col * pixel) as u64 };
+                    unpack_texel(c, start + (col * stride) as u64, p, f, format, ty, legacy,
+                        general, copy, fx as i64 + col as i64, fy as i64 + row as i64);
+                }
+            }
+        }
+    }
+    c.names().book.define(owner, key, real, f, rim, width, height, depth, offset, size as u32);
+    c.names().edit(c.group).first = 1;
+    make_chain(c, owner, key, real, f, width, height, depth, 1, steps, dst, space + need as u32);
+    0
+}
+
+pixels!(glTexImage1D(c, target: u32, level: u32, f: u32, w: u32, border: u32, format: u32,
+    ty: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 1, target, level, f, 0, 0, 0, w, 1, 1, border, format, ty, address(lo, hi),
+        room, false, false, 0, 0)
+});
+pixels!(glTexImage2D(c, target: u32, level: u32, f: u32, w: u32, h: u32, border: u32,
+    format: u32, ty: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 2, target, level, f, 0, 0, 0, w, h, 1, border, format, ty, address(lo, hi),
+        room, false, false, 0, 0)
+});
+pixels!(glTexImage3D(c, target: u32, level: u32, f: u32, w: u32, h: u32, d: u32,
+    border: u32, format: u32, ty: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 3, target, level, f, 0, 0, 0, w, h, d, border, format, ty, address(lo, hi),
+        room, false, false, 0, 0)
+});
+pixels!(glTexSubImage1D(c, target: u32, level: u32, x: u32, w: u32, format: u32, ty: u32,
+    lo: u32, hi: u32, room: u32), false, {
+    upload(c, 1, target, level, 0, x, 0, 0, w, 1, 1, 0, format, ty, address(lo, hi),
+        room, true, false, 0, 0)
+});
+pixels!(glTexSubImage2D(c, target: u32, level: u32, x: u32, y: u32, w: u32, h: u32,
+    format: u32, ty: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 2, target, level, 0, x, y, 0, w, h, 1, 0, format, ty, address(lo, hi),
+        room, true, false, 0, 0)
+});
+pixels!(glTexSubImage3D(c, target: u32, level: u32, x: u32, y: u32, z: u32, w: u32,
+    h: u32, d: u32, format: u32, ty: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 3, target, level, 0, x, y, z, w, h, d, 0, format, ty, address(lo, hi),
+        room, true, false, 0, 0)
+});
+pixels!(glCopyTexImage1D(c, target: u32, level: u32, f: u32, x: i32, y: i32, w: u32,
+    border: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 1, target, level, f, 0, 0, 0, w, 1, 1, border, RGBA, U8, address(lo, hi),
+        room, false, true, x, y)
+});
+pixels!(glCopyTexSubImage1D(c, target: u32, level: u32, x: u32, fx: i32, fy: i32,
+    w: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 1, target, level, 0, x, 0, 0, w, 1, 1, 0, RGBA, U8, address(lo, hi),
+        room, true, true, fx, fy)
+});
+pixels!(glCopyTexImage2D(c, target: u32, level: u32, f: u32, x: i32, y: i32, w: u32, h: u32,
+    border: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 2, target, level, f, 0, 0, 0, w, h, 1, border, RGBA, U8, address(lo, hi),
+        room, false, true, x, y)
+});
+pixels!(glCopyTexSubImage2D(c, target: u32, level: u32, x: u32, y: u32, fx: i32, fy: i32,
+    w: u32, h: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 2, target, level, 0, x, y, 0, w, h, 1, 0, RGBA, U8, address(lo, hi),
+        room, true, true, fx, fy)
+});
+pixels!(glCopyTexSubImage3D(c, target: u32, level: u32, x: u32, y: u32, z: u32, fx: i32,
+    fy: i32, w: u32, h: u32, lo: u32, hi: u32, room: u32), false, {
+    upload(c, 3, target, level, 0, x, y, z, w, h, 1, 0, RGBA, U8, address(lo, hi),
+        room, true, true, fx, fy)
+});
+
+unsafe fn pack_lane(c: &Context, from: u64, f: u32, k: u32, transfer: bool) -> f64 {
+    let v = decode(from, model_format(f), model_type(f), k, false, false);
+    if transfer { c.transferred(v, k) } else { v }
+}
+
+// Bound legacy reads apply the colour transfer and table 6.1. Named box
+// reads copy the model bytes first and pack them without that transformation.
+unsafe fn pack_texel(c: &Context, from: u64, to: u64, f: u32, format: u32, ty: u32,
+    swap: bool, transfer: bool, named: bool)
+{
+    let base = if named { 0 } else { legacy_base(f) };
+    let red = pack_lane(c, from, f, 0, transfer);
+    let alpha = if base == INTENSITY { 1.0 } else { pack_lane(c, from, f, 3, transfer) };
+    if matches!(base, LUMINANCE | LA | INTENSITY) {
+        encode(to, format, ty, swap, red, 0.0, 0.0, alpha);
+    } else {
+        encode(to, format, ty, swap, red, pack_lane(c, from, f, 1, transfer),
+            pack_lane(c, from, f, 2, transfer), alpha);
+    }
+}
+
+const BOUND_READ: u32 = 0;
+const ROBUST_READ: u32 = 1;
+const NAMED_READ: u32 = 2;
+const BOX_READ: u32 = 3;
+
+unsafe fn get_image(c: &mut Context, mode: u32, object: u32, level: u32,
+    x: u32, y: u32, z: u32, width: u32, height: u32, depth: u32,
+    format: u32, ty: u32, size: i32, at: u64, room: u32) -> i32
+{
+    let named = mode >= NAMED_READ;
+    let robust = mode != BOUND_READ;
+    let boxed = mode == BOX_READ;
+    let names = c.catalog();
+    let texture = names.row(names.find(TEX, c.group, object));
+    let target = if named { texture.target } else { object };
+    if named && texture.target == 0 {
+        return c.fail(if boxed { INVALID_VALUE } else { INVALID_OPERATION });
+    }
+    if (!named && target == CUBE) || proxy(target)
+        || (dimensions(target) == 0 && !matches!(target, 0x9100 | 0x9102))
+    {
+        return c.fail(INVALID_ENUM);
+    }
+    let serial = texture.serial;
+    let owner = if named { serial as u64 } else { c.texture_id(target) };
+    if owner == 0 { return c.fail(INVALID_ENUM); }
+    if mode == ROBUST_READ && c.texture_name(target) == 0 { return 0; }
+    if robust && level >= 14 { return c.fail(INVALID_VALUE); }
+    let cube = texture_target(target) == CUBE;
+    let face = if named { z } else { face_of(target) };
+    let first = if robust { level } else { image_key(target, level) };
+    let book = &c.catalog().book;
+    let row = book.image(owner, first);
+    let absent = row.token == 0;
+    if absent && robust { return 0; }
+    let f = row.internal;
+    let legacy = legacy_level(target, f);
+    let general = robust || !legacy || !legacy_layout(format, ty);
+    if absent && !legacy_layout(format, ty) { return c.fail(INVALID_ENUM); }
+    let error = transfer_error(f, format, ty, !robust && (absent || legacy));
+    if error != 0 { return c.fail(error); }
+    if absent { return c.fail(INVALID_VALUE); }
+    if format == 0x1900 { return UNSUPPORTED; }
+    let w = if boxed { width } else { row.w };
+    let h = if boxed { height } else { row.h };
+    let d = if boxed { depth } else if cube && named { 6 } else { row.d };
+    if !inside(x, w, row.w) || !inside(y, h, row.h)
+        || !inside(z, d, if cube { 6 } else { row.d })
+    {
+        return c.fail(INVALID_VALUE);
+    }
+    let pixel = pixel_width(format, ty);
+    let bytes = c.client.extent(true, general, w, h, d, pixel);
+    if robust && (size < 0 || bytes > size as u64) { return c.fail(INVALID_OPERATION); }
+    if bytes == 0 && !general && matches!(ty, U8 | U16 | U32 | F32)
+        && matches!(format, RED..=LA | BGR | BGRA)
+    {
+        return c.pack_padding(at, room, w, h, pixel);
+    }
+    if bytes == 0 { return 0; }
+    for i in 0..if cube { d } else { 1 } {
+        let source = book.image(owner, if cube { (face + i) * 32 + level } else { level });
+        if source.token == 0 || source.internal != f || source.w != row.w || source.h != row.h
+            || proxy(source.target) || source.d == 0
+        {
+            return c.fail(INVALID_OPERATION);
+        }
+        if source.device != 0 { return NEED_PIXELS; }
+    }
+    let status = c.check_pixels(true, at, room, bytes);
+    if status != 0 { return c.pixel_status(status); }
+    let out = c.pack_at(at);
+    if out == 0 { return 0; }
+    write_bytes(out as *mut u8, 0, bytes as usize);
+    let stride = model_width(f);
+    let swap = general && c.client.pack_swap != 0;
+    for layer in 0..d {
+        let key = if cube { (face + layer) * 32 + level } else { level };
+        let src = c.catalog().book.image(owner, key);
+        let slice = if cube { 0 } else { z + layer };
+        let start = c.pixel_base() + src.offset as u64;
+        for j in 0..h {
+            let from = start + (((slice * src.h + y + j) * src.w + x) * stride) as u64;
+            let to = out + c.client.row_start(true, general, w, h, pixel, j, layer);
+            for i in 0..w {
+                pack_texel(c, from + (i * stride) as u64, to + (i * pixel) as u64,
+                    f, format, ty, swap, legacy && !robust, robust);
+            }
+        }
+    }
+    bytes as i32
+}
+
+pixels!(glGetTexImage(c, target: u32, level: u32, format: u32, ty: u32,
+    lo: u32, hi: u32, room: u32), false, {
+    get_image(c, BOUND_READ, target, level, 0, 0, 0, 0, 0, 0, format, ty, 0, address(lo, hi), room)
+});
+pixels!(glGetnTexImage(c, target: u32, level: u32, format: u32, ty: u32, size: i32,
+    lo: u32, hi: u32, room: u32), false, {
+    get_image(c, ROBUST_READ, target, level, 0, 0, 0, 0, 0, 0, format, ty, size,
+        address(lo, hi), room)
+});
+pixels!(glGetTextureImage(c, name: u32, level: u32, format: u32, ty: u32, size: i32,
+    lo: u32, hi: u32, room: u32), false, {
+    get_image(c, NAMED_READ, name, level, 0, 0, 0, 0, 0, 0, format, ty, size,
+        address(lo, hi), room)
+});
+pixels!(glGetTextureSubImage(c, name: u32, level: u32, x: u32, y: u32, z: u32,
+    w: u32, h: u32, d: u32, format: u32, ty: u32, size: i32,
+    lo: u32, hi: u32, room: u32), false, {
+    get_image(c, BOX_READ, name, level, x, y, z, w, h, d, format, ty, size,
+        address(lo, hi), room)
+});
+
+unsafe fn read_frame(c: &mut Context, x: i32, y: i32, w: u32, h: u32, format: u32, ty: u32,
+    bounded: bool, size: i32, at: u64, room: u32, frame: u64, frame_room: u32) -> i32
+{
+    if (w | h) > i32::MAX as u32 { return c.fail(INVALID_VALUE); }
+    let depth = format == Z_COMPONENT;
+    let pixel = pixel_width(format, ty);
+    let bytes = c.client.extent(true, false, w, h, 1, pixel);
+    if bounded && w != 0 && h != 0 && (size < 0 || (legacy_layout(format, ty)
+        && !matches!(format, 0x1900 | STENCIL_INDEX) && bytes > size as u64))
+    {
+        return c.fail(INVALID_OPERATION);
+    }
+    if matches!(format, 0x1900 | STENCIL_INDEX) || (depth && c.depth_bits == 0) {
+        return c.fail(INVALID_OPERATION);
+    }
+    if !matches!(format, Z_COMPONENT..=LA | BGR | BGRA) || !matches!(ty, U8 | U16 | U32 | F32) {
+        return c.fail(INVALID_ENUM);
+    }
+    if bytes == 0 { return c.pack_padding(at, room, w, h, pixel); }
+    let check = c.check_pixels(true, at, room, bytes);
+    if check != 0 { return c.pixel_status(check); }
+    let check = check_frame(c, frame, frame_room);
+    if check != 0 { return check; }
+    let frame_end = frame + c.frame_width as u64 * c.frame_height as u64 * 4;
+    if c.objects.buffers[2] == 0 && at != 0 && at < frame_end && at + bytes > frame {
+        return BAD_OUTPUT;
+    }
+    let out = c.pack_at(at);
+    if out == 0 { return 0; }
+    write_bytes(out as *mut u8, 0, bytes as usize);
+    for j in 0..h {
+        let to = out + c.client.row_start(true, false, w, h, pixel, j, 0);
+        for i in 0..w {
+            let fx = x as i64 + i as i64;
+            let fy = y as i64 + j as i64;
+            let p = to + (i * pixel) as u64;
+            let r = frame_channel(c, frame, fx, fy, 0, depth);
+            if depth { encode(p, RED, ty, false, r, 0.0, 0.0, 0.0); }
+            else {
+                encode(p, format, ty, false, r, frame_channel(c, frame, fx, fy, 1, false),
+                    frame_channel(c, frame, fx, fy, 2, false),
+                    frame_channel(c, frame, fx, fy, 3, false));
+            }
+        }
+    }
+    bytes as i32
+}
+
+pixels!(glReadPixels(c, x: i32, y: i32, w: u32, h: u32, format: u32, ty: u32,
+    lo: u32, hi: u32, room: u32, src: u32, high: u32, available: u32), false, {
+    read_frame(c, x, y, w, h, format, ty, false, 0, address(lo, hi), room,
+        address(src, high), available)
+});
+pixels!(glReadnPixels(c, x: i32, y: i32, w: u32, h: u32, format: u32, ty: u32, size: i32,
+    lo: u32, hi: u32, room: u32, src: u32, high: u32, available: u32), false, {
+    read_frame(c, x, y, w, h, format, ty, true, size, address(lo, hi), room,
+        address(src, high), available)
+});
+
+pixels!(pixelComplete(c, target: u32), false, {
+    if texture_target(target) != target || dimensions(target) == 0 { return 0; }
+    let owner = c.texture_id(target);
+    let book = &c.catalog().book;
+    let s = book.setting(owner);
+    let first = s.get(target, 0x813c);
+    if first != first as u32 as f64 || first >= 32.0 { return 0; }
+    let level = first as u32;
+    let base = book.image(owner, level);
+    if base.w == 0 || base.h == 0 || (target == CUBE && base.w != base.h) { return 0; }
+    let mip = matches!(s.get(target, 0x2801) as u32, 0x2700..=0x2703);
+    let last = s.get(target, 0x813d);
+    if mip && first > last { return 0; }
+    let rim = base.border * 2;
+    let flat = matches!(target, ROWS | 0xde0);
+    let w = base.w.saturating_sub(rim);
+    let h = if flat { base.h } else { base.h.saturating_sub(rim) };
+    let steps = if mip { chain_steps(target, w, h, base.d).min((last - first) as u32) }
+        else { 0 };
+    for face in 0..if target == CUBE { 6 } else { 1 } {
+        for step in 0..=steps {
+            let row = book.image(owner, face * 32 + level + step);
+            let width = if step == 0 { base.w } else { (w >> step).max(1) + rim };
+            let height = if step == 0 || flat { base.h } else { (h >> step).max(1) + rim };
+            let depth = if step == 0 { base.d } else { mip_depth(target, base.d, step) };
+            if row.internal != base.internal || row.border != base.border
+                || row.w != width || row.h != height || row.d != depth
+            {
+                return 0;
+            }
+        }
+    }
+    1
+});
+
+// A texture buffer refers to the current store of its named buffer. The
+// record consumer holds that particular store before publishing its token.
+pixels!(pixelToken(c, target: u32, level: u32), false, {
+    if target == TEX_BUFFER {
+        let owner = c.texture_id(target);
+        let names = c.catalog();
+        let name = names.book.setting(owner).buffer;
+        let serial = names.row(names.find(BUFFER, c.group, name)).serial;
+        return names.book.image(serial as u64, BUFFER_KEY).token as i32;
+    }
+    if buffer_slot(target) < 15 {
+        let owner = c.buffer_id(target);
+        return c.catalog().book.image(owner, BUFFER_KEY).token as i32;
+    }
+    if dimensions(target) == 0 || proxy(target) { return 0; }
+    let owner = c.texture_id(target);
+    c.catalog().book.image(owner, image_key(target, level)).token as i32
+});
+
+// Named reads and clears need a pending generation without disturbing unit bindings.
+pixels!(pixelNamedToken(c, texture: u32, level: u32, face: u32), false, {
+    let names = c.catalog();
+    let row = names.row(names.find(TEX, c.group, texture));
+    if level >= 32 || face >= 6 || (face != 0 && row.target != CUBE) { return 0; }
+    names.book.image(row.serial as u64, face * 32 + level).token as i32
+});
+
+pixels!(pixelBufferImage(c, lo: u32, hi: u32, room: u32), false, {
+    let owner = c.texture_id(TEX_BUFFER);
+    let names = c.catalog();
+    let s = names.book.setting(owner);
+    let serial = names.row(names.find(BUFFER, c.group, s.buffer)).serial;
+    let row = names.book.image(serial as u64, BUFFER_KEY);
+    let left = row.length.saturating_sub(s.offset);
+    let length = if s.size == 0 { left } else { left.min(s.size) };
+    let f = s.internal;
+    if f != 0 && !buffer_format(f) { return BAD_CONTEXT; }
+    let stride = pixel_width(model_format(f), buffer_type(f));
+    if stride == 0 || length < stride { return 0; }
+    let count = (length / stride).min(8388608);
+    let width = count.min(8192);
+    let height = count.div_ceil(8192);
+    let model = if stride == 12 { 16 } else { stride };
+    let bytes = width * height * model;
+    let dst = address(lo, hi);
+    if !guest_grant(c, dst, room, bytes as u64) { return BAD_OUTPUT; }
+    if row.device != 0 { return NEED_PIXELS; }
+    let src = c.pixel_base() + row.offset as u64 + s.offset as u64;
+    if model == stride {
+        core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, (count * stride) as usize);
+    } else {
+        let alpha = if f == 0x8815 { 1.0f32.to_bits() } else { 1 };
+        for i in 0..count {
+            let to = dst + (i * model) as u64;
+            core::ptr::copy_nonoverlapping((src + (i * stride) as u64) as *const u8,
+                to as *mut u8, stride as usize);
+            write_bits(to + stride as u64, 4, alpha, false);
+        }
+    }
+    write_bytes((dst + (count * model) as u64) as *mut u8, 0, (bytes - count * model) as usize);
+    bytes as i32
+});
+
+impl ImageBook {
+    fn token_index(&self, token: u32) -> usize {
+        self.active().iter().position(|v| v.token == token).map_or(0, |i| i + 1)
+    }
+}
+
+// These entries belong to the directory. A draw can outlive its context.
+#[no_mangle]
+pub unsafe extern "C" fn pixelInfo(root: u32, token: u32, field: u32) -> i32 {
+    let Some(dir) = directory(root) else { return BAD_CONTEXT };
+    let book = &dir.names.book;
+    if !book.valid(dir.pixel_bytes) { return BAD_CONTEXT; }
+    let i = book.token_index(token);
+    if i == 0 { return BAD_CONTEXT; }
+    let row = &book.images[i & (IMAGES - 1)];
+    let at = root as u64 * 4 + directoryBytes() as u64 + row.offset as u64;
+    match field {
+        0 => row.length as i32,
+        1 => at as i32,
+        2 => (at >> 32) as i32,
+        3 => row.device as i32,
+        4 => row.held as i32,
+        5 => row.internal as i32,
+        6 => row.w as i32,
+        7 => row.h as i32,
+        8 => row.d as i32,
+        _ => BAD_OUTPUT,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pixelHold(root: u32, token: u32) -> i32 {
+    let Some(dir) = directory(root) else { return BAD_CONTEXT };
+    let book = &mut dir.names.book;
+    if !book.valid(dir.pixel_bytes) { return BAD_CONTEXT; }
+    let i = book.token_index(token);
+    if i == 0 { return 0; }
+    let row = &mut book.images[i & (IMAGES - 1)];
+    if row.device != 0 { return NEED_PIXELS; }
+    if row.held >= i32::MAX as u32 { return CAPACITY; }
+    row.held += 1;
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pixelRelease(root: u32, token: u32) -> i32 {
+    let Some(dir) = directory(root) else { return BAD_CONTEXT };
+    let book = &mut dir.names.book;
+    if !book.valid(dir.pixel_bytes) { return BAD_CONTEXT; }
+    let i = book.token_index(token);
+    let row = &mut book.images[i & (IMAGES - 1)];
+    if i == 0 || row.held == 0 { return 0; }
+    row.held -= 1;
+    if row.owner == 0 && row.held == 0 { book.retire(i); }
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pixelDevice(root: u32, token: u32) -> i32 {
+    let Some(dir) = directory(root) else { return BAD_CONTEXT };
+    let book = &mut dir.names.book;
+    if !book.valid(dir.pixel_bytes) { return BAD_CONTEXT; }
+    let i = book.token_index(token);
+    let row = &mut book.images[i & (IMAGES - 1)];
+    if i == 0 || row.held != 0 || row.device != 0 { return 0; }
+    if book.issued >= i32::MAX as u32 { return CAPACITY; }
+    book.issued += 1;
+    row.token = book.issued;
+    row.device = 1;
+    row.token as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pixelSupply(root: u32, token: u32, lo: u32, hi: u32, room: u32) -> i32 {
+    let Some(dir) = directory(root) else { return BAD_CONTEXT };
+    if !dir.names.book.valid(dir.pixel_bytes) { return BAD_CONTEXT; }
+    let i = dir.names.book.token_index(token);
+    if i == 0 || dir.names.book.images[i & (IMAGES - 1)].device == 0 { return 0; }
+    let size = dir.names.book.images[i & (IMAGES - 1)].length;
+    let src = address(lo, hi);
+    if size > room || room > i32::MAX as u32 || !available(dir, root, None, src, size, false) {
+        return BAD_OUTPUT;
+    }
+    let row = &mut dir.names.book.images[i & (IMAGES - 1)];
+    let dst = root as u64 * 4 + directoryBytes() as u64 + row.offset as u64;
+    core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, size as usize);
+    row.device = 0;
+    1
+}
+
+// A clear reads one tightly packed pixel, independently of UNPACK and its buffer.
+// Validate the whole cube before replacing any face, including the ones held by draws.
+unsafe fn clear_image(c: &mut Context, texture: u32, level: u32, boxed: bool,
+    x: u32, y: u32, z: u32, width: u32, height: u32, depth: u32, format: u32, ty: u32,
+    at: u64, room: u32) -> i32
+{
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    let names = c.catalog();
+    let object = names.row(names.find(TEX, c.group, texture));
+    if object.target == 0 { return c.fail(INVALID_OPERATION); }
+    if level >= 14 { return c.fail(INVALID_VALUE); }
+    let owner = object.serial as u64;
+    let target = object.target;
+    let cube = target == CUBE;
+    let book = &names.book;
+    let top = book.image(owner, level);
+    let f = top.internal;
+    if top.token == 0 || (matches!(f, 0x83f0..=0x83f3) && legacy_level(target, f)) {
+        return c.fail(INVALID_OPERATION);
+    }
+    let error = transfer_error(f, format, ty, false);
+    if error != 0 { return c.fail(error); }
+    let layers = if cube { 6 } else { top.d };
+    let w = if boxed { width } else { top.w };
+    let h = if boxed { height } else { top.h };
+    let d = if boxed { depth } else { layers };
+    if (w | h | d) > i32::MAX as u32 { return c.fail(INVALID_VALUE); }
+    if !inside(x, w, top.w) || !inside(y, h, top.h) || !inside(z, d, layers) {
+        return c.fail(INVALID_OPERATION);
+    }
+    if w == 0 || h == 0 || d == 0 { return 0; }
+    if room > i32::MAX as u32 || (at != 0 && !guest_grant(c, at, room,
+        pixel_width(format, ty) as u64))
+    {
+        return BAD_OUTPUT;
+    }
+    let faces = if cube { d } else { 1 };
+    let first = if cube { z * 32 + level } else { level };
+    let whole = w == top.w && h == top.h && (cube || d == top.d);
+    let mut total = 0;
+    for face in 0..faces {
+        let row = book.image(owner, first + face * 32);
+        if row.token == 0 || row.internal != f || row.target != target
+            || row.w != top.w || row.h != top.h || row.d != top.d
+        {
+            return c.fail(INVALID_OPERATION);
+        }
+        if !whole && row.device != 0 { return NEED_PIXELS; }
+        if row.held != 0 { total += row.length as u64; }
+    }
+    let Some(mut space) = book.reserve(c.capacity(), total, faces) else { return CAPACITY };
+    let r = if at == 0 { 0.0 } else { decode(at, format, ty, 0, false, false) };
+    let g = if at == 0 { 0.0 } else { decode(at, format, ty, 1, false, false) };
+    let b = if at == 0 { 0.0 } else { decode(at, format, ty, 2, false, false) };
+    let a = if at == 0 { 0.0 } else { decode(at, format, ty, 3, false, false) };
+    let base = if legacy_level(target, f) { legacy_base(f) } else { 0 };
+    let stride = model_width(f);
+    let start = if cube { 0 } else { z };
+    let end = if cube { 1 } else { z + d };
+    for face in 0..faces {
+        let key = first + face * 32;
+        let row = c.catalog().book.image(owner, key);
+        let offset = if row.held != 0 { space } else { row.offset };
+        let dst = c.pixel_base() + offset as u64;
+        if row.held != 0 {
+            if !whole {
+                let src = c.pixel_base() + row.offset as u64;
+                core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8,
+                    row.length as usize);
+            }
+            space += row.length;
+        }
+        for layer in start..end {
+            for j in y..y + h {
+                let into = ((layer * row.h + j) * row.w + x) * stride;
+                let to = dst + into as u64;
+                conform_model(to, f, base, r, g, b, a);
+                let mut filled = stride;
+                while filled < w * stride {
+                    let bytes = filled.min(w * stride - filled);
+                    core::ptr::copy_nonoverlapping(to as *const u8,
+                        (to + filled as u64) as *mut u8, bytes as usize);
+                    filled += bytes;
+                }
+            }
+        }
+        let border = row.border;
+        let columns = row.w;
+        let rows = row.h;
+        let slices = row.d;
+        let bytes = row.length;
+        c.names().book.define(owner, key, target, f, border, columns, rows, slices, offset, bytes);
+    }
+    0
+}
+
+pixels!(glClearTexImage(c, texture: u32, level: u32, format: u32, ty: u32,
+    lo: u32, hi: u32, room: u32), false, {
+    clear_image(c, texture, level, false, 0, 0, 0, 0, 0, 0, format, ty, address(lo, hi), room)
+});
+pixels!(glClearTexSubImage(c, texture: u32, level: u32, x: u32, y: u32, z: u32,
+    w: u32, h: u32, d: u32, format: u32, ty: u32, lo: u32, hi: u32, room: u32), false, {
+    clear_image(c, texture, level, true, x, y, z, w, h, d, format, ty, address(lo, hi), room)
 });
