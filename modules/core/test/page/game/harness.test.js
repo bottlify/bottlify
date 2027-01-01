@@ -546,7 +546,7 @@ for (const concurrency of [1, 2])
             player.inputTo(input);
             const { pacing, cork } = player.options;
             assert.ok(pacing);
-            assert.equal(Boolean(cork), concurrency > 1, 'the translation worker rings the link');
+            assert.ok(cork?.config?.doorbell, 'the translation worker tells of its batches');
             const event = { kind: 'key', code: 'KeyA', down: true };
             // The ring's sleep blocks the thread: what comes in it comes from another.
             if (concurrency > 1)
