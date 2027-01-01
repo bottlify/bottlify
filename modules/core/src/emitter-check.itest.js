@@ -22,10 +22,15 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
 
 test('a run\'s regions are the same by both emitters', async()=>{
-    const bodies = Array.from({ length: 24 }, (_, k)=>[0xb9, ...u32(30),
-        // add eax, ecx; xor eax, imm; rol eax, n
-        ...Array.from({ length: 9 }, (__, j)=>[0x01, 0xc8, 0x83, 0xf0, j + k & 0x7f, 0xc1, 0xc0, 1 + j]).flat(),
-    0x49, 0x75, 0xb5, 0xc3]);
+    const bodies = Array.from({ length: 24 }, (_, k)=>{
+        const body = [0xb9, ...u32(30)]; //               mov ecx, 30
+        for (let j = 0; j < 9; j++)
+        {
+            // add eax, ecx; xor eax, imm; rol eax, n
+            body.push(0x01, 0xc8, 0x83, 0xf0, j + k & 0x7f, 0xc1, 0xc0, 1 + j);
+        }
+        return [...body, 0x49, 0x75, 0xb5, 0xc3]; //      dec ecx; jnz; ret
+    });
     const executable = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] }, codeSize: 0x1000,
         code: ({ iat })=>{
             const head = [0xbe, ...u32(20_000)];
