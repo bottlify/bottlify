@@ -648,6 +648,19 @@ pub unsafe extern "C" fn bind_image_textures(
     }
 }
 
+/// What an image unit has a shader store into: the texture, its level, whether every layer of it or
+/// one, which, and as what format.
+pub fn image_unit(s: &State, unit: usize) -> Option<(usize, u32, bool, u32, u32)> {
+    let [name, level, layered, layer, _, format] = *s.get(image_at(unit)..image_at(unit + 1))
+        .filter(|_| unit < IMAGE_UNITS)? else { return None };
+    Some((live(s, name)?, level, layered != 0, layer, format))
+}
+
+/// The image a level of a texture is, by the key the device has it under, and the level in it.
+pub unsafe fn level_place(s: &State, id: usize, level: u32) -> (u32, u32) {
+    if layered(s, id) { (volume_key(id, level), 0) } else { physical(s, id, level) }
+}
+
 pub fn image_value(s: &mut State, unit: usize, key: u32) -> Option<u32> {
     if unit >= IMAGE_UNITS {
         fail(s, 0x501);
@@ -1306,7 +1319,7 @@ pub(super) unsafe fn last_level(s: &State, id: usize, mips: bool) -> Option<usiz
     Some(level)
 }
 
-fn is_solid(s: &State, id: usize) -> bool {
+pub fn is_solid(s: &State, id: usize) -> bool {
     id == VOLUME || kind(s, id) == THREE
 }
 
@@ -2352,7 +2365,7 @@ fn view_class(fmt: u32) -> u16 {
         .map_or(0, |i| COPY_FORMATS[i][1])
 }
 
-unsafe fn extent(s: &State, id: usize, level: u32) -> [u32; 4] {
+pub unsafe fn extent(s: &State, id: usize, level: u32) -> [u32; 4] {
     if layered(s, id) { return volume_level(s, id, level); }
     if is_buffer(s, id) {
         let [w, h, _, _] = volume_level(s, id, level);

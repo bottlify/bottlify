@@ -20,13 +20,14 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
 - **Nor are vertex, fragment and compute shaders, since step 1.** Every GLSL source of our tests is
   taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
   (`opengl-core/shader-language`, its gate); before, Rust compiled 60 of 134. What it draws is the
-  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 512 programs alike and
-  none not). What is left, each a loss that says so: images in a draw, geometry and tessellation
-  shaders.
-- A fragment shader's storage blocks and atomic counters are its buffers, bound by a second group: such
-  a draw has a pass of its own. The bytes two of its bindings both hold are written by the first
-  alone, a loss: WebGPU refuses the frame.
-- The module grew from 761 to 1397 KB. A program of two short shaders compiles
+  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 526 programs alike and
+  none not). What is left, each a loss that says so: geometry and tessellation shaders, a storage
+  block read by a vertex shader, an image of one dimension.
+- A fragment shader's storage blocks, atomic counters and images are a pipeline's second group, and
+  such a draw has a pass of its own (`glsl_kept.rs`). What WebGPU refuses a whole frame for is not
+  bound, a loss: one part of a buffer or an image through two bindings, an image the same draw
+  samples or draws into. A texture is made one a shader may store into by the first draw that does.
+- The module grew from 761 to 1404 KB. A program of two short shaders compiles
   and links in 0.17 ms, one of skinning and four lights in 0.41; the JavaScript takes 0.23 and 0.60
   (medians of 299, three runs, Node 24, this cloud's machine).
 

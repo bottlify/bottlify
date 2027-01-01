@@ -935,6 +935,7 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
         if !glsl::kept(s).is_empty() {
             alone(s);
             buffer::mapped::refresh_all(s);
+            glsl::ready_kept(s);
         }
     } else if !assembly::select(s,0,s[FLAGS]&VERT!=0) || !assembly::select(s,1,s[FLAGS]&FRAG!=0) {
         return None;

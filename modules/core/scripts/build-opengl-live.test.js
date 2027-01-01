@@ -6831,6 +6831,58 @@ function glslProgram(gl, vs, fs){
     return id;
 }
 
+test('a shader stores into an image its unit has, and what WebGPU does not show so is a loss',
+    async t=>{
+        const { gl, lost, fake } = await glslPair(t);
+        fake.device.createSampler ??= descriptor=>({ descriptor });
+        const [RGBA8, R32F] = [0x8058, 0x822e];
+        const draws = ()=>{
+            lost.length = 0;
+            gl.glRectf(-1, -1, 1, 1);
+            gl.glFinish();
+            assert.equal(gl.glGetError(), 0);
+            const { groups } = fake.of('drawIndexed').at(-1) ?? {};
+            return { lost: lost.slice(), view: groups?.[1]?.descriptor.entries[0].resource };
+        };
+        const textures = gl.glGenTextures(2);
+        for (const name of textures)
+        {
+            gl.glBindTexture(GL.TEXTURE_2D, name);
+            gl.glTexStorage2D(GL.TEXTURE_2D, 2, RGBA8, 8, 8);
+        }
+        const use = (/** @type {string} */ body, format = 'rgba8')=>gl.glUseProgram(glslProgram(gl,
+            'void main(){gl_Position=gl_Vertex;}', `#version 430
+            layout(${format}, binding = 2) uniform image2D own; uniform sampler2D of;
+            out vec4 c; void main(){ c = vec4(1.0); ${body} }`));
+        const bind = (/** @type {number} */ name, level = 0, format = RGBA8)=>
+            gl.glBindImageTexture(2, name, level, false, 0, GL.READ_WRITE, format);
+        const store = 'imageStore(own, ivec2(0), c);';
+        use(store);
+        assert.match(draws().lost.join(), /its unit has no texture/);
+        // Its storage is made for sampling: made anew for a store, once.
+        bind(textures[1], 1);
+        const made = ()=>fake.of('createTexture').length;
+        const before = made();
+        assert.deepEqual(draws().lost, []);
+        assert.equal(made(), before + 1);
+        assert.ok(fake.of('createTexture').at(-1).descriptor.usage & 8);
+        assert.equal(fake.of('copyTextureToTexture').length, 2, 'every level is carried');
+        assert.deepEqual(draws().lost, []);
+        assert.equal(made(), before + 1);
+        bind(textures[1], 5);
+        assert.match(draws().lost.join(), /lacks that level/);
+        bind(textures[1], 0, R32F);
+        assert.match(draws().lost.join(), /kept in another format/);
+        bind(textures[1]);
+        use(`${store} c = texture(of, vec2(0.5));`);
+        gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+        assert.match(draws().lost.join(), /drawn into or sampled by the same draw/);
+        bind(textures[0]);
+        assert.deepEqual(draws().lost, []);
+        use('imageStore(own, ivec2(0), imageLoad(own, ivec2(1)));');
+        assert.match(draws().lost.join(), /rgba8 is both read and written/);
+    });
+
 test('pixels are copied as with no program where the one in use has uniforms and writes a buffer',
     async t=>{
         /** What its pipelines bind: each group's places, and the bytes of uniforms. */
@@ -14331,8 +14383,8 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         await call('glFinish');
         assert.deepEqual(said, []);
         // An image it does not write in a draw, which JavaScript does.
-        const source = '#version 420\nlayout(rgba8) uniform writeonly image2D kept;'
-            + 'void main(){ imageStore(kept, ivec2(0), vec4(0.5)); }\0';
+        const source = '#version 420\nlayout(rgba8) uniform writeonly image1D kept;'
+            + 'void main(){ imageStore(kept, 0, vec4(0.5)); }\0';
         bytes.set(new TextEncoder().encode(source), text);
         bytes.set([text & 255, text >> 8, 0, 0], out);
         const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
@@ -14346,7 +14398,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.NO_ERROR);
         await call('glFinish');
         assert.equal(said.length, 1, said.join('\n'));
-        assert.match(said[0], /a draw with a program of GLSL: it has an image/);
+        assert.match(said[0], /a draw with a program of GLSL: it has an image of one dimension/);
     });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{
