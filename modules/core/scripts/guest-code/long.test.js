@@ -412,6 +412,12 @@ const HELD_ELSEWHERE = Object.freeze({
     // And a file's row it names.
     'layers/win32/kernel32/file-guest.js': 'the table and its rows laid out: '
         + 'kernel32/file-guest.test.js',
+    // The rows of blocks and a heap's shelves, and the slabs of its cells.
+    'layers/win32/kernel32/long-blocks-guest.js': 'rows, shelves and slabs laid out: '
+        + 'kernel32/long-blocks.test.js',
+    // The thread's own room a number is written in, and its digits there.
+    'layers/win32/msvcrt/inguest-print.js': 'a format, its list and the room laid out: '
+        + 'msvcrt/inguest-print.test.js',
     // A mutex's block, and kernel32's exports called through tables the binding places.
     'layers/win32/msvcrt/inguest-threads.js': 'a mutex laid out: '
         + 'msvcrt/inguest-threads.test.js',
