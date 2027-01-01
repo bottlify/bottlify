@@ -145,7 +145,7 @@ try
         'declarations.rs',
         'stages.rs', 'audit.rs',
         'textures.rs', 'regions.rs', 'targets.rs', 'bytecode.rs', 'com.rs', 'translate.rs',
-        'blit.wgsl', 'bias.wgsl', 'clip.wgsl', 'fixed.wgsl', 'fog.wgsl', 'srgb.wgsl', 'fixed.rs',
+        'blit.wgsl', 'clip.wgsl', 'fixed.wgsl', 'fog.wgsl', 'srgb.wgsl', 'fixed.rs',
         'block.rs'])
     {
         writeFileSync(join(dir, name), readFileSync(join(root, name)));

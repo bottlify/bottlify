@@ -302,40 +302,30 @@ struct PixelState {
     tint: vec4f,
 }
 @group(1) @binding(0) var<uniform> pixelState: PixelState;
-// Only pipelines with a constant bias need to write fragment depth.
 struct PixelResult {
     @location(0) color: vec4f,
-    /*bias @builtin(frag_depth) depth: f32, */
-}
-fn fixedDepth(z: f32) -> f32 {
-    var depth = z;
-    /*bias depth = biasedDepth(z); */
-    return depth;
 }
 var<private> keyedOut: bool = false;
-fn fixedResult(z: f32, color: vec4f) -> PixelResult {
+fn fixedResult(color: vec4f) -> PixelResult {
     /*tested if (keyedOut) { discard; } */
     var result: PixelResult;
     result.color = color;
-    /*bias result.depth = z; */
     return result;
 }
 
 @fragment fn diffuse(@builtin(position) pos: vec4f, /*flat*/@location(0) color: vec4f
         /*clip , @location(12) clip0:vec4f, @location(13) clip1:vec2f */) -> PixelResult {
-    let z = fixedDepth(pos.z);
     /*clip clipFragment(clip0, clip1); */
     let alpha = pixelState.alpha;
-    return fixedResult(z, encodeOutput(testAlpha(color, u32(alpha.x), alpha.y), u32(alpha.z)));
+    return fixedResult(encodeOutput(testAlpha(color, u32(alpha.x), alpha.y), u32(alpha.z)));
 }
 @fragment fn diffuseFog(/*flat*/@location(0) color: vec4f, @location(10) amount: vec4f,
         @builtin(position) pos: vec4f
         /*clip , @location(12) clip0:vec4f, @location(13) clip1:vec2f */) -> PixelResult {
-    let z = fixedDepth(pos.z);
     /*clip clipFragment(clip0, clip1); */
     let alpha = pixelState.alpha;
     let tested = testAlpha(color, u32(alpha.x), alpha.y);
-    return fixedResult(z, encodeOutput(legacyFog(tested, amount, pos.w, pixelState.curve, pixelState.tint),
+    return fixedResult(encodeOutput(legacyFog(tested, amount, pos.w, pixelState.curve, pixelState.tint),
         u32(alpha.z)));
 }
 
@@ -351,13 +341,12 @@ fn fixedResult(z: f32, color: vec4f) -> PixelResult {
 }
 
 @fragment fn shade(input: Out) -> PixelResult {
-    let z = fixedDepth(input.position.z);
     if ((g.outputFlags & 8u) != 0u) {
         let v = TexturedOut(input.position, input.color, input.amount,
             vec4f(0.0), input.highlight, vec4f(0.0) /*clip , input.clip0, input.clip1 */);
-        return fixedResult(z, combine(v, vec4f(0.0)));
+        return fixedResult(combine(v, vec4f(0.0)));
     }
-    return fixedResult(z, finishColor(input));
+    return fixedResult(finishColor(input));
 }
 
 struct TexturedOut {
@@ -949,72 +938,55 @@ fn postInput(i: ProgramOut) -> TexturedOut {
     return TexturedOut(i.position,i.color,factor,i.uv,i.spec,i.uv1 /*clip , i.clip0, i.clip1 */);
 }
 @fragment fn shade2d(input: TexturedOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shade2d(input));
+    return fixedResult(run_shade2d(input));
 }
 @fragment fn post_constant(input: ProgramOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, combine(postInput(input), vec4f(0.0)));
+    return fixedResult(combine(postInput(input), vec4f(0.0)));
 }
 @fragment fn post_shade2d(input: ProgramOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shade2d(postInput(input)));
+    return fixedResult(run_shade2d(postInput(input)));
 }
 @fragment fn shadePair(input: TexturedOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadePair(input));
+    return fixedResult(run_shadePair(input));
 }
 @fragment fn post_shadePair(input: ProgramOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadePair(postInput(input)));
+    return fixedResult(run_shadePair(postInput(input)));
 }
 @fragment fn shadeShadow(input: TexturedOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeShadow(input));
+    return fixedResult(run_shadeShadow(input));
 }
 @fragment fn post_shadeShadow(input: ProgramOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeShadow(postInput(input)));
+    return fixedResult(run_shadeShadow(postInput(input)));
 }
 @fragment fn shadeShadowColor(input: TexturedOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeShadowColor(input));
+    return fixedResult(run_shadeShadowColor(input));
 }
 @fragment fn post_shadeShadowColor(input: ProgramOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeShadowColor(postInput(input)));
+    return fixedResult(run_shadeShadowColor(postInput(input)));
 }
 @fragment fn shadeColorShadow(input: TexturedOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeColorShadow(input));
+    return fixedResult(run_shadeColorShadow(input));
 }
 @fragment fn post_shadeColorShadow(input: ProgramOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeColorShadow(postInput(input)));
+    return fixedResult(run_shadeColorShadow(postInput(input)));
 }
 @fragment fn shadeShadowPair(input: TexturedOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeShadowPair(input));
+    return fixedResult(run_shadeShadowPair(input));
 }
 @fragment fn post_shadeShadowPair(input: ProgramOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeShadowPair(postInput(input)));
+    return fixedResult(run_shadeShadowPair(postInput(input)));
 }
 @fragment fn shadeCube(input: TexturedOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeCube(input));
+    return fixedResult(run_shadeCube(input));
 }
 @fragment fn post_shadeCube(input: ProgramOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeCube(postInput(input)));
+    return fixedResult(run_shadeCube(postInput(input)));
 }
 @fragment fn shadeVolume(input: TexturedOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeVolume(input));
+    return fixedResult(run_shadeVolume(input));
 }
 @fragment fn post_shadeVolume(input: ProgramOut) -> PixelResult {
-    let z = fixedDepth(input.position.z);
-    return fixedResult(z, run_shadeVolume(postInput(input)));
+    return fixedResult(run_shadeVolume(postInput(input)));
 }
 
 // @many
@@ -1152,28 +1124,22 @@ fn combineMany(v: MixedOut, tex: Samples) -> vec4f {
 }
 
 @fragment fn shadeMany3(v: MixedOut) -> PixelResult {
-    let z = fixedDepth(v.position.z);
-    return fixedResult(z,combineMany(v,samples3(v)));
+    return fixedResult(combineMany(v,samples3(v)));
 }
 @fragment fn shadeMany4(v: MixedOut) -> PixelResult {
-    let z = fixedDepth(v.position.z);
-    return fixedResult(z,combineMany(v,samples4(v)));
+    return fixedResult(combineMany(v,samples4(v)));
 }
 @fragment fn shadeMany5(v: MixedOut) -> PixelResult {
-    let z = fixedDepth(v.position.z);
-    return fixedResult(z,combineMany(v,samples5(v)));
+    return fixedResult(combineMany(v,samples5(v)));
 }
 @fragment fn shadeMany6(v: MixedOut) -> PixelResult {
-    let z = fixedDepth(v.position.z);
-    return fixedResult(z,combineMany(v,samples6(v)));
+    return fixedResult(combineMany(v,samples6(v)));
 }
 @fragment fn shadeMany7(v: MixedOut) -> PixelResult {
-    let z = fixedDepth(v.position.z);
-    return fixedResult(z,combineMany(v,samples7(v)));
+    return fixedResult(combineMany(v,samples7(v)));
 }
 @fragment fn shadeMany8(v: MixedOut) -> PixelResult {
-    let z = fixedDepth(v.position.z);
-    return fixedResult(z,combineMany(v,samples8(v)));
+    return fixedResult(combineMany(v,samples8(v)));
 }
 
 // Preserve the logical stage number of each compacted texture. A programmable
@@ -1188,43 +1154,35 @@ fn postMany(i: ProgramOut) -> MixedOut {
 }
 
 @fragment fn post_shadeMany1(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,samples1(v)));
+    return fixedResult(combineMany(v,samples1(v)));
 }
 @fragment fn post_shadeMany2(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,samples2(v)));
+    return fixedResult(combineMany(v,samples2(v)));
 }
 @fragment fn post_shadeMany3(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,samples3(v)));
+    return fixedResult(combineMany(v,samples3(v)));
 }
 @fragment fn post_shadeMany4(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,samples4(v)));
+    return fixedResult(combineMany(v,samples4(v)));
 }
 @fragment fn post_shadeMany5(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,samples5(v)));
+    return fixedResult(combineMany(v,samples5(v)));
 }
 @fragment fn post_shadeMany6(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,samples6(v)));
+    return fixedResult(combineMany(v,samples6(v)));
 }
 @fragment fn post_shadeMany7(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,samples7(v)));
+    return fixedResult(combineMany(v,samples7(v)));
 }
 @fragment fn post_shadeMany8(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,samples8(v)));
+    return fixedResult(combineMany(v,samples8(v)));
 }
 // @end-many

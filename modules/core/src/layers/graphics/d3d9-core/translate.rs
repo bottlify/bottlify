@@ -833,11 +833,6 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     if !p {
         t.write_str("/*clip @location(12) clip0:vec4f, @location(13) clip1:vec2f, */\n")?;
     }
-    // An explicit oDepth supersedes the rasterizer's depth and its bias.
-    let can_bias = p && !info.links[..info.linked].iter().any(|l| l.location == DEPTH);
-    if can_bias {
-        t.write_str("/*bias @builtin(frag_depth) depth:f32, */\n")?;
-    }
     for l in &info.links[..info.linked] {
         let (k, n) = (l.kind, l.index);
         match l.location {
@@ -858,9 +853,6 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
         t.write_str("@vertex fn vs_main")?;
     }
     t.write_str("(arg:Inputs)->ResultData{\nvar result:ResultData;\n")?;
-    if can_bias {
-        t.write_str("/*bias result.depth=biasedDepth(arg.pos.z); */\n")?;
-    }
     for n in 0..32 {
         if info.temp & (1 << n) != 0 {
             writeln!(t, "var r{n}:vec4f;")?;
@@ -1971,13 +1963,11 @@ fn typed_chain(t: &mut Text, count: u32, kinds: u32, raw: u32) -> fmt::Result {
     t.write_str("    return tex;
 }
 @fragment fn shadeTyped(v: MixedOut) -> PixelResult {
-    let z = fixedDepth(v.position.z);
-    return fixedResult(z,combineMany(v,typedSamples(v)));
+    return fixedResult(combineMany(v,typedSamples(v)));
 }
 @fragment fn post_shadeTyped(i: ProgramOut) -> PixelResult {
-    let z = fixedDepth(i.position.z);
     let v = postMany(i);
-    return fixedResult(z,combineMany(v,typedSamples(v)));
+    return fixedResult(combineMany(v,typedSamples(v)));
 }
 ")
 }

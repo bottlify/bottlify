@@ -108,15 +108,6 @@ pub extern "C" fn blit() -> *const u8 {
 pub extern "C" fn blit_size() -> usize {
     BLIT.len()
 }
-const BIAS_SHADER: &[u8] = include_bytes!("bias.wgsl");
-#[no_mangle]
-pub extern "C" fn bias_shader() -> *const u8 {
-    BIAS_SHADER.as_ptr()
-}
-#[no_mangle]
-pub extern "C" fn bias_shader_size() -> usize {
-    BIAS_SHADER.len()
-}
 const CLIP_SHADER: &[u8] = include_bytes!("clip.wgsl");
 #[no_mangle]
 pub extern "C" fn clip_shader() -> *const u8 {
@@ -132,12 +123,10 @@ macro_rules! fixed_pair {
     ($a:literal, $b:literal, $first:literal, $second:literal) => {
         concat!(
             "\n@fragment fn shade", $a, $b, "(input: TexturedOut) -> PixelResult {\n",
-            "    let z = fixedDepth(input.position.z);\n",
-            "    return fixedResult(z, ", $second, "(input, ", $first, "(input)));\n}\n",
+            "    return fixedResult(", $second, "(input, ", $first, "(input)));\n}\n",
             "@fragment fn post_shade", $a, $b, "(data: ProgramOut) -> PixelResult {\n",
             "    let input = postInput(data);\n",
-            "    let z = fixedDepth(input.position.z);\n",
-            "    return fixedResult(z, ", $second, "(input, ", $first, "(input)));\n}\n",
+            "    return fixedResult(", $second, "(input, ", $first, "(input)));\n}\n",
         )
     };
 }

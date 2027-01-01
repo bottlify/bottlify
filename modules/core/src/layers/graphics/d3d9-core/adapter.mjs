@@ -297,12 +297,16 @@ export function createProbeSync(device, compiledModule, width, height,
         }
     }
     const drawState = passState(stats);
+    /** Draws by what their shader does to early depth, as `late` of it says. */
+    const late = [0, 0, 0, 0];
     const held = ()=>{
         const [draws, software, own, past] =
             new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
         return `${images.held()}; vertex shaders: ${draws} draws, ${software} in software, ${
             Math.round(own / draws)} B of constants each and ${Math.round(past / draws)} past c255,`
-            + ` written up to c${core.highest_written()}`;
+            + ` written up to c${core.highest_written()}; depth tested late: ${
+                late[1] + late[3]} draws with a discard, ${
+                late[2] + late[3]} with a depth of their own, of ${stats.draws}`;
     };
     HELD.add(held);
     const queries = queryAdapter(device, options);
@@ -850,15 +854,13 @@ export function createProbeSync(device, compiledModule, width, height,
         const clip = (key & 0x20000000) !== 0;
         const extended = many ? manyProgram(state[at + 110])
             : key & 0x40000000 ? chainedFixed : null;
-        // Do not touch ordinary or slope-only draws. An explicit oDepth
-        // has no bias marker and already overrides rasterized depth.
-        const applyBias = bias !== 0 && (!ps || ps.code.includes('/*bias '));
-        const shaderBias = applyBias && !clamp;
-        // Caller-supplied raw WGSL lacks the generated specialization hooks.
-        // Leave its native depth behavior unchanged.
-        const nativeBias = bias && !applyBias
-            ? Math.round(bias * (targets.z.gpu.format === 'depth16unorm' ? 65536 : 16777216)) : 0;
+        // In the pipeline, never by the shader: one that writes depth has the GPU test it late. A
+        // bias of less than a step of the format is one step, not none.
+        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
+        const steps = clamp ? clampSteps : Math.max(1, Math.round(Math.abs(bias) * all));
+        const counted = bias && Math.sign(bias) * steps;
         const began = performance.now();
+        const pixels = nativeShader(ps ?? extended, flat, clip, tested);
         const built = device.createRenderPipeline({
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
             vertex: { module: nativeShader(vs ?? extended, flat, clip), entryPoint, buffers,
@@ -866,8 +868,7 @@ export function createProbeSync(device, compiledModule, width, height,
             primitive: { topology: (key >> 2 & 3) === 3 ? 'point-list' : topology[key & 3],
                 stripIndexFormat: format[key >> 2 & 3],
                 cullMode: face[key >> 5 & 3] },
-            fragment: { module: nativeShader(ps ?? extended, flat, clip, shaderBias, tested),
-                constants: shaderBias ? { biasUnits: bias, biasSlope: slope } : undefined,
+            fragment: { module: pixels,
                 entryPoint: which || (ps ? 'ps_main' : !vs ? 'shade'
                     : variantInfo?.fog ? 'diffuseFog' : 'diffuse'),
                 targets: targets.colors.map(
@@ -878,14 +879,15 @@ export function createProbeSync(device, compiledModule, width, height,
                             ? { color: factors, alpha } : undefined })) },
             depthStencil: targets.z ? { format: targets.z.gpu.format,
                 depthWriteEnabled: Boolean(key & 2048),
-                depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: shaderBias ? 0 : slope,
-                depthBias: applyBias && clamp ? Math.sign(bias) * clampSteps : nativeBias,
-                depthBiasClamp: applyBias && clamp ? Math.max(-1, Math.min(1, bias)) : 0,
+                depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: slope,
+                depthBias: counted,
+                depthBiasClamp: clamp ? Math.max(-1, Math.min(1, bias)) : 0,
                 stencilFront: stencilFace(ccw),
                 stencilBack: stencilFace(stencil), stencilReadMask,
                 stencilWriteMask } : undefined,
         });
         spend(PIPELINES, began);
+        built.late = pixels.late ?? 0;
         cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
             targets: targets.signature,
             stencil, bias, clamp, separate, ccw, masks, tested,
@@ -1652,8 +1654,10 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         const fragment = pixelModule && (fog || sampled?.style)
             ? pixelVariant(pixelModule, sampled, fog) : pixelModule?.shared;
-        drawState.setPipeline(pipeline(key, stride, specialized?.shared ?? vertexModule?.shared,
-            fragment, specialized, sampled, targets, at));
+        const drawn = pipeline(key, stride, specialized?.shared ?? vertexModule?.shared,
+            fragment, specialized, sampled, targets, at);
+        drawState.setPipeline(drawn);
+        late[drawn.late]++;
         const alphaBlend = state[at + 105];
         if ((key >> 16 & 255) && ((key >> 16 & 15) >= 14 || (key >> 20 & 15) >= 14
             || (alphaBlend & 65536 && ((alphaBlend & 15) >= 14 || (alphaBlend >> 4 & 15) >= 14))))
@@ -1945,7 +1949,6 @@ export function createProbeSync(device, compiledModule, width, height,
     // A disabled draw keeps the compact constant ABI and no extra varyings.
     const clippedFixed = { code: fixedCode };
     let clipLibrary;
-    let biasLibrary;
     /**
      * A source with the lines marked for a use it has, kept beside it.
      *
@@ -1954,16 +1957,10 @@ export function createProbeSync(device, compiledModule, width, height,
     const marked = (shared = clippedFixed, use, library = '')=>shared[use] ??= { code:
         shared.code.replaceAll(new RegExp(`/\\*${use}\\s(.*?)\\*/`, 'gs'), '$1') + library };
     /** @param {any} shared @param {boolean} flat @param {boolean} clip */
-    function nativeShader(shared, flat, clip, biased = false, tested = false){
+    function nativeShader(shared, flat, clip, tested = false){
         if (tested)
         {
             shared = marked(shared ?? undefined, 'tested');
-        }
-        if (biased)
-        {
-            biasLibrary ??= utf8.decode(
-                new Uint8Array(core.memory.buffer, core.bias_shader(), core.bias_shader_size()));
-            shared = marked(shared ?? undefined, 'bias', biasLibrary);
         }
         if (clip)
         {
@@ -1988,6 +1985,9 @@ export function createProbeSync(device, compiledModule, width, height,
         else
         {
             shader = device.createShaderModule({ code: shared.code });
+            // What has the GPU test depth after it: a discard, 1, and a depth of its own, 2.
+            const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
+            shader.late = Number(said.includes('discard;')) | (said.includes('frag_depth') ? 2 : 0);
             stats.shaderCreates++;
             if (native.size === capacityLimit)
             {
@@ -2023,7 +2023,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             native.delete(shared.flat);
         }
-        for (const use of ['tested', 'bias', 'clip'])
+        for (const use of ['tested', 'clip'])
         {
             shared[use] && dropNative(shared[use]);
         }
