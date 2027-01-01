@@ -1160,6 +1160,9 @@ export function describeRunCache(figures){
         + ` refused for room ${figures.refusedRoom ?? 0}, too large ${figures.refusedLarge ?? 0},`
         + ` room asked ${figures.roomAsked ?? 'not measured'},`
         + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'},`
+        + ` homes of frames asked of it ${figures.placesAsked === undefined ? 'not measured'
+            : `${figures.placesAsked} times, kept ${figures.placesStayed}; held memory weighed`
+                + ` ${figures.heldWeighed} times`},`
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
             : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
                 holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`
