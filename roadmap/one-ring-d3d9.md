@@ -109,6 +109,13 @@ Direct3D 8's own readers have not been gone through.
 Each stands alone, is measured by the pair in Call of Duty 4 and Warcraft 3, and can be the last.
 None may lengthen the engine's list of files (`tools/checks/thread-loads-baseline.json`).
 
+**An address is 64 bits wide from the first step**, decided 2027-01-01: the core reads the ring and the
+program's memory itself, so a 64-bit program goes the same way as a 32-bit one and not by a work of
+its own later. What the core takes as an address, in a record it adds and at every read of memory, is
+a `u64` or a place in a window of it; each gate runs at both widths from its first commit. Today the
+core takes 32 bits and a 64-bit program is drawn in JavaScript (`drawnInRust`, `remote/apis.js`). If
+the width costs the 32-bit road anything, the number is shown before the step lands.
+
 0. **What the playing costs** (measured 2026-12-31 on 13b5700, Call of Duty 4 in a fight, 20 s, an
    NVIDIA L4, one run each, JavaScript and Rust): 277 and 299 ms of each second of an engine's thread
    that has none to spare. Calls 128 and 139 of it, writing for the worker 54 and 59, finding objects

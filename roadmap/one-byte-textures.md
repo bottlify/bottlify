@@ -1,7 +1,6 @@
 # One-byte textures of Direct3D in one byte on the GPU
 
-Status: plan, no code, 2026-12-31. After the two tails of the Rust core in Call of Duty 4 (its extra
-textures, its fences on a level's load).
+Status: plan, no code, 2026-12-31; next in turn from 2027-01-01.
 
 An L8 or A8 texture has a byte a texel in the program's memory and four on the GPU, in the renderer
 in JavaScript (`d3d8/render.js`, the expansions) and in the core in Rust (`textures.rs`, the formats'
@@ -22,9 +21,11 @@ time. In Rust the key and the translated shaders are one place's.
 
 ## To know first
 
-How much of Call of Duty 4's textures are L8, A8 and A8L8, in bytes held and in bytes written a
-second, in a movie and in a fight: not measured. Below a few MB in the fight it is worth its key only
-for movies.
+Call of Duty 4 on the stand (3847f1208, one run, 180 s past a movie, one device's list): an L8 of
+2048x2048 that is managed holds 16 MB, where a byte a texel is 4; the movies' own, seven textures of
+L8, hold 14, where it is 3.5. About 22 MB of 30. The movies' other fourteen were of the system's memory
+and have none of the GPU's since 6f80e6685. A8 and A8L8, and what is written a second, are not
+measured.
 
 ## The gate
 
