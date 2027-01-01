@@ -1208,6 +1208,22 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/wasm-names.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "Whose is a function a CPU profile of Chrome names by its number alone, as 000f386a[84]: which module of ours, and which function of its Rust?",
+   "command": "node tools/translator/wasm-names.mjs [MODULE[INDEX,...]]...",
+   "tests": [
+    "tools/translator/wasm-names.test.js"
+   ],
+   "parts": [
+    "tools/translator/wasm-functions.mjs"
+   ],
+   "sample": "000f386a: modules/cork/src/interp-run.bytes.js, over a shared memory\n  [84] run::run_step::run_loop\n  [66] run::run_integer::one\n  [139] turn",
+   "source": "a profile of Call of Duty 4's battle on 69335180c5, node 24.24.0, Linux x64",
+   "read": "Run it in the tree the build came from: a large module is known by its length alone, and another tree's has another. With nothing asked it lists the modules. One it does not know is a run's own: a batch of regions, whose functions are named by their addresses, the helpers, or Cellar's."
+  },
+  {
    "path": "tools/bench/turn-bench.mjs",
    "category": "bench",
    "browser": false,

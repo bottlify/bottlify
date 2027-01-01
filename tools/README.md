@@ -2066,6 +2066,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 ### `translator/`
 
 - [`translator/translator-bench-setup.mjs`](translator/translator-bench-setup.mjs) - Where do translator-bench's QEMU and programs come from? (`node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]`)
+- [`translator/wasm-names.mjs`](translator/wasm-names.mjs) - Whose is a function a CPU profile of Chrome names by its number alone, as 000f386a[84]: which module of ours, and which function of its Rust? (`node tools/translator/wasm-names.mjs [MODULE[INDEX,...]]...`)
 
 ### `bench/`
 
