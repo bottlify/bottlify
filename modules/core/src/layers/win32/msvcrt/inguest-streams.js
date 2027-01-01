@@ -74,6 +74,24 @@ export function rowAt({ u32, pointerBytes }, stream){
 }
 
 /**
+ * How many of a window's bytes are the stream's to give: all of them while the file is as it was
+ * when they were read, else what Windows' stream would have yet, four kilobytes read at a time.
+ *
+ * @guestCode cdecl
+ * @param {Pick<Guest, 'u32'>} guest @param {u32} row  the guest's @param {u32} place
+ * @returns {u32}
+ */
+export function heldOf({ u32 }, row, place){
+    const length = u32(row + LENGTH);
+    if (length <= PAGE || u32(u32(row + CHANGE_AT)) === u32(row + CHANGE_WAS))
+    {
+        return length;
+    }
+    const piece = (place + PAGE - 1 & -PAGE) >>> 0;
+    return piece < length ? piece : length;
+}
+
+/**
  * int feof(FILE *stream)
  *
  * @guestCode cdecl
@@ -118,8 +136,12 @@ export function fgetc({ u8, u32, ptr, compareExchange, exchangePair, host, point
     }
     const generation = compareExchange(row + GENERATION, HOST, HOST);
     const place = u32(row + PLACE);
-    const length = u32(row + LENGTH);
-    if ((generation & HOST) !== 0 || ptr(row + OWNER) !== stream || place >= length)
+    if ((generation & HOST) !== 0 || ptr(row + OWNER) !== stream)
+    {
+        return host();
+    }
+    const length = heldOf({ u32 }, row, place);
+    if (place >= length)
     {
         return host();
     }
@@ -165,8 +187,12 @@ export function _filbuf({ u8, u32, setU32, ptr, compareExchange, exchangePair, h
     }
     const generation = compareExchange(row + GENERATION, HOST, HOST);
     const place = u32(row + PLACE);
-    const length = u32(row + LENGTH);
-    if ((generation & HOST) !== 0 || ptr(row + OWNER) !== stream || place >= length)
+    if ((generation & HOST) !== 0 || ptr(row + OWNER) !== stream)
+    {
+        return host();
+    }
+    const length = heldOf({ u32 }, row, place);
+    if (place >= length)
     {
         return host();
     }
@@ -355,9 +381,12 @@ export function fread({ u8, u32, setU8, ptr, copyUp, compareExchange, exchangePa
     }
     const generation = compareExchange(row + GENERATION, HOST, HOST);
     const place = u32(row + PLACE);
-    const length = u32(row + LENGTH);
-    if ((generation & HOST) !== 0 || ptr(row + OWNER) !== stream || place > length
-        || wanted > (length - place) >>> 0)
+    if ((generation & HOST) !== 0 || ptr(row + OWNER) !== stream)
+    {
+        return host();
+    }
+    const length = heldOf({ u32 }, row, place);
+    if (place > length || wanted > (length - place) >>> 0)
     {
         return host();
     }
@@ -409,8 +438,12 @@ export function fgets({ u8, u32, setU8, ptr, copyUp, compareExchange, exchangePa
     }
     const generation = compareExchange(row + GENERATION, HOST, HOST);
     const place = u32(row + PLACE);
-    const length = u32(row + LENGTH);
-    if ((generation & HOST) !== 0 || ptr(row + OWNER) !== stream || place >= length)
+    if ((generation & HOST) !== 0 || ptr(row + OWNER) !== stream)
+    {
+        return host();
+    }
+    const length = heldOf({ u32 }, row, place);
+    if (place >= length)
     {
         return host();
     }

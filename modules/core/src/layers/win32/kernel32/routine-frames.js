@@ -38,7 +38,8 @@ const READS = new Set(['cmp', 'test', 'bt', 'ucomisd', 'ucomiss', 'comisd', 'com
 /** Instructions that write their first operand alone. */
 const WRITES = new Set(['mov', 'movzx', 'movsx', 'movsxd', 'lea', 'add', 'sub', 'adc', 'sbb',
     'and', 'or', 'xor', 'not', 'neg', 'inc', 'dec', 'shl', 'shr', 'sar', 'rol', 'ror', 'bsf',
-    'bsr', 'bswap', 'movsd', 'movss', 'movd', 'movq', 'movups', 'movupd', 'movaps', 'movapd',
+    'bsr', 'bswap', 'shld', 'shrd', 'movsd', 'movss', 'movd', 'movq', 'movups', 'movupd',
+    'movaps', 'movapd',
     'movdqu', 'movdqa', 'addsd', 'subsd', 'mulsd', 'divsd', 'addss', 'subss', 'mulss', 'divss',
     'sqrtsd', 'sqrtss', 'xorpd', 'xorps', 'andpd', 'andps', 'orpd', 'orps', 'andnpd', 'pxor',
     'pand', 'por', 'cvtss2sd', 'cvtsd2ss', 'cvtsi2sd', 'cvtsi2ss', 'cvttsd2si', 'cvttss2si',

@@ -40,7 +40,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'BOOL PeekMessage(LPMSG, HWND, UINT, UINT, UINT)',
         params: ['ptr', 'u32', 'u32', 'u32', 'u32'],
         returns: 'i32',
-        uses: ['u32', 'teb', 'host', 'pointerBytes'],
+        uses: ['u32', 'teb', 'tscMid', 'host', 'pointerBytes'],
         wide: true,
     },
 });

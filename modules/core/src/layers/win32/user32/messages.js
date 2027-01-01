@@ -327,8 +327,8 @@ export function createMessageQueue(options = {}){
     let retrieved = 0;
     /**
      * PeekMessage's looks that reached the host, by what the guest could not
-     * answer: something `found`; nothing, to a look that `filtered`, while a
-     * timer or a delayed post was set (`timed`), or the first since the queue
+     * answer: something `found`; nothing, to a look that `filtered`, as a
+     * timer or a delayed post came due (`timed`), or the first since the queue
      * was stirred (`emptied`), after which the guest answers.
      */
     const looksHere = { found: 0, filtered: 0, timed: 0, emptied: 0 };
@@ -1908,10 +1908,25 @@ export function createMessageQueue(options = {}){
         stir,
 
         /**
-         * Whether a queue just found empty stays so until it is stirred: a
-         * timer, or a message asked for later, comes due with the clock alone.
+         * Until when, in guest time, a queue just found empty stays so unless it is stirred: a
+         * timer of the thread's, or a message asked for later, comes due with the clock alone.
+         * Infinity where there is none; a moment gone by where one is due already.
+         *
+         * @param {number | null} [thread]
          */
-        restful: ()=>timerDeadlines.soonest() === Infinity && later.size === 0,
+        restsUntil(thread){
+            const asking = whose(thread);
+            let due = laterDeadlines.soonest();
+            for (let slot = 0; slot < timerBySlot.length; slot++)
+            {
+                const timer = timerBySlot[slot];
+                if (timer !== undefined && deliverable(timer, asking))
+                {
+                    due = Math.min(due, timerDeadlines.due(slot));
+                }
+            }
+            return due;
+        },
 
         /** Counts a look the host answered. @param {keyof typeof looksHere} how */
         looked(how){
