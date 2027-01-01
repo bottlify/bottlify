@@ -47,7 +47,8 @@ for (const name of ['hello', 'crtdata', 'qsort', 'threads', 'cxxeh', 'seh', 'fib
         };
         const away = await run({ heapBase: 'away' });
         // By the table with the heap at the same place: a program may say its pointers.
-        const table = await run({ heapBase: away.heapBase, cork: { config: { flatSpace: false } } });
+        const table = await run({ heapBase: away.heapBase,
+            cork: { config: { flatSpace: false } } });
         assert.deepEqual(away.ended, table.ended);
         assert.deepEqual([away.oneRun, away.heapBase], [true, 384 * MIB]);
     });
