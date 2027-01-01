@@ -10,14 +10,14 @@ import { createD3DDevices } from './device.js';
 
 const HIGH = 2 ** 32;
 
-/** @param {boolean} wide @param {{ devices: number, blocks: number }} [capacity] */
-export async function world(wide, capacity = { devices: 2, blocks: 12 }){
+/** @param {boolean} wide @param {{ devices: number, blocks: number }} [capacity]
+ * @param {number} [length] */
+export async function world(wide, capacity = { devices: 2, blocks: 12 }, length = 128){
     const run = await createMemory({ memory: { hot: 64 << 20, reserve: wide ? HIGH : 0 },
         threads: 2 });
     assert.equal(run.address, wide ? 'i64' : 'i32');
     const engine = createD3DDevices(run, capacity);
     // Real memory64 writes have a nonzero high word.
-    const length = 128;
     const place = wide ? run.place(HIGH, { reaching: true }) : run.place(length);
     if (wide)
     {
@@ -30,6 +30,7 @@ export async function world(wide, capacity = { devices: 2, blocks: 12 }){
     const lo = (at + 5) >>> 0;
     const hi = Math.floor((at + 5) / HIGH);
     assert.equal(hi, Number(wide));
+    // cold: one Cellar placement and its views per test.
     return { engine, arena, out, frame, place, lo, hi, run, close(){
         engine.dispose();
         run.give(place);

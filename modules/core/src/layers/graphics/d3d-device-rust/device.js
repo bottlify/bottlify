@@ -8,8 +8,9 @@ import { rustModule } from '../../../system/rust-module.js';
 import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
 
 /** @typedef {(...words: number[]) => number} Entry */
-/** @typedef {{ bytes: Entry, open: Entry, create_sized: Entry, device_span: Entry,
- *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry }} Kernel */
+/** @typedef {{ bytes: Entry, open: Entry, create_configured: Entry, device_args: Entry,
+ *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
+ *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry }} Kernel */
 
 // An implicit ToInt32 can turn an oversized address or object number into a valid one.
 /** @param {number} value */
@@ -72,6 +73,7 @@ export function createD3DDevices(run, { devices, blocks, divergence }){
         throw new Error(detail);
     }
 
+    // cold: one set of bound entries for the lifetime of the engine thread's placement.
     return {
         get head(){
             return head;
@@ -81,14 +83,39 @@ export function createD3DDevices(run, { devices, blocks, divergence }){
         /** @param {number} version @param {number} depth @param {number} maxPoint
          * @param {number} lo @param {number} [hi] */
         create: (version, depth, maxPoint, lo, hi = 0, width = 640, height = 480,
-            planes = 6, ready = 4)=>
-            checked(kernel.create_sized(head, unsigned(version), scalar(depth), maxPoint,
+            planes = 6, ready = 4, flags = 0, ex = 0, extended = 0, vs = 0x300, ps = 0x300)=>
+            checked(kernel.create_configured(head, unsigned(version), scalar(depth), maxPoint,
                 unsigned(lo), unsigned(hi), unsigned(width), unsigned(height), unsigned(planes),
-                unsigned(ready)), 0, version),
+                unsigned(ready), unsigned(flags), unsigned(ex), unsigned(extended),
+                unsigned(vs), unsigned(ps)), 0, version),
         /** @param {number} id @param {number} slot */
-        device: (id, slot, a = 0, b = 0, c = 0, lo = 0, hi = 0, ready = 0xffffffff)=>
-            checked(kernel.device_span(head, unsigned(id), unsigned(slot), scalar(a), scalar(b),
-                scalar(c), unsigned(lo), unsigned(hi), unsigned(ready)), id, slot),
+        device: (id, slot, a = 0, b = 0, c = 0, lo = 0, hi = 0, ready = 0xffffffff, outReady = 4)=>
+            checked(kernel.device_args(head, unsigned(id), unsigned(slot), scalar(a),
+                scalar(b), scalar(c), unsigned(lo), unsigned(hi), unsigned(ready),
+                unsigned(outReady)), id, slot),
+        /** @param {number} id @param {number} kind @param {number} pool @param {number} lo */
+        resource: (id, kind, pool, lo, hi = 0, ready = 4)=>
+            checked(kernel.resource(head, unsigned(id), unsigned(kind), unsigned(pool),
+                unsigned(lo), unsigned(hi), unsigned(ready)), id, 0),
+        /** @param {number} id @param {number} number @param {number} slot */
+        object: (id, number, slot, lo = 0, hi = 0, ready = 4,
+            dataLo = 0, dataHi = 0, dataReady = 0xffffffff)=>
+            checked(kernel.object(head, unsigned(id), unsigned(number), unsigned(slot),
+                unsigned(lo), unsigned(hi), unsigned(ready), unsigned(dataLo), unsigned(dataHi),
+                unsigned(dataReady)), number, slot),
+        /** @param {number} id @param {number} number @param {number} lo */
+        counts: (id, number, lo, hi = 0, ready = 8)=>
+            checked(kernel.counts(head, unsigned(id), unsigned(number), unsigned(lo),
+                unsigned(hi), unsigned(ready)), number, 0),
+        /** @param {number} id @param {number} index @param {number} lo */
+        getStream: (id, index, lo, hi = 0, offLo = 0, offHi = 0,
+            strideLo = 0, strideHi = 0, ready = 12)=>
+            checked(kernel.get_stream(head, unsigned(id), unsigned(index), unsigned(lo),
+                unsigned(hi), unsigned(offLo), unsigned(offHi), unsigned(strideLo),
+                unsigned(strideHi), unsigned(ready)), id, 101),
+        /** @param {number} id */
+        loss: (id, restorable = 0)=>checked(kernel.loss(head, unsigned(id),
+            unsigned(restorable)), id, 3),
         /** @param {number} id @param {number} block @param {number} slot */
         block: (id, block, slot, lo = 0, hi = 0, ready = 4)=>
             checked(kernel.block_span(head, unsigned(id), unsigned(block), unsigned(slot),
