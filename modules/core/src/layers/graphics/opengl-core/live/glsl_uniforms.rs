@@ -163,8 +163,7 @@ impl Executable {
             let known = texture.dim != Dim::Buffer
                 && !(texture.array && texture.dim == Dim::D1)
                 && !texture.ms
-                && (flat || !texture.shadow)
-                && texture.sampled == Base::Float;
+                && (flat || !texture.shadow);
             if !known {
                 let name = &self.linked.uniforms[one.uniform].base;
                 let ty = Type::Sampler(*texture);

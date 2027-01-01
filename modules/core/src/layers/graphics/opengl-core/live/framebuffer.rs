@@ -544,9 +544,14 @@ pub unsafe fn kept_in(s: &State, key: u32) -> u32 {
     encoder::image_storage(s, id)
 }
 
-/// Whether a colour of the pass takes whole numbers, which no shader here gives yet.
+/// What numbers a colour of the pass takes (`texels::numbers`).
+pub fn numbers(s: &State, k: usize) -> u32 {
+    texels::numbers(s[FORMATS] >> (6 * k) & 63)
+}
+
+/// Whether any takes whole ones, which only a program of GLSL gives.
 pub fn takes_whole(s: &State) -> bool {
-    (0..s[OUTPUTS]).any(|k| texels::whole_numbers(s[FORMATS] >> (6 * k) & 63))
+    (0..s[OUTPUTS] as usize).any(|k| numbers(s, k) != texels::FLOATS)
 }
 
 /// Whether an image's colours have no alpha, by the same key; the window's are as they are.
