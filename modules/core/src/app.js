@@ -95,6 +95,7 @@ import { createSystemModules } from './process/system-modules.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
+import { memoryUse } from './process/memory-use.js';
 import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
@@ -5295,6 +5296,14 @@ async function startApp(options, onFailure){
          * of it was ever written (`run-places.js`). A read of every byte of them.
          */
         runPlaces: ()=>runPlaces(run),
+        /**
+         * How much of the memory each process holds it uses in so many seconds, and where what
+         * it does not lies (`memory-use.js`). Every frame is marked once: a hitch as it begins,
+         * and a fault at each frame's next access.
+         *
+         * @param {number[]} [seconds]  10, 30 and 60 where none are given
+         */
+        memoryUse: seconds=>memoryUse(run, seconds),
         /**
          * The compiled modules this thread keeps alive for the run's processes
          * (`withHeldModules`), including how many it dropped on a runtime's
