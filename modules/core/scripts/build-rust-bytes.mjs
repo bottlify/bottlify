@@ -49,6 +49,8 @@ export const PARTS = Object.freeze({
         own: ['--cfg', 'gate'], asks: 'between' },
     sched: { source: 'layers/kernel/internal/sched-rust/lib.rs',
         target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED' },
+    raster: { source: 'layers/graphics/gdi/raster-rust/lib.rs',
+        target: 'layers/graphics/gdi/raster-rust/raster.bytes.js', name: 'RASTER' },
 });
 /**
  * `own`: what the compiler is told of it beside; `asks`: the function it imports beside.
