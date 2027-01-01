@@ -102,6 +102,8 @@ export const PROOFS = {
     glVertexAttribPointerARB: by([0, 1, 2, 4], 64),
     glDrawArrays: by([0, ...DRAWN], 64, { signs: [1, 2] }),
     glDrawElements: by([0, 2, ...DRAWN], 64, { spread: 3, signs: [1] }),
+    // Judged as the glDrawElements it is.
+    glDrawElementsCopied: UNKNOWN,
     glDrawRangeElementsEXT: by([0, 4, ...DRAWN], 64, { signs: [3], ordered: [1, 2] }),
     // Of another target the block does not hold what is bound.
     glBufferDataARB: by([0, 3], 16, { signs: [1], store: 'given',
@@ -118,6 +120,8 @@ export const PROOFS = {
     glLoadIdentity: FREE,
     glPushMatrix: by(null, 0, { stack: 1 }),
     glPopMatrix: by(null, 0, { stack: -1 }),
+    glLockArraysEXT: by(null, 0, { lock: 1, signs: [0], positive: [1] }),
+    glUnlockArraysEXT: by(null, 0, { lock: -1 }),
     glLoadMatrixf: FREE,
     glMultMatrixf: FREE,
     glTranslatef: FREE,
@@ -233,16 +237,15 @@ export const PROOF_BYTES = (placeProofs() + 4095) & ~4095;
  * The host's calls that change nothing an error of the ring's calls hangs on: the ring's own,
  * when a routine leaves them, and these. Any other empties the table.
  */
-export const HARMLESS = new Set([...Object.keys(PROOFS), 'glGetError', 'glFlush', 'glFinish',
-    'glTexSubImage2D', 'glCompressedTexSubImage2DARB', 'glCompressedTexSubImage2D',
-    'glReadPixels', 'glMultiDrawArraysEXT', 'glMultiDrawElementsEXT',
+export const HARMLESS = new Set([...Object.keys(PROOFS),
+    'glGetError', 'glFlush', 'glFinish', 'glTexSubImage2D', 'glCompressedTexSubImage2DARB',
+    'glCompressedTexSubImage2D', 'glReadPixels', 'glMultiDrawArraysEXT', 'glMultiDrawElementsEXT',
     'glMultiDrawArrays', 'glMultiDrawElements', 'glArrayElement', 'glTexParameterfv',
-    'glTexParameteriv', 'glMaterialfv', 'glMaterialf', 'glHint', 'glLockArraysEXT',
-    'glUnlockArraysEXT', 'glGenTextures', 'glGenBuffers', 'glGenBuffersARB', 'glGenProgramsARB',
-    'glGenQueries', 'glGenQueriesARB', 'glGenFramebuffers', 'glGenFramebuffersEXT',
-    'glGenRenderbuffers', 'glGenRenderbuffersEXT', 'glGenLists', 'wglGetCurrentContext',
-    'wglGetCurrentDC', 'wglGetProcAddress',
-    'wglSwapBuffers', 'SwapBuffers']);
+    'glTexParameteriv', 'glMaterialfv', 'glMaterialf', 'glHint', 'glGenTextures', 'glGenBuffers',
+    'glGenBuffersARB', 'glGenProgramsARB', 'glGenQueries', 'glGenQueriesARB', 'glGenFramebuffers',
+    'glGenFramebuffersEXT', 'glGenRenderbuffers', 'glGenRenderbuffersEXT', 'glGenLists',
+    'wglGetCurrentContext', 'wglGetCurrentDC', 'wglGetProcAddress', 'wglSwapBuffers',
+    'SwapBuffers']);
 
 /**
  * The host's calls that give a texture's level an image: whether a framebuffer is complete may

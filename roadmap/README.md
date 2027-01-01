@@ -5,6 +5,7 @@
 - [One set of frames for a file](file-frames.md) - plan: every view of a file, in any process, over the same pages.
 - [The cache's background writes off the program's thread](background-writes.md) - plan: idle bodies written by the unpacker's worker, so that a disk that stands does not stop the program.
 - [Cellar in WebAssembly: the count before the first piece](cellar-in-wasm.md) - a count: which parts of Cellar hold records, are called, make garbage and leave for the browser; what stays in JavaScript.
+- [From wasm to wasm](wasm-to-wasm.md) - the contract: how Cellar, cork, the kernel and the graphics call one another with no JavaScript between; the table, the memory, a trap, and what a call costs.
 - [File dialogs a person can answer](file-dialogs.md) - plan: open, save and pick a folder over one dialog on the bottle's volume.
 - [Menus a person can use](menus.md) - plan: a window's menu bar drawn, popup menus shown and tracked, by one layout, one painter and one loop.
 - [The frame is shown where it is drawn](frame-shown-where-drawn.md) - plan: the canvas and the screen on the graphics thread, one presenter in two halves, in five steps.
@@ -27,10 +28,12 @@
 - **[`long-space-runs.md`](long-space-runs.md):** a 64-bit program's memory with no table look-up: what the table costs, the one run built in its place, and what is left for large reservations (a plan).
 - **[`d3dx9-effect.md`](d3dx9-effect.md):** how a D3DX effect holds its values at both widths (a plan).
 - **[`draw-parts.md`](draw-parts.md):** a draw makes again only its own part, by one mechanism for OpenGL and Direct3D, and what Direct3D needs of it (a plan).
+- **[`direct3d-rust-default.md`](direct3d-rust-default.md):** Direct3D 7 to 9 drawn in Rust by default, decided: what was measured of it, and what was not.
 - **[`opengl-rust-default.md`](opengl-rust-default.md):** what is wanted before OpenGL is drawn in Rust by default and JavaScript's leaves the package: GLSL first (a plan).
 - **[`gpu-buffers.md`](gpu-buffers.md):** a buffer's bytes from the program to the GPU, and one way for the Rust OpenGL and Direct3D 9: no mirror, one upload ring (a plan).
 - **[`one-transport.md`](one-transport.md):** the guest's ring read by the graphics worker, and the engine's own copy of a context let go (a plan).
 - **[`one-ring-d3d9.md`](one-ring-d3d9.md):** Direct3D 9's ring played once, by the side that draws: what the engine must see of a record, and the steps (a plan).
+- **[`gpu-calls.md`](gpu-calls.md):** one narrow table of GPU calls under Direct3D and OpenGL in Rust, with what JavaScript decides at each draw moved into the cores, for WebGPU now and Metal later (a plan).
 - **[`one-byte-textures.md`](one-byte-textures.md):** Direct3D's L8, A8 and A8L8 in a byte or two on the GPU, where each core has four (a plan).
 - **[`direct3d.md`](direct3d.md):** Direct3D 11 and 12.
 - **[`opengl.md`](opengl.md):** OpenGL 2.0 to 4.6.

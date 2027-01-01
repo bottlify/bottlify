@@ -822,6 +822,9 @@ export function createKernelModule(){
                     thread.resumeRegisters = registers ?? null;
                 },
                 currentThread: ()=>live() ? state.scheduler.current() : null,
+                /** Whether the slice running on the process's own executor is the thread's.
+                 * @param {any} thread */
+                onSliceHere: thread=>live() && state.scheduler.onSliceHere(thread),
                 /** Only page waits and faults, until shutdown cancels the caller's wait. */
                 pumpMemory: ()=>live() ? state.scheduler.pumpMemory() : -1,
                 /**

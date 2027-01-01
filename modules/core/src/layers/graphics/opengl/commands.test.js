@@ -132,7 +132,7 @@ function compared({ bytes, log, table, context }, named, wordAt){
     assert.deepEqual(guests.map(one=>one.placedWords(RING, 4, { words: held, at: 0 })),
         [false, true]);
     for (const [name, entry] of Object.entries(GL_COMMANDS.COMMANDS)
-        .filter(([call])=>named(call)))
+        .filter(([call, { inner }])=>named(call) && !inner))
     {
         assert.ok(table[name], `${name} is an export`);
         assert.equal(argBytesOf({ sig: declarationOf(name) }),

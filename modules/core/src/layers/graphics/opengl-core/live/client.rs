@@ -206,11 +206,19 @@ pub(super) fn record(i: usize) -> (usize, usize) {
 unsafe fn snapshot(s: &State, i: usize, from: u32, bytes: u32, to: u32) {
     let binding = s[ARRAYS + 128 + 8 * i + 4] as usize;
     let origin = s[ARRAYS + 128 + 8 * binding + 7];
-    let into = from.wrapping_sub(s[CARRIED]);
-    if origin == 0 && into as u64 + bytes as u64 <= s[CARRIED + 1] as u64 {
-        core::ptr::copy_nonoverlapping((s[CARRIED + 2] + into) as *const u8, to as *mut u8,
-            bytes as usize);
-        return;
+    if origin == 0 {
+        let table = s[CARRIED + 1] as *const u32;
+        let mut data = s[CARRIED + 2];
+        for k in 0..s[CARRIED] as usize {
+            let (at, length) = (*table.add(2 * k), *table.add(2 * k + 1));
+            let into = from.wrapping_sub(at);
+            if into as u64 + bytes as u64 <= length as u64 {
+                core::ptr::copy_nonoverlapping((data + into) as *const u8, to as *mut u8,
+                    bytes as usize);
+                return;
+            }
+            data += (length + 3) & !3;
+        }
     }
     read_guest(origin, from, bytes, to);
 }

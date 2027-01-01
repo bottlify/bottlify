@@ -28,6 +28,8 @@
  * and those made `KEPT` draws before are deleted: a level's objects come and go as it is walked.
  * With `patches` each draw is of one texture, a corner of it given anew for it: a font's glyphs, or
  * a game's lights; with `each`, a texture of its own to each draw.
+ * With `lights` a buffered draw has a scissor box of its own and a stencil test, and every other
+ * one writes depth: a light whose shadows are drawn into the stencil.
  * With `moves` the client array is written before each draw of it, as a game's sprites are.
  * The uploaded draw samples a texture on alternate frames and rewrites its
  * client indices while the preceding draws still need their copies.
@@ -48,6 +50,9 @@ import { call, floatBits, importsWith, setupCode, setupData, u32 } from './gl-pr
 const GL = {
     TRIANGLES: 0x0004,
     TEXTURE_2D: 0x0de1,
+    SCISSOR_TEST: 0x0c11,
+    STENCIL_TEST: 0x0b90,
+    DEPTH_TEST: 0x0b71,
     VERTEX_ARRAY: 0x8074,
     FLOAT: 0x1406,
     COLOR_BUFFER_BIT: 0x4000,
@@ -90,7 +95,7 @@ const PATCH_EDGE = 16;
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
  *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean | 'each',
- *     moves?: boolean,
+ *     moves?: boolean, lights?: boolean,
  *     priorities?: number,
  *     reserve?: number, high?: boolean }} [shape]  `priorities`: textures given one before each
  *     draw, a call each
@@ -98,7 +103,7 @@ const PATCH_EDGE = 16;
  */
 export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
     buffered = false, stream = false, lists = false, makes = false, patches = false,
-    moves = false, priorities = 0, reserve = 0, high = false } = {})
+    moves = false, lights = false, priorities = 0, reserve = 0, high = false } = {})
 {
     const f = floatBits;
     return buildExe({
@@ -162,9 +167,11 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
             const bufferedDraw = [
                 ...call(iat, 'glLoadMatrixf', [at('matrix')]),
                 ...call(iat, 'glColor4f', [f(1), f(0.5), f(-0.25), f(1)]),
-                ...call(iat, 'glScissor', [0, 0, 64, 64]),
+                ...(lights ? [0x6a, 64, 0x6a, 64, 0x53, //              push 64, 64, ebx
+                    ...call(iat, 'glScissor', [0])] : call(iat, 'glScissor', [0, 0, 64, 64])),
                 ...call(iat, 'glBlendFunc', [GL.SRC_ALPHA, GL.ONE]),
-                ...call(iat, 'glDepthMask', [1]),
+                ...(lights ? [0x89, 0xd8, 0x83, 0xe0, 1, 0x50, //      push ebx & 1
+                    ...call(iat, 'glDepthMask')] : call(iat, 'glDepthMask', [1])),
                 0xff, 0x35, ...u32(at('texture')), //                   push [texture]
                 ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
                 ...Array.from({ length: PARAMETERS }, (_, k)=>extension(
@@ -303,6 +310,9 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                     0x0f, 0x85, ...u32(-(patched.length + 7)), //       jnz
                 ] : patches ? patched : []),
                 ...call(iat, 'glEnable', [GL.TEXTURE_2D]),
+                ...(lights ? [...call(iat, 'glEnable', [GL.SCISSOR_TEST]),
+                    ...call(iat, 'glEnable', [GL.DEPTH_TEST]),
+                    ...call(iat, 'glEnable', [GL.STENCIL_TEST])] : []),
                 ...call(iat, 'glEnableClientState', [GL.VERTEX_ARRAY]),
                 ...call(iat, 'glVertexPointer', [3, GL.FLOAT, 0, at('vertices')]),
                 ...(buffered || stream || makes ? [

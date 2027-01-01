@@ -1,13 +1,20 @@
 # The scheduler and the waits in Rust
 
-Status: plan, no code. 2026-12-31. The numbers are measured on that day (node 24.24, one executor, a
-4-core VM) unless marked as an estimate. It waits for the graphics and the translator, and is
-begun only by one who means to go as far as step 3.
+Status: begun 2027-01-01, nothing of it in the product yet. Done: the run queue and the
+choice of who runs (`kernel/internal/sched-rust/lib.rs`), held to `run-queue.js` and
+`turn-choice.js` by whole schedulers over random programs, in a memory of either width. The order of
+the parts is the owner's: the turn (the queue, the choice, how long, the account after, deadlines,
+the need of executors), then waits and wakes, then the loop that calls cork from wasm
+([wasm-to-wasm.md](wasm-to-wasm.md)). What is measured is how many large functions of JavaScript
+are left on a turn and a sleep, and what their compiled code holds in Safari: 2.1 MB of the
+kernel's 2.8 a generation are `threads.js`. The numbers below are of 2026-12-31 (node 24.24, one
+executor, a 4-core VM) unless marked as an estimate.
 
 ## Why
 
-Not for garbage, and not for a share of the frame: `threads.js` is 1.4 % of the engine's thread in
-Doom 3 on one executor and 0.7 % on two. For two things.
+For the compiled code of its large functions, which Safari past 1.5 GB throws away and makes again
+every half minute, and not for a share of the frame: `threads.js` is 1.4 % of the engine's thread in
+Doom 3 on one executor and 0.7 % on two. And for two things more.
 
 - What a sleep or a wake costs, 17.5 to 19.4 us, has no one large part (shares of a profile): the
   scheduler 4.5, the wait and its event 2, guest memory from the host 2.5, out of the guest and
@@ -55,8 +62,8 @@ of its own, built as the heap and inflate are (`build-rust-bytes.mjs`).
 
 Random programs of threads down both ways: the same threads for the same time, the same rows after
 every step; waits for any and for all, an abandoned mutex, a suspended thread, an APC, a deadline
-inside a slice, starvation, the order of answers; 1, 2 and 4 executors; both widths. Dropped if a
-sleep is not under 13 us: what is left is then the way out of the guest, the translator's.
+inside a slice, starvation, the order of answers; 1, 2 and 4 executors; both widths. It is left
+only where a game is seen to run slower for it.
 
 The risk is a game that hangs, not one that is slow. `threads.js`, `sync.js` and `run-queue.js` are
 6 777 lines with their comments; how many of them decide was not counted.

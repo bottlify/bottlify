@@ -10,7 +10,9 @@ import assert from 'node:assert/strict';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
+import { GL_COMMANDS } from './commands.js';
 import { createGlContext } from './context.js';
+import { copiedDraws } from './copied-elements.fixture.js';
 import { KEPT_SPARE_FRAMES, STILL_FRAMES, createGpuRenderer, describeSnapshot } from './gpu.js';
 import { CANONICAL_STRIDE } from './gpu-layout.js';
 import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
@@ -727,6 +729,38 @@ test('arrays in client memory are copied by the range the indices reach', async(
     assert.deepEqual(r.gpu.of('drawIndexed')[0].args, [3, 1, 0, -5],
         'the base vertex takes the copy\'s origin off every index');
 });
+
+test('a draw by its record gives the device what the same one of the program\'s memory does',
+    async()=>{
+        for (let seed = 1; seed <= 4; seed++)
+        {
+            const [whole, copied] = [rig(), rig()];
+            const draws = copiedDraws(seed, 60);
+            assert.ok(new Set(draws.map(draw=>draw.runs)).size > 1, 'some have several runs');
+            for (const [k, { memory, calls, args, record }] of draws.entries())
+            {
+                for (const r of [whole, copied])
+                {
+                    calls.forEach(call=>r.context[call.name](...call.args));
+                    r.gpu.calls.length = 0;
+                }
+                whole.bytes.set(memory);
+                whole.context.glDrawElements(...args);
+                // The program wrote over all of it before the record is played.
+                copied.bytes.fill(0xa5);
+                GL_COMMANDS.runCommands(copied.context, new Uint8Array(record.buffer), [],
+                    ()=>assert.fail('the record is refused'));
+                await Promise.all([whole.swap(), copied.swap()]);
+                const [expected, given] = [whole, copied].map(r=>r.gpu.calls.filter(call=>
+                    /^(writeBuffer|draw|drawIndexed)$/.test(call.op)).map(call=>[call.op,
+                    call.bytes ?? call.args, call.bufferOffset]));
+                assert.ok(expected.some(([op])=>op === 'drawIndexed'), `${seed}, ${k} is drawn`);
+                assert.deepEqual(given, expected, `seed ${seed}, draw ${k}: ${args}`);
+                assert.equal(copied.context.glGetError(), GL.NO_ERROR);
+            }
+            assert.deepEqual(copied.divergences, []);
+        }
+    });
 
 test('client arrays apart in memory are each bound where their own copy lies', async()=>{
     const r = rig();

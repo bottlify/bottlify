@@ -1915,7 +1915,8 @@ function describe(result, context, calls, symbols){
                 .map(([type, count])=>`${type} ${count}`).join(', ') : 'not measured'}`);
             const read = graphics.readBackFromWorker;
             say(`      read back: ${read ? `${read.shared} bytes in place, ${read.sent} sent, their`
-                + ` place asked for ${read.asked}, given and unused ${read.unused}`
+                + ` place asked for ${read.asked}, given and unused ${read.unused};`
+                + ` locks given at once ${read.given}, touched after all ${read.touched}`
                 : 'not measured'}`);
             const waits = graphics.waitsOnWorker;
             say(`      calls waited on: ${waits ? Object.entries(waits)

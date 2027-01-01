@@ -673,6 +673,7 @@ unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
 }
 
 unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option<usize> {
+    if s[PIPE+2] & 1 != 0 { framebuffer::hold_depth(s, false); }
     s[KEY] = pipeline as u32+1;
     for unit in 0..8 {
         let encoded = (*layout.add(unit) & 0xff) as usize;
@@ -681,7 +682,13 @@ unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option
         if logical >= 16 { return None; }
         let id = if kind == 0 { 0 } else { s[unit_at(logical)+kind-1] as usize };
         if id > texture::CUBE { return None; }
-        let incomplete = kind != 0 && s[PROGRAM_F] != 0 && !encoder::complete(s, id, kind == 2);
+        let fed = kind != 0 && framebuffer::feeds_back(s, id);
+        if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
+        if kind != 0 && *layout.add(unit) >> 8 & texture::DEPTH_KEY != 0 && texture::compared(s, id) {
+            raster::report(s, 1 << 13, 0x884c, 0);
+        }
+        let incomplete = fed
+            || (kind != 0 && s[PROGRAM_F] != 0 && !encoder::complete(s, id, kind == 2));
         s[SAMPLED+unit] = if incomplete { u32::MAX } else { id as u32 };
         s[KEY+1+unit] = if kind == 0 || incomplete { 0 } else {
             sampler::revision(s,unit,logical,id)
@@ -1511,6 +1518,7 @@ mod lists {
             | glEnableVertexAttribArrayARB | glDisableVertexAttribArrayARB
             | glBindBufferARB | glBufferDataARB | glBufferSubDataARB | glBindProgramARB
             | glBindFramebuffer | glBindFramebufferEXT | 1002 | 1005..=1007
+            | glLockArraysEXT | glUnlockArraysEXT
             | 1025 | 1032 | 1036 | 1043) { return false; }
         if matches!(op, glDrawArrays | glDrawElements | glDrawRangeElements
             | glDrawRangeElementsEXT | 1035) { return save_draw(s, op, p, mode); }
@@ -1551,11 +1559,29 @@ mod lists {
 }
 
 unsafe fn apply(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
+    if op == glDrawElementsCopied {
+        // Its indices, as a draw has them in its record, then the runs of memory.
+        let Some(list) = p.get(3).map(|bytes| 4 + *bytes as usize / 4) else { return false; };
+        let Some(&runs) = p.get(list) else { return false; };
+        let data = list + 1 + 2 * runs as usize;
+        if runs > 16 || data > p.len() { return false; }
+        let bytes: u64 = (0..runs as usize).map(|k| (p[list + 2 + 2 * k] as u64 + 3) & !3).sum();
+        if (p.len() - data) as u64 * 4 < bytes { return false; }
+        return carried(s, runs, p[list + 1..].as_ptr(), p[data..].as_ptr(), |s|
+            apply_call(s, glDrawElements, &p[..list], 0));
+    }
     if op != glDrawArrays || p.len() < 5 || p[4] == 0 { return apply_call(s, op, p, mode); }
     if (p.len() - 5) * 4 < p[4] as usize { return false; }
-    s[CARRIED..CARRIED + 3].copy_from_slice(&[p[3], p[4], p[5..].as_ptr() as u32]);
-    let done = apply_call(s, op, p, mode);
-    s[CARRIED + 1] = 0;
+    carried(s, 1, p[3..].as_ptr(), p[5..].as_ptr(), |s| apply_call(s, op, p, mode))
+}
+
+// A draw whose record has the program's arrays as they were at the call: runs of
+// memory, each an address and its bytes, and the bytes one run after another.
+unsafe fn carried(s: &mut State, runs: u32, table: *const u32, data: *const u32,
+    draw: impl FnOnce(&mut State) -> bool) -> bool {
+    s[CARRIED..CARRIED + 3].copy_from_slice(&[runs, table as u32, data as u32]);
+    let done = draw(s);
+    s[CARRIED] = 0;
     done
 }
 
@@ -1893,6 +1919,8 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         }
         glStencilMask | glStencilFunc | glStencilOp | glStencilFuncSeparate
         | glStencilMaskSeparate | glStencilOpSeparate => return raster::stencil(s,op,p),
+        glLockArraysEXT if p.len() >= 2 => vao::lock_arrays(s, p[0] as i32, p[1] as i32, false),
+        glUnlockArraysEXT => vao::lock_arrays(s, 0, 0, true),
         glActiveTexture | glClientActiveTexture | glActiveTextureARB | glClientActiveTextureARB => {
             let client = matches!(op, glClientActiveTexture | glClientActiveTextureARB);
             let unit = a.wrapping_sub(0x84c0);
@@ -2015,6 +2043,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             drain(s);
             emit(11, p.as_ptr(), p.len() as u32, recycle as u32);
             s[BATCH] = 0;
+            encoder::fit_some(s);
             immediate::present(s);
             // Presentation has submitted all reads. Reuse a full page of
             // private indices without discarding the retained prefix. Tiny
@@ -2193,15 +2222,17 @@ pub unsafe extern "C" fn mirror(state: *mut State) {
     s[BOUND+2] = s[FP];
     s[BOUND+3] = s[MATRIX];
     // GL_BOUND counts saved matrices, unlike the one-based GL queries.
+    // The word after the modelview's and the projection's: whether arrays are locked.
+    s[BOUND + 6] = vao::locked(s) as u32;
     for stack in 0..18 {
-        s[BOUND + 4 + stack] = matrix::depth(s, stack) as u32;
+        s[BOUND + 4 + stack + (stack > 1) as usize] = matrix::depth(s, stack) as u32;
     }
     // Dense Rust texture slots -> seam/block.js GL_TEXTURE_SLOTS.
     // The block reserves slots 4 and 6 for rectangle and 1D array.
     const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10];
     for unit in 0..16 {
         for (slot, &word) in SLOTS.iter().enumerate() {
-            s[BOUND + 22 + 16 * unit + word] = texture::bound_name(s, unit, slot);
+            s[BOUND + 23 + 16 * unit + word] = texture::bound_name(s, unit, slot);
         }
     }
 }

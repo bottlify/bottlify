@@ -39,7 +39,7 @@ nameSlots();
 
 /** The calls whose routines keep words of the block. */
 const KEPT = new Set(Object.entries(GL_COMMANDS.COMMANDS)
-    .filter(([, entry])=>entry.mirror || entry.proof?.stack).map(([name])=>name));
+    .filter(([, { mirror, proof }])=>mirror || proof?.stack || proof?.lock).map(([name])=>name));
 
 /** @param {Record<string, number>} counts @param {string} name */
 const count = (counts, name)=>{

@@ -5,6 +5,7 @@
  */
 
 import { utf8 } from '../../../system/text.js';
+import { ownedBuffer } from '../../../system/buffers.js';
 import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
@@ -60,13 +61,9 @@ export const spentLine = ()=>[
         .map(([why, count])=>`${why} ${count}`).join(', ') || 'none'}`,
     ...[...HELD].map(held=>held())].join('; ');
 
+const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
 /** What each of the two gathered writes holds at most. */
 const LANE = 1 << 18;
-
-/** @param {any} device @param {any} wasm @param {number} width @param {number} height */
-export async function createProbe(device, wasm, width, height){
-    return createProbeSync(device, await WebAssembly.compile(wasm), width, height);
-}
 
 /**
  * @param {any} device @param {WebAssembly.Module} compiledModule @param {number} width
@@ -205,7 +202,8 @@ export function createProbeSync(device, compiledModule, width, height,
     // offsets until submission. A new write to a consumed vertex/index
     // buffer must stay behind every draw that uses the previous contents.
     /** @type {any} */
-    const packed = options.batchSubmits ? new Uint8Array(input.byteLength * 2) : null;
+    const packed = options.batchSubmits ? new Uint8Array(ownedBuffer(UPLOADS,
+        input.byteLength * 2)) : null;
     /** @type {any} */
     const packedWords = packed && new Uint32Array(packed.buffer);
     /**
@@ -2207,10 +2205,6 @@ export function createProbeSync(device, compiledModule, width, height,
         createPixelShader(id, tokens){
             create(pixel, id, tokens, 0);
         },
-        /** @param {number} id @param {any} code @param {any} viewportRegister */
-        registerVertexShader(id, code, viewportRegister){
-            register(vertex, id, code, viewportRegister);
-        },
         /** @param {number} id @param {string} code @param {number} floatRegisters */
         registerPixelShader(id, code, floatRegisters){
             register(pixel, id, code, floatRegisters);
@@ -2405,8 +2399,10 @@ export function createProbeSync(device, compiledModule, width, height,
          *
          * @param {number} id @param {any} backend @param {number} w @param {number} h
          * @param {any} lockedTarget
+         * @param {(pixels: Uint8Array) => void} [consume]  given them where the card left them, to
+         *     read and write over till it returns; without it the answer has a copy
          */
-        readTarget(id, backend, w, h, lockedTarget){
+        readTarget(id, backend, w, h, lockedTarget, consume){
             settleOwed();
             const began = performance.now();
             // What was drawn goes in the submit of the copy out: the program waits for both.
@@ -2420,7 +2416,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const gpu = t.gpu;
             const mipLevel = t.level ?? 0;
             const read = frame.snapshot({ texture: gpu, mipLevel, layer: t.face ?? 0,
-                format: gpu.format, width: w, height: h });
+                format: gpu.format, width: w, height: h }, consume);
             frame.end();
             settled();
             const on = gpu === texture ? BACK : TARGETS;
@@ -2430,8 +2426,9 @@ export function createProbeSync(device, compiledModule, width, height,
             });
         },
         owed,
-        // Snapshot bytes are compact. Rust selects the native fast path or
-        // converts complete rows in the bounded texture scratch.
+        // Snapshot bytes are compact. They go as they are where the program's format is theirs;
+        // else Rust converts them by whole rows, laid over what was read of them, as the place
+        // the program's thread gave is for one write of all (`pixelsWritten`).
         writeTarget(/** @type {Uint8Array} */ pixels, /** @type {any} */ guest,
             /** @type {number} */ address, /** @type {any} */ { Format, Width, Height })
         {
@@ -2445,14 +2442,15 @@ export function createProbeSync(device, compiledModule, width, height,
             const room = core.texel_capacity();
             const step = Math.floor(room / stride);
             const storage = new Uint8Array(core.memory.buffer, core.texels(), room);
+            const laid = pitch <= stride ? pixels : new Uint8Array(pitch * Height);
             for (let y = 0; y < Height; y += step)
             {
                 const rows = Math.min(step, Height - y);
                 storage.set(pixels.subarray(y * stride, (y + rows) * stride));
                 const at = checked(core.target_pixels(Format, Width, rows, stride * rows));
-                guest.setBytes(address + y * pitch,
-                    new Uint8Array(core.memory.buffer, at, rows * pitch));
+                laid.set(new Uint8Array(core.memory.buffer, at, rows * pitch), y * pitch);
             }
+            guest.setBytes(address, laid.subarray(0, pitch * Height));
         },
         /**
          * @param {any} image @param {any} guest @param {number} address @param {number} wide

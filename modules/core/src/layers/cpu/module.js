@@ -2570,6 +2570,11 @@ export function createCpuModule(){
                  */
                 pageAccess: (address, length, open)=>
                     state.host?.pageAccess?.(address, length, open) ?? false,
+                /** Follows the calling thread from this host call on (the host's `watchThread`).
+                 * @param {any} thread @returns {boolean} */
+                watchThread: thread=>state.host?.watchThread?.(thread) === true,
+                /** @param {any} thread */
+                unwatchThread: thread=>state.host?.unwatchThread?.(thread),
                 /**
                  * The program closed pages of its own to a read, meaning to be told of one:
                  * where translated reads test no page (`flatSpace`), they do from now on.

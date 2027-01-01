@@ -6,8 +6,8 @@
 
 /**
  * Which renderer the graphics worker loads (`graphics.rust`): the Rust in place of the JavaScript
- * and never beside it, nothing of it where it is not asked for, and the JavaScript where it does
- * not load.
+ * and never beside it, for Direct3D 7 to 9 unless a run says no, for OpenGL where it is asked for,
+ * and the JavaScript where it does not load.
  */
 
 import { test } from 'node:test';
@@ -23,7 +23,7 @@ import { linkedGraphics } from './worker.fixture.js';
 /**
  * A graphics worker opened with `rust`, asked to bring `api` for a process of `pointerSize`.
  *
- * @param {boolean | 'opengl' | 'direct3d9' | undefined} rust @param {string} api
+ * @param {import('./apis.js').RustAsked | undefined} rust @param {string} api
  * @param {{ pointerSize?: number, fails?: boolean }} [how]
  */
 async function brought(rust, api, { pointerSize = 4, fails = false } = {}){
@@ -47,7 +47,7 @@ async function brought(rust, api, { pointerSize = 4, fails = false } = {}){
             requestDevice: async()=>gpu.device }) },
     });
     await linking.shows.call('graphics', 'open', [{ frames: 'count' }]);
-    if (rust)
+    if (rust !== undefined)
     {
         await linking.shows.call('graphics', 'rust', [rust]);
     }
@@ -59,7 +59,20 @@ async function brought(rust, api, { pointerSize = 4, fails = false } = {}){
     return { loaded, said };
 }
 
-test('nothing of the Rust is loaded unless it is asked for, of an API that has it', async()=>{
+test('a run that says nothing draws Direct3D 7 to 9 in Rust, and nothing else', async()=>{
+    for (const rust of /** @type {const} */ ([undefined, 'direct3d']))
+    {
+        for (const api of ['d3d7', 'd3d8', 'd3d9'])
+        {
+            assert.deepEqual(await brought(rust, api), { loaded: [api], said: [] });
+            assert.deepEqual(await brought(rust, api, { pointerSize: 8 }),
+                { loaded: [], said: [] });
+        }
+        assert.deepEqual(await brought(rust, 'opengl'), { loaded: [], said: [] });
+    }
+});
+
+test('one that says no, or names another, has none of it', async()=>{
     assert.deepEqual(await brought(undefined, 'opengl'), { loaded: [], said: [] });
     assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
     assert.deepEqual(await brought('direct3d9', 'opengl'), { loaded: [], said: [] });

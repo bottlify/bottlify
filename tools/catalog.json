@@ -1572,7 +1572,7 @@
    "kind": "gate",
    "browser": true,
    "question": "Does a guest program's draw reach the screen, four pixels exact?",
-   "command": "node tools/gates/triangle.mjs [--glsl]",
+   "command": "node tools/gates/triangle.mjs [--glsl] [--graphics-worker] [--rust]",
    "tests": []
   },
   {
@@ -1817,6 +1817,20 @@
    "question": "No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one",
    "command": "node tools/checks/check-cache-fallbacks.mjs",
    "tests": []
+  },
+  {
+   "path": "tools/checks/check-core-glue.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "The JavaScript about a drawing core in Rust only shrinks: what it decides at each draw is the core's to decide",
+   "command": "node tools/checks/check-core-glue.mjs",
+   "tests": [
+    "tools/checks/check-core-glue.test.js"
+   ],
+   "parts": [
+    "tools/checks/core-glue-baseline.json"
+   ]
   },
   {
    "path": "tools/checks/check-thread-loads.mjs",

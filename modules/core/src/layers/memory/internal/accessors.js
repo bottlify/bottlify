@@ -190,7 +190,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
                 return span;
             }
         }
-        const region = regions.assert(address, length, 'read');
+        const region = regions.kept(address, length, 'read');
         const span = { from: region.base, to: region.base + region.size, version };
         if (readable.length < 4)
         {

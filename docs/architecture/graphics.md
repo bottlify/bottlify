@@ -36,7 +36,7 @@ flowchart TB
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
-  for OpenGL and Direct3D 7 to 9 one in Rust in its place where `graphics.rust` asks for it) and
+  for Direct3D 7 to 9 one in Rust in its place, and for OpenGL where `graphics.rust` asks for it) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
   made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
@@ -164,7 +164,9 @@ flowchart TB
   outside one (pixels read back) is written in place by the root's `writeBack`. A call that
   waits for a surface's pixels gives their place with it, its pages held till the answer
   (`remote/read-back.js` `offer`), so that the program is woken once; a place that could not be
-  given, or that the program wrote to meanwhile, is asked for when the bytes are there. A root made
+  given, or that the program wrote to meanwhile, is asked for when the bytes are there. A program
+  that locks a target every frame is given the lock before its pixels, which are asked for at the
+  first touch of them (`remote/given-locks.js`, decision A375). A root made
   without the run's memory to read from - no shared RAM, no frame table, no `holdPages` - is
   refused, said, on both sides: a recording needs a transport that lends, and the worker a
   lending. On the program's side the recorded device reads and writes the program's memory
@@ -463,7 +465,8 @@ flowchart TB
   after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
-  written it again. `glDrawArrays` copies such arrays into its record (`seam/gl-inguest.js`):
+  written it again. `glDrawArrays`, and `glDrawElements` with its
+  indices, copies such arrays into its record (`seam/gl-inguest.js`):
   the run of memory that holds them all, up to a page; more is the host's. The indices, up to 72 KiB, are copied when no element buffer is bound. The
   routines that bind buffers, set pointers and enable arrays keep what the draw's routine
   checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its

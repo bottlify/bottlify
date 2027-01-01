@@ -34,6 +34,8 @@ export const PLAYED_APIS = Object.freeze({
     opengl: ()=>import('./plays-opengl.js'),
 });
 
+/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'opengl'} RustAsked  `graphics.rust` */
+
 /**
  * The same in Rust, for the APIs that have it: loaded in place of the part above, never beside it,
  * where the run asks for it (`graphics.rust`, `drawnInRust`).
@@ -50,11 +52,12 @@ export const RUST_APIS = Object.freeze({
 /**
  * Whether a process draws an API in Rust. The modules address 32 bits: OpenGL's takes a 64-bit
  * process's pointer in two parts (`opengl-core/live/far.mjs`), Direct3D 9's takes none yet, and
- * such a process draws it in JavaScript.
+ * such a process draws it in JavaScript. A run that says nothing draws Direct3D 7 to 9 in Rust.
  *
- * @param {boolean | 'opengl' | 'direct3d9' | undefined} asked  `graphics.rust`
+ * @param {RustAsked | undefined} asked  `graphics.rust`
  * @param {string} api @param {number} pointerSize
  */
-export const drawnInRust = (asked, api, pointerSize)=>(pointerSize === 4 || api === 'opengl')
-    && Object.hasOwn(RUST_APIS, api)
-    && (asked === true || asked === (api === 'd3d9' ? 'direct3d9' : api));
+export const drawnInRust = (asked = 'direct3d', api, pointerSize)=>
+    (pointerSize === 4 || api === 'opengl') && Object.hasOwn(RUST_APIS, api)
+    && (asked === true || (asked === 'direct3d' ? api !== 'opengl'
+        : asked === (api === 'd3d9' ? 'direct3d9' : api)));

@@ -247,9 +247,11 @@ test('callees formed in, to any depth, run as the interpreter runs them', async(
         'cold paths followed': { formDepth: 1, hotThreshold: 2, coldReach: 0 },
         // Calls through a register sampled and their callees formed in behind a
         // compare (`callTargets`), a site due at its first sample.
-        'predicted calls': { formDepth: 1, hotThreshold: 2, callTargets: true, reformWait: 0, predictAfter: 1 },
+        'predicted calls': { formDepth: 1, hotThreshold: 2, callTargets: true, reformWait: 0,
+            predictAfter: 1 },
         // And with regions their own functions fill, the callees in the room past the caps.
-        'predicted, full': { formDepth: 1, hotThreshold: 2, callTargets: true, reformWait: 0, predictAfter: 1,
+        'predicted, full': { formDepth: 1, hotThreshold: 2, callTargets: true, reformWait: 0,
+            predictAfter: 1,
             maxRegionBlocks: 4 },
     };
     let translated = 0;

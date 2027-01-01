@@ -397,8 +397,9 @@
  * @property {import('./layers/graphics/webgpu/features.js').GpuFacts} [gpu]  Of the GPU that
  *     draws, what programs are told: the run's own to fill, from who draws.
  * @property {{ presenter?: any, compressedTextures?: boolean, maxFrameLatency?: number,
- *     rust?: boolean | 'opengl' | 'direct3d9',
+ *     rust?: import('./layers/graphics/remote/apis.js').RustAsked,
  *     videoMemory?: number, guestCode?: boolean, guestTraps?: string[], worker?: any,
+ *     givenLocks?: boolean,
  *     lockTouches?: boolean,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,
  *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> },

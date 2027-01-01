@@ -158,14 +158,14 @@ fn point(p: u32) -> Option<usize> {
         _ => None,
     }
 }
-fn kind(format: u32) -> u32 {
+pub(super) fn kind(format: u32) -> u32 {
     match format {
         0x1908 | 0x1907 | 0x8058 | 0x8051 | 0x8056 | 0x8057 | 0x8d62 | 0x8059 | 0x805b | 0x8054 => {
             1
         }
-        0x1902 | 0x81a5..=0x81a7 => 2,
+        0x1902 | 0x81a5..=0x81a7 | 0x8cac => 2,
         0x8d46..=0x8d49 => 4,
-        0x84f9 | 0x88f0 => 6,
+        0x84f9 | 0x88f0 | 0x8cad => 6,
         _ => 0,
     }
 }
@@ -671,6 +671,9 @@ pub unsafe fn ready(s: &mut State) -> bool {
     s[H] = h;
     s[BITS] = bits;
     s[DIRTY] = 0;
+    s[ATTACHED..ATTACHED + 4].copy_from_slice(&colors);
+    s[ATTACHED + 4] = z;
+    s[READS] = 0;
     emit(
         51,
         [colors[0], z, w, h, colors[1], colors[2], colors[3]].as_ptr(),
@@ -1367,9 +1370,42 @@ pub unsafe extern "C" fn mipmap(s: &mut State, n: u32, named: bool) -> bool {
 pub const OUTPUTS: usize = SKIPPED + 1;
 pub(super) const ONLY: usize = OUTPUTS + 1;
 const _: () = assert!(ONLY < HIGH_UNITS);
+// What the pass draws into: four colours, and the depth and stencil.
+const ATTACHED: usize = raster::BOXES + raster::EXTRA_WORDS;
+/// Whether the pass holds its depth to be read alone, as a draw samples it.
+const READS: usize = ATTACHED + 5;
+const _: () = assert!(READS < HIGH_UNITS);
+
+// A texture a draw samples that its pass draws into: GL has it undefined, and
+// WebGPU refuses the pass. None of it is read, but the depth of a draw that
+// writes none: that pass holds it read-only. Whether nothing is to be read.
+pub(super) unsafe fn feeds_back(s: &mut State, id: usize) -> bool {
+    if !drawn_into(s, id) { return false; }
+    if own(s[ATTACHED + 4], id) && s[PIPE + 2] & 1 == 0 {
+        hold_depth(s, true);
+        return false;
+    }
+    true
+}
+fn own(a: u32, id: usize) -> bool {
+    a & (RENDER | ARRAY) == 0 && (a & 0xffff) as usize == id
+}
+pub(super) fn drawn_into(s: &State, id: usize) -> bool {
+    offscreen(s) && id != 0 && (0..5).any(|k| own(s[ATTACHED + k], id))
+}
+
+// Draws queued are of the pass as it was.
+pub(super) unsafe fn hold_depth(s: &mut State, read: bool) {
+    if s[READS] == read as u32 { return; }
+    drain(s);
+    s[READS] = read as u32;
+    emit(63, core::ptr::null(), read as u32, 0);
+}
+
 // For indexed or layered clears, address each selected view explicitly.
 // Depth and stencil are shared and must be cleared at most once.
 pub unsafe fn clear(s: &mut State, p: &[u32], mode: u32) {
+    hold_depth(s, false);
     if !offscreen(s) {
         if s[ONLY] <= 1 {
             emit(1, p.as_ptr(), 1, mode);
