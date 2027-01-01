@@ -9,6 +9,9 @@
  * after the one it became hot in, or so often in that one that it is a loop at work. A loader's
  * short loops, a table filled or a name compared, are over by the time a translator could answer,
  * and what was made of them was never entered: a tenth of the code Doom 3's load had translated.
+ *
+ * The interpreter has the same in Rust (`hot_starts.rs`), which decides where it runs; this is its
+ * reference, and decides for the interpreter in JavaScript.
  */
 
 /** A start hot so many times in one slice does not wait for the next. */
@@ -26,6 +29,10 @@ const PLACES = 4096;
  * one after it: of a loop's starts the first hot is where a region holds all of it, and a slice
  * begins in the middle of a turn. */
 const AHEAD = 16, LEAD = 2;
+/** The hundredths of the room that are to be free for code to be made as if it had no bound. */
+const ENOUGH = 16;
+/** The most `wanted` is, which a byte still counts. */
+const WANTED_MOST = 240;
 
 /**
  * @param {Uint8Array} counts  the interpreter's, by start @param {number} threshold  the count it
@@ -43,6 +50,7 @@ export function createHotStarts(counts, threshold){
     let slice = 1;
     /** What became hot in an earlier slice than this waits no more. */
     let since = 0;
+    let wanted = 1;
     return {
         /** Whether a start told hot is a candidate now; else it is counted again from the start.
          * @param {number} address */
@@ -53,7 +61,7 @@ export function createHotStarts(counts, threshold){
             }
             const at = Math.imul(address, 0x9e3779b1) >>> 20;
             const waits = times[at] > 0 && starts[at] === address >>> 0 && slices[at] >= since;
-            if (waits && (slices[at] < slice || times[at] >= AT_WORK - 1))
+            if (waits && times[at] >= wanted && (slices[at] < slice || times[at] >= AT_WORK - 1))
             {
                 times[at] = PASSED;
                 return true;
@@ -63,7 +71,7 @@ export function createHotStarts(counts, threshold){
                 fresh[taken++] = at;
             }
             starts[at] = address;
-            slices[at] = slice;
+            slices[at] = waits ? slices[at] : slice;
             times[at] = waits ? times[at] + 1 : 1;
             counts[(address >>> 2) & mask] = MET;
             return false;
@@ -85,6 +93,24 @@ export function createHotStarts(counts, threshold){
             }
             taken = 0;
             slice++;
+        },
+        /** How many starts would be candidates now were they not to be hotter for want of room.
+         */
+        // cold: for a report
+        heldBack: ()=>times.reduce((sum, often, at)=>sum
+            + Number(often > 1 && often !== PASSED && slices[at] >= since
+                && slices[at] < slice), 0),
+        /**
+         * How many times as hot as usual code is to be before it is translated, by how much of the
+         * engine's room for it is used, both in KiB (0: no bound): 1 while `ENOUGH` of it is
+         * free, 4 at half of that, 29 at three hundredths.
+         * @param {number} used @param {number} room
+         */
+        room(used, room){
+            const enough = room * ENOUGH, free = 100 * (room - used);
+            wanted = room === 0 || free >= enough ? 1 : free <= 0 ? WANTED_MOST
+                : Math.min(WANTED_MOST, Math.ceil(enough * enough / (free * free)));
+            return wanted;
         },
         /** The counts were halved: what became hot before is told of as anew. */
         forget(){

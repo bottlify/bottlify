@@ -300,9 +300,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [trapPort]         The I/O port that is the host's call channel: a
  *     write of eax to it by translated code calls the host's `trap` import, which runs
  *     the handler. Without it, the instruction is left to the interpreter.
- * @property {'frame' | 'slice'} [feed]  When the sampler's hot buckets become candidates:
- *     once a frame (the default, paced by presentation) or after every slice, for a run
- *     that has no frames -- a test in a process without a presenter.
+ * @property {'frame' | 'slice'} [feed]  When candidates are formed: once a frame (the
+ *     default, paced by presentation) or after every slice, for a run that has no frames - a
+ *     test in a process without a presenter.
  * @property {boolean | 'here'} [worker]  Emit and encode off the engine thread, in a translation
  *     worker. Default: on wherever a `Worker` exists (a page); a process without one uses
  *     `worker_threads` only when `workerUrl` is named. `false` emits inline; 'here' has the
@@ -420,8 +420,8 @@ export function engineContractProblem(engineModule, url){
  *     a far error path is formed in as a leaf. 0 follows every branch. Default 4096.
  * @property {boolean} [callTargets]  Indirect calls sampled and their few small callees formed
  *     in. Default true.
- * @property {number} [reformWait]  Translated instructions from a region's first forming again
- *     for its calls to the next, each time four times as many. Default 2^16.
+ * @property {number} [reformWait]  Translated instructions from a region's publication to its
+ *     one forming again for its calls (0: as often as they come due). Default 2^24.
  * @property {number} [predictAfter]  Samples of one call before its callees are looked at.
  *     Default 48.
  * @property {number} [callWindow]  The window a call's samples are counted in. Default 1024.
@@ -457,6 +457,9 @@ export function engineContractProblem(engineModule, url){
  *     when asked for (0: no ceiling). Default 256 MiB; the cpu layer gives each executor's
  *     runtime its part of what the translation zone (`TRANSLATION_ZONE_BYTES`) leaves after
  *     the engine's tables (`cacheShare`). Its diagnostics say what it holds (`heldBytes`).
+ * @property {number} [codeRoom]  The wasm bytes the engine has room to compile, of the whole run:
+ *     code is to be the hotter before it is translated the less is left. Default none, 75 MiB in
+ *     JavaScriptCore.
  * @property {number} [coldMs]  Milliseconds of the runtime's own work (its translated
  *     instructions, a million a millisecond) with none of a module's functions entered, by
  *     the host's loop or a tail call from another module, before it is let go and brought
@@ -466,6 +469,8 @@ export function engineContractProblem(engineModule, url){
  *     give(bytes: number): void } | null} [charge]
  *     Where the host bounds what its runtimes hold together (the tab's memory): each
  *     module held is taken by its wasm bytes and given back as it is let go.
+ * @property {import('./internal/compiled-bytes.js').CompiledBytes | null} [codeCount]  What the
+ *     run's runtimes had compiled together, for `codeRoom`.
  * @property {{ take(bytes: number): boolean, give(bytes: number): void } | null} [sharedCharge]
  *     What the modules kept for the runtimes sharing a store are taken from: paid there
  *     once, and by no runtime running them.
@@ -544,6 +549,11 @@ export function engineContractProblem(engineModule, url){
  * @property {(range?: number) => RegionTurns | null} [turnsOf]  turns of translated regions
  *     (`wasmRuntime`), null where the module has none; `range`: where the process's range lies, if
  *     regions carry it
+ * @property {{ still: (address: number) => boolean, entered: (address: number) => void,
+ *     next: () => void, forget: () => void, heldBack: () => number,
+ *     room: (used: number, room: number) => number }} hotStarts
+ *     Which of the starts it counted are to be translated (`hot_starts.rs`; the reference and what
+ *     each does, `hot-starts.js`).
  * @property {Uint8Array} hotCounts     the counts, a slot per `(address >>> 2) & (HOT_SLOTS - 1)`
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
@@ -966,8 +976,7 @@ export function engineContractProblem(engineModule, url){
  *     entry is in, for a reader: what the runtime keeps of it while it runs.
  * @property {(entry: number, budget: number) => ExitRecord} run
  * @property {(eip: number, x87Top?: number, hotness?: number) => void} noteHot
- *     A candidate from the layer's
- *     sampler, with the x87 top a region there is compiled for.
+ *     A start the interpreter counted hot, with the x87 top a region there is compiled for.
  * @property {(eip: number, x87Top: number) => number} translateAt  The entry there, its code
  *     translated in the call where it has none (`translateFirst`); -1 where there is to be none.
  * @property {(eip: number, count: number, why?: string) => void} refusedFirst  Instructions
@@ -1061,6 +1070,7 @@ export function engineContractProblem(engineModule, url){
  * @property {(at: number, end: number, interpreted: number, ran: number, eip: number) => void}
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
+ * @property {() => number} [codeRoom]  The wasm bytes the engine has room to compile.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
  * @property {(ms: number, ran: number, interpreted: number, crossings: number, hostMs: number,

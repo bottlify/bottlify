@@ -347,10 +347,7 @@ function buildComputeExe(count = 2_000_000){
 
 test('a cold loop becomes a region on its second visit',
     async()=>{
-        // Eight iterations are more than the configured threshold of two and far
-        // fewer than the sampler's old two thousand: before the translation
-        // policy was lowered for cork this loop stayed interpreted and formed
-        // no region at all.
+        // Eight iterations are more than the configured threshold of two.
         const exe = buildComputeExe(8);
         const cork = await run(exe);
         assert.ok(cork.cork.regions >= 1,

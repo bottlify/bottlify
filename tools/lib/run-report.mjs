@@ -436,6 +436,28 @@ export function describeModuleFlow(cork){
 }
 
 /**
+ * What the engine was given to compile against the room it has for it, and what of it turns over:
+ * code held back for want of room (`codeRoom`) is told from a program that needs none.
+ * @param {any} cork
+ */
+export function describeCodeRoom(cork){
+    const code = cork?.codeRoom, lives = cork?.moduleLives;
+    if (code?.used === undefined || typeof lives !== 'object')
+    {
+        return 'room for code: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    const room = Number.isFinite(code.room ?? Infinity) ? `of ${mb(code.room)}` : 'with no bound';
+    const gone = Object.entries(cork.regionsGone ?? {}).sort(([, a], [, b])=>Number(b) - Number(a))
+        .map(([why, n])=>`${why} ${n}`).join(', ');
+    return `room for code: the run has ${mb(code.used)} of wasm compiled and not collected,`
+        + ` ${room}, so a start is to be ${code.wanted} times as hot,`
+        + ` for which ${code.heldBack} wait;`
+        + ` this executor made ${mb(lives.bytes)} in ${lives.compiled} modules`
+        + ` and holds ${mb(cork.heldBytes ?? 0)}; its regions left: ${gone || 'none'}`;
+}
+
+/**
  * The regions a program was in most, how fast each went and when its module was made (cork's
  * `regionPace`): one several times slower than all of them is code the engine has not compiled.
  * @param {any} cork @returns {string[]}

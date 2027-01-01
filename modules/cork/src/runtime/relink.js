@@ -518,7 +518,7 @@ export function createRelink(state){
     /** Whether a region waits to be formed again with its calls' callees, and need not wait
      * longer. */
     const reformDue = ()=>callSamples.due > 0
-        || reformsWanted.size > 0 && rt.corkRetired >= reformsRipe;
+        || reformsWanted.size > 0 && rt.corkRetired >= reformsRipe && rt.mayRemake();
 
     /**
      * Where another executor's relink is in the store, what it covers here moves to it now,
@@ -1338,15 +1338,19 @@ export function createRelink(state){
      */
     /** @type {Map<RegionRecord, Wanted>} */
     const reformsWanted = new Map();
-    /** When the first of them may be formed (`reformAfter`), by what was retired. */
+    /** When the first of them may be formed (`reformWait`), by what was retired. */
     let reformsRipe = 0;
     /** Whether a region is formed again for what it wants: never for a call to be quiet alone,
      * unless it is small - every other forming again of Doom 3's was for no more than that.
      * @param {RegionRecord} record */
     const gainsBy = record=>settings.reformWait === 0 || (record.blocks ?? 0) <= QUIET_BLOCKS
         || (reformsWanted.get(record)?.added.size ?? 0) > 0;
-    /** @param {RegionRecord} record */
-    const ripeAt = record=>(gainsBy(record) ? record.reformAfter ?? 0 : Infinity);
+    /** Once, when its calls have shown where they go: they come due one by one for as long as the
+     * program runs, and a region with many was made eight times over.
+     * @param {RegionRecord} record */
+    const ripeAt = record=>(settings.reformWait === 0 ? 0
+        : gainsBy(record) && record.reformed !== true ? record.madeAt + settings.reformWait
+            : Infinity);
     /** @param {RegionRecord} record */
     const ripe = record=>rt.corkRetired >= ripeAt(record);
     /** Those to form again now, as `findRipe` left them. @type {RegionRecord[]} */
@@ -1508,7 +1512,8 @@ export function createRelink(state){
         {
             return;
         }
-        if ((record.reforms?.get(site) ?? 0) >= REFORMS)
+        if ((record.reforms?.get(site) ?? 0) >= REFORMS
+            || record.reformed === true && settings.reformWait > 0)
         {
             counts.predictReformsOut++;
             due.out = true;
@@ -1681,7 +1686,7 @@ export function createRelink(state){
     };
 
     /** Whether a running region waits to be formed again in another way (`againStep`). */
-    const againDue = ()=>copiesWanted.size > 0 || rt.flatWanted.size > 0;
+    const againDue = ()=>(copiesWanted.size > 0 || rt.flatWanted.size > 0) && rt.mayRemake();
     /**
      * The regions whose closed blocks translated code keeps leaving for (`missAt`),
      * formed again with copies of the blocks inside their loops (`emitRegion`), and those by
