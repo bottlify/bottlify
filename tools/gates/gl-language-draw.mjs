@@ -771,7 +771,7 @@ function arraysDrawn({ gl, texels, listed }, program, { what, divided = 0, resta
 function capturedDrawn({ gl, texels }, { captured }){
     const { mode, count, stride, apart, indexed, times = 1, room, last } = captured;
     const TARGET = GL.TRANSFORM_FEEDBACK_BUFFER;
-    const first = [...gl.glGenBuffersARB(3 + !!apart)];
+    const first = [...gl.glGenBuffersARB(apart ? 4 : 3)];
     /** @param {number} target @param {number} buffer @param {any} values */
     const given = (target, buffer, values)=>{
         gl.glBindBufferARB(target, buffer);
