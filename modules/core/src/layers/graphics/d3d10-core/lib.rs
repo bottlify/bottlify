@@ -14,6 +14,7 @@ mod doubles;
 mod dxbc;
 mod fetch;
 mod instructions;
+#[path = "../shader-core/ir.rs"]
 mod ir;
 mod library;
 mod link;
@@ -24,6 +25,7 @@ mod shader;
 mod sm4;
 mod stages;
 mod translate;
+#[path = "../shader-core/wgsl.rs"]
 mod wgsl;
 mod wire;
 

@@ -20,8 +20,8 @@ node --import ../cork/src/testing/workspace.preload.js --test "src/layers/graphi
 | `sm4.rs` | the stream decoded: instructions, operands |
 | `translate.rs` | the flow, the subroutines and the classes' functions; how an operand is read and written |
 | `instructions.rs`, `sampling.rs`, `memory.rs`, `doubles.rs` | each instruction into the body |
-| `ir.rs` | a body as tables of expressions and statements: nothing in it of DXBC or of WGSL |
-| `wgsl.rs` | a body written as WGSL. Another language is another file like it |
+| `../shader-core/ir.rs` | a body as tables of expressions and statements: nothing in it of DXBC or of WGSL |
+| `../shader-core/wgsl.rs` | a body written as WGSL. Another language is another file like it |
 | `shader.rs` | what a shader says beside its body: what it binds, its registers, what it asks of a link |
 | `declare.rs`, `library.rs`, `helpers/` | the bindings and the functions written out beside a body |
 | `link.rs` | a vertex and a pixel stage, the interface between them numbered once |

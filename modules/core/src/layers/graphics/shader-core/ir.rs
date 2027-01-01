@@ -179,7 +179,7 @@ pub enum Func {
     WorkgroupBarrier,
     EmitVertex,
     CutStrip,
-    // Written out by the module that needs them (`library.rs`).
+    // Written out by the module that needs them (Direct3D's: `d3d10-core/library.rs`).
     MultiplyHigh,
     MultiplyHighSigned,
     CubeFaceSlope,
