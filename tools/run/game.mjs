@@ -1909,6 +1909,7 @@ function describe(result, context, calls, symbols){
                 + ` for ${unlent ?? 'not measured'} bytes that could not be lent,`
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
             say(`      fenced for: ${graphics.fencedForWorker ?? 'not measured'}`);
+            say(`      the ring's walk: ${graphics.ringWalk ?? 'not measured'}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
                 + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms, the longest`

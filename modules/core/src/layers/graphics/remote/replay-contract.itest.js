@@ -63,7 +63,7 @@ import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-import { ROOM, walkRooms } from './ring-walk.js';
+import { ROOM, ringWalks } from './ring-walk.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
@@ -310,7 +310,7 @@ async function rig(version, way, caps = {}){
         free: memory.free,
     };
     /** Where the walk in Rust works: told of each room, `walks` false for a ring played whole. */
-    const rooms = walks && memory.over ? walkRooms(memory.over.run) : null;
+    const rooms = walks && memory.over ? ringWalks(memory.over.run).root() : null;
     /** @type {Int32Array[]} */
     const walked = [];
     const walkRoom = rooms ? (/** @type {number} */ words)=>{

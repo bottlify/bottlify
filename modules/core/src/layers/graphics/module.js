@@ -2154,6 +2154,8 @@ export function createGraphicsModule(){
                     worker,
                     // Kept flat, where a report drops the structure above.
                     workerAnswers: worker ? worker.answers : null,
+                    // How much of Direct3D 8's and 9's rings the engine's device was spared.
+                    ringWalk: worker ? worker.ringWalk : 'none: no graphics worker',
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.
                     blockCompression: worker

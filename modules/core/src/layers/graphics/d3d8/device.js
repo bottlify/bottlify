@@ -4000,7 +4000,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         owed = createOwedStates(D3D8_COMMANDS, ringDevice, {
             SetVertexShaderConstant: [vertexConstants.floats.length / 4, 4],
             SetPixelShaderConstant: [pixelConstants.floats.length / 4, 4],
-        }, refusedCommand, [], { room: services.walkRoom, known(of){
+        }, refusedCommand, [], { room: services.walkRoom, known(of, asks){
             if (!stream(0).buffer)
             {
                 return false;
@@ -4009,7 +4009,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 streamRecords[k].buffer && of.reads(streamRecords[k].index);
             }
-            return tellKnown(services.sentFrom, streamRecords, indices, renderStates, of);
+            return tellKnown(asks ? services.sentFrom : undefined, streamRecords, indices,
+                renderStates, of);
         },
         moves: ()=>bindingMoves });
     }

@@ -98,11 +98,6 @@ const LAST = { drew: false, indexed: false, vertex: 0, index: 0 };
  * have another's address, or one the program writes only under a lock was locked. */
 export const TURNED = { times: 0 };
 
-/** The last draw is not looked at: what is told of the next is that one's own. */
-export const passLast = ()=>{
-    LAST.drew = false;
-};
-
 /** @typedef {{ low: number, high: number }} Sent  bytes of a buffer, none of which waits */
 /**
  * @typedef {{ reads: (index: number) => void,

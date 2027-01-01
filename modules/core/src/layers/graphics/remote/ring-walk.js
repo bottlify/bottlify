@@ -17,7 +17,9 @@ export const ROOM = Object.freeze({ FIT: 0, TAKEN: 1, PASSED: 2, OWING: 3, MARKS
     SLOTS: 6, TURN: 7, MASK: 8, RUN: 9, KEPT: 10, OBJECTS: 11, BOUND: 12, TABLE: 13, PLACES: 14,
     BOUND_MORE: 15,
     /** The draws that were made, by why (`walk-rust/lib.rs`). */
-    CHANGED: 16, READ: 17, UNKNOWN: 18, WAITING: 19, WORDS: 20 });
+    CHANGED: 16, READ: 17, UNKNOWN: 18, WAITING: 19,
+    /** Of those passed over, the draws of a buffer known for a run alone. */
+    PASSED_BRIEF: 20, WORDS: 21 });
 /** What a report tells of the walks, by the word of a room it is in. */
 const TOLD = Object.freeze([[ROOM.CHANGED, 'after what changes one'], [ROOM.READ,
     'of a kind or layout the processor may read'], [ROOM.UNKNOWN, 'over a buffer not known'],
@@ -37,9 +39,9 @@ export const AREA = Object.freeze({ FIRST: 0, SECOND: 1, WORDS: 2, FROM: 3, UNIT
 /** How a command is taken, in the low byte of its slot's word. */
 export const HOW = Object.freeze({ PLAYED: 0, STATE: 1, PAIR: 2, TRANSFORM: 3, CONSTANTS: 4,
     BESIDE: 5, DRAW: 6, INDEXED: 7, UNFIT: 8, STREAM: 9, INDICES: 10, TEXTURE: 11, BIND: 12,
-    FORMAT: 13 });
-/** A mark of a state: owed, or one never laid. */
-export const MARK = Object.freeze({ OWED: 1, AT_ONCE: 2 });
+    FORMAT: 13, MOVED: 14 });
+/** A mark of a state: owed, or one never laid, the last with no change to what a draw reads. */
+export const MARK = Object.freeze({ OWED: 1, AT_ONCE: 2, AT_ONCE_BESIDE: 3 });
 
 /** @typedef {(room: number, at: number, end: number) => number} Next */
 /**
@@ -86,14 +88,15 @@ function walkOf(memory){
 }
 
 /**
- * The rooms of a root's devices in the run's memory, given back together as the root ends.
+ * The walks of a thread's roots: the rooms of each in the run's memory, given back together as it
+ * ends, and what all of them came to, which a root that ended stays in.
  *
  * @param {{ memory: WebAssembly.Memory, place: (bytes: number, options?: { name?: string })
  *     => number, give: (at: number) => void }} run
  */
-export function walkRooms(run){
-    /** @type {{ at: number, words: Int32Array }[]} */
-    const places = [];
+export function ringWalks(run){
+    /** @type {Set<{ at: number, words: Int32Array }>} */
+    const places = new Set();
     /** What the rooms given back came to, by the word. */
     const over = new Float64Array(ROOM.WORDS);
     /** @param {number} word */
@@ -105,31 +108,45 @@ export function walkRooms(run){
         }
         return all;
     };
-    // cold: once a root.
+    // cold: once a thread.
     return {
-        /** @param {number} words @returns {WalkRoom} */
-        room(words){
-            const at = run.place(words * 4, { name: 'calls' });
-            // cold: once a device.
-            const room = new Int32Array(bufferReaching(run.memory, at + words * 4), at, words);
-            room.fill(0);
-            places.push({ at, words: room });
-            // cold: once a device.
-            return { words: room, at: at / 4, next: walkOf(run.memory) };
+        root(){
+            /** @type {{ at: number, words: Int32Array }[]} */
+            const own = [];
+            // cold: once a root.
+            return {
+                /** @param {number} words @returns {WalkRoom} */
+                room(words){
+                    const at = run.place(words * 4, { name: 'calls' });
+                    // cold: once a device.
+                    const room = new Int32Array(bufferReaching(run.memory, at + words * 4), at,
+                        words);
+                    room.fill(0);
+                    // cold: once a device.
+                    const place = { at, words: room };
+                    own.push(place);
+                    places.add(place);
+                    // cold: once a device.
+                    return { words: room, at: at / 4, next: walkOf(run.memory) };
+                },
+                close(){
+                    for (const place of own.splice(0))
+                    {
+                        for (let word = 0; word < over.length; word++)
+                        {
+                            over[word] += place.words[word] >>> 0;
+                        }
+                        // cold: once a device, as its root ends.
+                        places.delete(place);
+                        run.give(place.at);
+                    }
+                },
+            };
         },
-        close(){
-            for (const { at, words } of places.splice(0))
-            {
-                for (let word = 0; word < over.length; word++)
-                {
-                    over[word] += words[word] >>> 0;
-                }
-                run.give(at);
-            }
-        },
-        /** The draws the engine's device was not asked for, and why it was for the others. */
+        /** The records the engine's device was not given, the draws of them, and why it was given
+         * the others. */
         // cold: for a report.
-        told: ()=>`${sum(ROOM.PASSED)} draws passed over; made: ${TOLD.map(([word, why])=>
-            `${sum(Number(word))} ${why}`).join(', ')}`,
+        told: ()=>`${sum(ROOM.TAKEN)} records taken, ${sum(ROOM.PASSED)} draws of them passed over;`
+            + ` draws made: ${TOLD.map(([word, why])=>`${sum(Number(word))} ${why}`).join(', ')}`,
     };
 }

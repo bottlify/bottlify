@@ -6018,7 +6018,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 [`Set${stage}ShaderConstantI`, [ints.length / 4, 4, 'ints']],
                 [`Set${stage}ShaderConstantB`, [bools.length, 1, 'words']]])),
         refusedCommand, ['SetVertexShader', 'SetRenderTarget', 'SetDepthStencilSurface'],
-        { room: services.walkRoom, known(of){
+        { room: services.walkRoom, known(of, asks){
             if (checkMixed || (streamBias(false) ?? DRAWS_NOTHING) < 0)
             {
                 return false;
@@ -6027,7 +6027,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const elements = vertexDeclaration.fvf === 0
                 ? vertexDeclaration.declaration?.elements : undefined;
             (elements && streamsRead.get(elements) || STREAM_ZERO).forEach(of.reads);
-            return tellKnown(services.sentFrom, read, indices, renderStates, of);
+            return tellKnown(asks ? services.sentFrom : undefined, read, indices, renderStates, of);
         },
         moves: ()=>bindingMoves + streams.moves });
     }
