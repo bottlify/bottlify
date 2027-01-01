@@ -2108,10 +2108,6 @@ export function createHeapFunctions(host){
      * @param {number} base
      */
     const imageMapped = base=>{
-        if (host.pointerSize === 8)
-        {
-            return;
-        }
         const image = imageAt(base);
         if (!image || !image.layout.runs.some(run=>copyOnWrite(run.protect)))
         {
