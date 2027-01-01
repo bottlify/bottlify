@@ -57,6 +57,7 @@ const linear = v=>(v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 /** @type {Kept[]} */
 const FORMATS = [
     { name: 'RGBA8', internal: 0x8058, format: RGBA, keeps: unorm(255), drawn: true },
+    { name: 'RGB8', internal: 0x8051, format: RGB, keeps: unorm(255), drawn: true },
     { name: 'R8', internal: 0x8229, format: RED, keeps: unorm(255), drawn: true },
     { name: 'RG8', internal: 0x822b, format: RG, keeps: unorm(255), drawn: true },
     { name: 'RGBA8_SNORM', internal: 0x8f97, format: RGBA, keeps: snorm },
@@ -78,6 +79,7 @@ const FORMATS = [
     { name: 'SRGB8_ALPHA8', internal: 0x8c43, format: RGBA, keeps: unorm(255),
         seen: v=>linear(unorm(255)(v)), drawn: true },
 ];
+const RGBA8 = FORMATS[0];
 const CHANNELS = { [RED]: 1, [RG]: 2, [RGB]: 3, [RGBA]: 4 };
 /** One texel of each: past one, below nought, between two steps of eight bits. */
 const TEXELS = [[5.5, -2.25, 0.1234, 1], [0.001, 1.5, 3.75, 0.5], [0, 1, 0.5, 0.25],
@@ -143,6 +145,29 @@ export function cases(){
             calls: [...FRESH, ...made(kept, 1), ...made(kept, 2, true), ...attached(2, 0x8ca9),
                 ...attached(1, 0x8ca8), ['glBlitFramebuffer', 0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE,
                     0x4000, 0x2600], ['glBindFramebuffer', 0x8ca8, 2], READ] });
+        // What has no alpha has one of one, whatever its storage was given.
+        const bare = CHANNELS[kept.format] < 4;
+        const pale = [...FRESH, ...made(kept, 1, true), ...attached(1),
+            ['glClearColor', f(0.25), f(0.5), f(0.75), f(0.25)], ['glClear', 0x4000]];
+        const held = filled([0.25, 0.5, 0.75].slice(0, CHANNELS[kept.format]), kept.keeps);
+        bare && all.push({ name: `${kept.name} cleared and copied into RGBA8`, within: 1 / 255,
+            wanted: ()=>held, calls: [...pale, ['glBindTexture', TEXTURE_2D, 2], ...NEAREST,
+                ['glCopyTexImage2D', TEXTURE_2D, 0, 0x8058, 0, 0, SIDE, SIDE, 0], HELD] },
+        { name: `${kept.name} cleared and blitted into RGBA8`, within: 1 / 255, wanted: ()=>held,
+            calls: [...pale, ...made(RGBA8, 2, true), ...attached(2, 0x8ca9),
+                ['glBlitFramebuffer', 0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE, 0x4000, 0x2600],
+                ['glBindFramebuffer', 0x8ca8, 2], READ] });
+        const source = [1, 0.5, 0.25, 0.5];
+        // By DST_ALPHA and the rest of it, and by SRC_ALPHA_SATURATE, which is none of it then.
+        kept.seen || /32F/.test(kept.name) || bare && [[0x304, 0x305, 1, 0], [0x308, 1, 0, 1]]
+            .forEach(([from, to, a, b])=>all.push({ within: 2 ** -6,
+                name: `${kept.name} blended by its alpha, 0x${from.toString(16)}`,
+                wanted: ()=>filled(held.slice(0, CHANNELS[kept.format]).map((v, n)=>
+                    source[n] * a + v * b), kept.keeps),
+                calls: [...pale, ['glViewport', 0, 0, SIDE, SIDE], ['glEnable', 0xbe2],
+                    ['glBlendFunc', from, to], ['glColor4f', ...source.map(f)], ['glRectf', f(-1),
+                        f(-1), f(1), f(1)], ['glDisable', 0xbe2],
+                    ['glViewport', 0, 0, SIZE, SIZE], READ] }));
         // A row of it alone, and two of its channels: a draw, where the whole is the pass's own.
         // A pass rounds to a packed float as the GPU likes: down, or to the nearest.
         const rounded = kept.name.startsWith('R11F') ? 2 ** -6 : within;

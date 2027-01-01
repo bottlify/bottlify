@@ -47,15 +47,15 @@ export async function rustLanguage(bytes){
     const free = [];
     let top = 0;
     const take = (/** @type {number} */ asked)=>{
-        const k = free.findIndex(([, size])=>size >= asked && size < asked * 2);
+        const size = Math.ceil(asked / 65536) * 65536;
+        const k = free.findIndex(([, one])=>one >= size && one < size * 2);
         if (k >= 0)
         {
-            const [[at, size]] = free.splice(k, 1);
-            held.set(at, size);
+            const [[at, whole]] = free.splice(k, 1);
+            held.set(at, whole);
             return at;
         }
         const at = top;
-        const size = Math.ceil(asked / 65536) * 65536;
         top += size;
         const more = top - memory.buffer.byteLength;
         if (more > 0)
@@ -221,6 +221,26 @@ function told(program){
     {
         lines.push(`group ${program.localSize.join(' ')}`);
     }
+    const shape = program.geometryLayout;
+    if (shape)
+    {
+        lines.push(`geometry ${shape.input} ${shape.inputVertices} ${shape.output}`
+            + ` ${shape.outputVertices} ${shape.maxVertices} ${shape.invocations}`);
+    }
+    const patch = program.tessLayout;
+    if (patch)
+    {
+        lines.push(`patch ${patch.mode} ${patch.spacing} ${patch.order} ${patch.pointMode}`
+            + ` ${patch.vertices}`);
+    }
+    for (const [stage, inputs] of Object.entries({ geometry: program.geometryInputs,
+        control: program.controlInputs, evaluation: program.evaluationInputs,
+        patch: program.patchInputs }))
+    {
+        lines.push(...inputs.map((/** @type {any} */ one)=>`fed ${stage} ${one.name}`
+            + ` ${glslName(one.type)} ${one.vertexPath ?? one.fromPath}`
+            + ` ${one.geometryPath ?? one.path}`));
+    }
     const feedback = program.feedback;
     if (feedback)
     {
@@ -251,6 +271,11 @@ const withoutCounters = linked=>(linked ? { ...linked, globals: linked.globals.f
 function written(program, asked){
     /** @type {string[]} */
     const lines = [];
+    // The stages of a program with others between them are not written in Rust yet.
+    if (program.geometry || program.tessEvaluation)
+    {
+        return lines;
+    }
     // Every attribute has an array: one that has none is the renderer's to read.
     const attributes = Array.from({ length: 16 }, (_, location)=>({ location, slot: 0, offset: 0,
         name: canonicalAttribName(location), components: 4, scalar: 'f32', format: 'float32x4' }));

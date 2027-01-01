@@ -16,7 +16,7 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
 - A colour is kept in what its format holds - halves, floats, signed, sRGB, one channel or two - and
   given, cleared, copied, blitted, averaged, sampled and read back in it (`cdp:formats`). Whole
   numbers are kept, given, cleared and read back; a draw neither samples nor writes them yet, and
-  says so. A blend by the alpha of a target that has none takes what the storage holds, and sixteen
+  says so. Sixteen
   bits from nought to one are kept in halves, as JavaScript's are on a device without more.
 - **Nor are vertex, fragment and compute shaders, since step 1.** Every GLSL source of our tests is
   taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
