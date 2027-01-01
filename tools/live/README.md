@@ -33,6 +33,7 @@ ones need the graphics worker.
 | `skipShader('vs12,ps40')` | drops every draw made with those shaders |
 | `srgb(false)` | reads and writes every texel as stored, D3DSAMP_SRGBTEXTURE and D3DRS_SRGBWRITEENABLE ignored; `srgb()` back |
 | `stageLimit(n)` | keeps the first n texture stages of fixed-function draws |
+| `divide(name)` | leaves out a part of the GPU's work, in either renderer, so that the frame time says what it costs: `'no fixed'` (draws without a pixel shader), `'flat fixed'`, `'flat shaded'`, `'flat'` (their pixels, or all, one colour), `'no small'` (viewports up to 256 pixels), `'no pixels'` (the vertices alone); `divide()` back. The picture breaks, and counts of samples with it |
 | `textureStats('t642')` | adds to each dump what that texture's top level holds in guest memory, its first bytes among it |
 | `occlusion(mode)` | how occlusion counts are answered from now on ('' as measured) |
 | `bufferLocks(mode)` | how buffer locks are taken ('' as asked, 'rename' renaming at each) |

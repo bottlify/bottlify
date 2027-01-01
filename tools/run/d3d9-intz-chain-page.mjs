@@ -19,10 +19,10 @@ import { playRust,
     rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 
 /**
- * @param {any} batchSubmits @param {any} reference @param {any} post @param {any} feedback
+ * @param {any} reference @param {any} post @param {any} feedback
  * @param {any} oracle @param {any} sequence
  */
-export async function run(batchSubmits, reference, post, feedback, oracle, sequence){
+export async function run(reference, post, feedback, oracle, sequence){
     const errors = [], results = [];
     // Test-only counters in this isolated page. Count full GPU depth copies,
     // excluding the color copies used by the usual readback.
@@ -71,7 +71,7 @@ export async function run(batchSubmits, reference, post, feedback, oracle, seque
                 (/** @type {any} */ d, /** @type {number} */ w, /** @type {number} */ h,
                     /** @type {any} */ settings)=>
                 {
-                    probe = createProbeSync(d, module, w, h, { ...settings, batchSubmits });
+                    probe = createProbeSync(d, module, w, h, settings);
                     probe.processVertices = ()=>{ throw new Error('Second vertex calculation'); };
                     return probe;
                 }, (/** @type {any} */ event)=>{
@@ -90,7 +90,7 @@ export async function run(batchSubmits, reference, post, feedback, oracle, seque
             : rustFactory(options,
                 (/** @type {any} */ d, /** @type {number} */ w, /** @type {number} */ h,
                     /** @type {any} */ settings)=>
-                    createProbeSync(d, module, w, h, { ...settings, batchSubmits }), ()=>{});
+                    createProbeSync(d, module, w, h, settings), ()=>{});
     const referenceRoot =
         reference ? createDirect3D9({ ...options, watchWrites: undefined }) : null;
     const tests = reference ? [['js', referenceRoot, options.guest]] :
@@ -329,7 +329,7 @@ export async function run(batchSubmits, reference, post, feedback, oracle, seque
         }
     }
     const stats = { ...probe?.stats, reports };
-    played?.root.closeRust();
+    played?.root.close();
     direct?.closeAll();
     prototype.copyTextureToTexture = original;
     const error = await gpu.popErrorScope();

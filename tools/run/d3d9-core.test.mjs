@@ -164,7 +164,7 @@ test('nested locks merge dirty ranges and read-only locks never upload', ()=>{
     assert.equal(core.unlock(7), 0);
     assert.deepEqual(log, []);
     assert.equal(core.unlock(7), 0);
-    assert.deepEqual(log.shift(), ['write_buffer', 1, 12, ptr - 9, 28, 1]);
+    assert.deepEqual(log.shift(), ['write_buffer', 1, 12, ptr - 9, 28, 1, 12, 40]);
     assert.equal(core.unlock(7), -1);
     assert.equal(core.lock(7, 21, 1, 16), ptr);
     assert.equal(new Uint8Array(core.memory.buffer)[ptr], 42);
@@ -863,7 +863,7 @@ test('direct StretchRect uses the Rust copy and blit paths after COM validation'
     const rust =
         createProbeSync({ ...gpu, createSampler: (/** @type {any} */ value)=>value }, wasm, edge,
             edge,
-            { batchSubmits: true, comBindings: true });
+            { comBindings: true });
     resources(device, services.guest, rust, {});
     const /** @type {any} */ a = {}, /** @type {any} */ b = {};
     assert.equal(device.CreateRenderTarget(edge, edge, D3DFMT.A8R8G8B8, false, a), 0);
@@ -905,7 +905,7 @@ test('resolve object IDs into the current Wasm view across real memory growth', 
 });
 
 test('deferred submits keep the two runs until a flush', ()=>{
-    const rust = createProbeSync(recordingDevice(), wasm, edge, edge, { batchSubmits: true });
+    const rust = createProbeSync(recordingDevice(), wasm, edge, edge);
     for (const scene of scenes.filter(s=>['gradient', 'perspective'].includes(s.name)))
     {
         rust.input.set(scene.bytes);
@@ -948,7 +948,7 @@ test('Crysis A8 surface locks upload the dirty rectangle with the original row s
             return data;
         },
     }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
-    (/** @type {any} */ x)=>x, ()=>{}, ()=>{}, ()=>{},
+    (/** @type {any} */ x)=>x, ()=>{}, ()=>{},
     device.queue.writeTexture);
     const store = resources(out.device, services.guest,
         { ...images.api, setDefaultSurfaces(){} }, {});
@@ -991,7 +991,7 @@ test('dirty mip rectangles merge, scale outwards and yield to a whole invalidati
         /** @param {...any} args */
         readTexture(/** @type {any[]} */ ...args){ reads.push(args); },
     }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
-    (/** @type {any} */ x)=>x, ()=>{});
+    (/** @type {any} */ x)=>x);
     const state = new Uint32Array(45);
     state[5] = 12;
     const sample = ()=>images.binding({ reads: [512], signature: '0' }, state, 0, {}, {});
@@ -1023,7 +1023,7 @@ test('visible mip levels stay ready until invalidated or exposed by LOD', ()=>{
         /** @param {any} id @param {any} level */
         readTexture(id, level){ reads.push([id, level]); },
     }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
-    (/** @type {any} */ x)=>x, ()=>{}, ()=>{},
+    (/** @type {any} */ x)=>x, ()=>{},
     ()=>device.createCommandEncoder());
     const ps = { reads: [512], signature: '0' };
     const state = new Uint32Array(45);
@@ -1065,7 +1065,7 @@ test('texture cache evicts old bindings and removes all references on release', 
     /** @type {any} */
     const stats = {};
     const images = imageAdapter(device, core, stats, {}, { createView(){} }, { createView(){} },
-        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x, ()=>{});
+        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x);
     const ps = { reads: [512, 513], signature: '0,1' };
     const state = new Uint32Array(45);
     state[5] = 100;
@@ -1483,7 +1483,7 @@ test('texture cache refreshes dirty aliases and rejects stale views after id reu
         /** @param {any} id */
         readTexture(id){ seen.push(id); },
     }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
-    (/** @type {any} */ x)=>x, ()=>{});
+    (/** @type {any} */ x)=>x);
     const ps = { reads: [512, 513, 514], signature: '512,513,514' };
     const state = new Uint32Array(45);
     state.set([12, 13, 13], 5);
@@ -1541,6 +1541,7 @@ test('a complete mirror only suppresses repeat checks of the same physical slot 
     assert.equal(run(...setup, bind, draw, next, rename(8192), draw, next,
         rename(4096), draw), 10);
     assert.deepEqual(checks.splice(0), [4096, 8192]);
+    rust.flush();
     assert.equal(rust.stats.bufferWrites, 2);
     dirty = false;
     assert.equal(run(next, draw), 2);
@@ -1927,7 +1928,7 @@ test('alternating shader layouts and a mismatched sampler keep stable bindings',
         createBindGroup: ()=>({ id: ++made }) };
     const stats = { textureGroupHits: 0 };
     const images = imageAdapter(device, core, stats, {}, { createView(){} }, { createView(){} },
-        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x, ()=>{});
+        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x);
     const state = new Uint32Array(45);
     state[5] = 100;
     images.api.createTexture(100, 1, 1, 1, 0, 21, 1);

@@ -16,6 +16,9 @@ test('a device\'s passes, submits and writes are counted, and reach it as they w
         assert.equal(this, encoder);
         made.push(['pass', descriptor]);
         return 'a pass';
+    }, copyBufferToTexture(/** @type {any[]} */ ...args){
+        assert.equal(this, encoder);
+        made.push(['copy', ...args]);
     } };
     const device = { createCommandEncoder: ()=>encoder, queue: {
         submit: (/** @type {any[]} */ ...args)=>void made.push(['submit', ...args]),
@@ -27,6 +30,8 @@ test('a device\'s passes, submits and writes are counted, and reach it as they w
         assert.equal(/** @type {any} */ (device.createCommandEncoder()).beginRenderPass(k),
             'a pass');
     }
+    /** @type {any} */ (device.createCommandEncoder()).copyBufferToTexture(
+        { bytesPerRow: 1024, rowsPerImage: 256 }, 'a texture', [256, 200, 2]);
     device.queue.submit([1]);
     // Counted in bytes: elements of a typed array, bytes of a buffer.
     device.queue.writeBuffer('b', 0, new Float32Array(1 << 18), 0, 1 << 17);
@@ -36,8 +41,8 @@ test('a device\'s passes, submits and writes are counted, and reach it as they w
     drewPast('an API', ()=>{});
     assert.deepEqual([refusedInRust('a call'), refusedInRust('a call')], [true, false]);
     assert.deepEqual(made.map(([what])=>what),
-        ['pass', 'pass', 'submit', 'write', 'write', 'texture']);
-    assert.deepEqual(made[3].slice(4), [0, 1 << 17]);
-    assert.match(told(), /^2 passes, 1 submits, 2 writeBuffer of 1\.0 MB, 1 writeTexture;/);
+        ['pass', 'pass', 'copy', 'submit', 'write', 'write', 'texture']);
+    assert.deepEqual(made[4].slice(4), [0, 1 << 17]);
+    assert.match(told(), /^2 passes, 1 submits, 2 writeBuffer of 1\.0 MB, 1 writeTexture, 1 texel copies of 0\.5 MB;/);
     assert.match(told(), /sent before a frame's end: a reason 1; draws with an index past their vertices: an API 1; right and refused in Rust: a call 2$/);
 });

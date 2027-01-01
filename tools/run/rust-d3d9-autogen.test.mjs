@@ -25,12 +25,12 @@ function setup(){
 }
 
 /** @param {import('node:test').TestContext} t */
-function fixture(t, batchSubmits = false){
+function fixture(t){
     const { gpu, services, gpuDevice } = setup();
     const factory = rustFactory(services,
         (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
             /** @type {any} */ settings)=>
-            createProbeSync(device, wasm, w, h, { ...settings, batchSubmits }), ()=>{});
+            createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
     /** @type {any} */
     const out = {};
@@ -108,10 +108,10 @@ test('BC, signed and depth formats never grow hidden mips, including BC fallback
     assert.equal(p.stats.liveImages, 0);
 });
 
-for (const mode of ['js', 'rust', 'rust-batch'])
+for (const mode of ['js', 'rust'])
 {
     test(mode+' makes each dirty chain just once, including all six cube faces', async t=>{
-        const f = fixture(t, mode === 'rust-batch');
+        const f = fixture(t);
         const { gpu, services } = f;
         const d = mode === 'js' ? f.js : f.rust;
         const paint = painter(d, services.guest);

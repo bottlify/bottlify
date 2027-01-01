@@ -6383,10 +6383,6 @@
   "all: spread": 1,
   "pending: arrow handed over": 1
  },
- "modules/core/src/layers/kernel/internal/run-queue.js": {
-  "clear: cleared": 1,
-  "leave: key taken off": 1
- },
  "modules/core/src/layers/kernel/internal/threads.js": {
   "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 2,
@@ -9592,6 +9588,12 @@
   "surfacesThere: object answered": 1,
   "taken: key taken off": 1,
   "veil: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/remote/divide-draws.js": {
+  "(anonymous): list answered": 1,
+  "copied: arrow handed over": 1,
+  "flatOf: arrow handed over": 2,
+  "flatOf: spread": 1
  },
  "modules/core/src/layers/graphics/remote/screen-watch.js": {
   "read: arrow handed over": 2

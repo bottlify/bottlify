@@ -37,7 +37,7 @@ import { wholeSummary } from './summary-words.js';
  * the record's format changes: a record of another version is a miss. A place in
  * the tables or the state page needs no bump: it is in the layout's id (`PLACES`).
  */
-export const CACHE_VERSION = 319;
+export const CACHE_VERSION = 320;
 
 /** Why a function was not taken where its module's record is there and does not read: the
  * engine's thread has it let go (`spoiled`). */

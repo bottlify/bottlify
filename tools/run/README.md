@@ -426,12 +426,13 @@ Reading it:
   took textures for a fence, translated shaders, asked for pipelines and read back buffers and
   other targets, with the time of each and the longest. A pipeline's time is the ask alone: the
   browser builds it on its own process. Then what ended each pass, `the submit` once a frame that
-  drew, and what images each device holds, by kind and the heaviest first: how many a command
+  drew, and what made each submit: `a frame shown` once a frame, and no other most of the time, and what images each device holds, by kind and the heaviest first: how many a command
   read in the last sixty submits, how long ago the last was, how many have a surface held.
 - Which renderer draws: `drawnBy` on the graphics line, `opengl in Rust: 1`, by the roots each was
   made for; `graphics.rust` asked for and not there means it did not reach the engine or did not load.
 - What the GPU is asked to do: `gpuWork`, frames, passes, submits and writes from the start (take two reports
-  and their difference), and why a frame's commands went before its end, each a pass more.
+  and their difference), the texels copied up between draws (by Rust's own writes of a buffer, which are
+  in `writeBuffer` too, and by mapped ones in JavaScript, which are not), and why a frame's commands went before its end, each a pass more.
 - What the GPU holds for the run: `gpuHeld` on the graphics line, in a shipped bundle too - the
   textures and buffers alive, by who holds them, by format (what the program asked for `>` what it
   is kept in), by shape and by kind of buffer. The canvas's own textures are the browser's.

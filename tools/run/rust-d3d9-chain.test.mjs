@@ -64,14 +64,14 @@ for (const clip of [false, true])
         batch(record('SetFVF', 0x42), mask(clip ? 1 : 0), enable(0, true), quad,
             enable(1, true), quad, enable(2, true), quad, enable(2, false), quad,
             enable(2, true), quad);
-        assert.equal(descriptors.length, 2);
+        assert.equal(descriptors.length, 3);
         for (const stage of ['vertex', 'fragment'])
         {
-            const short = code(descriptors[0][stage]);
-            const long = code(descriptors[1][stage]);
-            assert.doesNotMatch(short, /combineChain|g\.combiners|combiners:/);
-            assert.match(long, /fn combineChain/);
-            assert.match(long, /g\.combiners\[i\]/);
+            const short = code(descriptors[1][stage]);
+            const long = code(descriptors[2][stage]);
+            assert.doesNotMatch(short, /combiners/);
+            assert.match(long, /combiners: array/);
+            assert.equal(/g\.combiners\[2\]/.test(long), stage === 'fragment');
             assert.equal(/clip0/.test(short), clip);
             assert.equal(/clip0/.test(long), clip);
         }

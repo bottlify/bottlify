@@ -44,7 +44,7 @@ export function passState(stats){
     /** @type {any} */
     let h;
     const groups = [null, null, null];
-    const uniform = new Uint32Array(2);
+    const uniform = new Uint32Array(3), second = new Uint32Array(3);
     const streams = Array(16).fill(null);
     const offsets = new Uint32Array(16);
     let used = 0;
@@ -123,7 +123,8 @@ export function passState(stats){
          * @param {number} [from] @param {number} [count]
          */
         setBindGroup(slot, group, dynamic, from = 0, count = 1){
-            if (groups[slot] === group && (!dynamic || uniform[slot] === dynamic[from]))
+            if (groups[slot] === group && (!dynamic || uniform[slot] === dynamic[from]
+                && (count < 2 || second[slot] === dynamic[from + 1])))
             {
                 stats.gpuSkipped++;
                 return;
@@ -132,6 +133,7 @@ export function passState(stats){
             {
                 pass.setBindGroup(slot, group, dynamic, from, count);
                 uniform[slot] = dynamic[from];
+                second[slot] = dynamic[from + 1];
             }
             else
             {

@@ -922,16 +922,19 @@ would stop at a refusal no real machine gave it. The target is drawn and read wi
 sample, and the journal says so once. It stands until targets are drawn multisampled and resolved where a
 program reads or presents them. *2026-11-06.*
 
-**A86. Temporary: a Direct3D 9 device made for software vertex processing has the 256 vertex
-shader constants of a hardware one.** Windows gives a software or mixed device 8192 float
+**A86. Temporary: a Direct3D 9 device made for software vertex processing has 2048 vertex shader
+constants in Rust, and the 256 of a hardware one in JavaScript.** Windows gives a software or mixed device 8192 float
 constants (2048 integer and boolean ones), so a program may set registers past 255 and run
 a shader that reads them (Wine's test_vertex_shader_constant and test_shader_constant_apply
-on such devices). Here the constants live where the guest's command routines and the GPU's
+on such devices). In JavaScript they live where the guest's command routines and the GPU's
 uniform block keep them, 256 a device: a set past the last is D3DERR_INVALIDCALL and a shader
-naming such a register is refused, both said in the journal. A program that skins on the CPU
+naming such a register is refused, both said in the journal. In Rust those past 255 are a block of
+their own, shared by draws until one is written and read as far as the program ever wrote; in
+hardware, of a mixed device too, a read of one is zero, which the shader answers. So a program may
+take another way in one than in the other, as The Sims 2 does, which sets them. A program that skins on the CPU
 with a large bone palette is the one that meets it. It stands until a software device's
 constant file is 8192 registers wide on both sides and the translated shader indexes it.
-*2026-11-06.*
+*2026-11-06, 2027-01-01.*
 
 **A87. A full-screen Direct3D 8 or 9 device restores its minimised device window when the
 application regains the activation.** On Windows the runtime minimises the device window when
@@ -970,8 +973,10 @@ format's smallest steps, counted as 2^-24 for a 24-bit format.** WebGPU keeps de
 the step is a power of two by the polygon's largest depth: from 0.5 to 1 it is 2^-24 as counted,
 and a polygon that reaches 1.0 gets twice the bias asked for (Wine's d3d9 test_depthbias draws
 a quad from depth 0 to 1). The bias a program puts on a decal over a wall, at depths below 1, is
-the one asked for. It stands until the constant part of the bias is added in the vertex stage,
-in depth units, whatever the format. *2026-11-06.*
+the one asked for. In Rust it is exact where the device clamps a bias and the program gives no
+slope, and a bias of less than a step is one step; its shader does not add it, since one that
+writes depth has the GPU test depth after it. It stands until the constant part of the bias is added in the vertex stage,
+in depth units, whatever the format. *2026-11-06, 2027-01-01.*
 
 **A91. The screen a program is told it has is the resolution of the Direct3D device it shows.**
 The page is one window: a full-screen device's mode is the screen from its creation or reset, and a

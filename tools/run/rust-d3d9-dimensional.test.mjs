@@ -85,14 +85,14 @@ test('two independently typed fixed stages select and reuse all 16 layouts', t=>
     assert.equal(rust.stats.textureGroupHits, 16);
     const pairs = layouts.filter(list=>list.length === 4 && list[0].binding === 1);
     assert.equal(pairs.length, 16);
-    const code = shaders.find(s=>s.includes('fn readShadow('));
     for (const [i, pair] of pairs.entries())
     {
         /** @type {any} */
         const row = expected[i];
         const { entry, view, next, comparison0, comparison1 } = row;
-        assert.ok(code.includes('@fragment fn ' + entry + '('));
-        assert.ok(code.includes('@fragment fn post_' + entry + '('));
+        // A text has the one entry it is for.
+        const code = shaders.find(text=>text.includes('@fragment fn ' + entry + '('));
+        assert.equal(code?.split('@fragment').length, 2);
         assert.deepEqual(pair.map((/** @type {any} */ p)=>p.binding), [1, 2, 3, 4]);
         assert.equal(pair[0].texture.viewDimension, view);
         assert.equal(pair[2].texture.viewDimension, next);

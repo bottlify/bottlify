@@ -46,12 +46,12 @@ function setup(t){
 }
 
 /** @param {import('node:test').TestContext} t */
-function fixture(t, batchSubmits = false, replayed = false, notify = ()=>{}){
+function fixture(t, replayed = false, notify = ()=>{}){
     const { gpu, services, gpuDevice } = setup(t);
     const factory = rustFactory(services,
         (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
             /** @type {any} */ settings)=>
-            createProbeSync(device, wasm, w, h, { ...settings, batchSubmits }), notify,
+            createProbeSync(device, wasm, w, h, settings), notify,
         replayed);
     t.after(factory.closeAll);
     /** @type {any} */
@@ -196,43 +196,40 @@ for (const stage of ['Pixel', 'Vertex'])
 {
     const set = 'Set'+stage+'Shader';
     const get = 'Get'+stage+'Shader';
-    for (const batch of [false, true])
-    {
-        test(stage+' recorded packet keeps both good draws and the unbind, batch='+batch, t=>{
-            /** @type {any[]} */
-            const reports = [];
-            const { rust: d } =
-                fixture(t, batch, true,
-                    /** @type {any} */ ((/** @type {any} */ status)=>reports.push(status)));
-            const /** @type {any} */ out = {}, /** @type {any} */ current = {};
-            setupDevice(d);
-            ok(d['Create'+stage+'Shader'](unavailable[stage], out));
-            const words = commands(...up, commandSlot(set), 12, 1, ...up, ...indexedUp,
-                commandSlot(set), 12, 0, ...up);
-            assert.equal(d.commands(words, [out.shader, null]), 6);
-            ok(d[get](current));
-            assert.equal(current.shader, null);
-            assert.equal(stats(d).draws, 2);
-            assert.equal(stats(d).refusedShaderDraws, 2);
-            assert.equal(reports.filter(s=>s.refusedDraw).length, 1);
-            const { refusedDraw } = reports.find(s=>s.refusedDraw);
-            assert.equal(Boolean(refusedDraw.pixel), stage==='Pixel');
-            assert.equal(refusedDraw.command, 2);
-            assert.equal(refusedDraw.offset, 84);
-            assert.equal(refusedDraw.slot, commandSlot('DrawPrimitiveUP'));
-            assert.equal(d.commands(words, [out.shader, null]), 6);
-            assert.equal(stats(d).refusedShaderDraws, 4);
-            assert.equal(reports.filter(s=>s.refusedDraw).length, 1);
-            ok(d.EndScene());
-            ok(d.Present(false));
-            assert.equal(stats(d).draws, 4);
-        });
-    }
+    test(stage+' recorded packet keeps both good draws and the unbind', t=>{
+        /** @type {any[]} */
+        const reports = [];
+        const { rust: d } =
+            fixture(t, true,
+                /** @type {any} */ ((/** @type {any} */ status)=>reports.push(status)));
+        const /** @type {any} */ out = {}, /** @type {any} */ current = {};
+        setupDevice(d);
+        ok(d['Create'+stage+'Shader'](unavailable[stage], out));
+        const words = commands(...up, commandSlot(set), 12, 1, ...up, ...indexedUp,
+            commandSlot(set), 12, 0, ...up);
+        assert.equal(d.commands(words, [out.shader, null]), 6);
+        ok(d[get](current));
+        assert.equal(current.shader, null);
+        assert.equal(stats(d).draws, 2);
+        assert.equal(stats(d).refusedShaderDraws, 2);
+        assert.equal(reports.filter(s=>s.refusedDraw).length, 1);
+        const { refusedDraw } = reports.find(s=>s.refusedDraw);
+        assert.equal(Boolean(refusedDraw.pixel), stage==='Pixel');
+        assert.equal(refusedDraw.command, 2);
+        assert.equal(refusedDraw.offset, 84);
+        assert.equal(refusedDraw.slot, commandSlot('DrawPrimitiveUP'));
+        assert.equal(d.commands(words, [out.shader, null]), 6);
+        assert.equal(stats(d).refusedShaderDraws, 4);
+        assert.equal(reports.filter(s=>s.refusedDraw).length, 1);
+        ok(d.EndScene());
+        ok(d.Present(false));
+        assert.equal(stats(d).draws, 4);
+    });
     test(stage+' bad geometry or trailing record still rolls back the entire played packet', t=>{
         /** @type {any[]} */
         const reports = [];
         const { rust: d } =
-            fixture(t, false, true, /** @type {any} */ ((/** @type {any} */ s)=>reports.push(s)));
+            fixture(t, true, /** @type {any} */ ((/** @type {any} */ s)=>reports.push(s)));
         const /** @type {any} */ out = {}, /** @type {any} */ current = {};
         setupDevice(d);
         ok(d['Create'+stage+'Shader'](unavailable[stage], out));
@@ -257,7 +254,7 @@ for (const stage of ['Pixel', 'Vertex'])
 }
 
 test('recorded streamed and UP refusals keep the buffer and index shadows in sync', t=>{
-    const { rust: d } = fixture(t, true, true);
+    const { rust: d } = fixture(t, true);
     const /** @type {any} */ out={}, /** @type {any} */ vb={}, /** @type {any} */ ib={},
         /** @type {any} */ stream={}, /** @type {any} */ index={};
     setupDevice(d);
@@ -289,7 +286,7 @@ test('recorded streamed and UP refusals keep the buffer and index shadows in syn
 });
 
 test('split packet counts refused draws only once and never submits a malformed prefix', t=>{
-    const { rust: d } = fixture(t, true, true);
+    const { rust: d } = fixture(t, true);
     setupDevice(d);
     /** @type {any} */
     const out={};

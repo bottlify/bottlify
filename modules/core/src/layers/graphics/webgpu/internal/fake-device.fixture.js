@@ -794,9 +794,12 @@ export function createFakeDevice(options = {}){
         /**
          * @param {number} index
          * @param {any} group
-         * @param {number[] | undefined} offsets
+         * @param {number[] | Uint32Array | undefined} list @param {number} [from]
+         * @param {number} [count]
          */
-        pass.setBindGroup = (index, group, offsets)=>{
+        pass.setBindGroup = (index, group, list, from = 0, count = list?.length)=>{
+            // All of a list, or the part of a typed array that is named.
+            const offsets = list?.slice(from, from + (count ?? 0));
             stats.bindGroups++;
             hold(rules.group(group));
             if (quiet)

@@ -77,7 +77,10 @@ for (const clip of [false, true])
         assert.equal(p.stats.draws, 16);
         const entries=descriptors.map(d=>d.fragment.entryPoint);
         assert.deepEqual(entries, ['shade2d', 'shadePair', 'shadeMany3', 'shadeMany4', 'shadeMany5',
-            'shadeMany6', 'shadeMany7', 'shadeMany8', 'shadePair']);
+            'shadeMany6', 'shadeMany7', 'shadeMany8',
+            // And as the stages lose a texture, each shades by another text.
+            'shadeMany7', 'shadeMany6', 'shadeMany5', 'shadeMany4', 'shadeMany3', 'shadePair',
+            'shadeMany3']);
         for (const d of descriptors)
         {
             const many=d.fragment.entryPoint.startsWith('shadeMany');
@@ -85,11 +88,11 @@ for (const clip of [false, true])
             for (const stage of [d.vertex, d.fragment])
             {
                 const text=code(stage);
-                assert.equal(/fn combineMany/.test(text), many);
+                assert.equal(/fn combineMany/.test(text), many && stage === d.fragment);
                 assert.equal(/readState:/.test(text), many);
                 assert.equal(/clip0/.test(text), clip);
             }
         }
-        assert.equal(p.stats.pipelineHits, 7);
+        assert.equal(p.stats.pipelineHits, 1);
     });
 }

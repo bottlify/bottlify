@@ -17,7 +17,7 @@ cache are theirs in part. The Sims 2 is not counted: it does not run on the stan
 | --- | --- | --- | --- |
 | rings, links, channels, lending (`ring`, `link`, `channel`, `lending`) | 2.8 | 66 500 | a wait with no thread to sleep; a link calls the handler it names, a function of JavaScript |
 | bells and turns (`bell`, `lost-turns`) | 1.3 | 28 600 | `waitAsync`, `setTimeout`, a port: a third of its records are of such functions |
-| the cache's keeper and reader | 2.6 | 20 400 | the disk, by the host's functions; half of the reader's records are in functions with a promise |
+| the cache's keeper and reader | 2.6 | 20 400 | the disk, by the host's functions; next to none of the reader's records are in functions with a promise (said to be half until the recount below) |
 | room by powers of two (`buddy`) | 1.2 | 4 300 | never |
 | frames and their table | 0.7 | 85 500 | the disk, for a page that is not there |
 | pages | 0.5 | 8 300 | the memory's growth |
@@ -26,9 +26,22 @@ cache are theirs in part. The Sims 2 is not counted: it does not run on the stan
 | copies within a run (`same-memory`) | under 0.1 | 209 900 | never: 23 000 copies a second, nine calls each |
 | all of Cellar | 11.3 | 750 000 | |
 
-By the text of each function alone, not of what it calls: 7.7 MB of the 11.3 is in functions that
-touch only words, 1.9 more in such that may throw, 0.7 in such that make views or ask the clock, and
-some 1.1 in such that wait, promise or post.
+By the text of each function alone, not of what it calls, counted again on 2027-01-01: the tool named the
+function beside the one it weighed until 6d70d32a0, so what stood here by function was told of neighbours.
+The same level at 200 s, builds with names, four runs, MB of FTL's and DFG's records of Cellar's functions:
+
+| Functions that | Records, MB |
+| --- | --- |
+| touch words and nothing else | 7.8-8.1 |
+| may also throw | 1.4-1.7 |
+| make views or ask the clock | 0.9-1.0 |
+| wait, promise or post | 0.6 (1.1 before) |
+| all | 10.8-11.2 |
+
+So what could move is as much as was said, and what waits is half of it. By file: `keeper` 1.3, `bell` 1.0
+(0.3 of it waits), `ring` 1.0, `reader` 0.9, `frames` 0.9-1.0, `lending` 0.8-0.9, `buddy` 0.6, `shared` 0.6,
+`pages` 0.5. The heaviest function is the reader's `readHot`, 0.45 in every run: a body found and held
+where it lies, words alone. The table by part above is by file and stands.
 
 **Garbage is not what WebAssembly takes.** Of what Cellar's functions make in play, some 90 KB a second
 is waits and turns of an event loop: a promise and its answer for each `Atomics.waitAsync`. That stays

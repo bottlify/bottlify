@@ -10,8 +10,8 @@
  * report shows it. Each is a number added to; no list is made.
  */
 
-const PASSES = 0, SUBMITS = 1, WRITES = 2, WRITTEN = 3, TEXTURES = 4;
-const BEGIN = Symbol('beginRenderPass');
+const PASSES = 0, SUBMITS = 1, WRITES = 2, WRITTEN = 3, TEXTURES = 4, COPIES = 5, COPIED = 6;
+const BEGIN = Symbol('beginRenderPass'), COPY = Symbol('copyBufferToTexture');
 
 /** Why a frame's commands were sent before its end, by the renderer's words, in this thread.
  * @type {Map<string, number>} */
@@ -60,11 +60,22 @@ const describeCounts = counts=>
 
 /** Counts a device's work from here on. @param {any} device */
 export function countWork(device){
-    const sums = new Float64Array(5);
+    const sums = new Float64Array(7);
     /** @this {any} @param {any} descriptor */
     function counted(descriptor){
         sums[PASSES]++;
         return this[BEGIN](descriptor);
+    }
+    /** Texels that go up between draws: by a buffer, which the core in Rust writes with the rest
+     * of a frame's and the renderer in JavaScript maps, so only here are both counted alike.
+     *
+     * @this {any} @param {any} from @param {any} to @param {any} size
+     */
+    function copied(from, to, size){
+        sums[COPIES]++;
+        sums[COPIED] += from.bytesPerRow * (from.rowsPerImage ?? size[1] ?? size.height ?? 1)
+            * (size[2] ?? size.depthOrArrayLayers ?? 1);
+        return this[COPY](from, to, size);
     }
     const { queue } = device;
     const createCommandEncoder = device.createCommandEncoder?.bind(device);
@@ -76,6 +87,8 @@ export function countWork(device){
             {
                 encoder[BEGIN] = encoder.beginRenderPass;
                 encoder.beginRenderPass = counted;
+                encoder[COPY] = encoder.copyBufferToTexture;
+                encoder.copyBufferToTexture = copied;
             }
             return encoder;
         };
@@ -107,11 +120,12 @@ export function countWork(device){
     }
     /** On a line, from the start: two reports' difference is what was done between them. */
     const describeWork = ()=>{
+        const megabytes = (/** @type {number} */ which)=>(sums[which] / 2 ** 20).toFixed(1);
         return `${sums[PASSES]} passes, ${sums[SUBMITS]} submits, ${sums[WRITES]} writeBuffer of ${
-            (sums[WRITTEN] / 2 ** 20).toFixed(1)} MB, ${sums[TEXTURES]} writeTexture; sent before a`
-            + ` frame's end: ${describeCounts(early)}${ended.size === 0 ? ''
-                : `; passes ended by: ${describeCounts(ended)}`}; draws with an index past`
-            + ` their vertices: ${describeCounts(past)}`
+            megabytes(WRITTEN)} MB, ${sums[TEXTURES]} writeTexture, ${sums[COPIES]} texel copies of`
+            + ` ${megabytes(COPIED)} MB; sent before a frame's end: ${describeCounts(early)}${
+                ended.size === 0 ? '' : `; passes ended by: ${describeCounts(ended)}`}; draws with`
+            + ` an index past their vertices: ${describeCounts(past)}`
             + `; right and refused in Rust: ${describeCounts(refused)}`;
     };
     return describeWork;
