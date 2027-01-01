@@ -21,7 +21,7 @@
  * @typedef {Object} ReaderRegions
  * @property {number} version  Bumped whenever a region comes, goes or changes access.
  * @property {(address: number, length: number, mode: 'read') =>
- *     { base: number, size: number }} assert
+ *     { base: number, size: number }} kept
  *     The region a span lies in, or a throw that says why it lies in none.
  */
 
@@ -142,7 +142,7 @@ export class DwordReader {
             this.version = this.regions.version;
             this.spans.fill(0);
         }
-        const region = this.regions.assert(address, length, 'read');
+        const region = this.regions.kept(address, length, 'read');
         const at = this.replace;
         this.spans[at] = region.base;
         this.spans[at + 1] = region.base + region.size;

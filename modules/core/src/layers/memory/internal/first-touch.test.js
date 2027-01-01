@@ -13,6 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { memoryModule } from '../module.js';
+import { Access, RegionKind, createRegionMap } from './regions.js';
 import { cpuForMemory } from '../cpu.fixture.js';
 import { testLog } from '../../log/testing.fixture.js';
 
@@ -146,4 +147,14 @@ test('the program\'s own access brings it, and with none what it held stays', as
     waiting.end();
     assert.deepEqual([came(), shut.size, guest.u8(AT)], [1, 0, HELD]);
     await memoryModule.dispose();
+});
+
+test('a check beside what is awaited makes no region of its own; one kept stops short of it', ()=>{
+    const regions = createRegionMap();
+    regions.register({ name: 'heap', base: BASE, size: SIZE,
+        access: Access.READ_WRITE, kind: RegionKind.IMAGE });
+    regions.await(FROM, FROM + LENGTH, ()=>assert.fail('not touched'));
+    assert.equal(regions.assert(BASE, 4, 'write'), regions.find(BASE));
+    const { base, size } = regions.kept(BASE, 4, 'read');
+    assert.deepEqual([base, base + size], [BASE, FROM]);
 });
