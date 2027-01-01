@@ -252,7 +252,7 @@ steps. The small sine remainder stays unfused. The lead's latest Mac diagnostic
 matched 1,200,000 angles and 56,405 matrices on each memory width.
 The probe distinguishes the measured profiles but cannot prove agreement elsewhere.
 
-The directory layout is 0x474c440a. The context prefix still reports 0x474c4303.
+The directory layout is 0x474c440b. The context prefix still reports 0x474c4303.
 Use `directoryBytes()` and `contextBytes()` and eight-byte alignment.
 Recreate all places together. For diagnostics, `contextGroupOffset()` supplies the byte
 offset of the current u32 share-group slot within a context. The cold owner exposes it
@@ -833,6 +833,166 @@ and version in 15. A window carries its DC in 15. Neither has a token.
   zoom sends one texel per visible pixel. Unclipped integer zoom keeps the source
   dimensions and can reverse the endpoints.
 
+### Wave 9 submission order
+
+`owner.commands` groups direct Wasm exports at setup. Like `owner.state`, they take
+`root, id` first except for the directory calls below. G means byte address low,
+high, room. An incoming guest pointer and a Cellar address are different arguments,
+even for a 32-bit process in memory64. Reopen fresh places after regenerating the
+two modules. A second instance on the same memory can take over at a call boundary
+with just the root and context numbers. There is one writer per directory.
+
+The same 32 slots, cursor, 128-byte header and acknowledgement above cover kinds
+1–19 across all contexts. Read `commandInfo(root, sequence, field)` on the engine.
+Fields 0 and 1 ignore sequence and report issued and played. For a live sequence
+2–6 give address low, high, bytes, context ID and kind. Missing sequences return
+-17. Hand the immutable span and sequence to the graphics thread in issue order.
+The owner supplies the arena base for the wave 8 image rows. Draws include this
+base too. Hold the placement, referenced stores and compiled artifacts until all
+reads finish. A completion word for exactly played + 1 authorises the engine to
+call `imagePlayed(root, sequence)` once. Sequence 0, skips and duplicates refuse.
+The limit is 0x7fffffff issues per directory. The private receipt retains one
+reference per use, including duplicate tokens. Context release leaves pending
+work intact. Closing the directory requires all receipts back.
+
+`commandHolds(root, executable)` counts outstanding records referencing that
+executable serial, including feedback events. The linked bytes, uniform values,
+stage identities, bindings and texture settings travel by value. Buffer and image
+bytes stay in the arena under the exact generation token. The renderer must use
+the recorded offsets and artifact identities. Names alone can be reused. No
+renderer access to the live context, name tables or receipt slots is required.
+This is the engine end of the transport. The scheduler still owns publication,
+memory ordering, the GPU call table and completion delivery.
+
+#### Graphics records
+
+The following accept a zero final G for sizing. Success returns total bytes.
+An empty draw or absent program produces zero. A GL validation error sets the
+first GL error. Negative transport answers preserve state and all granted bytes.
+After -16 ask `commandPending(kind, indexed, indirect, counted)` for the first
+missing token, supply it via `pixelSupply` and retry. Flags are 0 or 1, all zero
+outside kind 7. Begin and Resume feedback use kinds 16 and 18 for this lookup.
+
+- `recordDraw(form, mode, first, count, type, ptrLo, ptrHi, instances, bias,
+  baseInstance, drawID, lower, upper, mappings G, output G)` emits kind 7.
+  Form 0 takes zero type, pointer and bias. Forms 1 and 2 take first zero,
+  unsigned byte, short or int indices and a client pointer or element store
+  offset. Form 2 checks upper >= lower. The actual indices determine the range.
+  Bias is signed. Fixed restart takes precedence. Split runs before adding bias.
+  Each instanced attribute starts at baseInstance and advances by the quotient
+  of instance number and divisor. Disabled position, zero count or instances and
+  an entirely restarted draw enqueue nothing.
+- A mapping table has 0–48 rows of five words, guest lo, hi, Cellar lo, hi and
+  nonzero byte length. Use the exact table size. Guest intervals are disjoint.
+  Each referenced range must fit one row. The output must miss every source
+  grant, table, reserved immediate span, live record and owner placement.
+  Client bytes are copied, including intervening stride bytes. No guest or
+  indirect source needs to remain readable after return.
+- `recordIndirect(mode, indexed, type, ptrLo, ptrHi, maximum, stride, counted,
+  countLo, countHi, mappings G, output G)` reads GL arrays or elements command
+  words, with type zero for arrays. For one command use maximum 1. Zero stride
+  selects 16 or 20 bytes. Require four-byte alignment, nonnegative stride and a
+  bound element store for indexed calls. Counted calls clamp to the parameter
+  buffer word at countLo, countHi. At most 32 commands per batch. A first pass
+  checks the complete batch and output. Records are consecutive, one sequence
+  per nonempty draw, with drawID set to the original zero-based command number.
+- `recordMulti(mode, type, draws, counts G, pointers G, biases G, mappings G,
+  output G)` implements glMultiDrawElementsBaseVertex with the same two passes.
+  Supply parallel int32 counts, guest-width pointers and int32 biases. A negative
+  count rejects the whole batch. JS can execute other entries in that case.
+- `recordImmediate(G)` replaces the final glEnd for queued work. It consumes a
+  successful nonempty Begin stream into kind 8 with its own copy of the complete
+  immediate record. An empty End closes the primitive. Short output leaves the
+  primitive open. `recordProgram(G)` emits kind 9 for the installed program or
+  pipeline with the same state and resources, without a draw or attachments.
+
+For kinds 7–9 all offsets are bytes from the record start unless stated otherwise.
+Words 8–13 and six attachment positions match kind 5. Word 14 points at a 32-word
+control block. Words 15–22 are mode, first, count, index type, instances, signed
+bias, baseInstance and drawID. Words 23–28 are min and max adjusted vertex, run
+count, enabled slot mask, program count and fixed texture count. Word 29 points
+past all resources, to the index stream if indexed or canonical payload for kind
+8. Word 30 points at indexed run pairs (first index in stream, count). Arrays
+have one implicit run. Word 31 points at vertex streams in ascending slot order.
+
+Control words 0–6 locate Extra, back stencil, ImmediateState, current matrices,
+16 texture environments, the size of one environment and first program. Words
+7–11 give pipeline name and serial, VAO name and serial and patch size. Words
+12–23 carry two inner and four outer f64 patch values. Words 24–31 give feedback
+mode plus one (zero inactive), pause, session sequence, group serial, arena base
+lo and hi, draw FBO name and pixel format. Server, indexed and other state copies
+use this build's Rust layouts. Read scalar fields unaligned.
+
+Each program starts with 12 words giving total bytes, selected link stage mask,
+program name, object serial, executable serial, uniform version, link offset
+relative to this program, link bytes, resource count, shader count, link artifact
+and shader offset 48. Each shader contributes name, serial, stage, compilation
+serial and artifact at link time. A single-stage CreateShaderProgramv has only its
+link artifact. The complete compiler record follows, including the current store.
+Resource rows follow it, then the next program. Fixed texture rows come last.
+Resource rows keep the 20-word program snapshot prefix. For fixed rows word 1 is
+the target and word 2 the unit. Word 8 includes two full Sampling copies for a
+texture. Word 9 counts 80-byte physical level descriptors. They include blocks,
+cube faces, multisample metadata and selected root levels for views. Words 15–19
+are bound serial, view format, first layer, layer count and altered flag. Empty
+samplers carry settings without a level. Missing required images and buffer
+ranges refuse. Compressed levels are sampled inputs only.
+
+Each stream has 20 words followed by inline client bytes when applicable. They
+give row bytes, slot (0xffffffff for indices), buffer name, buffer serial, token,
+data offset (record for clients, arena for buffers), data bytes, first byte address
+or offset lo and hi, GL type, components or index count, effective step, flags,
+divisor, first element, last minus first, original pointer lo and hi, binding and
+relative offset. Flags 1, 2, 4 and 8 denote normalised, integer, long and generic.
+For indices words 12 and 13 instead hold restart mode (0 off, 1 programmed,
+2 fixed) and effective marker. Rebase fetches by first element. Guest addresses
+are diagnostic only.
+
+#### Pipelines, events and feedback
+
+- `pipelineNames(count, create, G)`, `pipelineDelete(count, G)`, `pipelineIs(name)`,
+  `pipelineBind(name)`, `pipelineStages(name, bits, program, active)` and
+  `pipelineGet(name, pname, G)` manage 16 local slots. Create 1 realises names
+  immediately. Active 1 selects the uniform writer, otherwise stage bits 1, 2
+  and 4 select vertex, fragment and geometry. A current program takes precedence.
+  The snapshot stores each distinct program once, with its selected stages.
+- Events require a real output G. They return 128 bytes except Fence returns
+  the sync name and feedback can append rows. `recordQuery(action, target,
+  stream, name, G)` uses actions 0 Begin, 1 End (name zero), 2 Counter (stream
+  zero), kinds 10–12. Words 8–13 are target, stream, name, serial, issue and
+  pending flag. Use deviceQueries for external results. `recordFence(condition,
+  flags, G)` kind 13 stores name, serial, condition, flags and device flag at
+  8–12. `recordWait(sync, flags, timeoutLo, timeoutHi, G)` kind 14 stores name,
+  serial and ignored timeout words at 8–11. A matching pending receipt blocks
+  completeQuery and signalSync until acknowledged. Playback alone supplies
+  neither a query value nor a fence signal.
+- `recordBarrier(operation, flags, G)` kind 15 carries operation and flags at
+  8–9. Operations 1–5 are Flush, Finish, MemoryBarrier, MemoryBarrierByRegion
+  and TextureBarrier. The host must wait for actual completion where required.
+- `feedbackVaryings(program, mode, count, G)` stores a request for the next link
+  and advances the program revision. Supply count u32 lengths then the names
+  concatenated without terminators, 64 names and 2048 bytes total at most, four
+  names for separate mode. `feedbackInputs(program, G)` returns revision, mode
+  (zero when unset), count and that payload. A short grant returns minus the
+  required bytes. Match its revision to programInputs. The compiler resolves
+  names, shader overrides, layout and strides in the link reply.
+- `feedbackNames(count, create, G)`, `feedbackDelete(count, G)`, `feedbackIs(name)`,
+  `feedbackBind(target, name)`, `feedbackBuffer(name, index, buffer, range,
+  offsetLo, offsetHi, sizeLo, sizeHi)` and `feedbackGet(name, pname, index, G)`
+  cover the default and 16 named objects. Range 0 binds a whole store. Start and
+  size answers are 64-bit, other answers 32-bit. `recordFeedback(action, mode, G)`
+  uses 0 Begin, 1 Pause, 2 Resume, 3 End (kinds 16–19). Mode is zero except at
+  Begin. Words 8–12 hold primitive, Begin sequence, executable, object name and
+  serial. Words 28–29 give the arena base. Begin and Resume append one
+  160-byte resource per nonempty reflected
+  binding with byte stride in word 10. Active draws include those outputs.
+  A session keeps the points and extents from Begin across a paused rebind.
+
+The earlier standalone calls and snapshots keep their own contracts. Use the
+recording variants in place of the corresponding calls to join the common order.
+No automatic enqueue on setters, old glEnd, programSnapshot or old query and
+sync calls. The old program snapshot still rejects views, blocks and multisampling.
+
 ## Implemented
 
 - All 468 records of the initial state table, version and profile queries, live matrix
@@ -862,6 +1022,36 @@ and version in 15. A window carries its DC in 15. Neither has a token.
 
 ## НЕ НАПИСАНО
 
+The original 552-row `operations.fixture.js` remains frozen for the earlier
+gate. The wave 9 overlay in `commands.itest.js` covers 38 additional rows.
+That leaves the following 82 negative rows, by exact installer number. A
+positive family still has the argument and execution limits documented here.
+
+| Rows | Missing methods in installer order |
+| --- | --- |
+| 1, 2, 5, 6, 9 | leaves, takeBound, adoptShareGroup, prepare, commands |
+| 11–13, 24–25 | raised, errorCause, putError, readDrawable, flushDevice |
+| 120–124 | compare, storesAsked, bufferStore, storeVersion, takeStore |
+| 141–142 | drawCarried, drawElementsCopied |
+| 144–149 | passedOn, ringArrays, ringIndices, ringMarks, keepRing, ringByAddress |
+| 151–152 | numberedDraw, drawTransformFeedback |
+| 177–179 | clearBufferData, glClearBufferData, glClearBufferSubData |
+| 181–184 | glMapBufferARB, glMapBufferRange, glFlushMappedBufferRange, glUnmapBufferARB |
+| 196–197 | glDispatchCompute, glDispatchComputeIndirect |
+| 213–216 | glDebugMessageControl, glDebugMessageInsert, debugMessageCallback, debugCallback |
+| 217–221 | glGetDebugMessageLog, glPushDebugGroup, glPopDebugGroup, glObjectLabel, glGetObjectLabel |
+| 240–243 | namedBuffer, glCopyNamedBufferSubData, namedFramebuffer, namedFramebufferTexture |
+| 248, 251, 265–266 | namedRenderbuffer, glShaderBinary, framebufferNamed, framebufferBoundTo |
+| 291, 298, 300 | programInUse (live object), glValidateProgramPipeline, glGetProgramPipelineInfoLog |
+| 335–336 | glGetSubroutineUniformLocation, glGetSubroutineIndex |
+| 337–339 | glGetActiveSubroutineUniformiv, glGetActiveSubroutineUniformName, glGetActiveSubroutineName |
+| 340–342 | glUniformSubroutinesuiv, glGetUniformSubroutineuiv, glGetProgramStageiv |
+| 383–388 | glEvalCoord1f, glEvalCoord2f, glEvalPoint1, glEvalPoint2, glEvalMesh1, glEvalMesh2 |
+| 415–418 | glGenProgramsARB, glDeleteProgramsARB, glIsProgramARB, glBindProgramARB |
+| 419–421 | glProgramStringARB, glProgramEnvParameter4fARB, glProgramLocalParameter4fARB |
+| 422–425 | glGetProgramEnvParameterfvARB, glGetProgramLocalParameterfvARB, glGetProgramivARB, glGetProgramStringARB |
+| 438, 462, 545 | countsKnown, glSpecializeShader, namedVertexArray |
+
 - Unknown rotation triples, and nonzero axes with nonfinite radians or magnitude above
   524288 radians, stop with -3. The measured profiles cover finite inputs in that range.
 - Converting nonfinite values to integer64. The JS export throws RangeError before its
@@ -869,10 +1059,8 @@ and version in 15. A window carries its DC in 15. Neither has a token.
 - WGL still needs the handle and drawable registry, routing guest threads to this
   directory, resolving DC formats and drawable changes, last-error mapping, returning
   released places, string pointer lifetime, swap and procedure dispatch.
-- Ring reservation, submission, playback and writeback. The image sequence covers only
-  the image records below. No automatic ordering with immediate, program, query or sync
-  streams. A writer must keep the actual spans stable and give back all receipts before
-  closing the directory. No runtime switch or renderer changes.
+- Ring reservation, cross-thread publication, playback and writeback. No runtime
+  switch or renderer changes. The wave 9 order requires explicit recording calls.
 - No renderbuffer pixel plane or separate per-sample backing. The multisample store
   holds one model image, sample count and fixed-location flag. The device must perform
   the actual blit, resolve, per-sample shading and renderbuffer lifetime management.
@@ -898,13 +1086,13 @@ and version in 15. A window carries its DC in 15. Neither has a token.
   pixel map lengths and invalid viewport array ranges are checked at capture.
   No stencil transfer or index shift during conversion.
   Depth scale and bias are query state. More pixel differences are listed below.
-- No runtime compiler adapter or artifact cache lifetime protocol. The gate encodes actual
+- No runtime compiler adapter or external artifact cache. The gate encodes actual
   JS compiler results. No changes to shader-language or the renderer. No SPIR-V, assembly
-  ARB programs, subroutine interfaces, separate program pipelines,
-  transform feedback configuration, capture or execution, compute dispatch or device
-  barriers. CPU-only memory and texture barriers perform reference validation.
-  Geometry, tessellation and feedback fields can carry reflection supplied by a producer.
-  They have no end-to-end gate here. No per-version entry filtering or WGL/DLL marshalling
+  ARB programs, subroutine interfaces, pipeline composition or validation,
+  captured-count drawing, compute dispatch
+  or execution of device barriers. CPU-only barriers perform reference validation.
+  Geometry, tessellation and feedback fields carry reflection supplied by a producer.
+  There is no GPU execution gate. No per-version entry filtering or WGL/DLL marshalling
   for the new calls. The gate uses desktop 4.6 compatibility.
 - Arrays use flattened compiler leaf paths, one trailing array index and consecutive
   locations. No nested array type, explicit uniform location gaps or aggregate writes.
@@ -912,12 +1100,14 @@ and version in 15. A window carries its DC in 15. Neither has a token.
   rows, consecutive column slots (two slots for long columns of 3 or 4 doubles) and a
   column-major default store. No independent f64 storage, automatic block repacking or
   generated per-draw built-in matrices. No Unicode or embedded NUL translation at the ABI.
-- No active feedback interlocks. Program records
-  cover nonindexed ranges with resident buffer attributes or current values. No client
-  array capture, base instance, index scanning, multisample sampling, device format or
-  completeness checks, hazard tracking, automatic token release or GPU writeback.
-- Buffer mapping and non-null map pointers, DrawArrays, DrawElements, discontiguous
-  client spans, instanced and indirect draws, remaining DSA forms and EXT aliases.
+- No feedback via a pipeline, session output allocation or writeback. Begin uses
+  supplied link reflection. Device format, completeness and hazard checks remain.
+  Separate stage snapshots do not merge same-name uniforms across programs.
+  No list compilation or conditional rendering for the new records. Negative or
+  overflowing biased indices and insufficient stores refuse. Zero-work draws
+  elide empty renderer requests. Indirect counts and first vertices fit signed i32.
+- Buffer mapping and non-null map pointers, discontiguous ranges within one
+  attribute, remaining DSA forms and EXT aliases.
   The process adapter must select the ABI, translate and pin guest spans, expand
   pointer arrays for shader strings, names and draw indices, and marshal pointer-sized
   return values and handles. The separate multibind inputs need no row packing.
@@ -1188,3 +1378,52 @@ Two mutations for the central runner
 Source only. Regenerate centrally and run one test at a time across both machines.
 Keep the existing wasm checks for imports, data, stack usage and indirect calls.
 The worker did not run builds, tests, lint, type checks or mutations.
+
+### Wave 9 gate
+
+Regenerate both glContext byte modules centrally from this lib.rs before running
+`commands.itest.js`. Run serially across both hosts. Each of eight cases has three
+configurations, x86 in memory32, x86 in memory64 and x64 in memory64. The wide run
+needs the Cellar 4 GiB reaching placement plus 32 MiB hot. A second Wasm instance
+takes the same root for draw submission and retirement. The JS capture reads real
+context renderer requests synchronously. No browser, GPU or remote adapter is used.
+
+- The seeded client case compares indexed instanced draws with both restart modes,
+  three index widths, signed base vertex, divided attributes, high pointers and
+  source replacement. The direct batch uses unaligned split pointer tables and a
+  final short range, then 31 occupied receipts before a two-draw retry. Counted
+  indirect draws compare the GL draw IDs and element offsets.
+- Store and program cases cover missing bytes, supplied tokens, peer replacement
+  and deletion, a detached and reused shader number, reusing a program number,
+  and compressed 2D and cube data, a multisample level and a mip view in one
+  real shader. Check the linked bytes against the JS executable. Keep queued
+  generations through release of both contexts and retire once in order.
+- Compare a pipeline uniform and reuse the deleted program name in a peer.
+  Public lookup must find the new program while the bound pipeline still records
+  the old serial and executable. Retire its two records separately.
+- Compare named feedback points and the JS Begin session. Pause, change a binding,
+  resume and end. Restore the object name at byte 400 after the ACTIVE query
+  overwrites it. Check deletion, the default binding and the pending holds through
+  relink and each of the five acknowledgements.
+- The mixed order checks a query, clear, End, fence, server wait, program and
+  barriers, including queue wrap and delivery of the query answer. Repeated host
+  refusals compare both contexts, directory, arena and client/output bytes.
+- The wave 8 image gate keeps its original oracle. On an earlier failure cleanup
+  diagnostics accompany the original exception. On success every cleanup error
+  fails the test. No successful path drains unacknowledged records for the test.
+
+Keep the release checks for imports, data, indirect calls and `__stack_pointer`
+on both widths. The scalar loops in `ShaderTable::named` and `ShaderTable::serial`
+avoid the iterator stack frames reported for glCreateShaderProgramv and pipelineStages.
+
+Two isolated mutations for the central runner
+
+1. Add `&& o.public()` to the match in `ShaderTable::serial`. The pipeline case
+   must still find its deleted stage by serial after a peer reuses the public name.
+   The mutated stage query returns zero.
+2. In `feedbackDelete`, omit `write_bytes(o, 0, 1)` for the named object.
+   After the name is restored at byte 400, glIsTransformFeedback must return
+   zero in both implementations. The mutation leaves Rust reporting one.
+
+Source changes only. Generated bytes are unchanged. The worker ran no compiler,
+builder, test, type checker, linter, benchmark or mutation.

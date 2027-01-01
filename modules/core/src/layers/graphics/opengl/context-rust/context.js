@@ -232,8 +232,16 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20, pointerSize){
     const programs = {};
     /** @type {Kernel} */
     const images = {};
+    /** @type {Kernel} */
+    const commands = {};
     for (const [name, entry] of Object.entries(raw))
     {
+        if (/^(command|record|pipeline|feedback)/.test(name))
+        {
+            // cold: keep direct wasm entries for the engine that owns this directory.
+            commands[name] = entry;
+            continue;
+        }
         if (IMAGES.test(name))
         {
             // cold: group the original wasm exports once when opening the owner.
@@ -392,6 +400,7 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20, pointerSize){
         pixels,
         programs,
         images,
+        commands,
         state: raw,
         get stateRoot(){ return root; },
         get programRoot(){ return root; },

@@ -726,10 +726,12 @@ for (const high of [0, 1])
 {
     for (const program of [blocks, views, snapshots, queue, raster, frames])
     {
-        test('GL image ' + program.name + ' memory' + (high ? 64 : 32), async()=>{
+        test('GL image ' + program.name + ' memory' + (high ? 64 : 32), async t=>{
             const rig = await setup(high);
             const a = rig.context();
             const b = rig.context();
+            /** @type {unknown[]} */
+            const errors = [];
             let done = false;
             try
             {
@@ -746,8 +748,30 @@ for (const high of [0, 1])
             }
             finally
             {
-                a.close();
-                b.close();
+                for (const close of [()=>a.close(), ()=>b.close(), drain, ()=>rig.close()])
+                {
+                    try
+                    {
+                        close();
+                    }
+                    catch (e){
+                        errors.push(e);
+                    }
+                }
+                if (!done)
+                {
+                    for (const e of errors)
+                    {
+                        t.diagnostic('GL image cleanup failed after assertion: ' + String(e));
+                    }
+                }
+            }
+            if (errors.length)
+            {
+                throw new AggregateError(errors, 'GL image cleanup failed');
+            }
+
+            function drain(){
                 if (!done)
                 {
                     for (let seq = 1; seq <= 33; seq++)
@@ -755,7 +779,6 @@ for (const high of [0, 1])
                         rig.owner.images.imagePlayed(rig.owner.stateRoot, seq);
                     }
                 }
-                rig.close();
             }
         });
     }
