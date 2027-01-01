@@ -13,7 +13,7 @@ import {
     O_U16TEXT, O_U8TEXT, O_WTEXT, textOfUnits, unitsOf, unitsOfText,
 } from './widetext.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
-import { wholeAddress } from '../common/pointers.js';
+import { sizeOf, wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits } from '../common/utf16.js';
 import * as inGuestStreams from './inguest-streams.js';
 import { COMPILED as STREAM_CODE } from './inguest-streams.calls.js';
@@ -708,6 +708,8 @@ export function createStdioFunctions(host){
         // The mode's own record, made for this open.
         parsed.share = share;
         return settle(descriptors.open(name, parsed), fd=>{
+            // What is asked for and not there is most of a game's, and another's to answer.
+            host.handed?.('fopen', fd < 0 ? 'not opened' : 'opened');
             if (fd < 0)
             {
                 return 0;
@@ -1041,7 +1043,9 @@ export function createStdioFunctions(host){
             {
                 return spec.handler(args);
             }
-            host.handed?.(name, stream.why || 'past the window');
+            host.handed?.(name, stream.why || (name === 'fread'
+                ? descriptors.whyPast(stream, sizeOf(args[1]) * sizeOf(args[2]))
+                : 'past the window'));
             stream.busy++;
             let answer;
             try

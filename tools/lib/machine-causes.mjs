@@ -200,3 +200,66 @@ function causeAlone(one, onStack){
         ? 'compares and branches' : op.startsWith('v') ? 'vectors and floats'
             : /^(call|ret|nop|leave|movabs|cs|data16)$/.test(op) ? 'other' : 'arithmetic';
 }
+
+/** The word past the state block that says how far a run reaches (cork's `RUN_TOP_WORD`). */
+const RUN_TOP_WORD = 4092;
+
+/**
+ * Where a process's state block has what `causesOf` asks, by offsets from its start.
+ *
+ * @param {Record<string, any>} layout  @param {number} pageFlags
+ */
+export const stateOf = (layout, pageFlags)=>{
+    const { regs, xmm, flagRecord, bits = 32 } = layout;
+    const fields = Object.values(layout).flatMap(at=>(typeof at === 'number' && at >= regs
+        && at < regs + RUN_TOP_WORD ? [at - regs] : []));
+    const slots = (/** @type {number} */ from, /** @type {number} */ count, /** @type {number} */
+        step)=>Array.from({ length: count }, (_, k)=>from - regs + k * step);
+    return { flags: pageFlags - regs, end: RUN_TOP_WORD, state: [...fields,
+        ...slots(regs, bits / 4, bits / 8), ...slots(xmm, bits / 4, 16),
+        ...slots(flagRecord, 8, 4)] };
+};
+
+/**
+ * The machine instructions of the translated code that ran, by what they are for, of each image.
+ *
+ * @param {ReturnType<typeof import('./qemu-count.mjs').codeAsRan>} ran  one window's
+ * @param {number} guest  the guest's instructions in it
+ * @param {{ name: string, from: number, to: number }[]} images
+ * @param {Parameters<typeof causesOf>[1]} where
+ */
+export const causesIn = (ran, guest, images, where)=>{
+    /** @type {Record<string, { baseline: number, optimised: number, by: Record<string, number> }>} */
+    const told = Object.fromEntries([...images.map(({ name })=>name), 'the rest'].map(name=>
+        [name, { baseline: 0, optimised: 0, by: Object.fromEntries(CAUSES.map(one=>[one, 0])) }]));
+    for (const { entry, optimised, runs, code } of ran)
+    {
+        const image = told[images.find(({ from, to })=>entry >= from && entry < to)?.name
+            ?? 'the rest'];
+        image[optimised ? 'optimised' : 'baseline'] += runs * code.length / guest;
+        optimised && causesOf(code, where).forEach(cause=>{
+            image.by[cause] += runs / guest;
+        });
+    }
+    return told;
+};
+
+/**
+ * One window's causes as a table, an image a column.
+ *
+ * @param {ReturnType<typeof causesIn>} causes @param {number} window
+ */
+export const tellCauses = (causes, window)=>{
+    const images = Object.entries(causes).filter(([, { baseline, optimised }])=>
+        baseline + optimised > 0);
+    const row = (/** @type {string} */ name, /** @type {string[]} */ cells)=>
+        console.log(`      ${name.padEnd(36)}${cells.map(cell=>cell.padStart(12)).join('')}`);
+    row(`what for, window ${window + 1}`, images.map(([name])=>name));
+    row('a guest instruction: baseline', images.map(([, { baseline }])=>baseline.toFixed(4)));
+    row('                     optimised', images.map(([, { optimised }])=>optimised.toFixed(4)));
+    for (const cause of CAUSES)
+    {
+        row(`  ${cause}, %`, images.map(([, { optimised, by }])=>
+            (optimised > 0 ? (by[cause] / optimised * 100).toFixed(1) : '-')));
+    }
+};

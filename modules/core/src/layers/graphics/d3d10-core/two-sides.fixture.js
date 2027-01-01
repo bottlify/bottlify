@@ -23,7 +23,7 @@ import {
 import { D3D10CreateDevice, D3D11CreateDevice } from '../d3d10/device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
-import { watchDraws } from './drawn.fixture.js';
+import { shownOf, watchDraws } from './drawn.fixture.js';
 import { OBJECT, SAID, createDrawing } from './drawing.mjs';
 
 const MODULE = new WebAssembly.Module(readFileSync(new URL('./drawing.wasm', import.meta.url)));
@@ -154,8 +154,12 @@ export function inJavaScript(can){
         occlusionSamples: ()=>can.samples ?? 0 });
     /** @type {string[]} */
     const said = [];
+    /** What was last shown. */
+    let shown = '';
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
-        presentTo: ()=>{}, now: ()=>0 });
+        presentTo: ({ surface })=>{
+            shown = shownOf(surface.texture);
+        }, now: ()=>0 });
     const { store, held: bytesAt, storage: guest } = guestMemory();
     /** @type {any} */
     const out = {};
@@ -334,6 +338,12 @@ export function inJavaScript(can){
             D3D10_COMMANDS.runCommands(device, bytes, D3D10_COMMANDS.commandObjects(bytes,
                 number=>(number && objects[number]) || null), name=>assert.fail(`${name} refused`));
         },
+        /** A back buffer presented: what is shown, and what was drawn. @param {number} number */
+        async present(number){
+            await device.present(objects[number]);
+            await device.idle();
+            return { shown, drawn: drawn() };
+        },
         /** The frame handed to the GPU, and what it drew. */
         async frame(){
             device.Flush();
@@ -356,7 +366,11 @@ export function inRust(can){
     const say = (/** @type {string} */ detail, /** @type {number} */ what)=>
         void said.push(what === SAID.LOST ? `lost: ${detail}` : detail);
     const { store, held, storage: guest } = guestMemory();
-    const drawing = createDrawing(MODULE, device, { say, guest, unclips: can.unclips,
+    let shown = '';
+    const show = (/** @type {any} */ texture)=>{
+        shown = shownOf(texture);
+    };
+    const drawing = createDrawing(MODULE, device, { say, guest, show, unclips: can.unclips,
         floors: can.floors ?? can.eleven });
     return /** @type {any} */ ({
         gpu, said, drawn, store,
@@ -484,8 +498,13 @@ export function inRust(can){
         counted: number=>drawing.counted(number),
         /** @param {Uint32Array} records */
         play: records=>drawing.play(records),
+        /** @param {number} number */
+        async present(number){
+            await drawing.present(number);
+            return { shown, drawn: drawn() };
+        },
         async frame(){
-            await drawing.finish(0);
+            await drawing.finish();
             // What was counted comes in a task of its own.
             await new Promise(resolve=>setTimeout(resolve));
             await new Promise(resolve=>setImmediate(resolve));

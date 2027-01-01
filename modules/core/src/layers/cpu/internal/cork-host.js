@@ -50,6 +50,7 @@ import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { WORD_STORES_BYTES, createWordStores } from './word-stores.js';
 import { createLeftInstructions } from './left-instructions.js';
+import { createTinyFloats } from './tiny-floats.js';
 import { openTsc } from './tsc.js';
 import { PagingTimes, TimedPageFile } from './paging-times.js';
 import { bitsFloat } from '../../../system/floats.js';
@@ -546,6 +547,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     goes to the table alone and is not told
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
+ * @property {(detail: string) => void} [onDeparture]  Told once what the program asked of the
+ *     processor that is done otherwise (`tiny-floats.js`)
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
  *     against the machine's (`guestByLength`): its length, or what it was given.
  * @property {number} [memoryHolder]  The holder of the run's account this process
@@ -3315,6 +3318,8 @@ export function createCorkHost(config){
     const eip = !long ? ()=>blockView.getUint32(inBlock.eip, true) >>> 0
         : ()=>blockView.getUint32(inBlock.eip, true)
             + blockView.getUint32(inBlock.eip + 4, true) * 2 ** 32;
+    const tinyFloats = createTinyFloats({ word: ()=>blockView.getUint32(inBlock.mxcsr, true), eip,
+        executor, say: config.onDeparture });
     /** @param {number} value */
     const setEip = value=>{
         if (long)
@@ -4935,6 +4940,7 @@ export function createCorkHost(config){
             gatherRun();
             followRun();
             const ran = runSliceInside(maxInstructions, exact);
+            tinyFloats.note();
             watched !== null && depth === 0 && sharedAt >= 0 && losesSight();
             return ran;
         }
@@ -5701,6 +5707,7 @@ export function createCorkHost(config){
                 translationMemory: translationMemory(),
                 // cold: for a report
                 rounds: { ...roundsMade, asked: { ...roundsAsked } },
+                tinyFloats: tinyFloats.figures(),
                 // cold: for a report
                 codeRoom: { room: runtime.codeRoom?.(), used: compiledBytes.used(),
                     wanted: compiledBytes.wanted(), heldBack: hotStarts.heldBack() },

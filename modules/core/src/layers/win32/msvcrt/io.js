@@ -166,8 +166,17 @@ const CTRL_Z = 0x1a;
  * is served from what the last call read rather than asking the volume again.
  */
 const READ_AHEAD = 4096;
-/** And at most, where each read goes on from where the last one ended. */
-const READ_FAR_AHEAD = 16384;
+/** And at most, where each read goes on from where the last one ended: what is past the runtime's
+ * own four kilobytes holds only while nothing writes the file (`heldAhead`). */
+const READ_FAR_AHEAD = 262144;
+/** Each time so many times what it was. */
+const FURTHER = 4;
+
+/** What a report says of a read past what its stream holds, by how much was asked for. */
+const ASKED = Object.freeze([4096, 16384, 65536, 262144, Infinity]);
+const ASKED_NAMES = Object.freeze(['to 4 KB', 'to 16 KB', 'to 64 KB', 'to 256 KB', 'more']);
+const READ_ON = ASKED_NAMES.map(size=>`past the window, on, ${size}`);
+const READ_ELSEWHERE = ASKED_NAMES.map(size=>`past the window, elsewhere, ${size}`);
 
 /** How many windows a stream gives up for larger ones, or while a thread reads one yet: past it
  * that thread has ended within its call, and the guest has the stream no more. */
@@ -749,7 +758,10 @@ export function createDescriptors(host){
         {
             return held;
         }
-        const size = Math.max(length, reachOf(descriptor, offset));
+        // No room past the file's end but the byte that says it is the end.
+        const rest = (host.files.sizeOf?.(descriptor.node) ?? Infinity) - offset + 1;
+        const size = Math.max(length, Math.min(reachOf(descriptor, offset),
+            Math.max(READ_AHEAD, rest)));
         const range = windowOf(descriptor, size);
         if (!range)
         {
@@ -781,11 +793,18 @@ export function createDescriptors(host){
     const bytesAt = (at, length)=>
         /** @type {import('../common/guest.js').Guest} */ (host.guest).view(at, length);
 
-    /** How much is taken of the volume at a place: twice what it was where the read before ended
-     * there. @param {Descriptor} descriptor @param {number} offset */
+    /** Whether a read goes on from those before: from where they ended, or from within what the
+     * window has yet, as one whose size divides no window does at its end.
+     * @param {Descriptor} descriptor @param {number} offset */
+    const isOn = ({ ahead, next }, offset)=>offset === next
+        || ahead !== null && offset > ahead.offset && offset < ahead.offset + ahead.count;
+
+    /** How much is taken of the volume at a place: more than it was where the reads go on.
+     * @param {Descriptor} descriptor @param {number} offset */
     const reachOf = (descriptor, offset)=>{
-        descriptor.reach = offset === descriptor.next
-            ? Math.min(READ_FAR_AHEAD, Math.max(READ_AHEAD, descriptor.reach * 2)) : READ_AHEAD;
+        descriptor.reach = isOn(descriptor, offset)
+            ? Math.min(READ_FAR_AHEAD, Math.max(READ_AHEAD, descriptor.reach * FURTHER))
+            : READ_AHEAD;
         return descriptor.reach;
     };
 
@@ -797,6 +816,14 @@ export function createDescriptors(host){
      */
     const heldAhead = (descriptor, offset, length)=>{
         const ahead = descriptor.ahead;
+        if (ahead && ahead.count > READ_AHEAD && offset >= ahead.offset
+            && (host.rows?.changed(descriptor) ?? true))
+        {
+            // As the runtime's own buffer, filled four kilobytes at a time, would have it.
+            const had = Math.ceil((offset - ahead.offset) / READ_AHEAD) * READ_AHEAD;
+            ahead.whole &&= had >= ahead.count;
+            ahead.count = Math.min(had, ahead.count);
+        }
         const end = ahead ? ahead.offset + ahead.count : 0;
         if (!ahead || !descriptor.window || !host.guest || offset < ahead.offset
             || !(offset + length <= end || (ahead.whole && offset < end)))
@@ -853,8 +880,8 @@ export function createDescriptors(host){
             return held.length;
         }
         // One half of what would be read ahead and more goes where it is wanted at once.
-        if (length < READ_AHEAD || offset === descriptor.next
-            && length * 2 <= Math.min(READ_FAR_AHEAD, descriptor.reach * 2))
+        if (length < READ_AHEAD || isOn(descriptor, offset)
+            && length * 2 <= Math.min(READ_FAR_AHEAD, descriptor.reach * FURTHER))
         {
             return settle(readAhead(descriptor, offset, length), bytes=>{
                 put(bytes, 0);
@@ -1074,6 +1101,20 @@ export function createDescriptors(host){
                 : descriptor.unicode !== 0 || !descriptor.read ? 'how it is open'
                     : descriptor.ended ? 'the end of a text'
                         : host.rows.lend(stream.fd, stream, descriptor);
+        },
+
+        /** Why a stream's read of `bytes` is the host's where the guest had the stream.
+         * @param {{ fd: number }} stream @param {number} bytes */
+        whyPast(stream, bytes){
+            const descriptor = table.get(stream.fd);
+            const names = descriptor && isOn(descriptor, descriptor.position) ? READ_ON
+                : READ_ELSEWHERE;
+            let size = 0;
+            while (bytes > ASKED[size])
+            {
+                size++;
+            }
+            return names[size];
         },
 
         /** Whether descriptors and kernel32 handles can be made of each other. */

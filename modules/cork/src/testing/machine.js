@@ -36,7 +36,7 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 
 /**
  * @param {{ ramSize?: number, trapPort?: number,
- *     trap?: (value: number) => number, rdtsc?: () => number,
+ *     trap?: (value: number) => number, rdtsc?: (left: number) => number,
  *     leaveOut?: string[], precise?: boolean,
  *     resume?: boolean, looseStacks?: boolean, stackRun?: boolean,
  *     executor?: number, hashSlots?: number,
@@ -45,7 +45,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     rangeAt?: number, runAt?: number, memory?: WebAssembly.Memory }} [given]
  *     trapPort: `out dx, eax` to it calls
  *     `trap` from inside the region (answering 1 when it moved EIP), as under a host with
- *     a call channel; without `trap`, one that answers 0; precise: nothing relaxed -- on
+ *     a call channel; without `trap`, one that answers 0; rdtsc: the counter's value, told what is
+ *     left of the budget; precise: nothing relaxed -- on
  *     unless a test asks, since the tests and the corpus judge the processor's behaviour;
  *     resume: a miss of the hash calls what `setTier` put in the
  *     table's `TIER_SLOT`; looseStacks: a store through esp alone tests no page, outside
@@ -331,8 +332,8 @@ export function createTestMachine(given = {}){
                 env: {
                     memory, ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     trap: trap ?? (()=>0),
-                    rdtsc: ()=>new DataView(memory.buffer).setFloat64(layout.tsc,
-                        rdtsc?.() ?? 0, true), ...bases,
+                    rdtsc: (/** @type {number} */ left)=>new DataView(memory.buffer)
+                        .setFloat64(layout.tsc, rdtsc?.(left) ?? 0, true), ...bases,
                 },
             });
             const run = /** @type {import('../runtime/entries.js').Entry['fn']} */ (

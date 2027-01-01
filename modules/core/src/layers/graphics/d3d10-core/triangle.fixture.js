@@ -19,17 +19,14 @@ import {
     dclSampler, dclTemps, mul, o, r, ret, s, sample, t, v,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
-import { NAMES } from '../gpu-core/names.mjs';
 import { OBJECT, createDrawing } from './drawing.mjs';
 
 const [VERTEX, PIXEL, LAYOUT, NEAR, FAR, INDICES, TINT, TEXTURE, COLOUR, DEPTH, SAMPLER,
-    IMAGE] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-/** DXGI_FORMAT_R32G32B32A32_FLOAT, R8G8B8A8_UNORM and R16_UINT; D3D10_BIND_VERTEX_BUFFER and its
- * like. */
-const FLOATS = 2, RGBA = 28, SHORTS = 57;
-const BIND = { VERTEX: 1, INDEX: 2, CONSTANT: 4 };
-/** GPUTextureUsage's. */
-const COPY_SRC = 1, DRAWN = 16;
+    IMAGE, BACK, DEPTH_IMAGE] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+/** DXGI_FORMAT_R32G32B32A32_FLOAT, R8G8B8A8_UNORM, D24_UNORM_S8_UINT and R16_UINT;
+ * D3D10_BIND_VERTEX_BUFFER and its like. */
+const FLOATS = 2, RGBA = 28, DEPTHS = 45, SHORTS = 57;
+const BIND = { VERTEX: 1, INDEX: 2, CONSTANT: 4, TARGET: 32, DEPTH: 64 };
 
 const bits = (/** @type {number} */ value)=>new Uint32Array(Float32Array.of(value).buffer)[0];
 const bytesOf = (/** @type {ArrayBufferView} */ of)=>new Uint8Array(of.buffer);
@@ -64,20 +61,18 @@ export async function drawTriangle(module, device, side){
         say(detail){
             throw new Error(detail);
         },
-        show: image=>{
-            shown = image;
+        show: texture=>{
+            shown = texture;
         },
     });
-    const colour = device.createTexture({ format: 'rgba8unorm', size: [side, side],
-        usage: DRAWN | COPY_SRC });
-    const depth = device.createTexture({ format: 'depth24plus-stencil8', size: [side, side],
-        usage: DRAWN });
-    /** @param {number} number @param {any} of @param {number} id */
-    const target = (number, of, id)=>drawing.make(OBJECT.TARGET, number,
-        drawing.adopt(number, of.createView()), NAMES.format.indexOf(of.format), side, side, 1, 15,
-        id, 0, 1, 0, 1, 0);
-    target(COLOUR, colour, 1);
-    target(DEPTH, depth, 2);
+    /** A texture of one sample, and it drawn into. @param {number} number @param {number} image
+     * @param {number} format @param {number} bind */
+    const target = (number, image, format, bind)=>{
+        drawing.make(OBJECT.TEXTURE, image, 3, side, side, 1, 1, 1, format, 1, bind);
+        drawing.make(OBJECT.TEXTURE_TARGET, number, image, format, 0, 0, 1, 0);
+    };
+    target(COLOUR, BACK, RGBA, BIND.TARGET);
+    target(DEPTH, DEPTH_IMAGE, DEPTHS, BIND.DEPTH);
     // Two levels of yellow, the constant leaving the green of them: the first's rows apart.
     drawing.make(OBJECT.TEXTURE, IMAGE, 3, 2, 2, 1, 2, 1, RGBA, 1, 8);
     drawing.updateTexture(IMAGE, 0, null, Uint8Array.from({ length: 24 },
@@ -118,6 +113,6 @@ export async function drawTriangle(module, device, side){
     // Behind what is drawn, and another colour: only the depth test keeps it from being seen.
     drawing.update(TINT, 0, bytesOf(Float32Array.of(1, 0, 0, 1)));
     drawing.play(Uint32Array.from(draw(FAR)));
-    await drawing.finish(drawing.adopt(COLOUR + 100, colour));
+    await drawing.present(BACK);
     return shown;
 }

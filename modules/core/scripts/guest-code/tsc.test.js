@@ -5,8 +5,8 @@
  */
 
 /**
- * `tscLow()`, the time-stamp counter's low dword: `rdtsc` in the i386 and the
- * x86-64, the case's own count in the JavaScript. The count is given to all
+ * `tscLow()`, the time-stamp counter's low dword, and `tscMid()`, its bits 20 to 51: `rdtsc` in
+ * the i386 and the x86-64, the case's own count in the JavaScript. The count is given to all
  * three, past 32 bits and across the low dword's wrap; the variables live
  * across it keep their registers, EDX among them.
  */
@@ -49,6 +49,19 @@ export function held({ setU32, tscLow }, out, a){
     setU32(out, tscLow());
     return (x ^ 9) >>> 0;
 }
+
+/**
+ * Whether a moment has come, in units of 2^20 counts.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} out @param {u32} moment
+ * @returns {u32}
+ */
+export function come({ setU32, tscMid }, out, moment){
+    const at = tscMid();
+    setU32(out, at);
+    return ((at - moment) | 0) >= 0 ? 1 : 0;
+}
 `;
 
 test('tscLow() reads the counter given at both widths, and keeps the variables', async()=>{
@@ -69,6 +82,12 @@ test('tscLow() reads the counter given at both widths, and keeps the variables',
         assert.equal(same('since', { stack: [DATA, next(), 0x20000], memory: [[DATA, row]], tsc })
             .eax, passed);
         same('held', { stack: [DATA, next()], memory: [], tsc });
+        const mid = Math.floor(tsc / 2 ** 20);
+        for (const by of [-1, 0, 1, 0x1000])
+        {
+            assert.equal(same('come', { stack: [DATA, (mid + by) >>> 0], memory: [], tsc }).eax,
+                by > 0 ? 0 : 1);
+        }
     }
     assert.ok(wrapped > 5, 'the low dword wrapped');
 });

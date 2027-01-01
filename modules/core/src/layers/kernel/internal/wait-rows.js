@@ -53,6 +53,16 @@ export class Waiters {
         this.rows = /** @type {Rows | null} */ (null);
     }
 
+    /** Its object's state is in the word the guest answers by from here on, and was in the
+     * place's own. @param {any} object */
+    stateMoved({ stateAt, placeAt }){
+        if (this.place > 0)
+        {
+            /** @type {any} */ (this.rows).words()[this.place + STATE] = stateAt;
+            /** @type {any} */ (this.rows).reach(placeAt)[placeAt] = this.place;
+        }
+    }
+
     get count(){
         return this.list().length;
     }
