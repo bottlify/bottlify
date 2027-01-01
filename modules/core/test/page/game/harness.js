@@ -2605,6 +2605,7 @@ export function createHarness(canvas, how = {}){
                 rings: graphics.d3d10Rings ?? null } : null,
             sentToWorker: graphics.worker?.sent ?? null,
             ringWalk: graphics.ringWalk ?? null,
+            bufferRules: graphics.bufferRules ?? null,
             fencedForWorker: graphics.worker?.fencedFor ?? null,
             linkToWorker: graphics.worker?.link ?? null,
             // The messages the worker posted back by type, and the calls this
