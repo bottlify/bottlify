@@ -1055,12 +1055,12 @@ test('pages of a frame on the disk are held for their reader, brought back, thou
     frames.settle();
     assert.equal(pageFile.out.size, 2);
     // What Cellar answers while another thread puts the frame out or no page is ready yet.
-    const { pin } = frames;
+    const { pinFrames } = frames;
     let asked = 0;
-    frames.pin = (/** @type {[number, number]} */ ...range)=>(asked++ === 1 ? 'later'
-        : pin(...range));
+    frames.pinFrames = (/** @type {[number, number]} */ ...range)=>(asked++ === 1 ? 'later'
+        : pinFrames(...range));
     assert.equal(h.holdPages(0x40000000, 0x20000, true), true);
-    frames.pin = pin;
+    frames.pinFrames = pinFrames;
     assert.ok(asked > 32, `${asked} asks: a pin a page, and one again`);
     const written = pageFile.out.size;
     assert.equal(frames.evictNow(0x40000000, 0x20000), 0, 'held, none goes');
@@ -1354,7 +1354,7 @@ for (const bits of [32, 64])
 
     test(`and where the target could not be held meanwhile: ${bits}-bit`, async t=>{
         const { h, base, kept, others } = await crossing(0, 0x50000);
-        t.mock.method(h.frames(), 'pin', ()=>'later');
+        t.mock.method(h.frames(), 'pinFrames', ()=>'later');
         h.moveData(kept + 0x10, base + 0x50010, 0x20);
         assert.equal(others(), 0, 'nothing written into the frame its page went to');
         assert.deepEqual([...h.readPhysical(kept + 0xf, 0x22)],
@@ -1771,6 +1771,25 @@ test('a change of how code is made leaves its pages as ones no store wrote', asy
     assert.ok(record !== undefined && cork.recordOf(cork.entryOf(next, 0)) === record,
         'a region runs on over the page\'s edge');
     assert.equal(h.corkDiagnostics().invalidations, 0, 'nothing was written');
+});
+
+test('pages held and let go make nothing for a page, wherever in the space they lie', async()=>{
+    // Past 2^31 an address is an object to V8 (2^30 in a browser): 32 to 80 bytes a page held.
+    const h = spaceHost({ space: 2 ** 32, run: await spaceRun() });
+    const base = 0x90000000;
+    assert.ok(h.back(base, base + 2 * 0x10000));
+    let page = 0;
+    /** @param {number} count */
+    const madeBy = count=>bytesPerCall(()=>{
+        page = (page + 1) % 24;
+        h.holdPages(base + page * 4096, count * 4096, true);
+        h.holdPages(base + page * 4096, count * 4096, false);
+    });
+    const one = await madeBy(1);
+    const eight = await madeBy(8);
+    assert.ok(eight < one + 8, `${one} bytes for a page, ${eight} for eight`);
+    assert.equal(h.pagesHeld(base, 32 * 4096), false);
+    assert.equal(h.frames().figures().pinsNow, 0);
 });
 
 test('code away on the translator as the run is holed comes back as none that wraps its reads',
@@ -4687,12 +4706,12 @@ test('a wait for a page makes no objects of its own, nor one inside another', as
     const h = spaceHost({ run: await spaceRun() });
     assert.ok(h.back(0x40000000, 0x40020000));
     const frames = h.frames();
-    const { pin } = frames;
+    const { pinFrames } = frames;
     let nested = false;
     let looks = 0;
     // Each pin finds its page on the way once, and is asked again in a wait: the outer page's
     // look holds another page, which waits as well.
-    frames.pin = (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+    frames.pinFrames = (/** @type {number} */ frame, /** @type {number} */ count)=>{
         if (++looks % 2 === 1)
         {
             return 'later';
@@ -4704,7 +4723,7 @@ test('a wait for a page makes no objects of its own, nor one inside another', as
             h.holdPages(0x40010000, 4096, false);
             nested = false;
         }
-        return pin(from, bytes);
+        return pinFrames(frame, count);
     };
     const made = await bytesPerCall(()=>{
         h.holdPages(0x40000000, 4096, true);
@@ -4713,7 +4732,7 @@ test('a wait for a page makes no objects of its own, nor one inside another', as
     // The clock's readings, four numbers of 16 bytes, are all that is left.
     assert.ok(made < 128, `${made} bytes for two waits`);
     assert.equal(frames.figures().pinsNow, 0);
-    frames.pin = pin;
+    frames.pinFrames = pinFrames;
 });
 
 test('a late pin refusal rolls back new spans without releasing old readers', async()=>{
@@ -4726,11 +4745,13 @@ test('a late pin refusal rolls back new spans without releasing old readers', as
         assert.equal(h.holdPages(at + i * P, P, true), true);
     }
     const frames = h.frames();
-    const pin = frames.pin;
-    frames.pin = (/** @type {number} */ address, /** @type {number} */ count)=>
-        address === at + 20 * P ? 'later' : pin(address, count);
+    const { pinFrames } = frames;
+    let asked = 0;
+    // The page past the seventeen this call pins before it, for good.
+    frames.pinFrames = (/** @type {number} */ frame, /** @type {number} */ count)=>
+        (asked++ >= 17 ? 'later' : pinFrames(frame, count));
     assert.equal(h.holdPages(at, 22 * P, true), 'not pinned');
-    frames.pin = pin;
+    frames.pinFrames = pinFrames;
     for (let i = 0; i < 22; i++)
     {
         assert.equal(h.pagesHeld(at + i * P, P), [1, 7, 17].includes(i));

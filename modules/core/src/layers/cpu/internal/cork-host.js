@@ -245,8 +245,8 @@ const settleSpace = space=>{
  * given: a page brought back made four closures.
  * @param {import('@bottlify/cellar').Frames} opened @param {number} frame */
 const faultFrame = (opened, frame)=>opened.fault(frame);
-/** @param {import('@bottlify/cellar').Frames} opened @param {number} from @param {number} bytes */
-const pinBytes = (opened, from, bytes)=>opened.pin(from, bytes);
+/** @param {import('@bottlify/cellar').Frames} opened @param {number} frame @param {number} count */
+const pinCounted = (opened, frame, count)=>opened.pinFrames(frame, count);
 /** @param {import('@bottlify/cellar').Frames} opened @param {number} first @param {number} end */
 const mapRun = (opened, first, end)=>opened.map(first * 0x10000, (end - first) * 0x10000);
 /** How a thread's stack is backed: what its code reaches by one delta is as long as its row
@@ -757,6 +757,8 @@ export function createCorkHost(config){
         : address);
     // Where code may run from: a closed range runs nothing either.
     const runsFrom = Math.max(closedBelow, noExecuteBelow) >>> 0;
+    /** The first page that lies there whole. */
+    const runsFromPage = Math.ceil(runsFrom / 4096);
     for (const name of ENGINE_EXPORTS)
     {
         if (engine?.[name] === undefined)
@@ -1501,7 +1503,7 @@ export function createCorkHost(config){
      * @param {number} found @param {number} page
      */
     const unheld = (found, page)=>((found & PAGE_INACCESSIBLE) !== 0 ? 'closed'
-        : engineHolds(page * 4096) ? 'the engine\'s'
+        : engineRanges.length > 0 && engineHolds(page * 4096) ? 'the engine\'s'
             : mapped && !isBacked(page >>> 4) ? 'not backed' : null);
     /** The frames of the space's run on another page than their home, which go there as it
      * comes free (Cellar's); a page shared lies where its owner has it. */
@@ -1533,7 +1535,7 @@ export function createCorkHost(config){
      *
      * @param {number} found @param {number} page
      */
-    const isHeld = (found, page)=>(found & PAGE_HELD) === PAGE_HELD && page * 4096 >= runsFrom;
+    const isHeld = (found, page)=>(found & PAGE_HELD) === PAGE_HELD && page >= runsFromPage;
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
      * engine closed, and drops it where none is left (`markFrameClosed`): an entry
@@ -1703,17 +1705,19 @@ export function createCorkHost(config){
      * asked again with room made. Taken for a refusal, a range on its way out was lent to no one
      * and the graphics worker read zeros for it.
      *
-     * @param {number} from @param {number} bytes
+     * By the number of a frame: an address past 2^30 is an object to V8 at every call.
+     *
+     * @param {number} frame @param {number} count
      */
-    const pinRefused = (from, bytes)=>{
-        const first = /** @type {NonNullable<typeof frames>} */ (frames).pin(from, bytes);
-        return first === 'ok' ? null : first === 'later' ? pinLater(from, bytes) : first;
+    const pinRefused = (frame, count)=>{
+        const first = /** @type {NonNullable<typeof frames>} */ (frames).pinFrames(frame, count);
+        return first === 'ok' ? null : first === 'later' ? pinLater(frame, count) : first;
     };
     /** `pinRefused` asked again, apart as its closure is: a hold asks for each page of a draw.
-     * @param {number} from @param {number} bytes */
-    const pinLater = (from, bytes)=>{
-        const answer = roomFor(Math.ceil(bytes / 0x10000), pinBytes,
-            /** @type {NonNullable<typeof frames>} */ (frames), from, bytes);
+     * @param {number} frame @param {number} count */
+    const pinLater = (frame, count)=>{
+        const answer = roomFor(count, pinCounted,
+            /** @type {NonNullable<typeof frames>} */ (frames), frame, count);
         return answer === 'ok' ? null : typeof answer === 'string' ? answer : answer.refused;
     };
     /**
@@ -3893,25 +3897,18 @@ export function createCorkHost(config){
             /** @type {any} */ (e)?.stack ?? e}`);
     };
     /**
-     * Whether every store into `[address, address + length)` tests its pages
-     * (`storesTested` of the runtimes).
+     * Whether every store into the pages `[first, last)` tests its page (`storesTested` of the
+     * runtimes).
      *
-     * @param {number} address @param {number} length
+     * @param {number} first @param {number} last
      */
-    const storesTested = (address, length)=>{
-        if (length <= 0 || typeof runtime.storesTested !== 'function')
+    const pagesTested = (first, last)=>{
+        let page = typeof runtime.storesTested === 'function' ? first : last;
+        while (page < last && runtime.storesTested(page))
         {
-            return true;
+            page++;
         }
-        const last = Math.floor((address + length - 1) / 4096);
-        for (let page = Math.floor(address / 4096); page <= last; page++)
-        {
-            if (!runtime.storesTested(page))
-            {
-                return false;
-            }
-        }
-        return true;
+        return page >= last;
     };
     /** Keeps what this run translates for the next one, where somebody takes it. */
     const knownLater = config.keepKnown === undefined || !runtime.knownCode ? null
@@ -6734,33 +6731,34 @@ export function createCorkHost(config){
         holdPages: (address, length, hold)=>{
             const flags = runtime.pages;
             const start = spaceTop > 2 ** 32 ? address : address >>> 0;
-            const end = start + (length >>> 0);
-            if (!flags || end > spaceTop || start % 4096 !== 0 || end % 4096 !== 0)
+            // By page number from here on: an address past 2^30 is an object to V8 at every call.
+            const first = pageOf(start);
+            const last = first + (length >>> 12);
+            if (!flags || last * 4096 > spaceTop || start % 4096 !== 0 || length % 4096 !== 0)
             {
                 return 'no page of the program\'s';
             }
             if (!hold)
             {
-                for (let page = pageOf(start); page < end / 4096; page++)
+                for (let page = first; page < last; page++)
                 {
                     if (isHeld(flags.get(page), page))
                     {
                         // A page the program closed meanwhile stays closed.
                         const shut = mapped && keptClosed !== null && keptShut(page);
-                        flags.clearRange(page * 4096, 4096,
-                            shut ? PAGE_NO_EXECUTE : PAGE_HELD);
-                        frames?.release(page * 4096, 4096);
+                        flags.clear(page, shut ? PAGE_NO_EXECUTE : PAGE_HELD);
+                        frames?.releaseFrames(page >>> 4, 1);
                     }
                 }
                 return true;
             }
             // In a space the range is the program's where its frames are backed;
             // elsewhere where the memory holds it.
-            if (start < runsFrom || (!mapped && end > held))
+            if (start < runsFrom || (!mapped && last * 4096 > held))
             {
                 return 'no page of the program\'s';
             }
-            for (let page = pageOf(start); page < end / 4096; page++)
+            for (let page = first; page < last; page++)
             {
                 const pageFlags = flags.get(page);
                 const refused = isHeld(pageFlags, page) ? null : unheld(pageFlags, page);
@@ -6769,26 +6767,26 @@ export function createCorkHost(config){
                     return refused;
                 }
             }
-            if (!storesTested(start, end - start))
+            if (!pagesTested(first, last))
             {
                 // A store through esp there would not stop at the hold.
                 return 'stores untested';
             }
             // A held page is pinned, a pin a page: its frame stays where the reader
             // reads it, never evicted, discarded or unmapped under it.
-            let low = pageOf(start);
+            let low = first;
             let high = low;
             /** @type {true | string} */
             let success = true;
             /** @type {number[] | undefined} */
             let earlier;
-            for (let page = low; page < end / 4096; page++)
+            for (let page = low; page < last; page++)
             {
                 if (isHeld(flags.get(page), page))
                 {
                     continue;
                 }
-                if (frames && pinRefused(page * 4096, 4096) !== null)
+                if (frames !== null && pinRefused(page >>> 4, 1) !== null)
                 {
                     success = 'not pinned';
                     break;
@@ -6809,20 +6807,23 @@ export function createCorkHost(config){
             {
                 return success;
             }
-            const last = earlier?.length ?? 0;
-            for (let i = 0; i <= last; i += 2)
+            const spans = earlier?.length ?? 0;
+            for (let i = 0; i <= spans; i += 2)
             {
                 const from = earlier?.[i] ?? low;
                 const to = earlier?.[i + 1] ?? high;
                 if (success === true)
                 {
-                    flags.markRange(from * 4096, (to - from) * 4096, PAGE_HELD);
+                    for (let page = from; page < to; page++)
+                    {
+                        flags.set(page, PAGE_HELD);
+                    }
                 }
                 else
                 {
                     for (let page = from; page < to; page++)
                     {
-                        frames?.release(page * 4096, 4096);
+                        frames?.releaseFrames(page >>> 4, 1);
                     }
                 }
             }
@@ -6835,7 +6836,8 @@ export function createCorkHost(config){
          *
          * @param {number} address @param {number} length
          */
-        storesTested: (address, length)=>storesTested(address, length),
+        storesTested: (address, length)=>length <= 0
+            || pagesTested(pageOf(address), pageOf(address + length - 1) + 1),
         /**
          * Whether any page of the range is held (`holdPages`): a host write over none
          * has nothing to wait for.
@@ -7153,7 +7155,7 @@ export function createCorkHost(config){
                 return true;
             }
             const [asked, bytes] = [start, endFrame - start];
-            const refused = pinRefused(asked, bytes);
+            const refused = pinRefused(asked / 0x10000, bytes / 0x10000);
             if (refused !== null)
             {
                 lose(`the range at 0x${low.toString(16)} could not be pinned (${refused})`);
@@ -7190,7 +7192,7 @@ export function createCorkHost(config){
             }
             const start = Math.floor(low / 65536) * 65536;
             const bytes = Math.ceil(high / 65536) * 65536 - start;
-            return pinRefused(start, bytes) === null;
+            return pinRefused(start / 0x10000, bytes / 0x10000) === null;
         },
         /** @param {number} low @param {number} high */
         unpinRun: (low, high)=>{
