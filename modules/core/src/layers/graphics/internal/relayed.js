@@ -27,11 +27,10 @@ const throughLong = to=>(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s
 const MOST = 26;
 
 /**
- * An instance of a core, the functions it imports let go of by `letGo`. V8 compiles a call of an
- * export into whoever makes it, a method every run shares, and that code keeps the instance for
- * as long as the page lives: what its imports see would be kept too, the last run's memory by
- * them. What is imported as itself, a memory or a table, the instance keeps all the same: code
- * every run shares calls no export of such a core (`check-wasm-callers.mjs`).
+ * An instance of a core, the functions it imports let go of by `letGo`: V8 compiles a call of an
+ * export into code every run shares, which keeps the instance, and what its imports see with it.
+ * A memory imported as itself is kept all the same: no shared code calls an export of such a core
+ * (`check-wasm-callers.mjs`).
  *
  * @param {WebAssembly.Module} module
  * @param {Record<string, Record<string, any>>} asked  by module and name
