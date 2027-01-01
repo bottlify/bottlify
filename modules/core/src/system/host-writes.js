@@ -48,10 +48,16 @@ let channel = null;
 /** @type {() => string | null} */
 let caller = ()=>null;
 
-/** @param {() => string | null} current  the host call being answered */
-export const writesCharged = current=>{
+/** Whether a write made in no host call, one put off, is told by where the host was. */
+let stacks = false;
+/** @param {() => string | null} current  the host call being answered @param {boolean} [byStack] */
+export const writesCharged = (current, byStack = false)=>{
     caller = current;
+    stacks = byStack;
 };
+/** Where the host is: its functions, the nearest first. */
+const standing = ()=>String(new Error().stack).split('\n').slice(4, 12).map(line=>
+    line.trim().replace(/^at /u, '').replace(/\(?\S*\/([^/]+?)\)?$/u, '$1')).join(' < ');
 
 /** @param {number} address @param {number} length @param {string} how */
 export function noteHostWrite(address, length, how){
@@ -60,7 +66,8 @@ export function noteHostWrite(address, length, how){
         return;
     }
     const at = performance.now();
-    const whose = numberOf(how, caller());
+    const call = caller();
+    const whose = numberOf(how, call ?? (stacks ? standing() : null));
     const own = count++ % OF_ALL * WORDS;
     all[own] = address;
     all[own + 1] = length;

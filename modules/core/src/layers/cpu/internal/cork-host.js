@@ -7340,7 +7340,7 @@ export function createCorkHost(config){
     }
     if (corkConfig?.hostWrites)
     {
-        writesCharged(()=>config.writer?.() ?? null);
+        writesCharged(()=>config.writer?.() ?? null, corkConfig.hostWrites === 'stacks');
         executor > 0 && answerForWrites(`executor ${executor}`, line=>console.log(`gc-trace ${line}`));
         for (const name of ['writePhysical', 'writeData', 'writePhysicalInto', 'writeU32Data',
             'fillData', 'moveData', 'wrote', 'markWritten'])
