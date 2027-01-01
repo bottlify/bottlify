@@ -300,12 +300,8 @@ unsafe fn lay_binding(room: u32, how: u32, of: u32, args: u32, length: u32) -> b
         STREAM => {
             let at = word(args);
             let pointer = word(args + 1);
-            if at >= STREAMS {
-                return false;
-            }
-            // None leaves the offset and the stride of the last.
-            if pointer == 0 || length < 3 + of {
-                put(room + word(room + PLACES) + at * PLACE + POINTER, 0);
+            // None leaves the offset and the stride of the last, and no draw reads what was there.
+            if at >= STREAMS || pointer == 0 || length < 3 + of {
                 return false;
             }
             bind(room, at, pointer, if of == 1 { word(args + 2) } else { 0 }, word(args + 2 + of));

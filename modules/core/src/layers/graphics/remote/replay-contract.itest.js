@@ -4961,8 +4961,10 @@ const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
             case 18:
             {
                 const bound = [texture, other, null][pick(3)];
-                return { words: record(slot('SetTexture'), [pick(2), named(bound)]),
-                    objects: [bound] };
+                // The last stage Direct3D 9 has, past the first word of places.
+                return { words: record(slot('SetTexture'), [[0, 1, nine ? 15 : 7][pick(3)],
+                    named(bound)]),
+                objects: [bound] };
             }
             case 19:
                 return { words: record(slot('SetTransform'), [[2, 3, 256, 300][pick(4)], 0],
@@ -5106,6 +5108,28 @@ const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
         await play([from(vertices), byVertex, byVertex], `${label} still`);
         await filled(vertices);
         await play([from(two), byVertex, from(vertices), byVertex], `${label} still, written`);
+        // Drawn from while it is locked, written since.
+        /** @type {{ pBits?: number }} */
+        const locked = {};
+        await run.call(`Lock ${label}`, ()=>vertices.Lock(0, 0, locked, 0), [locked]);
+        write(vertices, /** @type {number} */ (locked.pBits), 0, 12);
+        await play([from(two), byVertex, from(vertices), byVertex], `${label} still, locked`);
+        await run.call(`Unlock ${label}`, ()=>vertices.Unlock());
+        // Another bound by a state block the ring applies, and bytes of the first not sent yet.
+        /** @type {{ stateBlock?: any, handle?: number }} */
+        const block = {};
+        await run.call(`BeginStateBlock ${label}`, ()=>device.BeginStateBlock());
+        await run.call(`SetStreamSource into ${label}`, ()=>(nine
+            ? device.SetStreamSource(0, vertices, 0, STRIDE)
+            : device.SetStreamSource(0, vertices, STRIDE)));
+        await run.call(`EndStateBlock ${label}`, ()=>device.EndStateBlock(block), [block]);
+        write(one, one.base, 0, 60);
+        await play([from(one), byVertex, nine
+            ? { words: record(slot('StateBlock.Apply'), [NAMED_AT - 16]),
+                objects: [Object.values(block)[0]] }
+            : { words: record(slot('ApplyStateBlock'), [Number(block.handle)]) },
+        byVertex, from(one), { words: record(slot('DrawPrimitive'), [4, 30, 1]) }],
+        `${label} by a state block`);
         // Another bound by a call of its own, after which the ring draws with none bound in it.
         await play([from(one), byVertex], `${label} bound`);
         await run.call(`SetStreamSource ${label}`, ()=>(nine
@@ -5125,7 +5149,9 @@ const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
             await play([drawInto(targets[0]), ...Array.from({ length: count }, (_, k)=>[
                 from(buffer),
                 { words: record(slot('DrawPrimitive'), [4, 3 * k, 1]) }]).flat(),
-            drawInto(targets[1]), indexed(null), byIndex, byVertex], `${label} ${count}`);
+            drawInto(targets[1]), indexed(null), byIndex,
+            { words: record(slot('DrawPrimitive'), [4, 3 * (count - 1), 1]) }],
+            `${label} ${count}`);
             await look(targets[1], `${label} ${count} after`);
         }
     };
