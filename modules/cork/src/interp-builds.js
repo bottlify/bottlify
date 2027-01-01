@@ -22,7 +22,7 @@ export const BUILDS = {
 };
 
 /** The instructions an instance keeps read, a power of two of them, and the most one takes. */
-const RECORDS = 1 << 16;
+const RECORDS = 1 << 14;
 const RECORD_BYTES = 48;
 /** And of where in them an address's is: a word for each of twice as many addresses. */
 const PLACE_BYTES = 4;
