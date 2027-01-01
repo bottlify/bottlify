@@ -44,6 +44,10 @@ export const PARTS = Object.freeze({
     device10: { source: 'layers/graphics/d3d10/device-rust/lib.rs',
         target: 'layers/graphics/d3d10/device-rust/device.bytes.js', name: 'DEVICE10', asks: 'reference',
         own: ['-Cjump-tables=no'] },
+    // Keep format selectors and aliased exports out of shared memory and tables.
+    images: { source: 'layers/graphics/images-rust/lib.rs',
+        target: 'layers/graphics/images-rust/images.bytes.js', name: 'IMAGES',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
