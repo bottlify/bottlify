@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { testRun } from '../../../system/byte-run.fixture.js';
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -2007,7 +2008,8 @@ test('an object made with SECURITY_ATTRIBUTES is inheritable as it asks, at eith
 
 test('remote names take no process words and leave no stand-in after the last close', ()=>{
     const words = { made(){ assert.fail('remote object claimed a process word'); }, settle(){} };
-    const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} }, words });
+    const sync = createSyncObjects({ run: testRun,
+        scheduler: { block(){}, wake(){}, onTimeout(){} }, words });
     let next = 0;
     const closed = /** @type {number[]} */ ([]);
     const objects = {
@@ -2129,7 +2131,8 @@ test('K32EnumProcesses stops reading children at the last full DWORD in guest me
 });
 
 test('Win32 closes reclaim local objects after the final open or duplicate', ()=>{
-    const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    const sync = createSyncObjects({ run: testRun,
+        scheduler: { block(){}, wake(){}, onTimeout(){} } });
     const { fns, kernel, written } = setup({ 8192: 'local' });
     Object.assign(kernel, { createEvent: sync.createEvent, createMutex: sync.createMutex,
         createSemaphore: sync.createSemaphore });

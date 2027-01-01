@@ -39,6 +39,8 @@ const turnOf = turn=>turn << 1 >> 1;
  * @param {number} turn */
 const writtenAt = turn=>(turn & 0x3fffffff) + 1;
 const NONE = -0x80000000;
+/** How many of what a taker answers, past its sign. */
+const COUNTED = 0x7fffffff;
 /** How long a place claimed is waited for before its executor is taken for gone, ms. */
 const GONE_MS = 1000;
 export const POST_WORDS = ENTRY + ENTRIES * WIDTH;
@@ -57,9 +59,9 @@ const [EVENT_HOST, SEMAPHORE_HOST] = [0x80, 1];
  */
 export function openPosts(placed, beforeClaim){
     const { view } = openWords(placed);
-    /** What a call's trap does. @type {((args: number[]) => unknown)[]} */
-    const handlers = [];
-    const args = [0, 0, 0];
+    /** Does what there is, by the ring's first word: how many, below zero where it stopped at a
+     * place claimed and not written. @type {((ring: number) => number) | null} */
+    let taker = null;
     let done = 0;
     /** Writes a word of the guest's memory, here. @type {(at: number, value: number) => void} */
     let store = ()=>{};
@@ -121,41 +123,25 @@ export function openPosts(placed, beforeClaim){
         return false;
     };
 
-    /** Whether the entry at `at` is written: it is claimed, and that is a few instructions off,
-     * but where its executor went in the midst. @param {number} at @param {number} turn */
-    const written = (at, turn)=>{
-        const wanted = writtenAt(turn);
-        for (let looks = 1, since = 0; Atomics.load(view, at + TURN) !== wanted; looks++)
-        {
-            if ((looks & 0xffff) === 0)
-            {
-                since ||= performance.now();
-                if (performance.now() - since > GONE_MS)
-                {
-                    return false;
-                }
-            }
-        }
-        return true;
-    };
-
     // cold: once an executor.
     return {
         placed,
-        /** What the trap numbered `id` posts, and what does it here; the process's alone.
+        /** Who does what is posted: nothing is before there is. @param {(ring: number) => number} work */
+        takenBy(work){
+            taker = work;
+        },
+        /** What the trap numbered `id` posts; the process's alone.
          * @param {number} id @param {'semaphore' | 'event'} posted
          * @param {number} handles  where the handles' words lie
-         * @param {(at: number, value: number) => void} write  a word of the guest's memory
-         * @param {(args: number[]) => unknown} handler */
-        serves(id, posted, handles, write, handler){
+         * @param {(at: number, value: number) => void} write  a word of the guest's memory */
+        serves(id, posted, handles, write){
             store = write;
             const kind = posted === 'event' ? Posted.EVENT : Posted.SEMAPHORE;
             const count = view[COUNT];
-            if (count >= TRAPS)
+            if (taker === null || count >= TRAPS)
             {
                 return;
             }
-            handlers[kind] = handler;
             view[HANDLES] = handles | 0;
             view[TRAP + count * 2] = id;
             view[TRAP + count * 2 + 1] = kind;
@@ -204,23 +190,25 @@ export function openPosts(placed, beforeClaim){
         /** Does those there are, in their order, and how many: the process's thread alone. */
         take(){
             let did = 0;
-            for (let head = view[HEAD]; head !== Atomics.load(view, TAIL) >> 1;
-                head = view[HEAD])
+            let since = 0;
+            for (;;)
             {
-                const at = ENTRY + (head & ENTRIES - 1) * WIDTH;
-                const kind = written(at, head) ? view[at + KIND] : Posted.NOTHING;
-                args[0] = view[at + HANDLE];
-                args[1] = view[at + AMOUNT];
-                // Off the ring first: what it does may take the rest.
-                Atomics.store(view, HEAD, turnOf(head + 1));
-                if (kind === Posted.NOTHING)
+                const said = /** @type {NonNullable<typeof taker>} */ (taker)(placed.at / 4);
+                did += said & COUNTED;
+                if (said >= 0)
                 {
-                    continue;
+                    break;
                 }
-                const amount = args[1];
-                handlers[kind](args);
-                kind === Posted.SEMAPHORE && Atomics.sub(view, OUT, amount);
-                did++;
+                since ||= performance.now();
+                if (performance.now() - since > GONE_MS)
+                {
+                    // Its executor is gone: nothing was asked.
+                    const head = view[HEAD];
+                    const at = ENTRY + (head & ENTRIES - 1) * WIDTH;
+                    view[at + KIND] = Posted.NOTHING;
+                    Atomics.store(view, at + TURN, writtenAt(head));
+                    since = 0;
+                }
             }
             done += did;
             did > 0 && this.whileEmpty(unflag);

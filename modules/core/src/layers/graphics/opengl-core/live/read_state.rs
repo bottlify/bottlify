@@ -154,6 +154,8 @@ pub unsafe extern "C" fn read_typed(state: *mut State, key: u32, kind: u32) -> i
             let slot = match key { 0x806a => 3, 0x8c1d => 4, 0x900a => 5, _ => texture::BUFFER_SLOT };
             values[0] = texture::bound_name(s, unit, slot) as f64;
         }
+        0x84f6 => values[0] = texture::bound_name(s, unit, texture::RECTANGLE_SLOT) as f64,
+        0x84f8 => values[0] = 8192.,
         0x8068 => values[0] = texture::bound_name(s, unit, 2) as f64,
         0x8069 | 0x8514 => {
             values[0] = texture::bound_name(s, unit, (key == 0x8514) as usize) as f64;

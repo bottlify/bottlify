@@ -178,6 +178,15 @@ pub struct ActiveBlock {
     pub binding: u32,
 }
 
+impl ActiveBlock {
+    /// The stride of a storage block's last member where its length is the buffer's, else 0.
+    pub fn open_stride(&self) -> u32 {
+        self.members.last()
+            .filter(|one| matches!(&one.ty, Type::Array(made) if made.1 == 0))
+            .map_or(0, |one| one.place.array_stride)
+    }
+}
+
 /// An active uniform of a block, as the program lists them after the others.
 pub struct BlockUniform {
     pub name: String,
@@ -219,7 +228,7 @@ pub struct Program {
     pub stages: [Option<LinkedStage>; 6],
     pub attributes: Vec<Attribute>,
     /// The built-in attributes the vertex stage reads.
-    pub builtin_attributes: Vec<&'static str>,
+    pub builtin_attributes: Vec<Rc<str>>,
     pub uniforms: Vec<Uniform>,
     pub store_words: u32,
     /// The store's words a link sets, by place; the others are zero.
@@ -236,6 +245,8 @@ pub struct Program {
     pub counters: Vec<Counter>,
     pub subroutines: [Subroutines; 6],
     pub feedback: Option<Feedback>,
+    /// A compute stage's work group.
+    pub local_size: Option<[u32; 3]>,
 }
 
 impl Program {
@@ -278,6 +289,7 @@ const BLOCK_BYTES: u32 = 16384;
 const STORAGE_BLOCKS: usize = 8;
 const COUNTERS: u32 = 8;
 const IMAGES: usize = 4;
+const INVOCATIONS: u32 = 256;
 const SUBROUTINES: u32 = 256;
 const SUBROUTINE_LOCATIONS: u32 = 1024;
 
@@ -293,6 +305,11 @@ pub fn link(shaders: &[Rc<Shader>], asked: &Asked) -> Result<Program, String> {
             shaders.iter().filter(|one| one.stage == stage).cloned().collect();
         if own.is_empty() { None } else { merge(stage, own, &mut errors) }
     });
+    let compute = &stages[Stage::Compute as usize];
+    if compute.is_some() && stages.iter().flatten().count() > 1 {
+        error!(errors, "a compute shader is linked with shaders of other stages");
+    }
+    let local_size = compute.as_ref().map(|stage| local_size(stage, &mut errors));
     if !errors.0.is_empty() {
         return Err(errors.log());
     }
@@ -323,6 +340,7 @@ pub fn link(shaders: &[Rc<Shader>], asked: &Asked) -> Result<Program, String> {
         counters: Vec::new(),
         subroutines: Default::default(),
         feedback,
+        local_size,
         stages,
     };
     program.place_uniforms(&mut errors);
@@ -343,6 +361,53 @@ pub fn link(shaders: &[Rc<Shader>], asked: &Asked) -> Result<Program, String> {
         }
     }
     if errors.0.is_empty() { Ok(program) } else { Err(errors.log()) }
+}
+
+/// A compute shader's work group: one of its shaders declares it, every one that does the same.
+fn local_size(stage: &LinkedStage, errors: &mut Errors) -> [u32; 3] {
+    let mut size = None;
+    for shader in &stage.shaders {
+        let said = ["local_size_x", "local_size_y", "local_size_z"]
+            .map(|name| shader.input.number(name));
+        if said == [None; 3] {
+            continue;
+        }
+        let here = said.map(|one| one.unwrap_or(1));
+        if size.is_some_and(|size| size != here) {
+            error!(
+                errors,
+                "compute shader: the local size is declared differently in two shaders"
+            );
+        }
+        size = Some(here);
+    }
+    let Some([x, y, z]) = size else {
+        error!(errors, "compute shader: no local size is declared");
+        return [1; 3];
+    };
+    if x * y * z > INVOCATIONS {
+        error!(
+            errors,
+            "compute shader: a work group of {x} by {y} by {z} is more than \
+             GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS ({INVOCATIONS})"
+        );
+    }
+    [x, y, z]
+}
+
+/// Whether two shaders mean one type: a structure's by its name and its members, as each shader
+/// declares its own.
+fn same(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Array(a), Type::Array(b)) => a.1 == b.1 && same(&a.0, &b.0),
+        (Type::Struct(a), Type::Struct(b)) => {
+            a.name == b.name
+                && a.fields.len() == b.fields.len()
+                && a.fields.iter().zip(&b.fields)
+                    .all(|(a, b)| a.name == b.name && same(&a.ty, &b.ty))
+        }
+        _ => a == b,
+    }
 }
 
 /// A structure's members as text: what two declarations of it share.
@@ -576,7 +641,7 @@ fn varyings(before: &LinkedStage, fragment: &LinkedStage, errors: &mut Errors) -
             );
             continue;
         };
-        if format!("{}", from.ty) != format!("{}", input.ty) {
+        if !same(&from.ty, &input.ty) {
             error!(
                 errors,
                 "{word} '{name}' has type {} in the {stage} shader and {} in the fragment shader",
@@ -660,8 +725,8 @@ fn attributes(
     stage: &LinkedStage,
     asked: &Asked,
     errors: &mut Errors,
-) -> (Vec<Attribute>, Vec<&'static str>) {
-    let fixed: Vec<&'static str> = FIXED.into_iter().filter(|name| stage.uses(name)).collect();
+) -> (Vec<Attribute>, Vec<Rc<str>>) {
+    let fixed: Vec<&str> = FIXED.into_iter().filter(|name| stage.uses(name)).collect();
     let active: Vec<&Symbol> =
         stage.used(Storage::Attribute).chain(stage.used(Storage::In)).collect();
     // The shader's own location wins over the program's.
@@ -711,7 +776,7 @@ fn attributes(
             location: at,
         });
     }
-    (all, fixed)
+    (all, fixed.into_iter().map(Rc::from).collect())
 }
 
 /// The leaves of a uniform: what has a location of its own, an array of a basic type as one.
@@ -851,7 +916,7 @@ impl Program {
             }
             match roots.iter().find(|other| other.name == symbol.name) {
                 None => roots.push(symbol),
-                Some(other) if format!("{}", other.ty) != format!("{}", symbol.ty) => error!(
+                Some(other) if !same(&other.ty, &symbol.ty) => error!(
                     errors,
                     "uniform '{}' has a different type in the two shaders",
                     symbol.name
@@ -1174,7 +1239,7 @@ fn push_blocks(
 }
 
 /// The active variables of a block's member as a program lists them (section 7.3.1.1).
-fn variables(
+pub fn variables(
     name: String,
     ty: &Type,
     offset: u32,

@@ -62,8 +62,9 @@ const holdIn = memory=>(/** @type {string} */ _name, /** @type {number} */ lengt
  * order, as the worker's are.
  *
  * @param {boolean} there
+ * @param {boolean} [timed]  its display refreshes 60 times a second, by a clock that `pass` moves
  */
-async function arm(there){
+async function arm(there, timed = false){
     const gpu = createFakeDevice();
     const run = await createMemory({ memory: { hot: 8 << 20 } });
     const placed = placeWindows(run);
@@ -79,6 +80,12 @@ async function arm(there){
     let way = null;
     /** What the worker posted of its screen. @type {any[]} */
     const seen = [];
+    /** That clock, and what waits for a time of it. */
+    let now = 1000;
+    /** @type {{ at: number, then: () => void }[]} */
+    const later = [];
+    /** The frames the run's clock was told of. */
+    let ticks = 0;
     /** Where the first process is told which of its pictures was taken. */
     let display = 0;
     if (there)
@@ -92,8 +99,12 @@ async function arm(there){
         const handlers = {};
         played = screenHere({ scope, opened: async()=>({ run,
             device: Object.assign(gpu.device, { queue: gpu.queue }) }),
-        tell: (method, args)=>handlers.screen[method](...args), clockAt: ()=>({ tick(){} }),
-        tryCanvas: bitmapCanvas(gpu) });
+        tell: (method, args)=>handlers.screen[method](...args), clockAt: ()=>({ tick(){
+            ticks++;
+        } }),
+        tryCanvas: bitmapCanvas(gpu),
+        timer: timed ? { now: ()=>now, after: (then, ms)=>void later.push({ at: now + ms, then }) }
+            : undefined });
         const link = /** @type {any} */ ({
             closed: false,
             call: async(/** @type {string} */ _to, /** @type {string} */ method,
@@ -115,7 +126,8 @@ async function arm(there){
             display = await surfaces(source);
             return display;
         };
-        assert.ok(await giveCanvas(worker, way, gpu.canvas, null,
+        assert.ok(await giveCanvas(worker, way, gpu.canvas,
+            timed ? { at: 0, length: 64 } : null,
             { shown(){}, failed: message=>losses.push(message) }));
         presenter = createPresenter({
             display: await displayThere(run, worker, way, 1, placed, ()=>0,
@@ -130,7 +142,27 @@ async function arm(there){
             onPresentFailed: ({ message })=>losses.push(message) });
     }
     return { gpu, losses, run, crossed, seen, link: way, answers: played?.answers,
-        lost: played?.lost,
+        lost: played?.lost, overwriting: played?.overwriting,
+        played,
+        ticks: ()=>ticks,
+        /** How many things wait for their time. */
+        waits: ()=>later.length,
+        /** Time passes, and what waited for it is done. @param {number} ms */
+        pass(ms){
+            const until = now + ms;
+            for (;;)
+            {
+                const next = later.sort((a, b)=>a.at - b.at)[0];
+                if (!next || next.at > until)
+                {
+                    break;
+                }
+                later.shift();
+                now = next.at;
+                next.then();
+            }
+            now = until;
+        },
         /** The last picture handed over that was taken. */
         taken: ()=>openShown(/** @type {any} */ (run.memory.buffer), display).serial(),
         presenter, writeWindows,
@@ -630,4 +662,187 @@ test('of several frames of one process in a task the newest is shown, once', asy
     assert.ok(gpu.screen.getCurrentTexture().bytes.every((/** @type {number} */ b)=>b === 3));
     const { shown, unseen } = figures();
     assert.deepEqual({ shown, unseen }, { shown: 1, unseen: 2 });
+});
+
+/**
+ * A frame of a played device as its backend ends it: the screen adds to its commands, and is told
+ * of it once they are submitted.
+ *
+ * @param {Awaited<ReturnType<typeof arm>>} on @param {any} picture @param {number} at
+ */
+const ended = ({ gpu, played }, picture, at)=>{
+    const encoder = gpu.device.createCommandEncoder({ label: 'frame' });
+    played.wrote(picture.surface.texture);
+    played.finishing(encoder, picture.surface, picture.source, at, gpu.device);
+    played.submitting(picture.source);
+    gpu.queue.submit([encoder.finish()]);
+    played.put({ ...picture, lent: true }, at, gpu.device);
+};
+
+/** A program's frames at so many a second, `count` of them, each in a task of its own.
+ * @param {Awaited<ReturnType<typeof arm>>} on @param {number} hz @param {number} count
+ * @param {number} from  the first one's number
+ * @param {(value: number) => void} [each]  once it is taken */
+const presents = async(on, hz, count, from, each)=>{
+    for (let value = from; value < from + count; value++)
+    {
+        ended(on, filled(on.gpu, value % 250, 1), value);
+        await Promise.resolve();
+        each?.(value);
+        on.pass(1000 / hz);
+    }
+};
+const REFRESH = 1000 / 60;
+
+test('a program no faster than its display has each frame shown as it is drawn, in its own submit',
+    async()=>{
+        for (const hz of [25, 50, 60, 64])
+        {
+            const on = await arm(true, true);
+            const { gpu, figures, answers } = on;
+            answers.refreshes(REFRESH);
+            let submits = gpu.count('submit');
+            await presents(on, hz, 200, 1, value=>{
+                assert.equal(shownIn(gpu), String(value % 250), `${hz} a second, frame ${value}`);
+                // The first finds the canvas not made ready yet.
+                assert.equal(gpu.count('submit') - submits, value === 1 ? 2 : 1);
+                submits = gpu.count('submit');
+            });
+            assert.deepEqual([figures().shown, figures().within, figures().unseen, on.waits()],
+                [200, 199, 0, 0]);
+            assert.deepEqual(gpu.errors, []);
+        }
+    });
+
+test('of a faster program each refresh has a new picture, and little more than one', async()=>{
+    for (const hz of [90, 100, 144, 181, 600])
+    {
+        const on = await arm(true, true);
+        const { gpu, figures, ticks } = on;
+        on.answers.refreshes(REFRESH);
+        await presents(on, hz, 40, 1);
+        const before = figures().shown;
+        let last = 0;
+        /** When the canvas got each picture. @type {number[]} */
+        const at = [];
+        let time = 0;
+        await presents({ ...on, pass: ms=>{
+            // A tenth of a millisecond at a time, to see when.
+            for (let k = 0; k < ms * 10; k++)
+            {
+                on.pass(0.1);
+                time += 0.1;
+                if (figures().shown !== last)
+                {
+                    last = figures().shown;
+                    at.push(time);
+                }
+            }
+        } }, hz, hz, 41);
+        const shown = figures().shown - before;
+        assert.ok(shown >= 60 && shown <= 68, `${shown} of ${hz} in a second`);
+        const gaps = at.slice(1).map((t, k)=>t - at[k]);
+        assert.ok(Math.max(...gaps) <= REFRESH + 0.2, `${Math.max(...gaps)} ms at ${hz}`);
+        on.pass(REFRESH);
+        assert.equal(ticks(), 40 + hz, 'the meter counts what the program presented');
+        assert.deepEqual(gpu.errors, []);
+    }
+});
+
+test('the last frame before a pause is shown, and the first after it at once', async()=>{
+    for (let count = 30; count < 36; count++)
+    {
+        const on = await arm(true, true);
+        on.answers.refreshes(REFRESH);
+        await presents(on, 181, count, 1);
+        on.pass(REFRESH);
+        assert.equal(shownIn(on.gpu), String(count));
+        assert.equal(on.waits(), 0, 'nothing is waited for after it');
+        on.pass(2000);
+        await presents(on, 181, 1, 77, ()=>assert.equal(shownIn(on.gpu), '77'));
+    }
+});
+
+test('before the page has measured its display every frame is shown', async()=>{
+    const on = await arm(true, true);
+    await presents(on, 500, 50, 1, value=>assert.equal(shownIn(on.gpu), String(value)));
+    assert.equal(on.figures().unseen, 0);
+});
+
+test('a picture drawn over before its time is shown as it was presented', async()=>{
+    // Copied as it is taken, or lent by a drawer that says before it writes.
+    for (const lent of [false, true])
+    {
+        const on = await arm(true, true);
+        const { gpu, frame, overwriting, pass } = on;
+        on.answers.refreshes(REFRESH);
+        await presents(on, 500, 40, 1);
+        pass(2 * REFRESH);
+        // Right after one that was shown.
+        frame({ ...filled(gpu, 6, 1), lent }, 50);
+        await Promise.resolve();
+        pass(1);
+        const picture = { ...filled(gpu, 7, 1), lent };
+        const { texture } = picture.surface;
+        frame(picture, 51);
+        await Promise.resolve();
+        assert.equal(shownIn(gpu), '6', 'it waits');
+        const part = filled(gpu, 9, 1);
+        const encoder = gpu.device.createCommandEncoder({ label: 'the next frame begun' });
+        encoder.copyTextureToTexture({ texture: part.surface.texture }, { texture },
+            { width: 4, height: 2 });
+        lent && overwriting(texture);
+        gpu.queue.submit([encoder.finish()]);
+        pass(REFRESH);
+        assert.equal(shownIn(gpu), '7', lent ? 'lent' : 'copied');
+    }
+});
+
+test('a frame put on the canvas and not shown after all leaves the next one its copy', async()=>{
+    const on = await arm(true, true);
+    const { gpu, pass, frame, played } = on;
+    ended(on, filled(gpu, 1, 1), 1);
+    await Promise.resolve();
+    pass(100);
+    // Its commands went, and the frame itself is lost on its way.
+    const picture = filled(gpu, 2, 1);
+    const { texture } = picture.surface;
+    const encoder = gpu.device.createCommandEncoder({ label: 'frame' });
+    played.finishing(encoder, picture.surface, 1, 2, gpu.device);
+    gpu.queue.submit([encoder.finish()]);
+    // The next is drawn into the same texture.
+    played.wrote(texture);
+    texture.bytes.fill(3);
+    frame({ ...picture, lent: true }, 3);
+    await Promise.resolve();
+    pass(100);
+    assert.equal(shownIn(gpu), '3');
+});
+
+test('a window of another process, a veil or another size keeps a frame\'s own commands off the'
+    + ' canvas', async()=>{
+    for (const how of ['another process', 'a veil', 'another size'])
+    {
+        const on = await arm(true, true);
+        const { gpu, pass, figures, writeWindows, answers, run } = on;
+        ended(on, filled(gpu, 1, 1), 1);
+        await Promise.resolve();
+        pass(100);
+        if (how === 'another process')
+        {
+            writeWindows([1, 2].map(processId=>({ processId, visible: true,
+                rect: { left: 0, top: 0, right: 4, bottom: processId } })), 2);
+        }
+        else if (how === 'a veil')
+        {
+            answers.veil(1, 1, run.place(16), 16, 4, 2, [0, 0, 2, 2], 1);
+        }
+        else
+        {
+            gpu.canvas.width = 8;
+        }
+        ended(on, filled(gpu, 2, 1), 2);
+        await Promise.resolve();
+        assert.equal(figures().within, 0, how);
+    }
 });

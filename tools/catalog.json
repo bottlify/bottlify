@@ -1819,6 +1819,18 @@
    ]
   },
   {
+   "path": "tools/gates/gl-language-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL in Rust draw GLSL as the JavaScript does, pixel by pixel?",
+   "command": "npm run cdp:language",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-language-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gl-depth-gate.mjs",
    "category": "gates",
    "kind": "gate",

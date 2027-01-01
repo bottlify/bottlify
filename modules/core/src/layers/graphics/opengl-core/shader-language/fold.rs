@@ -7,17 +7,13 @@
 //! The arithmetic of constant expressions: in doubles, each result made the value of its type.
 
 use super::prelude::*;
+use super::elementary::{cos, exp, log, pow, sin};
 use super::shader::Constant;
 use super::tree::Op;
 use super::types::Base;
 
-// The compiler's own library has these on a target without one of C.
+// Each is an instruction of the processor's.
 extern "C" {
-    fn sin(x: f64) -> f64;
-    fn cos(x: f64) -> f64;
-    fn exp(x: f64) -> f64;
-    fn log(x: f64) -> f64;
-    fn pow(x: f64, y: f64) -> f64;
     fn floor(x: f64) -> f64;
     fn ceil(x: f64) -> f64;
     fn trunc(x: f64) -> f64;
@@ -107,7 +103,7 @@ pub fn call(name: &str, args: &[&[f64]], base: Base) -> Option<Constant> {
     let made = match (name, args) {
         ("min", [a, b]) => zip(a, b, f64::min),
         ("max", [a, b]) => zip(a, b, f64::max),
-        ("pow", [a, b]) => zip(a, b, |x, y| unsafe { pow(x, y) }),
+        ("pow", [a, b]) => zip(a, b, pow),
         ("clamp", [x, low, high]) => zip(&zip(x, low, f64::max), high, f64::min),
         ("length", [a]) => {
             let most = a.iter().fold(0f64, |most, x| most.max(x.abs()));

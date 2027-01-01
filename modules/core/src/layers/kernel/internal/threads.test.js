@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testRun } from '../../../system/byte-run.fixture.js';
 import {
     SCHEDULER_COUNTERS, SCHEDULER_COUNTING, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_STATES,
     ThreadState,
@@ -1986,7 +1987,7 @@ test('a thread queued on an object that is ready now says so', ()=>{
     // A worker asleep on its "work" event while that event is set: the set
     // reached nobody, and the report is where that has to show.
     const { sched } = scheduler();
-    const sync = createSyncObjects({ scheduler: sched });
+    const sync = createSyncObjects({ scheduler: sched, run: testRun });
     const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'worker' });
     const work = sync.createEvent({ manualReset: true, name: '#20' });
     const quit = sync.createEvent({ manualReset: true, name: '#24' });

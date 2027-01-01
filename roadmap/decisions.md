@@ -202,17 +202,16 @@ Every card's figure sits below a signed 32-bit boundary so a caller treating it 
 negative. Revisit if a program is found that checks the figure falls, or that refuses to run when
 it doesn't. *Recorded 2026-09-26; the choice predates this repository's history (`7a469c3`).*
 
-**A30. `Present` never waits for the display, whatever presentation interval was asked for.**
-The caps advertise `D3DPRESENT_INTERVAL_ONE` and `IMMEDIATE`, and the interval a program asks for
-is parsed and handed back, but no path reads it: two presents in a row both return at once, where
-the documented contract is at most one per refresh period. The pacer
-(`webgpu/internal/pacer.js`) takes the newest frame at each display tick instead, so a frame
-presented too soon is superseded rather than shown, and the guest thread is never held for a frame.
-A guest thread parked for a refresh period costs more than any number of frames drawn. What this
-gives up: a program that
-relies on `Present` to throttle its loop runs that loop faster than the display, and burns guest
-time on frames nobody sees. *Recorded 2026-09-26; the choice predates this repository's history
-(`7a469c3`).*
+**A30. A frame is shown at the display's refresh, and a program is paced by the blanks of its own
+raster.** `Present` reads the interval the program asked for (`seam/raster.js`): its frame is queued
+for a blank of the guest's display mode, and its thread stops only with three frames waiting, as
+behind a driver's flip chain; under `IMMEDIATE` it never stops. What the page shows does not pace
+the program. Of the frames presented between two refreshes of the page's display only the newest is
+copied to the canvas, as the display refreshes (`remote/screen-here.js`): the others would not be
+seen, and each cost a copy of the screen and a submit. A program no faster than the display has each
+frame put on the canvas by the frame's own commands. What this gives up: the count of frames a page
+reads is of those presented, not of those seen. *Recorded 2026-09-26, when no path read the
+interval; anew 2027-01-01.*
 
 **A31. The Windows a machine reports is a bottle's setting, one of four, and XP SP3 by default.**
 Some programs refuse a Windows older than they were written for and some one newer, so no single
@@ -3838,8 +3837,9 @@ unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
 **A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
-renderer in Rust compiles 60 of the 134 shaders of our tests that JavaScript does
-(roadmap/opengl-rust-default.md), and a program of the fixed pipeline or ARB programs wants none of
+renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
+program that reads integer, buffer or multisample textures or makes geometry or tessellation
+(roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
 them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
 with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
 present, an answer, 64 KB of calls. Until then the worker is not told of the root
@@ -3847,8 +3847,8 @@ present, an answer, 64 KB of calls. Until then the worker is not told of the roo
 
 What is left: a program that looks up every name there is, as GLEW does, is drawn in JavaScript
 whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
-shader the Rust refuses is a loss in the journal. Stands in for the front end of GLSL in Rust, and
-goes when that compiles all JavaScript does. *2027-01-01.*
+shader the Rust refuses is a loss in the journal. Stands in for those kinds of textures and stages
+in Rust, and goes when it draws all JavaScript does. *2027-01-01.*
 
 **A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
 the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
@@ -3887,3 +3887,12 @@ stream begins at the same place; both move it on, so as much is then passed over
 shows where the bytes are here: a read the guest answers, or the host at once, takes its place
 alone (`msvcrt/stream-rows.js`). It stands until the host's calls of a stream wait for one another.
 *2027-01-01.*
+
+**A381. A sampler of Direct3D 9 in a model 4 shader is paired with the texture its state names, or with
+one of its own name and number.** With `D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY` the compiler takes
+`tex2D` and its kin in models 4 and 5, each as the method of the pair (`tex2Dlod` as `SampleLevel`),
+and without the flag refuses them as Microsoft's does (X3523). What its documentation does not say is
+what the shader then binds: here `sampler s = sampler_state { Texture = <t>; }` binds `t` and `s`, and
+a sampler with no texture binds a texture named `s` too, at the number its register gives where no
+other texture has it. A program that finds both by name, or by the number Direct3D 9 had, gets what it
+asked for. To be held to the library's own blobs once a program brings one. *2027-01-01.*

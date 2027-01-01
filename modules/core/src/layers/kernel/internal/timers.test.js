@@ -18,6 +18,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testRun } from '../../../system/byte-run.fixture.js';
 import { createSwitcher } from './switch.js';
 import { createSyncObjects } from './sync.js';
 import { oneExecutorCpu, scheduled } from './cpu.fixture.js';
@@ -53,7 +54,7 @@ function harness(){
             return jump > 0;
         },
     });
-    const sync = createSyncObjects({ scheduler: sched });
+    const sync = createSyncObjects({ run: testRun, scheduler: sched });
     return {
         sync,
         sched,

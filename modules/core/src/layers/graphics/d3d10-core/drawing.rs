@@ -13,6 +13,8 @@
 extern crate alloc;
 
 mod bindings;
+mod blits;
+mod counts;
 mod declare;
 mod device;
 mod doubles;
@@ -35,6 +37,7 @@ mod sampling;
 mod shader;
 mod sm4;
 mod stages;
+mod standins;
 #[path = "../gpu-core/table.rs"]
 mod table;
 mod textures;
@@ -133,6 +136,45 @@ pub extern "C" fn update_texture(number: u32, subresource: u32, bytes: usize) {
     let area = (words[0] != 0).then(|| core::array::from_fn(|at| words[1 + at]));
     device().update_texture(number, subresource, area, [words[7], words[8]], texels);
 }
+/// A part of a subresource into another: the room has where it goes, whether there is a box of the
+/// source, and its six words.
+#[no_mangle]
+pub extern "C" fn copy(to: u32, into: u32, from: u32, of: u32) {
+    let w = given(10);
+    let area = (w[3] != 0).then(|| core::array::from_fn(|at| w[4 + at]));
+    device().copy((from, of, area), (to, into, [w[0], w[1], w[2]]));
+}
+#[no_mangle]
+pub extern "C" fn copy_all(to: u32, from: u32) {
+    device().copy_all(to, from);
+}
+/// The levels a view has below its first, each out of the one above.
+#[no_mangle]
+pub extern "C" fn make_levels(view: u32) {
+    device().make_levels(view);
+}
+#[no_mangle]
+pub extern "C" fn resolve(to: u32, into: u32, from: u32, of: u32, format: u32) {
+    device().resolve((from, of), (to, into), format);
+}
+/// The samples that pass are counted from here on, under a number of the program's.
+#[no_mangle]
+pub extern "C" fn count_from(query: u32) {
+    device().counts.begin(query);
+}
+#[no_mangle]
+pub extern "C" fn count_to(query: u32) {
+    device().counts.end(query);
+}
+/// What was counted, -1 while it is on its way, -2 where it is lost.
+#[no_mangle]
+pub extern "C" fn counted(query: u32) -> f64 {
+    device().counts.counted(query)
+}
+#[no_mangle]
+pub extern "C" fn forget_count(query: u32) {
+    device().counts.forget(query);
+}
 /// The room's records, made in order. Whether each was one.
 #[no_mangle]
 pub extern "C" fn play(words: usize) -> bool {
@@ -153,5 +195,7 @@ pub extern "C" fn waits() -> bool {
 pub extern "C" fn done(kind: u32, number: u32, made: bool) {
     if kind == table::Kind::Pipeline as u32 {
         device().compiled(number, made);
+    } else {
+        device().read(number, made);
     }
 }
