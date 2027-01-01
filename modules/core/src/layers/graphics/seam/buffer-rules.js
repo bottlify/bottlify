@@ -5,13 +5,10 @@
  */
 
 /**
- * Whether a program leaves alone what its draws read, while asked for (`bufferRules`, a debugging
- * switch on a running program): the bytes of its dynamic buffers that a draw of this frame or the
- * last one read, and that are others since, by the lock they were written under. A graphics worker
- * that reads a buffer in place counts on the promise of NOOVERWRITE and on there being a lock.
- *
- * Every lock comes to the host while it is on, so that draws and locks are seen as the program
- * made them, and what draws read is copied: counts only, never beside a time. Direct3D 8 and 9.
+ * Which buffers a program writes after a draw of this frame or the last one read them, and under
+ * what lock, while asked for (`bufferRules`, a debugging switch on a running program): a graphics
+ * worker that reads in place counts on NOOVERWRITE being kept. Every lock and draw comes to the
+ * host meanwhile, and what draws read is copied: never beside a time. Direct3D 8 and 9.
  *
  * cold: works only while the switch is on, for a report.
  */
