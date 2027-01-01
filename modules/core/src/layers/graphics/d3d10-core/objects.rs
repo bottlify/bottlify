@@ -12,6 +12,7 @@ use crate::table::{Address, Compare, Filter, Format, Number, Sampled, ViewDimens
 use crate::dxbc::{system, Container, Stage};
 use crate::staged::Staged;
 use crate::textures::Image;
+use crate::stages::{self, Geometry};
 use crate::wire::Request;
 use crate::{dxbc, table, translate};
 use alloc::boxed::Box;
@@ -30,6 +31,59 @@ pub struct Program {
     pub positioned: bool,
     pub layered: bool,
     pub routed: bool,
+    /// What it takes and makes as a geometry shader; or, of another stage's made into one to stream
+    /// out, the registers each vertex it passes on has.
+    pub geometry: Result<Geometry, u32>,
+    /// What it streams out, where it does.
+    pub out: Option<StreamOut>,
+}
+
+/// A slot's part of a vertex: each word of it is a component of a register the shader writes.
+pub struct Write {
+    pub slot: u32,
+    pub stream: u32,
+    /// The register, the component, and the word of the element.
+    pub words: Vec<[u32; 3]>,
+}
+/// What a geometry shader streams out, and the stream that is drawn, or none of them.
+pub struct StreamOut {
+    pub drawn: u32,
+    pub writes: Vec<Write>,
+    pub strides: [u32; SLOTS_OUT],
+}
+pub const SLOTS_OUT: usize = 4;
+impl StreamOut {
+    /// By its declaration: each entry's stream, name, index, first component, components and slot,
+    /// one without a name a gap. No stride given is as long as what is written.
+    pub fn of(program: &Program, request: &mut Request) -> Option<Self> {
+        let outputs = dxbc::read(&program.bytes)?.outputs;
+        let drawn = request.word();
+        let given: [u32; SLOTS_OUT] = request.some();
+        let mut writes: Vec<Write> = Vec::new();
+        let mut ends = [0; SLOTS_OUT];
+        for _ in 0..request.word() {
+            let name = request.bytes();
+            let [stream, index, first, count, slot] = request.some();
+            let end = ends.get_mut(slot as usize)?;
+            let at = writes.iter().position(|one| one.slot == slot).unwrap_or_else(|| {
+                writes.push(Write { slot, stream, words: Vec::new() });
+                writes.len() - 1
+            });
+            let element = outputs.iter().find(|one| !name.is_empty() && one.index == index
+                && one.stream == stream && one.name.eq_ignore_ascii_case(name));
+            if let Some(element) = element {
+                let from = element.mask.trailing_zeros().min(3) + first;
+                writes[at].words.extend((0..count).map(|at| {
+                    [element.register, (from + at).min(3), *end + at]
+                }));
+            }
+            *end += count;
+        }
+        let strides = core::array::from_fn(|at| {
+            if given[at] == 0 { ends[at] * 4 } else { given[at] }
+        });
+        Some(Self { drawn, writes, strides })
+    }
 }
 
 pub struct OwnElement {
@@ -41,6 +95,11 @@ pub struct Layout {
     pub elements: Vec<OwnElement>,
     /// The slots they are in, each once.
     pub slots: Vec<u32>,
+}
+impl Layout {
+    pub fn named(&self) -> Vec<Element<'_>> {
+        self.elements.iter().map(|one| Element { semantic: &one.semantic, ..one.element }).collect()
+    }
 }
 
 pub struct Blending {
@@ -77,6 +136,8 @@ pub struct Buffer {
     pub kept: Vec<u8>,
     pub constant: bool,
     pub laid: Laid,
+    /// Where the bytes streamed into it are counted, from one.
+    pub counter: u32,
     /// The last frame whose commands read it or wrote into it.
     pub touched: u32,
 }
@@ -218,6 +279,12 @@ fn program(bytes: &[u8]) -> Option<Program> {
         positioned: container.stage == Stage::Pixel || writes(system::POSITION),
         layered: writes(system::TARGET_LAYER),
         routed: writes(system::VIEWPORT),
+        geometry: if container.stage == Stage::Geometry {
+            Ok(stages::geometry_facts(&container, shader.input_registers, shader.output_registers))
+        } else {
+            Err(shader.output_registers)
+        },
+        out: None,
         bytes: bytes.into(),
     })
 }
@@ -288,7 +355,7 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
             let room = size.next_multiple_of(4).max(4);
             Object::Buffer(Buffer { size, usage, place, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
                 kept: if constant { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
-                laid: Laid::default(), touched: 0 })
+                laid: Laid::default(), counter: 0, touched: 0 })
         }
         BUFFER_VIEW => Object::BufferView(BufferView { buffer: request.word(),
             elements: request.some(), told: NONE }),

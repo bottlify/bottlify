@@ -220,7 +220,7 @@ impl Depths {
             Words::group(layout, &[depth, words])
         };
         let group = groups.group(words, frame);
-        frame.compute(pipeline, group, (size / 4).div_ceil(GROUP));
+        frame.compute(pipeline, &[(group, &[])], (size / 4).div_ceil(GROUP));
         (buffer, room)
     }
 }

@@ -35,6 +35,8 @@ const boxWords = box=>(box ? [1, box.left, box.top, box.front, box.right, box.bo
     : [0]);
 /** The words ahead of a texture's bytes. */
 const WHERE = 9;
+/** What the streams are counted by: two words a stream, what was written and what there was. */
+const STREAMED = 8;
 
 /**
  * @param {WebAssembly.Module} module @param {any} device  a GPUDevice
@@ -164,6 +166,26 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         putBytes(new Uint8Array(core.memory.buffer, at, length), 0, bytes, from, length);
         return new Uint32Array(core.memory.buffer, at, length >>> 2);
     };
+    /** A description where the core is to read it, and how many words it is.
+     * @param {(number | Uint8Array)[]} parts */
+    const described = parts=>{
+        const words = parts.reduce((/** @type {number} */ size, part)=>size
+            + (typeof part === 'number' ? 1 : 1 + Math.ceil(part.length / 4)), 0);
+        let place = core.room(words) >>> 2;
+        const room = new Uint32Array(core.memory.buffer);
+        for (const part of parts)
+        {
+            if (typeof part === 'number')
+            {
+                room[place++] = part;
+                continue;
+            }
+            room[place++] = part.length;
+            new Uint8Array(room.buffer, place * 4, part.length).set(part);
+            place += Math.ceil(part.length / 4);
+        }
+        return words;
+    };
     /** @param {number} words */
     const play = words=>{
         if (!core.play(words))
@@ -189,23 +211,7 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * @param {...(number | Uint8Array)} parts
          */
         make(kind, number, ...parts){
-            const words = parts.reduce((/** @type {number} */ size, part)=>size
-                + (typeof part === 'number' ? 1 : 1 + Math.ceil(part.length / 4)), 0);
-            const at = core.room(words) >>> 2;
-            const room = new Uint32Array(core.memory.buffer);
-            let place = at;
-            for (const part of parts)
-            {
-                if (typeof part === 'number')
-                {
-                    room[place++] = part;
-                    continue;
-                }
-                room[place++] = part.length;
-                new Uint8Array(room.buffer, place * 4, part.length).set(part);
-                place += Math.ceil(part.length / 4);
-            }
-            if (!core.make(kind, number, words))
+            if (!core.make(kind, number, described(parts)))
             {
                 throw new Error(`object ${number} of kind ${kind} is of no description`);
             }
@@ -288,6 +294,35 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         },
         /** @param {number} query */
         forgetCount: query=>core.forget_count(query),
+        /** What a geometry shader streams out, words and names.
+         * @param {number} number @param {...(number | Uint8Array)} parts */
+        streamsOut(number, ...parts){
+            if (!core.stream_out(number, described(parts)))
+            {
+                throw new Error(`shader ${number} streams out by no declaration`);
+            }
+        },
+        /** The buffers vertices are streamed into, and where in each: -1 after what it has.
+         * @param {readonly number[]} buffers @param {readonly number[]} offsets */
+        streamTo(buffers, offsets){
+            new Uint32Array(core.memory.buffer).set([...buffers, ...offsets],
+                core.room(buffers.length * 2) >>> 2);
+            core.stream_to(buffers.length);
+        },
+        drawAuto: ()=>core.draw_auto(),
+        /** What the streams have counted until here, asked for under a number. @param {number} of */
+        countStreams: of=>core.stream_counts(of),
+        /** Those words, null while they are on their way, and NaN where they are lost.
+         * @param {number} of @returns {number[] | null} */
+        streamed(of){
+            const words = Array.from({ length: STREAMED }, (_, at)=>core.stream_count(of, at));
+            if (words[0] === -1)
+            {
+                return null;
+            }
+            core.forget_streams(of);
+            return words.map(word=>(word < 0 ? NaN : word));
+        },
         /** Records of the command ring, the objects in them by number. @param {Uint32Array} records */
         play(records){
             put(new Uint8Array(records.buffer, records.byteOffset, records.byteLength));

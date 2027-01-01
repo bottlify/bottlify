@@ -30,7 +30,9 @@ import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
 import { rustCensus, rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
-import { constantPixelShader, guestMemory, random, WIDTHS } from './played-fixtures.js';
+import {
+    constantPixelShader, guestMemory, random, streamedDraws, WIDTHS,
+} from './played-fixtures.js';
 
 const S_FALSE = 1;
 const STRIDE = 32;
@@ -327,6 +329,12 @@ async function run(seed, steps, recorded, bits, shaders, live){
             draw(context);
             context.OMSetRenderTargets([view.view], null);
             [back.resource, into.view].forEach(one=>one.release());
+        },
+        geometry: async()=>{
+            // Written in the order of the calls, as what a map may overwrite is not.
+            context.IASetVertexBuffers(0, [fixed], [STRIDE], [0]);
+            await poll(streamedDraws(device, context, ()=>draw(context), 40));
+            context.IASetVertexBuffers(0, [dynamic], [STRIDE], [0]);
         },
         // What a program lets go of as it is bound yet, or seen through a view.
         brief: async()=>{

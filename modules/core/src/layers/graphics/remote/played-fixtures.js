@@ -8,13 +8,17 @@
  * What the gates of Direct3D 10 and 11 drawn elsewhere share
  * (`d3d10-played.itest.js`, `d3d11-played.itest.js`): a seeded program's
  * choices, guest memory in a run's memory with the engine's write watch, and a shader.
+ *
+ * cold: tests alone.
  */
 
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { sharedGuest } from './lending.fixture.js';
+import { D3D10_BIND, D3D10_QUERY, D3D10_USAGE, S_OK } from '../d3d10/constants.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    assemble, cb, dclConstantBuffer, dclOutput, mov, o, ret,
+    assemble, cb, colouredGeometryShader, dclConstantBuffer, dclOutput, mov, o, ret,
 } from '../d3d10/shader-fixtures.js';
 
 /** @param {number} seed */
@@ -76,3 +80,45 @@ export const constantPixelShader = ()=>assemble({
     outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
     instructions: [dclConstantBuffer(0, 1), dclOutput(o(0)), mov(o(0), cb(0, 0)), ret()],
 });
+
+/**
+ * Draws through a geometry shader, and what one streams out drawn again and counted: each object
+ * made for it and let go of as it is bound.
+ *
+ * @param {any} device @param {any} context  the device itself, by Direct3D 10
+ * @param {() => void} draw @param {number} stride  of what is streamed out
+ * @returns {any} the query that counts it
+ */
+export function streamedDraws(device, context, draw, stride){
+    /** @param {string} method @param {any[]} args */
+    const made = (method, ...args)=>{
+        const held = /** @type {any} */ ({});
+        assert.equal(device[method](...args, held), S_OK, method);
+        return held.shader ?? held.resource ?? held.query;
+    };
+    const query = made('CreateQuery', { Query: D3D10_QUERY.SO_STATISTICS, MiscFlags: 0 });
+    const through = made('CreateGeometryShader', colouredGeometryShader());
+    const out = made('CreateGeometryShaderWithStreamOutput', colouredGeometryShader(),
+        ['SV_POSITION', 'COLOR'].map(SemanticName=>({ Stream: 0, SemanticName, SemanticIndex: 0,
+            StartComponent: 0, ComponentCount: 4, OutputSlot: 0 })), [stride], 0);
+    const into = made('CreateBuffer', { ByteWidth: 4096, Usage: D3D10_USAGE.DEFAULT,
+        BindFlags: D3D10_BIND.VERTEX_BUFFER | D3D10_BIND.STREAM_OUTPUT, CPUAccessFlags: 0,
+        MiscFlags: 0 }, null);
+    context.GSSetShader(through);
+    draw();
+    query.Begin();
+    context.GSSetShader(out);
+    context.SOSetTargets([into], [0]);
+    draw();
+    // After what it has.
+    context.SOSetTargets([into], [-1]);
+    draw();
+    query.End();
+    context.SOSetTargets([], []);
+    context.GSSetShader(null);
+    context.IASetVertexBuffers(0, [into], [stride], [0]);
+    context.DrawAuto();
+    [through, out, into].forEach(one=>one.release());
+    draw();
+    return query;
+}
