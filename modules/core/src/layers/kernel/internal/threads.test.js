@@ -3863,11 +3863,14 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     const first = sched.create({ entry: 0x100000300, stackTop: 0x8000, tebAddress: 0x2000 });
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
     const tables = ()=>place.mock.calls.filter(call=>call.arguments[1]?.name === 'rows');
-    const slots = openTable({ buffer, at: tables()[0].result,
-        slots: true, local: true, rows: 32, columns: ['state', 'entry', 'tebAddress', 'stackTop',
-            'stackBase', 'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
-            'awaitingHost', 'answeredElsewhere', 'affinityMask'] });
-    const row = slots.slot(slots.owned(first.id)[0]);
+    // The first row: its type, its thread's id, and then the fields as they are declared.
+    const cells = new Float64Array(buffer, tables()[0].result, 16);
+    assert.equal(cells[1], first.id);
+    const row = 0;
+    const slots = { get: (/** @type {number} */ _, /** @type {number} */ column)=>cells[column],
+        set: (/** @type {number} */ _, /** @type {number} */ column, /** @type {number} */ value)=>{
+            cells[column] = value;
+        } };
     assert.equal(first.stackLimit, undefined);
     assert.equal(first.exitCode, null);
     assert.equal(first.suspendCount, 0);
