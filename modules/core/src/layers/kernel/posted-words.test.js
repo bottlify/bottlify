@@ -14,13 +14,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { random } from '../../../../cork/src/testing/sequences.js';
-import { placeWords, runWords, wordsAt } from '../../system/placed-words.js';
+import { placeWords, wordsAt } from '../../system/placed-words.js';
 import { testRun } from '../../system/byte-run.fixture.js';
 import { POST_WORDS, Posted, openPosts } from '../cpu/internal/posts.js';
 import * as guestCode from '../win32/kernel32/sync-guest.js';
-import { schedKernelOf } from './internal/sched-kernel.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
-import { createSyncWords } from './internal/sync-words.js';
+import { createSyncWords, pinWords } from './internal/sync-words.js';
 
 const [HANDLES, EVENTS, MUTEXES, SEMAPHORES] = [0x1000, 0x12000, 0x12100, 0x12200];
 const TEB = 0x13000;
@@ -103,14 +102,11 @@ function play(seed, late){
     const table = createSyncWords(memory, id=>made.threads.find((/** @type {any} */ one)=>
         one.id === id) ?? null, undefined, ()=>posts);
     // As the kernel's `placeWords` has them.
-    const room = (SEMAPHORES - EVENTS) / 4 + SLOTS * 2;
-    const placedTables = placeWords(testRun, 10 + room * 2, 'owned');
-    const tables = placedTables.at / 4;
-    wordsAt(placedTables).fill(0).set([(ram.at + HANDLES) / 4, (ram.at + EVENTS) / 4, EVENTS,
-        tables + 10, room, (SEMAPHORES - EVENTS) / 4, tables + 10 + room]);
-    const reach = runWords(testRun);
-    table.pin({ from: EVENTS, at: (ram.at + EVENTS) / 4, places: tables + 10, count: room, tables,
-        kernel: schedKernelOf(testRun.memory), read: index=>reach(index)[index] >>> 0 });
+    const { tables, at: pinnedAt } = pinWords(testRun, table, (ram.at + HANDLES) / 4, [
+        { from: EVENTS, at: (ram.at + EVENTS) / 4, count: (SEMAPHORES - EVENTS) / 4 + SLOTS * 2,
+            kinds: [[SyncKind.EVENT, SLOTS], [SyncKind.SEMAPHORE, SLOTS]] },
+        { from: MUTEXES, at: (ram.at + MUTEXES) / 4, count: SLOTS,
+            kinds: [[SyncKind.MUTEX, SLOTS]] }]);
     table.attach(SyncKind.EVENT, EVENTS, SLOTS);
     table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
     table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);
@@ -222,7 +218,7 @@ function play(seed, late){
     }
     posts.take();
     made.sync.settleAll(()=>true, threads);
-    for (const { at } of [ram, placedTables, placed])
+    for (const { at } of [ram, { at: pinnedAt }, placed])
     {
         testRun.give(at);
     }
