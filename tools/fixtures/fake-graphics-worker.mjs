@@ -20,7 +20,6 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { joinGraphics } from '../../modules/core/src/host/graphics-service.js';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 // The constants a browser's worker has, for a renderer that reads them by name.
-import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const DRAWS = new Set(['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect']);
 const gpu = createFakeDevice(workerData?.keeps === false ? { quiet: true, empty: true } : {});

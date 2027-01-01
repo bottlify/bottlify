@@ -261,7 +261,11 @@ export function multiply(a, b, out){
  * @returns {number[]} four components
  */
 export function transform(m, v, out = [0, 0, 0, 0]){
-    const [x, y, z, w] = [v[0], v[1], v[2], v[3]];
+    // Read before any is written: `out` may be `v`.
+    const x = v[0];
+    const y = v[1];
+    const z = v[2];
+    const w = v[3];
     for (let row = 0; row < 4; row++)
     {
         out[row] = m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row] * w;

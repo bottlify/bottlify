@@ -76,7 +76,7 @@ import { compiledAt } from '../../../system/guest-code.js';
 import { APART } from './apart.js';
 import { createLockTimes } from './lock-times.js';
 import { createLockTouches } from './lock-touches.js';
-import { BOUND } from './block.js';
+import { BOUND, SHADOW } from './block.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, TRANSFORM_MIRROR, VIEWPORT_GUARD_8,
     VIEWPORT_MIRROR, commandCode, depthStencilMirror, renderTargetMirror, COPY_GUARD_8,
@@ -699,7 +699,8 @@ export function createDirect3D8Seam(
         const dirty = box ? 'VolumeTexture.AddDirtyBox' : 'Texture.AddDirtyRect';
         return {
             [box ? 'LockBox' : 'LockRect']: ({ trap })=>
-                placeCode(at=>lockLevelCode(at, trap, { find, box })),
+                placeCode(at=>lockLevelCode(at, trap,
+                    { find, box, textures: SHADOW.STAGE_COUNT })),
             [box ? 'UnlockBox' : 'UnlockRect']: ({ trap })=>
                 placeCode(at=>unlockLevelCode(at, trap, { find })),
             ...(find === 'texture'

@@ -24,7 +24,9 @@ test('debug switches set before a renderer is loaded are its own once it is', as
         requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>Object.assign(gpu.device, { queue: gpu.queue }) }) } });
     t.after(()=>served.close());
-    const { bring, debug } = handlers.graphics;
+    const { bring, debug, rust } = handlers.graphics;
+    // The switches are the renderer's in JavaScript.
+    rust(false);
     await debug({ dumpDigits: 7 });
     await debug({ srgb: false });
     const said = await debug({ devices: true });

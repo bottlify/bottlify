@@ -9,7 +9,6 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
-import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 import { D3DRS } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { record, word } from './d3d9-scenes.mjs';
 

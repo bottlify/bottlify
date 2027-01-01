@@ -227,9 +227,10 @@ for (const [apiName, programOf] of Object.entries(PROGRAMS))
         async t=>{
             const { api, held, guest } = await layerOn(t, where, ['texture-compression-bc']);
             const program = programOf(api, guest);
-            // A first texture's frame makes what any frame needs (targets, depth); the
-            // device's bytes are counted from there.
+            // A first texture's frames make what any frame needs (targets, depth, the second
+            // picture a frame is shown from); the device's bytes are counted from there.
             const first = await program.make();
+            await program.draw(first);
             await program.draw(first);
             await program.release(first);
             const before = held.bytes();

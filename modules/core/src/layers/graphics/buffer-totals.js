@@ -64,8 +64,8 @@ export function buffersHeldLine(backend){
  * has none of, or that it has not said them - a zero would say nothing was uploaded.
  *
  * @param {{ buffers: any[] } | null} backend  this thread's `diagnostics`
- * @param {{ gpuMemory?: { uploads?: BufferTotals | null } | null } | null} worker
- *     what the worker's roots said last, or null where none is drawn there
+ * @param {{ gpuMemory?: { uploads?: BufferTotals | string | null } | null } | null} worker
+ *     what the worker's roots said last, a reason it has none, or null where none is drawn there
  * @returns {Record<keyof BufferTotals, number | string>}
  */
 export function reportedBufferTotals(backend, worker){
@@ -78,5 +78,5 @@ export function reportedBufferTotals(backend, worker){
     return /** @type {Record<keyof BufferTotals, number | string>} */ (Object.fromEntries(
         Object.entries(own).map(([name, count])=>[name, said === null
             ? 'not said: no root in the graphics worker has answered'
-            : count + said[/** @type {keyof BufferTotals} */ (name)]])));
+            : typeof said === 'string' ? said : count + said[/** @type {keyof BufferTotals} */ (name)]])));
 }

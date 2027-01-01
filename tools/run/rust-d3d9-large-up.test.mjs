@@ -16,7 +16,6 @@ import { record } from './d3d9-scenes.mjs';
 import { largeScenes } from './d3d9-large-up-scenes.mjs';
 import { paint } from './d3d9-direct-up-scenes.mjs';
 import { GuestSpan } from '../../modules/core/src/layers/graphics/internal/guest-span.js';
-import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));

@@ -267,7 +267,7 @@ export function attach(services, create, device, p, seven){
     finishBlocks();
     device.idle = ()=>{
         probe.flush();
-        return gpu.queue.onSubmittedWorkDone();
+        return backend.workDone();
     };
     endsWithRoot(device, services.open, left=>(seven ? left === 0 : device.destroyed), ()=>{
         store.close();

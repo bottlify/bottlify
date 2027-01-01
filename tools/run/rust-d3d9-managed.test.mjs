@@ -15,7 +15,6 @@ import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/li
 import { resources } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { D3DPOOL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
-import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
