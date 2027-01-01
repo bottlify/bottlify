@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NAMES } from '../gpu-core/names.mjs';
 import { D3D10_BIND, DXGI_FORMAT } from './constants.js';
 import { gpuRenderable, textureStorage } from './gpuformats.js';
 
@@ -44,4 +45,16 @@ test('a 32-bit depth with stencil keeps 24 bits on a device without the feature 
         { depth32Stencil: false })?.format, 'depth24plus-stencil8');
     assert.equal(textureStorage(format, D3D10_BIND.DEPTH_STENCIL,
         { depth32Stencil: false })?.depth, true);
+});
+
+test('a typeless texture is made with no view format WebGPU has not', ()=>{
+    for (const name of /** @type {(keyof typeof DXGI_FORMAT)[]} */ (Object.keys(DXGI_FORMAT))
+        .filter(one=>one.endsWith('_TYPELESS')))
+    {
+        const kept = textureStorage(DXGI_FORMAT[name], 0, { compressed: true });
+        for (const format of kept?.viewFormats ?? [])
+        {
+            assert.ok(NAMES.format.includes(format), `${name}: ${format}`);
+        }
+    }
 });
