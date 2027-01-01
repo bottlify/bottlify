@@ -4053,6 +4053,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/guest-heap-world.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Run the guest's heap routines of either width on cork's test machine over the memory the host's half has, each call saying whether it was handed over (`guest-heap.test.js`, `long-blocks.test.js`)",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/width-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
