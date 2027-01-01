@@ -19,16 +19,17 @@ const MASKS = [undefined, 1, 2, 3, 4, 6];
  *
  * @param {(options: any) => any} schedule  makes the scheduler
  * @param {() => number} draw  numbers from 0 to 1, by a seed
- * @param {{ executors: number, ends: boolean, timed: boolean, turns?: number,
- *     byNeed?: boolean, calls?: boolean }} how  `byNeed`: an executor more is opened by need, as in
- *     a run; `calls`: threads call the host each at a rate of its own, work for long stretches, and
- *     the executors open as they are asked for and are let go; `ends`:
- *     threads end; `timed`: quanta are host time, as in a run, not instructions alone
+ * @param {{ executors: number, ends: boolean, timed: boolean, turns?: number, byNeed?: boolean,
+ *     calls?: boolean, pins?: boolean }} how  `byNeed`: an executor more is opened by need, as in
+ *     a run; `calls`: threads call the host each at a rate of its own, work for long stretches,
+ *     and the executors open as they are asked for and are let go; `pins`: threads of one priority,
+ *     some for the first processor or one that does not open; `ends`: threads end; `timed`: quanta
+ *     are host time, as in a run, not instructions alone
  * @returns {{ picks: string[], did: Record<string, number>, sched: any }}  whose slice each was,
  *     where, how many could run at it, and each stop; and how often each thing was done
  */
 export function runProgram(schedule, draw, { executors, ends, timed, turns = 400,
-    byNeed = false, calls: busy = false })
+    byNeed = false, calls: busy = false, pins = false })
 {
     const below = (/** @type {number} */ n)=>Math.floor(draw() * n);
     let wall = 0;
@@ -78,7 +79,7 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
     /** How often each thread calls the host, by a millisecond. @param {any} thread */
     const rateOf = thread=>[0, 1, 40, 4000][made.indexOf(thread) % 4];
     /** The executors open now, and when each asked for will be. */
-    const open = busy ? [] : [...remotes];
+    const open = busy ? [] : pins ? remotes.slice(0, -1) : [...remotes];
     /** @type {Map<number, number>} */
     const opening = new Map();
     const openNow = ()=>{
@@ -146,11 +147,13 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
         }
         else if (what === 'priority')
         {
-            thread.priority = PRIORITIES[draws[0]];
+            thread.priority = pins ? 0 : PRIORITIES[draws[0]];
         }
         else if (what === 'mask' && executors > 1)
         {
-            thread.affinityMask = MASKS[draws[1]];
+            // The first processor or the last, whose executor does not open.
+            thread.affinityMask = pins ? [undefined, 1 | 1 << executors - 1][draws[1] % 2]
+                : MASKS[draws[1]];
         }
         else if (what === 'host' && calls)
         {
