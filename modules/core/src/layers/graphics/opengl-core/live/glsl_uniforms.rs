@@ -146,6 +146,7 @@ impl Executable {
             blocks: "u.b",
             storage: Memory::Copied("u.s"),
             swizzle,
+            geometry: None,
             subroutine: &|name| self.implementation(stage, name),
         })
     }
