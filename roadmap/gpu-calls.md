@@ -11,9 +11,9 @@ beside 25,500 (lines of the files, comments and cold code in them). What is ther
 decides, at each draw: when a pass begins and ends, which images it has, what a write must wait for,
 which storage a buffer is given, which pipeline and bind group a state is.
 
-Three defects of Direct3D in the last two days of 2026 were all of that JavaScript: ten passes a frame
-for JavaScript's five, a buffer given out with a copy into it still to run, 28 MB for textures of the
-system's memory. Over Metal each of these decisions would be written a second time.
+Three defects of Direct3D found around the new year of 2027 were all of that JavaScript: ten passes a
+frame for the five of the renderer in JavaScript, a buffer given out with a copy into it still to run, 28 MB for textures of
+the system's memory. Over Metal each of these decisions would be written a second time.
 
 What it costs on the graphics thread, and its garbage a minute, is **not measured**; a profile of Call
 of Duty 4 in a fight is asked for.
