@@ -343,14 +343,17 @@ export function createSyncFunctions(host){
      * there, by what its executor raised last: refused then, as one that had ended before.
      *
      * @param {any} thread @param {() => number} act
+     * @param {() => number} [ended]  the answer for one that ended
      * @returns {number | Promise<number>}
      */
-    const onceStopped = (thread, act)=>andThen(
+    const onceStopped = (thread, act, ended = ()=>{
+        host.setLastError?.(ERROR_GEN_FAILURE);
+        return 0;
+    })=>andThen(
         kernel.settleThread(thread) === false ? kernel.settledThread(thread) : null, ()=>{
             if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
             {
-                host.setLastError?.(ERROR_GEN_FAILURE);
-                return 0;
+                return ended();
             }
             return act();
         });
@@ -1468,7 +1471,12 @@ export function createSyncFunctions(host){
                 // collector that had stopped every thread so (an old Mono's) looked through memory
                 // that changed under it.
                 return thread === host.currentThread() ? host.park(thread)
-                    : onceStopped(thread, ()=>previous >>> 0);
+                    : onceStopped(thread, ()=>previous >>> 0, ()=>{
+                        // It ended before it stopped: none is stopped, as of one that had ended.
+                        kernel.resumeThread(thread);
+                        host.setLastError?.(ERROR_ACCESS_DENIED);
+                        return WAIT_FAILED;
+                    });
             },
         },
 
