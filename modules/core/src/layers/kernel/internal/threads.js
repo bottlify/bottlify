@@ -1482,12 +1482,13 @@ export function createScheduler(options){
      * @param {any} thread @param {number} index
      */
     const allowedOn = (thread, index)=>{
-        const mask = queue.mask(thread);
-        if (allBeside && mask === undefined && index === 0)
+        if (allBeside)
         {
-            // On the first until there is another to be on.
-            return !isOpen(cpu.executors(), 1);
+            // On the first until there is another to be on, whatever its mask names: that is
+            // answered to the program, and placed by no one.
+            return index > 0 || cpu.executors().length === 0;
         }
+        const mask = queue.mask(thread);
         return mask === undefined || (mask >>> playedBy(index) & 1) === 1;
     };
 
@@ -1568,7 +1569,7 @@ export function createScheduler(options){
      */
     const freeTarget = remotes=>{
         const here = playedBy(0);
-        if (queue.pinnedTo(0) === 0)
+        if (allBeside || queue.pinnedTo(0) === 0)
         {
             return 0;
         }
@@ -1769,7 +1770,7 @@ export function createScheduler(options){
         {
             const { index } = remotes[last];
             // One with a thread out on it is asked about again at the next window.
-            if (need.spare(index) && !heldByMask(index)
+            if (!allBeside && need.spare(index) && !heldByMask(index)
                 && !placed.some(on=>on.remote.index === index) && cpu.releaseExecutor(index))
             {
                 noteNeed(index, false);
@@ -1831,6 +1832,36 @@ export function createScheduler(options){
     };
 
     /**
+     * With every thread beside (`allBeside`): the one it has while that is open, else the one
+     * whose live threads have had the least of the processors, the fewest where they are even.
+     * @param {any} thread @param {any[]} remotes  one at least
+     */
+    const besideHome = (thread, remotes)=>{
+        if (thread.home > 0 && isOpen(remotes, thread.home))
+        {
+            return thread.home;
+        }
+        let best = remotes[0].index;
+        let least = Infinity;
+        for (const { index } of remotes)
+        {
+            let had = 0;
+            for (const other of threads)
+            {
+                had += other !== thread && other.home === index
+                    && other.state !== ThreadState.TERMINATED ? other.cpuMs + 1 : 0;
+            }
+            if (had < least)
+            {
+                least = had;
+                best = index;
+            }
+        }
+        thread.home = best;
+        return best;
+    };
+
+    /**
      * The executor a thread runs on: where its translations are, made there
      * the first time it ran. The process's first thread is this executor's;
      * each later one goes to the executor fewest live threads call theirs,
@@ -1843,9 +1874,9 @@ export function createScheduler(options){
      * @returns {number} the executor's index, 0 for this one
      */
     const homeOf = (thread, remotes)=>{
-        if (allBeside && isOpen(remotes, 1) && allowedOn(thread, 1))
+        if (allBeside && remotes.length > 0)
         {
-            return 1;
+            return besideHome(thread, remotes);
         }
         if (dweller !== null && isOpen(remotes, dwellsOn))
         {
@@ -3609,6 +3640,12 @@ export function createScheduler(options){
          * @returns {number}
          */
         processorOf(thread){
+            // One placed past its mask is told a processor of it.
+            const mask = allBeside ? queue.mask(thread) : undefined;
+            if (mask !== undefined && mask !== 0)
+            {
+                return 31 - Math.clz32(mask & -mask);
+            }
             for (let at = 0; at < placed.length; at++)
             {
                 if (placed[at].thread === thread)
