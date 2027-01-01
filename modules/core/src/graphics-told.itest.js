@@ -16,44 +16,54 @@ import { createApp } from './app.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
+import { glslProgram } from '../../../tools/fixtures/gl-glsl-program.mjs';
 
-for (const rust of [false, true])
+const FIXED = ()=>glFramesProgram({ frames: 30, draws: 4 });
+// Unsaid, what draws OpenGL is by what the program asked for before it drew.
+/** @type {[() => Uint8Array, boolean | undefined, string][]} */
+const RUNS = [
+    [FIXED, false, 'JavaScript'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
+    [glslProgram, undefined, 'JavaScript, as it asked for GLSL']];
+for (const [executable, rust, by] of RUNS)
 {
-    test(`a report says OpenGL is drawn ${rust ? 'in Rust' : 'in JavaScript'}, and what the GPU`
-        + ' holds for it', { timeout: 120000 }, async()=>{
-        const gpu = createFakeDevice();
-        const gpuDevice = /** @type {any} */ (gpu.device);
-        gpuDevice.features = new Set();
-        const { thread, openWorker } = graphicsThread({ frames: 'none' });
-        try
-        {
-            const app = await createApp({ executable: glFramesProgram({ frames: 30, draws: 4 }),
-                graphics: { rust }, device: { device: gpu.device, queue: gpu.queue,
-                    screen: gpu.screen, canvas: gpu.canvas, openWorker,
-                    adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
+    test(`a report says OpenGL is drawn in ${by}, asked ${rust}, and what the GPU holds for it`,
+        { timeout: 120000 }, async()=>{
+            const gpu = createFakeDevice();
+            const gpuDevice = /** @type {any} */ (gpu.device);
+            gpuDevice.features = new Set();
+            const { thread, openWorker } = graphicsThread({ frames: 'none' });
             try
             {
-                assert.equal(await app.run({ timeoutMs: 100000 }), 0);
-                const told = ()=>app.debug.tables().find((/** @type {any} */ one)=>
-                    one.name === 'graphics').metrics;
-                // A look asks the worker and shows what it answered last.
-                for (let look = 0; look < 500 && /not said/.test(told().drawnBy); look++)
+                const app = await createApp({ executable: executable(),
+                    ...rust === undefined ? {} : { graphics: { rust } },
+                    device: { device: gpu.device, queue: gpu.queue,
+                        screen: gpu.screen, canvas: gpu.canvas, openWorker,
+                        adapter: { vendor: 'fake', architecture: '',
+                            description: 'a stand-in' } } });
+                try
                 {
-                    await setTimeout(20);
+                    assert.equal(await app.run({ timeoutMs: 100000 }), 0);
+                    const told = ()=>app.debug.tables().find((/** @type {any} */ one)=>
+                        one.name === 'graphics').metrics;
+                    // A look asks the worker and shows what it answered last.
+                    for (let look = 0; look < 500 && /not said/.test(told().drawnBy); look++)
+                    {
+                        await setTimeout(20);
+                    }
+                    assert.equal(told().drawnBy, `opengl in ${by}: 1`);
+                    assert.match(told().gpuWork,
+                        /^\d+ frames shown, \d+ passes, .*frame's end: .*in Rust: none/);
+                    assert.match(told().gpuHeld,
+                        /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
                 }
-                assert.equal(told().drawnBy, `opengl in ${rust ? 'Rust' : 'JavaScript'}: 1`);
-                assert.match(told().gpuWork, /^\d+ frames shown, \d+ passes, \d+ submits, .*frame's end: /);
-                assert.match(told().gpuHeld,
-                    /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
+                finally
+                {
+                    await app.dispose();
+                }
             }
             finally
             {
-                await app.dispose();
+                await thread.terminate();
             }
-        }
-        finally
-        {
-            await thread.terminate();
-        }
-    });
+        });
 }

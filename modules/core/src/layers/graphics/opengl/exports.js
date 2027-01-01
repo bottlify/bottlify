@@ -582,7 +582,7 @@ const LIST_TYPES = new Map([
  *     memory held in the run's cache for an object's life, on a root drawn on this thread
  * @property {import('./matrix.js').MatrixRun} [run]  the run's memory, where the contexts'
  *     matrices are placed (`OpenglRootServices.run`)
- * @property {boolean} [keepsVertices]  `OpenglRootServices.keepsVertices`
+ * @property {(shaders?: boolean) => boolean} [keepsVertices]  `OpenglRootServices.keepsVertices`
  * @property {import('./gpu.js').GpuServices['texelCache']} [texelCache]  the names in the
  *     run's cache a root drawn on this thread keeps its texels under
  *           The device has `texture-compression-bc`: an S3TC texture whose
@@ -2162,7 +2162,11 @@ export function createOpengl(services){
                 return 0;
             }
             const wanted = readName(name);
-            return wgl.wglGetProcAddress(wanted) ? exportAddress(wanted) : 0;
+            // What draws may hang on what is asked for (`remote/apis.js` drawnInRust).
+            const coming = root.procAsked?.(wanted);
+            const address = wgl.wglGetProcAddress(wanted) ? exportAddress(wanted) : 0;
+            // cold: once, and what comes is waited for.
+            return coming ? coming.then(()=>address) : address;
         },
 
         wglChoosePixelFormat: ([hdc, descriptor])=>(wholeAddress(descriptor) === 0

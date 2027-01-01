@@ -43,8 +43,8 @@ const readInstances = (request, slot)=>{
     }
 };
 
-/** @param {boolean} [keepsVertices]  whether the twin keeps the client vertices it was lent */
-export function createModelRenderer(keepsVertices = true){
+/** @param {() => boolean} [keepsVertices]  whether the twin keeps the client vertices it was lent */
+export function createModelRenderer(keepsVertices = ()=>true){
     const drawables = new WeakSet();
     let frames = 0;
     /**
@@ -132,7 +132,8 @@ export function createModelRenderer(keepsVertices = true){
                 }
                 readInstances(request, slot);
             }
-            const lock = keepsVertices ? lockedFor(request, min, max) : null;
+            const keeps = keepsVertices();
+            const lock = keeps ? lockedFor(request, min, max) : null;
             const from = firstClientVertex(slots, lock?.first ?? min, plan.count);
             const last = lock ? lock.first + lock.count - 1 : max;
             for (let index = 0; index < plan.count; index++)
@@ -152,7 +153,7 @@ export function createModelRenderer(keepsVertices = true){
                         request.read(at, length);
                     }
                 }
-                else if (request.keep && keepsVertices)
+                else if (request.keep && keeps)
                 {
                     request.keep('v', at, length);
                 }
