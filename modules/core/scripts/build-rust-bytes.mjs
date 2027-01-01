@@ -58,6 +58,10 @@ export const PARTS = Object.freeze({
     effects: { source: 'layers/audio/dsound/effects-rust/lib.rs',
         target: 'layers/audio/dsound/effects-rust/effects.bytes.js', name: 'EFFECTS',
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    // Keep player flags and event type numbers separate and in code.
+    player: { source: 'layers/audio/dmusic/player-rust/lib.rs',
+        target: 'layers/audio/dmusic/player-rust/player.bytes.js', name: 'PLAYER',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
