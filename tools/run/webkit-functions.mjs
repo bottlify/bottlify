@@ -19,8 +19,9 @@
  * `--dist` is the build the tab runs, made with names (BOTTLIFY_READABLE=1 npm run build): with
  * it each function's name is held to the text at its place and has its file, and the table by
  * part is told; `(name not found)` is one the text there does not declare. DFG's records are
- * weighed by the headers of the system's allocator, so they need `Malloc=1` in the tab's environment. Written
- * for WebKitGTK 2.52: another build's layout finds no function, which is said and is an error.
+ * weighed by the headers of the system's allocator, so they need `Malloc=1` in the tab's
+ * environment. Written for WebKitGTK 2.52: another build's layout finds no function, which is
+ * said and is an error.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -225,7 +226,7 @@ export function functionsOf(pages, classes, tables){
             Array.from({ length: words }, (_, i)=>read.quad(from + 8 + i * 8));
         return { name: wordsOf(source, SOURCE_WORDS - 1).map(read.text)
             .findLast(text=>text !== null) ?? NAMELESS,
-            used: wordsOf(made, 29).includes(block), at: read.word(source + 36) };
+        used: wordsOf(made, 29).includes(block), at: read.word(source + 36) };
     };
     /** @type {Row[]} */
     const rows = [];
