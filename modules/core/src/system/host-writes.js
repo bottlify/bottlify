@@ -55,10 +55,18 @@ export const writesCharged = (current, byStack = false)=>{
     caller = current;
     stacks = byStack;
 };
+/** What every write of the host's goes through, which says nothing of whose it is. */
+const ON_THE_WAY = /cork-host|accessors|host-writes|port\.js|\/(?:cpu|memory)\/module\.js/u;
 /** Where the host is: its functions, the nearest first. */
-const standing = ()=>String(new Error().stack).split('\n').slice(4, 12).map(line=>
-    line.trim().replace(/^at /u, '').replace(/\(?\S*\/([^/]+?)\)?$/u, '$1')).join(' < ');
-
+const standing = ()=>{
+    const { stackTraceLimit } = Error;
+    Error.stackTraceLimit = 30;
+    const lines = String(new Error().stack).split('\n').slice(1);
+    Error.stackTraceLimit = stackTraceLimit;
+    const own = lines.filter(line=>!ON_THE_WAY.test(line));
+    return (own.length > 0 ? own : lines).slice(0, 10).map(line=>
+        line.trim().replace(/^at /u, '').replace(/\(?\S*\/([^/]+?)\)?$/u, '$1')).join(' < ');
+};
 /** @param {number} address @param {number} length @param {string} how */
 export function noteHostWrite(address, length, how){
     if (length <= 0)
