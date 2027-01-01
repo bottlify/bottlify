@@ -16,7 +16,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeCodeRoom, describeBrief, describeMetCode,
     describeModuleFlow, describeModuleLives, describeRegionPace,
-    describeRounds, describeTinyFloats,
+    describeRounds, describeTinyFloats, describeX87,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces,
     describeStanding, describeBottle, describeEntryHash,
@@ -518,6 +518,12 @@ test('the module lives line says what is alive past what is held, and an engine 
 });
 
 test('a mode of SSE the program asked for and did not get is told, and so is none', ()=>{
+    assert.equal(describeX87({}), 'x87 precision: not measured');
+    assert.equal(describeX87({ sliceEnds: { flat: 0, table: 0 }, x87Ends: {} }),
+        'x87 precision: not measured');
+    assert.match(describeX87({ sliceEnds: { flat: 150, table: 50 }, x87Ends: { floats: 90,
+        single: 10, wide: 20, tested: 2 } }),
+    /of 200 slices .* 50% did in code at single \(5% .* 10% at double .* 1% where/);
     assert.equal(describeTinyFloats({}), 'FTZ and DAZ: not measured');
     assert.match(describeTinyFloats({ tinyFloats: { executor: 0, slices: 0, modes: '', at: 0 } }),
         /not asked for/);

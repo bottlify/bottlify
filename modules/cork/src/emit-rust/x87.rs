@@ -146,8 +146,30 @@ struct Singles {
     floats: Floats,
     /// Those whose f64 local does not hold the value yet.
     stale: i32,
+    /// Those whose range is not tested, as a sum ahead in the block takes them and nothing reads
+    /// them before it: its one test stands for theirs. What each was made of is kept, and its f64
+    /// local is written from that.
+    owed: i32,
 }
-const NO_SINGLES: Singles = Singles { block: -1, floats: NO_FLOATS, stale: 0 };
+const NO_SINGLES: Singles = Singles { block: -1, floats: NO_FLOATS, stale: 0, owed: 0 };
+
+/// What a float owed is: a product of parts 0 and 1, or a sum - or a difference, or one the other
+/// way round - of parts 0 and 2, each of which may be a product too, of its part and the next.
+mod owes {
+    pub const PRODUCT: u8 = 1;
+    pub const SUM: u8 = 2;
+    pub const FIRST: u8 = 4;
+    pub const SECOND: u8 = 8;
+    pub const LESS: u8 = 16;
+    pub const TURNED: u8 = 32;
+}
+/// The bits of the floats from which a sum stands, whatever was lost of what it took: 2^-98 where
+/// that is products, 2^-71 where it is sums of them. A product loses only where its magnitude is
+/// 2^-126 at the most. A sum of 2^-98 or more then has another operand of 2^-99 or more, and what
+/// may be lost is less than half of that one's last place, so the sum rounds to it either way; and
+/// a sum that is not right is less than 2^-98, of which the next one's 2^-71 is as far.
+const OF_PRODUCTS: i32 = (127 - 98) << 23;
+const OF_SUMS: i32 = (127 - 71) << 23;
 
 /// A compare its branch makes itself: the locals of the two, and whether the flags' record has
 /// them too.
@@ -188,7 +210,11 @@ pub struct X87State {
     singles: Singles,
     /// The f32 locals beside the registers', and scratch ones, or -1: made as asked for.
     single: [i32; 8],
-    float_scratch: [i32; 3],
+    float_scratch: [i32; 4],
+    /// Four more beside each, of what it owes, which is what; and an f64 one for a sum's first.
+    parts: [i32; 32],
+    owes: [u8; 8],
+    sum_scratch: i32,
     /// By block, the floats it starts with; empty where the arithmetic is not in floats.
     floats_in: T<Floats>,
     pub guards: u32,
@@ -211,7 +237,8 @@ impl X87State {
             active: plan.is_some(), plan, base: 0, form: 0, marks: -1, shadow: 0, precision_in: T::none(),
             carried: T::none(), current: NO_STATE, landed: NO_STATE, stack: NOTHING,
             known: UNKNOWN, checked_precision: -1, exact: 0, exact_nan: 0, compare: None,
-            singles: NO_SINGLES, single: [-1; 8], float_scratch: [-1; 3], floats_in: T::none(),
+            singles: NO_SINGLES, single: [-1; 8], float_scratch: [-1; 4], floats_in: T::none(),
+            parts: [-1; 32], owes: [0; 8], sum_scratch: -1,
             guards: 0, relaxed_reads: 0, fused: 0,
         }
     }
@@ -629,9 +656,70 @@ impl Emitter<'_> {
     fn write_singles(&mut self) {
         let stale = self.x87.singles.stale;
         for k in (0..8).filter(|k| stale >> k & 1 != 0) {
-            let (register, single) = (self.x87.base + k, self.single(k as i32));
-            self.b.get(single).op(f64s::PROMOTE).set(register);
+            let register = self.x87.base + k;
+            if self.x87.singles.owed >> k & 1 != 0 {
+                self.push_owed(k as i32);
+            } else {
+                let single = self.single(k as i32);
+                self.b.get(single).op(f64s::PROMOTE);
+            }
+            self.b.set(register);
         }
+    }
+
+    fn part(&mut self, k: i32, n: i32) -> u32 {
+        let at = (4 * k + n) as usize;
+        if self.x87.parts[at] < 0 {
+            self.x87.parts[at] = self.new_local(F32) as i32;
+        }
+        self.x87.parts[at] as u32
+    }
+
+    /// Pushes what a register owes as the processor keeps it, in a double: 24 bits at any
+    /// exponent, made of its parts as the arithmetic on doubles makes it.
+    fn push_owed(&mut self, k: i32) {
+        let of = self.x87.owes[k as usize];
+        if of == owes::PRODUCT {
+            self.push_product(k, 0);
+            return;
+        }
+        if self.x87.sum_scratch < 0 {
+            self.x87.sum_scratch = self.new_local(F64) as i32;
+        }
+        let kept = self.x87.sum_scratch as u32;
+        let [mine, theirs] = [0, 1].map(|n| self.x87.scratch(n));
+        self.push_part(k, 0, of & owes::FIRST != 0);
+        self.b.set(kept);
+        self.push_part(k, 2, of & owes::SECOND != 0);
+        self.b.set(theirs).get(kept).set(mine);
+        self.push_rounded(if of & owes::LESS != 0 { f64s::SUB } else { f64s::ADD },
+            of & owes::TURNED != 0);
+    }
+
+    fn push_part(&mut self, k: i32, n: i32, product: bool) {
+        if product {
+            self.push_product(k, n);
+            return;
+        }
+        let part = self.part(k, n);
+        self.b.get(part).op(f64s::PROMOTE);
+    }
+
+    fn push_product(&mut self, k: i32, n: i32) {
+        for i in 0..2 {
+            let (part, double) = (self.part(k, n + i), self.x87.scratch(i as u32));
+            self.b.get(part).op(f64s::PROMOTE).set(double);
+        }
+        self.push_rounded(f64s::MUL, false);
+    }
+
+    /// An operation on the first two scratch doubles, rounded to 24 bits.
+    fn push_rounded(&mut self, opcode: u8, turned: bool) {
+        let [mine, theirs] = [0, 1].map(|n| self.x87.scratch(n));
+        let (a, c) = if turned { (theirs, mine) } else { (mine, theirs) };
+        self.b.get(a).get(c).op(opcode);
+        self.round_single();
+        self.host_nan(mine, Some(theirs));
     }
 
     /// Leaves for `eip` where the stack is not in the shape needed there, or none is.
@@ -674,7 +762,7 @@ impl Emitter<'_> {
         self.x87.known = UNKNOWN;
         let floats = self.floats_into(index);
         self.x87.singles = if floats.held == 0 { NO_SINGLES } else {
-            Singles { block: index as i32, floats, stale: 0 }
+            Singles { block: index as i32, floats, ..NO_SINGLES }
         };
         self.x87.exact = 0;
         self.x87.exact_nan = 0;
@@ -1066,8 +1154,33 @@ impl Emitter<'_> {
         true
     }
 
+    /// Whether the first of the block's later forms to read a register's local is a sum after which
+    /// nothing of it is left: one it goes to, or one that pops it.
+    fn taken_by_sum(&self, cx: &Form, k: i32) -> bool {
+        let code = self.region.code(&self.region.blocks[self.block_index]);
+        let mut state = cx.next;
+        for one in code.iter().skip(self.at + 1).filter(|one| is_x87(one)) {
+            if state < 0 {
+                return false;
+            }
+            let (src, top) = (&one.ops[1], top_of(state));
+            let sum = matches!(one.op, FADD | FADDP | FSUB | FSUBP | FSUBR | FSUBRP);
+            if sum && (src.kind == ST || src.size == 4) {
+                let into = local_of(state, target_of(one)) == k;
+                if into || src.kind == ST && local_of(state, src.reg as i32) == k {
+                    return into || pops(one.op) > 0;
+                }
+            } else if use_of(one, top).sources().iter().any(|&i| local_of(state, i as i32) == k)
+                || floats_gone(one, state, false) >> k & 1 != 0 {
+                return false;
+            }
+            state = step(one, state);
+        }
+        false
+    }
+
     /// The f32 operation is the processor's 24-bit result wherever that is a normal float, and a
-    /// sum's below it: any other leaves for the host.
+    /// sum's below it: any other leaves for the host, or is owed where a sum takes it next.
     fn compute_floats(&mut self, cx: &Form) {
         let one = cx.one;
         let src = &one.ops[1];
@@ -1075,36 +1188,116 @@ impl Emitter<'_> {
             return;
         };
         let into = cx.local(target_of(&one));
-        let [mine, theirs, out] = [0, 1, 2].map(|k| self.float_scratch(k));
+        let other = if src.kind == ST { Some(cx.local(src.reg as i32)) } else { None };
+        let sum = !matches!(opcode, f64s::MUL | f64s::DIV);
+        let owed = self.x87.singles.owed & (1 << into | other.map_or(0, |k| 1 << k));
+        let sums = (0..8).any(|k| owed >> k & 1 != 0 && self.x87.owes[k] != owes::PRODUCT);
+        let keeps = opcode != f64s::DIV && !sums && self.taken_by_sum(cx, into);
+        // Of what is owed a product or a sum keeps its operands, a product among them by its own.
+        let first = keeps && owed >> into & 1 != 0;
+        let second = other.filter(|&k| keeps && owed >> k & 1 != 0);
         let single = self.single(into);
-        self.b.get(single).set(mine);
-        if src.kind == ST {
-            let other = self.single(cx.local(src.reg as i32));
-            self.b.get(other);
-        } else {
-            self.load_single(src);
+        let mine = if first { single } else if keeps { self.part(into, 0) }
+            else { self.float_scratch(0) };
+        let theirs = if let Some(k) = second { self.single(k) }
+            else if keeps { self.part(into, if sum { 2 } else { 1 }) }
+            else { self.float_scratch(1) };
+        let out = if keeps { single } else { self.float_scratch(2) };
+        if !first {
+            self.b.get(single).set(mine);
         }
-        self.b.set(theirs);
+        if let Some(k) = second {
+            for n in 0..2 {
+                let (from, to) = (self.part(k, n), self.part(into, 2 + n));
+                self.b.get(from).set(to);
+            }
+        } else {
+            if let Some(k) = other {
+                let other = self.single(k);
+                self.b.get(other);
+            } else {
+                self.load_single(src);
+            }
+            self.b.set(theirs);
+        }
         let (a, c) = if reversed { (theirs, mine) } else { (mine, theirs) };
-        self.b.get(a).get(c).op(opcode - f32s::LESS).tee(out);
-        if matches!(opcode, f64s::MUL | f64s::DIV) {
-            // Above the smallest normal and at most the largest, by the magnitude's bits. A zero
-            // out of a zero operand is the processor's too.
-            self.b.op(f32s::BITS).i32(0x7fffffff).op(op::AND).i32(0x00800001).op(op::SUB)
-                .i32(0x7effffff).op(op::LT_U).op(op::EQZ);
+        self.b.get(a).get(c).op(opcode - f32s::LESS);
+        if keeps {
+            self.b.set(out);
+            self.set_float(into, true);
+            self.x87.singles.owed |= 1 << into;
+            self.x87.owes[into as usize] = if !sum { owes::PRODUCT } else {
+                let bit = |on: bool, bit: u8| if on { bit } else { 0 };
+                owes::SUM | bit(first, owes::FIRST) | bit(second.is_some(), owes::SECOND)
+                    | bit(opcode == f64s::SUB, owes::LESS) | bit(reversed, owes::TURNED)
+            };
+            self.pop(cx);
+            return;
+        }
+        self.b.tee(out);
+        if !sum {
+            self.push_normal();
+            self.b.op(op::EQZ);
             self.open_guard(name::ANY);
-            self.b.get(out).f32(0.0).op(f32s::EQ);
-            self.b.get(a).f32(0.0).op(f32s::EQ);
-            self.b.get(c).f32(0.0).op(f32s::EQ).op(op::OR).op(op::AND);
+            self.push_zero_out(out, a, c);
             self.unless_float();
             self.close();
-        } else {
+        } else if owed == 0 {
             self.push_finite();
             self.unless_float();
+        } else {
+            let least = if sums { OF_SUMS } else { OF_PRODUCTS };
+            self.b.op(f32s::BITS).i32(0x7fffffff).op(op::AND).i32(least).op(op::SUB)
+                .i32(0x7f800000 - least).op(op::LT_U).op(op::EQZ);
+            self.open_guard(name::ANY);
+            self.b.get(out);
+            self.push_finite();
+            for k in (0..8).filter(|k| owed >> k & 1 != 0) {
+                self.and_owed_stands(k);
+            }
+            self.unless_float();
+            self.close();
         }
         self.b.get(out).set(single);
         self.set_float(into, true);
         self.pop(cx);
+    }
+
+    /// And whether what a register owes is the processor's.
+    fn and_owed_stands(&mut self, k: i32) {
+        let of = self.x87.owes[k as usize];
+        if of & owes::SUM != 0 {
+            let single = self.single(k);
+            self.b.get(single);
+            self.push_finite();
+            self.b.op(op::AND);
+        }
+        for (n, product) in [(0, owes::PRODUCT | owes::FIRST), (2, owes::SECOND)] {
+            if of & product == 0 {
+                continue;
+            }
+            let out = self.float_scratch(3);
+            let (a, c) = (self.part(k, n), self.part(k, n + 1));
+            self.b.get(a).get(c).op(f64s::MUL - f32s::LESS).tee(out);
+            self.push_normal();
+            self.push_zero_out(out, a, c);
+            self.b.op(op::OR).op(op::AND);
+        }
+    }
+
+    /// Whether the f32 on the stack is above the smallest normal and at most the largest, by its
+    /// magnitude's bits. The smallest normal itself is not: a value the processor rounds to just
+    /// below it comes out of f32 as it.
+    fn push_normal(&mut self) {
+        self.b.op(f32s::BITS).i32(0x7fffffff).op(op::AND).i32(0x00800001).op(op::SUB)
+            .i32(0x7effffff).op(op::LT_U);
+    }
+
+    /// Whether a result is a zero and so is an operand: the processor's too.
+    fn push_zero_out(&mut self, out: u32, a: u32, c: u32) {
+        self.b.get(out).f32(0.0).op(f32s::EQ);
+        self.b.get(a).f32(0.0).op(f32s::EQ);
+        self.b.get(c).f32(0.0).op(f32s::EQ).op(op::OR).op(op::AND);
     }
 
     fn load_single(&mut self, src: &Operand) {
@@ -1116,6 +1309,7 @@ impl Emitter<'_> {
     fn set_float(&mut self, k: i32, numeric: bool) {
         self.x87.singles.floats.set(1 << k, numeric);
         self.x87.singles.stale |= 1 << k;
+        self.x87.singles.owed &= !(1 << k);
     }
 
     /// Pushes a value already in the new top's float.
@@ -2216,6 +2410,7 @@ impl Emitter<'_> {
         if self.x87.singles.floats.held != 0 {
             let gone = floats_gone(&cx.one, cx.state, cx.in_floats && cx.clear);
             self.x87.singles.floats.drop(gone);
+            self.x87.singles.owed &= !gone;
         }
         if !cx.safe {
             self.x87.known.block = -1;
