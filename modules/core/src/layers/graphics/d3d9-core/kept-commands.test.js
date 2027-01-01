@@ -33,7 +33,7 @@ function every(encoder){
     depthStencilAttachment: { view: 'z', depthLoadOp: 'clear', depthStoreOp: 'store',
         depthClearValue: 0.25, depthReadOnly: false, stencilLoadOp: 'load',
         stencilStoreOp: 'store', stencilClearValue: 7, stencilReadOnly: false } };
-    const offsets = Uint32Array.of(256);
+    const offsets = Uint32Array.of(256, 512);
     encoder.copyTextureToTexture({ texture: 'a' }, { texture: 'b' }, [4, 4]);
     encoder.copyBufferToTexture({ buffer: 'c', offset: 256 }, { texture: 'b' }, [4, 4, 1]);
     const pass = encoder.beginRenderPass(descriptor);
@@ -45,6 +45,7 @@ function every(encoder){
     pass.setScissorRect(4, 5, 6, 7);
     pass.setBindGroup(1, 'g');
     pass.setBindGroup(0, 'h', offsets, 0, 1);
+    pass.setBindGroup(2, 'two', offsets, 0, 2);
     pass.setVertexBuffer(2, 'v', 64);
     pass.setIndexBuffer('i', 'uint16', 32);
     pass.draw(3, 1, 5, 0);

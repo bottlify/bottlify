@@ -70,6 +70,8 @@ pub struct Stages {
     high_dirty: bool,
     // How many registers past the hardware's bank were ever written, the last of them among them.
     high_used: usize,
+    // Where the batch has them, for every draw until one is written.
+    pub high_at: Option<usize>,
 }
 impl Stages {
     pub const NEW: Self = Self {
@@ -81,6 +83,7 @@ impl Stages {
         suppressed: false,
         high_dirty: false,
         high_used: 0,
+        high_at: None,
     };
 }
 static mut DEVICE: Stages = Stages::NEW;
@@ -88,11 +91,10 @@ static mut DEVICE: Stages = Stages::NEW;
 // The first D3D9 float bank ends at c2047. Support relative addressing
 // over that bank on mixed and software devices. Do not copy its tail in
 // every draw packet, or let a rejected packet mutate committed constants.
-const LOW: usize = 256;
+pub const LOW: usize = 256;
 const VS_LIMIT: usize = 2048;
-// Of a vertex shader's `aux`: it indexes its constants, on a device that has more than the
-// hardware's. They follow its others, as many as `high_read`, and it is told where they end.
-pub const INDEXED: u16 = 1 << 12;
+// Of a vertex shader's `aux`: it reads registers past the hardware's, as many as `high_read`.
+pub const HIGH_READ: u16 = 1 << 12;
 type Tail = [u32; (VS_LIMIT - LOW) * 4];
 static mut HIGH: Tail = [0; (VS_LIMIT - LOW) * 4];
 static mut PENDING: Tail = [0; (VS_LIMIT - LOW) * 4];
@@ -110,6 +112,11 @@ pub fn vertex_limit() -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn software_processing() -> u32 {
     DEVICE.software as u32
+}
+// The highest vertex register ever written, past the hardware's; 255 where none is.
+#[no_mangle]
+pub unsafe extern "C" fn highest_written() -> usize {
+    LOW + DEVICE.high_used - 1
 }
 #[no_mangle]
 pub extern "C" fn high_words() -> *const u32 {
@@ -174,42 +181,30 @@ impl Stages {
             }
             pending[start..start + bits.len() - low].copy_from_slice(&bits[low..]);
         }
-        self.high_used = self.high_used.max(first + count - LOW);
-        // In hardware no draw sees those past its bank.
-        if self.software || low != 0 {
+        self.high_at = None;
+        // The draw's own block has the low ones, and how many there are past them.
+        let used = self.high_used.max(first + count - LOW);
+        if low != 0 || used != self.high_used {
             self.vs.offset = None;
         }
+        self.high_used = used;
         Ok(())
     }
-    // The registers past those its constants end at that the shader bound may index into and the
-    // program has written: none in hardware, where such a read is zero whatever they hold.
+    // The registers past the hardware's that the shader bound may read and the program has
+    // written: none in hardware, where such a read is zero whatever they hold.
     pub fn high_read(&self) -> usize {
-        if self.software && self.vs.aux & INDEXED != 0 {
-            (LOW + self.high_used).saturating_sub(self.vs.used)
+        if self.software && self.vs.aux & HIGH_READ != 0 {
+            self.high_used
         } else {
             0
         }
     }
-    // Registers a draw may send past the hardware's 256, which its room is asked with.
-    pub fn past_hardware(&self) -> usize {
-        self.vs.used.saturating_sub(LOW) + self.high_read()
-    }
     pub fn upload_high(&self, out: &mut [u32]) {
         let src = if self.high_dirty { addr_of!(PENDING) } else { addr_of!(HIGH) };
-        let start = (self.vs.used - LOW) * 4;
-        out.copy_from_slice(&unsafe { &*src }[start..start + out.len()]);
+        out.copy_from_slice(&unsafe { &*src }[..out.len()]);
     }
     pub fn upload_vertex(&self, out: &mut [u32]) {
-        let (low, high) = out.split_at_mut(out.len().min(LOW * 4));
-        low.copy_from_slice(&self.vs.words[..low.len()]);
-        if !high.is_empty() {
-            if self.software {
-                let src = if self.high_dirty { addr_of!(PENDING) } else { addr_of!(HIGH) };
-                high.copy_from_slice(&unsafe { &*src }[..high.len()]);
-            } else {
-                high.fill(0);
-            }
-        }
+        out.copy_from_slice(&self.vs.words[..out.len()]);
     }
 }
 
@@ -456,6 +451,7 @@ pub unsafe fn reset() {
 pub unsafe fn begin() -> Stages {
     let mut result = DEVICE;
     result.vs.offset = None;
+    result.high_at = None;
     result.ps.offset = None;
     result
 }
@@ -481,7 +477,7 @@ pub unsafe extern "C" fn register_shader(
         || (aux >> 8) & 15 > 4
         || (pixel == 0 && aux >> 12 > 1)
         || (pixel == 1 && aux >> 12 != 0 && (aux >> 12 > 8 || aux & 4095 != 0 || registers > 8))
-        || registers > if pixel == 1 { 224 } else { vertex_limit() }
+        || registers > if pixel == 1 { 224 } else { LOW }
         || (layout != 0 && (pixel == 1 || !matches!(layout, 0x02 | 0x42 | 0x102 | 0x142)))
     {
         return INVALID;

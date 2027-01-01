@@ -752,7 +752,7 @@ for (const [kind, flags] of /** @type {[string, number][]} */ ([['hardware', 0x4
             play([BUFFER, SHADER], record('SetFVF', POSITION_COLOUR),
                 record('SetStreamSource', 0, 0, 0, 16), record('SetVertexShader', 1));
             const written = new Float32Array(LIMIT * 4);
-            let software = flags === 0x20, most = 0, last = 0;
+            let software = flags === 0x20, most = 0, last = 0, drewHigh = false;
             for (let step = 0; step < 60; step++)
             {
                 const roll = next(8);
@@ -776,29 +776,36 @@ for (const [kind, flags] of /** @type {[string, number][]} */ ([['hardware', 0x4
                 {
                     const from = gpu.calls.length;
                     play([], record('DrawPrimitive', TRIANGLES, 0, 1));
+                    drewHigh ||= software && most > 256;
                     probe.flush();
                     const calls = gpu.calls.slice(from);
                     const { group, offsets } = calls.filter((/** @type {any} */ one)=>
                         one.op === 'setBindGroup' && one.index === 0).at(-1);
-                    const { buffer } = group.descriptor.entries[0].resource;
-                    const bank = new Float32Array(buffer.bytes.slice(offsets[0],
-                        offsets[0] + (2048 + 8) * 16).buffer);
-                    // As `loadC` reads them: 256, two words of the draw's own, and the rest up to
-                    // the bound told in the last of those.
+                    const { entries } = group.descriptor;
+                    const [bank, high] = [0, LIMIT === 256 ? 0 : 1].map(k=>new Float32Array(
+                        entries[k].resource.buffer.bytes.slice(offsets[k],
+                            offsets[k] + entries[k].resource.size).buffer));
+                    // As `loadC` and `highC` read them, up to the bound told past the 256.
                     const bound = LIMIT === 256 ? 0 : bank[257 * 4 + 3];
                     for (let k = 0; k < 2048; k++)
                     {
-                        const read = k < 256 ? bank[k * 4] : k < bound ? bank[(k + 2) * 4] : 0;
+                        const read = k < 256 ? bank[k * 4] : k < bound ? high[(k - 256) * 4] : 0;
                         const want = k < (software ? LIMIT : 256) ? written[k * 4] : 0;
                         assert.equal(read, want, `seed ${seed}, step ${step}, c${k}`);
                     }
+                    assert.ok(entries[0].resource.size < 5000, 'a draw\'s own block is small');
                     const sent = calls.filter((/** @type {any} */ one)=>one.op === 'writeBuffer')
                         .reduce((/** @type {number} */ sum, /** @type {any} */ one)=>
                             sum + one.bytes.length, 0);
-                    assert.ok(sent <= 1024 + 16 * (258 + (software ? Math.max(0, most - 256) : 0)),
+                    assert.ok(sent <= 1280 + 16 * (258 + (software ? Math.max(0, most - 256) : 0)),
                         `${sent} bytes`);
                 }
             }
+            const said = /vertex shaders: (\d+) draws, (\d+) in software, (\d+) B of constants each and (\d+) past c255, written up to c(\d+)/
+                .exec(spentLine())?.slice(1).map(Number) ?? [];
+            assert.ok(said[0] > 0 && said[1] <= said[0] && said[2] < 5000, `${said}`);
+            assert.deepEqual([said[4], said[3] > 0], [Math.max(255, most - 1),
+                most > 256 && drewHigh], `${said}`);
             assert.deepEqual(gpu.errors, []);
             probe.destroy();
         }
@@ -827,17 +834,17 @@ test('a write over c255 and c256 is seen by the next draw of the run in either m
         probe.flush();
         /** @type {number[][]} */
         const seen = [];
-        let bound = { bytes: new Uint8Array(0), at: 0 };
+        /** @type {any} */
+        let bound;
         for (const call of gpu.calls)
         {
-            bound = call.op === 'setBindGroup' && call.index === 0
-                ? { bytes: call.group.descriptor.entries[0].resource.buffer.bytes,
-                    at: call.offsets[0] } : bound;
+            bound = call.op === 'setBindGroup' && call.index === 0 ? call : bound;
             if (call.op === 'draw')
             {
-                const bank = new Float32Array(bound.bytes.slice(bound.at,
-                    bound.at + 260 * 16).buffer);
-                seen.push([bank[255 * 4], bank[257 * 4 + 3] > 256 ? bank[258 * 4] : 0]);
+                const word = (/** @type {number} */ k, /** @type {number} */ at)=>new DataView(
+                    bound.group.descriptor.entries[k].resource.buffer.bytes.buffer)
+                    .getFloat32(bound.offsets[k] + 4 * at, true);
+                seen.push([word(0, 255 * 4), word(0, 257 * 4 + 3) > 256 ? word(1, 0) : 0]);
             }
         }
         assert.deepEqual(seen, [[1, software], [2, 2 * software]]);

@@ -42,6 +42,8 @@ impl From<crate::bytecode::Error> for Error {
     }
 }
 
+const LOW: usize = crate::stages::LOW;
+
 struct Text<'a> {
     data: &'a mut [u8],
     len: usize,
@@ -192,6 +194,7 @@ struct Info {
     bumps: usize,
     highest: usize,
     dynamic: bool,
+    // Whether it reads registers past the hardware's: they are a block of their own (`high`).
     beyond: bool,
     links: [Link; 16],
     linked: usize,
@@ -464,8 +467,8 @@ impl Info {
                 self.dynamic = true;
                 // Relative reads are legal in either mode and see zeros beyond the hardware bank
                 // until SWVP is enabled, and there past what was ever written (`loadC`).
-                self.highest = self.highest.max(if p { self.registers() } else { 256 });
-                self.beyond = !p && crate::stages::vertex_limit() > 256;
+                self.highest = self.highest.max(if p { self.registers() } else { LOW });
+                self.beyond |= !p && crate::stages::vertex_limit() > LOW;
             }
             match kind(s) {
                 0 if index < 32 => self.temp |= 1 << index,
@@ -477,8 +480,10 @@ impl Info {
                     }
                     self.software_only |= index >= 256 && !relative(s);
                     for k in index..end {
-                        if !self.definitions[k] {
+                        if !self.definitions[k] && k < LOW {
                             self.highest = self.highest.max(k + 1);
+                        } else if !self.definitions[k] && !p {
+                            self.beyond = true;
                         }
                     }
                 }
@@ -602,6 +607,7 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
             }
         }
         2 if info.definitions[n] => write!(text, "def{n}()")?,
+        2 if n >= LOW => write!(text, "highC({n})")?,
         2 => write!(text, "bank.c[{n}]")?,
         3 => write!(text, "arg.t{n}")?,
         17 if n == 0 => text.write_str("vec4f(arg.pos.xy-vec2f(0.5),0.0,1.0)")?,
@@ -680,9 +686,6 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     }
     if !p {
         t.write_str("/*clip planes:array<vec4f,6>, */\n")?;
-        if info.beyond {
-            writeln!(t, "high:array<vec4f,{}>,", crate::stages::vertex_limit() - info.highest)?;
-        }
     }
     if p && info.fog {
         t.write_str("curve:vec4f, tint:vec4f,\n")?;
@@ -740,6 +743,14 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             binding + 1
         )?;
     }
+    if info.beyond {
+        // Zero past what the program ever wrote, and wherever the hardware processes vertices:
+        // the draw says where they end (`vertex_constants`).
+        writeln!(t, "struct High {{ c:array<vec4f,{}>, }}", crate::stages::vertex_limit() - LOW)?;
+        writeln!(t, "@group({}) @binding(1) var<uniform> high:High;", if post { 2 } else { 0 })?;
+        writeln!(t, "fn highC(n:i32)->vec4f{{if(n<i32(bank.c[{}].w)){{return high.c[n-{LOW}];}}\nreturn vec4f(0.0);}}",
+            info.highest + 1)?;
+    }
     if info.dynamic {
         t.write_str("fn loadC(n:i32)->vec4f{\n")?;
         for (i, &defined) in info.definitions[..info.registers()].iter().enumerate() {
@@ -749,8 +760,7 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
         }
         let highest = info.highest;
         if info.beyond {
-            writeln!(t, "if(n>={highest}&&n<i32(bank.c[{}].w)){{return bank.high[n-{highest}];}}",
-                highest + 1)?;
+            writeln!(t, "if(n>={LOW}){{return highC(n);}}")?;
         }
         writeln!(t, "if(n<0||n>={highest}){{return vec4f(0.0);}}return bank.c[n];}}")?;
     }
@@ -1809,7 +1819,7 @@ fn translate(
     footer(t, &info)?;
     if decl.is_none() {
         meta[42] = info.ints as u32 | ((info.bools as u32) << 8) | ((info.bumps as u32) << 12)
-            | if info.beyond { crate::stages::INDEXED as u32 } else { 0 };
+            | if info.beyond { crate::stages::HIGH_READ as u32 } else { 0 };
     }
     meta[0] = info.highest as u32;
     meta[1] = info.samples as u32;

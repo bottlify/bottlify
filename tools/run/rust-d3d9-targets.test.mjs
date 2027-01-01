@@ -35,9 +35,9 @@ function run(...calls){
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>{}]));
     gpu.draw = (/** @type {any} */ ...a)=>{
         const words = new Uint32Array(core.memory.buffer, core.input() + a[6], 21);
-        const ps = new Float32Array(core.memory.buffer, core.input() + a[20], 4);
+        const ps = new Float32Array(core.memory.buffer, core.input() + a[21], 4);
         draws.push({ mask: a[0] >>> 12 & 15, mode: words[20] >>> 1 & 3,
-            pixel: a[18] ? ps[2] : null, viewport: a.slice(7, 11), scissor: a.slice(13, 17) });
+            pixel: a[19] ? ps[2] : null, viewport: a.slice(7, 11), scissor: a.slice(13, 17) });
     };
     gpu.clear = (/** @type {any[]} */ ...a)=>clears.push(a.slice(1, 5).map(x=>Math.round(x * 255)));
     gpu.clear_rect = (/** @type {any[]} */ ...a)=>partials.push(a.slice(2, 6));

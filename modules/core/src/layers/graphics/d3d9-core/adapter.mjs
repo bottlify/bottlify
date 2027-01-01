@@ -172,25 +172,26 @@ export function createProbeSync(device, compiledModule, width, height,
     // Max float registers + viewport/point or alpha + 16 integer and
     // four packed boolean registers. Only the active prefixes are uploaded.
     const vertexFloats = core.configure_vertex_processing(options.vertexProcessing ?? 0);
-    const vsBytes = (vertexFloats + 2 + 20 + 6) * 16;
+    const vsBytes = (256 + 2 + 20 + 6) * 16, highBytes = (vertexFloats - 256) * 16;
     const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 32*28)*4;
     const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0,
         visibility: ShaderStage.VERTEX | ShaderStage.FRAGMENT,
         buffer: { hasDynamicOffset: true, minBindingSize: fixedBytes } }] });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [groupLayout] });
-    /** @param {any} visibility @param {number} size */
-    const registers = (visibility, size)=>{
-        const bind = device.createBindGroupLayout({ entries: [{ binding: 0, visibility,
-            buffer: { hasDynamicOffset: true, minBindingSize: size } }] });
-        return { bind, size, uniform: null, modules: new Map() };
+    /** @param {any} visibility @param {number[]} sizes */
+    const registers = (visibility, ...sizes)=>{
+        const bind = device.createBindGroupLayout({ entries: sizes.map((size, binding)=>({ binding,
+            visibility, buffer: { hasDynamicOffset: true, minBindingSize: size } })) });
+        return { bind, sizes, uniform: null, modules: new Map() };
     };
-    const vertex = registers(ShaderStage.VERTEX, vsBytes);
+    // Registers past the hardware's are a block of their own, which draws share.
+    const vertex = registers(ShaderStage.VERTEX, vsBytes, ...highBytes ? [highBytes] : []);
     const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2) * 16);
     /** @type {any} */
     let mixedLayout;
     const programLayout = device.createPipelineLayout({
         bindGroupLayouts: [vertex.bind, pixel.bind] });
-    const offsets = new Uint32Array(1);
+    const offsets = new Uint32Array(2);
     const pipelines = new Map();
     /** @type {any[]} */
     const resources = [];
@@ -207,14 +208,15 @@ export function createProbeSync(device, compiledModule, width, height,
     function useArena(at){
         if (!arenas[at])
         {
-            const buffer = device.createBuffer({ label: 'uploads', size: input.byteLength * 2
-                + Math.max(fixedBytes, vsBytes), usage: BufferUsage.VERTEX | BufferUsage.INDEX
-                | BufferUsage.UNIFORM | BufferUsage.COPY_DST | BufferUsage.COPY_SRC });
-            const bound = (/** @type {any} */ bind, /** @type {number} */ size)=>
-                device.createBindGroup({ layout: bind,
-                    entries: [{ binding: 0, resource: { buffer, size } }] });
-            arenas[at] = { buffer, fixed: bound(groupLayout, fixedBytes), blits: new WeakMap(),
-                vertex: bound(vertex.bind, vertex.size), pixel: bound(pixel.bind, pixel.size) };
+            const buffer = device.createBuffer({ label: 'uploads',
+                size: input.byteLength * 2 + Math.max(fixedBytes, vsBytes, highBytes),
+                usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.UNIFORM
+                    | BufferUsage.COPY_DST | BufferUsage.COPY_SRC });
+            const bound = (/** @type {any} */ bind, /** @type {number[]} */ sizes)=>
+                device.createBindGroup({ layout: bind, entries: sizes.map((size, binding)=>({
+                    binding, resource: { buffer, size } })) });
+            arenas[at] = { buffer, fixed: bound(groupLayout, [fixedBytes]), blits: new WeakMap(),
+                vertex: bound(vertex.bind, vertex.sizes), pixel: bound(pixel.bind, pixel.sizes) };
         }
         const own = arenas[arenaAt = at];
         arena = resources[0] = own.buffer;
@@ -295,7 +297,13 @@ export function createProbeSync(device, compiledModule, width, height,
         }
     }
     const drawState = passState(stats);
-    const held = ()=>images.held();
+    const held = ()=>{
+        const [draws, software, own, past] =
+            new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
+        return `${images.held()}; vertex shaders: ${draws} draws, ${software} in software, ${
+            Math.round(own / draws)} B of constants each and ${Math.round(past / draws)} past c255,`
+            + ` written up to c${core.highest_written()}`;
+    };
     HELD.add(held);
     const queries = queryAdapter(device, options);
     const images = imageAdapter(device, core, stats, options, texture, depth, checked, unsigned,
@@ -1528,9 +1536,10 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {any} far @param {number} x @param {number} y @param {number} w @param {number} h
      * @param {number} vs @param {number} ps @param {number} ptr @param {number} pixelOffset
      * @param {any} vb @param {any} ib @param {any} first @param {any} base
+     * @param {number} high  where the vertex registers past the hardware's are
      */
     function draw(key, stride, startVertex, index, type, count, uniform, vx, vy, vw, vh,
-        near, far, x, y, w, h, vs, ps, ptr, pixelOffset, vb, ib, first, base)
+        near, far, x, y, w, h, high, vs, ps, ptr, pixelOffset, vb, ib, first, base)
     {
         if (vb)
         {
@@ -1664,12 +1673,14 @@ export function createProbeSync(device, compiledModule, width, height,
         drawState.setViewport(vx, vy, vw, vh, near, far);
         drawState.setScissorRect(x, y, w, h);
         offsets[0] = uniform + baseOffset;
-        drawState.setBindGroup(0, program && !post ? vertex.uniform : group, offsets, 0, 1);
+        offsets[1] = high + baseOffset;
+        drawState.setBindGroup(0, program && !post ? vertex.uniform : group, offsets, 0,
+            program && !post ? vertex.sizes.length : 1);
         if (vs || ps)
         {
             offsets[0] = pixelOffset;
             drawState.setBindGroup(post ? 2 : 1, post ? vertex.uniform : pixel.uniform,
-                offsets, 0, 1);
+                offsets, 0, post ? vertex.sizes.length : 1);
             stats.programmable++;
         }
         // An unused stream zero has no guest offset. The batch upload can
