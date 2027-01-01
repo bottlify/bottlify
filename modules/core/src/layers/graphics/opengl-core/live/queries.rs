@@ -507,8 +507,7 @@ pub(super) fn skip(s: &State) -> bool {
 
 pub(super) unsafe fn generated(s: &mut State, mode: u32, count: u32) {
     let id = s[ACTIVE + 4];
-    let capturing = buffer::feedback_running(s);
-    if id == 0 && !capturing {
+    if id == 0 {
         return;
     }
     // Count expanded lists before clipping, face splitting and point sprites.
@@ -520,13 +519,19 @@ pub(super) unsafe fn generated(s: &mut State, mode: u32, count: u32) {
         _ => immediate::expanded(mode, count).unwrap_or(0) / 3,
     };
     let primitives = n as u64 * (s[instances::COUNT] as u64 + 1);
-    if capturing {
-        buffer::count_feedback(s, primitives);
-    }
     // JS excludes draws whose count comes from the device's feedback counter.
     if id != 0 && !buffer::replaying(s) {
         let i = live_index(s, id);
         table(s)[i].value += primitives;
+    }
+}
+
+/// Primitives transform feedback had room for.
+pub(super) unsafe fn written(s: &mut State, primitives: u32) {
+    let id = s[ACTIVE + 8];
+    if id != 0 {
+        let i = live_index(s, id);
+        table(s)[i].value += primitives as u64;
     }
 }
 
