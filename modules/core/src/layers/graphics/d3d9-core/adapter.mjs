@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { BufferUsage, ShaderStage, TextureUsage } from '../webgpu/gpu-flags.js';
 import { utf8 } from '../../../system/text.js';
 import { ownedBuffer } from '../../../system/buffers.js';
 import { KeptCommands } from './kept-commands.mjs';
@@ -61,6 +62,9 @@ export const spentLine = ()=>[
         .map(([why, count])=>`${why} ${count}`).join(', ') || 'none'}`,
     ...[...HELD].map(held=>held())].join('; ');
 
+/** A target's use: drawn into, and copied from and to. */
+const DRAWN_AND_COPIED = TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
+    | TextureUsage.COPY_DST;
 const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
 /** What each of the two gathered writes holds at most. */
 const LANE = 1 << 18;
@@ -148,14 +152,11 @@ export function createProbeSync(device, compiledModule, width, height,
     const module = device.createShaderModule({ code: fixedCode });
     let flatModule;
     core.lazy_buffers(Number(Boolean(options.readBuffer)));
-    const newColor = ()=>device.createTexture({ format: 'bgra8unorm', size: [width, height],
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
-        | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    const newColor = ()=>device.createTexture({ label: 'target', format: 'bgra8unorm',
+        size: [width, height], usage: DRAWN_AND_COPIED | TextureUsage.TEXTURE_BINDING });
     let defaultZ = depthFormatOf(core, options.autoDepthFormat || 75);
     const newDepth = ()=>device.createTexture({ format: defaultZ, size: [width, height],
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
-            | GPUTextureUsage.COPY_DST
-            | (options.readDepth ? GPUTextureUsage.TEXTURE_BINDING : 0) });
+        usage: DRAWN_AND_COPIED | (options.readDepth ? TextureUsage.TEXTURE_BINDING : 0) });
     /** @param {any} z */
     const hasStencil = z=>z?.gpu.format === 'depth24plus-stencil8';
     let texture = newColor(), depth = newDepth();
@@ -168,11 +169,10 @@ export function createProbeSync(device, compiledModule, width, height,
     const vsBytes = (vertexFloats + 2 + 20 + 6) * 16;
     const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 32*28)*4;
     const arena = device.createBuffer({ size: input.byteLength * 2 + Math.max(fixedBytes, vsBytes),
-        usage: GPUBufferUsage.VERTEX
-        | GPUBufferUsage.INDEX | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-        | (options.batchSubmits ? GPUBufferUsage.COPY_SRC : 0) });
+        usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.UNIFORM | BufferUsage.COPY_DST
+        | (options.batchSubmits ? BufferUsage.COPY_SRC : 0) });
     const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        visibility: ShaderStage.VERTEX | ShaderStage.FRAGMENT,
         buffer: { hasDynamicOffset: true, minBindingSize: fixedBytes } }] });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [groupLayout] });
     const group = device.createBindGroup({ layout: groupLayout,
@@ -185,8 +185,8 @@ export function createProbeSync(device, compiledModule, width, height,
             entries: [{ binding: 0, resource: { buffer: arena, size } }] });
         return { bind, uniform, modules: new Map() };
     };
-    const vertex = registers(GPUShaderStage.VERTEX, vsBytes);
-    const pixel = registers(GPUShaderStage.FRAGMENT, (225 + 20 + 2) * 16);
+    const vertex = registers(ShaderStage.VERTEX, vsBytes);
+    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2) * 16);
     /** @type {any} */
     let mixedLayout;
     const programLayout = device.createPipelineLayout({
@@ -280,8 +280,8 @@ export function createProbeSync(device, compiledModule, width, height,
     /** @param {number} slot @param {any} bytes @param {any} index */
     function makeBuffer(slot, bytes, index){
         sizes[slot] = bytes;
-        usages[slot] = GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-            | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX);
+        usages[slot] = BufferUsage.COPY_DST | BufferUsage.COPY_SRC
+            | (index ? BufferUsage.INDEX : BufferUsage.VERTEX);
         idled[slot] = 0;
         stats.liveBuffers++;
         refreshViews();
@@ -293,7 +293,7 @@ export function createProbeSync(device, compiledModule, width, height,
     /** @param {number} slot */
     function bufferOf(slot){
         return resources[slot] ??= (idled[slot] ? renames.taken(sizes[slot], usages[slot]) : null)
-            ?? device.createBuffer({ label: usages[slot] & GPUBufferUsage.INDEX ? 'd3d9 indices'
+            ?? device.createBuffer({ label: usages[slot] & BufferUsage.INDEX ? 'd3d9 indices'
                 : 'd3d9 vertices', size: sizes[slot], usage: usages[slot] });
     }
     /**
@@ -449,7 +449,7 @@ export function createProbeSync(device, compiledModule, width, height,
             {
                 // Past what a submit may copy: vertices are updated between two
                 // passes, indices, which no kept draw may see written, by a submit.
-                if (packed && !(usages[slot] & GPUBufferUsage.INDEX)
+                if (packed && !(usages[slot] & BufferUsage.INDEX)
                     && roomFor(bytes))
                 {
                     finishPass('vertices written past the room for copies');
@@ -500,7 +500,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const row = (rowBytes + 255) & ~255, layers = size[2] ?? 1, bytes = row * rows * layers;
         const fits = packed && ((used + 255) & ~255) + bytes <= packed.length;
         const own = fits ? null : device.createBuffer({ label: 'texels', size: bytes,
-            usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
+            usage: BufferUsage.COPY_SRC, mappedAtCreation: true });
         const at = own ? 0 : (used + 255) & ~255;
         if (!own)
         {
@@ -859,7 +859,7 @@ export function createProbeSync(device, compiledModule, width, height,
     let directUp;
     function uploadDirectVertices(){
         const { size, copy } = directUp;
-        const buffer = device.createBuffer({ size, usage: GPUBufferUsage.VERTEX,
+        const buffer = device.createBuffer({ size, usage: BufferUsage.VERTEX,
             mappedAtCreation: true });
         directUp.buffer = buffer;
         copy(new Uint8Array(buffer.getMappedRange()));
@@ -906,9 +906,8 @@ export function createProbeSync(device, compiledModule, width, height,
         if (!item)
         {
             const gpu = device.createTexture({ format: kind, size: [w, h],
-                usage: slot === -2 ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
-                    : GPUTextureUsage.RENDER_ATTACHMENT | (slot < 0 ? 0
-                        : GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST) });
+                usage: slot === -2 ? TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
+                    : slot < 0 ? TextureUsage.RENDER_ATTACHMENT : DRAWN_AND_COPIED });
             item = { gpu, view: gpu.createView({ aspect: slot === -2 ? 'depth-only' : 'all' }) };
             cover.set(id, item);
         }
@@ -1076,7 +1075,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             const code = utf8.decode(new Uint8Array(core.memory.buffer,
                 core.blit(), core.blit_size()));
-            const visibility = GPUShaderStage.FRAGMENT;
+            const visibility = ShaderStage.FRAGMENT;
             const bind = device.createBindGroupLayout({ entries: [
                 { binding: 0, visibility, texture: {} }, { binding: 1, visibility, sampler: {} },
             ] });
@@ -1163,7 +1162,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             const code = utf8.decode(new Uint8Array(core.memory.buffer,
                 core.blit(), core.blit_size()));
-            const visibility = GPUShaderStage.FRAGMENT;
+            const visibility = ShaderStage.FRAGMENT;
             const bind = device.createBindGroupLayout({ entries: [
                 { binding: 0, visibility, texture: {} },
                 { binding: 1, visibility, sampler: {} },
@@ -1672,9 +1671,9 @@ export function createProbeSync(device, compiledModule, width, height,
                 {
                     const zeros = state[addr + 1] > 4
                         ? zeroStream ??=
-                            device.createBuffer({ size: 2048, usage: GPUBufferUsage.VERTEX })
+                            device.createBuffer({ size: 2048, usage: BufferUsage.VERTEX })
                         : zeroPoint ??=
-                            device.createBuffer({ size: 4, usage: GPUBufferUsage.VERTEX });
+                            device.createBuffer({ size: 4, usage: BufferUsage.VERTEX });
                     drawState.setVertexBuffer(slot++, zeros, 0);
                     continue;
                 }

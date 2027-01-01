@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { BufferUsage, MapMode } from '../webgpu/gpu-flags.js';
+
 /**
  * An open D3D9 count may span multiple WebGPU passes or overlap another count.
  * Every nonempty pass contributes one counter to every open measurement.
@@ -23,9 +25,9 @@ export function queryAdapter(device, options){
         return pool.pop() ?? {
             set: device.createQuerySet({ type: 'occlusion', count: 1 }),
             result: device.createBuffer({ size: 8,
-                usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+                usage: BufferUsage.QUERY_RESOLVE | BufferUsage.COPY_SRC }),
             read: device.createBuffer({ size: 8,
-                usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+                usage: BufferUsage.COPY_DST | BufferUsage.MAP_READ }),
         };
     }
     /** @param {any} slot */
@@ -38,7 +40,7 @@ export function queryAdapter(device, options){
     async function read(slot){
         try
         {
-            await slot.read.mapAsync(GPUMapMode.READ);
+            await slot.read.mapAsync(MapMode.READ);
             const value = Number(new BigUint64Array(slot.read.getMappedRange())[0]);
             slot.read.unmap();
             return value;

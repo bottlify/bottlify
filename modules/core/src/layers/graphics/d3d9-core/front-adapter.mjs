@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { TextureUsage } from '../webgpu/gpu-flags.js';
+
 /**
  * A shown frame and an extra chain's latest presentation can share an
  * image. Hold its actual texture across flips. Detach it only on a write,
@@ -53,8 +55,8 @@ export function frontImages(device, stats, onScreen){
         }
         const gpu = device.createTexture({ label: 'D3D9 front reserve', format,
             size: [width, height],
-            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
-                | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+            usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
+                | TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
         stats.frontAllocations++;
         stats.frontBytes += bytes(gpu);
         stats.peakFrontBytes = Math.max(stats.frontBytes, stats.peakFrontBytes);

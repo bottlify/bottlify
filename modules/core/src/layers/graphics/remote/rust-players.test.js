@@ -12,7 +12,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import '../webgpu/internal/gpu-flags.fixture.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { RUST_APIS, drawnInRust } from './apis.js';
