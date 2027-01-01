@@ -2330,8 +2330,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         {
             return null;
         }
-        held.surface.release();
-        return held.surface;
+        const { surface } = held;
+        // Shared by every device of the module: what it held on to kept the run's memory.
+        held.surface = null;
+        surface.release();
+        return surface;
     };
 
     /** @param {import('./resources.js').SurfaceDesc} desc */
