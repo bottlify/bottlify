@@ -2469,6 +2469,9 @@ reservation's own; `VirtualProtect` hands back the page's real old protection, a
 that reaches an uncommitted page (`ERROR_INVALID_ADDRESS`), a protection that is no single base
 one with at most `PAGE_GUARD`/`PAGE_NOCACHE`/`PAGE_WRITECOMBINE`, and copy-on-write, which private
 memory cannot have (`ERROR_INVALID_PARAMETER`), as Windows does (Wine's kernel32:virtual). A
+thread's stack is an allocation of its own, `PAGE_READWRITE`, wherever it lies. A heap's pages read
+`PAGE_READWRITE` till `VirtualProtect` gives them another, and what lies there runs all the same: a
+32-bit program made before data execution prevention makes code in its heap and never asks. A
 loaded image, and a view of a `SEC_IMAGE` section, answers as Windows maps one: `MEM_IMAGE` from its base, allocated
 `PAGE_EXECUTE_WRITECOPY`, its headers `PAGE_READONLY`, each section by its characteristics (a
 writable one copy-on-write unless shared), a page no section covers `PAGE_NOACCESS`, read from the

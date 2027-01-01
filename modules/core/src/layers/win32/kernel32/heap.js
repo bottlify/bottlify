@@ -304,6 +304,12 @@ export const TABLES = Symbol('tables');
 export const STACKS = Symbol('thread stacks');
 
 /**
+ * Marks the engine's own guest code where its span had no room for it, which runs: what lies in
+ * the heap beside it is data.
+ */
+export const CODE = Symbol('guest code');
+
+/**
  * The heap's user values and the global family's handle table, for the
  * libraries that stand on them: ntdll's RtlGetUserInfoHeap family, and a
  * memory stream over an HGLOBAL. Carried under a symbol, so no export is made
@@ -1906,6 +1912,8 @@ export function createHeapFunctions(host){
      * @param {number} address @param {number} span @param {boolean} committing
      */
     const handOverReservation = (address, span, committing)=>{
+        // No heap's any more, nor what its pages were given.
+        heapPages.clear(address, address + span);
         const block = allocator.block(address);
         if (block?.fresh)
         {
@@ -2204,7 +2212,7 @@ export function createHeapFunctions(host){
      * @param {HeapBlock} block
      */
     const isApart = block=>block.owner === VIRTUAL || block.owner === STACKS
-        || block.owner === TABLES;
+        || block.owner === TABLES || block.owner === CODE;
 
     /**
      * VirtualQuery's answer inside a loaded image: MEM_IMAGE, allocated
@@ -2529,6 +2537,19 @@ export function createHeapFunctions(host){
     };
 
     /**
+     * What a page outside every reservation, view and image has before VirtualProtect changes it.
+     *
+     * @param {HeapBlock | null} block @param {number} page
+     */
+    const ownProtection = (block, page)=>{
+        const inArena = page >= host.arena.base && page < host.arena.base + host.arena.size;
+        return block?.owner === CODE || !inArena ? PAGE_EXECUTE_READWRITE
+            : heapPages.get(page) ?? PAGE_READWRITE;
+    };
+    /** What VirtualProtect gave pages of the heap, for as long as they are its. */
+    const heapPages = createPageRuns();
+
+    /**
      * What VirtualQuery says about a page of the arena, as its seven fields in
      * order: base, allocation base, allocation protection, size, state,
      * protection, type.
@@ -2579,11 +2600,21 @@ export function createHeapFunctions(host){
         }
         const { base } = host.arena;
         const free = freeRunEnd(allocator, page, base, arenaEnd);
-        return free !== 0
-            ? answer(out, page, 0, 0, free - page, MEM_FREE, PAGE_NOACCESS, 0)
-            : answer(out, page, base, PAGE_EXECUTE_READWRITE,
-                heapRunEnd(allocator, page, base, arenaEnd, isApart, until) - page,
-                MEM_COMMIT, PAGE_EXECUTE_READWRITE, MEM_PRIVATE);
+        if (free !== 0)
+        {
+            return answer(out, page, 0, 0, free - page, MEM_FREE, PAGE_NOACCESS, 0);
+        }
+        if (block?.owner === CODE)
+        {
+            return answer(out, page, block.address, PAGE_EXECUTE_READWRITE,
+                block.address + block.capacity - page, MEM_COMMIT, PAGE_EXECUTE_READWRITE,
+                MEM_PRIVATE);
+        }
+        // A heap's pages are data, as Windows' are, till VirtualProtect gives them another.
+        const end = heapRunEnd(allocator, page, base, arenaEnd, isApart, until);
+        return answer(out, page, base, PAGE_READWRITE,
+            heapPages.extent(page, end, PAGE_READWRITE) - page, MEM_COMMIT,
+            heapPages.get(page) ?? PAGE_READWRITE, MEM_PRIVATE);
     };
 
     /**
@@ -4596,7 +4627,8 @@ export function createHeapFunctions(host){
                 }
                 const block = allocator.blockContaining(wholeAddress(address));
                 const first = roundDown(wholeAddress(address), PAGE_SIZE);
-                if (block?.owner === VIRTUAL && !privateProtection(protect >>> 0))
+                const given = protect >>> 0;
+                if (block?.owner === VIRTUAL && !privateProtection(given))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -4639,8 +4671,8 @@ export function createHeapFunctions(host){
                     // frame is kept, not filled again from the file (the memory's `own`).
                     // Refused here where there is no commit for it, as a write to it
                     // could not be.
-                    const given = imageWriteCopy(protect >>> 0);
-                    if (copyOnWrite(given) && host.own?.(first, end) === false)
+                    const copied = imageWriteCopy(given);
+                    if (copyOnWrite(copied) && host.own?.(first, end) === false)
                     {
                         host.setLastError(ERROR_COMMITMENT_LIMIT);
                         return 0;
@@ -4654,9 +4686,9 @@ export function createHeapFunctions(host){
                     for (let page = first; page < end; page += PAGE_SIZE)
                     {
                         record.pages.set(page,
-                            record.copied?.has(page) ? writtenCopy(given) : given);
+                            record.copied?.has(page) ? writtenCopy(copied) : copied);
                     }
-                    if (copyOnWrite(given) && record.watch === undefined)
+                    if (copyOnWrite(copied) && record.watch === undefined)
                     {
                         record.watch = host.watchWrites?.(image.base, image.layout.size) ?? null;
                     }
@@ -4667,13 +4699,19 @@ export function createHeapFunctions(host){
                     && unreadable.get(block.address)?.get(first) === true;
                 guest.set32(wholeAddress(oldProtect), kept?.pages.get(first)
                     ?? (was ? PAGE_NOACCESS
-                        : block?.owner === TABLES ? PAGE_READWRITE : PAGE_EXECUTE_READWRITE));
+                        : ownProtection(block, first)));
+                const arenaEnd = host.arena.base + host.arena.size;
+                const pagesEnd = roundUp(wholeAddress(address) + size, PAGE_SIZE);
+                if ((!block || !isApart(block)) && first >= host.arena.base && first < arenaEnd
+                    && privateProtection(given))
+                {
+                    heapPages.set(first, Math.min(arenaEnd, pagesEnd), given);
+                }
                 if (block && block.owner === VIRTUAL)
                 {
-                    const end = Math.min(roundUp(wholeAddress(address) + size, PAGE_SIZE),
-                        block.address + block.capacity);
+                    const end = Math.min(pagesEnd, block.address + block.capacity);
                     chosen(protect);
-                    noteProtection(block.address, first, end, protect >>> 0);
+                    noteProtection(block.address, first, end, given);
                     settleAccess(block.address, first, end);
                 }
                 return 1;
