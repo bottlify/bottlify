@@ -13,12 +13,17 @@
  * cold: a measurement asked for by an option, never in a run played.
  */
 
+import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import { SURFACE_TYPE } from '../d3d9/validity.js';
 
 const PAGE = 4096;
 /** Kinds told apart; the rest are not counted. */
 const KINDS = 16;
 
+/** @param {number} hash @param {number} _offset @param {Uint8Array} bytes */
+const foldHash = (hash, _offset, bytes)=>fnv1a(bytes, hash);
+
+/** @typedef {Pick<import('../../../system/port.js').Port, 'foldBytes'>} GuestBytes */
 /** The rows a lock names. @typedef {{ top: number, bottom: number } | null} Rows */
 
 /**
@@ -29,7 +34,7 @@ const KINDS = 16;
 /**
  * @param {Object} deps
  * @param {{ watchPages?: (address: number, length: number, reader: any) => any,
- *     readMemory: (address: number, length: number) => Uint8Array }} deps.memory
+ *     guest: GuestBytes }} deps.memory
  * @param {() => number} [deps.now]
  */
 export function createLockTouches({ memory, now = ()=>performance.now() }){
@@ -65,8 +70,15 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
         const last = surface.base + (rows?.bottom ?? held.desc.Height) * surface.pitch;
         const from = Math.floor(first / PAGE) * PAGE;
         const length = Math.ceil((last - from) / PAGE) * PAGE;
-        const before = memory.readMemory(from, length).slice();
         const touched = new Uint8Array(length / PAGE);
+        /** What a page holds, as a number: read where it lies, nothing copied. */
+        const sumOf = (/** @type {number} */ page)=>
+            memory.guest.foldBytes(from + page * PAGE, PAGE, foldHash, FNV_OFFSET);
+        const before = new Uint32Array(touched.length);
+        for (let page = 0; page < before.length; page++)
+        {
+            before[page] = sumOf(page);
+        }
         const began = now();
         let firstAt = -1;
         let over = false;
@@ -105,21 +117,17 @@ export function createLockTouches({ memory, now = ()=>performance.now() }){
         open.set(surface, { end(){
             over = true;
             hold.reader?.look?.();
+            const ended = now();
             const pages = touched.reduce((sum, one)=>sum + one, 0);
-            const after = memory.readMemory(from, length);
-            let written = 0;
-            for (let page = 0; page < touched.length; page++)
-            {
-                const at = page * PAGE;
-                written += before.subarray(at, at + PAGE)
-                    .some((byte, k)=>byte !== after[at + k]) ? 1 : 0;
-            }
+            // One not touched is as it was.
+            const written = touched.reduce((sum, one, page)=>
+                sum + (one === 1 && sumOf(page) >>> 0 !== before[page] ? 1 : 0), 0);
             kind.untouched += pages === 0 ? 1 : 0;
             kind.pages += touched.length;
             kind.touched += pages;
             kind.written += written;
             kind.firstMs += firstAt < 0 ? 0 : firstAt - began;
-            kind.heldMs += now() - began;
+            kind.heldMs += ended - began;
         } });
     };
     /** @param {Promise<any>} hr @param {any} surface @param {Rows} rows @param {number} flags */

@@ -78,8 +78,8 @@ async function run(name, bits, data, cork){
         memorySize: 2 ** 25, ...bits === 64 ? { bits, space: 2 ** 33 } : { space: 2 ** 31 },
         trapPort: PORT, entryVector: 0x7000, initialStack: STACK[1] - 0x100,
         stack: /** @type {any} */ (STACK), closedBelow: FRAME, pageFile: testPageFile(),
-        cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, missThreshold: 64,
-            worker: false, clock: 'virtual', helpers: /** @type {any} */ ([strlen(bits)]),
+        cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, worker: false,
+            clock: 'virtual', helpers: /** @type {any} */ ([strlen(bits)]),
             onLoss: (/** @type {string} */ said)=>losses.push(said), ...cork } });
     try
     {

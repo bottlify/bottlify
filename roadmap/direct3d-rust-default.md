@@ -21,8 +21,8 @@ Each wants three runs an arm. JavaScript | Rust.
 
 The stand: Chrome 159.0.8154.112, an NVIDIA L4, driver 620.73.04, the test page, Cellar 483f578; the
 power plan not recorded. Call of Duty 4 is `bog_a` for 240 s with 1024 MB, frames a second after the
-75th. Its graphics thread was busy 70 71 | 48 46 %. No program of Direct3D 7 is in
-the list, and none was measured.
+75th. Its graphics thread was busy 70 71 | 48 46 %. No program of Direct3D 7 is in the list, and none
+was measured.
 
 ## What was behind, and stands now
 
@@ -33,6 +33,12 @@ the list, and none was measured.
 | Call of Duty 4, textures of the movies, MB | 14 | 42 (093b045086) | - (3847f1208, not run in the game) |
 | Call of Duty 4, fences of a level's load, ms | 340 331 | 807 808 (093b045086), 686 (145cdc481) | - |
 | Warcraft 3, a lock of the back buffer, ms | 11.6 | 8.6-9.3 (093b045086) | - |
+
+## What stands in the way beside the table
+
+- **A 64-bit program is drawn in JavaScript whatever is asked for**: the core addresses 32 bits
+  (`drawnInRust` in `remote/apis.js`). The renderer in JavaScript cannot leave the package before the
+  core takes a pointer of 64, as OpenGL's does in two parts (`opengl-core/live/far.mjs`).
 
 ## Not looked at
 

@@ -1062,11 +1062,15 @@ test('pages of a frame on the disk are held for their reader, brought back, thou
     assert.equal(h.holdPages(0x40000000, 0x20000, true), true);
     frames.pin = pin;
     assert.ok(asked > 32, `${asked} asks: a pin a page, and one again`);
-    frames.evictNow(0x40000000, 0x20000);
+    const written = pageFile.out.size;
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 0, 'held, none goes');
     frames.settle();
+    assert.equal(pageFile.out.size, written);
     assert.deepEqual([0, 1].map(k=>h.readPhysical(0x40000000 + k * 0x10000,
         1)[0]), [0x50, 0x51]);
     assert.equal(h.holdPages(0x40000000, 0x20000, false), true);
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 2, 'let go of, both may');
+    frames.settle();
 });
 
 // A frame with no page (on the disk, or its contents let go of) looks as one at home; its home
@@ -2164,7 +2168,7 @@ test('of a routine\'s callers the one that misses the run goes to the table, the
                 0x49, 0x75, 0xf8, 0xf4], k * 0x40);
         }
         code.set([0x03, 0x03, 0xc3], 0x800);
-        const { h } = await flatHost([...code], { clock: 'virtual', hotThreshold: 32 });
+        const { h } = await flatHost([...code], { clock: 'virtual' });
         assert.ok(h.back(0x500000, 0x510000));
         const own = h.shareFrames(0x400000, 0x10000);
         assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
@@ -3165,7 +3169,7 @@ test('a call into code left untranslated runs on the wasm tier in place, not thr
         /** @param {boolean} wasmInterpreter */
         const run = async wasmInterpreter=>{
             const h = host({
-                cork: { wasmInterpreter, leafCalls: false, hotThreshold: 32,
+                cork: { wasmInterpreter, leafCalls: false,
                     volatileAfter: 1, volatileHoldMs: 1e9 } });
             // mov ecx, CALLS; L: call F; dec ecx; jnz L; hlt - where F is mov [F + 7], cl;
             // mov dl, imm8; ret: a routine that writes another byte into its own code at every
@@ -3692,7 +3696,7 @@ test('newContext under cork positions eip and esp', async()=>{
 test('a tight loop run with no frame to feed the translator is translated in its stretch', ()=>{
     const h = host();
     // mov ecx, 400000; L: add eax, ecx; xor ebx, eax; dec ecx; jnz L; hlt -- every
-    // note of the loop's head falls in its first 20000 interpreted instructions,
+    // note of the loop's head falls in its first 2048 interpreted instructions,
     // and only slices of the scheduler's quantum run it, as a loader's do.
     load(h, 0x11000, [0xb9, 0x80, 0x1a, 0x06, 0x00, 0x01, 0xc8, 0x31, 0xc3, 0x49, 0x75, 0xf9,
         0xf4]);
@@ -3702,7 +3706,7 @@ test('a tight loop run with no frame to feed the translator is translated in its
         retired += h.runSlice(100_000);
     }
     assert.equal(retired, 1 + 400_000 * 4 + 1);
-    assert.ok(h.cork().counters().translatedShare > 0.98,
+    assert.ok(h.cork().counters().translatedShare > 0.99,
         `translated share ${h.cork().counters().translatedShare}`);
 });
 

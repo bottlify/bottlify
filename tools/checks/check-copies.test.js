@@ -45,6 +45,7 @@ test('a read into a given array, a frame\'s snapshot, a view, a read copied agai
     const code = [
         'guest.snapshot(base, length, into);',
         'const shot = frame.snapshot(target);',
+        'const read = frame.snapshot(target, pixels=>lay(pixels));',
         'draw(guest.view(base, size));',
         'keep(host.readMemory(at, 4).slice());',
         'function readBytes(address, length){ return copy(address, length); }',

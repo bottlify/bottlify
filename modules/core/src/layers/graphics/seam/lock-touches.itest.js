@@ -47,7 +47,8 @@ for (const [name, window] of /** @type {[string, object][]} */ ([['by the table'
         host.onHeldPage((/** @type {number} */ at)=>holds.faulted(at));
         const touches = createLockTouches({ memory: {
             watchPages: (at, length, reader)=>holds.hold(at, length, reader, true),
-            readMemory: (at, length)=>host.readPhysical(at, length) } });
+            guest: { foldBytes: (at, length, take, seed)=>
+                take(seed, 0, host.readPhysical(at, length)) } } });
         const surface = { kind: SURFACE_TYPE.RENDER_TARGET, base: TARGET, pitch: 4096,
             GetDesc: (/** @type {any} */ out)=>{
                 out.desc = { Format: 22, Width: 1024, Height: 16 };
