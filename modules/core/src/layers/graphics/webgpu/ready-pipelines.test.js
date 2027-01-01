@@ -127,7 +127,8 @@ test('with nowhere to keep them for the next run none is written down, and it is
     assert.equal(only.made(), 1, 'it is made as ever');
 });
 
-test('pipelines are kept in a pause of the asking, and ten seconds after the first at the latest', t=>{
+test('pipelines are kept in a pause of the asking, and ten seconds after the first at the'
++ ' latest', t=>{
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let at = 0;
     /** @type {number[]} */
