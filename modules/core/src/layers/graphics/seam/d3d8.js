@@ -93,6 +93,7 @@ import {
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
+import { createRingNames } from './ring-names.js';
 import { ringTally } from './ring-tally.js';
 import { D3DTSS } from '../d3d8/constants.js';
 import { loudRefusals } from './refusals.js';
@@ -409,6 +410,8 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {import('./lock-touches.js').Progress | null} [deps.lockTouches]
  *     What is touched of a locked target is counted
  *     (`lock-touches.js`).
+ * @param {ReturnType<typeof import('./ring-names.js').createRingNames>} [deps.ringNames]
+ *     The objects a run of the ring names.
  */
 export function createDirect3D8Seam(
     { focus: focusWindows = null, publisher, memory, screen, allocate, free, allocateCode,
@@ -416,7 +419,8 @@ export function createDirect3D8Seam(
         divergence, cursor, placeCursor, cursorAt, resolution, card = videoCard(), callGuest,
         currentThread, windowClientSize, windowExists, windowShown, shownIn,
         now = ()=>performance.now(), waitUntil, presented, refresh = ()=>REFRESH_HZ, onModeSet,
-        traps = new Set(), phases, ringBytes, lockTouches = null },
+        traps = new Set(), phases, ringBytes, lockTouches = null,
+        ringNames = createRingNames({ publisher }) },
 )
 {
     /** The getters a device answers in the guest, as against the calls its ring carries. */
@@ -3162,8 +3166,7 @@ export function createDirect3D8Seam(
                     countCell: surface=>publisher.countCell(surface),
                     commands: { take: records=>{
                         ringTally.finding();
-                        const objects = D3D8_COMMANDS.commandObjects(records, publisher.objectAt,
-                            null, runObjects);
+                        const objects = ringNames.of(D3D8_COMMANDS, records, runObjects);
                         ringTally.making();
                         let made;
                         try

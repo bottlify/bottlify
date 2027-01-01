@@ -21,7 +21,7 @@
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--put-out]
  *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
  *       [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>] [--rust] [--asks]
- *       [--whole]
+ *       [--whole] [--one-by-one]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -43,7 +43,8 @@
  * `--makes` adds to a frame that many draws, each from a vertex buffer made for it, filled through
  * its lock and let go of a frame later.
  * `--whole` has the engine play every record of the ring, none of them taken by the walk in Rust
- * (`remote/ring-walk.js`). `--rust` has the worker play on the core in Rust (`d3d9-core`).
+ * (`remote/ring-walk.js`); `--one-by-one` looks each object a record names up by itself
+ * (`seam/ring-names.js`). `--rust` has the worker play on the core in Rust (`d3d9-core`).
  * `--asks` prints instead what a frame after the warm ones asks of the GPU, by call, the median
  * over them: both cores of one stream side by side say which cuts passes, uploads in pieces or
  * makes groups anew. `--capture` writes instead what the worker was sent, the frames after the
@@ -68,7 +69,8 @@ import { MARKS, allocatedBySide, createMarks } from '../lib/side-allocations.mjs
 const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);
 const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
 const { createDirect3D9 } = await import(inGraphics('d3d9/device.js'));
-const { commandObjects, commandSlot } = await import(inGraphics('d3d9/commands.js'));
+const { D3D9_COMMANDS, commandSlot } = await import(inGraphics('d3d9/commands.js'));
+const { createRingNames } = await import(inGraphics('seam/ring-names.js'));
 const { D3DDECLTYPE, D3DDECLUSAGE } = await import(inGraphics('d3d9/declaration.js'));
 const { D3DCULL, D3DFMT, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } =
     await import(inGraphics('d3d9/constants.js'));
@@ -120,6 +122,7 @@ const { rustTwin } = rust ? await import(inGraphics('d3d9-core/live/twin.fixture
 const asks = args.includes('--asks');
 /** The engine plays every record of the ring itself, none taken by the walk in Rust. */
 const whole = args.includes('--whole');
+const oneByOne = args.includes('--one-by-one');
 if (rust && (floor || !remote))
 {
     throw new Error('--rust is a worker\'s renderer: --mode remote, no --floor');
@@ -677,6 +680,9 @@ async function run(profiler = null, capture = null, kept = null){
     /** As the seam resolves a record's pointer, and the list its runs share. */
     const objectAt = (/** @type {number} */ pointer)=>byPointer.get(pointer);
     const runObjects = /** @type {any[]} */ ([]);
+    // No pointer here is ever another object's.
+    const ringNames = createRingNames({ publisher: { objectAt, onForgotten: ()=>{} },
+        room: oneByOne ? null : ringWalks(shared.run).root().room });
     /** The most a ring run holds here. */
     const RUN_BYTES = 128 << 10;
     const openRing = ()=>{
@@ -692,8 +698,7 @@ async function run(profiler = null, capture = null, kept = null){
         kept?.runs.push(Int32Array.from({ length: (write - RING_AT) >> 2 },
             (_, k)=>view.getInt32(RING_AT + k * 4, true)));
         const records = new GuestSpan(shared.guest, RING_AT, write - RING_AT);
-        onEngine(()=>device.commands(records, commandObjects(records, objectAt, null,
-            runObjects)));
+        onEngine(()=>device.commands(records, ringNames.of(D3D9_COMMANDS, records, runObjects)));
     };
     // What a draw by pointer names, whose bytes its record carries.
     const bytesOf = (/** @type {number} */ length)=>
