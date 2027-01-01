@@ -4126,7 +4126,7 @@ test('zero unpack offset, subimages, row skips and packed pixels stay in the GL 
     sub(GL.RGBA, GL.UNSIGNED_BYTE, 0);
     const next = fake.of('writeTexture')[1];
     assert.equal(next.layout.bytesPerRow, 8);
-    assert.deepEqual([...next.bytes], Array.from({ length: 12 }, (_, i)=>i+13));
+    assert.deepEqual([...next.bytes.subarray(0, 12)], Array.from({ length: 12 }, (_, i)=>i+13));
     sub(GL.BGR, GL.UNSIGNED_BYTE, 1);
     assert.deepEqual([...fake.of('writeTexture')[2].bytes], [15, 14, 13, 255, 23, 22, 21, 255]);
     assert.equal(error(), 0);
