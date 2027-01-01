@@ -76,6 +76,22 @@ numbers! {
     IMAGE_INFO: u32 = 20, IMAGE_LEVEL: u32 = 21, D3DX_PNG: u32 = 22,
     JPEG_SAMPLES: u32 = 23, TEXTURE: u32 = 24, PROFILE: u32 = 25, WIC_MASK: u32 = 26,
     WIC_JPEG: u32 = 27, WIC_CAN_CONVERT: u32 = 28, WIC_INITIALIZE: u32 = 29,
+    FILTER_TEXTURE: u32 = 30,
+    SURFACE_WORDS: u32 = (size_of::<Surface>() / 4) as u32,
+    EVENT_WORDS: u32 = (size_of::<Event>() / 4) as u32,
+    WIC_OPEN: u32 = 31, WIC_NEW: u32 = 32, WIC_ADDREF: u32 = 33, WIC_RELEASE: u32 = 34,
+    WIC_CUSTOM: u32 = 35, WIC_FIXED: u32 = 36, WIC_FROM_BITMAP: u32 = 37,
+    WIC_FROM_PALETTE: u32 = 38, WIC_GET_COLORS: u32 = 39, WIC_PALETTE_INFO: u32 = 40,
+    WIC_SET_PALETTE: u32 = 41, WIC_SET_RESOLUTION: u32 = 42, WIC_LOCK: u32 = 43,
+    WIC_DESCRIBE: u32 = 44, WIC_INIT: u32 = 45, WIC_COPY_PALETTE: u32 = 46,
+    WIC_COPY_PIXELS: u32 = 47, WIC_CLONE: u32 = 48, WIC_FOREIGN: u32 = 49,
+    WIC_PALETTE: u32 = 1, WIC_SOURCE: u32 = 2, WIC_FRAME: u32 = 3,
+    WIC_CONVERTER: u32 = 4, WIC_SCALER: u32 = 5, WIC_CLIPPER: u32 = 6,
+    WIC_ROTATOR: u32 = 7, WIC_BITMAP_LOCK: u32 = 8,
+    HEADER_WORDS: u32 = (size_of::<Arena>() / 4) as u32,
+    SLOT_WORDS: u32 = (size_of::<Slot>() / 4) as u32,
+    READY_GIF: u32 = 50, READY_TIFF: u32 = 51, READY_ICON: u32 = 52,
+    WIC_CONVERT_SOURCE: u32 = 53,
 }
 
 const INVALID: i32 = 0x80070057u32 as i32;
@@ -234,6 +250,9 @@ fn run(place: u32, room: u64, capacity: u32) -> i32 {
         WIC_BITMAP | IMAGE_INFO | IMAGE_LEVEL => image(c, room),
         WIC_PNG | D3DX_PNG => png(c, room),
         JPEG_SAMPLES | WIC_JPEG => jpeg(c, room),
+        FILTER_TEXTURE => filter_texture(c, room, capacity),
+        WIC_OPEN..=WIC_FOREIGN | WIC_CONVERT_SOURCE => wic(c, room, capacity),
+        READY_GIF..=READY_ICON => ready(c, room),
         _ => UNSUPPORTED,
     }
 }
@@ -334,7 +353,7 @@ fn mask_of(c: &mut Call, room: u64) -> i32 {
         if c.dest.at() != 0 && !short_buffer {
             let padded = n == 3 && bits(f) % 3 != 0;
             let packed = matches!(f, 11..=13 | 43);
-            let width0 = bits(f) / if padded { 4 } else { n };
+            let width0 = bits(f) / if padded { 4 } else { n.max(1) };
             let start = if packed { component_bits(f, 0) * k + (f == 12 && k == 2) as u32 }
                 else { width0 * k };
             let len = if packed { component_bits(f, k) } else { width0 };
@@ -683,7 +702,6 @@ fn source_check(c: &Call) -> i32 {
     if !c.src.has(span(packed_bytes(end, bits(c.from)), c.pitch, last)) {
         return NEED_SRC;
     }
-    if c.entries > 256 || c.count > 256 { return BAD_RECORD; }
     if !c.palette.has(c.entries as u64 * 4) { return NEED_PALETTE; }
     // Only WIC_CONVERT declares a second table. MEDIAN's count is its output limit.
     if c.operation == WIC_CONVERT && !c.table.has(c.count as u64 * 4) { return NEED_TABLE; }
@@ -695,10 +713,11 @@ fn transform(c: &Call, room: u64, capacity: u32) -> i32 {
     let to0 = c.to;
     let rotate = c.operation == WIC_FLIP;
     let scale = c.operation == WIC_SCALE;
-    let turns = if rotate { c.mode & 3 } else { 0 };
+    let options = if rotate { c.mode & 0x1b } else { 0 };
+    let turns = options & 3;
     let swap = turns & 1 != 0;
     if c.operation == PREMULTIPLY && (f != 17 || to0 != 17)
-        || (rotate || scale) && f != to0 || rotate && c.mode & !27 != 0
+        || (rotate || scale) && f != to0
     {
         return INVALID;
     }
@@ -723,8 +742,8 @@ fn transform(c: &Call, room: u64, capacity: u32) -> i32 {
     let status = space(needed, room, capacity);
     if status != 0 || room == QUERY { return status; }
 
-    let reverse_x = rotate && ((c.mode & 8 != 0) != matches!(turns, 1 | 2));
-    let reverse_y = rotate && ((c.mode & 16 != 0) != (turns >= 2));
+    let reverse_x = rotate && ((options & 8 != 0) != matches!(turns, 1 | 2));
+    let reverse_y = rotate && ((options & 16 != 0) != (turns >= 2));
     let direct = c.operation == WIC_CONVERT && f == to0 && (c.x as u64 * n as u64) & 7 == 0;
     for dy in 0..c.height {
         let dst = if staged { room + dy as u64 * active }
@@ -798,46 +817,55 @@ fn system_color(i: u32) -> u32 {
 
 fn palettes(c: &mut Call, room: u64) -> i32 {
     if c.operation != PREDEFINED {
-        if c.entries > 256 { return BAD_RECORD; }
         if !c.palette.has(c.entries as u64 * 4) { return NEED_PALETTE; }
         if room == QUERY { return 0; }
         if c.operation == NEAREST {
             c.result = nearest(c.palette.at(), c.entries, c.key);
             return 0;
         }
-        let mut grey = c.entries > 0;
-        let mut black = false;
-        let mut white = false;
-        let mut transparent = false;
-        for i in 0..c.entries {
-            let v = word(c.palette.at() + i as u64 * 4);
-            black |= v == 0xff000000;
-            white |= v == u32::MAX;
-            grey &= (v & 0xffffff) == (v & 255) * 0x10101;
-            transparent |= v >> 24 != 255;
-        }
-        let bw = c.mode == 2 || c.mode == 0 && c.entries == 2 && black && white;
-        c.result = bw as u32 | (grey as u32) << 1 | (transparent as u32) << 2;
+        c.result = palette_flags(c.palette.at(), c.entries, c.mode);
         return 0;
     }
-    let t = c.mode;
-    if !(2..=12).contains(&t) || c.alpha > 1 { return INVALID; }
+    if c.alpha > 1 { return INVALID; }
+    let len = predefined(c.mode, c.alpha, 0);
+    if len == 0 || c.count != 0 && len > c.count { return INVALID; }
+    if !c.dest.has(4 * len as u64) { return NEED_DEST; }
+    if room != QUERY { c.result = predefined(c.mode, c.alpha, c.dest.at()); }
+    0
+}
+
+fn palette_flags(at: u64, n: u32, t: u32) -> u32 {
+    let mut grey = n > 0;
+    let mut black = false;
+    let mut white = false;
+    let mut transparent = false;
+    for i in 0..n {
+        let v = word(at + i as u64 * 4);
+        black |= v == 0xff000000;
+        white |= v == u32::MAX;
+        grey &= (v & 0xffffff) == (v & 255) * 0x10101;
+        transparent |= v >> 24 != 255;
+    }
+    let bw = t == 2 || t == 0 && n == 2 && black && white;
+    bw as u32 | (grey as u32) << 1 | (transparent as u32) << 2
+}
+
+fn predefined(t: u32, transparent: u32, at: u64) -> u32 {
+    if !(2..=12).contains(&t) { return 0; }
     let grey = t == 2 || t >= 10;
-    // t >= 2 gives both radices at least one, including the monochrome case.
-    let rb = if t < 8 { t - 1 } else if t == 8 { 6 } else { 4 };
-    let g = if t == 8 { 7 } else if t == 9 { 8 } else { rb };
+    // Keep the nonzero bounds local so wasm needs no division panic paths.
+    let rb = (if t < 8 { t - 1 } else if t == 8 { 6 } else { 4 }).max(1);
+    let g = (if t == 8 { 7 } else if t == 9 { 8 } else { rb }).max(1);
     let r = if t == 9 { 8 } else { rb };
     let cube = r * g * rb;
     let colors = if grey { if t == 2 { 2 } else { 1 << (2 << (t - 10)) } }
         else { cube + if t >= 8 { 0 } else if t & 1 == 0 { 1 } else { 8 } };
-    let len = (colors + if grey { 0 } else { c.alpha }).min(256);
-    if c.count != 0 && len > c.count { return INVALID; }
-    if !c.dest.has(4 * len as u64) { return NEED_DEST; }
-    if room != QUERY {
+    let len = (colors + if grey { 0 } else { transparent }).min(256);
+    if at != 0 {
         for i in 0..len {
             let v = if grey {
                 0xff000000 | expand(i, colors - 1) * 0x10101
-            } else if i == colors || (i == 255 && c.alpha != 0) {
+            } else if i == colors || (i == 255 && transparent != 0) {
                 0
             } else if i >= cube {
                 0xff000000 | system_color(i - cube)
@@ -846,11 +874,10 @@ fn palettes(c: &mut Call, room: u64) -> i32 {
                 argb(expand(upper / g, r - 1), expand(upper % g, g - 1),
                     expand(i % rb, rb - 1), 255)
             };
-            put(c.dest.at() + i as u64 * 4, v);
+            put(at + i as u64 * 4, v);
         }
-        c.result = len;
     }
-    0
+    len
 }
 
 // Five words per box: start, end, spread, shift, rounded average. Each split keeps
@@ -2369,4 +2396,1027 @@ fn jpeg(c: &mut Call, room: u64) -> i32 {
     }
     publish(c, w, h, if n == 1 { 50 } else { 20 }, 1, t);
     0
+}
+
+// Description results belong to face zero. Locks and their backing spans belong
+// to the individual surfaces. A failed lock never supplies a pointer.
+record!(Surface {
+    surface_bytes: Binding, surface_pitch: u32, surface_width: u32, surface_height: u32,
+    surface_format: u32, desc_hr: u32, lock_hr: u32, work_hr: u32, unlock_hr: u32,
+});
+record!(Event {
+    method: u32, which_face: u32, which_level: u32, lock_flags: u32, answer: u32,
+});
+
+const NO_MEMORY: i32 = 0x8007000eu32 as i32;
+
+fn surface_at(c: &Call, index: u32) -> &Surface {
+    let at = c.table.at() + index as u64 * size_of::<Surface>() as u64;
+    unsafe { &*(at as *const Surface) }
+}
+
+fn event(c: &Call, index: u32, slot: u32, side: u32, mip: u32, flags: u32, hr: u32) {
+    let at = c.dest.at() + index as u64 * size_of::<Event>() as u64;
+    let e = unsafe { &mut *(at as *mut Event) };
+    e.method = slot;
+    e.which_face = side;
+    e.which_level = mip;
+    e.lock_flags = flags;
+    e.answer = hr;
+}
+
+fn finish_filter(c: &mut Call, room: u64, capacity: u32, events: u32, need: u64,
+                 hr: i32) -> i32 {
+    // A guest result must never look like a retry after publishing earlier levels.
+    if (NEED_ROOM..=BAD_RECORD).contains(&hr) { return BAD_RECORD; }
+    if !c.dest.has(events as u64 * size_of::<Event>() as u64) { return NEED_DEST; }
+    let status = space(need, room, capacity);
+    if room == QUERY || status != 0 { return status; }
+    c.result = events;
+    hr
+}
+
+// Run the very same walk without emitting anything first. Transport failures
+// cannot commit even a prefix. A guest failure commits exactly the calls made.
+fn filter_texture(c: &mut Call, room: u64, capacity: u32) -> i32 {
+    if c.key == 0 || c.mode != DEFAULT && !(1..=5).contains(&(c.mode & 255)) {
+        return INVALID_CALL;
+    }
+    if (c.table.at() | c.dest.at()) & 3 != 0 || c.src.bytes != 0 || c.palette.bytes != 0 {
+        return BAD_RECORD;
+    }
+    let need = filter_walk(c, QUERY, room, capacity);
+    if room == QUERY || need < 0 { return need; }
+    if need as u32 > capacity { return NEED_ROOM; }
+    filter_walk(c, room, room, capacity)
+}
+
+fn filter_walk(c: &mut Call, room: u64, scratch: u64, capacity: u32) -> i32 {
+    let emit_calls = room != QUERY;
+    if emit_calls { event(c, 0, 10, DEFAULT, DEFAULT, 0, c.kind); }
+    if !matches!(c.kind, 3 | 5) {
+        let hr = if c.kind == 4 { NOT_IMPL } else { INVALID_CALL };
+        return finish_filter(c, room, capacity, 1, 0, hr);
+    }
+    let top = if c.level == DEFAULT { 0 } else { c.level };
+    if emit_calls { event(c, 1, 13, DEFAULT, DEFAULT, 0, c.levels); }
+    if top >= c.levels || c.adjusted != 0 {
+        let hr = if top >= c.levels { INVALID_CALL } else { NO_MEMORY };
+        return finish_filter(c, room, capacity, 2, 0, hr);
+    }
+    if c.levels > 32 { return UNSUPPORTED; }
+    let faces = if c.kind == 5 { 6 } else { 1 };
+    let record = size_of::<Surface>() as u64;
+    let mut calls = 2;
+    for mip in top..c.levels {
+        if !c.table.has(record * (mip + 1) as u64) { return NEED_TABLE; }
+        let hr = surface_at(c, mip).desc_hr;
+        if emit_calls { event(c, calls, 17, DEFAULT, mip, 0, hr); }
+        calls += 1;
+        if hr != 0 { return finish_filter(c, room, capacity, calls, 0, hr as i32); }
+    }
+    let f = surface_at(c, top).surface_format;
+    if !supported(f) { return finish_filter(c, room, capacity, calls, 0, NOT_IMPL); }
+    let picked = c.mode != DEFAULT && c.mode & 255 <= 2;
+    let mut need = 0;
+    for side in 0..faces {
+        let which = if faces == 1 { DEFAULT } else { side };
+        let mut sw = 0;
+        let mut sh = 0;
+        for mip in top..c.levels {
+            let index = side * c.levels + mip;
+            if !c.table.has(record * (index + 1) as u64) { return NEED_TABLE; }
+            let desc = surface_at(c, mip);
+            let w = desc.surface_width;
+            let h = desc.surface_height;
+            let s = surface_at(c, index);
+            let flags = if mip == top { 16 } else { 0 };
+            let hr = if s.lock_hr == 0 && s.surface_bytes.at() == 0
+                && s.surface_bytes.bytes == 0 && s.surface_bytes.present == 0
+            {
+                INVALID_CALL as u32
+            } else { s.lock_hr };
+            if emit_calls { event(c, calls, 19, which, mip, flags, hr); }
+            calls += 1;
+            if hr != 0 { return finish_filter(c, room, capacity, calls, need, hr as i32); }
+            let work_error = s.work_hr;
+            if work_error == 0 {
+                let b = &s.surface_bytes;
+                let step = s.surface_pitch;
+                let row = dx_row(f, w);
+                if w == 0 || h == 0 || row > step as u64
+                    || !b.valid(c as *const Call as u64, scratch, capacity as u64)
+                    || b.touches(&c.table) || b.touches(&c.dest)
+                {
+                    return BAD_RECORD;
+                }
+                if !b.has(span(row, step, units(f, h))) {
+                    return if mip == top { NEED_SRC } else { NEED_DEST };
+                }
+                if !emit_calls {
+                    for face0 in 0..=side {
+                        let base = face0 * c.levels;
+                        let end = if face0 == side { mip } else { c.levels };
+                        for level0 in top..end {
+                            if b.touches(&surface_at(c, base + level0).surface_bytes) {
+                                return BAD_RECORD;
+                            }
+                        }
+                    }
+                }
+                if mip == top {
+                    let bytes0 = plane(21, w, h);
+                    if bytes0 > LIMIT { return UNSUPPORTED; }
+                    need = bytes0 + if compressed(f) { 80 } else { 0 };
+                    if emit_calls {
+                        unpack(b.at(), f, w, h, step, 0, room, w, h, 0);
+                    }
+                } else {
+                    if w > sw || h > sh
+                        || !picked && (w != half_size(sw) || h != half_size(sh))
+                    {
+                        return BAD_RECORD;
+                    }
+                    if emit_calls {
+                        if picked {
+                            unpack(room, 21, sw, sh, sw * 4, 0, room, w, h, 0);
+                        } else {
+                            halve(room, sw, sh, false, 0);
+                        }
+                        let temp = if compressed(f) { room + need - 80 } else { 0 };
+                        pack_plane(room, b.at(), f, w, h, step, 0, temp);
+                    }
+                }
+                sw = w;
+                sh = h;
+            }
+            if emit_calls { event(c, calls, 20, which, mip, 0, s.unlock_hr); }
+            calls += 1;
+            if work_error != 0 {
+                return finish_filter(c, room, capacity, calls, need, work_error as i32);
+            }
+        }
+    }
+    finish_filter(c, room, capacity, calls, need, 0)
+}
+
+// GIF has packed indices and an RGB table, TIFF supplies RGBA. Icon input
+// is a top-down BGRA plane and the optional bottom-up AND mask after its DIB.
+fn ready(c: &mut Call, room: u64) -> i32 {
+    let gif = c.operation == READY_GIF;
+    let icon = c.operation == READY_ICON;
+    let w = c.columns;
+    let h = c.rows;
+    let row = w as u64 * if gif { 1 } else { 4 };
+    if w == 0 || h == 0 || row > c.pitch as u64 || c.src.touches(&c.dest)
+        || gif && (!(1..=256).contains(&c.entries) || c.mode > 255)
+    {
+        return BAD_RECORD;
+    }
+    let pixels = row * h as u64;
+    let entries0 = if gif { c.entries } else { 0 };
+    if !c.src.has(span(row, c.pitch, h)) { return NEED_SRC; }
+    if !c.palette.has(entries0 as u64 * 3) { return NEED_PALETTE; }
+    if !c.dest.has(pixels + entries0 as u64 * 4) { return NEED_DEST; }
+    let mask_step = ((w as u64 + 31) >> 5) * 4;
+    let mut own = false;
+    if icon && c.depth == 32 {
+        for v in 0..h {
+            let at = line(c.src.at(), c.pitch, h, c.bottom_up, v);
+            for u in 0..w {
+                own |= byte(at + u as u64 * 4 + 3) != 0;
+            }
+            if own { break; }
+        }
+    }
+    let mask_bytes = (c.table.bytes as u64).min(mask_step * h as u64);
+    if icon && !own && !c.table.has(mask_bytes) { return NEED_TABLE; }
+    if room == QUERY { return 0; }
+    for i in 0..entries0 {
+        let p = c.palette.at() + i as u64 * 3;
+        let a = if i == c.alpha { 0 } else { 255 };
+        put(c.dest.at() + pixels + i as u64 * 4, argb(byte(p), byte(p + 1), byte(p + 2), a));
+    }
+    for v in 0..h {
+        let src0 = line(c.src.at(), c.pitch, h, c.bottom_up, v);
+        let dst = c.dest.at() + v as u64 * row;
+        if gif || own {
+            move_bytes(dst, src0, row);
+            continue;
+        }
+        for u in 0..w {
+            let value = word(src0 + u as u64 * 4);
+            let out = if icon {
+                let pos = (h - 1 - v) as u64 * mask_step + (u >> 3) as u64;
+                let mask = optional_byte(c.table.at(), mask_bytes, pos);
+                let a = if mask & (128 >> (u & 7)) == 0 { 255 } else { 0 };
+                value & 0xffffff | a << 24
+            } else { swap_rb(value) };
+            put(dst + u as u64 * 4, out);
+        }
+    }
+    c.width = w;
+    c.height = h;
+    c.to = if gif { 4 } else { 17 };
+    c.count = entries0;
+    c.result = pixels as u32;
+    let dpi = if gif && c.mode != 0 { 6144.0 / (c.mode + 15) as f64 } else { 96.0 };
+    c.max_width = dpi.to_bits() as u32;
+    c.max_height = (dpi.to_bits() >> 32) as u32;
+    c.max_depth = 0;
+    c.requested_depth = (96.0f64.to_bits() >> 32) as u32;
+    0
+}
+
+// A slot owns its colour snapshot. Only live source and lock edges retain
+// objects. The bitmap pool is separate so CopyPixels can target a locked row.
+record!(Arena {
+    signature: u32, slots: u32, colours: u32, pool_lo: u32, pool_hi: u32, pool_bytes: u32,
+});
+record!(Slot {
+    class: u32, references: u32, parent: u32, distance_to_root: u32,
+    pixel_format: u32, wide: u32, tall: u32, left: u32, top_row: u32,
+    options: u32, start_byte: u32, row_pitch: u32, color_type: u32, color_count: u32,
+    has_colors: u32, dpi_x_low: u32, dpi_x_high: u32, dpi_y_low: u32, dpi_y_high: u32,
+});
+
+const SIGNATURE: u32 = 0x57494301;
+const WRONG_STATE: i32 = 0x88982f04u32 as i32;
+const NOT_READY: i32 = 0x88982f0cu32 as i32;
+const LOCKED: i32 = 0x88982f0du32 as i32;
+const NO_PALETTE: i32 = 0x88982f45u32 as i32;
+const BAD_FORMAT: i32 = 0x88982f80u32 as i32;
+const SHORT_BUFFER: i32 = 0x88982f8cu32 as i32;
+const COMMAND: u64 = size_of::<Call>() as u64;
+
+fn slot_size(colors: u32) -> u64 { size_of::<Slot>() as u64 + colors as u64 * 4 }
+
+fn arena_fits(c: &Call, slots0: u32, colors: u32) -> bool {
+    slots0 != 0 && slot_size(colors) <= u32::MAX as u64
+        && c.table.has(size_of::<Arena>() as u64 + slots0 as u64 * slot_size(colors))
+}
+
+fn arena(c: &Call) -> &Arena { unsafe { &*(c.table.at() as *const Arena) } }
+
+fn slot_at(c: &Call, id: u32) -> u64 {
+    c.table.at() + size_of::<Arena>() as u64 + (id - 1) as u64 * slot_size(arena(c).colours)
+}
+
+fn slot(c: &Call, id: u32) -> &Slot {
+    unsafe { &*(slot_at(c, id) as *const Slot) }
+}
+
+fn edit_slot(c: &mut Call, id: u32) -> &mut Slot {
+    unsafe { &mut *(slot_at(c, id) as *mut Slot) }
+}
+
+fn colors_at(c: &Call, id: u32) -> u64 { slot_at(c, id) + size_of::<Slot>() as u64 }
+
+fn known(c: &Call, id: u32) -> bool { id != 0 && id <= arena(c).slots }
+
+fn available(c: &Call, id: u32) -> bool {
+    known(c, id) && slot(c, id).references != 0
+}
+
+fn root_class(class0: u32) -> bool { matches!(class0, WIC_SOURCE | WIC_FRAME) }
+
+fn source_class(class0: u32) -> bool { (WIC_SOURCE..=WIC_ROTATOR).contains(&class0) }
+
+fn holds(c: &Call, id: u32) -> u32 {
+    let mut count0 = 0;
+    for i in 1..=arena(c).slots {
+        if slot(c, i).parent == id { count0 += 1; }
+    }
+    count0
+}
+
+fn pool_end(s: &Slot) -> u64 {
+    let active = if s.options == 0 { s.row_pitch as u64 }
+        else { packed_bytes(s.wide, bits(s.pixel_format)) };
+    s.start_byte as u64 + span(active, s.row_pitch, s.tall)
+}
+
+fn pool_conflict(c: &Call, before: u32, pos: u64, end: u64) -> bool {
+    for i in 1..before {
+        let p = slot(c, i);
+        if root_class(p.class) && pos < pool_end(p) && (p.start_byte as u64) < end {
+            return true;
+        }
+    }
+    false
+}
+
+fn lock_conflict(c: &Call, before: u32, id: u32, flags: u32) -> bool {
+    for i in 1..before {
+        let s = slot(c, i);
+        if s.class == WIC_BITMAP_LOCK && s.parent == id && (s.options | flags) & 2 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn valid_slot(c: &Call, id: u32) -> bool {
+    let s = slot(c, id);
+    let kind0 = s.class;
+    if kind0 == 0 {
+        return s.references == 0 && s.parent == 0 && s.has_colors == 0 && s.color_count == 0;
+    }
+    if kind0 > WIC_BITMAP_LOCK || s.color_count > arena(c).colours || s.has_colors > 1
+        || s.has_colors == 0 && s.color_count != 0
+        || s.references > u32::MAX - arena(c).slots
+        || s.references == 0 && holds(c, id) == 0
+    {
+        return false;
+    }
+    if s.parent == 0 {
+        if s.distance_to_root != 0 { return false; }
+        if kind0 == WIC_PALETTE { return s.has_colors == 1; }
+        if root_class(kind0) {
+            return s.options <= 1 && s.wide != 0 && s.tall != 0 && bits(s.pixel_format) != 0
+                && packed_bytes(s.wide, bits(s.pixel_format)) <= s.row_pitch as u64
+                && pool_end(s) <= c.src.bytes as u64
+                && !pool_conflict(c, id, s.start_byte as u64, pool_end(s));
+        }
+        return kind0 != WIC_BITMAP_LOCK && s.pixel_format == 0 && s.has_colors == 0;
+    }
+    if !known(c, s.parent) || s.distance_to_root == 0 || s.distance_to_root >= arena(c).slots {
+        return false;
+    }
+    let p = slot(c, s.parent);
+    if !source_class(p.class) || bits(p.pixel_format) == 0
+        || p.distance_to_root != s.distance_to_root - 1
+    {
+        return false;
+    }
+    if kind0 != WIC_CONVERTER && s.has_colors != 0 { return false; }
+    let same = p.pixel_format == s.pixel_format;
+    match kind0 {
+        WIC_CONVERTER => conversion(p.pixel_format, s.pixel_format) == 0
+            && s.wide == p.wide && s.tall == p.tall
+            && s.has_colors == indexed(s.pixel_format) as u32,
+        WIC_SCALER => same && s.wide != 0 && s.tall != 0 && p.wide != 0 && p.tall != 0,
+        WIC_CLIPPER | WIC_BITMAP_LOCK => same && inside(s.left, s.wide, p.wide)
+            && inside(s.top_row, s.tall, p.tall)
+            && (kind0 != WIC_BITMAP_LOCK || p.class == WIC_SOURCE && s.options & 3 != 0
+                && s.wide != 0 && s.tall != 0 && !lock_conflict(c, id, s.parent, s.options)),
+        WIC_ROTATOR => same && s.options & !0x1b == 0
+            && if s.options & 1 == 0 { s.wide == p.wide && s.tall == p.tall }
+                else { s.wide == p.tall && s.tall == p.wide },
+        _ => false,
+    }
+}
+
+fn wic(c: &mut Call, room: u64, capacity: u32) -> i32 {
+    let frame = c.operation == WIC_NEW && c.kind == WIC_FRAME;
+    if c.table.at() & 3 != 0 || c.src.touches(&c.palette) && !frame
+        || c.src.touches(&c.dest) && c.operation != WIC_COPY_PIXELS
+    {
+        return BAD_RECORD;
+    }
+    if !c.table.has(size_of::<Arena>() as u64) { return NEED_TABLE; }
+    if c.operation == WIC_OPEN {
+        if arena(c).signature != 0 || c.levels == 0 { return BAD_RECORD; }
+        if !arena_fits(c, c.levels, c.entries) { return NEED_TABLE; }
+        if room != QUERY {
+            clear(c.table.at(), size_of::<Arena>() as u64 + c.levels as u64 * slot_size(c.entries));
+            let a = unsafe { &mut *(c.table.at() as *mut Arena) };
+            a.signature = SIGNATURE;
+            a.slots = c.levels;
+            a.colours = c.entries;
+            a.pool_lo = c.src.lo;
+            a.pool_hi = c.src.hi;
+            a.pool_bytes = c.src.bytes;
+        }
+        return 0;
+    }
+    let a = arena(c);
+    if a.signature != SIGNATURE || a.pool_lo != c.src.lo || a.pool_hi != c.src.hi
+        || a.pool_bytes != c.src.bytes || a.slots == 0
+    {
+        return BAD_RECORD;
+    }
+    if !arena_fits(c, a.slots, a.colours) { return NEED_TABLE; }
+    for i in 1..=a.slots {
+        if !valid_slot(c, i) { return BAD_RECORD; }
+    }
+    let id = c.key;
+    if !known(c, id) { return INVALID; }
+    if c.operation == WIC_CONVERT_SOURCE { return convert_source(c, room, capacity); }
+    let kind0 = slot(c, id).class;
+    if matches!(c.operation, WIC_NEW | WIC_CLONE) {
+        if kind0 != 0 { return WRONG_STATE; }
+        return new_object(c, room, capacity);
+    }
+    if !available(c, id) { return WRONG_STATE; }
+    let other = c.level;
+    match c.operation {
+        WIC_ADDREF | WIC_RELEASE => reference(c, room),
+        WIC_INIT => init_transform(c, room, capacity),
+        WIC_DESCRIBE => describe_source(c, room),
+        WIC_COPY_PIXELS | WIC_COPY_PALETTE => copy_source(c, room, capacity),
+        WIC_LOCK if kind0 == WIC_SOURCE => lock_bitmap(c, room),
+        WIC_SET_RESOLUTION if kind0 == WIC_SOURCE => {
+            if room != QUERY { set_dpi(c, id); }
+            0
+        }
+        WIC_SET_PALETTE if kind0 == WIC_SOURCE => set_palette(c, id, other, false, room),
+        _ if kind0 == WIC_PALETTE => palette_method(c, room, capacity),
+        _ => INVALID,
+    }
+}
+
+fn reference(c: &mut Call, room: u64) -> i32 {
+    let mut id = c.key;
+    let refs = slot(c, id).references;
+    let add = c.operation == WIC_ADDREF;
+    if add && refs == u32::MAX - arena(c).slots { return BAD_RECORD; }
+    if room == QUERY { return 0; }
+    let external = if add { refs + 1 } else { refs - 1 };
+    edit_slot(c, id).references = external;
+    c.result = external + holds(c, id);
+    while id != 0 && slot(c, id).references == 0 && holds(c, id) == 0 {
+        let next = slot(c, id).parent;
+        clear(slot_at(c, id), size_of::<Slot>() as u64);
+        id = next;
+    }
+    0
+}
+
+fn set_dpi(c: &mut Call, id: u32) {
+    let xl = c.max_width;
+    let xh = c.max_height;
+    let yl = c.max_depth;
+    let yh = c.requested_depth;
+    let s = edit_slot(c, id);
+    s.dpi_x_low = xl;
+    s.dpi_x_high = xh;
+    s.dpi_y_low = yl;
+    s.dpi_y_high = yh;
+}
+
+fn source_status(c: &Call, id: u32, direct: bool) -> i32 {
+    if !available(c, id) { return INVALID; }
+    let s = slot(c, id);
+    if !source_class(s.class) { return INVALID; }
+    if s.pixel_format != 0 { return 0; }
+    if direct && s.class == WIC_CONVERTER { WRONG_STATE } else { NOT_READY }
+}
+
+fn give_dpi(c: &mut Call, mut id: u32) {
+    let mut swap = false;
+    while slot(c, id).parent != 0 {
+        let s = slot(c, id);
+        swap ^= s.class == WIC_ROTATOR && s.options & 1 != 0;
+        id = s.parent;
+    }
+    let s = slot(c, id);
+    let xl = s.dpi_x_low;
+    let xh = s.dpi_x_high;
+    let yl = s.dpi_y_low;
+    let yh = s.dpi_y_high;
+    c.max_width = if swap { yl } else { xl };
+    c.max_height = if swap { yh } else { xh };
+    c.max_depth = if swap { xl } else { yl };
+    c.requested_depth = if swap { xh } else { yh };
+}
+
+fn describe_source(c: &mut Call, room: u64) -> i32 {
+    let id = c.key;
+    let s = slot(c, id);
+    let lock = s.class == WIC_BITMAP_LOCK;
+    if !lock {
+        let status = source_status(c, id, true);
+        if status != 0 { return status; }
+    }
+    if room == QUERY { return 0; }
+    let w = s.wide;
+    let h = s.tall;
+    let f = s.pixel_format;
+    if lock {
+        let p = slot(c, s.parent);
+        let bit = s.left as u64 * bits(f) as u64;
+        let first = c.src.at() + p.start_byte as u64 + s.top_row as u64 * p.row_pitch as u64;
+        let address = first + bit / 8;
+        let length = ((bit & 7) + w as u64 * bits(f) as u64 + 7) / 8;
+        let step = p.row_pitch;
+        c.stride = step;
+        c.size = span(length, step, h) as u32;
+        c.offset = address as u32;
+        c.stored = (address >> 32) as u32;
+    } else {
+        give_dpi(c, id);
+    }
+    c.width = w;
+    c.height = h;
+    c.from = f;
+    0
+}
+
+fn link(c: &mut Call, id: u32, parent0: u32, kind0: u32, w: u32, h: u32, f: u32) {
+    let depth0 = slot(c, parent0).distance_to_root + 1;
+    let x0 = c.x;
+    let y0 = c.y;
+    let mode0 = c.mode;
+    let s = edit_slot(c, id);
+    s.class = kind0;
+    s.parent = parent0;
+    s.distance_to_root = depth0;
+    s.wide = w;
+    s.tall = h;
+    s.pixel_format = f;
+    if kind0 == WIC_BITMAP_LOCK || kind0 == WIC_CLIPPER {
+        s.left = x0;
+        s.top_row = y0;
+    }
+    s.options = if kind0 == WIC_ROTATOR { mode0 & 0x1b } else { mode0 };
+}
+
+fn lock_bitmap(c: &mut Call, room: u64) -> i32 {
+    let p = slot(c, c.key);
+    let id = c.level;
+    if !known(c, id) || c.mode & 3 == 0 || c.width == 0 || c.height == 0
+        || !inside(c.x, c.width, p.wide) || !inside(c.y, c.height, p.tall)
+    {
+        return INVALID;
+    }
+    let f = p.pixel_format;
+    let end = p.start_byte as u64 + span(packed_bytes(c.x + c.width, bits(f)),
+        p.row_pitch, c.y + c.height);
+    if lock_conflict(c, arena(c).slots + 1, c.key, c.mode) { return LOCKED; }
+    if slot(c, id).class != 0 { return WRONG_STATE; }
+    if c.adjusted != 0 { return NO_MEMORY; }
+    if !c.src.has(end) { return NEED_SRC; }
+    if room != QUERY {
+        let parent0 = c.key;
+        let w = c.width;
+        let h = c.height;
+        link(c, id, parent0, WIC_BITMAP_LOCK, w, h, f);
+        edit_slot(c, id).references = 1;
+    }
+    0
+}
+
+fn assign_colors(c: &mut Call, id: u32, at: u64, n: u32, t: u32) {
+    if at != 0 { move_bytes(colors_at(c, id), at, n as u64 * 4); }
+    let s = edit_slot(c, id);
+    s.has_colors = 1;
+    s.color_count = n;
+    s.color_type = t;
+}
+
+fn set_palette(c: &mut Call, id: u32, other: u32, typed: bool, room: u64) -> i32 {
+    if !available(c, other) || slot(c, other).class != WIC_PALETTE { return INVALID; }
+    if room != QUERY {
+        let n = slot(c, other).color_count;
+        let t = if typed { slot(c, other).color_type } else { 0 };
+        let at = colors_at(c, other);
+        assign_colors(c, id, at, n, t);
+    }
+    0
+}
+
+fn fixed(c: &mut Call, id: u32, limit: u32, transparent: bool, room: u64) -> i32 {
+    let t = c.mode;
+    let n = predefined(t, transparent as u32, 0);
+    if n == 0 || n > limit { return INVALID; }
+    if n > arena(c).colours { return NEED_TABLE; }
+    if room != QUERY {
+        predefined(t, transparent as u32, colors_at(c, id));
+        assign_colors(c, id, 0, n, t);
+    }
+    0
+}
+
+fn palette_method(c: &mut Call, room: u64, capacity: u32) -> i32 {
+    let id = c.key;
+    let other = c.level;
+    let n = slot(c, id).color_count;
+    let t = slot(c, id).color_type;
+    match c.operation {
+        WIC_PALETTE_INFO => {
+            if room != QUERY {
+                c.result = palette_flags(colors_at(c, id), n, t);
+                c.mode = t;
+                c.count = n;
+            }
+        }
+        WIC_GET_COLORS => {
+            let given = c.count.min(n);
+            if c.dest.at() == 0 { return INVALID; }
+            if !c.dest.has(given as u64 * 4) { return NEED_DEST; }
+            if room != QUERY {
+                move_bytes(c.dest.at(), colors_at(c, id), given as u64 * 4);
+                c.result = given;
+            }
+        }
+        WIC_CUSTOM | WIC_FOREIGN => {
+            let foreign = c.operation == WIC_FOREIGN;
+            let len = if foreign { c.entries.min(256).min(c.count) } else { c.entries };
+            if c.palette.at() == 0 && len != 0 { return INVALID; }
+            if !c.palette.has(len as u64 * 4) { return NEED_PALETTE; }
+            if len > arena(c).colours { return NEED_TABLE; }
+            if room != QUERY {
+                let at = c.palette.at();
+                let kind0 = if foreign { c.mode } else { 0 };
+                assign_colors(c, id, at, len, kind0);
+            }
+        }
+        WIC_FROM_BITMAP => {
+            if !(2..=256).contains(&c.count) { return INVALID; }
+            let status = source_status(c, other, false);
+            if status != 0 { return status; }
+            let n = c.count;
+            let transparent = c.alpha != 0;
+            return make_median(c, id, other, n, transparent, room, capacity);
+        }
+        WIC_FROM_PALETTE => return set_palette(c, id, other, true, room),
+        WIC_FIXED => {
+            let transparent = c.alpha != 0;
+            return fixed(c, id, 256, transparent, room);
+        }
+        _ => return INVALID,
+    }
+    0
+}
+
+fn convert_source(c: &mut Call, room: u64, capacity: u32) -> i32 {
+    let other = c.level;
+    let status = source_status(c, other, false);
+    if status != 0 { return status; }
+    if slot(c, other).pixel_format == c.to {
+        if slot(c, other).references == u32::MAX - arena(c).slots { return BAD_RECORD; }
+        if room != QUERY {
+            edit_slot(c, other).references += 1;
+            c.result = other;
+        }
+        return 0;
+    }
+    if slot(c, c.key).class != 0 { return WRONG_STATE; }
+    let hr = init_transform(c, room, capacity);
+    if hr == 0 && room != QUERY {
+        let id = c.key;
+        edit_slot(c, id).references = 1;
+        c.result = id;
+    }
+    hr
+}
+
+fn init_transform(c: &mut Call, room: u64, capacity: u32) -> i32 {
+    let id = c.key;
+    let other = c.level;
+    let automatic = c.operation == WIC_CONVERT_SOURCE;
+    let kind0 = if automatic { WIC_CONVERTER } else { slot(c, id).class };
+    if !(WIC_CONVERTER..=WIC_ROTATOR).contains(&kind0) { return INVALID; }
+    if slot(c, id).parent != 0 { return WRONG_STATE; }
+    if kind0 == WIC_SCALER && (c.width == 0 || c.height == 0) { return INVALID; }
+    let status = source_status(c, other, false);
+    if status != 0 { return status; }
+    let p = slot(c, other);
+    let mut w = p.wide;
+    let mut h = p.tall;
+    let mut f = p.pixel_format;
+    if kind0 == WIC_CONVERTER {
+        let hr = conversion(f, c.to);
+        if hr != 0 { return hr; }
+        f = c.to;
+        if indexed(f) {
+            let max = 1 << bits(f);
+            let pal = if automatic { 0 } else { c.face };
+            let status = if pal != 0 {
+                set_palette(c, id, pal, false, room)
+            } else if automatic || c.mode == 1 {
+                make_median(c, id, other, max, false, room, capacity)
+            } else {
+                fixed(c, id, max, false, room)
+            };
+            if status != 0 { return status; }
+        }
+    } else if kind0 == WIC_ROTATOR {
+        if c.mode & 1 != 0 { (w, h) = (h, w); }
+    } else {
+        if kind0 == WIC_CLIPPER && (!inside(c.x, c.width, w) || !inside(c.y, c.height, h)) {
+            return INVALID;
+        }
+        if kind0 == WIC_SCALER && (w == 0 || h == 0) { return UNSUPPORTED; }
+        w = c.width;
+        h = c.height;
+    }
+    if room != QUERY { link(c, id, other, kind0, w, h, f); }
+    0
+}
+
+// CopyPalette on a non-indexed converter forwards to the source object.
+// A transform asking for a source palette sees only the source's own table.
+fn source_colors(c: &Call, mut id: u32, mut forward: bool) -> u32 {
+    loop {
+        let s = slot(c, id);
+        if s.has_colors != 0 { return id; }
+        if s.parent == 0 || s.class == WIC_CONVERTER && !forward { return 0; }
+        forward &= s.class == WIC_CONVERTER;
+        id = s.parent;
+    }
+}
+
+fn copy_source(c: &mut Call, room: u64, capacity: u32) -> i32 {
+    let id = c.key;
+    if c.operation == WIC_COPY_PALETTE && c.level == 0 && slot(c, id).class != WIC_CONVERTER {
+        return INVALID;
+    }
+    let status = source_status(c, id, true);
+    if status != 0 { return status; }
+    if c.operation == WIC_COPY_PALETTE {
+        let other = c.level;
+        if !available(c, other) || slot(c, other).class != WIC_PALETTE { return INVALID; }
+        let source = source_colors(c, id, true);
+        if source == 0 { return NO_PALETTE; }
+        if room != QUERY {
+            let n = slot(c, source).color_count;
+            let at = colors_at(c, source);
+            assign_colors(c, other, at, n, 0);
+        }
+        return 0;
+    }
+    let s = slot(c, id);
+    let row = packed_bytes(c.width, bits(s.pixel_format));
+    if c.dest.at() == 0 || !inside(c.x, c.width, s.wide) || !inside(c.y, c.height, s.tall)
+        || row > c.stride as u64 || span(row, c.stride, c.height) > c.size as u64
+    {
+        return INVALID;
+    }
+    if c.width == 0 || c.height == 0 { return 0; }
+    if !c.dest.has(span(row, c.stride, c.height)) { return NEED_DEST; }
+    if c.src.touches(&c.dest) {
+        let length = span(row, c.stride, c.height);
+        if overlaps(c.dest.at(), length, c.src.at() + c.src.present as u64,
+            (c.src.bytes - c.src.present) as u64)
+        {
+            return NEED_SRC;
+        }
+        for i in 1..=arena(c).slots {
+            let frame = slot(c, i);
+            if frame.class == WIC_FRAME {
+                let at = frame.start_byte as u64;
+                if overlaps(c.dest.at(), length, c.src.at() + at, pool_end(frame) - at) {
+                    return BAD_RECORD;
+                }
+            }
+        }
+    }
+    render(c, id, c.x, c.y, c.width, c.height, c.dest.at(), c.stride, room, capacity)
+}
+
+fn new_object(c: &mut Call, room: u64, capacity: u32) -> i32 {
+    let id = c.key;
+    let clone = c.operation == WIC_CLONE;
+    let kind0 = if clone { WIC_SOURCE } else { c.kind };
+    if !(WIC_PALETTE..=WIC_ROTATOR).contains(&kind0) { return INVALID; }
+    if !root_class(kind0) {
+        if room != QUERY {
+            clear(slot_at(c, id), size_of::<Slot>() as u64);
+            let s = edit_slot(c, id);
+            s.class = kind0;
+            s.references = 1;
+            s.has_colors = (kind0 == WIC_PALETTE) as u32;
+        }
+        return 0;
+    }
+    let frame = kind0 == WIC_FRAME;
+    let mapped = frame || !clone && c.mode == 2;
+    let memory = !frame && !clone && c.mode == 1;
+    let other = c.level;
+    let mut w = c.width;
+    let mut h = c.height;
+    let mut f = c.from;
+    if clone {
+        let hr = source_status(c, other, false);
+        if hr != 0 { return hr; }
+        let p = slot(c, other);
+        w = w.min(p.wide.saturating_sub(c.x));
+        h = h.min(p.tall.saturating_sub(c.y));
+        f = p.pixel_format;
+    } else if !frame && c.mode > 2 { return INVALID; }
+    if w == 0 || h == 0 || memory && c.palette.at() == 0 { return INVALID; }
+    if bits(f) == 0 { return BAD_FORMAT; }
+    let row = packed_bytes(w, bits(f));
+    let step = if mapped { c.pitch as u64 } else { (row + 3) & !3 };
+    if step < row || memory && (c.pitch as u64) < row { return INVALID; }
+    if step > u32::MAX as u64 { return UNSUPPORTED; }
+    if memory {
+        if c.pitch as u64 * h as u64 > c.size as u64 { return SHORT_BUFFER; }
+        if !c.palette.has(span(row, c.pitch, h)) { return NEED_PALETTE; }
+    }
+    if frame {
+        if c.entries > arena(c).colours { return NEED_TABLE; }
+        if !c.palette.has(c.entries as u64 * 4) { return NEED_PALETTE; }
+    }
+    let len = if mapped { span(row, c.pitch, h) } else { step * h as u64 };
+    let pos = c.offset as u64;
+    if pos + len > c.src.bytes as u64 || !mapped && !c.src.has(pos + len) { return NEED_SRC; }
+    if pool_conflict(c, arena(c).slots + 1, pos, pos + len) { return BAD_RECORD; }
+    let at = c.src.at() + pos;
+    if frame && overlaps(at, len, c.palette.at(), c.palette.bytes as u64) {
+        return BAD_RECORD;
+    }
+    if clone {
+        let status = render(c, other, c.x, c.y, w, h, at, step as u32, room, capacity);
+        if status != 0 { return status; }
+    }
+    if room == QUERY { return 0; }
+    if !mapped {
+        for v in 0..h {
+            let dst = at + v as u64 * step;
+            if memory { move_bytes(dst, c.palette.at() + v as u64 * c.pitch as u64, row); }
+            if memory || clone { clear(dst + row, step - row); } else { clear(dst, step); }
+        }
+    }
+    clear(slot_at(c, id), size_of::<Slot>() as u64);
+    let start = c.offset;
+    let s = edit_slot(c, id);
+    s.class = kind0;
+    s.references = 1;
+    s.pixel_format = f;
+    s.wide = w;
+    s.tall = h;
+    s.row_pitch = step as u32;
+    s.start_byte = start;
+    s.options = mapped as u32;
+    if clone {
+        give_dpi(c, other);
+        let source = source_colors(c, other, false);
+        if source != 0 {
+            let n = slot(c, source).color_count;
+            let src0 = colors_at(c, source);
+            assign_colors(c, id, src0, n, 0);
+        }
+    } else if frame && c.palette.at() != 0 {
+        let src0 = c.palette.at();
+        let n = c.entries;
+        assign_colors(c, id, src0, n, 0);
+    }
+    if frame || clone { set_dpi(c, id); }
+    0
+}
+
+fn bind_span(b: &mut Binding, at: u64, n: u64) {
+    b.lo = at as u32;
+    b.hi = (at >> 32) as u32;
+    b.bytes = n as u32;
+    b.present = n as u32;
+}
+
+// Walk towards the bitmap with the requested rectangle. Only a scaler or
+// rotator pulls the entire input. Conversion and clipping preserve the crop.
+// On the second walk leave commands for the forward pass in caller scratch.
+fn plan_rows(c: &Call, mut id: u32, mut x0: u32, mut y0: u32, mut w: u32, mut h: u32,
+             room: u64, planes: u64, stride0: u64) -> i32 {
+    let mut largest = 0;
+    loop {
+        let s = slot(c, id);
+        let stage = s.distance_to_root as u64;
+        let f = s.pixel_format;
+        let row = packed_bytes(w, bits(f));
+        let len = product(row, h);
+        if len > LIMIT { return UNSUPPORTED; }
+        largest = largest.max(len);
+        let root = s.parent == 0;
+        let geometry = matches!(s.class, WIC_SCALER | WIC_ROTATOR);
+        let input = if root { id } else { s.parent };
+        let p = slot(c, input);
+        if root {
+            if s.class == WIC_FRAME && (c.usage as i32) < 0 { return c.usage as i32; }
+            let last = span(packed_bytes(x0 + w, bits(f)), s.row_pitch, y0 + h);
+            if !c.src.has(s.start_byte as u64 + last) { return NEED_SRC; }
+        }
+        if room != QUERY {
+            let at = room + stage * COMMAND;
+            clear(at, COMMAND);
+            let pass = unsafe { &mut *(at as *mut Call) };
+            pass.operation = if s.class == WIC_ROTATOR { WIC_FLIP }
+                else if s.class == WIC_SCALER { WIC_SCALE } else { WIC_CONVERT };
+            pass.from = p.pixel_format;
+            pass.to = f;
+            pass.mode = s.options;
+            pass.width = w;
+            pass.height = h;
+            pass.scaled_width = s.wide;
+            pass.scaled_height = s.tall;
+            if root || geometry {
+                pass.x = x0;
+                pass.y = y0;
+            }
+            pass.columns = if root || geometry { p.wide } else { w };
+            pass.rows = if root || geometry { p.tall } else { h };
+            if root {
+                pass.pitch = s.row_pitch;
+                bind_span(&mut pass.src, c.src.at() + s.start_byte as u64,
+                    (c.src.present - s.start_byte) as u64);
+            } else {
+                pass.pitch = packed_bytes(pass.columns, bits(pass.from)) as u32;
+                bind_span(&mut pass.src, planes + (1 - (stage & 1)) * stride0, stride0);
+            }
+            if indexed(pass.from) && pass.from != f {
+                let pal = source_colors(c, input, false);
+                if pal != 0 {
+                    pass.entries = slot(c, pal).color_count;
+                    bind_span(&mut pass.palette, colors_at(c, pal), pass.entries as u64 * 4);
+                }
+            }
+            if indexed(f) && pass.from != f {
+                pass.count = s.color_count;
+                bind_span(&mut pass.table, colors_at(c, id), pass.count as u64 * 4);
+            }
+            pass.stride = row as u32;
+            pass.size = len as u32;
+            bind_span(&mut pass.dest, planes + (stage & 1) * stride0, len);
+        }
+        if root { return largest as i32; }
+        if geometry {
+            x0 = 0;
+            y0 = 0;
+            w = p.wide;
+            h = p.tall;
+        } else if s.class == WIC_CLIPPER {
+            x0 += s.left;
+            y0 += s.top_row;
+        }
+        id = input;
+    }
+}
+
+fn render(c: &Call, id: u32, x0: u32, y0: u32, w: u32, h: u32, dst: u64, step: u32,
+          room: u64, capacity: u32) -> i32 {
+    let size0 = plan_rows(c, id, x0, y0, w, h, QUERY, 0, 0);
+    if size0 < 0 { return size0; }
+    let stride0 = size0 as u64;
+    let s = slot(c, id);
+    let count0 = s.distance_to_root as u64 + 1;
+    let records = count0 * COMMAND;
+    let need = records + stride0 * count0.min(2);
+    let status = space(need, room, capacity);
+    if room == QUERY || status != 0 { return status; }
+    let planes = room + records;
+    plan_rows(c, id, x0, y0, w, h, room, planes, stride0);
+    for i in 0..count0 {
+        let pass = unsafe { &*((room + i * COMMAND) as *const Call) };
+        let hr = transform(pass, 1, 0);
+        if hr != 0 { return hr; }
+    }
+    let source = planes + ((count0 - 1) & 1) * stride0;
+    let row = packed_bytes(w, bits(s.pixel_format));
+    for v in 0..h {
+        move_bytes(dst + v as u64 * step as u64, source + v as u64 * row, row);
+    }
+    0
+}
+
+fn make_median(c: &mut Call, id: u32, other: u32, n: u32, transparent: bool,
+               room: u64, capacity: u32) -> i32 {
+    let p = slot(c, other);
+    let w = p.wide;
+    let h = p.tall;
+    let f = p.pixel_format;
+    if !codec(f) { return BAD_FORMAT; }
+    if n > arena(c).colours { return NEED_TABLE; }
+    if w == 0 || h == 0 {
+        if room != QUERY {
+            if transparent { put(colors_at(c, id), 0); }
+            assign_colors(c, id, 0, transparent as u32, 0);
+        }
+        return 0;
+    }
+    let row = packed_bytes(w, bits(f));
+    let bytes0 = product(row, h);
+    let pixels = w as u64 * h as u64;
+    if bytes0 > LIMIT || pixels > LIMIT / 8 { return UNSUPPORTED; }
+    let drawing = render(c, other, 0, 0, w, h, 0, row as u32, QUERY, 0);
+    if drawing < 0 { return drawing; }
+    let offset0 = (bytes0 + 3) & !3;
+    let sorting = COMMAND + 1024 + BOX * n as u64 + pixels * 8;
+    let need = offset0 + sorting.max(drawing as u64);
+    let status = space(need, room, capacity);
+    if room == QUERY || status != 0 { return status; }
+    let temp = room + offset0;
+    let left = capacity - offset0 as u32;
+    let hr = render(c, other, 0, 0, w, h, room, row as u32, temp, left);
+    if hr != 0 { return hr; }
+    clear(temp, COMMAND);
+    let job = unsafe { &mut *(temp as *mut Call) };
+    job.operation = MEDIAN;
+    job.columns = w;
+    job.rows = h;
+    job.pitch = row as u32;
+    job.from = f;
+    job.count = n;
+    job.alpha = if transparent { 2 } else { 0 };
+    bind_span(&mut job.src, room, bytes0);
+    let pal = source_colors(c, other, false);
+    if pal != 0 {
+        job.entries = slot(c, pal).color_count;
+        bind_span(&mut job.palette, colors_at(c, pal), job.entries as u64 * 4);
+    }
+    bind_span(&mut job.dest, colors_at(c, id), n as u64 * 4);
+    let hr = median(job, temp + COMMAND, left - COMMAND as u32);
+    if hr == 0 { assign_colors(c, id, 0, job.result, 0); }
+    hr
 }

@@ -11,7 +11,7 @@ import { IMAGES_32, IMAGES_64 } from './images.bytes.js';
  *     room_bytes: (place: number) => number}} Commands */
 
 /**
- * Link once per thread. The caller owns the command, bindings and scratch.
+ * Link once per thread. Rust owns the live records in caller-provided spans.
  * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'memory'>} run
  */
 export function createImages(run){
@@ -26,7 +26,8 @@ export function createImages(run){
             layout[name] = /** @type {() => number} */ (value)();
         }
     }
-    if (!layout.VERSION || !kernel.execute || !kernel.room_bytes)
+    if (!layout.VERSION || !layout.SLOT_WORDS || !layout.SURFACE_WORDS
+        || !layout.WIC_CONVERT_SOURCE || !kernel.execute || !kernel.room_bytes)
     {
         throw new Error('Images bytes need regeneration');
     }
