@@ -66,7 +66,7 @@ import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CAUSES, causesOf } from '../lib/machine-causes.mjs';
+import { causesIn, stateOf, tellCauses } from '../lib/machine-causes.mjs';
 import { KINDS, MISSES, between, guestCode, keepModules, mark, runCounted, takeTarget, work } from '../lib/qemu-count.mjs';
 
 /** The options that take a text. */
@@ -199,27 +199,8 @@ const toldBy = ({ exits, regions, moduleBytes, prediction })=>{
     reforms: prediction?.reforms ?? null, callees: prediction?.callees ?? null };
 };
 
-/** The word past the state block that says how far a run reaches (cork's `RUN_TOP_WORD`). */
-const RUN_TOP_WORD = 4092;
-
 /** Cork's settings for a count: the guest's clock, all of it on one thread. */
 const COUNTED = { clock: 'virtual', worker: false };
-
-/**
- * Where a process's state block has what `causesOf` asks, by offsets from its start.
- *
- * @param {Record<string, any>} layout  @param {number} pageFlags
- */
-const stateOf = (layout, pageFlags)=>{
-    const { regs, xmm, flagRecord, bits = 32 } = layout;
-    const fields = Object.values(layout).flatMap(at=>(typeof at === 'number' && at >= regs
-        && at < regs + RUN_TOP_WORD ? [at - regs] : []));
-    const slots = (/** @type {number} */ from, /** @type {number} */ count, /** @type {number} */
-        step)=>Array.from({ length: count }, (_, k)=>from - regs + k * step);
-    return { flags: pageFlags - regs, end: RUN_TOP_WORD, state: [...fields,
-        ...slots(regs, bits / 4, bits / 8), ...slots(xmm, bits / 4, 16),
-        ...slots(flagRecord, 8, 4)] };
-};
 
 /**
  * A recorded stretch played over the tree's bare host, inside QEMU.
@@ -387,50 +368,6 @@ const tellMisses = (missed, window)=>{
     {
         counts.touched > 0 && console.log(`          ${kind.padEnd(29)}${columns.map((column, k)=>
             counts[column].toFixed(k < MISSES.length ? 3 : 0).padStart(9)).join('')}`);
-    }
-};
-
-/**
- * The machine instructions of the translated code that ran, by what they are for, of each image.
- *
- * @param {ReturnType<typeof import('../lib/qemu-count.mjs').codeAsRan>} ran  one window's
- * @param {number} guest  the guest's instructions in it
- * @param {ReturnType<typeof optionsOf>['images']} images
- * @param {Parameters<typeof causesOf>[1]} where
- */
-const causesIn = (ran, guest, images, where)=>{
-    /** @type {Record<string, { baseline: number, optimised: number, by: Record<string, number> }>} */
-    const told = Object.fromEntries([...images.map(({ name })=>name), 'the rest'].map(name=>
-        [name, { baseline: 0, optimised: 0, by: Object.fromEntries(CAUSES.map(one=>[one, 0])) }]));
-    for (const { entry, optimised, runs, code } of ran)
-    {
-        const image = told[images.find(({ from, to })=>entry >= from && entry < to)?.name
-            ?? 'the rest'];
-        image[optimised ? 'optimised' : 'baseline'] += runs * code.length / guest;
-        optimised && causesOf(code, where).forEach(cause=>{
-            image.by[cause] += runs / guest;
-        });
-    }
-    return told;
-};
-
-/**
- * One window's causes as a table, an image a column.
- *
- * @param {ReturnType<typeof causesIn>} causes @param {number} window
- */
-const tellCauses = (causes, window)=>{
-    const images = Object.entries(causes).filter(([, { baseline, optimised }])=>
-        baseline + optimised > 0);
-    const row = (/** @type {string} */ name, /** @type {string[]} */ cells)=>
-        console.log(`      ${name.padEnd(36)}${cells.map(cell=>cell.padStart(12)).join('')}`);
-    row(`what for, window ${window + 1}`, images.map(([name])=>name));
-    row('a guest instruction: baseline', images.map(([, { baseline }])=>baseline.toFixed(4)));
-    row('                     optimised', images.map(([, { optimised }])=>optimised.toFixed(4)));
-    for (const cause of CAUSES)
-    {
-        row(`  ${cause}, %`, images.map(([, { optimised, by }])=>
-            (optimised > 0 ? (by[cause] / optimised * 100).toFixed(1) : '-')));
     }
 };
 

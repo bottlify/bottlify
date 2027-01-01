@@ -5,7 +5,7 @@
  */
 
 //! What the GPU works out of one texture into another by drawing: a level out of the one above it,
-//! and the samples of a pixel made one.
+//! the samples of a pixel made one, and the texels of a format a GPU does not copy as another's.
 use crate::bindings::Groups;
 use crate::frame::Frame;
 use crate::making::Pipelines;
@@ -22,6 +22,7 @@ pub enum Way {
     Mip,
     MipOfVolume,
     Resolve,
+    Copy,
 }
 impl Way {
     fn text(self) -> &'static str {
@@ -30,6 +31,7 @@ impl Way {
             Way::Mip => include_str!("helpers/blitMip.wgsl"),
             Way::MipOfVolume => include_str!("helpers/blitMipVolume.wgsl"),
             Way::Resolve => include_str!("helpers/blitResolve.wgsl"),
+            Way::Copy => include_str!("helpers/blitCopy.wgsl"),
         }.trim_end()
     }
 }
@@ -87,8 +89,8 @@ impl Blits {
                     sampler]),
                 Way::MipOfVolume => Words::layout(&[texture(Sampled::Float, ViewDimension::Three,
                     false), sampler]),
-                Way::Resolve => Words::layout(&[texture(Sampled::Unfilterable, ViewDimension::Two,
-                    true)]),
+                Way::Resolve | Way::Copy => Words::layout(&[texture(Sampled::Unfilterable,
+                    ViewDimension::Two, way == Way::Resolve)]),
             };
             groups.layout(words, &mut frame.numbers)
         })
@@ -142,11 +144,11 @@ impl Blits {
         }
         let bound: &[(u32, Bound)] = &[(0, Bound::Object(source)),
             (1, Bound::Object(self.sampler))];
-        let bound = if way == Way::Resolve { &bound[..1] } else { bound };
+        let bound = if matches!(way, Way::Resolve | Way::Copy) { &bound[..1] } else { bound };
         let group = groups.group(Words::group(layout, bound), frame);
         let side = |at: usize| (to.0.size[at] >> to.1.level).max(1);
         for slice in 0..if to.0.volume { side(2) } else { 1 } {
-            let target = Target { image, own: false, from: 0, format: to.1.format, width: side(0),
+            let target = Target { image, from: 0, format: to.1.format, width: side(0),
                 height: side(1), samples: 1, mask: 15, read_only: 0,
                 slice: to.0.volume.then_some(slice),
                 of: Range { texture: to.0.serial, volume: to.0.volume, levels: (to.1.level, 1),

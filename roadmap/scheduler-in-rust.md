@@ -14,7 +14,9 @@ The waits are there too: who waits for what, who is handed it and in what order 
 guest reads. `sync.js` says what an object is, answers what needs no wait, and wakes. **Owed**: a
 wait by itself is dearer so, each of its steps a call from JavaScript: one wait and its wake 46 ->
 263 ns, any of three 173 -> 636, four waiters of a semaphore 319 -> 1358 (node 24.24, medians of
-seven, other work beside). What pays it is a wait made in Rust whole, its thread changed for the
+seven, other work beside). Which objects' words the host has is told by the
+words themselves and a list beside them (`owned.rs`); the mutexes' stay with their owners in
+JavaScript. What pays the debt is a wait made in Rust whole, its thread changed for the
 next with no JavaScript between. A loop over slices that end by their length would not, as
 these end by a wait; it is not built. Games have many such slices (Call of Duty 4: 275 thousand
 asks for an end by the budget in 304 thousand turns), and either would save under 1 % of the time by

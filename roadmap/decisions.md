@@ -3839,7 +3839,7 @@ process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
 **A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
 renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
-program that reads integer, buffer or multisample textures or makes geometry or tessellation
+program that reads buffer or multisample textures, writes storage or makes geometry or tessellation
 (roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
 them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
 with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
@@ -3897,3 +3897,9 @@ what the shader then binds: here `sampler s = sampler_state { Texture = <t>; }` 
 a sampler with no texture binds a texture named `s` too, at the number its register gives where no
 other texture has it. A program that finds both by name, or by the number Direct3D 9 had, gets what it
 asked for. To be held to the library's own blobs once a program brings one. *2027-01-01.*
+
+**A382. What says nothing may come back from the GPU as another that says the same.** A texture of a
+format the GPU has not is kept in a wider one (`d3d10-core/texels.rs`), and a copy of it the program
+maps is read out of that: the fourth byte of B8G8R8X8, which Direct3D leaves unused, comes back as 255,
+and -32768 of a signed sixteen-bit channel as -32767, as both are -1.0. The device in JavaScript
+answers so of what the GPU drew, and with the program's own bytes of what it did not. *2027-01-01.*

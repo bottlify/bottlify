@@ -19,8 +19,9 @@ import { portOver } from '/src/layers/memory/pointers.fixture.js';
 const HDC = 0x900d;
 /** A pixel format of two buffers, 24 bits of depth and 8 of stencil (`pixelformat.js`). */
 const FORMAT = 9;
-/** Where a call's bytes lie in the program's memory. */
+/** Where a call's bytes lie in the program's memory, and those it answers with. */
 const BYTES = 0x1000;
+const ANSWER = 0x8000;
 
 /** @param {number} value  as a call's word */
 const floatWord = value=>new Int32Array(new Float32Array([value]).buffer)[0];
@@ -34,6 +35,7 @@ export function openGl(device, size){
     /** @type {any} */
     let surface = null;
     let scratch = 0x10000;
+    let answered = 0;
     /** @type {any} */
     const given = { present(){}, run: glRun, guest: portOver(bytes), holds,
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
@@ -60,12 +62,18 @@ export function openGl(device, size){
         } };
     /** @type {any} */
     const gl = createOpengl(given);
-    /** @param {string} name @param {any[]} args  numbers, `{ f }` a float, `{ bytes }` its bytes */
+    /** @param {string} name @param {any[]} args  numbers, `{ f }` a float, `{ bytes }` its bytes,
+     *     `{ answer }` room for so many */
     const call = (name, args)=>gl.table[name].handler(args.map(arg=>{
         if (arg?.bytes)
         {
             bytes.set(arg.bytes, BYTES);
             return BYTES;
+        }
+        if (arg?.answer)
+        {
+            answered = arg.answer;
+            return ANSWER;
         }
         return arg?.f === undefined ? arg : floatWord(arg.f);
     }));
@@ -74,15 +82,17 @@ export function openGl(device, size){
     call('wglMakeCurrent', [HDC, context]);
 
     /** @param {any[][]} calls @returns {Promise<{ pixels: number[], error: string,
-     *     said: string[] }>}  rows from the bottom, RGBA */
+     *     said: string[], answer: number[] }>}  rows from the bottom, RGBA; `answer`, the bytes
+     *     the last call that gives some gave */
     return async calls=>{
         said.length = 0;
+        answered = 0;
         /** The first call refused, and by what. */
         let error = '';
         let within = false;
         for (const [name, ...args] of calls)
         {
-            call(name, args);
+            await call(name, args);
             within = name === 'glBegin' || within && name !== 'glEnd';
             // Between glBegin and glEnd to ask is an error itself.
             const code = within ? 0 : call('glGetError', []);
@@ -100,6 +110,7 @@ export function openGl(device, size){
         const pixels = Array.from({ length: size }, (_, y)=>
             [...got.subarray((size - 1 - y) * pitch, (size - 1 - y) * pitch + size * 4)]).flat();
         buffer.destroy();
-        return { pixels, error, said: [...said] };
+        return { pixels, error, said: [...said],
+            answer: [...bytes.subarray(ANSWER, ANSWER + answered)] };
     };
 }

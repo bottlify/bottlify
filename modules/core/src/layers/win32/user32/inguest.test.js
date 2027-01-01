@@ -20,7 +20,7 @@ import { compiledAt } from '../../../system/guest-code.js';
 import { TEB, TEB64 } from '../kernel32/teb.js';
 import { COMPILED } from './inguest.calls.js';
 import * as sources from './inguest.js';
-import { CURSOR_UNKNOWN, USER_WORD, cursorWord } from './user-words.js';
+import { CURSOR_UNKNOWN, QUEUE_WORD, USER_WORD, cursorWord } from './user-words.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 
 const POINT = DATA + 0x20;
@@ -86,14 +86,20 @@ test('PeekMessage in the guest answers by the calling thread\'s word, or hands o
         const teb = DATA + 0x1000 * (1 + next() % 2);
         const block = new Uint8Array(0x840).fill(0x5a);
         const view = new DataView(block.buffer);
-        const resting = next() % 2;
-        view.setUint32(TEB.WIN32_CLIENT_INFO, resting, true);
-        view.setUint32(TEB64.WIN32_CLIENT_INFO, resting, true);
+        const resting = next() % 3;
+        const tsc = next() * 2 ** 20 + next() % 2 ** 20;
+        const by = [-3, -1, 0, 1, 2, 0x10000][next() % 6];
+        for (const at of [TEB.WIN32_CLIENT_INFO, TEB64.WIN32_CLIENT_INFO])
+        {
+            view.setUint32(at, resting, true);
+            view.setUint32(at + 4, (Math.floor(tsc / 2 ** 20) + by) >>> 0, true);
+        }
         const some = ()=>(next() % 4 === 0 ? next() : 0);
         const stack = [POINT, some(), some(), some(), next() % 2];
-        const { handedOver } = same('PeekMessage', { stack, teb,
+        const { handedOver } = same('PeekMessage', { stack, teb, tsc,
             memory: /** @type {[number, Uint8Array][]} */ ([[teb, block]]) }, HANDED);
-        assert.equal(handedOver, resting === 0 || stack.slice(1, 4).some(Boolean));
+        assert.equal(handedOver, resting === QUEUE_WORD.ASK || stack[1] !== 0
+            || resting === QUEUE_WORD.UNTIL && by <= 0);
     }
 });
 

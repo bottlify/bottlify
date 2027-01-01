@@ -35,7 +35,8 @@ const CORPUS = new URL('../../modules/core/src/layers/graphics/opengl-core/shade
 const TOLERANCE = 2;
 /** Why the renderer in Rust may say it does not draw a program. */
 const LEFT = [/is a \w+, whose textures are not drawn/, /has an image or an atomic counter/,
-    /is written, or its length asked for/, /ends where its buffer/, /reads \d+ textures, more than/];
+    /is written, or its length asked for/,
+    /a sampler reads a texture of other numbers than its own/, /ends where its buffer/, /reads \d+ textures, more than/];
 
 const PLAIN_VERTEX = `#version 120
 void main() {
@@ -107,15 +108,15 @@ function formatCases(){
     const wide = 'fract(texel * 0.25 + 0.3)';
     return /** @type {[string, number[], number[], string, boolean?][]} */ ([
         ['RGBA8', [SAMPLER_2D, 0x8058, RGBA, 0x1401], BYTES.byte, 'texel'],
-        ['SRGB8_ALPHA8', [SAMPLER_2D, 0x8c43, RGBA, 0x1401], BYTES.byte, 'texel', true],
-        // Of eight bits in the JavaScript as well.
-        ['RGBA16', [SAMPLER_2D, 0x805b, RGBA, 0x1403], BYTES.short, 'texel'],
-        ['RGBA16F', [SAMPLER_2D, 0x881a, RGBA, 0x140b], BYTES.half, wide, true],
-        ['RGBA32F', [SAMPLER_2D, 0x8814, RGBA, 0x1406], BYTES.float(4), wide, true],
-        ['R32F', [SAMPLER_2D, 0x822e, RED, 0x1406], BYTES.float(1), wide, true],
-        ['RGBA8UI', [UNSIGNED_2D, 0x8d7c, RGBA_INTEGER, 0x1401], BYTES.byte, 'texel / 255.0', true],
+        ['SRGB8_ALPHA8', [SAMPLER_2D, 0x8c43, RGBA, 0x1401], BYTES.byte, 'texel'],
+        // Of eight bits in both, and Rust says so.
+        ['RGBA16', [SAMPLER_2D, 0x805b, RGBA, 0x1403], BYTES.short, 'texel', true],
+        ['RGBA16F', [SAMPLER_2D, 0x881a, RGBA, 0x140b], BYTES.half, wide],
+        ['RGBA32F', [SAMPLER_2D, 0x8814, RGBA, 0x1406], BYTES.float(4), wide],
+        ['R32F', [SAMPLER_2D, 0x822e, RED, 0x1406], BYTES.float(1), wide],
+        ['RGBA8UI', [UNSIGNED_2D, 0x8d7c, RGBA_INTEGER, 0x1401], BYTES.byte, 'texel / 255.0'],
         ['RGBA8I', [INT_2D, 0x8d8e, RGBA_INTEGER, 0x1400], BYTES.byte,
-            'texel / 255.0 + 0.5', true],
+            'texel / 255.0 + 0.5'],
     ]).map(([name, [sampler, internal, format, type], bytes, value, awaited])=>({
         name: `a texture of ${name}`, seed: 5, vertex: PLAIN_VERTEX, awaited,
         texture: { sampler, internal, format, type, bytes },
@@ -126,10 +127,32 @@ function formatCases(){
     }));
 }
 
+/**
+ * Whole numbers written into a target of them, and read back as they are.
+ *
+ * @returns {Case[]}
+ */
+function targetCases(){
+    return /** @type {[string, number, number, string, string?][]} */ ([
+        ['RGBA8UI', 0x8d7c, 0x1401, 'uvec4(gl_FragCoord.xy * 9.0, 200.0, 7.0)'],
+        ['RGBA8I', 0x8d8e, 0x1400, 'ivec4(gl_FragCoord.xy * 7.0 - 50.0, -128.0, 127.0)'],
+        ['RGBA32UI', 0x8d70, 0x1405, 'uvec4(gl_FragCoord.xy * 90000.0, 4.0e9, 1.0)'],
+        ['RGBA16I', 0x8d88, 0x1404, 'ivec4(gl_FragCoord.xy * 900.0 - 7000.0, 5.0, -1.0)'],
+        ['RGBA32UI of three numbers', 0x8d70, 0x1405, 'uvec3(gl_FragCoord.xy, 3.0)', 'uvec3'],
+        ['RGBA32I of one', 0x8d82, 0x1404, 'int(gl_FragCoord.x) - 8', 'int'],
+    ]).map(([name, internal, type, value, given = /^u/.test(value) ? 'uvec4' : 'ivec4'])=>({
+        name: `a target of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
+        target: { internal, type, signed: !/^u/.test(value) },
+        fragment: `#version 130
+            out ${given} made; void main() { made = ${value}; }`,
+    }));
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
  *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
- *     type: number, bytes: number[] } }} Case */
+ *     type: number, bytes: number[] }, target?: { internal: number, type: number,
+ *     signed: boolean } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -302,7 +325,7 @@ async function main(){
         const at = process.argv.indexOf(name);
         return at < 0 ? fallback : Number(process.argv[at + 1]);
     };
-    const sets = { state: stateCases(), formats: formatCases(),
+    const sets = { state: stateCases(), formats: [...formatCases(), ...targetCases()],
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');

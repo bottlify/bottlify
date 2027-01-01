@@ -18,8 +18,10 @@ import { bufferNow } from '../../../system/buffer-now.js';
 import { rustModule } from '../../../system/rust-module.js';
 import { WORDS_32, WORDS_64 } from './words.bytes.js';
 
-/** What a space says of itself to the module: what Cellar tells, and two words of ours. */
-export const WORD_STORES_BYTES = TOLD_BYTES + 8;
+/** Two words of ours, before what Cellar tells: that grows with its versions. */
+const OURS_BYTES = 8;
+/** What a space says of itself to the module. */
+export const WORD_STORES_BYTES = OURS_BYTES + TOLD_BYTES;
 
 /**
  * @param {Object} space
@@ -31,12 +33,12 @@ export const WORD_STORES_BYTES = TOLD_BYTES + 8;
  * @param {number} space.nullFrame  where the frame lies that stands for one no one has
  */
 export function createWordStores({ memory, frames, at, flagsAt, nullFrame }){
-    frames.tell(at);
-    new Int32Array(bufferNow(memory), at + TOLD_BYTES, 2).set([flagsAt / 4, nullFrame]);
+    frames.tell(at + OURS_BYTES);
+    new Int32Array(bufferNow(memory), at, 2).set([flagsAt / 4, nullFrame]);
     const { words } = /** @type {{ words: (told: number, address: number, count: number, a: number,
         b: number, c: number, d: number) => number }} */ (
         /** @type {unknown} */ (rustModule(memory, WORDS_32, WORDS_64)));
-    const told = at / 4;
+    const told = (at + OURS_BYTES) / 4;
     const counts = { made: 0, left: 0 };
     return {
         counts,

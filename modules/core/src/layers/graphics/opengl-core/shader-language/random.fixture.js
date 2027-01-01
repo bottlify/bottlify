@@ -651,3 +651,89 @@ export function spoilt(source, words, random){
     }
     return parts.join('');
 }
+
+/**
+ * A program of every stage its seed has between the vertex and the fragment one, their values
+ * passed from each to the next; in some a name, a type or a layout is not as the next has it.
+ *
+ * @param {number} seed
+ * @returns {{ stage: 'vertex' | 'tessControl' | 'tessEvaluation' | 'geometry' | 'fragment',
+ *     sources: string[] }[]}
+ */
+export function randomStages(seed){
+    const random = randomOf(seed);
+    const pick = (/** @type {readonly string[]} */ all)=>all[random(all.length)];
+    const kind = random(5);
+    const [control, evaluation, geometry] = [kind < 3 && random(3) > 0, kind < 3, kind > 1];
+    const types = ['float', 'vec2', 'vec3', 'vec4', 'ivec2', 'mat2', 'float[2]'];
+    const passed = Array.from({ length: 1 + random(3) }, (_, k)=>({ name: `p${k}`,
+        type: pick(types), block: random(3) === 0 }));
+    const wrong = random(3) ? -1 : random(8);
+    const head = `#version ${pick(['400', '410', '430', '450'])} compatibility\n`;
+    let stages = 0;
+    /**
+     * One side of a stage: its variables, a block for some.
+     * @param {string} way @param {string} each  `[]` where it has one a vertex
+     * @param {string} prefix
+     */
+    const side = (way, each, prefix)=>{
+        const spoils = stages++ === wrong;
+        return passed.map(({ name, type, block }, k)=>{
+            const own = spoils && k === 0;
+            const [ty, called] = [own && random(2) ? pick(types) : type,
+                own && random(2) ? `${name}x` : name];
+            const [base, size = ''] = ty.split(/(?=\[)/);
+            const flat = way === 'in' && !each && base === 'ivec2' || way === 'out'
+                && base === 'ivec2' ? 'flat ' : '';
+            return block ? `${way} B${called} { ${flat}${base} v${size}; } ${prefix}${name}${each};`
+                : `${flat}${way} ${base} ${called}${each}${size};`;
+        }).join('\n');
+    };
+    const read = (/** @type {string} */ prefix, each = '')=>passed.map(({ name, block })=>
+        (block ? `${prefix}${name}${each}.v;` : `${name}${each};`)).filter(()=>random(6)).join(' ');
+    const main = (/** @type {string} */ body)=>`void main() { ${body} }`;
+    const sources = (/** @type {string[]} */ ...parts)=>[head + parts.join('\n')];
+    const missing = (/** @type {string} */ text)=>(random(25) ? text : '');
+    /** @type {ReturnType<typeof randomStages>} */
+    const all = [{ stage: 'vertex', sources: sources(side('out', '', 'o'),
+        main('gl_Position = gl_Vertex;')) }];
+    const patch = control && random(2) === 0;
+    if (control)
+    {
+        all.push({ stage: 'tessControl', sources: sources(
+            missing(`layout(vertices = ${1 + random(34)}) out;`), side('in', '[]', 'i'),
+            // A name of both sides is its output's: the two are told apart by the block alone.
+            patch ? 'patch out vec2 scale;' : '', passed.map(({ type }, k)=>
+                `out ${type.split('[')[0]} q${k}[];`).join('\n'),
+            main(`${read('i', '[0]')} gl_TessLevelOuter[0] = 1.0;`)) });
+    }
+    if (evaluation)
+    {
+        all.push({ stage: 'tessEvaluation', sources: sources(
+            missing(`layout(${pick(['triangles', 'quads', 'isolines'])}) in;`),
+            random(2) ? `layout(${pick(['cw', 'ccw'])}, ${pick(['equal_spacing',
+                'fractional_odd_spacing', 'fractional_even_spacing'])}) in;` : '',
+            random(4) ? '' : 'layout(point_mode) in;',
+            patch || !random(9) ? `patch in ${random(6) ? 'vec2' : 'vec3'} scale;` : '',
+            control ? passed.map(({ type }, k)=>`in ${type.split('[')[0]} q${k}[];`).join('\n')
+                : side('in', '[]', 'i'),
+            'out vec3 made;', main(`${control ? passed.map((_, k)=>`q${k}[1];`).join(' ')
+                : read('i', '[1]')} ${patch ? 'scale;' : ''} made = gl_TessCoord;`)) });
+    }
+    if (geometry)
+    {
+        const inputs = evaluation ? 'in vec3 made[];' : side('in', '[]', 'i');
+        all.push({ stage: 'geometry', sources: sources(
+            missing(`layout(${pick(['points', 'lines', 'triangles', 'lines_adjacency',
+                'triangles_adjacency'])}) in;`),
+            random(3) ? '' : `layout(invocations = ${random(36)}) in;`,
+            missing(`layout(${pick(['points', 'line_strip', 'triangle_strip'])}) out;`),
+            missing(`layout(max_vertices = ${1 + random(9)}) out;`), inputs,
+            `out vec3 ${random(9) ? 'shown' : 'other'};`,
+            main(`${evaluation ? 'made[0];' : read('i', '[0]')} ${random(9) ? 'EmitVertex();'
+                : 'EmitStreamVertex(1);'} EndPrimitive();`)) });
+    }
+    all.push({ stage: 'fragment', sources: sources(`in vec3 ${geometry ? 'shown' : 'made'};`,
+        'out vec4 colour;', main(`colour = vec4(${geometry ? 'shown' : 'made'}, 1.0);`)) });
+    return all;
+}

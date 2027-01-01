@@ -15,6 +15,7 @@ use crate::making::{Can, Pipelines, State, DEFAULT_DEPTH};
 use crate::objects::{self, Object, Program, Range, Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
 use crate::said::{cannot, Said};
 use crate::returns::{Returns, What};
+use crate::shown::Shown;
 use crate::standins::StandIns;
 use crate::table::*;
 use crate::textures;
@@ -88,7 +89,7 @@ pub struct Device {
     stencil: u32,
     viewports: Vec<Viewport>,
     scissors: Vec<[i32; 4]>,
-    can: Can,
+    pub can: Can,
     pub pipelines: Pipelines,
     pub groups: Groups,
     pub frame: Frame,
@@ -96,6 +97,7 @@ pub struct Device {
     pub counts: Counts,
     pub returns: Returns,
     stand_ins: StandIns,
+    shown: Shown,
     pub said: Said,
     /// What was last read of the program's memory.
     pub taken: Vec<u8>,
@@ -136,6 +138,7 @@ impl Device {
             counts: Counts::default(),
             returns: Returns::default(),
             stand_ins: StandIns::default(),
+            shown: Shown::default(),
             said: Said::default(),
             taken: Vec::new(),
             ending: None,
@@ -174,9 +177,10 @@ impl Device {
     fn read_texture(&mut self, kind: u32, request: &mut Request) -> Option<Object> {
         let numbers = &mut self.frame.numbers;
         if kind == objects::TEXTURE {
-            // Apart from the numbers a texture made outside has.
+            // Apart from the numbers the core's own textures have.
             let serial = (self.serials + 1) | 1 << 31;
-            return Some(Object::Image(textures::image(request, serial, &self.can, numbers)));
+            return Some(Object::Image(textures::image(request, serial, &self.can, numbers,
+                &mut self.said)));
         }
         let number = request.word();
         let Object::Image(image) = &self.objects.get(number as usize)?.object else {
@@ -208,9 +212,8 @@ impl Device {
                     self.frame.leave(Kind::Sampler, made);
                 }
             }
-            Object::View(view) if view.own => self.frame.leave(Kind::View, view.image),
-            Object::View(view) => self.groups.leave(view.image),
-            Object::Target(target, rest) if target.own => {
+            Object::View(view) => self.frame.leave(Kind::View, view.image),
+            Object::Target(target, rest) => {
                 for image in rest.into_iter().chain([target.image]) {
                     self.frame.leave(Kind::View, image);
                 }
@@ -219,6 +222,7 @@ impl Device {
                 self.blits.forget(image.serial, &mut self.frame);
                 self.frame.leave(Kind::Texture, image.gpu);
                 self.stand_ins.forget(image.serial, &mut self.frame);
+                self.shown.forget(image.serial, &mut self.blits, &mut self.frame);
             }
             Object::BufferView(view) if view.told != NONE => {
                 self.frame.leave(Kind::Buffer, view.told);
@@ -738,6 +742,15 @@ impl Device {
         self.counts.resolve(&mut self.returns, &mut self.frame);
         self.ending = Some(show);
         self.go();
+    }
+    /// The same, and a back buffer is to be seen of it.
+    pub fn present(&mut self, number: u32) {
+        let show = match &self.objects[number as usize].object {
+            Object::Image(image) => self.shown.of(image, (&mut self.blits, &mut self.pipelines,
+                &mut self.groups, &mut self.frame), &mut self.said),
+            _ => NONE,
+        };
+        self.finish(show);
     }
     pub fn waits(&self) -> bool {
         self.ending.is_some()

@@ -25,6 +25,7 @@ const SIDE = 16;
 const TEXTURE_2D_ARRAY = 0x8c1a;
 const SAMPLER_2D_ARRAY = 0x8dc1;
 const SAMPLER_2D_RECT = 0x8b63;
+const RGBA_INTEGER = 0x8d99;
 
 /**
  * The unit each type of sampler reads, one of its own: two types on one are no program to draw.
@@ -333,6 +334,40 @@ function bindOwn({ gl, texels }, { sampler, internal, format, type, bytes }){
     };
 }
 
+/**
+ * Has a case drawn into a texture of whole numbers. @param {any} gl
+ * @param {{ internal: number, type: number, signed: boolean }} of
+ * @returns {() => void} what shows that texture in the window: the JavaScript gives a program
+ *     nothing of such a target by glReadPixels
+ */
+function aimAt(gl, { internal, type, signed }){
+    const [texture] = gl.glGenTextures(1);
+    const [buffer] = gl.glGenFramebuffers(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, internal, SIDE, SIDE, 0, RGBA_INTEGER, type, null);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, buffer, false);
+    gl.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, texture, 0);
+    gl.glDisable(GL.DEPTH_TEST);
+    return ()=>{
+        gl.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+        // Every byte of a number tells in the one shown.
+        const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
+            fragment: `#version 130
+                uniform ${signed ? 'i' : 'u'}sampler2D of; void main() {
+                uvec4 v = uvec4(texelFetch(of, ivec2(gl_FragCoord.xy), 0));
+                gl_FragColor = vec4((v ^ v >> 8u ^ v >> 16u ^ v >> 24u) & 255u) / 255.0; }` });
+        gl.glUseProgram(shows);
+        gl.glRectf(-1, -1, 1, 1);
+        gl.glUseProgram(0);
+        gl.glDeleteProgram(shows);
+        gl.glDeleteFramebuffers([buffer]);
+        gl.glBindTexture(GL.TEXTURE_2D, 0);
+        gl.glDeleteTextures([texture]);
+    };
+}
+
 /** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
 async function drawn(side, c){
     const { gl } = side;
@@ -361,6 +396,7 @@ async function drawn(side, c){
     gl.glEnable(GL.DEPTH_TEST);
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
+    const show = c.target ? aimAt(gl, c.target) : null;
     const corner = gl.glGetAttribLocation(program, 'corner');
     gl.glBegin(c.points ? GL.POINTS : GL.TRIANGLES);
     // A triangle facing away after one that faces.
@@ -377,6 +413,7 @@ async function drawn(side, c){
         gl.glVertex4f(x, y, (x + y) / 4, 1);
     }
     gl.glEnd();
+    show?.();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
     unbind?.();
     gl.glUseProgram(0);

@@ -10632,6 +10632,15 @@
   "exitVolume: spread": 1,
   "receivedVolume: arrow handed over": 1
  },
+ "modules/core/src/host/screen.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): object answered": 2,
+  "ask: arrow handed over": 3,
+  "exitFullscreen: arrow handed over": 1,
+  "keepScreenAwake: object answered": 1,
+  "letGo: arrow handed over": 1,
+  "requestFullscreen: arrow handed over": 2
+ },
  "modules/core/src/host/remote.js": {
   "(anonymous): arrow handed over": 4,
   "(anonymous): key taken off": 1,
@@ -10733,15 +10742,6 @@
   "status: object answered": 3,
   "suspend: arrow handed over": 1,
   "wake: arrow handed over": 1
- },
- "modules/core/src/host/screen.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): object answered": 2,
-  "ask: arrow handed over": 3,
-  "exitFullscreen: arrow handed over": 1,
-  "keepScreenAwake: object answered": 1,
-  "letGo: arrow handed over": 1,
-  "requestFullscreen: arrow handed over": 2
  },
  "modules/core/src/layers/filesystem/internal/iso/build.js": {
   "(anonymous): arrow handed over": 1,

@@ -77,6 +77,10 @@ const toldQueue = (...names)=>Object.fromEntries(names.map(name=>[name,
     (/** @type {any} */ thread, /** @type {any} */ value)=>
         thread.queue.changed(thread, name, value)]));
 
+/** Where a stopped thread goes on, on which stack, and what its wait answers; null where it is in
+ * none. In the run's memory, for the scheduler's Rust. */
+const STOPPED = ['parkedReturn', 'resumeStack', 'waitResult'];
+
 // The guest's thread lives here until every handle is gone at teardown.
 // The public metrics table above is sampled separately, once per frame.
 const threadFields = slotLayout({
@@ -87,7 +91,7 @@ const threadFields = slotLayout({
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
     'cpuMs', 'crossRate', 'instructions', 'elsewhere', 'hostTotal', 'blockedAt',
     'wokenAt', 'publishedAt', 'had', 'readyMs', 'windowCpu', 'windowCrossed',
-    'wokeHereAt', 'besideAt'],
+    'wokeHereAt', 'besideAt', ...STOPPED, 'timeoutResult'],
 { ...toldQueue('state', 'suspendCount', 'priority', 'affinityMask'),
     awaitingHost(thread, value){
         thread.queue.changed(thread, 'awaitingHost', value);
@@ -96,7 +100,7 @@ const threadFields = slotLayout({
         {
             thread.waits.remove(thread.waitId);
         }
-    } });
+    } }, STOPPED);
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, sinceWait: SINCE_WAIT, betweenWaits:
     BETWEEN_WAITS, perMs: RATE, cpuMs: CPU, crossRate: CROSS, instructions: RETIRED, hostTotal:
     HOST_TOTAL, blockedAt: BLOCKED_AT, wokenAt: WOKEN_AT, publishedAt: PUBLISHED_AT, readyMs:
@@ -971,7 +975,7 @@ export function createScheduler(options){
         // done before the thread runs again; it answers the call, given
         // what the wait answered.
         const owed = next.whenResumed;
-        let returnValue = next.waitResult ?? 0;
+        let returnValue = next.waitWhole ?? next.waitResult ?? 0;
         if (owed)
         {
             next.whenResumed = null;
@@ -990,6 +994,7 @@ export function createScheduler(options){
         next.parkedInStub = false;
         next.resumeStack = null;
         next.waitResult = null;
+        next.waitWhole = null;
         next.resumeRegisters = null;
         return resumed;
     };
@@ -3410,6 +3415,13 @@ export function createScheduler(options){
                  * before the first (`waitsHere`). */
                 sinceWait: 0,
                 betweenWaits: -1,
+                parkedReturn: null,
+                resumeStack: null,
+                waitResult: null,
+                /** What its wait answers where that is a quadword whole. */
+                waitWhole: null,
+                /** What its wait answers where its time runs out. */
+                timeoutResult: 0,
                 /** Whether its last slice was on the process's own executor. */
                 ranHere: false,
                 /** Host ms it may still stand for visitors here (`waitsHere`). */

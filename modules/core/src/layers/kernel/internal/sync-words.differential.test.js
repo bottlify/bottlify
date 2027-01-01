@@ -20,8 +20,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testRun } from '../../../system/byte-run.fixture.js';
+import { placeWords, runWords, wordsAt } from '../../../system/placed-words.js';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
+import { schedKernelOf } from './sched-kernel.js';
+import { HANDLE_CHANGE } from './handles.js';
 import { SyncKind, WaitResult, createSyncObjects } from './sync.js';
 import { EVENT_WORD, MUTEX_WORD, SEMAPHORE_WORD, createSyncWords } from './sync-words.js';
 import { createEventWords, createMutexWords, createSemaphoreWords }
@@ -44,7 +47,7 @@ const STEPS = 400;
  */
 const GUEST = `
 const { parentPort, workerData } = require('node:worker_threads');
-const words = new Uint32Array(workerData.buffer);
+const words = new Uint32Array(workerData.buffer, workerData.from, 0x100);
 const { E, M, S } = workerData;
 let plan = null;
 const decide = ({ kind, op, at, n, tid })=>{
@@ -120,6 +123,24 @@ parentPort.on('message', step=>{
 });
 `;
 
+/** The program's memory, in the run's as a process's is. */
+const RAM = placeWords(testRun, 0x100, 'ram');
+/** As the kernel's `placeTables` has them: the events', the mutexes' and the semaphores' words. */
+const pin = (/** @type {any} */ table)=>{
+    const count = (SEMAPHORES - EVENTS) / 4 + SLOTS * 2;
+    const placed = placeWords(testRun, 10 + count * 2, 'owned');
+    const tables = placed.at / 4;
+    const at = (RAM.at + EVENTS) / 4;
+    wordsAt(placed).fill(0).set([0, at, EVENTS, tables + 10, count, (SEMAPHORES - EVENTS) / 4,
+        tables + 10 + count]);
+    const reach = runWords(testRun);
+    table.pin({ from: EVENTS, at, places: tables + 10, count, tables,
+        kernel: schedKernelOf(testRun.memory), read: (/** @type {number} */ index)=>
+            reach(index)[index] >>> 0 });
+    /** How many words the list of the host's has. */
+    return { listed: ()=>wordsAt(placed)[7], give: ()=>testRun.give(placed.at) };
+};
+
 /** @param {number} seed */
 const random = seed=>()=>{
     seed = (seed + 0x6d2b79f5) | 0;
@@ -154,7 +175,7 @@ const before = (memory, threadById)=>{
  * One seeded program over the words `which` makes: every answer, wake and
  * word, in order.
  *
- * @param {number} seed @param {'before' | 'protocol'} which @param {Worker[]} guests
+ * @param {number} seed @param {'before' | 'protocol' | 'rust'} which @param {Worker[]} guests
  * @param {SharedArrayBuffer} buffer
  */
 async function run(seed, which, guests, buffer){
@@ -162,7 +183,7 @@ async function run(seed, which, guests, buffer){
     const pick = (/** @type {any[]} */ list)=>list[Math.floor(next() * list.length)];
     /** Most waits run out some time; the rest wait for ever. */
     const limit = ()=>(next() < 0.8 ? { deadline: 0 } : undefined);
-    const words = new Uint32Array(buffer);
+    const words = new Uint32Array(buffer, RAM.at, RAM.count);
     words.fill(0);
     const memory = {
         readU32: (/** @type {number} */ at)=>Atomics.load(words, at >>> 2),
@@ -210,6 +231,10 @@ async function run(seed, which, guests, buffer){
     };
     // Some made before there is room for their words, some after.
     make();
+    if (which === 'rust')
+    {
+        pin(table);
+    }
     table.attach(SyncKind.EVENT, EVENTS, SLOTS);
     table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
     table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);
@@ -349,16 +374,17 @@ async function run(seed, which, guests, buffer){
         trace.push(`${object.name}: ${JSON.stringify({ signalled: object.signalled,
             owner: object.owner?.name, recursion: object.recursion, abandoned: object.abandoned,
             count: object.count, waiters: object.waiters?.list().map((/** @type {any} */ one)=>one.name),
-            word: object.word, hostKeeps: object.hostKeeps })}`);
+            word: object.word, hostKeeps: object.stateAt > 0
+                ? /** @type {any} */ (table).keeps(object) : object.hostKeeps })}`);
     }
     return trace;
 }
 
 test('seeded programs of several guest threads answer alike, and leave every word alike, over the'
-    + ' words as they were and over one ownership protocol', async()=>{
-    const buffer = new SharedArrayBuffer(0x1000);
+    + ' words as they were, over one ownership protocol and with it in Rust', async()=>{
+    const buffer = /** @type {SharedArrayBuffer} */ (wordsAt(RAM).buffer);
     const guests = Array.from({ length: THREADS }, ()=>new Worker(GUEST, { eval: true,
-        workerData: { buffer, E: EVENT_WORD, M: MUTEX_WORD, S: SEMAPHORE_WORD } }));
+        workerData: { buffer, from: RAM.at, E: EVENT_WORD, M: MUTEX_WORD, S: SEMAPHORE_WORD } }));
     try
     {
         /** What the programs reached, that a gate which never came there would not prove. */
@@ -368,6 +394,7 @@ test('seeded programs of several guest threads answer alike, and leave every wor
             const was = await run(seed, 'before', guests, buffer);
             const now = await run(seed, 'protocol', guests, buffer);
             assert.deepEqual(now, was, `seed ${seed}`);
+            assert.deepEqual(await run(seed, 'rust', guests, buffer), was, `seed ${seed}, in Rust`);
             const text = now.join('\n');
             reached.crossings += (text.match(/guest cross host/g) ?? []).length;
             reached.lostRaces += (text.match(/guest lost host/g) ?? []).length;
@@ -386,3 +413,37 @@ test('seeded programs of several guest threads answer alike, and leave every wor
         await Promise.all(guests.map(one=>one.terminate()));
     }
 });
+
+test('an object closed while the host has its word leaves the list of them, however many come',
+    ()=>{
+        const words = new Uint32Array(wordsAt(RAM).buffer, RAM.at, RAM.count).fill(0);
+        const at = (/** @type {number} */ address)=>address >>> 2;
+        const table = createSyncWords({
+            readU32: address=>words[at(address)],
+            writeU32: (address, value)=>void (words[at(address)] = value),
+            compareExchangeU32: (address, was, value)=>
+                Atomics.compareExchange(words, at(address), was, value),
+        }, ()=>null);
+        const own = pin(table);
+        table.attach(SyncKind.EVENT, EVENTS, SLOTS);
+        table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);
+        const sync = createSyncObjects({ run: testRun, words: table,
+            scheduler: { block(){}, wake(){}, onTimeout(){} } });
+        for (let round = 0; round < 200; round++)
+        {
+            const made = /** @type {any[]} */ ([sync.createEvent({ handleOwned: true }),
+                sync.createSemaphore({ initial: 1, maximum: 2, handleOwned: true })]);
+            // Read, it is the host's; the call over, it is the guest's again.
+            assert.deepEqual([made[0].signalled, made[1].count, own.listed()], [false, 1, 2]);
+            table.settle();
+            assert.equal(own.listed(), 0);
+            void (made[0].signalled, made[1].count);
+            for (const object of made)
+            {
+                object[HANDLE_CHANGE](object, 1);
+                object[HANDLE_CHANGE](object, -1);
+            }
+            assert.equal(own.listed(), 0, `round ${round}: gone with its object`);
+        }
+        own.give();
+    });

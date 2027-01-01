@@ -21,6 +21,7 @@ import { SIZED_FORMATS, componentTypeOf,
 import { GL } from '../src/layers/graphics/opengl/constants.js';
 import { baseFormatOf } from '../src/layers/graphics/opengl/texture.js';
 import { UNSIZED_FORMATS, copyFormatOf } from '../src/layers/graphics/opengl/texture-copy.js';
+import { FORMATS, NAMED, storedAs, texelRows } from './opengl-live-formats.mjs';
 import { uncompressedTwin } from '../src/layers/graphics/opengl/texture-levels.js';
 import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
 import { stampOf } from '../src/layers/graphics/internal/command-table.js';
@@ -59,6 +60,14 @@ const table = 'const STORAGE_FORMATS: &[u32] = &' + JSON.stringify(storage) + ';
     + 'const QUERY_FORMATS: &[u16] = &' + JSON.stringify(queryFormats) + ';\n'
     + 'const COPY_FORMATS: &[[u16; 3]] = &' + JSON.stringify(copyFormats) + ';\n'
     + 'const SIZED_LEVELS: &[[u16; 10]] = &' + JSON.stringify(formats) + ';\n'
+    + 'const NAMED: &[u32] = &' + JSON.stringify(NAMED) + ';\n'
+    + 'const KEPT: &[u8] = &' + JSON.stringify(formats.map(([key])=>
+    storedAs(uncompressedTwin(sizedFormatOf(key))))) + ';\n'
+    + 'const TEXELS: &[[u8; 5]] = &' + JSON.stringify(texelRows(
+    [...SIZED_FORMATS.keys()].map(sizedFormatOf).filter(one=>one && !one.compressed))) + ';\n'
+    + [['BLOCK_ARRAYS', 'bc4-r-unorm'], ['CURVED', 'rgba8unorm-srgb'], ['HALVES', 'rgba16float'],
+        ['PACKED', 'rg11b10ufloat']].map(([name, gpu])=>
+        `const ${name}: u32 = ${FORMATS.indexOf(gpu)};\n`).join('')
     + 'const LEGACY_LEVELS: &[u32] = &' + JSON.stringify(legacy) + ';\n'
     + `const FAR: usize = ${FAR};\n`
     + Object.keys(GL_COMMANDS.COMMANDS).map(name=>
@@ -103,6 +112,7 @@ const objects = readFileSync(join(root, 'queries.rs'));
 const sampler = readFileSync(join(root, 'sampler.rs'));
 const texture = readFileSync(join(root, 'texture.rs'));
 const assembly = readFileSync(join(root, 'assembly.rs'));
+const texels = readFileSync(join(root, 'texels.rs'));
 /** The language of shaders, a folder of its own beside the renderer. */
 const LANGUAGE = 'shader-language';
 const beside = join(root, '..', LANGUAGE);
@@ -119,7 +129,8 @@ const digest =
         .update(clearBuffer).update(pixels).update(mapped).update(queries).update(raster)
         .update(polygon).update(framebuffer).update(sampler).update(sync).update(debug).update(
             objects)
-        .update(texture).update(assembly).update(immediate).update(encoder).update(server)
+        .update(texture).update(texels).update(assembly)
+        .update(immediate).update(encoder).update(server)
         .update(Buffer.concat(glsl.map(([, text])=>/** @type {Buffer} */ (text))))
         .update(shader).update(source).update(table).update(indexed)
         .update(readFileSync(import.meta.filename)).digest('hex');
@@ -171,6 +182,7 @@ try
         writeFileSync(join(dir, 'sampler.rs'), sampler);
         writeFileSync(join(dir, 'texture.rs'), texture);
         writeFileSync(join(dir, 'assembly.rs'), assembly);
+        writeFileSync(join(dir, 'texels.rs'), texels);
         for (const [file, contents] of glsl)
         {
             mkdirSync(dirname(join(dir, String(file))), { recursive: true });
