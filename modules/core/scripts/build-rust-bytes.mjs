@@ -34,8 +34,10 @@ export const PARTS = Object.freeze({
         target: 'layers/graphics/d3d10/tessellator-rust/tessellator.bytes.js', name: 'TESSELLATOR' },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
+    // Keep identical GL exports separate and switch tables out of shared memory.
     glContext: { source: 'layers/graphics/opengl/context-rust/lib.rs',
-        target: 'layers/graphics/opengl/context-rust/context.bytes.js', name: 'GL_CONTEXT' },
+        target: 'layers/graphics/opengl/context-rust/context.bytes.js', name: 'GL_CONTEXT',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     inflate: { source: 'system/inflate-rust/lib.rs', target: 'system/inflate.bytes.js',
         name: 'INFLATE' },
     layer3: { source: 'layers/audio/asi/layer3-rust/lib.rs',

@@ -180,12 +180,14 @@ struct Context {
     saved: [Server; LIMIT],
     saved_client: [Client; LIMIT],
     matrices: Matrices,
+    immediate: Immediate,
 }
 
 // Context numbers live for one owner. A place can be returned and used again
 // immediately. Only the directory and its links ever supply a place to a GL call.
 const BUCKETS: usize = 64;
-const DIRECTORY: u32 = 0x474c_4402;
+// The prefix of a context stays at layout 3. Only this directory owns the longer places.
+const DIRECTORY: u32 = 0x474c_4403;
 
 #[repr(C)]
 struct Directory {
@@ -281,6 +283,10 @@ unsafe fn find<'a>(root: u32, id: u32, remove: bool) -> Option<&'a mut Context> 
     let mut link = &mut dir.first[id as usize % BUCKETS];
     let mut newer = u32::MAX;
     while *link != 0 {
+        let at = u64::from(*link) * 4;
+        if overlaps(at, at + u64::from(contextBytes()), root, directoryBytes()) {
+            return None;
+        }
         let c = &mut *place::<Context>(*link)?;
         if c.layout != LAYOUT || c.root != root || c.id >= newer || c.id < id {
             return None;
@@ -316,10 +322,12 @@ pub unsafe extern "C" fn release(root: u32, id: u32) -> u32 {
 // layout and every index read back from memory before using a row or a shift.
 unsafe fn open<'a>(root: u32, id: u32) -> Option<&'a mut Context> {
     let c = find(root, id, false)?;
-    if c.server.active >= UNITS || c.client.active >= COORDS
+    if c.server.active >= UNITS || !c.client.valid()
         || c.depth > LIMIT as u32 || c.client_depth > LIMIT as u32
         || !matches!(c.server.matrix_mode, MODELVIEW..=TEXTURE_MODE)
         || !matches!(c.server.mask_count, 1 | 4)
+        || (c.primitive != 0 && c.core())
+        || !c.immediate.valid(c.primitive)
     {
         return None;
     }
@@ -334,7 +342,7 @@ pub unsafe extern "C" fn init(
     let Some(dir) = directory(root) else { return BAD_CONTEXT };
     let Some(ptr) = place::<Context>(head) else { return BAD_CONTEXT };
     let at = u64::from(head) * 4;
-    if overlaps(at, at + u64::from(contextBytes()), root, directoryBytes()) {
+    if !available(dir, root, None, at, contextBytes(), false) {
         return BAD_CONTEXT;
     }
     let Some(id) = dir.issued.checked_add(1) else { return BAD_CONTEXT };
@@ -362,6 +370,7 @@ pub unsafe extern "C" fn init(
     c.extensions = count;
     c.rgba_mode = 1;
     c.compiler = 1;
+    c.immediate.init();
     c.client.unpack_alignment = 4;
     c.client.pack_alignment = 4;
     let s = &mut c.server;
@@ -476,13 +485,19 @@ pub unsafe extern "C" fn glEnd(root: u32, id: u32) -> i32 {
     if c.core() || c.primitive == 0 {
         return c.fail(INVALID_OPERATION);
     }
-    c.primitive = 0;
-    0
+    c.end_immediate()
 }
 
 call!(glPushAttrib(c, mask: u32), true, {
     let Some(next) = c.depth.checked_add(1) else { return c.fail(OVERFLOW) };
     let Some(slot) = c.saved.get_mut(c.depth as usize) else { return c.fail(OVERFLOW) };
+    let Some(extra) = c.immediate.saved.get_mut(c.depth as usize) else { return BAD_CONTEXT };
+    if mask & CURRENT != 0 {
+        extra.attributes = c.immediate.live.attributes;
+    }
+    if mask & LIGHTING != 0 {
+        extra.provoking = c.immediate.live.provoking;
+    }
     *slot = c.server;
     slot.mask = mask;
     c.depth = next;
@@ -497,6 +512,16 @@ call!(glPopAttrib(c), true, {
     {
         return BAD_CONTEXT;
     }
+    let Some(extra) = c.immediate.saved.get(index as usize) else { return BAD_CONTEXT };
+    if slot.mask & LIGHTING != 0 {
+        if !matches!(extra.provoking, 0x8e4d | 0x8e4e) {
+            return BAD_CONTEXT;
+        }
+        c.immediate.live.provoking = extra.provoking;
+    }
+    if slot.mask & CURRENT != 0 {
+        c.immediate.live.attributes = extra.attributes;
+    }
     if slot.mask & COLOR != 0 {
         c.mask_owned = 0;
     }
@@ -510,6 +535,15 @@ call!(glPushClientAttrib(c, mask: u32), true, {
     let Some(slot) = c.saved_client.get_mut(c.client_depth as usize) else {
         return c.fail(OVERFLOW);
     };
+    if mask & ARRAYS != 0 {
+        if !c.immediate.arrays.valid() {
+            return BAD_CONTEXT;
+        }
+        let Some(extra) = c.immediate.saved_arrays.get_mut(c.client_depth as usize) else {
+            return BAD_CONTEXT;
+        };
+        *extra = c.immediate.arrays;
+    }
     *slot = c.client;
     slot.mask = mask;
     c.client_depth = next;
@@ -519,8 +553,17 @@ call!(glPushClientAttrib(c, mask: u32), true, {
 call!(glPopClientAttrib(c), true, {
     let Some(index) = c.client_depth.checked_sub(1) else { return c.fail(UNDERFLOW) };
     let Some(slot) = c.saved_client.get(index as usize) else { return BAD_CONTEXT };
-    if slot.active >= COORDS {
+    if !slot.valid() {
         return BAD_CONTEXT;
+    }
+    if slot.mask & ARRAYS != 0 {
+        let Some(extra) = c.immediate.saved_arrays.get(index as usize) else {
+            return BAD_CONTEXT;
+        };
+        if !extra.valid() {
+            return BAD_CONTEXT;
+        }
+        c.immediate.arrays = *extra;
     }
     c.client.restore(slot);
     c.client_depth = index;
@@ -738,23 +781,49 @@ fn address(lo: u32, hi: u32) -> u64 {
 // The mapping owner grants only contiguous guest data. Also reject any overlap
 // with this directory or one of its live contexts, even by a single byte.
 unsafe fn span(c: &Context, at: u64, bytes: u32) -> bool {
+    let Some(dir) = place::<Directory>(c.root) else { return false };
+    available(&*dir, c.root, Some(c), at, bytes, false)
+}
+
+// Only the writer growing or filling its own record can reuse its current grant.
+unsafe fn available(
+    dir: &Directory, root: u32, owner: Option<&Context>, at: u64, bytes: u32, reuse: bool,
+) -> bool {
     let Some(end) = at.checked_add(bytes as u64) else { return false };
-    if at == 0 || end > memory_bytes()
-        || overlaps(at, end, c.root, directoryBytes())
-    {
+    if at == 0 || end > memory_bytes() || overlaps(at, end, root, directoryBytes()) {
         return false;
     }
-    let Some(dir) = place::<Directory>(c.root) else { return false };
-    for &first in &(*dir).first {
+    for (bucket, &first) in dir.first.iter().enumerate() {
         let mut head = first;
         let mut newer = u32::MAX;
         while head != 0 {
             if overlaps(at, end, head, contextBytes()) {
                 return false;
             }
+            let start = u64::from(head) * 4;
+            if overlaps(start, start + u64::from(contextBytes()), root, directoryBytes()) {
+                return false;
+            }
+            let own = owner.filter(|c| head == word(c));
+            if let Some(c) = owner {
+                if own.is_none() && overlaps(start, start + u64::from(contextBytes()),
+                    word(c), contextBytes())
+                {
+                    return false;
+                }
+            }
             let Some(ptr) = place::<Context>(head) else { return false };
-            let other = if head == word(c) { c } else { &*ptr };
-            if other.layout != LAYOUT || other.root != c.root || other.id >= newer {
+            let other = match own { Some(c) => c, None => &*ptr };
+            if other.layout != LAYOUT || other.root != root || other.id >= newer
+                || other.id == 0 || other.id > dir.issued || other.id as usize % BUCKETS != bucket
+                || !other.immediate.valid(other.primitive)
+            {
+                return false;
+            }
+            let stream = &other.immediate;
+            if !(reuse && own.is_some()) && stream.room != 0
+                && at < stream.at + u64::from(stream.room) && end > stream.at
+            {
                 return false;
             }
             newer = other.id;
@@ -767,6 +836,9 @@ unsafe fn span(c: &Context, at: u64, bytes: u32) -> bool {
 unsafe fn input(c: &Context, at: u64, room: u32, bytes: u32) -> i32 {
     if room > i32::MAX as u32 || !span(c, at, bytes) {
         BAD_OUTPUT
+    } else if room < bytes && bytes < 4 {
+        // Status values -1 through -3 are reserved. No fixed form reads 9..11 bytes.
+        -(bytes as i32) - 8
     } else if room < bytes {
         -(bytes as i32)
     } else {
@@ -856,6 +928,13 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
     }
     let s = &c.server;
     let a = &c.client;
+    let current = &c.immediate.live.attributes;
+    let pointers = &c.immediate.arrays.slots;
+    if matches!(q, 0x807a..=0x808c | 0x8454..=0x8455 | 0x845a..=0x845c)
+        && !c.immediate.arrays.valid()
+    {
+        return BAD_CONTEXT;
+    }
     match q {
         0x821b if c.major >= 3 => scalar!(c.major),
         0x821c if c.major >= 3 => scalar!(c.minor),
@@ -960,12 +1039,15 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x806c => scalar!(a.pack_height),
 
         // Initial values of the remaining state and the implementation limits.
-        0x0b00 => values!(4, true, 1, 1, 1, 1), // CURRENT_COLOR
-        0x0b01 => scalar!(1), // CURRENT_INDEX
-        0x0b02 => values!(3, true, 0, 0, 1, 0), // CURRENT_NORMAL
-        0x0b03 => values!(4, false, 0, 0, 0, 1), // CURRENT_TEXTURE_COORDS
-        0x8459 => values!(4, true, 0, 0, 0, 1), // CURRENT_SECONDARY_COLOR
-        0x8453 => scalar!(0), // CURRENT_FOG_COORDINATE
+        0x0b00 => four!(current.color, true),
+        0x0b01 => scalar!(current.index),
+        0x0b02 => values!(3, true, current.normal[0], current.normal[1], current.normal[2], 0),
+        0x0b03 => {
+            let Some(v) = current.coords.get(s.active as usize) else { return BAD_CONTEXT };
+            four!(v, false)
+        }
+        0x8459 => four!(current.secondary, true),
+        0x8453 => scalar!(current.fog),
         0x0b07 => values!(4, false, 0, 0, 0, 1), // CURRENT_RASTER_POSITION
         0x0b04 => values!(4, true, 1, 1, 1, 1), // CURRENT_RASTER_COLOR
         0x0b05 => scalar!(1), // CURRENT_RASTER_INDEX
@@ -987,7 +1069,7 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x8801 => scalar!(7680), // STENCIL_BACK_FAIL
         0x8802 => scalar!(7680), // STENCIL_BACK_PASS_DEPTH_FAIL
         0x8803 => scalar!(7680), // STENCIL_BACK_PASS_DEPTH_PASS
-        0x8e4f => scalar!(36430), // PROVOKING_VERTEX
+        0x8e4f => scalar!(c.immediate.live.provoking),
         0x8e4c => scalar!(0), // QUADS_FOLLOW_PROVOKING_VERTEX_CONVENTION
         0x0c40 => scalar!(7168), // RENDER_MODE
         0x0c50 => scalar!(4352), // PERSPECTIVE_CORRECTION_HINT
@@ -1011,25 +1093,28 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x8c1c => scalar!(0), // TEXTURE_BINDING_1D_ARRAY
         0x8c1d => scalar!(0), // TEXTURE_BINDING_2D_ARRAY
         0x900a => scalar!(0), // TEXTURE_BINDING_CUBE_MAP_ARRAY
-        0x807a => scalar!(4), // VERTEX_ARRAY_SIZE
-        0x807b => scalar!(5126), // VERTEX_ARRAY_TYPE
-        0x807c => scalar!(0), // VERTEX_ARRAY_STRIDE
-        0x807e => scalar!(5126), // NORMAL_ARRAY_TYPE
-        0x807f => scalar!(0), // NORMAL_ARRAY_STRIDE
-        0x8081 => scalar!(4), // COLOR_ARRAY_SIZE
-        0x8082 => scalar!(5126), // COLOR_ARRAY_TYPE
-        0x8083 => scalar!(0), // COLOR_ARRAY_STRIDE
-        0x8085 => scalar!(5126), // INDEX_ARRAY_TYPE
-        0x8086 => scalar!(0), // INDEX_ARRAY_STRIDE
-        0x8088 => scalar!(4), // TEXTURE_COORD_ARRAY_SIZE
-        0x8089 => scalar!(5126), // TEXTURE_COORD_ARRAY_TYPE
-        0x808a => scalar!(0), // TEXTURE_COORD_ARRAY_STRIDE
-        0x808c => scalar!(0), // EDGE_FLAG_ARRAY_STRIDE
-        0x845a => scalar!(3), // SECONDARY_COLOR_ARRAY_SIZE
-        0x845b => scalar!(5126), // SECONDARY_COLOR_ARRAY_TYPE
-        0x845c => scalar!(0), // SECONDARY_COLOR_ARRAY_STRIDE
-        0x8454 => scalar!(5126), // FOG_COORDINATE_ARRAY_TYPE
-        0x8455 => scalar!(0), // FOG_COORDINATE_ARRAY_STRIDE
+        0x807a => scalar!(pointers[0].size),
+        0x807b => scalar!(pointers[0].kind),
+        0x807c => scalar!(pointers[0].stride),
+        0x807e => scalar!(pointers[1].kind),
+        0x807f => scalar!(pointers[1].stride),
+        0x8081 => scalar!(pointers[2].size),
+        0x8082 => scalar!(pointers[2].kind),
+        0x8083 => scalar!(pointers[2].stride),
+        0x8085 => scalar!(pointers[3].kind),
+        0x8086 => scalar!(pointers[3].stride),
+        0x8088..=0x808a => {
+            let Some(p) = pointers.get((TEX_COORD + a.active) as usize) else {
+                return BAD_CONTEXT;
+            };
+            scalar!(if q == 0x8088 { p.size } else if q == 0x8089 { p.kind } else { p.stride })
+        }
+        0x808c => scalar!(pointers[5].stride),
+        0x845a => scalar!(pointers[6].size),
+        0x845b => scalar!(pointers[6].kind),
+        0x845c => scalar!(pointers[6].stride),
+        0x8454 => scalar!(pointers[7].kind),
+        0x8455 => scalar!(pointers[7].stride),
         0x8894 => scalar!(0), // ARRAY_BUFFER_BINDING
         0x8895 => scalar!(0), // ELEMENT_ARRAY_BUFFER_BINDING
         0x8896 => scalar!(0), // VERTEX_ARRAY_BUFFER_BINDING
@@ -2184,4 +2269,1209 @@ call!(glGetClipPlane(c, plane: u32, lo: u32, hi: u32, room: u32), true, {
         return c.fail(INVALID_ENUM);
     };
     output(c, DOUBLE, address(lo, hi), room, 4, false, v[0], v[1], v[2], v[3])
+});
+
+// The canonical draw consumes only the conventional attributes and the first eight
+// coordinates. Keep the others at query precision, including the generic values.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Attributes {
+    color: Vector,
+    secondary: Vector,
+    normal: [f64; 3],
+    fog: f64,
+    index: f64,
+    coords: [Vector; UNITS as usize],
+    generic: [Vector; 16],
+}
+
+#[repr(C)]
+struct ImmediateState {
+    attributes: Attributes,
+    provoking: u32,
+}
+
+#[repr(C)]
+struct Immediate {
+    at: u64,
+    room: u32,
+    count: u32,
+    live: ImmediateState,
+    saved: [ImmediateState; LIMIT],
+    arrays: Pointers,
+    saved_arrays: [Pointers; LIMIT],
+}
+
+const RECORD: u32 = 0x474c_4901;
+const HEADER: u32 = 8 * 4;
+const STRIDE: u32 = (16 + 4 * COORDS) * 4;
+const MAX_VERTICES: u32 = (i32::MAX as u32 - HEADER) / STRIDE;
+
+#[no_mangle]
+pub extern "C" fn immediateLayout() -> u32 {
+    RECORD
+}
+
+#[no_mangle]
+pub extern "C" fn immediateHeader() -> u32 {
+    HEADER
+}
+
+#[no_mangle]
+pub extern "C" fn immediateStride() -> u32 {
+    STRIDE
+}
+
+// expandMode leaves lists alone, even an incomplete last line or triangle.
+fn indices(mode: u32, n: u32) -> u32 {
+    match mode {
+        2 if n >= 2 => n * 2,
+        3 => n.saturating_sub(1) * 2,
+        5 | 6 | 9 => n.saturating_sub(2) * 3,
+        7 => (n / 4) * 6,
+        8 => (n / 2).saturating_sub(1) * 6,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn immediateBytes(mode: u32, count: u32) -> i32 {
+    if mode > 9 || count > MAX_VERTICES {
+        return BAD_OUTPUT;
+    }
+    if count == 0 {
+        return 0;
+    }
+    let bytes = HEADER + count * STRIDE + indices(mode, count) * 4;
+    if bytes > i32::MAX as u32 { BAD_OUTPUT } else { bytes as i32 }
+}
+
+// ArrayElement may set only currents. A producer deciding how much to publish
+// asks before End instead of maintaining a second vertex count.
+#[no_mangle]
+pub unsafe extern "C" fn pendingImmediateBytes(root: u32, id: u32) -> i32 {
+    let Some(c) = open(root, id) else { return BAD_CONTEXT };
+    if c.primitive == 0 { 0 } else { immediateBytes(c.primitive - 1, c.immediate.count) }
+}
+
+impl Immediate {
+    fn init(&mut self) {
+        let v = &mut self.live.attributes;
+        v.color = [1.0; 4];
+        v.secondary[3] = 1.0;
+        v.normal[2] = 1.0;
+        v.index = 1.0;
+        for t in &mut v.coords {
+            t[3] = 1.0;
+        }
+        for g in &mut v.generic {
+            g[3] = 1.0;
+        }
+        self.live.provoking = 0x8e4e;
+        self.arrays.init();
+    }
+
+    fn valid(&self, primitive: u32) -> bool {
+        primitive <= 10 && matches!(self.live.provoking, 0x8e4d | 0x8e4e)
+            && self.room <= i32::MAX as u32
+            && ((self.at == 0 && self.room == 0) || (self.at != 0 && self.room >= HEADER
+                && self.at.checked_add(self.room as u64).is_some_and(|end| end <= memory_bytes())))
+            && (self.count == 0 || (primitive != 0 && self.count <= MAX_VERTICES
+                && HEADER + self.count * STRIDE <= self.room
+                && immediateBytes(primitive - 1, self.count) > 0))
+    }
+
+    fn clear(&mut self) {
+        self.count = 0;
+        self.at = 0;
+        self.room = 0;
+    }
+
+    // The full grant and the new count have been checked. No temporary vertex.
+    unsafe fn emit(&mut self, x: f64, y: f64, z: f64, w: f64) {
+        let ptr = (self.at + u64::from(HEADER + self.count * STRIDE)) as *mut f32;
+        let v = &self.live.attributes;
+        write_unaligned(ptr, x as f32);
+        write_unaligned(ptr.add(1), y as f32);
+        write_unaligned(ptr.add(2), z as f32);
+        write_unaligned(ptr.add(3), w as f32);
+        for (i, &lane) in v.color.iter().enumerate() {
+            write_unaligned(ptr.add(4 + i), lane as f32);
+        }
+        for (i, &lane) in v.secondary.iter().enumerate() {
+            write_unaligned(ptr.add(8 + i), lane as f32);
+        }
+        for (i, &lane) in v.normal.iter().enumerate() {
+            write_unaligned(ptr.add(12 + i), lane as f32);
+        }
+        write_unaligned(ptr.add(15), v.fog as f32);
+        for (unit, t) in v.coords.iter().take(COORDS as usize).enumerate() {
+            for (i, &lane) in t.iter().enumerate() {
+                write_unaligned(ptr.add(16 + 4 * unit + i), lane as f32);
+            }
+        }
+        self.count += 1;
+    }
+
+    // The header is written only on completion. Hand the place on after the call returns.
+    unsafe fn finish(&mut self, mode: u32, bytes: u32) {
+        let n = self.count;
+        let order = HEADER + n * STRIDE;
+        let mut out = (self.at + u64::from(order)) as *mut u32;
+        macro_rules! put {
+            ($($lane:expr),+) => {{
+                $(write_unaligned(out, $lane);
+                out = out.wrapping_add(1);)+
+            }};
+        }
+        if mode == 2 || mode == 3 {
+            for i in 1..n {
+                put!(i - 1, i);
+            }
+            if mode == 2 && n >= 2 {
+                put!(n - 1, 0);
+            }
+        } else if mode == 5 {
+            for i in 2..n {
+                let odd = i & 1;
+                put!(i - 2 + odd, i - 1 - odd, i);
+            }
+        } else if mode == 6 || mode == 9 {
+            for i in 2..n {
+                put!(0, i - 1, i);
+            }
+        } else if mode == 7 || mode == 8 {
+            let mut i = 0;
+            while i + 3 < n {
+                let third = i + 2 + (mode - 7);
+                let fourth = i + 3 - (mode - 7);
+                put!(i, i + 1, third, i, third, fourth);
+                i += if mode == 7 { 4 } else { 2 };
+            }
+        }
+        let count = (out as usize).wrapping_sub((self.at + u64::from(order)) as usize) / 4;
+        let topology = if mode == 0 { 0 } else if mode <= 3 { 1 } else { 4 };
+        let header = self.at as *mut u32;
+        write_unaligned(header.add(1), bytes);
+        write_unaligned(header.add(2), mode);
+        write_unaligned(header.add(3), topology);
+        write_unaligned(header.add(4), n);
+        write_unaligned(header.add(5), STRIDE);
+        write_unaligned(header.add(6), order);
+        write_unaligned(header.add(7), count as u32);
+        write_unaligned(header, RECORD);
+        self.clear();
+    }
+}
+
+impl Context {
+    unsafe fn record_span(&self, at: u64, room: u32) -> bool {
+        let Some(dir) = place::<Directory>(self.root) else { return false };
+        available(&*dir, self.root, Some(self), at, room, true)
+    }
+
+    unsafe fn require_record(&self, bytes: i32) -> i32 {
+        let stream = &self.immediate;
+        if bytes < 0 {
+            return bytes;
+        }
+        if stream.room != 0 && !self.record_span(stream.at, stream.room) {
+            return BAD_CONTEXT;
+        }
+        if stream.room < bytes as u32 { -bytes } else { 0 }
+    }
+
+    unsafe fn next_vertex(&self) -> i32 {
+        let count = self.immediate.count + 1;
+        if immediateBytes(self.primitive - 1, count) < 0 {
+            return BAD_OUTPUT;
+        }
+        self.require_record((HEADER + count * STRIDE) as i32)
+    }
+
+    unsafe fn end_immediate(&mut self) -> i32 {
+        let mode = self.primitive - 1;
+        let bytes = immediateBytes(mode, self.immediate.count);
+        let status = self.require_record(bytes);
+        if status != 0 {
+            return status;
+        }
+        if bytes == 0 {
+            self.immediate.clear();
+        } else {
+            self.immediate.finish(mode, bytes as u32);
+        }
+        self.primitive = 0;
+        0
+    }
+}
+
+// One caller-owned record per primitive. A replacement is either the same start
+// or a disjoint place. Move only the already assembled vertices on a retry.
+#[no_mangle]
+pub unsafe extern "C" fn reserveImmediate(
+    root: u32, id: u32, lo: u32, hi: u32, room: u32,
+) -> i32 {
+    let Some(c) = open(root, id) else { return BAD_CONTEXT };
+    let at = address(lo, hi);
+    let stream = &c.immediate;
+    if room > i32::MAX as u32 || !c.record_span(at, room.max(HEADER)) {
+        return BAD_OUTPUT;
+    }
+    if stream.room != 0 {
+        if !c.record_span(stream.at, stream.room) {
+            return BAD_CONTEXT;
+        }
+        if at != stream.at && at < stream.at + u64::from(stream.room)
+            && at + u64::from(room) > stream.at
+        {
+            return BAD_OUTPUT;
+        }
+    }
+    let bytes = stream.count * STRIDE;
+    if room < HEADER + bytes {
+        return -((HEADER + bytes) as i32);
+    }
+    if bytes != 0 && at != stream.at {
+        core::ptr::copy_nonoverlapping(
+            (stream.at + u64::from(HEADER)) as *const u8,
+            (at + u64::from(HEADER)) as *mut u8,
+            bytes as usize,
+        );
+    }
+    c.immediate.at = at;
+    c.immediate.room = room;
+    0
+}
+
+call!(glProvokingVertex(c, value: u32), false, {
+    if !matches!(value, 0x8e4d | 0x8e4e) {
+        return c.fail(INVALID_ENUM);
+    }
+    c.immediate.live.provoking = value;
+    0
+});
+
+// GL types used by the typed calls and the conventional client arrays.
+const I8: u32 = 0x1400;
+const U8: u32 = 0x1401;
+const I16: u32 = 0x1402;
+const U16: u32 = 0x1403;
+const I32: u32 = 0x1404;
+const U32: u32 = 0x1405;
+const F32: u32 = 0x1406;
+const F64: u32 = 0x140a;
+const HALF: u32 = 0x140b;
+const PACKED_I: u32 = 0x8d9f;
+const PACKED_U: u32 = 0x8368;
+
+const POSITION: u32 = 0;
+const NORMAL: u32 = 1;
+const PRIMARY: u32 = 2;
+const INDEX: u32 = 3;
+const EDGE: u32 = 5;
+const SECONDARY: u32 = 6;
+const FOG_COORD: u32 = 7;
+const TEX_COORD: u32 = 8;
+const GENERIC: u32 = 16;
+const NORMALIZED_GENERIC: u32 = 17;
+const RECT: u32 = 18;
+
+fn normalizes(target: u32) -> bool {
+    matches!(target, NORMAL | PRIMARY | SECONDARY | NORMALIZED_GENERIC)
+}
+
+fn component_width(kind: u32) -> u32 {
+    if kind == F64 { 8 }
+    else if kind == HALF { 2 }
+    else if kind >= I32 { 4 }
+    else { 1 << ((kind - I8) >> 1) }
+}
+
+fn convert(kind: u32, v: f64, norm: bool) -> f64 {
+    if !norm || kind >= F32 {
+        return v;
+    }
+    let top = (1u64 << (component_width(kind) * 8)) - 1;
+    (if kind & 1 == 0 { 2.0 * v + 1.0 } else { v }) / top as f64
+}
+
+fn half(bits: u16) -> f64 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = (bits >> 10) & 31;
+    let mantissa = bits & 1023;
+    if exponent == 31 {
+        return if mantissa == 0 { sign * f64::INFINITY } else { f64::NAN };
+    }
+    let scale = f64::from_bits((998 + u64::from(exponent.max(1))) << 52);
+    sign * f64::from(if exponent == 0 { mantissa } else { 1024 + mantissa }) * scale
+}
+
+fn unpack(word: u32, kind: u32, lane: u32, norm: bool) -> f64 {
+    let bits = if lane == 3 { 2 } else { 10 };
+    let mask = (1u32 << bits) - 1;
+    let raw = (word >> (10 * lane)) & mask;
+    if kind == PACKED_I {
+        let v = (((raw << (32 - bits)) as i32) >> (32 - bits)) as f64;
+        if norm { (2.0 * v + 1.0) / mask as f64 } else { v }
+    } else if norm {
+        raw as f64 / mask as f64
+    } else {
+        raw as f64
+    }
+}
+
+unsafe fn component(at: u64, kind: u32, norm: bool) -> f64 {
+    let value = match kind {
+        I8 => *(at as *const i8) as f64,
+        U8 => *(at as *const u8) as f64,
+        I16 => read_unaligned(at as *const i16) as f64,
+        U16 => read_unaligned(at as *const u16) as f64,
+        I32 => read_unaligned(at as *const i32) as f64,
+        U32 => read_unaligned(at as *const u32) as f64,
+        F32 => return read_unaligned(at as *const f32) as f64,
+        HALF => return half(read_unaligned(at as *const u16)),
+        _ => return read_unaligned(at as *const f64),
+    };
+    convert(kind, value, norm)
+}
+
+impl Attributes {
+    // Both ArrayElement and the direct calls use the same conventional slots.
+    fn set(&mut self, slot: u32, x: f64, y: f64, z: f64, w: f64) {
+        match slot {
+            PRIMARY => self.color = [x, y, z, w],
+            SECONDARY => self.secondary = [x, y, z, 1.0],
+            NORMAL => self.normal = [x, y, z],
+            INDEX => self.index = x,
+            FOG_COORD => self.fog = x,
+            // context.js accepts the flag but has no edge query or canonical lane.
+            EDGE => {}
+            _ => {
+                if let Some(t) = self.coords.get_mut(slot.wrapping_sub(TEX_COORD) as usize) {
+                    *t = [x, y, z, w];
+                }
+            }
+        }
+    }
+}
+
+impl Context {
+    #[inline(never)]
+    unsafe fn attribute(
+        &mut self, target: u32, key: u32, x: f64, y: f64, z: f64, w: f64,
+    ) -> i32 {
+        if self.core() && !matches!(target, GENERIC | NORMALIZED_GENERIC) {
+            return self.fail(INVALID_OPERATION);
+        }
+        let v = &mut self.immediate.live.attributes;
+        match target {
+            POSITION => {
+                if self.primitive == 0 {
+                    return 0;
+                }
+                let status = self.next_vertex();
+                if status != 0 {
+                    return status;
+                }
+                self.immediate.emit(x, y, z, w);
+            }
+            PRIMARY | SECONDARY | NORMAL | INDEX | FOG_COORD | EDGE => v.set(target, x, y, z, w),
+            TEX_COORD => {
+                let unit = key.wrapping_sub(TEXTURE0);
+                if unit >= UNITS {
+                    return self.fail(INVALID_ENUM);
+                }
+                v.set(TEX_COORD + unit, x, y, z, w);
+            }
+            GENERIC | NORMALIZED_GENERIC => {
+                let Some(g) = v.generic.get_mut(key as usize) else {
+                    return self.fail(INVALID_VALUE);
+                };
+                *g = [x, y, z, w];
+            }
+            RECT => {
+                if self.primitive != 0 {
+                    return self.fail(INVALID_OPERATION);
+                }
+                let bytes = immediateBytes(9, 4);
+                let status = self.require_record(bytes);
+                if status != 0 {
+                    return status;
+                }
+                self.immediate.emit(x, y, 0.0, 1.0);
+                self.immediate.emit(z, y, 0.0, 1.0);
+                self.immediate.emit(z, w, 0.0, 1.0);
+                self.immediate.emit(x, w, 0.0, 1.0);
+                self.immediate.finish(9, bytes as u32);
+            }
+            _ => return UNSUPPORTED,
+        }
+        0
+    }
+
+    unsafe fn vector(
+        &mut self, target: u32, key: u32, kind: u32, n: u32, at: u64, room: u32,
+    ) -> i32 {
+        let width = component_width(kind);
+        let status = input(self, at, room, width * n);
+        if status != 0 {
+            return status;
+        }
+        let norm = normalizes(target);
+        let step = u64::from(width);
+        let x = component(at, kind, norm);
+        let y = if n >= 2 { component(at + step, kind, norm) } else { 0.0 };
+        let z = if n >= 3 { component(at + 2 * step, kind, norm) } else { 0.0 };
+        let w = if n >= 4 { component(at + 3 * step, kind, norm) } else { 1.0 };
+        self.attribute(target, key, x, y, z, w)
+    }
+}
+
+// Short integer arguments enter as full words. Narrow them before normalisation,
+// including a signed byte whose caller did not sign extend it.
+macro_rules! vector_entry {
+    ($name:ident, $target:expr, $kind:expr, $n:expr, $key:expr $(, $index:ident)?) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            root: u32, id: u32, $($index: u32,)? lo: u32, hi: u32, room: u32,
+        ) -> i32 {
+            let Some(c) = open(root, id) else { return BAD_CONTEXT };
+            c.vector($target, $key, $kind, $n, address(lo, hi), room)
+        }
+    };
+}
+
+macro_rules! forms {
+    ($scalar:ident, $vector:ident, $target:expr, $kind:expr, $abi:ty, $ty:ty,
+        $n:expr, ($($v:ident),+ $(; $($default:expr),+)?), $key:expr $(, $index:ident)?) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $scalar(
+            root: u32, id: u32, $($index: u32,)? $($v: $abi),+
+        ) -> i32 {
+            let Some(c) = open(root, id) else { return BAD_CONTEXT };
+            let norm = normalizes($target);
+            c.attribute($target, $key, $(convert($kind, $v as $ty as f64, norm)),+
+                $(, $($default),+)?)
+        }
+        vector_entry!($vector, $target, $kind, $n, $key $(, $index)?);
+    };
+}
+
+forms!(glVertex2d, glVertex2dv, POSITION,
+    F64, f64, f64, 2, (x, y; 0.0, 1.0), 0);
+forms!(glVertex2f, glVertex2fv, POSITION,
+    F32, f32, f32, 2, (x, y; 0.0, 1.0), 0);
+forms!(glVertex2i, glVertex2iv, POSITION,
+    I32, i32, i32, 2, (x, y; 0.0, 1.0), 0);
+forms!(glVertex2s, glVertex2sv, POSITION,
+    I16, i32, i16, 2, (x, y; 0.0, 1.0), 0);
+forms!(glVertex3d, glVertex3dv, POSITION,
+    F64, f64, f64, 3, (x, y, z; 1.0), 0);
+forms!(glVertex3f, glVertex3fv, POSITION,
+    F32, f32, f32, 3, (x, y, z; 1.0), 0);
+forms!(glVertex3i, glVertex3iv, POSITION,
+    I32, i32, i32, 3, (x, y, z; 1.0), 0);
+forms!(glVertex3s, glVertex3sv, POSITION,
+    I16, i32, i16, 3, (x, y, z; 1.0), 0);
+forms!(glVertex4d, glVertex4dv, POSITION,
+    F64, f64, f64, 4, (x, y, z, w), 0);
+forms!(glVertex4f, glVertex4fv, POSITION,
+    F32, f32, f32, 4, (x, y, z, w), 0);
+forms!(glVertex4i, glVertex4iv, POSITION,
+    I32, i32, i32, 4, (x, y, z, w), 0);
+forms!(glVertex4s, glVertex4sv, POSITION,
+    I16, i32, i16, 4, (x, y, z, w), 0);
+
+forms!(glColor3b, glColor3bv, PRIMARY,
+    I8, i32, i8, 3, (x, y, z; 1.0), 0);
+forms!(glColor3d, glColor3dv, PRIMARY,
+    F64, f64, f64, 3, (x, y, z; 1.0), 0);
+forms!(glColor3f, glColor3fv, PRIMARY,
+    F32, f32, f32, 3, (x, y, z; 1.0), 0);
+forms!(glColor3i, glColor3iv, PRIMARY,
+    I32, i32, i32, 3, (x, y, z; 1.0), 0);
+forms!(glColor3s, glColor3sv, PRIMARY,
+    I16, i32, i16, 3, (x, y, z; 1.0), 0);
+forms!(glColor3ub, glColor3ubv, PRIMARY,
+    U8, i32, u8, 3, (x, y, z; 1.0), 0);
+forms!(glColor3us, glColor3usv, PRIMARY,
+    U16, i32, u16, 3, (x, y, z; 1.0), 0);
+forms!(glColor3ui, glColor3uiv, PRIMARY,
+    U32, u32, u32, 3, (x, y, z; 1.0), 0);
+forms!(glColor4b, glColor4bv, PRIMARY,
+    I8, i32, i8, 4, (x, y, z, w), 0);
+forms!(glColor4d, glColor4dv, PRIMARY,
+    F64, f64, f64, 4, (x, y, z, w), 0);
+forms!(glColor4f, glColor4fv, PRIMARY,
+    F32, f32, f32, 4, (x, y, z, w), 0);
+forms!(glColor4i, glColor4iv, PRIMARY,
+    I32, i32, i32, 4, (x, y, z, w), 0);
+forms!(glColor4s, glColor4sv, PRIMARY,
+    I16, i32, i16, 4, (x, y, z, w), 0);
+forms!(glColor4ub, glColor4ubv, PRIMARY,
+    U8, i32, u8, 4, (x, y, z, w), 0);
+forms!(glColor4us, glColor4usv, PRIMARY,
+    U16, i32, u16, 4, (x, y, z, w), 0);
+forms!(glColor4ui, glColor4uiv, PRIMARY,
+    U32, u32, u32, 4, (x, y, z, w), 0);
+
+forms!(glNormal3b, glNormal3bv, NORMAL,
+    I8, i32, i8, 3, (x, y, z; 1.0), 0);
+forms!(glNormal3d, glNormal3dv, NORMAL,
+    F64, f64, f64, 3, (x, y, z; 1.0), 0);
+forms!(glNormal3f, glNormal3fv, NORMAL,
+    F32, f32, f32, 3, (x, y, z; 1.0), 0);
+forms!(glNormal3i, glNormal3iv, NORMAL,
+    I32, i32, i32, 3, (x, y, z; 1.0), 0);
+forms!(glNormal3s, glNormal3sv, NORMAL,
+    I16, i32, i16, 3, (x, y, z; 1.0), 0);
+
+forms!(glTexCoord1d, glTexCoord1dv, TEX_COORD,
+    F64, f64, f64, 1, (x; 0.0, 0.0, 1.0), TEXTURE0);
+forms!(glTexCoord1f, glTexCoord1fv, TEX_COORD,
+    F32, f32, f32, 1, (x; 0.0, 0.0, 1.0), TEXTURE0);
+forms!(glTexCoord1i, glTexCoord1iv, TEX_COORD,
+    I32, i32, i32, 1, (x; 0.0, 0.0, 1.0), TEXTURE0);
+forms!(glTexCoord1s, glTexCoord1sv, TEX_COORD,
+    I16, i32, i16, 1, (x; 0.0, 0.0, 1.0), TEXTURE0);
+forms!(glTexCoord2d, glTexCoord2dv, TEX_COORD,
+    F64, f64, f64, 2, (x, y; 0.0, 1.0), TEXTURE0);
+forms!(glTexCoord2f, glTexCoord2fv, TEX_COORD,
+    F32, f32, f32, 2, (x, y; 0.0, 1.0), TEXTURE0);
+forms!(glTexCoord2i, glTexCoord2iv, TEX_COORD,
+    I32, i32, i32, 2, (x, y; 0.0, 1.0), TEXTURE0);
+forms!(glTexCoord2s, glTexCoord2sv, TEX_COORD,
+    I16, i32, i16, 2, (x, y; 0.0, 1.0), TEXTURE0);
+forms!(glTexCoord3d, glTexCoord3dv, TEX_COORD,
+    F64, f64, f64, 3, (x, y, z; 1.0), TEXTURE0);
+forms!(glTexCoord3f, glTexCoord3fv, TEX_COORD,
+    F32, f32, f32, 3, (x, y, z; 1.0), TEXTURE0);
+forms!(glTexCoord3i, glTexCoord3iv, TEX_COORD,
+    I32, i32, i32, 3, (x, y, z; 1.0), TEXTURE0);
+forms!(glTexCoord3s, glTexCoord3sv, TEX_COORD,
+    I16, i32, i16, 3, (x, y, z; 1.0), TEXTURE0);
+forms!(glTexCoord4d, glTexCoord4dv, TEX_COORD,
+    F64, f64, f64, 4, (x, y, z, w), TEXTURE0);
+forms!(glTexCoord4f, glTexCoord4fv, TEX_COORD,
+    F32, f32, f32, 4, (x, y, z, w), TEXTURE0);
+forms!(glTexCoord4i, glTexCoord4iv, TEX_COORD,
+    I32, i32, i32, 4, (x, y, z, w), TEXTURE0);
+forms!(glTexCoord4s, glTexCoord4sv, TEX_COORD,
+    I16, i32, i16, 4, (x, y, z, w), TEXTURE0);
+
+forms!(glMultiTexCoord1dARB, glMultiTexCoord1dvARB, TEX_COORD,
+    F64, f64, f64, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glMultiTexCoord1fARB, glMultiTexCoord1fvARB, TEX_COORD,
+    F32, f32, f32, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glMultiTexCoord1iARB, glMultiTexCoord1ivARB, TEX_COORD,
+    I32, i32, i32, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glMultiTexCoord1sARB, glMultiTexCoord1svARB, TEX_COORD,
+    I16, i32, i16, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glMultiTexCoord2dARB, glMultiTexCoord2dvARB, TEX_COORD,
+    F64, f64, f64, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glMultiTexCoord2fARB, glMultiTexCoord2fvARB, TEX_COORD,
+    F32, f32, f32, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glMultiTexCoord2iARB, glMultiTexCoord2ivARB, TEX_COORD,
+    I32, i32, i32, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glMultiTexCoord2sARB, glMultiTexCoord2svARB, TEX_COORD,
+    I16, i32, i16, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glMultiTexCoord3dARB, glMultiTexCoord3dvARB, TEX_COORD,
+    F64, f64, f64, 3, (x, y, z; 1.0), key, key);
+forms!(glMultiTexCoord3fARB, glMultiTexCoord3fvARB, TEX_COORD,
+    F32, f32, f32, 3, (x, y, z; 1.0), key, key);
+forms!(glMultiTexCoord3iARB, glMultiTexCoord3ivARB, TEX_COORD,
+    I32, i32, i32, 3, (x, y, z; 1.0), key, key);
+forms!(glMultiTexCoord3sARB, glMultiTexCoord3svARB, TEX_COORD,
+    I16, i32, i16, 3, (x, y, z; 1.0), key, key);
+forms!(glMultiTexCoord4dARB, glMultiTexCoord4dvARB, TEX_COORD,
+    F64, f64, f64, 4, (x, y, z, w), key, key);
+forms!(glMultiTexCoord4fARB, glMultiTexCoord4fvARB, TEX_COORD,
+    F32, f32, f32, 4, (x, y, z, w), key, key);
+forms!(glMultiTexCoord4iARB, glMultiTexCoord4ivARB, TEX_COORD,
+    I32, i32, i32, 4, (x, y, z, w), key, key);
+forms!(glMultiTexCoord4sARB, glMultiTexCoord4svARB, TEX_COORD,
+    I16, i32, i16, 4, (x, y, z, w), key, key);
+
+forms!(glSecondaryColor3bEXT, glSecondaryColor3bvEXT, SECONDARY,
+    I8, i32, i8, 3, (x, y, z; 1.0), 0);
+forms!(glSecondaryColor3dEXT, glSecondaryColor3dvEXT, SECONDARY,
+    F64, f64, f64, 3, (x, y, z; 1.0), 0);
+forms!(glSecondaryColor3fEXT, glSecondaryColor3fvEXT, SECONDARY,
+    F32, f32, f32, 3, (x, y, z; 1.0), 0);
+forms!(glSecondaryColor3iEXT, glSecondaryColor3ivEXT, SECONDARY,
+    I32, i32, i32, 3, (x, y, z; 1.0), 0);
+forms!(glSecondaryColor3sEXT, glSecondaryColor3svEXT, SECONDARY,
+    I16, i32, i16, 3, (x, y, z; 1.0), 0);
+forms!(glSecondaryColor3ubEXT, glSecondaryColor3ubvEXT, SECONDARY,
+    U8, i32, u8, 3, (x, y, z; 1.0), 0);
+forms!(glSecondaryColor3usEXT, glSecondaryColor3usvEXT, SECONDARY,
+    U16, i32, u16, 3, (x, y, z; 1.0), 0);
+forms!(glSecondaryColor3uiEXT, glSecondaryColor3uivEXT, SECONDARY,
+    U32, u32, u32, 3, (x, y, z; 1.0), 0);
+
+forms!(glFogCoorddEXT, glFogCoorddvEXT, FOG_COORD,
+    F64, f64, f64, 1, (x; 0.0, 0.0, 1.0), 0);
+forms!(glFogCoordfEXT, glFogCoordfvEXT, FOG_COORD,
+    F32, f32, f32, 1, (x; 0.0, 0.0, 1.0), 0);
+
+forms!(glIndexd, glIndexdv, INDEX,
+    F64, f64, f64, 1, (x; 0.0, 0.0, 1.0), 0);
+forms!(glIndexf, glIndexfv, INDEX,
+    F32, f32, f32, 1, (x; 0.0, 0.0, 1.0), 0);
+forms!(glIndexi, glIndexiv, INDEX,
+    I32, i32, i32, 1, (x; 0.0, 0.0, 1.0), 0);
+forms!(glIndexs, glIndexsv, INDEX,
+    I16, i32, i16, 1, (x; 0.0, 0.0, 1.0), 0);
+forms!(glIndexub, glIndexubv, INDEX,
+    U8, i32, u8, 1, (x; 0.0, 0.0, 1.0), 0);
+
+forms!(glEdgeFlag, glEdgeFlagv, EDGE,
+    U8, i32, u8, 1, (x; 0.0, 0.0, 1.0), 0);
+
+forms!(glVertexAttrib1sARB, glVertexAttrib1svARB, GENERIC,
+    I16, i32, i16, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glVertexAttrib1fARB, glVertexAttrib1fvARB, GENERIC,
+    F32, f32, f32, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glVertexAttrib1dARB, glVertexAttrib1dvARB, GENERIC,
+    F64, f64, f64, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glVertexAttrib2sARB, glVertexAttrib2svARB, GENERIC,
+    I16, i32, i16, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glVertexAttrib2fARB, glVertexAttrib2fvARB, GENERIC,
+    F32, f32, f32, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glVertexAttrib2dARB, glVertexAttrib2dvARB, GENERIC,
+    F64, f64, f64, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glVertexAttrib3sARB, glVertexAttrib3svARB, GENERIC,
+    I16, i32, i16, 3, (x, y, z; 1.0), key, key);
+forms!(glVertexAttrib3fARB, glVertexAttrib3fvARB, GENERIC,
+    F32, f32, f32, 3, (x, y, z; 1.0), key, key);
+forms!(glVertexAttrib3dARB, glVertexAttrib3dvARB, GENERIC,
+    F64, f64, f64, 3, (x, y, z; 1.0), key, key);
+forms!(glVertexAttrib4sARB, glVertexAttrib4svARB, GENERIC,
+    I16, i32, i16, 4, (x, y, z, w), key, key);
+forms!(glVertexAttrib4fARB, glVertexAttrib4fvARB, GENERIC,
+    F32, f32, f32, 4, (x, y, z, w), key, key);
+forms!(glVertexAttrib4dARB, glVertexAttrib4dvARB, GENERIC,
+    F64, f64, f64, 4, (x, y, z, w), key, key);
+forms!(glVertexAttrib4NubARB, glVertexAttrib4NubvARB, NORMALIZED_GENERIC,
+    U8, i32, u8, 4, (x, y, z, w), key, key);
+
+forms!(glVertexAttribI1i, glVertexAttribI1iv, GENERIC,
+    I32, i32, i32, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glVertexAttribI1ui, glVertexAttribI1uiv, GENERIC,
+    U32, u32, u32, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glVertexAttribI2i, glVertexAttribI2iv, GENERIC,
+    I32, i32, i32, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glVertexAttribI2ui, glVertexAttribI2uiv, GENERIC,
+    U32, u32, u32, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glVertexAttribI3i, glVertexAttribI3iv, GENERIC,
+    I32, i32, i32, 3, (x, y, z; 1.0), key, key);
+forms!(glVertexAttribI3ui, glVertexAttribI3uiv, GENERIC,
+    U32, u32, u32, 3, (x, y, z; 1.0), key, key);
+forms!(glVertexAttribI4i, glVertexAttribI4iv, GENERIC,
+    I32, i32, i32, 4, (x, y, z, w), key, key);
+forms!(glVertexAttribI4ui, glVertexAttribI4uiv, GENERIC,
+    U32, u32, u32, 4, (x, y, z, w), key, key);
+
+forms!(glVertexAttribL1d, glVertexAttribL1dv, GENERIC,
+    F64, f64, f64, 1, (x; 0.0, 0.0, 1.0), key, key);
+forms!(glVertexAttribL2d, glVertexAttribL2dv, GENERIC,
+    F64, f64, f64, 2, (x, y; 0.0, 1.0), key, key);
+forms!(glVertexAttribL3d, glVertexAttribL3dv, GENERIC,
+    F64, f64, f64, 3, (x, y, z; 1.0), key, key);
+forms!(glVertexAttribL4d, glVertexAttribL4dv, GENERIC,
+    F64, f64, f64, 4, (x, y, z, w), key, key);
+
+vector_entry!(glVertexAttrib4bvARB, GENERIC, I8, 4, key, key);
+vector_entry!(glVertexAttrib4ivARB, GENERIC, I32, 4, key, key);
+vector_entry!(glVertexAttrib4ubvARB, GENERIC, U8, 4, key, key);
+vector_entry!(glVertexAttrib4usvARB, GENERIC, U16, 4, key, key);
+vector_entry!(glVertexAttrib4uivARB, GENERIC, U32, 4, key, key);
+
+vector_entry!(glVertexAttrib4NbvARB, NORMALIZED_GENERIC, I8, 4, key, key);
+vector_entry!(glVertexAttrib4NsvARB, NORMALIZED_GENERIC, I16, 4, key, key);
+vector_entry!(glVertexAttrib4NivARB, NORMALIZED_GENERIC, I32, 4, key, key);
+vector_entry!(glVertexAttrib4NusvARB, NORMALIZED_GENERIC, U16, 4, key, key);
+vector_entry!(glVertexAttrib4NuivARB, NORMALIZED_GENERIC, U32, 4, key, key);
+
+vector_entry!(glVertexAttribI4bv, GENERIC, I8, 4, key, key);
+vector_entry!(glVertexAttribI4sv, GENERIC, I16, 4, key, key);
+vector_entry!(glVertexAttribI4ubv, GENERIC, U8, 4, key, key);
+vector_entry!(glVertexAttribI4usv, GENERIC, U16, 4, key, key);
+
+
+macro_rules! rectangles {
+    ($name:ident, $vector:ident, $kind:expr, $abi:ty, $ty:ty) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            root: u32, id: u32, x: $abi, y: $abi, z: $abi, w: $abi,
+        ) -> i32 {
+            let Some(c) = open(root, id) else { return BAD_CONTEXT };
+            c.attribute(RECT, 0, x as $ty as f64, y as $ty as f64, z as $ty as f64, w as $ty as f64)
+        }
+
+        #[no_mangle]
+        pub unsafe extern "C" fn $vector(
+            root: u32, id: u32, lo: u32, hi: u32, room: u32, lo2: u32, hi2: u32, room2: u32,
+        ) -> i32 {
+            let Some(c) = open(root, id) else { return BAD_CONTEXT };
+            let a = address(lo, hi);
+            let b = address(lo2, hi2);
+            let step = component_width($kind);
+            let first = input(c, a, room, step * 2);
+            if first != 0 {
+                return first;
+            }
+            let second = input(c, b, room2, step * 2);
+            if second != 0 {
+                return second;
+            }
+            c.attribute(RECT, 0, component(a, $kind, false),
+                component(a + step as u64, $kind, false), component(b, $kind, false),
+                component(b + step as u64, $kind, false))
+        }
+    };
+}
+
+rectangles!(glRectf, glRectfv, F32, f32, f32);
+rectangles!(glRectd, glRectdv, F64, f64, f64);
+rectangles!(glRecti, glRectiv, I32, i32, i32);
+rectangles!(glRects, glRectsv, I16, i32, i16);
+
+unsafe fn packed_attribute(
+    c: &mut Context, target: u32, key: u32, kind: u32, norm: bool, n: u32, word: u32,
+) -> i32 {
+    if !matches!(kind, PACKED_I | PACKED_U) {
+        // An invalid type enters as packedAttribute, which Begin disallows.
+        return c.fail(if c.primitive == 0 { INVALID_ENUM } else { INVALID_OPERATION });
+    }
+    let x = unpack(word, kind, 0, norm);
+    let y = if n > 1 { unpack(word, kind, 1, norm) } else { 0.0 };
+    let z = if n > 2 { unpack(word, kind, 2, norm) } else { 0.0 };
+    let w = if n > 3 { unpack(word, kind, 3, norm) } else { 1.0 };
+    c.attribute(target, key, x, y, z, w)
+}
+
+macro_rules! packed {
+    ($scalar:ident, $vector:ident, $target:expr, $n:expr, ($($arg:ident),+),
+        $key:expr, $kind:expr, $norm:expr) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $scalar(
+            root: u32, id: u32, $($arg: u32,)+ word: u32,
+        ) -> i32 {
+            let Some(c) = open(root, id) else { return BAD_CONTEXT };
+            packed_attribute(c, $target, $key, $kind, $norm, $n, word)
+        }
+        #[no_mangle]
+        pub unsafe extern "C" fn $vector(
+            root: u32, id: u32, $($arg: u32,)+ lo: u32, hi: u32, room: u32,
+        ) -> i32 {
+            let Some(c) = open(root, id) else { return BAD_CONTEXT };
+            let at = address(lo, hi);
+            let status = input(c, at, room, 4);
+            if status != 0 {
+                return status;
+            }
+            packed_attribute(c, $target, $key, $kind, $norm, $n, read_unaligned(at as *const u32))
+        }
+    };
+}
+
+packed!(glVertexP2ui, glVertexP2uiv, POSITION, 2, (t), 0, t, false);
+packed!(glVertexP3ui, glVertexP3uiv, POSITION, 3, (t), 0, t, false);
+packed!(glVertexP4ui, glVertexP4uiv, POSITION, 4, (t), 0, t, false);
+packed!(glNormalP3ui, glNormalP3uiv, NORMAL, 3, (t), 0, t, true);
+packed!(glColorP3ui, glColorP3uiv, PRIMARY, 3, (t), 0, t, true);
+packed!(glColorP4ui, glColorP4uiv, PRIMARY, 4, (t), 0, t, true);
+packed!(glSecondaryColorP3ui, glSecondaryColorP3uiv, SECONDARY, 3, (t), 0, t, true);
+packed!(glTexCoordP1ui, glTexCoordP1uiv, TEX_COORD, 1, (t), TEXTURE0, t, false);
+packed!(glTexCoordP2ui, glTexCoordP2uiv, TEX_COORD, 2, (t), TEXTURE0, t, false);
+packed!(glTexCoordP3ui, glTexCoordP3uiv, TEX_COORD, 3, (t), TEXTURE0, t, false);
+packed!(glTexCoordP4ui, glTexCoordP4uiv, TEX_COORD, 4, (t), TEXTURE0, t, false);
+packed!(glMultiTexCoordP1ui, glMultiTexCoordP1uiv, TEX_COORD, 1, (u, t), u, t, false);
+packed!(glMultiTexCoordP2ui, glMultiTexCoordP2uiv, TEX_COORD, 2, (u, t), u, t, false);
+packed!(glMultiTexCoordP3ui, glMultiTexCoordP3uiv, TEX_COORD, 3, (u, t), u, t, false);
+packed!(glMultiTexCoordP4ui, glMultiTexCoordP4uiv, TEX_COORD, 4, (u, t), u, t, false);
+packed!(glVertexAttribP1ui, glVertexAttribP1uiv, GENERIC, 1, (i, t, b), i, t, b & 255 != 0);
+packed!(glVertexAttribP2ui, glVertexAttribP2uiv, GENERIC, 2, (i, t, b), i, t, b & 255 != 0);
+packed!(glVertexAttribP3ui, glVertexAttribP3uiv, GENERIC, 3, (i, t, b), i, t, b & 255 != 0);
+packed!(glVertexAttribP4ui, glVertexAttribP4uiv, GENERIC, 4, (i, t, b), i, t, b & 255 != 0);
+
+
+// Slots 0..7 follow the enable bits of Client. Coordinates have one slot per
+// client unit starting at 8. The address alone grants no read.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Pointer {
+    at: u64,
+    kind: u32,
+    size: u32,
+    stride: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Pointers {
+    slots: [Pointer; 16],
+}
+
+fn array_target(slot: u32) -> u32 {
+    slot.min(TEX_COORD)
+}
+
+fn accepts_type(target: u32, kind: u32) -> bool {
+    match target {
+        PRIMARY => matches!(kind, I8..=F32 | F64 | HALF | PACKED_I | PACKED_U),
+        SECONDARY => matches!(kind, I8..=F32 | F64 | HALF),
+        POSITION | TEX_COORD => matches!(kind, I16 | I32 | F32 | F64 | HALF | PACKED_I | PACKED_U),
+        NORMAL => matches!(kind, I8 | I16 | I32 | F32 | F64 | HALF | PACKED_I | PACKED_U),
+        FOG_COORD => matches!(kind, F32 | F64 | HALF),
+        INDEX => matches!(kind, U8 | I16 | I32 | F32 | F64),
+        EDGE => kind == U8,
+        _ => false,
+    }
+}
+
+fn accepts_size(target: u32, size: u32) -> bool {
+    match target {
+        POSITION => (2..=4).contains(&size),
+        PRIMARY => matches!(size, 3 | 4),
+        SECONDARY | NORMAL => size == 3,
+        TEX_COORD => (1..=4).contains(&size),
+        _ => size == 1,
+    }
+}
+
+fn packed_size(target: u32, size: u32, kind: u32) -> bool {
+    !matches!(kind, PACKED_I | PACKED_U) || size == 4 || target == NORMAL
+}
+
+impl Pointer {
+    fn valid(&self, slot: u32) -> bool {
+        let target = array_target(slot);
+        accepts_type(target, self.kind) && accepts_size(target, self.size)
+            && packed_size(target, self.size, self.kind) && self.stride <= i32::MAX as u32
+            && self.at <= usize::MAX as u64
+    }
+
+    fn bytes(&self) -> u32 {
+        if matches!(self.kind, PACKED_I | PACKED_U) { 4 }
+        else { self.size * component_width(self.kind) }
+    }
+
+    fn offset(&self, index: u32) -> u64 {
+        let step = if self.stride == 0 { self.bytes() } else { self.stride };
+        u64::from(step) * u64::from(index)
+    }
+
+    unsafe fn lane(&self, at: u64, lane: u32, norm: bool) -> f64 {
+        if lane >= self.size {
+            return if lane == 3 { 1.0 } else { 0.0 };
+        }
+        if matches!(self.kind, PACKED_I | PACKED_U) {
+            return unpack(read_unaligned(at as *const u32), self.kind, lane, norm);
+        }
+        component(at + u64::from(component_width(self.kind) * lane), self.kind, norm)
+    }
+}
+
+impl Pointers {
+    fn init(&mut self) {
+        for (i, p) in self.slots.iter_mut().enumerate() {
+            let slot = i as u32;
+            p.kind = if slot == EDGE { U8 } else { F32 };
+            p.size = if matches!(slot, NORMAL | SECONDARY) { 3 }
+                else if matches!(slot, POSITION | PRIMARY | TEX_COORD..=15) { 4 }
+                else { 1 };
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.slots.iter().enumerate().all(|(i, p)| i == 4 || p.valid(i as u32))
+    }
+}
+
+impl Client {
+    fn valid(&self) -> bool {
+        self.active < COORDS && self.arrays & !0xef == 0 && self.coordinates < (1 << COORDS)
+    }
+
+    fn enabled(&self, slot: u32) -> bool {
+        if slot >= TEX_COORD {
+            self.coordinates & (1 << (slot - TEX_COORD)) != 0
+        } else {
+            self.arrays & (1 << slot) != 0
+        }
+    }
+}
+
+fn set_pointer(c: &mut Context, target: u32, size: u32, kind: u32, stride: i32, at: u64) -> i32 {
+    if !accepts_type(target, kind) {
+        return c.fail(INVALID_ENUM);
+    }
+    if stride < 0 || !accepts_size(target, size) {
+        return c.fail(INVALID_VALUE);
+    }
+    if !packed_size(target, size, kind) {
+        return c.fail(INVALID_OPERATION);
+    }
+    if at > usize::MAX as u64 {
+        return BAD_OUTPUT;
+    }
+    let slot = if target == TEX_COORD { target + c.client.active } else { target };
+    let Some(p) = c.immediate.arrays.slots.get_mut(slot as usize) else { return BAD_CONTEXT };
+    p.kind = kind;
+    p.size = size;
+    p.at = at;
+    p.stride = stride as u32;
+    0
+}
+
+macro_rules! pointer {
+    ($name:ident, $target:expr, ($($arg:ident: $ty:ty),*), $size:expr, $kind:expr) => {
+        call!($name(c, $($arg: $ty,)* stride: i32, lo: u32, hi: u32), true, {
+            set_pointer(c, $target, $size, $kind, stride, address(lo, hi))
+        });
+    };
+}
+
+pointer!(glVertexPointer, POSITION, (size: u32, kind: u32), size, kind);
+pointer!(glNormalPointer, NORMAL, (kind: u32), 3, kind);
+pointer!(glColorPointer, PRIMARY, (size: u32, kind: u32), size, kind);
+pointer!(glIndexPointer, INDEX, (kind: u32), 1, kind);
+pointer!(glTexCoordPointer, TEX_COORD, (size: u32, kind: u32), size, kind);
+pointer!(glEdgeFlagPointer, EDGE, (), 1, U8);
+pointer!(glSecondaryColorPointerEXT, SECONDARY, (size: u32, kind: u32), size, kind);
+pointer!(glFogCoordPointerEXT, FOG_COORD, (kind: u32), 1, kind);
+
+unsafe fn pointer_output(c: &Context, value: u64, at: u64, room: u32) -> i32 {
+    if at == 0 {
+        return 0;
+    }
+    let bytes = size_of::<usize>() as u32;
+    if room > i32::MAX as u32 || room < bytes || !span(c, at, bytes) {
+        return BAD_OUTPUT;
+    }
+    write_unaligned(at as *mut usize, value as usize);
+    1
+}
+
+call!(glGetPointerv(c, q: u32, lo: u32, hi: u32, room: u32), true, {
+    let slot = match q {
+        0x8244 | 0x8245 => return pointer_output(c, 0, address(lo, hi), room),
+        0x808e..=0x8091 | 0x8093 => q - 0x808e,
+        0x8092 => TEX_COORD + c.client.active,
+        0x845d => SECONDARY,
+        0x8456 => FOG_COORD,
+        _ => return c.fail(INVALID_ENUM),
+    };
+    let Some(p) = c.immediate.arrays.slots.get(slot as usize) else { return BAD_CONTEXT };
+    if !p.valid(slot) {
+        return BAD_CONTEXT;
+    }
+    pointer_output(c, p.at, address(lo, hi), room)
+});
+
+// Preflight every enabled element, including the last coordinate. The grant
+// covers this call only. Interleaved read-only arrays may share bytes.
+unsafe fn element_bytes(c: &Context, index: u32, base: u64) -> i32 {
+    if !c.immediate.arrays.valid() {
+        return BAD_CONTEXT;
+    }
+    let mut need = 0u64;
+    for (i, p) in c.immediate.arrays.slots.iter().enumerate() {
+        let slot = i as u32;
+        if matches!(slot, INDEX | EDGE | 4) || !c.client.enabled(slot) {
+            continue;
+        }
+        let Some(at) = p.at.checked_add(p.offset(index)) else { return BAD_OUTPUT };
+        let Some(end) = at.checked_add(u64::from(p.bytes())) else { return BAD_OUTPUT };
+        if at < base || end > memory_bytes() {
+            return BAD_OUTPUT;
+        }
+        need = need.max(end - base);
+    }
+    if need == 0 {
+        return 0;
+    }
+    if need > i32::MAX as u64 || !span(c, base, need as u32) {
+        return BAD_OUTPUT;
+    }
+    need as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn arrayElementBytes(
+    root: u32, id: u32, index: i32, lo: u32, hi: u32,
+) -> i32 {
+    let Some(c) = open(root, id) else { return BAD_CONTEXT };
+    if index < 0 {
+        return BAD_OUTPUT;
+    }
+    element_bytes(c, index as u32, address(lo, hi))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn glArrayElement(
+    root: u32, id: u32, index: i32, lo: u32, hi: u32, room: u32,
+) -> i32 {
+    let Some(c) = open(root, id) else { return BAD_CONTEXT };
+    if room > i32::MAX as u32 {
+        return BAD_OUTPUT;
+    }
+    if index < 0 {
+        return c.fail(INVALID_VALUE);
+    }
+    let index = index as u32;
+    let need = element_bytes(c, index, address(lo, hi));
+    if need <= 0 {
+        return need;
+    }
+    if room < need as u32 {
+        // The size of an array grant can coincide with any record size.
+        return -5;
+    }
+    if c.core() {
+        return c.fail(INVALID_OPERATION);
+    }
+    let emit = c.primitive != 0 && c.client.enabled(POSITION);
+    if emit {
+        let status = c.next_vertex();
+        if status != 0 {
+            return status;
+        }
+    }
+    // ArrayElement sets currents before taking the vertex. The reference leaves
+    // colour index and edge flag alone even with their arrays enabled.
+    for (i, p) in c.immediate.arrays.slots.iter().enumerate().skip(1) {
+        let slot = i as u32;
+        if matches!(slot, INDEX | EDGE | 4) || !c.client.enabled(slot) {
+            continue;
+        }
+        let at = p.at + p.offset(index);
+        let norm = normalizes(slot);
+        let x = p.lane(at, 0, norm);
+        let y = p.lane(at, 1, norm);
+        let z = p.lane(at, 2, norm);
+        let w = p.lane(at, 3, norm);
+        c.immediate.live.attributes.set(slot, x, y, z, w);
+    }
+    if emit {
+        let p = &c.immediate.arrays.slots[0];
+        let at = p.at + p.offset(index);
+        c.immediate.emit(p.lane(at, 0, false), p.lane(at, 1, false),
+            p.lane(at, 2, false), p.lane(at, 3, false));
+    }
+    0
+}
+
+// Generic pointer queries see the conventional array at an aliased index.
+// The current generic values themselves remain independent.
+fn alias(index: u32) -> Option<u32> {
+    match index {
+        0 | 8..=15 => Some(index),
+        2 | 3 => Some(index - 1),
+        4 | 5 => Some(index + 2),
+        _ => None,
+    }
+}
+
+unsafe fn attrib_query(
+    c: &mut Context, index: u32, q: u32, kind: u32, at: u64, room: u32,
+) -> i32 {
+    let Some(v) = c.immediate.live.attributes.generic.get(index as usize) else {
+        return c.fail(INVALID_VALUE);
+    };
+    if q == 0x8626 && kind != 0 {
+        // The DLL writes generic integers with ToInt32, which truncates.
+        if kind == INT {
+            let trunc = |x: f64| if x.abs() < 4503599627370496.0 { x as i64 as f64 } else { x };
+            return output(c, kind, at, room, 4, false,
+                trunc(v[0]), trunc(v[1]), trunc(v[2]), trunc(v[3]));
+        }
+        return output(c, kind, at, room, 4, false, v[0], v[1], v[2], v[3]);
+    }
+    let slot = alias(index);
+    let p = slot.and_then(|i| c.immediate.arrays.slots.get(i as usize));
+    if let (Some(i), Some(row)) = (slot, p) {
+        if !row.valid(i) {
+            return BAD_CONTEXT;
+        }
+    }
+    if kind == 0 {
+        if q != 0x8645 {
+            return c.fail(INVALID_ENUM);
+        }
+        return pointer_output(c, p.map_or(0, |row| row.at), at, room);
+    }
+    let value = match q {
+        0x8622 => slot.is_some_and(|i| c.client.enabled(i)) as u32,
+        0x8623 => p.map_or(4, |row| row.size),
+        0x8624 => p.map_or(0, |row| row.stride),
+        0x8625 => p.map_or(F32, |row| row.kind),
+        0x886a => slot.is_some_and(normalizes) as u32,
+        0x889f | 0x88fe | 0x88fd | 0x874e | 0x82d5 => 0,
+        0x82d4 => index,
+        _ => return c.fail(INVALID_ENUM),
+    };
+    single(c, kind, at, room, value as f64)
+}
+
+macro_rules! attrib_getter {
+    ($name:ident, $kind:expr) => {
+        call!($name(c, index: u32, q: u32, lo: u32, hi: u32, room: u32), false, {
+            attrib_query(c, index, q, $kind, address(lo, hi), room)
+        });
+    };
+}
+
+attrib_getter!(glGetVertexAttribfvARB, FLOAT);
+attrib_getter!(glGetVertexAttribdvARB, DOUBLE);
+attrib_getter!(glGetVertexAttribivARB, INT);
+attrib_getter!(glGetVertexAttribIiv, INT);
+attrib_getter!(glGetVertexAttribIuiv, INT);
+attrib_getter!(glGetVertexAttribLdv, DOUBLE);
+attrib_getter!(glGetVertexAttribPointervARB, 0);
+
+// The interleaved formats all have the same order. Only C4UB takes one
+// packed word. A stride of zero selects the size of the whole tuple.
+call!(glInterleavedArrays(c, format: u32, stride: i32, lo: u32, hi: u32), true, {
+    if !(0x2a20..=0x2a2d).contains(&format) {
+        return c.fail(INVALID_ENUM);
+    }
+    if stride < 0 {
+        return c.fail(INVALID_VALUE);
+    }
+    let at = address(lo, hi);
+    let four = matches!(format, 0x2a28 | 0x2a2d);
+    let tex = if four { 4 } else if format >= 0x2a27 { 2 } else { 0 };
+    let byte = matches!(format, 0x2a22 | 0x2a23 | 0x2a29);
+    let rgb = matches!(format, 0x2a24 | 0x2a2a);
+    let rgba = matches!(format, 0x2a26 | 0x2a2c | 0x2a2d);
+    let normal = matches!(format, 0x2a25 | 0x2a26 | 0x2a2b..=0x2a2d);
+    let vertex = if four { 4 } else if matches!(format, 0x2a20 | 0x2a22) { 2 } else { 3 };
+    let color_at = tex * 4;
+    let normal_at = color_at + 4 * (byte as u32 + 3 * rgb as u32 + 4 * rgba as u32);
+    let vertex_at = normal_at + 12 * normal as u32;
+    if at > usize::MAX as u64 - u64::from(vertex_at) {
+        return BAD_OUTPUT;
+    }
+    let step = if stride != 0 { stride } else { (vertex_at + 4 * vertex) as i32 };
+    let bit = 1 << c.client.active;
+    c.client.coordinates &= !bit;
+    c.client.arrays = 1 << POSITION;
+    if tex != 0 {
+        c.client.coordinates |= bit;
+        set_pointer(c, TEX_COORD, tex, F32, step, at);
+    }
+    if byte || rgb || rgba {
+        c.client.arrays |= 1 << PRIMARY;
+        set_pointer(c, PRIMARY, if rgb { 3 } else { 4 }, if byte { U8 } else { F32 },
+            step, at + u64::from(color_at));
+    }
+    if normal {
+        c.client.arrays |= 1 << NORMAL;
+        set_pointer(c, NORMAL, 3, F32, step, at + u64::from(normal_at));
+    }
+    set_pointer(c, POSITION, vertex, F32, step, at + u64::from(vertex_at))
 });

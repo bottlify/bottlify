@@ -16,13 +16,16 @@ import { GL_CONTEXT_32, GL_CONTEXT_64 } from './context.bytes.js';
 /** @type {Record<number, string>} */
 const REASONS = {
     [-1]: 'invalid context', [-2]: 'invalid output or input span', [-3]: 'unsupported call',
+    [-5]: 'short client arrays', [-9]: 'need 1 input byte', [-10]: 'need 2 input bytes',
+    [-11]: 'need 3 input bytes',
 };
 
 /** @param {number} answer  negative for a host refusal, GL errors stay in the context */
 export function checked(answer){
     if (answer < 0)
     {
-        const reason = REASONS[answer] ?? `need ${-answer} input bytes`;
+        const reason = REASONS[answer] ?? (answer < -128
+            ? `need ${-answer} record bytes` : `need ${-answer} input bytes`);
         throw new Error(`OpenGL context ${reason} (${answer})`);
     }
     return answer;
@@ -33,6 +36,14 @@ const count = value=>Number.isInteger(value) && value >= 0 && value <= 0x7ffffff
 
 /** Both signed and unsigned spellings of a word are valid. @param {number} value */
 const isAddressWord = value=>Number.isInteger(value) && value >= -0x80000000 && value <= 0xffffffff;
+
+/** @param {number} lo @param {number} hi @param {number} room */
+const grant = (lo, hi, room)=>isAddressWord(lo) && isAddressWord(hi) && count(room);
+
+// Keep the same numeric surface for the state kernel. Each table has its own coverage gate.
+const IMMEDIATE = new RegExp('^gl(Vertex|Color[34P]|SecondaryColor|Normal|TexCoord|MultiTexCoord'
+    + '|EdgeFlag|Index|FogCoord|Rect|ProvokingVertex|ArrayElement|InterleavedArrays'
+    + '|GetVertexAttrib|GetPointerv)');
 
 /** @param {Run} run @param {number} bytes */
 function place(run, bytes){
@@ -74,9 +85,70 @@ export function openGlContexts(run, report){
     // are made on a call. A retained function sees root zero once the owner has closed.
     /** @type {Kernel} */
     const kernel = {};
+    /** @type {Kernel} */
+    const immediate = {};
     for (const [name, entry] of Object.entries(raw))
     {
-        if (/^gl(Get)?(Light|Material)[fi]v$/.test(name))
+        if (name === 'arrayElementBytes' || name === 'reserveImmediate' || IMMEDIATE.test(name))
+        {
+            // Select the signature once. A pointer setter stores an address only.
+            if (/^glRect[dfis]v$/.test(name))
+            {
+                immediate[name] = (id, a, b, n, x, y, m)=>!root || !count(id) ? -1
+                    : grant(a, b, n) && grant(x, y, m) ? entry(root, id, a, b, n, x, y, m) : -2;
+            }
+            else if (/Pointer(EXT)?$/.test(name) || name === 'glInterleavedArrays'
+                || name === 'arrayElementBytes')
+            {
+                if (entry.length === 5)
+                {
+                    immediate[name] = (id, a, lo, hi)=>!root || !count(id) ? -1
+                        : isAddressWord(lo) && isAddressWord(hi) ? entry(root, id, a, lo, hi) : -2;
+                }
+                else if (entry.length === 6)
+                {
+                    immediate[name] = (id, a, b, lo, hi)=>!root || !count(id) ? -1
+                        : isAddressWord(lo) && isAddressWord(hi)
+                            ? entry(root, id, a, b, lo, hi) : -2;
+                }
+                else
+                {
+                    immediate[name] = (id, a, b, c, lo, hi)=>!root || !count(id) ? -1
+                        : isAddressWord(lo) && isAddressWord(hi)
+                            ? entry(root, id, a, b, c, lo, hi) : -2;
+                }
+            }
+            else if (name === 'reserveImmediate' || name === 'glArrayElement'
+                || /v(ARB|EXT)?$/.test(name))
+            {
+                if (entry.length === 5)
+                {
+                    immediate[name] = (id, lo, hi, n)=>!root || !count(id) ? -1
+                        : grant(lo, hi, n) ? entry(root, id, lo, hi, n) : -2;
+                }
+                else if (entry.length === 6)
+                {
+                    immediate[name] = (id, a, lo, hi, n)=>!root || !count(id) ? -1
+                        : grant(lo, hi, n) ? entry(root, id, a, lo, hi, n) : -2;
+                }
+                else if (entry.length === 7)
+                {
+                    immediate[name] = (id, a, b, lo, hi, n)=>!root || !count(id) ? -1
+                        : grant(lo, hi, n) ? entry(root, id, a, b, lo, hi, n) : -2;
+                }
+                else
+                {
+                    immediate[name] = (id, a, b, c, lo, hi, n)=>!root || !count(id) ? -1
+                        : grant(lo, hi, n) ? entry(root, id, a, b, c, lo, hi, n) : -2;
+                }
+            }
+            else
+            {
+                immediate[name] = (id, a, b, c, d, e)=>root && count(id)
+                    ? entry(root, id, a, b, c, d, e) : -1;
+            }
+        }
+        else if (/^gl(Get)?(Light|Material)[fi]v$/.test(name))
         {
             kernel[name] = (id, object, q, lo, hi, room)=>{
                 if (!count(id) || !root)
@@ -132,6 +204,10 @@ export function openGlContexts(run, report){
                 ? entry(root, id, a, b, c, d, e, f) : -1;
         }
     }
+    immediate.glBegin = kernel.glBegin;
+    immediate.glEnd = kernel.glEnd;
+    immediate.pendingImmediateBytes = id=>count(id) && root
+        ? raw.pendingImmediateBytes(root, id) : -1;
     kernel.matrixVersion = id=>count(id) && root ? raw.matrixVersion(root, id) : -1;
     kernel.attach = (id, width, height, double, depth)=>
         root && count(id) && count(width) && count(height) && count(double) && count(depth)
@@ -139,6 +215,14 @@ export function openGlContexts(run, report){
     // cold: one context owner per engine thread, created at setup and kept until close().
     return {
         kernel,
+        immediate,
+        immediateLayout: raw.immediateLayout(),
+        immediateHeader: raw.immediateHeader(),
+        immediateStride: raw.immediateStride(),
+        /** @param {number} mode @param {number} vertices */
+        immediateBytes(mode, vertices){
+            return count(mode) && count(vertices) ? raw.immediateBytes(mode, vertices) : -2;
+        },
         bytes,
         layout: raw.contextLayout(),
         /** @param {number} operation  a missing entry point's number */
