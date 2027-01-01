@@ -397,6 +397,9 @@ function parse(argv){
         // `--output FILE`: what the program printed, as it printed it - each
         // write whole, the streams together - for a reader that parses it
         // (tools/run/wine-tests.mjs --browser); the report has it a write a line.
+        // `--made FILE`: what each executor made and interpreted, where its `madeLog` is "rows",
+        // for `tools/translator/recipe.mjs` to hold two runs against each other.
+        madeFile: argv.includes('--made') ? argv[argv.indexOf('--made') + 1] : null,
         outputFile: argv.includes('--output') ? argv[argv.indexOf('--output') + 1] : null,
         // A browser profile of the caller's own, kept after shutdown rather
         // than a fresh temporary one thrown away with it: the OPFS block
@@ -4050,6 +4053,14 @@ the run as it stands: ${path}`;
         }
         // Every executor's live regions (`regionRows` in --cork-config), for
         // tools/translator/two-writers.mjs.
+        if (options.madeFile && result.cork?.madeLog)
+        {
+            writeFileSync(options.madeFile, JSON.stringify([result.cork,
+                ...(result.executors?.remotes ?? []).map((/** @type {any} */ one)=>one.cork)]
+                .map(cork=>cork?.madeLog ?? null)));
+            // Megabytes of rows are the file's, not the report's.
+            delete result.cork.madeLog.interpreted;
+        }
         if (result.cork?.regionRows)
         {
             const path = join(REPORTS_DIR, `game-${stamp}-regions.json`);

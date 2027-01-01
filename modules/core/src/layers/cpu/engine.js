@@ -457,9 +457,9 @@ export function engineContractProblem(engineModule, url){
  *     when asked for (0: no ceiling). Default 256 MiB; the cpu layer gives each executor's
  *     runtime its part of what the translation zone (`TRANSLATION_ZONE_BYTES`) leaves after
  *     the engine's tables (`cacheShare`). Its diagnostics say what it holds (`heldBytes`).
- * @property {number} [codeRoom]  The wasm bytes the engine has room to compile, of the whole run:
- *     code is to be the hotter before it is translated the less is left. Default none, 75 MiB in
- *     JavaScriptCore.
+ * @property {number} [codeRoom]  The bytes of machine code the engine has room for, of the whole
+ *     run: code is to be the hotter before it is translated the less is left. Default none, 288
+ *     MiB in JavaScriptCore.
  * @property {number} [coldMs]  Milliseconds of the runtime's own work (its translated
  *     instructions, a million a millisecond) with none of a module's functions entered, by
  *     the host's loop or a tail call from another module, before it is let go and brought
@@ -556,6 +556,10 @@ export function engineContractProblem(engineModule, url){
  *     room: (used: number, room: number) => number }} hotStarts
  *     Which of the starts it counted are to be translated (`hot_starts.rs`; the reference and what
  *     each does, `hot-starts.js`).
+ * @property {{ made: (bytes: number, step: number) => number,
+ *     gone: (bytes: number, born: number) => void, held: (step: number) => number }} codeReckoning
+ *     The machine code reckoned of the modules made (`code_room.rs`; the reference and what each
+ *     does, `code-reckoning.js`).
  * @property {Uint8Array} hotCounts     the counts, a slot per `(address >>> 2) & (HOT_SLOTS - 1)`
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
@@ -1072,7 +1076,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(at: number, end: number, interpreted: number, ran: number, eip: number) => void}
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
- * @property {() => number} [codeRoom]  The wasm bytes the engine has room to compile.
+ * @property {() => number} [codeRoom]  The bytes of machine code the engine has room for.
+ * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
  * @property {(took: Float64Array, ran: number, interpreted: number, crossings: number,

@@ -420,6 +420,14 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
                 return hot.hotRoom(used, room);
             },
         },
+        codeReckoning: {
+            made(bytes, now){
+                hot ?? instantiate();
+                return hot.codeMade(bytes, now);
+            },
+            gone: (bytes, born)=>void hot.codeGone(bytes, born),
+            held: now=>hot?.codeHeld(now) ?? 0,
+        },
         starts,
         startIndex: ()=>view.getUint32(index, true),
         setStartIndex(value){

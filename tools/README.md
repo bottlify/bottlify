@@ -1404,6 +1404,43 @@ From `emit-bytes.mjs --bits 32 --space 2 --top 4 lua game (CACHE_VERSION 215), n
 
 From `the live modules of a Doom 3 demo run translated as for Safari (regions of 16 blocks, memory through the frame table), jsc 2.52.6, Linux x64, 2026-12-31`. The engine prints its code under each instruction as it compiles, so this is a count, not an estimate; every function is compiled once, by BBQ alone. A run in Safari holds less of it (functions never entered enough stay in the interpreter) and more (what the optimising compiler replaced waits for a collection), so read the shares and bytes an instruction, not the sum. The machine's own code: arm64 differs from x64. An instruction of 0 bytes was folded into the one that takes its value. The late paths are what lies past a function's end: slow ways and the calls that tier it up.
 
+### How much machine code does JavaScriptCore have for our modules as they warm, and does what its first compiler made go once the second's is there?
+
+[`translator/jsc-warm.mjs`](translator/jsc-warm.mjs): `node tools/translator/jsc-warm.mjs FOLDER [--jsc PATH] [--modules N] [--idle N] [--json]`
+
+```
+792 modules, 1539 regions, 9.2 MB of wasm
+made, none called               1.0 MB of machine code, 0.11 a byte of wasm
+called 1 times                  1.0 MB of machine code, 0.11 a byte of wasm
+called 21 times                10.9 MB of machine code, 1.18 a byte of wasm
+called 221 times               23.2 MB of machine code, 2.51 a byte of wasm
+called 2221 times              23.2 MB of machine code, 2.51 a byte of wasm
+called 6221 times              38.2 MB of machine code, 4.14 a byte of wasm
+called 10221 times             38.2 MB of machine code, 4.14 a byte of wasm
+the heap collected             38.2 MB of machine code, 4.14 a byte of wasm
+called and collected again     38.2 MB of machine code, 4.14 a byte of wasm
+```
+
+From `jsc-warm.mjs over the modules of a stretch of Doom 3's demo (regions of 16 blocks), --idle 1, jsc 2.52.6, Linux x64, 4-core VM, 2027-01-01`. Resident machine code past what the shell had before the modules. 2.5 is BBQ's code of every region; the step to 4.1 is OMG's beside it, as the one sleeping thread (`--idle 1`) never collects. Without `--idle` the last lines fall to 1.8: OMG's alone. What a region does on a memory of zeros is next to nothing, so the calls say nothing of speed. `cork`'s `code_room.rs` reckons by the 2.5 and the 4.15: a build of the engine or a change of the emitter that moves them moves `codeRoom`.
+
+### How many of a run's regions had an earlier run of the program made alike, and how much of what was interpreted would a list of them have spared?
+
+[`translator/recipe.mjs`](translator/recipe.mjs): `node tools/translator/recipe.mjs one.json two.json [--ahead 200,500,1000] [--json], each from game.mjs ... --executors 1 --cork-config '{"madeLog":"rows"}' --made FILE`
+
+```
+the second run made 3038 regions of 1518 KB; the first had one there 94.9 % (94.2 % of the bytes), of the same bytes 89.6 % (84.2 % of the bytes), made alike 89.6 % (84.0 % of the bytes)
+          s  M interp.   not madeby the list  200 ahead  500 ahead 1000 ahead
+          0       14.7    100.0 %     95.5 %     41.5 %     93.9 %     94.1 %
+         10       22.9     99.9 %     95.5 %     95.5 %     95.5 %     95.5 %
+         20       11.0     91.1 %     83.3 %     83.3 %     83.3 %     83.3 %
+         30       14.5     99.0 %     95.4 %     95.4 %     95.4 %     95.4 %
+         40        2.9     85.8 %     81.3 %     81.3 %     81.3 %     81.3 %
+         50        0.1     82.9 %     44.7 %     44.7 %     44.7 %     44.7 %
+        all       66.5     97.6 %     92.2 %     80.3 %     91.8 %     91.9 %
+```
+
+From `Doom 3's demo twice, Chrome 159 headless, fake GPU, 512 MB, one executor, 120 s, Linux x64, 4-core VM, 2027-01-01; six of its thirteen stretches`. `not made`: interpreted where the run had no region by then. `by the list`: of all interpreted, what lies in the earlier run's regions; `N ahead`: in those no more than N past the last one this run had come to, as a translator reading the list ahead would have them. Times are by stretches of 10 s, so what came within one is not told in order. It is a share of what was interpreted, which is a second of Doom 3's load: weigh it by the first column. With two executors a busy one may not have answered, and the file is refused.
+
 ### How many times over does a run's translated code hold the same guest code, by executor's layout and over all?
 
 [`translator/overlap.mjs`](translator/overlap.mjs): `node tools/translator/overlap.mjs <seed file from tools/run/game.mjs --export-translations>`

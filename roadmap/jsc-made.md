@@ -375,19 +375,52 @@ made anew in the last fifth of the room: 4.4, 4.8 and 4.9 frames a second, play 
 
 In the usual room, one run an arm: 20.8 frames a second with none, 19.8 with 80 MB; play from 67 and 70 s.
 
-How the default was reached, by estimate: the run above made 43.5 MB of wasm, and 113.6 MB of machine code of it, 2.6
-bytes a byte. The Sims 2 on a Mac stood at 354 MB with 104 MB of wasm alive, its frames fallen from 11 to 1 a second
-in three minutes: at 2.6 that is 271 MB, and 83 are left for JavaScript and for what was let go of and not collected.
-75 MB make 195, and some 278 with those 83.
+### How much machine code a module makes
 
-On a Mac, The Sims 2, ten minutes in the house, one run an arm. With 75 MB and the curve from half of it on, machine code
-stood at 287 MB at the most with 61.5 MB of wasm alive, and the frames rose to 19 a second; with no bound it came to
-349 and stopped for 4 to 12 s at a time. But the first five minutes ran at 10.6 frames a second for 17.4: four fifths of
-the room was all that was ever used, and what ran was made anew no more from there. So the curve begins late, what runs
-is made anew up to 93 %, and the room is 82 MB, which by those two points makes some 322 (not measured). In the
-room of 128 MB here, 300 s, by turns, frames a second in play: 6.2 and 5.2 with the old curve and 23 MB, 5.2 and 4.3
-with the new one and 23, 5.6 and 3.8 with the new one and 25. So where the room is far too small the late curve may
-cost; two runs an arm do not say.
+`tools/translator/jsc-warm.mjs`, jsc 2.52.6 on x64, 2027-01-01: 792 modules of Doom 3's regions, 9.2 MB of wasm,
+each region called on a memory of zeros; bytes of machine code a byte of wasm.
+
+| the modules | |
+| --- | --- |
+| made, none called | 0.1 |
+| called 221 times: BBQ's | 2.5 |
+| called 10,221 times: OMG's, and BBQ's let go of | 1.8 |
+| the same, with one more thread asleep since before | 4.14 |
+
+BBQ's code stays once OMG's is there until every heap of the process has collected (below). So what matters is who
+sleeps: the same with 400 of the modules, one thread beside the shell's own.
+
+| the other thread | BBQ's | warm | after a full collection of the shell's heap |
+| --- | --- | --- | --- |
+| none | 2.55 | 2.15 | 1.81 |
+| asleep, never had wasm | 2.54 | 4.18 | 4.18 |
+| asleep, has another module | 2.54 | 4.17 | 4.17 |
+| begun between the two compiles | 2.54 | 4.18 | 4.18 |
+| begun after both | 2.54 | 2.13 | 1.79 |
+| collects by itself now and then | 2.57 | 2.20 | 1.81 |
+| asleep, ended after both | 2.57 | 4.19 | 4.19, and 1.79 as it ended |
+
+So any heap alive as the code is replaced keeps it, and a thread's end gives it back at once. A thread that has the same
+module was not tried. A page cannot be ended, and in a game several heaps collect no more once it plays, as
+our code makes them nothing to collect: the code is reckoned as if none were ever given back.
+
+Doom 3's demo there by kinds, `webkit-holds.mjs`, one run, MB: at 110 s BBQ 66.5, OMG 26.2, JavaScript 32; at 300 s
+68.0, 30.4, 33; at 600 s 61.0, 27.7, 33.5; at 640 BBQ 43.9.
+
+### How the default was reached
+
+The room is bytes of machine code, reckoned of each module's wasm (`code_room.rs`): 2.5 a byte as it is made, rising
+evenly to 4.15 over 200 G instructions of its executor. JavaScriptCore's default is 288 MB: the 336 of ARM64 less 48
+for JavaScript. So a load has room for 115 MB of wasm, and what runs on for 69. Past 84 % of it, what does not run is
+let go sooner too: after `coldMs` over the root of how much hotter a start is to be.
+
+A bound of wasm bytes came first. On a Mac, The Sims 2 in its house, 2027-01-01, one run each: 75 MB with the curve
+from half of it on, ten minutes, 10.6 frames a second in the first five, machine code 287 MB at the most; 82 MB, 14.6 and
+303, and twenty minutes of it 269, 291, 330 and 330 MB at 5, 10, 15 and 20 minutes, with some 70 MB of wasm alive all the
+while; 88 MB, the house open in 59 to 62 s for 95, and in the eighth minute 353 MB and 4 to 7 frames a second. With none, 349 MB in the
+twelfth, and stops of 4 to 12 s. So what grew was not the wasm but what the engine made of it: 2.5 to 4.15 a byte
+and 45 MB of JavaScript are those four numbers or more (`code-reckoning.test.js`). The rule by machine code was not run on a
+Mac yet.
 
 ## What lets go of code, and when Safari throws all of it away
 
