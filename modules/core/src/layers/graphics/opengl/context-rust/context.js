@@ -29,7 +29,7 @@ export function checked(answer){
 const count = value=>Number.isInteger(value) && value >= 0 && value <= 0x7fffffff;
 
 /** Both signed and unsigned spellings of a word are valid. @param {number} value */
-const word = value=>Number.isInteger(value) && value >= -0x80000000 && value <= 0xffffffff;
+const isAddressWord = value=>Number.isInteger(value) && value >= -0x80000000 && value <= 0xffffffff;
 
 /** @param {Run} run @param {number} bytes */
 function place(run, bytes){
@@ -75,7 +75,7 @@ export function openGlContexts(run, report){
                 {
                     return -1;
                 }
-                if (!word(lo) || !word(hi) || !count(room))
+                if (!isAddressWord(lo) || !isAddressWord(hi) || !count(room))
                 {
                     return -2;
                 }
