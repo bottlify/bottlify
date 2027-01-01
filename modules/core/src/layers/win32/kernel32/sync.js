@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { beginsStop, endsStop, noteRoots, rootsKept } from '../../../system/stop-roots.js';
 import { EVENT, eventsKept, noteEvent } from '../../../system/host-writes.js';
 import { linkedAt } from '../../../system/x86.js';
 import { CRITICAL_SECTION, sectionCode } from './lock-code.js';
@@ -459,6 +460,26 @@ export function createSyncFunctions(host){
             mxcsr: pending?.long?.mxcsr ?? saved.getUint32(layout.mxcsr, true),
             extended: host.float?.images(thread.context)?.extended ?? null,
         }, thread);
+    };
+
+    /** @param {any} thread */
+    const stackBaseOf = thread=>(thread.tebAddress ? guest.ptr(wholeAddress(thread.tebAddress) + 8) : 0);
+    /**
+     * What a collector finds of a thread whose context it reads, and of its own before the first
+     * (`stop-roots.js`).
+     *
+     * @param {any} thread @param {number} context
+     */
+    const keepRootsOf = (thread, context)=>{
+        if (beginsStop())
+        {
+            const collector = host.currentThread();
+            const { gpr } = /** @type {any} */ (host).longRegisters();
+            noteRoots(guest.snapshot, collector.id, 0, gpr.map((/** @type {bigint} */ each)=>
+                BigInt.asUintN(64, each)), Number(gpr[4]), stackBaseOf(collector));
+        }
+        noteRoots(guest.snapshot, thread.id, context, null, guest.ptr(context + 0x98),
+            stackBaseOf(thread));
     };
 
     /**
@@ -1280,6 +1301,7 @@ export function createSyncFunctions(host){
                             : writeLongContext(wholeAddress(out), thread);
                         eventsKept() && noteEvent(EVENT.READ, thread.id, goesOnAt(thread)?.eip ?? thread.context?.eip,
                             host.currentThread()?.id, guest.ptr(wholeAddress(out) + 0x98));
+                        !mine && rootsKept() && keepRootsOf(thread, wholeAddress(out));
                         return 1;
                     }
                     writeThreadContext(wholeAddress(out),
@@ -1494,6 +1516,7 @@ export function createSyncFunctions(host){
                     return WAIT_FAILED;
                 }
                 const previous = kernel.resumeThread(thread);
+                endsStop();
                 noteEvent(EVENT.RESUMED, thread.id, thread.context?.eip, host.currentThread()?.id, previous);
                 if (previous === 1)
                 {

@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { at, held, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 const RIGHT = 0x77;
 /** @param {number} value */
@@ -189,3 +190,88 @@ test('a fault with no probe: the array that held the bad pointer is found and to
         await app.dispose();
     }
 });
+
+/**
+ * A thread holds an address inside an array in RBX, then on its stack alone, then nowhere, a
+ * collection made in each; then the main thread writes through the array's bad element.
+ */
+const dropped = ()=>widthProgram(64, {
+    imports: { 'KERNEL32.dll': ['VirtualAlloc', 'CreateThread', 'SuspendThread', 'GetThreadContext',
+        'ResumeThread', 'Sleep', 'ExitProcess'] },
+    data: { block: 8, thread: 8, step: 8, ctx: 0x4d0 + 16 },
+    routines: { holder: { args: 1, body: w=>{
+        w.load('block');
+        w.put(0x48, 0x8d, 0x98, ...u32(0x1020 + 8 * 40)); //      lea rbx, [rax + element 40]
+        w.label('first');
+        w.compare('step', 0, 0);
+        w.jump('jz', 'first');
+        w.put(0x48, 0x89, 0x5c, 0x24, 0x50, 0x31, 0xdb); //       mov [rsp + 50h], rbx; xor ebx, ebx
+        w.put(0x31, 0xc0); //                                     xor eax, eax
+        w.label('second');
+        w.compare('step', 0, 1);
+        w.jump('jz', 'second');
+        w.put(0x48, 0xc7, 0x44, 0x24, 0x50, ...u32(0)); //        mov qword [rsp + 50h], 0
+        w.label('third');
+        w.call('Sleep', [0]);
+        w.jump('jmp', 'third');
+    } } },
+}, w=>{
+    w.call('VirtualAlloc', [0, 0x10000, 0x3000, 4]);
+    w.keep('block');
+    for (const [at, value] of [[0x1000, 0x401000], [0x1018, 275], [0x1020 + 75 * 8, 0xb2d2]])
+    {
+        w.storeThrough('block', at, value);
+    }
+    w.call('CreateThread', [0, 0, at('holder'), 0, 0, 0]);
+    w.keep('thread');
+    for (let stop = 0; stop < 3; stop++)
+    {
+        w.call('Sleep', [20]);
+        w.call('SuspendThread', [held('thread')]);
+        w.store('ctx', 0x30, 0x10000b);
+        w.call('GetThreadContext', [held('thread'), at('ctx')]);
+        w.call('ResumeThread', [held('thread')]);
+        w.add('step', 1);
+    }
+    w.put(0x49, 0xc7, 0xc4, ...u32(275)); //                      mov r12, 275
+    w.load('block');
+    w.put(0x48, 0x8b, 0x80, ...u32(0x1020 + 75 * 8)); //          mov rax, [rax + its place]
+    w.put(0x48, 0x89, 0x48, 0x10); //                             mov [rax + 16], rcx
+    w.exit();
+});
+
+for (const cores of [1, 2])
+{
+    test(`who held an array at each stop of a collector's is told, executors: ${cores}`,
+        { timeout: 60_000 }, async t=>{
+            /** @type {string[]} */
+            const said = [];
+            const { log } = console;
+            console.log = (/** @type {any[]} */ ...args)=>{
+                String(args[0]).startsWith('gc-trace ') ? said.push(String(args[0]).slice(9))
+                    : log(...args);
+            };
+            t.after(()=>{
+                console.log = log;
+            });
+            const app = await createApp({ executable: dropped(), imagePath: 'C:\\App\\dropped.exe',
+                cpu: { cores, eager: true }, win32: { memoryReport: { faults: true, roots: 8,
+                    standsIn: 'dropped.exe', array: 'r12' } } });
+            try
+            {
+                await assert.rejects(app.run({ timeoutMs: 4000 }));
+                const stops = said.filter(line=>/^ +stop \d/u.test(line) || / stops in all/u.test(line));
+                process.env.SHOW && log(stops.join('\n'));
+                assert.equal(stops.length, 4, stops.join('\n'));
+                const [, third, second, first] = stops;
+                assert.match(first, /stop 1 .*thread \d+ rbx=0x[0-9a-f]+ \(\+0x160\)/u);
+                assert.match(second, /stop 2 .*thread \d+ \[sp\+0x50\]=0x[0-9a-f]+ \(\+0x160\)/u);
+                assert.doesNotMatch(second, /rbx=/u);
+                assert.doesNotMatch(third, /\(\+0x160\)/u);
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        });
+}

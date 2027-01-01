@@ -18,6 +18,7 @@
  * cold: a diagnostic.
  */
 
+import { keepRoots, rootsOf } from '../../../system/stop-roots.js';
 import { wholeAddress } from '../../../system/address.js';
 import { askForWrites, hostWriteCount, hostWritesOf, keepEvents, lastEvents, lastHostWrites } from '../../../system/host-writes.js';
 
@@ -71,17 +72,19 @@ const hex = (/** @type {number | bigint} */ value)=>`0x${value.toString(16)}`;
  * @param {(read: (at: number) => number, at: number) => { length: number, op: string }} host.decode
  * @param {(line: string) => void} host.say
  * @param {{ probes?: Probe[], events?: boolean, faults?: boolean, standsIn?: string,
- *     value?: string, array?: string }} asked  `events`: memory given
+ *     value?: string, array?: string, roots?: number }} asked  `events`: memory given
  *     and taken and threads stopped are kept, for the report; `faults`: a fault the program may
  *     well catch is reported too; `standsIn`: a module's file, at a fault of whose code the
  *     program stands once it was told; `array`: what a managed array that held the bad pointer
- *     is known by, the register with its length
+ *     is known by, the register with its length; `roots`: of how many stops of a collector's the
+ *     threads' registers and stacks are kept, to say who held the array
  */
 export function createMemoryReport(host, asked){
     const { word, say } = host;
     const NAMES = word === 8 ? LONG : SHORT;
     let reports = 0;
     asked.events && keepEvents();
+    asked.roots && keepRoots(asked.roots);
     /** The probes' stops, by where the breakpoint stands. @type {Map<number, { probe: Probe, at: number }>} */
     const stops = new Map();
 
@@ -317,6 +320,8 @@ export function createMemoryReport(host, asked){
                 run = -1;
             }
         }
+        say('  who held an address of it as a collector had the threads stopped:');
+        rootsOf(base, first + length * word).forEach(line=>say(`    ${line}`));
         say('  its memory past its end:');
         words(first + length * word, 32, 0);
         hostWritesOf(base, first + length * word).forEach(line=>say(`  host: ${line}`));
