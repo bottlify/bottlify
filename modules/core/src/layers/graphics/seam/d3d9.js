@@ -678,6 +678,7 @@ export function createDirect3D9Seam(
     /** A resource's type, which never changes. @param {number} type  D3DRTYPE */
     // cold: once an interface.
     const typeRoutine = type=>builtWide((/** @type {{ trap: number }} */ { trap })=>
+        // cold: and its code.
         placeCode(at=>getTypeCode(at, trap, type, routineWidth)));
     /**
      * The guest's answer to it.
