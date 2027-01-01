@@ -1853,6 +1853,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-wasm-callers.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No function that outlives a run calls the run's wasm itself: Chrome keeps the run's memory for it",
+   "command": "node tools/checks/check-wasm-callers.mjs",
+   "tests": [
+    "tools/checks/check-wasm-callers.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-thread-loads.mjs",
    "category": "checks",
    "kind": "check",
