@@ -503,6 +503,7 @@ export function createPublish(state, onPublished){
             stored: one.came !== undefined });
         rt.transferChecks?.publish(record, summary, words, at);
         joinHeld(record, instance);
+        rt.knownCode.published(record);
         if (returned && record.held !== undefined)
         {
             // Let go and asked for again: what the program runs does not fit

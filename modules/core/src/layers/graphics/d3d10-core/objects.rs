@@ -10,6 +10,7 @@ use crate::pipeline::{Blend, Depth, Element, Face, Raster};
 use crate::shader::{ConstantBuffer, Sampler, Shader, Texture};
 use crate::table::{Address, Compare, Filter, Format, Number, Sampled, ViewDimension, Words, NONE};
 use crate::dxbc::{system, Container, Stage};
+use crate::staged::Staged;
 use crate::textures::Image;
 use crate::wire::Request;
 use crate::{dxbc, table, translate};
@@ -167,6 +168,7 @@ pub enum Object {
     /// The first of its layers, and the images of the rest.
     Target(Target, Vec<Number>),
     Image(Image),
+    Staged(Staged),
 }
 
 /// What `make` is asked for, by its place: `OBJECT` of `drawing.mjs`.
@@ -184,6 +186,7 @@ const BUFFER_VIEW: u32 = 10;
 pub const TEXTURE: u32 = 11;
 pub const TEXTURE_VIEW: u32 = 12;
 pub const TEXTURE_TARGET: u32 = 13;
+pub const STAGED: u32 = 14;
 
 /// D3D10_BIND_FLAG.
 const BIND_INDEX: u32 = 2;

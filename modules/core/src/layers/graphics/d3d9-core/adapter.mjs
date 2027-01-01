@@ -386,7 +386,7 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     function readBuffer(id, address, offset, size, ptr, length, out){
         readStatus.complete = false;
-        const src = options.readBuffer(id >>> 0, address >>> 0, offset, size, core.memory.buffer,
+        const src = options.readBuffer(id >>> 0, address, offset, size, core.memory.buffer,
             ptr, length, readStatus);
         if (src == null)
         {
@@ -2583,12 +2583,12 @@ export function createProbeSync(device, compiledModule, width, height,
         lock(id, offset = 0, size = 0, flags = 0, address = 0){
             const ptr =
                 checked(core.lock(unsigned(id), unsigned(offset), unsigned(size), unsigned(flags),
-                    unsigned(address)));
+                    address));
             return new Uint8Array(core.memory.buffer, ptr, core.locked_size());
         },
         /** @param {number} id */
         unlock(id, address = 0){
-            checked(core.unlock(unsigned(id), unsigned(address)));
+            checked(core.unlock(unsigned(id), address));
         },
         /** @param {number} id */
         releaseBuffer(id){
@@ -2596,7 +2596,7 @@ export function createProbeSync(device, compiledModule, width, height,
         },
         /** @param {number} id @param {number} address */
         addStorage(id, address, initial = false){
-            checked(core.add_storage(unsigned(id), unsigned(address), Number(initial)));
+            checked(core.add_storage(unsigned(id), address, Number(initial)));
         },
         /** @param {number} id @param {any} data */
         createVertexDeclaration(id, data){

@@ -41,6 +41,8 @@ const copyAt = (into, offset, part)=>{
  * @property {(address: number, value: number) => void} [writeU32Data]
  *     A dword stored into data, with no bytes made for it; the region
  *     checks are the caller's, as writeData's are.
+ * @property {import('../../../system/port.js').StoreWords} [storeWords]
+ *     Up to four dwords in a row at one look, code or data, the region checks the caller's.
  * @property {(address: number, length: number) => Uint8Array} readPhysical
  * @property {(address: number, length: number) => Uint8Array} snapshotPhysical
  *     Owned bytes, even when the range fits in one frame.
@@ -399,6 +401,35 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             return;
         }
         raw.writePhysical(address, bytes);
+    };
+
+    /**
+     * Dwords in a row, their region looked at once: false, and nothing stored, where they are
+     * not in one it may write or the memory has a longer look to take. The caller then stores them
+     * its own way, which says what is wrong.
+     *
+     * @type {import('../../../system/port.js').StoreWords}
+     */
+    const storeWords = (address, count, a, b, c, d)=>{
+        if (!raw.storeWords)
+        {
+            return false;
+        }
+        address = wholeAddress(address);
+        const length = count * 4;
+        if (!regions.writable(address, length))
+        {
+            return false;
+        }
+        const version = regions.version;
+        holds?.writing(address, length);
+        // A reader that hands a page back can finish a write that changes the mapping.
+        if (version !== regions.version || !raw.storeWords(address, count, a, b, c, d))
+        {
+            return false;
+        }
+        charge?.(length);
+        return true;
     };
 
     /** @param {number} address @param {Uint8Array} bytes */
@@ -820,7 +851,13 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         /** @param {number} address @param {number} value */
         writeU16: (address, value)=>store(address, 2, null, value),
         /** @param {number} address @param {number} value */
-        writeU32: (address, value)=>store(address, 4, null, value),
+        writeU32: (address, value)=>{
+            if (!storeWords(address, 1, value, 0, 0, 0))
+            {
+                store(address, 4, null, value);
+            }
+        },
+        storeWords,
 
         /**
          * Reads a NUL-terminated byte string, as the guest's own APIs hand them over.

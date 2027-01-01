@@ -10,6 +10,7 @@ use crate::frame::Numbers;
 use crate::making::Can;
 use crate::objects::{Range, Target, View};
 use crate::said::cannot;
+use crate::staged::Staged;
 use crate::table::{self, *};
 use crate::wire::Request;
 use alloc::format;
@@ -22,7 +23,8 @@ const DRAWN: u32 = 16;
 /// D3D10_BIND_FLAG.
 const BIND_TARGET: u32 = 0x20;
 const BIND_DEPTH: u32 = 0x40;
-/// D3D10_RESOURCE_DIMENSION_TEXTURE3D.
+/// D3D10_RESOURCE_DIMENSION_BUFFER and TEXTURE3D.
+const BUFFER: u32 = 1;
 const VOLUME: u32 = 4;
 /// The blocks of a compressed format are of so many texels a side.
 const BLOCK: u32 = 4;
@@ -46,19 +48,53 @@ impl Kept {
     }
 }
 
-pub struct Image {
-    pub gpu: Number,
-    /// A number no other texture had.
-    pub serial: u32,
+/// What a texture is, wherever its texels lie.
+pub struct Shape {
     pub kept: Kept,
     pub size: Size,
     pub volume: bool,
     pub levels: u32,
     pub samples: u32,
+}
+impl Shape {
+    /// A side of a level: the third is a volume's, or how many layers there are.
+    pub fn side(&self, level: u32, at: usize) -> u32 {
+        (self.size[at] >> level).max(1)
+    }
+    pub fn depth(&self, level: u32) -> u32 {
+        if self.volume { self.side(level, 2) } else { 1 }
+    }
+    pub fn subresources(&self) -> u32 {
+        if self.volume { self.levels } else { self.levels * self.size[2] }
+    }
+    /// The bytes of a level's row and its rows, one after another as the program has them.
+    pub fn rows(&self, level: u32) -> (u32, u32) {
+        let Kept { bytes, edge, .. } = self.kept;
+        (self.side(level, 0).div_ceil(edge) * bytes, self.side(level, 1).div_ceil(edge))
+    }
+    /// A buffer's bytes: texels of one.
+    fn bytes(size: u32) -> Self {
+        Self { kept: Kept { format: Format::None, twin: Format::None, bytes: 1, edge: 1 },
+            size: [size, 1, 1], volume: false, levels: 1, samples: 1 }
+    }
+}
+
+/// A texture the GPU has.
+pub struct Image {
+    pub gpu: Number,
+    /// A number no other texture had.
+    pub serial: u32,
+    pub shape: Shape,
     /// Whether it can be drawn into.
     pub drawn: bool,
     /// The last frame whose commands read it or wrote into it.
     pub touched: u32,
+}
+impl core::ops::Deref for Image {
+    type Target = Shape;
+    fn deref(&self) -> &Shape {
+        &self.shape
+    }
 }
 
 /// The format a typeless one is kept as: that which a view most often names, or the family's depth
@@ -193,10 +229,13 @@ fn kept(format: u32, bind: u32, can: &Can) -> Option<Kept> {
         bytes, edge: if compressed { BLOCK } else { 1 } })
 }
 
-/// A texture of its description: its dimension, sides, depth, levels, layers, format, samples and
-/// what it is bound as.
-pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Numbers) -> Image {
-    let [dimension, width, height, depth, levels, layers, format, samples, bind] = request.some();
+/// What a description says of a texture: its dimension, sides, depth, levels, layers and format.
+fn shape(request: &mut Request, bind: impl FnOnce(&mut Request) -> (u32, u32), can: &Can) -> Shape {
+    let [dimension, width, height, depth, levels, layers, format] = request.some();
+    let (samples, bind) = bind(request);
+    if dimension == BUFFER {
+        return Shape::bytes(width);
+    }
     let volume = dimension == VOLUME;
     let Some(kept) = kept(format, bind, can) else {
         cannot(&format!("a texture of format {format}, which this GPU has no such texels of"));
@@ -207,7 +246,24 @@ pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Number
     let most = width.max(height).max(if volume { depth } else { 1 }).max(1);
     let levels = if levels == 0 { most.ilog2() + 1 } else { levels };
     let size = [width, height, if volume { depth } else { layers }].map(|side| side.max(1));
-    let samples = samples.max(1);
+    Shape { kept, size, volume, levels, samples: samples.max(1) }
+}
+
+/// A resource the program maps and nothing draws with: what it is, and where its bytes lie.
+pub fn staged(request: &mut Request, can: &Can) -> Staged {
+    let shape = shape(request, |_| (1, 0), can);
+    Staged { shape, place: request.word(), waits: 0, frame: 0 }
+}
+
+/// A texture of its description, which goes on with its samples and what it is bound as.
+pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Numbers) -> Image {
+    let mut bind = 0;
+    let shape = shape(request, |request| {
+        let samples = request.word();
+        bind = request.word();
+        (samples, bind)
+    }, can);
+    let Shape { kept, size, volume, levels, samples } = shape;
     let drawn = bind & (BIND_TARGET | BIND_DEPTH) != 0 || samples > 1;
     let drawn = drawn && drawn_into(kept.format, can);
     let gpu = numbers.make(Kind::Texture, &Words::texture(&Texture {
@@ -219,7 +275,7 @@ pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Number
         usage: COPY_SRC | COPY_DST | SAMPLED | if drawn { DRAWN } else { 0 },
         views: if kept.twin == Format::None { &[] } else { core::slice::from_ref(&kept.twin) },
     }));
-    Image { gpu, serial, kept, size, volume, levels, samples, drawn, touched: 0 }
+    Image { gpu, serial, shape, drawn, touched: 0 }
 }
 
 /// What a view's format is of a texture, or the half of a depth it reads.
@@ -344,10 +400,10 @@ pub struct Part {
 }
 
 /// A subresource's part as the program's box says, its sides filled to whole blocks; or none of it.
-pub fn part(image: &Image, subresource: u32, area: Option<[u32; 6]>) -> Option<Part> {
+pub fn part(image: &Shape, subresource: u32, area: Option<[u32; 6]>) -> Option<Part> {
     let (level, layer) = (subresource % image.levels, subresource / image.levels);
-    let side = |at: usize| (image.size[at] >> level).max(1);
-    let depth = if image.volume { side(2) } else { 1 };
+    let side = |at: usize| image.side(level, at);
+    let depth = image.depth(level);
     if !image.volume && layer >= image.size[2] {
         return None;
     }
@@ -376,7 +432,7 @@ pub struct Copied {
 
 /// What a copy moves: texels one for one, or blocks for as many texels as wide as they are, each
 /// side counted in its own; as far as there is room. None where there is none of it.
-pub fn copied(from: (&Image, u32, Option<[u32; 6]>), to: (&Image, u32, [u32; 3]))
+pub fn copied(from: (&Shape, u32, Option<[u32; 6]>), to: (&Shape, u32, [u32; 3]))
     -> Option<Copied>
 {
     let (source, subresource, area) = from;
@@ -394,14 +450,12 @@ pub fn copied(from: (&Image, u32, Option<[u32; 6]>), to: (&Image, u32, [u32; 3])
     if source.kept.bytes != image.kept.bytes {
         cannot("a copy between texels of other sizes");
     }
-    let side = |image: &Image, level: u32, at: usize| (image.size[at] >> level).max(1);
-    let depth = |image: &Image, level| if image.volume { side(image, level, 2) } else { 1 };
     let (level, layer) = (subresource % source.levels, subresource / source.levels);
     let (to_level, to_layer) = (into % image.levels, into / image.levels);
     if (!source.volume && layer >= source.size[2]) || (!image.volume && to_layer >= image.size[2]) {
         return None;
     }
-    let sides = [side(source, level, 0), side(source, level, 1), depth(source, level)];
+    let sides = [source.side(level, 0), source.side(level, 1), source.depth(level)];
     let [left, top, front, right, bottom, back] = area.unwrap_or([0, 0, 0, sides[0], sides[1],
         sides[2]]);
     let (edge, to_edge) = (source.kept.edge, image.kept.edge);
@@ -409,10 +463,10 @@ pub fn copied(from: (&Image, u32, Option<[u32; 6]>), to: (&Image, u32, [u32; 3])
         end.div_ceil(edge).saturating_sub(start / edge)
             .min(room.div_ceil(to_edge).saturating_sub(into / to_edge))
     };
-    let columns = units(left, right.min(sides[0]), side(image, to_level, 0), x);
-    let rows = units(top, bottom.min(sides[1]), side(image, to_level, 1), y);
+    let columns = units(left, right.min(sides[0]), image.side(to_level, 0), x);
+    let rows = units(top, bottom.min(sides[1]), image.side(to_level, 1), y);
     let slices = back.min(sides[2]).saturating_sub(front)
-        .min(depth(image, to_level).saturating_sub(if image.volume { z } else { 0 }));
+        .min(image.depth(to_level).saturating_sub(if image.volume { z } else { 0 }));
     if columns == 0 || rows == 0 || slices == 0 {
         return None;
     }

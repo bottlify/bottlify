@@ -34,7 +34,7 @@
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
  *   rust(asked)                      which APIs are played in Rust (`graphics.rust`)
- *   bring(api, pointerSize)          loads what plays an API's roots (`apis.js`), answered
+ *   bring(api, shaders)              loads what plays an API's roots (`apis.js`), answered
  *                                    once it is here
  *   debug(fields)                    frame controls and queries, answered on the link
  * and to it, at `debug`, the dumps and snapshots that finish with a frame,
@@ -306,11 +306,11 @@ export function serveGraphics(scope, deps){
      * is not or where the Rust did not load.
      *
      * @param {any} api  one of `PLAYED_APIS`, else refused
-     * @param {number} [pointerSize]  the process's @param {boolean} [shaders]  GLSL was asked for
+     * @param {boolean} [shaders]  GLSL was asked for
      * @returns {Promise<import('./apis.js').PlayedPart>}
      */
-    const bringPart = async(api, pointerSize = 4, shaders = false)=>{
-        if (!unloadable[api] && drawnInRust(rust, api, pointerSize, shaders))
+    const bringPart = async(api, shaders = false)=>{
+        if (!unloadable[api] && drawnInRust(rust, api, shaders))
         {
             try
             {
@@ -329,9 +329,9 @@ export function serveGraphics(scope, deps){
         setSwitches();
         return apis.get(api);
     };
-    /** @param {any} api @param {number} [pointerSize] @param {boolean} [shaders] */
-    const bring = async(api, pointerSize, shaders)=>{
-        await bringPart(api, pointerSize, shaders);
+    /** @param {any} api @param {boolean} [shaders] */
+    const bring = async(api, shaders)=>{
+        await bringPart(api, shaders);
     };
     /** What one process opened here, to end with it. @returns {Family} */
     const family = ()=>({ ends: new Set(), pending: new Set(), shares: createShares(),
@@ -1033,10 +1033,8 @@ export function serveGraphics(scope, deps){
         let ramEnd = given?.byteLength ?? 0;
         const [{ device, backend: shared }, part] = await Promise.all([
             /** @type {Promise<any>} */ (opened),
-            // A memory64's addresses are past what the Rust holds too.
-            bringPart(api, lending?.entryBytes === 8 ? 8 : options.pointerSize, options.shaders)]);
-        const useRust = !unloadable[api] && drawnInRust(rust, api,
-            lending?.entryBytes === 8 ? 8 : options.pointerSize ?? 4, options.shaders);
+            bringPart(api, options.shaders)]);
+        const useRust = !unloadable[api] && drawnInRust(rust, api, options.shaders);
         let play = part.PLAY[api];
         /** @type {any} */
         let declined;

@@ -6,7 +6,7 @@
 use crate::entries::Entries;
 use crate::flag_record;
 use crate::run_machine::*;
-use crate::run_step;
+use crate::run_step::{self, ENTERED_AT};
 use crate::run_turn;
 use core::ptr::{null_mut, read_volatile};
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -21,8 +21,13 @@ const STOPPED: u32 = 2;
 const HOST: u32 = 3;
 /// So much was interpreted that it is to look at the clock, or to form what waits.
 const LOOK: u32 = 4;
+/// A region left as its budget was spent.
+const ENDED: u32 = 5;
 
-/// How a region left (`Exit` of `emit/module.js`), below the vector and the region's mark.
+/// How a region left (`Exit` of `emit/module.js`), below the vector and the region's mark: bare
+/// where nothing is translated at its target.
+const BARE: u32 = 0;
+const OUT_OF_BUDGET: u32 = 1;
 const INTERPRETED: u32 = 6;
 const MARK_SHIFT: u32 = 16;
 /// No guest stack begins below it.
@@ -65,6 +70,21 @@ pub struct Words {
     last: u32,
     /// Interpreted stretches it is to look after, and how many were left of them.
     stretches: u32,
+    /// Something waits to be translated, and how much is to be interpreted before the host forms
+    /// it: none or less where it is due.
+    noted: u32,
+    due: i32,
+    /// The rows of the exits by target and of what was met (`exitTargets` and `met` of
+    /// `queue.js`), two pages each, 0 where they do not lie here; and the count of misses at
+    /// which the host is asked.
+    targets: [u32; 2],
+    met: [u32; 2],
+    misses: u32,
+    /// The ways regions left that were answered here, all told, wrapping.
+    bare: u32,
+    spent: u32,
+    /// Another executor's ask was put off by the host: not asked again before the next region.
+    put_off: u32,
 }
 
 struct Places {
@@ -100,6 +120,56 @@ unsafe fn on_stack(m: &Machine, places: &Places) -> bool {
     high != 0 && at >= low as W && at <= high as W
 }
 
+/// A row of `met-rows.js`: the address, its top and one, its count, and of an exit's target the
+/// tops it was met at.
+const EIP: u32 = 0;
+const TOP: u32 = 1;
+const COUNT: u32 = 2;
+const TOPS: u32 = 4;
+const ROW_WORDS: u32 = 8;
+const GROUP: u32 = 8;
+/// 32 less the bits of a group's number, of 4,096 rows.
+const GROUP_SHIFT: u32 = 23;
+const PAGE_SHIFT: u32 = 14;
+/// Of so many exits the first has the host look at the clock.
+const CLOCKED: u32 = 1024;
+
+/// A key's row among the eight of its group, null where it has none.
+unsafe fn row_of(pages: &[u32; 2], eip: u32, top: u32) -> *mut u32 {
+    let group = (eip ^ top << 28).wrapping_mul(0x9e37_79b1) >> GROUP_SHIFT;
+    let first = group * GROUP * ROW_WORDS;
+    let page = pages[(first >> PAGE_SHIFT) as usize];
+    if page == 0 {
+        return null_mut();
+    }
+    let rows = (page as usize as *mut u32).add((first & (1 << PAGE_SHIFT) - 1) as usize);
+    for k in 0..GROUP {
+        let row = rows.add((k * ROW_WORDS) as usize);
+        if *row.add(EIP as usize) == eip && *row.add(TOP as usize) == top + 1 {
+            return row;
+        }
+    }
+    null_mut()
+}
+
+/// Counts a region's leaving for an address nothing is translated at (`missAt` of `runtime.js`):
+/// false, and nothing counted, where it is new or so frequent that the host has more to do.
+unsafe fn missed(words: &Words, eip: u32, top: u32) -> bool {
+    let target = row_of(&words.targets, eip, 0);
+    let met = row_of(&words.met, eip, top);
+    if target.is_null() || met.is_null() {
+        return false;
+    }
+    let (count, seen) = (target.add(COUNT as usize), met.add(COUNT as usize));
+    if (*count + 1) & (CLOCKED - 1) == 1 || *seen + 1 >= words.misses {
+        return false;
+    }
+    *count += 1;
+    *seen += 1;
+    *target.add(TOPS as usize) |= 1 << top;
+    true
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rounds() -> u32 {
     let m = machine();
@@ -107,9 +177,13 @@ pub unsafe extern "C" fn rounds() -> u32 {
     let words = &mut *places.words;
     let map = words.map as *mut Entries;
     let (stacks, told, until) = (words.stacks != 0, words.told != 0, words.until);
+    let (noted, due) = (words.noted != 0, words.due);
+    let tier = m.starts.add(ENTERED_AT);
+    let tier_before = *tier;
     let mut left = words.left;
     let mut jumped = words.jumped != 0;
     let mut looked = words.looked != 0;
+    let mut put_off = words.put_off != 0;
     let mut work = words.work;
     let (mut ran, mut interpreted, mut units, mut went_on) = (0u32, 0u32, 0u32, 0u32);
     let (mut entry, mut answer, mut mark, mut stretches) = (-1, 0, words.mark, words.stretches);
@@ -126,7 +200,7 @@ pub unsafe extern "C" fn rounds() -> u32 {
         }
         let at = *m.eip;
         // Each of these and below, by its place in `HOST_ROUNDS` of `interp-wasm.js`.
-        answer = if !places.interrupt.is_null()
+        answer = if !put_off && !places.interrupt.is_null()
             && (*places.interrupt).load(Ordering::SeqCst) != 0 { 1 }
             else if *m.eflags & TF != 0 { 2 }
             else if stacks && !on_stack(m, places) { 3 }
@@ -135,6 +209,7 @@ pub unsafe extern "C" fn rounds() -> u32 {
         if answer != 0 {
             break HOST;
         }
+        put_off = false;
         let at = at as u32;
         let top = *m.float.top as u32 & 7;
         entry = if map.is_null() { -1 } else { (*map).entry_of(at, top) };
@@ -152,13 +227,44 @@ pub unsafe extern "C" fn rounds() -> u32 {
             ran = ran.wrapping_add(last);
             mark = code >> MARK_SHIFT;
             answer = code & (1 << MARK_SHIFT) - 1;
-            let words = &*read_volatile(&places.words);
+            let words = &mut *read_volatile(&places.words);
             let on = answer == INTERPRETED | BUDGET << 8 || answer == INTERPRETED | TRANSLATED << 8
                 || answer == INTERPRETED | HOT << 8 && m.exit_value == 0;
-            if !on || told || read_volatile(&words.hosted) != 0 || *places.stale | *places.stale_high != 0 {
+            // A store into code has an exit of its own, but for a repeated string's that ran out of
+            // its budget on a later page.
+            if told || read_volatile(&words.hosted) != 0
+                || *places.stale | *places.stale_high != 0 {
+                break LEFT;
+            }
+            if answer == OUT_OF_BUDGET {
+                words.spent = words.spent.wrapping_add(1);
+                if left > 0 && !places.interrupt.is_null()
+                    && (*places.interrupt).load(Ordering::SeqCst) != 0 {
+                    // Left at a back edge for the word, not the budget.
+                    continue;
+                }
+                break ENDED;
+            }
+            if answer == BARE {
+                let to = *m.eip as u32;
+                // One that ran nothing, and a call the spent budget kept from being made, are the
+                // host's to tell.
+                if last == 0 && to == at || left <= 0
+                    || !missed(words, to, *m.float.top as u32 & 7) {
+                    break LEFT;
+                }
+                words.bare = words.bare.wrapping_add(1);
+                jumped = true;
+                continue;
+            }
+            if !on {
                 break LEFT;
             }
             went_on += 1;
+            if noted && read_volatile(tier).wrapping_sub(tier_before).wrapping_add(interpreted)
+                as i32 >= due {
+                break LOOK;
+            }
             continue;
         }
         if !looked && !map.is_null() && (*map).elsewhere(at) || at < places.runs_from {
@@ -168,6 +274,8 @@ pub unsafe extern "C" fn rounds() -> u32 {
         looked = false;
         from = at;
         last = 0;
+        let mut most = (left as u32).min(until - if noted { 0 } else { interpreted });
+        let was_jump = jumped;
         if jumped {
             jumped = false;
             if run_step::hot(m, at) && m.exit_value != 0 {
@@ -175,8 +283,14 @@ pub unsafe extern "C" fn rounds() -> u32 {
                 break STOPPED;
             }
         }
+        let so_far = |interpreted: u32|
+            (*tier).wrapping_sub(tier_before).wrapping_add(interpreted) as i32;
+        if was_jump && noted && so_far(interpreted) >= due {
+            // The jump's own instruction, and the host forms what waits.
+            most = 1;
+        }
         flag_record::fold(places.record, m.eflags);
-        let why = run_step::run((left as u32).min(until - interpreted));
+        let why = run_step::run(most);
         last = m.retired;
         *m.counter = (*m.counter).wrapping_add(last);
         left = left.wrapping_sub(last as i32);
@@ -191,7 +305,7 @@ pub unsafe extern "C" fn rounds() -> u32 {
             answer = 8;
             break HOST;
         }
-        if interpreted >= until || stretches == 0 {
+        if stretches == 0 || if noted { so_far(interpreted) >= due } else { interpreted >= until } {
             break LOOK;
         }
     };
@@ -201,6 +315,7 @@ pub unsafe extern "C" fn rounds() -> u32 {
     words.interpreted = interpreted;
     words.units = units;
     words.jumped = jumped as u32;
+    words.put_off = put_off as u32;
     words.entry = entry;
     words.answer = answer;
     words.went_on = went_on;

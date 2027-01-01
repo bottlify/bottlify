@@ -126,6 +126,27 @@ export const plain = text=>text.replace(/\b\d+\.?\d*(e[+-]?\d+)?(?=f\b)/g, numbe
     String(Math.fround(Number(number)))).replace(/^(\w+ refused:).*$/gm, '$1');
 
 /**
+ * The JavaScript's text with a structure a stage declares once: it writes one for each block of a
+ * name, which is no WGSL. Null where the two have other members, and one name for both.
+ *
+ * @param {string} text
+ */
+export function withoutTwins(text){
+    let apart = false;
+    const stages = text.split(/^(?=== )/m).map(stage=>{
+        /** @type {Map<string, string>} */
+        const met = new Map();
+        return stage.replace(/^struct (\w+) \{\n[^}]*\};\n\n/gm, (whole, name)=>{
+            const other = met.get(name);
+            met.set(name, whole);
+            apart ||= other !== undefined && other !== whole;
+            return other === undefined ? whole : '';
+        });
+    });
+    return apart ? null : stages.join('');
+}
+
+/**
  * Whether the two shaders of a program declare a structure of one name with other members. The
  * JavaScript takes the two for one type and reads the values of the one as the other's; the Rust
  * refuses the link, as OpenGL does.
@@ -251,12 +272,12 @@ function told(program){
     return lines;
 }
 
-/** An entry point's text, and the structure only it has. */
+/** An entry point's text, and the structure only it has. @type {Record<string, RegExp>} */
 const ENTRY = { vertex: /\n\n@vertex\nfn vertexMain[^]*$/,
     fragment: /\n\n@fragment\nfn fragmentMain[^]*$/, compute: /\n\n@compute [^]*$/ };
 /** A line that fills a variable from what the stage is given, or the entry point's first. */
 const FILLED = /^ {4}[vfc](g_\w+(\[\d\]|\.m_\w+)* = input\.|g_\w+ = .*vertex\.|gl_)|^fn /;
-const OWN = /struct FragmentOut \{[^]*?\n\};\n\n|\n@group\(\d\) @binding\(\d+\) var<uniform> [vfc]u: \w+;/g;
+const OWN = /struct FragmentOut \{[^]*?\n\};\n\n|\n@group\(\d\) @binding\(\d+\) var<uniform> [vfcey]u: \w+;/g;
 
 /**
  * A stage without its atomic counters, which the JavaScript gives a place among the uniforms
@@ -269,69 +290,93 @@ const withoutCounters = linked=>(linked ? { ...linked, globals: linked.globals.f
 
 /** @param {any} program @param {Asked} asked @returns {string[]} */
 function written(program, asked){
-    /** @type {string[]} */
-    const lines = [];
-    // The stages of a program with others between them are not written in Rust yet.
-    if (program.geometry || program.tessEvaluation)
-    {
-        return lines;
-    }
     // Every attribute has an array: one that has none is the renderer's to read.
     const attributes = Array.from({ length: 16 }, (_, location)=>({ location, slot: 0, offset: 0,
         name: canonicalAttribName(location), components: 4, scalar: 'f32', format: 'float32x4' }));
     const options = /** @type {any} */ ({ attributes, flat: !!asked.flat,
         twoSide: !!asked.twoSide, alphaFunc: null, targets: 1, compare: ()=>'',
         fixed: { texcoords: [], back: false, end: ()=>[] } });
-    const partner = program.vertex && program.fragment ? 'glsl' : 'fixed';
+    const last = ['geometry', 'tessEvaluation', 'vertex'].find(stage=>program[stage]);
+    /** @type {Record<string, string[]>} */
+    const made = {};
     /** @type {any[]} */
     let fields = [];
-    for (const stage of /** @type {const} */ (['vertex', 'fragment', 'compute']))
+    /** @param {Stage} stage @param {any} [more] @param {'glsl' | 'fixed'} [partner] */
+    const emitted = (stage, more, partner = program.fragment && program.vertex
+        && (stage === last || stage === 'fragment') ? 'glsl' : 'fixed')=>emitStage({ ...program,
+        [stage]: withoutCounters(program[stage]) }, stage,
+    { ...options, limited: !!program.tessEvaluation, ...more },
+    stage === 'fragment' ? fields : null, partner);
+    // What a stage passes is known once the last before the rasterizer is written.
+    for (const stage of [last, ...STAGES.filter(one=>one !== last)])
     {
-        if (!program[stage])
+        if (stage && program[stage])
         {
-            continue;
+            made[stage] = oneWritten(/** @type {Stage} */ (stage), emitted, all=>{ fields = all; },
+                stage === last);
         }
-        let made;
-        try
-        {
-            made = emitStage({ ...program, [stage]: withoutCounters(program[stage]) }, stage,
-                options, stage === 'vertex' ? null : fields, partner);
-        }
-        catch (e){
-            lines.push(`${stage} refused: ${/** @type {Error} */ (e).message}`);
-            continue;
-        }
-        if (stage === 'vertex' && program.fragment)
-        {
-            ({ fields } = made);
-            lines.push(...fields.map(one=>`passed ${one.interpolate
-                ?? (one.flat ? '@interpolate(flat) ' : '')}${one.field}: ${one.type}`
-                + ` = ${one.source}`));
-        }
-        const entry = ENTRY[stage].exec(made.code)?.[0] ?? '';
-        const body = made.code.slice(0, -entry.length).replace(OWN, '');
-        lines.push(`== ${stage}`, body, '==');
-        // The lines before main that fill nothing from outside: the globals' initializers.
-        const before = entry.split(`\n    ${stage[0]}main();`)[0].split('\n');
-        const filled = before.map(line=>FILLED.test(line)).lastIndexOf(true);
-        lines.push(...before.slice(filled + 1).map(line=>`initial ${line}`));
-        if (made.plan)
-        {
-            const at = made.plan.idBias;
-            lines.push(`plan ${made.plan.words} ${at === undefined ? 'None' : `Some(${at})`}`);
-            for (let k = 0; k < made.plan.copies.length; k += 3)
-            {
-                lines.push(`copy ${made.plan.copies.subarray(k, k + 3).join(' ')}`);
-            }
-            lines.push(...made.plan.state.map((/** @type {any} */ one)=>
-                `state ${one.name} ${one.offset}`));
-        }
-        lines.push(`uses ${listed(made.usedSamplers)} ${listed(made.usedBlocks)}`
-            + ` ${listed(made.usedStorage)} ${listed(made.writtenStorage)}`);
-        lines.push(`counters ${listed(made.usedCounters)}`);
-        lines.push(...made.usedImages.map((/** @type {any} */ one)=>`imaged ${one.index}`
-            + ` ${one.access !== 'write-only'} ${one.access !== 'read-only'}`));
     }
+    const passed = last ? fields.map(one=>`passed ${one.interpolate
+        ?? (one.flat ? '@interpolate(flat) ' : '')}${one.field}: ${one.type} = ${one.source}`)
+        : [];
+    return STAGES.flatMap(stage=>(stage === 'vertex' && program.vertex
+        && !/refused/.test(made.vertex[0]) ? [...between(program, emitted), ...passed] : [])
+        .concat(made[stage] ?? []));
+}
+
+/** What the vertex stage's pass keeps of a vertex. @param {any} program @param {any} emitted */
+function between(program, emitted){
+    if (!program.geometry && !program.tessEvaluation)
+    {
+        return [];
+    }
+    const { code } = emitted('vertex', { attributes: [], compute: true });
+    return [...code.matchAll(/^ {4}vsOut\[base(?: \+ (\d+)u)?\] = (.*);$/gm)]
+        .map(([, at, value])=>`register ${at ?? 0} ${value}`);
+}
+
+/**
+ * @param {Stage} stage @param {any} emitted @param {(fields: any[]) => void} pass
+ * @param {boolean} last
+ */
+function oneWritten(stage, emitted, pass, last){
+    /** @type {string[]} */
+    let initial = [];
+    let made;
+    try
+    {
+        made = emitted(stage, { entry: (/** @type {any} */ given)=>{
+            ({ initial } = given);
+            return '';
+        } });
+    }
+    catch (e){
+        return [`${stage} refused: ${/** @type {Error} */ (e).message}`];
+    }
+    last && pass(made.fields);
+    const entry = ENTRY[stage]?.exec(made.code)?.[0] ?? '';
+    const body = made.code.slice(0, made.code.length - entry.length).replace(OWN, '');
+    const lines = [`== ${stage}`, body, '=='];
+    // The lines before main that fill nothing from outside: the globals' initializers.
+    const before = entry.split(`\n    ${stage[0]}main();`)[0].split('\n');
+    const filled = before.map(line=>FILLED.test(line)).lastIndexOf(true);
+    lines.push(...(entry ? before.slice(filled + 1) : initial).map(line=>`initial ${line}`));
+    if (made.plan)
+    {
+        const at = made.plan.idBias;
+        lines.push(`plan ${made.plan.words} ${at === undefined ? 'None' : `Some(${at})`}`);
+        for (let k = 0; k < made.plan.copies.length; k += 3)
+        {
+            lines.push(`copy ${made.plan.copies.subarray(k, k + 3).join(' ')}`);
+        }
+        lines.push(...made.plan.state.map((/** @type {any} */ one)=>
+            `state ${one.name} ${one.offset}`));
+    }
+    lines.push(`uses ${listed(made.usedSamplers)} ${listed(made.usedBlocks)}`
+        + ` ${listed(made.usedStorage)} ${listed(made.writtenStorage)}`);
+    lines.push(`counters ${listed(made.usedCounters)}`);
+    lines.push(...made.usedImages.map((/** @type {any} */ one)=>`imaged ${one.index}`
+        + ` ${one.access !== 'write-only'} ${one.access !== 'read-only'}`));
     return lines;
 }
 

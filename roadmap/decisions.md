@@ -3568,7 +3568,8 @@ program has asked the bytes of, the error is raised as the specification has it.
 
 **A333. A 64-bit process has Direct3D 1 to 7, which Windows' own 64-bit ddraw.dll has not.** There
 IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (Wine's ddraw7.c,
-`is_ddraw64`); here both work as at 32 bits, one form for both widths. A program that asks and is
+`is_ddraw64`). Here it hands out IDirect3D7, and the device works as at 32 bits; a texture it refuses
+as Windows does, and one is made through IDirectDraw4 or an older one (`d3d7-64.itest.js`). A program that asks and is
 answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
 64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
 
@@ -3838,7 +3839,7 @@ process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
 **A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
 renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
-program that reads integer, buffer or multisample textures or makes geometry or tessellation
+program that reads buffer or multisample textures, writes storage or makes geometry or tessellation
 (roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
 them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
 with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a

@@ -68,7 +68,7 @@ class Machines {
     startBeside(){
         const threads = [this.threadId(), this.threadId()];
         this.beside = new GateProcess(BESIDE, threads,
-            ()=>createNamedObjects({ table: this.table, run: this.run }));
+            ()=>createNamedObjects({ table: this.table, run: this.run }), this.run);
         return threads;
     }
 

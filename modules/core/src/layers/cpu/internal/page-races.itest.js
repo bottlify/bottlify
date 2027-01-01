@@ -46,13 +46,16 @@ const changes = {
     },
 };
 
+/** Where the host stores and reads back itself, in the program's place. */
+const WORDS = DATA + 0x100;
 const PUT_OUT = 'put out and brought back';
 for (const { name, change, tier, code, executors } of [
     ...Object.keys(changes).map(how=>({ name: how, change: changes[how], tier: 'wasm',
         code: STORES, executors: [1, 2] })),
     // One executor: the page is its own, so what it reads is what it stored.
-    ...['wasm', 'JavaScript', 'translated'].map(how=>({ name: PUT_OUT, change: changes[PUT_OUT],
-        tier: how, code: READS_BACK, executors: [1] }))])
+    ...['wasm', 'JavaScript', 'translated', 'the host'].map(
+        how=>({ name: PUT_OUT, change: changes[PUT_OUT],
+            tier: how, code: READS_BACK, executors: [1] }))])
 {
     test(`${code === STORES ? 'stores into' : 'what is stored in'} a page ${name} meanwhile`
         + ` ${code === STORES ? 'are no fault of the program\'s' : 'is read back'}, ${tier}`,
@@ -88,7 +91,7 @@ for (const { name, change, tier, code, executors } of [
                 const worker = new Worker(new URL('./page-races.fixture.js', import.meta.url));
                 workers.push(worker);
                 const ready = heard(worker);
-                await run.attach(worker, { extra: { stop, kept, tier, code: CODE,
+                await run.attach(worker, { extra: { stop, kept, tier, code: CODE, words: WORDS,
                     engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href,
                     config: { ...config, executor, ...host.makeRoomFor(executor) } } });
                 assert.equal(await ready, 'ready');
@@ -99,8 +102,10 @@ for (const { name, change, tier, code, executors } of [
                 change(host);
             }
             Atomics.store(new Int32Array(stop), 0, 1);
-            for (const { fault, slices, differs } of await ends)
+            for (const { fault, slices, differs, looked } of await ends)
             {
+                tier === 'the host' && assert.ok(looked.made > 0 && looked.left > 0,
+                    `stored both ways: ${JSON.stringify(looked)}`);
                 assert.equal(fault, null);
                 assert.equal(differs, false, 'what it stored was there');
                 assert.ok(slices > 0, 'it ran');

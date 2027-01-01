@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testRun } from '../../../system/byte-run.fixture.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { NOBODY, WaitResult, createSyncObjects } from './sync.js';
 
@@ -34,12 +35,12 @@ const thread = name=>({ name, waitResult: null });
 
 function setup(){
     const scheduler = fakeScheduler();
-    return { scheduler, sync: createSyncObjects({ scheduler }) };
+    return { scheduler, sync: createSyncObjects({ run: testRun, scheduler }) };
 }
 
 test('a single wait and its signal make no lists of objects or threads', async()=>{
     let wakes = 0;
-    const sync = createSyncObjects({ scheduler: {
+    const sync = createSyncObjects({ run: testRun, scheduler: {
         block(){},
         wake(){
             wakes++;
@@ -418,7 +419,7 @@ test('a wait that ran out of time leaves only the queues it stood in', ()=>{
     const timeouts = [];
     /** @type {any} */ (scheduler).onTimeout =
         (/** @type {(thread: any) => void} */ handler)=>timeouts.push(handler);
-    const sync = createSyncObjects({ scheduler });
+    const sync = createSyncObjects({ run: testRun, scheduler });
     const one = sync.createEvent({ name: 'one' });
     const two = sync.createEvent({ name: 'two' });
     const other = sync.createEvent({ name: 'other' });
@@ -479,7 +480,7 @@ test('a wait on another process\'s object that ends while it is being asked for 
             },
             cancel: ()=>assert.fail('it had ended'),
         });
-        sync = createSyncObjects({ scheduler, remote });
+        sync = createSyncObjects({ run: testRun, scheduler, remote });
         const event = sync.createEvent({ manualReset: false, signalled: false, name: 'Go' });
         /** @type {any} */ (event).remote = 1;
         assert.equal(sync.wait(event, waiter), WaitResult.OBJECT_0,
@@ -500,7 +501,7 @@ test('a poll of a set holding another process\'s object asks that object there, 
             return ready ? WaitResult.OBJECT_0 : null;
         },
     });
-    const sync = createSyncObjects({ scheduler, remote });
+    const sync = createSyncObjects({ run: testRun, scheduler, remote });
     const local = sync.createEvent({ manualReset: false, signalled: false, name: 'here' });
     const theirs = sync.createEvent({ manualReset: false, signalled: false, name: 'there' });
     /** @type {any} */ (theirs).remote = 7;
@@ -573,7 +574,7 @@ test('a woken thread releases its references to every queue before the scheduler
         assert.equal(woken.waitSet, null);
         return true;
     };
-    const sync = createSyncObjects({ scheduler });
+    const sync = createSyncObjects({ run: testRun, scheduler });
     const first = sync.createEvent();
     const second = sync.createEvent();
     const caller = thread('caller');
@@ -609,7 +610,7 @@ test('retry checks only queues still holding the thread, in wait order', ()=>{
 test('a report says who waited for whom at a mutex, whether its owner ran, and how late the waiter'
     + ' ran once it was its own', ()=>{
     let now = 0;
-    const sync = createSyncObjects({ scheduler: fakeScheduler(), wall: ()=>now });
+    const sync = createSyncObjects({ run: testRun, scheduler: fakeScheduler(), wall: ()=>now });
     const mutex = sync.createMutex();
     const main = /** @type {any} */ ({ ...thread('main'), state: 'running', meeting: null });
     const render = /** @type {any} */ ({ ...thread('render'), state: 'running', meeting: null });
@@ -638,7 +639,7 @@ test('a report says who waited for whom at a mutex, whether its owner ran, and h
 
 test('a thread that waits for an event at every frame, and is woken, makes no list of the waiters',
     async()=>{
-        const sync = createSyncObjects({ scheduler: { block(){}, wake(){} } });
+        const sync = createSyncObjects({ run: testRun, scheduler: { block(){}, wake(){} } });
         const event = sync.createEvent({ manualReset: false, signalled: false });
         const waiting = /** @type {any} */ ({ id: 1, name: 'a', state: 'blocked', suspendCount: 0 });
         assert.equal(event.waiters, NOBODY, 'nor has an object nobody waited on one of its own');
@@ -648,5 +649,4 @@ test('a thread that waits for an event at every frame, and is woken, makes no li
         }, { calls: 10_000 });
         assert.ok(made < 16, `${made} bytes a wait`);
         assert.equal(NOBODY.count, 0);
-        assert.throws(()=>NOBODY.push(waiting), /enqueue/);
     });

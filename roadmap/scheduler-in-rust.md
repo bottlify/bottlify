@@ -9,6 +9,17 @@ memory of either width. A sleep costs 3 % more with them (31.7 and 30.8 us, four
 a 4-core VM), and no more with the deadlines: each is a call from JavaScript yet, which the third
 part ends.
 
+The waits are there too: who waits for what, who is handed it and in what order (`waits.rs`, by
+`wait-rows.js`), and the calls other executors leave to be done (`posts.rs`), over the words the
+guest reads. `sync.js` says what an object is, answers what needs no wait, and wakes. **Owed**: a
+wait by itself is dearer so, each of its steps a call from JavaScript: one wait and its wake 46 ->
+263 ns, any of three 173 -> 636, four waiters of a semaphore 319 -> 1358 (node 24.24, medians of
+seven, other work beside). What pays it is a wait made in Rust whole, its thread changed for the
+next with no JavaScript between. A loop over slices that end by their length would not, as
+these end by a wait; it is not built. Games have many such slices (Call of Duty 4: 275 thousand
+asks for an end by the budget in 304 thousand turns), and either would save under 1 % of the time by
+an estimate of 750 turns and 300 to 400 waits a second: what is to be had is garbage and delay.
+
 The order of the parts is the owner's: the turn (with the need of executors, not begun), then waits
 and wakes, then the loop that calls cork from wasm ([wasm-to-wasm.md](wasm-to-wasm.md)). What is
 measured is what the compiled code of the whole kernel holds in Safari: 2.0 to 2.6 MB of FTL's
@@ -41,9 +52,8 @@ One thread writes them, the process's own, unless said otherwise.
 - A head: the queue's ends, how many are ready, the two that had most by priority, the count of
   answers (A311).
 - A heap of deadlines.
-- The queue of an object's waiters, a list in JavaScript now. The hardest place: a thread may wait
-  for 64 objects at once, so it takes records of a thread and an object from one store, linked
-  both ways.
+- The queue of an object's waiters. A thread may wait for 64 objects at once: it has a link for
+  each, in the queue of its object, and an object a place only while somebody waits.
 - The words of events, mutexes, semaphores and handles as they are: the guest writes them too.
 
 The executors' words and Cellar are not touched.

@@ -58,6 +58,7 @@ pub mod types;
 pub mod versions;
 pub mod wgsl;
 pub mod wgsl_blocks;
+pub mod wgsl_passes;
 mod wgsl_calls;
 mod wgsl_expressions;
 mod wgsl_statements;

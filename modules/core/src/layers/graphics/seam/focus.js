@@ -48,6 +48,8 @@
  * test_coop_level_mode_set, test_lost_device).
  */
 
+import { wholeAddress } from '../../../system/address.js';
+
 const GWLP_WNDPROC = -4;
 const GWL_STYLE = -16;
 const GWL_EXSTYLE = -20;
@@ -415,7 +417,9 @@ export function createFocusWindows({ user32, procedure, cover, states, currentTh
             stub ||= procedure('d3d focus window', dispatch);
             entry = { original: 0, devices: new Set(), filtering: 0 };
             hooked.set(focus, entry);
-            entry.original = Number(call('SetWindowLongA', [focus, GWLP_WNDPROC, stub])) >>> 0;
+            // Whole: a 64-bit image at its own base has its procedure past 4 GiB.
+            entry.original = wholeAddress(Number(
+                call('SetWindowLongA', [focus, GWLP_WNDPROC, stub])));
         }
         return entry;
     };
@@ -433,7 +437,7 @@ export function createFocusWindows({ user32, procedure, cover, states, currentTh
             return;
         }
         // The program's procedure back, unless it set another meanwhile.
-        if ((Number(call('GetWindowLongA', [one.focus, GWLP_WNDPROC])) >>> 0) === stub)
+        if (wholeAddress(Number(call('GetWindowLongA', [one.focus, GWLP_WNDPROC]))) === stub)
         {
             hooked.delete(one.focus);
             call('SetWindowLongA', [one.focus, GWLP_WNDPROC, entry.original]);

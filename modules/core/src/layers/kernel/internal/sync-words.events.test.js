@@ -7,6 +7,7 @@
 import { RoomRefused, createMemory } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testRun } from '../../../system/byte-run.fixture.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { EVENT_WORD, createSyncWords } from './sync-words.js';
 import { EVENT_TAG, HANDLE_WORD, createHandleWords } from './handle-words.js';
@@ -46,7 +47,7 @@ function machine(run){
         block: (/** @type {any} */ thread)=>void blocked.push(thread),
         wake(){}, addTimer: ()=>1, removeTimer(){},
     };
-    const sync = createSyncObjects({ scheduler, words: events });
+    const sync = createSyncObjects({ run: testRun, scheduler, words: events });
     return { words, events, sync };
 }
 
