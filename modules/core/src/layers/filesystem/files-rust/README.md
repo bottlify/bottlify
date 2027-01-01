@@ -123,9 +123,10 @@ even if Cellar reuses both places and the volume issues the same ticket. Repeate
 disposal does nothing. Discard the volume descriptor when the owner releases it.
 
 Each placement has a slot budget including its root. `tree_bytes(slots)` gives the
-exact allocation. Tree version 0x465408 uses 122648 bytes plus 896 per slot, 1824 per
-handle row and 56 per page of budget. The page budget is the larger of 16 times the
-handle capacity and twice the slot count. This includes two bucket arrays and
+exact allocation. Tree version 0x465409 adds 1132 fixed bytes, four per node,
+144 per handle row and four per page to the wave 9 placement. The page budget
+is the larger of 16 times the handle capacity and twice the slot count.
+This includes two bucket arrays and
 a shared pool of 4096 + 64 × slots words for source keys, store spelling and point data.
 Word zero of the pool is reserved. The pool grows monotonically, even across unlink.
 Each node has a 255-unit name and room for a 12-unit alias. Slots return to a free
@@ -852,6 +853,8 @@ Retry the original call after servicing it. Keep arguments and generation stable
 | `NEED_CURSOR` | Reply 0 gives required snapshot bytes. |
 | `NEED_NUMBER` | Issue `K_FILE_ID` on the routed path of the existing profile, then retry. |
 | `NEED_COMPLETION` | Lend an empty 72-byte completion slot. |
+| `NEED_WAIT` | Wait for the identified armed request, then retry with a fresh translation. |
+| `NEED_ZONE` | Supply complete Windows time zone records for the requested year. |
 | `NEED_SEGMENT` | Reply 0 is the first short segment, counting from one. |
 | `NEED_SECTOR` | Reply 0–2 give missing image offset low/high and byte count. |
 | `STALE_IO` | Discard this retry. Its operation, owner, handle generation, serial or block no longer matches. |
@@ -1133,15 +1136,15 @@ odd final byte. A failing set leaves the block alone.
   Rust commits the bytes, status and payload before an atomic SeqCst store of
   the opcode. Acquire word 0 before consumption and clear it atomically after
   consuming. The actual OS queue, wake and callback belong to the kernel.
-* Optional `K_ARM(file, transferOpcode, virtualBlock)` reserves one request
-  per scoped alias. Put a fresh nonzero serial in `K_NEW` and the alias token
+* Optional `K_ARM(file, transferOpcode, virtualBlock)` reserves a request
+  on a scoped alias. Put a fresh nonzero serial in `K_NEW` and the alias token
   in `K_EXPECT`. Repeat both on the transfer and every retry. A miss retains
   only numbers. Resupply every physical span. Keep the arguments stable.
   A different thread, opcode, block, generation or serial cannot complete it.
   `K_ABORT(file)` takes the same serial and token on the owning thread.
   CancelIo targets this thread. CancelIoEx matches any thread by block, or
   every request on that handle for null. Native cancellation also reports
-  through its own block. Final answers and close disarm the alias. An aborted
+  through its own block. A final answer disarms one request. Close disarms all. An aborted
   retry returns `STALE_IO` without publishing. JS disk calls ordinarily
   finish immediately, so only the no-request cancellation path has a JS oracle.
 * `K_ALIAS_MAP` takes the map arguments, explicit guest base in slot 6,
@@ -1269,7 +1272,207 @@ physical page lifetimes, writeback and dirty-revision acknowledgements.
 Rust owns all namespace, process, cursor, view and open-description state
 inside these placements. No runtime entry is enabled.
 
+## Wave 10 live sources, catalogs and transfers
+
+Rebuild both wasm modules together and start new trees with `tree_bytes`.
+Version 0x465408 placements cannot be attached or relocated into this layout.
+The media record, kernel frame, old entries and their argument orders stay the
+same. Use the existing save records for cold import. No changes were made to
+app.js, filesystem/module.js, process/session.js, the store or kernel registration.
+All of the following live calls use raw wasm exports on a scoped attachment.
+
+### Late mount delivery
+
+`OPEN_HIGH` records the highest row used, including holes. `SOURCE_FILE`,
+`SOURCE_DIR`, `WRITABLE_FILE`, `WRITABLE_DIR` and `LOAD_IDS` still belong to
+initialization. Closing every handle does not reopen initialization.
+
+For a source arriving after app setup or after a session resumes, use
+`mount(word, slots, local, lifetime, serial, op, layer, hidden, msLo, msHi,
+recordLo, recordHi, MEDIA_BYTES, ready)`. Supply a nonzero, increasing
+delivery number per tree across all executors. The same delivery can retry
+after a shortage or contention. A completed delivery consumes its serial even
+on a skip. Old serials return `STALE_IO`. The unsequenced media operations
+also accept these opcodes for a single serialized importer.
+
+* `LATE_FILE` and `LATE_DIR` take the source fields above. Send entries
+  from higher to lower priority. A writable name, earlier source, ancestor
+  file or tombstone wins. Return 0 for skipped, 1 for inserted. The two
+  passes check the path, free slots and pool before installing ancestors.
+  A detached open at a missing component blocks insertion. Other handles,
+  even on the same drive, retain their generation, number, offsets and shares.
+* `LATE_REPLACE` explicitly refreshes one file at its original source key.
+  C is exactly two DWORDs, observed layer and file ID (zero if unassigned).
+  The new layer must be greater. Preserve the number. Return 0 for an
+  identical publication, `STALE_IO` for a different identity, 32 negated
+  for denied delete sharing and `BUSY` for other live references, mappings
+  or resident pages. Edited, linked, pending and writable files are excluded.
+  Drain pending provider reads before replacing a backing. A lease number
+  alone cannot prove which backing supplied the bytes.
+
+This sequence is an incremental merge. JS mount rebuilds an overlay from the
+supplied source and retained writable store. Removing names omitted from a
+replacement list, changing media geometry and switching a whole drive still
+require an external quiescent handoff. No prefix of an already accepted list
+is rolled back when a later delivery fails.
+
+### Multiple volumes and thread calls
+
+Adopt each local catalog, choose one authority, and use scoped `transfer`
+with number zero and `SYNC_DRIVES`. A is eight bytes with the two current
+`K_DRIVE_REV` results in source and destination order. Omit B through OUT.
+The authority appends the peer's letter once, checks shared geometry, then
+publishes mount order, labels, DOS definitions and the issuing process's OEM
+mode to that peer. The two trees keep separate cursors and directories.
+Reordering with an open peer cursor returns `BUSY`. Success returns 1 and
+advances both revisions. A stale pair cannot publish. Successful `K_LABEL`
+and `K_DOS_DEFINE` on an adopted table advance its revision. Serialize
+mutations on the authority, then sync each peer before exposing the change.
+Use `SWITCH_DIR` for the process's current directory. OEM changes require
+explicit propagation even when the catalog revision has not changed.
+
+* `K_ROUTE(path, profile)` returns the mounted uppercase letter as a DWORD.
+  Use the active attachment for relative names. Flag 1 routes a bare profile
+  name to C. Missing drives return 0 and error 15. Use the indicated tree
+  for a subsequent local operation. `K_MOUNT_SET` and `K_MOUNT_DELETE`
+  give the handler refusals. `NT_VOLUME` uses NtQueryVolumeInformationFile
+  argument order and guest pointer size. It returns NTSTATUS, including
+  short output and partial labels, without changing LastError.
+* `K_STREAM_FIRST` uses FindFirstStreamW slots, including level and flags
+  zero and a 600-byte WIN32_FIND_STREAM_DATA. It reserves K_NEW from the
+  search column and returns a generation. The only stream is ::$DATA.
+  `K_STREAM_NEXT` gives EOF for a live search. Release with `K_FIND_CLOSE`.
+* `K_BINARY` uses GetBinaryTypeA/W slots and the numbered file's resident
+  pages. Supply `K_FILE_ID` on a `NEED_NUMBER` miss. DOS, NE and PE headers
+  are read separately, including a PE prefix across a page boundary. A DLL
+  or unknown non-COM image returns 0 and error 193.
+* `K_TEMP_PATH` and `K_TEMP_NAME` use GetTempPath and GetTempFileName slots.
+  Slot 7 zero selects C:\WINDOWS\TEMP\. For a process with an environment,
+  set slot 7 to one and supply current TMP, TEMP, USERPROFILE as optional
+  UTF-16 strings in slots 4–6. Rust selects the first nonempty value, then
+  the Windows directory. Route to the selected drive. W clears up to 32767
+  units for GetTempPath. A nonzero low WORD produces a name alone. Zero
+  advances a per-process counter and reserves the file. `SYNC_DRIVES`
+  reconciles counters by maximum. Serializing temp calls across trees and
+  syncing before switching drives is required for process-wide numbering.
+* `K_FROM_DOS`, `K_TO_DOS`, `K_FROM_SYSTEM`, `K_TO_SYSTEM`, `K_LOCAL_FILE`
+  (both directions), `K_COMPARE_TIME`, `K_ZONE_LOCAL`, `K_ZONE_UTC`,
+  `K_UTC_ZONE`, `K_UTC_DYNAMIC`, `K_DYNAMIC_LOCAL`, `K_DYNAMIC_UTC`,
+  `K_ZONE_YEAR` and `K_ZONE_ENUM` use the corresponding API slots. Local
+  FILETIME and comparison accept identical pointers. `K_SET_CLOCK` covers
+  both refused setters. The machine is UTC. Enum takes the current year in
+  slot 2 and returns the error directly. Missing dynamic data reports
+  `NEED_ZONE` with opcode and year in reply 0–1. Retry with complete
+  `ZONE_ROW` records in K_GRANT, including adjacent years for conversion.
+  A supplied empty set means no matching rules. The two current-zone
+  queries return 0xffffffff on a null output and set error 87.
+* Profile reads under denied sharing can still return the requested
+  default with LastError 32. Section failures leave the output alone.
+  Integer conversion rounds decimal digits to binary64 precision before
+  reduction to a DWORD. The media entry retains its separate error return.
+* `K_READ_EX` can borrow the same ISO runs, immutable index and image length
+  as `K_READ` in slots 5, 6 and 8. Supply the guest OVERLAPPED address in
+  slot 7 and grant a completion packet for an APC. A missing extent writes
+  only the sector request. A successful Ex read leaves the file position alone.
+* `PIN_PAGE` and `PIN_ISO` accept a tree-wide increasing lease in K_NEW.
+  K_EXPECT is zero on insertion, the previous lease on replacement or
+  release. `PIN_INFO` publishes a nonzero lease in K_TOKEN. Revision and
+  physical-address checks on release still apply. Zero retains the old
+  unleased contract. Reusing an address does not revive an old lease.
+* `PENDING_BUDGET` packs requests per alias in the high half (8), words
+  per request in the low half (5). Use increasing serials per alias. Live
+  virtual blocks on one alias must be disjoint. With a pending Internal,
+  blocking `K_RESULT`, K_NEW serial, K_EXPECT token and virtual block in
+  slot 7 return `NEED_WAIT`. Reply holds PID, issuing TID, serial, transfer
+  opcode and block pair. The scheduler retries after the block changes.
+* `K_CANCEL_PACKET(file, translatedBlock, virtualBlock, routine)` cancels
+  one armed Win32 request by token and serial. Supply the original routine
+  for Ex, zero otherwise. A busy or missing packet retains the request.
+  Success stores STATUS_CANCELLED and zero count, disarms the request and
+  releases a packet to the issuing TID. Ordinary CancelIo and CancelIoEx
+  retain their direct disarm semantics. Do not disarm first when a packet
+  is required.
+
+### Bounded CopyFile and CopyFileEx
+
+The existing one-shot `COPY_NEW` and `COPY_ACROSS` retain the 4096-loan
+limit. For a dense file beyond 16 MiB or for progress, use scoped `transfer`
+with the source ID as number, a step opcode as flags and a stable timestamp.
+Both attachments must have the same PID, TID and guest width. One stream
+occupies a pair of trees or one tree for a local copy. Detach and reattach
+may change the executor and lifetime. Keep the logical owner. Retirement,
+relocation, conflicting data changes and removal are blocked during a copy.
+
+Use the 96-byte media record. E is an aligned 32-byte reply. OUT is an
+aligned **input** of `COPY_BYTES` (44), eleven DWORDs in this order.
+
+| Words | Meaning |
+|---|---|
+| 0–2 | `COPY_VERSION`, increasing nonzero serial fresh on both trees, `COPY_NEW` or `COPY_ACROSS` |
+| 3–6 | Destination ID, durable prefix low/high, staging receipt |
+| 7 | Zero except for the positive Win32 code on `COPY_FAIL` |
+| 8–10 | PID, TID and source ID |
+
+Use the extended OUT of `COPY_API_BYTES` (80) for live CopyFileEx.
+Keep words 0–10 as above. Word 11 receives the BOOL. Words 12–15 are a
+four-byte LastError span, 16–19 an optional four-byte cancel flag span.
+An incomplete cell returns `NEED_ARGUMENT` without changing E. Cells must
+be disjoint from each other, both owners, all media fields and nested
+page loans. Rust writes BOOL and LastError on a guest failure at begin
+or on retirement. Intermediate progress, service misses and failed stages
+leave both alone. Use `COPY_POLL` after begin and each commit, including
+quiet mode. A set flag performs `COPY_CANCEL` before callback delivery.
+A clear or absent flag reports progress. Poll requires the extended form.
+
+E returns destination ID, serial, committed bytes low/high, total low/high,
+receipt and flags (1 staged, 2 quiet, 4 delete permitted). Nonterminal
+success returns the positive destination ID. The two file IDs may coincide
+on different volumes. Identify a draft by both trees, owner, serial, IDs,
+offset and receipt. No host address is retained between steps.
+
+1. `COPY_BEGIN` takes counted volume-relative names in A and B, no C or D,
+   control words 3–7 zero. It checks sharing and identity before creating or
+   emptying the destination. An existing destination retains its ID. Repeating
+   the same begin returns progress without truncating again. Report stream
+   switch (reason 1) once. All subsequent steps omit A and B.
+2. `COPY_STAGE` borrows at most 256 sorted 4 KiB loans each in C and D,
+   covering the next `COPY_CHUNK` (1 MiB) or tail, keyed by absolute file
+   offset. Omit resident source pins from C. Holes produce zeroes. D holds
+   an exclusive draft. Preflight the entire chunk before copying. A page
+   miss writes E words 1–7 with file ID, page pair, readable prefix, required
+   room and chunk start pair. A failed loan returns -112 or -1117. Retry
+   without advancing. Successful staging issues a new receipt.
+3. Persist that draft externally. With C and D absent, `COPY_COMMIT` accepts
+   the current receipt once and publishes the durable prefix. Only now report
+   chunk finished (reason 0), including the tail. `COPY_RETRY` abandons an
+   unacknowledged draft and leaves the prefix intact. Discard its bytes
+   externally. A new stage changes the receipt. Stale commits return
+   `STALE_IO`. `COPY_STATUS` recovers the cursor and receipt by identity.
+   `COPY_QUIET` suppresses further callbacks. Check cancellation even then.
+4. With C and D absent, `COPY_FINISH` requires all bytes committed, applies
+   attributes and modification time and retires the stream. `COPY_STOP`
+   keeps the prefix. `COPY_CANCEL` removes the target when delete sharing
+   allowed the DELETE open. Both retire with -1235. `COPY_FAIL` with 112
+   follows cancel cleanup, with 1117 keeps the prefix. These terminal errors
+   publish E and retire, unlike a failed stage. Repeated retirement is stale.
+   The extended form publishes 1 and 0 on finish, 0 and positive error on
+   terminal failure. The shorter form only provides the numeric result.
+
 ## Gate
+
+`runtime.itest.js` is the separate wave 10 gate. Regenerate both byte
+modules centrally. Run this gate alone with the same preload and memory64
+support as wave 9. It uses real Cellar memory32 and memory64, including a
+page crossing 4 GiB, high frames and high output. It compares a seeded dense
+copy with CopyFileExW through the filesystem and page file, including the
+progress sequence, a late injected DISK_FULL, retry, quiet, stop and both
+delete-sharing outcomes. Other sequences cover remounts with open handles,
+catalog propagation, volume records, ISO completion, profile errors and
+rewrites, clocks, stream search, binary headers, temp files, leases,
+contention and executor changes. Numeric provider
+and scheduler protocols have directed byte checks. Two mutation targets
+are dropping receipt equality on commit and routing cancellation completion
+to the cancelling TID. The stale commit and packet assertions should fail.
 
 `owners.itest.js` is the separate wave 9 gate. Regenerate both byte modules
 centrally before running it alone with the workspace preload, shared memory64,
@@ -1435,6 +1638,25 @@ Two further mutations for the guest ABI review
 
 ## НЕ НАПИСАНО
 
+### Remaining method checklist
+
+Use the wave 7–10 tables for implemented entries and their limits. These
+are the remaining handler families and differences relevant to activation.
+
+| Area | Remaining work |
+|---|---|
+| files.js | SearchPathA/W and OpenFile search order, system program and library redirection, host file devices, pipe and console paths, inherited handles, ReadDirectoryChangesW watches and wakeups |
+| Namespace | CreateSymbolicLink privilege and relative target policy, ReplaceFile backup sequence, MoveFileWithProgress callbacks, delayed reboot moves and durable cross-volume directory changes |
+| CopyFile and CopyFileEx | Guest callback HANDLEs and invocation, scheduling polls, resolving final reparse names, simultaneous copies sharing a tree, partial writes inside one failed chunk, external draft persistence and recovery |
+| Native file and device calls | NtLockFile and NtUnlockFile wait semantics, NtSetEaFile, NtQueryEaFile, NtFsControlFile, NtDeviceIoControlFile and DeviceIoControl dispatch beyond the existing record operations |
+| Pending I/O | Actual waits and kernel delivery, bulk cancellation packets, native cancellation APCs, closing or draining a thread with outstanding completion delivery |
+| mapping.js | NtCreateSection, NtOpenSection, NtQuerySection, NtMapViewOfSection, NtUnmapViewOfSection, anonymous mappings and MapViewOfFile3 / UnmapViewOfFile2 extended options |
+| drives.js | Mount manager device buffers, live removal, routing between trees and automatic distribution of label, DOS, OEM and temp changes |
+| profile.js and filetime.js | Registry mapping, host year table import, independent creation and access times, remaining information classes |
+| ISO and VFS | Physical loans, keeper wakeups, image identity, whole-overlay replacement, cross-run change replay and unsupported name and size limits below |
+
+### Integration limits
+
 * Activation, run reporting, guest trap registration and the linker that translates
   guest pages into resident spans, supplies the thread error cell, reserves HANDLEs
   and services misses. Each span must be contiguous. Arbitrary split physical
@@ -1500,9 +1722,9 @@ Two further mutations for the guest ABI review
   synchronous loans without revision tracking. Guest spans are contiguous and
   limited to 0x7fffffff bytes. The kernel still owns actual port allocation,
   queue storage and dequeue, event state, APC dispatch and waits. Blocking
-  GetOverlappedResult on a pending request and unknown statuses are refused.
-  No concurrent armed requests on one alias, cancellation completion packets
-  or autonomous resume. A miss does not park a guest or reserve its position.
+  GetOverlappedResult without an armed identity and unknown statuses are refused.
+  A miss does not park a guest or reserve its position. The caller must
+  resupply the original Ex routine and status block on a cancellation packet.
   The dispatcher must order retries on a shared description. FlushFileBuffers
   acknowledges a file handle as in JS. Durable flush is a separate keeper operation.
 * Anonymous sections, global named objects and collisions with other object types,
@@ -1518,21 +1740,23 @@ Two further mutations for the guest ABI review
   implicit settlement. Unrelated trees have independent address spaces.
 * Host image selection, supplying final image length and larger work grants,
   sector cache fills and ownership of the index. The caller ties the actual
-  image to the immutable index. No UDF or Rock Ridge interpretation. Copying
-  reparse points, writable mapped sources, mapped destinations or pending
-  names, progress callbacks, streaming over multiple grant batches and
-  replay of the JS store's incremental failures remain outside the copy entry.
+  image to the immutable index. No UDF or Rock Ridge interpretation.
+  Streaming excludes hard links, writable mapped sources, mapped destinations,
+  delete-on-close references and pending names. Writes through another
+  alias during the stream are blocked. The JS opens can admit those writes.
+  Retiring a cancelled draft may require releasing destination pins first.
+  Only committed whole chunks and the committed final tail are visible.
 * Profile registry redirection, process code
   pages and encoding history after deletion. Profile input fits 196612 bytes
   and 65536 decoded UTF-16 units, sections and keys 4096 each, E 131072 bytes.
   Rewrites beyond the decode budget return `NO_ROOM` before storing. Case comparison
-  lacks contextual lowercase rules. Integer parsing saturates above u64 before
-  conversion. A sharing failure has one error return even when a default was copied.
+  lacks contextual lowercase rules. The lower-level media call has one error
+  return even when a default was copied.
 * Host time-zone database and population of year records, clock privileges,
   separate creation and access times, detached streams,
   pipe records, snapshot storage and cursor lifetime in the kernel handle table.
-* Removal of drives, persisting labels and DOS names, publishing mount-manager
-  buffers and routing stat requests to another volume. Volume cursors still
-  have a 32-entry catalog. Some lower-level calls require supplied stat results.
-  Unbound trees need the handle's drive in B. Separate trees cannot safely
-  update a shared catalog without a common lock.
+* Volume cursors still have a 32-entry catalog. Some lower-level calls require
+  supplied stat results. Unbound trees need the handle's drive in B. The
+  pair operation synchronizes two owned catalogs under both locks. Sharing
+  one external catalog still requires a common lock. Temp names require
+  canonical local paths and preexisting machine directories.

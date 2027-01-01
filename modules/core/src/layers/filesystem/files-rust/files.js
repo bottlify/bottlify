@@ -284,6 +284,7 @@ export function openFileKernel(run, place, lifetime, pointerSize, processId, thr
     // cold: the linker retains these raw wasm exports and four words until detach.
     return {
         word, slots, local, lifetime, bytes, numbers,
+        mount: kernel.mount,
         thunk: kernel.thunk, relocate: kernel.relocate, transfer: kernel.transfer,
         dispose(){
             if (live)
@@ -310,6 +311,7 @@ export function openFileExecutor(run, place){
     return {
         word, slots, local, ticket, bytes, numbers,
         attach: kernel.bind_executor, detach: kernel.unbind_process,
+        mount: kernel.mount,
         thunk: kernel.thunk, relocate: kernel.relocate, transfer: kernel.transfer,
         dispose(){
             if (live)
