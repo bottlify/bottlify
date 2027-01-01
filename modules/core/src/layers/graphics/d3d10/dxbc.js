@@ -109,6 +109,7 @@ export const SYSTEM_VALUE = Object.freeze({
  * @property {SignatureElement[]} inputs
  * @property {SignatureElement[]} outputs
  * @property {ShaderProgram | null} shader
+ * @property {Uint8Array} [bytes]  The container itself, which another reader of it takes.
  */
 
 /**
@@ -264,7 +265,12 @@ function parseShader(chunk){
  */
 export function parseDxbc(bytes){
     // A subarray of an owned byte array is always another byte array.
-    return /** @type {DxbcContainer | null} */ (readDxbc(bytes));
+    const container = /** @type {DxbcContainer | null} */ (readDxbc(bytes));
+    if (container)
+    {
+        container.bytes = bytes;
+    }
+    return container;
 }
 
 /**

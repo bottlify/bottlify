@@ -46,6 +46,20 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'host', 'pointerBytes'],
         wide: true,
     },
+    GetLevelCount: {
+        convention: 'stdcall',
+        params: ['ptr'],
+        returns: 'u32',
+        uses: ['u32', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    BufferGetDesc: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
+        wide: true,
+    },
     QueryGetType: {
         convention: 'stdcall',
         params: ['ptr'],

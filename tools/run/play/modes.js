@@ -74,14 +74,15 @@ export function hotBytesOf(mib){
 }
 
 /** The parameters of a page's address that set a run, past those that name what is played. */
-const SETTINGS = ['mode', 'cores', 'executors', 'memory', 'cacheHot', 'cork', 'translationStore',
-    'drive', 'graphics', 'concurrency', 'windows', 'gpu', 'machine', 'driverRules', 'maxFps',
+const SETTINGS = ['mode', 'cores', 'executors', 'placement', 'memory', 'cacheHot', 'cork',
+    'translationStore', 'drive', 'graphics', 'concurrency', 'windows', 'gpu', 'machine', 'driverRules', 'maxFps',
     'quantum', 'prefetch', 'screen', 'sound', 'network', 'rust', 'shown'];
 
 /**
  * What a run is measured under, from a page's address: a named `mode`, and past it, each over the
  * mode's own, `cores=3`, the program's threads on three executors at once (`cpu.cores`;
- * `executors=3` reads the same); `memory=512`, its RAM in MiB; `cacheHot={"blocks":16}`, MiB of a
+ * `executors=3` reads the same); `placement=beside`, where they run (`cpu.placement`);
+ * `memory=512`, its RAM in MiB; `cacheHot={"blocks":16}`, MiB of a
  * space of the run's cache in memory at most; `cork={"checkReads":true}`, the translator's
  * settings; `translationStore=0`, no translation kept or read; `drive=0`, host calls written as
  * steps run through promises (`driveGuestCalls`); `graphics=canvas`, `pixels` or `off`, where
@@ -118,6 +119,11 @@ export function settingsOf(asked, others = []){
         return value;
     };
     const cores = number('cores') || number('executors') || mode.cores;
+    const placement = asked.get('placement');
+    if (placement !== null && !['spread', 'concentrate', 'beside'].includes(placement))
+    {
+        throw new Error(`placement=${placement} is none of spread, concentrate, beside`);
+    }
     const [memory, concurrency] = [number('memory'), number('concurrency')];
     /** Whether a parameter is on, undefined where it is not said. @param {string} name */
     const on = name=>(query.has(name) ? query.get(name) !== '0' : undefined);
@@ -144,7 +150,8 @@ export function settingsOf(asked, others = []){
     const prefetch = on('prefetch');
     return { mode, cores, cork, sound: on('sound'), network: on('network'),
         mount: prefetch === undefined ? {} : { prefetch }, options: {
-            ...cores ? { cpu: { cores } } : {},
+            ...cores || placement ? { cpu: { ...cores ? { cores } : {},
+                ...placement ? { placement } : {} } } : {},
             ...memory ? { memorySize: memory * 1048576 } : {},
             ...cacheHot ? { cache: { hotMost: hotBytesOf(JSON.parse(cacheHot)) } } : {},
             ...Object.keys(cork).length > 0 ? { cork: { config: cork } } : {},

@@ -34,7 +34,7 @@ const LABELS = [
     ['swap chain', TARGET, ['swapchain', 'd3d10:back-buffer', 'd3d10:presented:N',
         'gl-colour', 'gl-colour-front', 'gl-shown[N]', 'ddraw-primary', 'graphics-worker-frame',
         'graphics-worker-newest', 'windows over process N', 'layer of process N',
-        'desktop of process N', 'composed screen']],
+        'desktop of process N', 'picture of process N in N', 'composed screen']],
     ['stand-in', TARGET, ['depth-stand-in', 'colour-stand-in', 'd3d10:stand-in:N',
         'd3d10:blind:N', 'd3d10:twin:N']],
     ['stand-in', SAMPLED, ['placeholder', 'placeholder:N', 'gl-spare-image:N', 'd3d10:depth-floats',

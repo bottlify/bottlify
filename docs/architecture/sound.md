@@ -4,7 +4,7 @@
 | --- | --- |
 | Page | Before the start, creates the `AudioContext` and loads `worklet.js`; after the start, creates the `AudioWorkletNode` with the run's shared sound directory |
 | Engine thread | DirectSound, waveOut, WASAPI's shared-mode streams (`IAudioClient`), DirectMusic and MP3 for Miles. Every time before it yields to the browser, it writes into shared memory what the program has written since, carries over volume and pan, and sends notifications |
-| AudioWorklet | Reads the 64 voice slots on its own clock, resamples linearly, applies volume and pan, and mixes it all |
+| AudioWorklet | Reads the 64 voice slots on its own clock, resamples linearly, applies volume and pan, and mixes it all, in Rust |
 | OPFS | Not used |
 
 A DirectSound buffer behaves like a voice on a sound card: a copy of its data lives in shared memory,
@@ -27,7 +27,7 @@ flowchart TB
     MX["Mixer<br/>output/mixer.js"]
   end
   TB["<b>Run's memory</b><br/>voice table, 64 slots,<br/>each two seqlocks;<br/>two arenas of Cellar spans:<br/>voices' copies, queues' rings"]
-  RD["<b>AudioWorklet</b><br/>reads on its own clock,<br/>resamples, mixes<br/>output/mix.js"]
+  RD["<b>AudioWorklet</b><br/>reads on its own clock,<br/>resamples, mixes<br/>output/mix-rust"]
   DS --> DB
   WO --> WM
   DB -->|"Unlock: bytes copied<br/>Play, Stop: header"| MX
@@ -38,34 +38,37 @@ flowchart TB
   RD --> SPK["Speakers"]
 ```
 
-- **The sound directory** lists active tables in a Cellar seqlock. The processor opens a
+- **The sound directory** lists active tables in a Cellar seqlock. The device opens a
   table once per opening and keeps the resampler state of each surviving table. A busy writer
-  can leave a block silent. The processor never waits. A process withdrawing its table first
+  can leave a block silent. The device never waits. A process withdrawing its table first
   removes it from the directory and defers release until the current block ends.
-- **A block is mixed in two steps** (`output/mix.js`): a slot's frames are decoded and folded to
-  stereo into one room of doubles, a loop for each width of sample, and another loop interpolates
-  them into the block. A slot's position and gains lie in its row of doubles. So a block makes no
-  object, and its loops are warmed on the audio thread before the first is due (`warmMixer`).
+- **The device is Rust** (`output/mix-rust/lib.rs`), a module of 17 KB over the run's memory, which
+  the AudioWorklet makes of bytes in its own script. A block is one call, and its two sides are
+  copied from where they lie. What the device keeps from block to block lies in the run's memory
+  too: a slot's position, tail and lead at the end of its table, and one room beside the
+  directory, 12 KB, for the block and the frames being decoded. So a block makes nothing in
+  JavaScript. A slot's frames are decoded and folded to stereo as doubles, and interpolated into
+  the block. The JavaScript it replaced is the tests' reference (`output/mix.fixture.js`): seeded
+  programs on both give the same samples and the same words, to the bit (`output/mix.itest.js`).
 - **DirectMusic** parses segment descriptors while the guest owns them. Each download holds one
   range of PCM per named wave. Cellar places small ranges in spans and large ones in pages.
   PCM from a borrowed file is retained once. MPEG decodes directly into its final range.
   Unloading drops the segment's hold. A queued or playing voice keeps its own until it stops.
 - **The output's memory** is the run's memory (Cellar), placed for as long as the output stands
-  (`outputMemory`): the table, under 32 KiB (`run.place`), and two arenas of Cellar spans that grow by
-  steps and give an emptied one back (`run.spans`), whose places the table's words name: the copies
-  of buffers, by 1 MiB to 4 to 16 at the most, by the bottle's RAM (`reservedOf`), and the queues'
-  rings, by 512 KiB, with room for one in every slot. The engine writes them and the
-  AudioWorklet reads them in place; the page, a rebuilt machine and a process in a worker are
-  handed the table (`{ table }`). A
-  process that runs beside another with an output of its own gives its output back as it goes; the
-  run's own output, where the page hands it none, is placed the same way by the run's system.
-  It is made at the program's first sound device - DirectSoundCreate,
-  waveOutOpen, an `IAudioClient`, DirectMusic's InitAudio, a film's sound (`openOutput`) - not
-  with the machine, so a program that plays nothing holds none; the page is told of it then
-  (`sound-table`, `id: 'run'`). With no room for it that call answers that there is no device, as
-  Windows does without one (DSERR_NODRIVER, MMSYSERR_NODRIVER, AUDCLNT_E_DEVICE_INVALIDATED), said
-  once. A process in a worker is handed the table as memory, so its parent's output is made as it
-  starts.
+  (`outputMemory`): the table, under 32 KiB (`run.place`), the device's states of its slots in it,
+  and two arenas of Cellar spans that grow by steps and give an emptied one back (`run.spans`),
+  whose places the table's words name: the copies of buffers, by 1 MiB to 4 to 16 at the most, by
+  the bottle's RAM (`reservedOf`), and the queues' rings, by 512 KiB, with room for one in every
+  slot. The engine writes them and the AudioWorklet reads them in place; the page, a rebuilt
+  machine and a process in a worker are handed the table (`{ table }`). A process that runs beside
+  another with an output of its own gives its output back as it goes; the run's own output, where
+  the page hands it none, is placed the same way by the run's system. It is made at the program's
+  first sound device - DirectSoundCreate, waveOutOpen, an `IAudioClient`, DirectMusic's InitAudio,
+  a film's sound (`openOutput`) - not with the machine, so a program that plays nothing holds
+  none; the page is told of it then (`sound-table`, `id: 'run'`). With no room for it that call
+  answers that there is no device, as Windows does without one (DSERR_NODRIVER, MMSYSERR_NODRIVER,
+  AUDCLNT_E_DEVICE_INVALIDATED), said once. A process in a worker is handed the table as memory,
+  so its parent's output is made as it starts.
 - **A slot** is two Cellar primitives and a span, each with one writer: the engine's words, a seqlock the
   engine writes and the AudioWorklet copies whole (`KIND`, `RATE`, `CHANNELS`, `BITS`, `GAIN`, the
   left and right cut, `LOOPING`, the span's place, and the commands); the device's
@@ -92,15 +95,24 @@ flowchart TB
   it has not made yet), and the write
   cursor runs 30 ms ahead. So `GetCurrentPosition` and position notifications match what is actually
   heard.
-- **Three calls of a buffer are answered in the guest**: GetCurrentPosition, Lock and Unlock
-  (`dsound/inguest.js`), which a sound engine makes many times a frame. The host keeps a row of
-  words for the buffer in the program's memory (`dsound/buffer-rows.js`), written at each pump: the
-  cursors with the count of the time-stamp counter they were true at, which the guest carries on by
-  the clock. A range given back stays in the row until the host copies it to the device, at its
+- **Four calls of a buffer are answered in the guest**: GetCurrentPosition, GetStatus, Lock and
+  Unlock (`dsound/inguest.js`), which a sound engine makes many times a frame. The host keeps a row of
+  words for the buffer in the program's memory (`dsound/buffer-rows.js`), written as the device
+  reports: the cursors with the count of the time-stamp counter they were true at, which the guest carries on by
+  the clock. A status only a call changes - stopped, or going round - stands until the host
+  answers one; of a sound played once the row says what the last pump saw, so its end is told up to
+  a pump late, as its cursor is. A range given back stays in the row until the host copies it to the device, at its
   next look or before any call it answers itself. It answers what the row does not: a row
   older than 10 ms, a buffer that notifies or has effects, a second lock while one is out, and a
   pointer that is not into the caller's own stack, where alone a write cannot fault. The audio
   report's `inGuest` counts what the guest answered, and the rest by why it was the host's.
+- **A pump looks at what something happened to.** A buffer whose voice plays is watched by a small
+  module in Rust (`dsound/looks-rust/lib.rs`), which reads the device's words and the buffer's row
+  where they lie, a thousand times a second, and writes the device's reports into the row where the
+  guest reads it. JavaScript looks at the buffer again when its Play ended, it came half a lap on,
+  a range of it was unlocked in the guest or a call came for it; every buffer is looked at while no
+  device takes the sound. With 29 voices that is 1.0 % of the engine's thread in place of 4.7
+  (`dsound/looks.itest.js` holds the two ways to the same answers, events and samples).
 - **A streaming buffer** is one the program keeps writing as it plays, the way the Miles and FMOD
   mixers do. A voice does not play past what has been written: if the program is late, silence plays,
   not the previous lap again. If the wait lasts longer than max(250 ms, one lap of the buffer), the
@@ -111,7 +123,7 @@ flowchart TB
   are. The standard effects are `dsound/effects.js`; they keep their parameters and change
   nothing yet (`roadmap/decisions.md` A264).
 - **The audio adapter.** A queue track - waveOut's, WASAPI's - tells the program its sound was
-  taken `DEVICE_LEAD_MS` (80 ms, `output/mix.js`) before the AudioWorklet plays it, as a sound
+  taken `DEVICE_LEAD_MS` (80 ms, `output/table.js`) before the AudioWorklet plays it, as a sound
   card's FIFO takes it ahead of the speaker, never past what was written and not while the track
   is held, as a stream is before its Start (`playedBytes`). What comes to an empty track is played once
   that much is behind it, or 80 ms after it came, so a sound of 80 ms or more written at once
@@ -146,19 +158,19 @@ flowchart TB
   host, so its wakes follow the device and not the guest's clock.
 - **MP3 for Miles.** In place of the program's own `Mp3dec.asi`, our provider runs, attached through
   `mss32.dll`'s `RIB` entry points; the same decoder is the ACM's MPEG Layer-3 codec. Decoding is
-  our own layer III decoder (`audio/asi/layer3.js`, from ISO/IEC 11172-3 and 13818-3), in place:
-  frames are read where the program's fetch callback or source buffer put them, and samples written
-  into the program's buffer. A stream holds one 32 KiB region of guest memory - a frame's samples,
+  our own layer III decoder in Rust (`audio/asi/layer3-rust/lib.rs`, from ISO/IEC 11172-3 and
+  13818-3), a module of 22 KB over the run's memory, held to the JavaScript it replaced sample for
+  sample (`layer3.itest.js`). A stream holds one 32 KiB region of guest memory - a frame's samples,
   the decoder's state (bit reservoir, IMDCT overlap, synthesis buffer) and an input window - and
-  nothing outside it. A seek starts decoding over at the byte named, its first frame silent where it
+  the numbers every stream decodes by lie once in the run, 110 KB, from the first frame on. A seek starts decoding over at the byte named, its first frame silent where it
   reaches back before it; a frame decoded as silence is a loss.
 - **Limits.** With no free slot, or no room for its copy in the arena (a span lies in the smallest
   block of a power of two that holds it), a buffer plays through a
   queue track, and its cursor follows the clock instead. The rest (3D sound, capture) is in
   [`core/limits.md`](../core/limits/README.md#sound).
 
-Where to look in the code: [`core/src/layers/audio/`](../../modules/core/src/layers/audio/): `output/mixer.js`, `output/mix.js`,
-`output/worklet.js`, `dsound/buffers.js`, `asi/provider.js`; waveOut and PlaySound are
+Where to look in the code: [`core/src/layers/audio/`](../../modules/core/src/layers/audio/): `output/mixer.js`, `output/table.js`,
+`output/mix-rust/lib.rs`, `output/worklet.js`, `dsound/buffers.js`, `asi/provider.js`; waveOut and PlaySound are
 [`core/src/layers/win32/winmm/functions.js`](../../modules/core/src/layers/win32/winmm/functions.js),
 MCI [`mci.js`](../../modules/core/src/layers/win32/winmm/mci.js) with its wave device in
 [`mci-wave.js`](../../modules/core/src/layers/win32/winmm/mci-wave.js).

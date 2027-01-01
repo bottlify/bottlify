@@ -64,7 +64,8 @@ const READY_MS = 1000;
  *     The `audio` options `createApp` takes for this speaker: something drains
  *     the ring, at the device's own rate.
  * @property {(app: any) => void} connect  Plays the built app: the worklet node, fed
- *     from the app's track table (and every process's beside it).
+ *     from the app's track table (and every process's beside it). Closed once the app is
+ *     disposed of.
  * @property {(level: number) => void} volume  0 is silent; the program is not told.
  * @property {() => Promise<void>} close
  */
@@ -280,7 +281,8 @@ export function openSpeaker(options = {}){
         }
     };
 
-    return {
+    /** @type {Speaker} */
+    const speaker = {
         context,
         state: ()=>context.state,
         ready(timeoutMs = READY_MS){
@@ -341,6 +343,9 @@ export function openSpeaker(options = {}){
             start(app.soundOutput(), channels);
             retry = true;
             processorFailure = '';
+            // The output's table is the run's memory: a page that keeps its speaker, closed or
+            // not, kept the whole of that.
+            app.disposed?.then(speaker.close);
         },
         volume(value){
             level = Math.max(0, value);
@@ -368,4 +373,5 @@ export function openSpeaker(options = {}){
             return closing;
         },
     };
+    return speaker;
 }

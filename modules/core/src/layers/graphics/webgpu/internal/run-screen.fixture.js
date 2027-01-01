@@ -52,9 +52,10 @@ export function rig(borrows){
     const fill = (frame, surface, value)=>frame.beginPass({ target: surface, clear: true,
         clearValue: { r: value / 255, g: value / 255, b: value / 255, a: 1 } });
     return { gpu, screen, backend, waiting,
-        /** @param {string} label @param {number} width @param {number} [usage] */
-        surface: (label, width, usage = DRAWN)=>backend.createSurface({ label, width, height: 4,
-            format: FORMAT, usage }),
+        /** @param {string} label @param {number} width @param {number} [usage]
+         * @param {string} [format] */
+        surface: (label, width, usage = DRAWN, format = FORMAT)=>backend.createSurface({ label,
+            width, height: 4, format, usage }),
         /** @param {typeof windows} next */
         place: next=>{
             windows = next;

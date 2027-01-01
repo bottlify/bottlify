@@ -202,17 +202,16 @@ Every card's figure sits below a signed 32-bit boundary so a caller treating it 
 negative. Revisit if a program is found that checks the figure falls, or that refuses to run when
 it doesn't. *Recorded 2026-09-26; the choice predates this repository's history (`7a469c3`).*
 
-**A30. `Present` never waits for the display, whatever presentation interval was asked for.**
-The caps advertise `D3DPRESENT_INTERVAL_ONE` and `IMMEDIATE`, and the interval a program asks for
-is parsed and handed back, but no path reads it: two presents in a row both return at once, where
-the documented contract is at most one per refresh period. The pacer
-(`webgpu/internal/pacer.js`) takes the newest frame at each display tick instead, so a frame
-presented too soon is superseded rather than shown, and the guest thread is never held for a frame.
-A guest thread parked for a refresh period costs more than any number of frames drawn. What this
-gives up: a program that
-relies on `Present` to throttle its loop runs that loop faster than the display, and burns guest
-time on frames nobody sees. *Recorded 2026-09-26; the choice predates this repository's history
-(`7a469c3`).*
+**A30. A frame is shown at the display's refresh, and a program is paced by the blanks of its own
+raster.** `Present` reads the interval the program asked for (`seam/raster.js`): its frame is queued
+for a blank of the guest's display mode, and its thread stops only with three frames waiting, as
+behind a driver's flip chain; under `IMMEDIATE` it never stops. What the page shows does not pace
+the program. Of the frames presented between two refreshes of the page's display only the newest is
+copied to the canvas, as the display refreshes (`remote/screen-here.js`): the others would not be
+seen, and each cost a copy of the screen and a submit. A program no faster than the display has each
+frame put on the canvas by the frame's own commands. What this gives up: the count of frames a page
+reads is of those presented, not of those seen. *Recorded 2026-09-26, when no path read the
+interval; anew 2027-01-01.*
 
 **A31. The Windows a machine reports is a bottle's setting, one of four, and XP SP3 by default.**
 Some programs refuse a Windows older than they were written for and some one newer, so no single
@@ -1482,7 +1481,7 @@ thread is held now and then - a busy frame's turn, 38-42 ms at worst measured in
 virtual machine. Told only what the audio thread had read, a program with a short queue went
 short there: waveOut's three buffers of 20 ms on every Windows, WASAPI's 20 ms buffer a dozen
 blocks a second. So `playedBytes` of every queue track runs `DEVICE_LEAD_MS` (80 ms,
-`audio/output/mix.js`) ahead of the audio thread, never past what was written and not while the
+`audio/output/table.js`) ahead of the audio thread, never past what was written and not while the
 track is held (a stream before its Start); `played()`, by which films are timed, stays what was
 heard. The sound comes that much later than it was written: what comes to an empty track waits
 until 80 ms are behind it, or 80 ms from when it came, so a longer sound written at once starts
@@ -2479,8 +2478,8 @@ writable protection kept as its copy-on-write form. A view's copy-on-write page 
 watched from its first such page by the engine's page marks, which every store tests anyway, and
 the write is found where a protection is read; a loaded image's own pages the same way, watched
 from when the loader has mapped and bound it (its own writes before that are its making, as
-Windows' loader's are), in a 32-bit process. Where the engine cannot tell writes (no write
-watch), and on a 64-bit image, the page still reads its copy-on-write protection. What a
+Windows' loader's are). Where the engine cannot tell writes (no write watch), the page still reads
+its copy-on-write protection. It is so in a 64-bit process too since 2027-01-01. What a
 program can tell apart only by faulting is not reproduced: a closed page faults where the processor
 can close it, and so does a `PAGE_GUARD` page until its first touch, which takes the guard away
 and is a stack's growth inside the thread's stack reservation and `STATUS_GUARD_PAGE_VIOLATION`
@@ -3529,11 +3528,12 @@ game's main thread that filled one lost it every half minute, a second of slow f
 while the process's own played the graphics between turns. A thread an affinity mask binds gets its
 own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
 may have one opened for nothing, and the report names it. Since 2027-01-01
-a thread that stood so for six tenths of a quarter of a second has one asked for at once: with two
+a thread that stood so for half of a quarter of a second has one asked for at once: with two
 executors from the start Call of Duty 4's load showed no stop of 4.5 s but two of 1.3 (three runs),
-and several seconds of need were nearly all of it. Nine
-tenths were asked for at first, which no load comes to: of two threads that only compute, one stands
-for 0.77 to 0.82 of the time, the rest being the turns' own. *2026-12-24.*
+and several seconds of need were nearly all of it. Nine tenths were asked for at first, which no
+load comes to: of two threads that only compute, one stands for 0.77 to 0.82 of the time, the rest
+being the turns' own; then six, which one load of that game in six stayed under for two seconds.
+Warcraft 3, which one executor is enough for, comes to 0.35 at the most. *2026-12-24.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
@@ -3837,8 +3837,9 @@ unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
 **A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
-renderer in Rust compiles 60 of the 134 shaders of our tests that JavaScript does
-(roadmap/opengl-rust-default.md), and a program of the fixed pipeline or ARB programs wants none of
+renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
+program that reads integer, buffer or multisample textures or makes geometry or tessellation
+(roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
 them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
 with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
 present, an answer, 64 KB of calls. Until then the worker is not told of the root
@@ -3846,11 +3847,52 @@ present, an answer, 64 KB of calls. Until then the worker is not told of the roo
 
 What is left: a program that looks up every name there is, as GLEW does, is drawn in JavaScript
 whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
-shader the Rust refuses is a loss in the journal. Stands in for the front end of GLSL in Rust, and
-goes when that compiles all JavaScript does. *2027-01-01.*
+shader the Rust refuses is a loss in the journal. Stands in for those kinds of textures and stages
+in Rust, and goes when it draws all JavaScript does. *2027-01-01.*
 
 **A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
 the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
 pixel shader, and the renderer in JavaScript does. The pixel's constants carry the bias in Rust; the
 vertex's have no place for one yet, and no program met so far sets one on the samplers of a vertex
 shader (257 to 260). It stands until the vertex constants carry it. *2027-01-01.*
+
+**A378. Each program has an engine's thread of its own; the canvas is with the page's graphics
+worker.** One that played program after program kept the memory of those before by whatever its heap or
+its compiled code held: V8 inlines a call of an instance into a function that outlives the run, and a
+registry of finalizers holds what it is told. A holder let go of at a time changed nothing while one
+was left, and a tab had two or three games' memory. So the worker ends at `dispose()` and the next
+program gets another (`host/create.js`), once the thread of the one before is known to be over by a
+lock it held (`host/engine-life.js`), as it has the origin's files open until then. The graphics
+worker, which has the canvas for good, is opened by the page and handed to each engine by a port
+(`host/page-graphics.js`); an engine that fails leaves the canvas whole. It costs a second program
+its warm code: where the same engine was ready in 0.24-0.30 s in Chrome and 0.38-0.47 in WebKit, the
+next takes 0.76-0.91 and 1.23-1.36 (the Doom 3 demo, a stand with no GPU, two starts an arm). It is
+opened as the one before begins to end, and was 1.0 and 1.6-1.9 where it came after. Opened ahead it
+is 11 to 26 MB, and is ended after a minute without a program.
+What stays as it was: an engine that shows the frames itself has the canvas, and plays the next
+program too, `codeCount`'s registry (`cork/src/runtime/modules.js`) holding the run before. That is
+said in the console. An engine that hangs answers no `dispose()`, as before. *2027-01-01.*
+
+**A379. A Direct3D 10 or 11 shader whose bytecode is damaged is refused whole by the core in Rust.** A
+stream that ends within an instruction, an instruction without an operand it needs, a block left open,
+or more than 4,096 registers of a kind: `d3d10-core` translates none of it. The translator in
+JavaScript writes down what it can, "undefined" among it, and the GPU refuses the module later. Either
+way what the shader was for is not drawn; refused at once, it is said by the one that read it.
+*2027-01-01.*
+
+**A380. Temporary: two threads that read one FILE while its bytes are on their way may be given the
+same ones.** Windows holds the stream's lock for the whole of `fread`, so the second call waits for
+the first. Here a call whose bytes are not in yet waits with no lock held, and another of the same
+stream begins at the same place; both move it on, so as much is then passed over. Nothing of it
+shows where the bytes are here: a read the guest answers, or the host at once, takes its place
+alone (`msvcrt/stream-rows.js`). It stands until the host's calls of a stream wait for one another.
+*2027-01-01.*
+
+**A381. A sampler of Direct3D 9 in a model 4 shader is paired with the texture its state names, or with
+one of its own name and number.** With `D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY` the compiler takes
+`tex2D` and its kin in models 4 and 5, each as the method of the pair (`tex2Dlod` as `SampleLevel`),
+and without the flag refuses them as Microsoft's does (X3523). What its documentation does not say is
+what the shader then binds: here `sampler s = sampler_state { Texture = <t>; }` binds `t` and `s`, and
+a sampler with no texture binds a texture named `s` too, at the number its register gives where no
+other texture has it. A program that finds both by name, or by the number Direct3D 9 had, gets what it
+asked for. To be held to the library's own blobs once a program brings one. *2027-01-01.*

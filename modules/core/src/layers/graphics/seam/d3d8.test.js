@@ -34,7 +34,8 @@ import { FPU_SETUP } from './fpu.js';
 import { cursorMoved } from './d3d8.js';
 import {
     IDIRECT3D8_SLOTS, IDIRECT3DCUBETEXTURE8_SLOTS, IDIRECT3DDEVICE8_SLOTS,
-    IDIRECT3DSURFACE8_SLOTS, IDIRECT3DTEXTURE8_SLOTS, IDIRECT3DVERTEXBUFFER8_SLOTS,
+    IDIRECT3DSURFACE8_SLOTS, IDIRECT3DTEXTURE8_SLOTS, IDIRECT3DINDEXBUFFER8_SLOTS,
+    IDIRECT3DVERTEXBUFFER8_SLOTS,
     IDIRECT3DVOLUME8_SLOTS, IDIRECT3DVOLUMETEXTURE8_SLOTS, IDIRECT3DSWAPCHAIN8_SLOTS,
 } from './vtables.js';
 import { D3DINDEXBUFFER_DESC9, D3DVERTEXBUFFER_DESC9 } from '../d3d9/structs.js';
@@ -2740,6 +2741,69 @@ test('without guest code every call of the device is a trap, and it has no block
     assert.equal(h.device(device, 'SetRenderState', [22, 1]), D3D_OK, 'D3DRS_CULLMODE, trapped');
     assert.equal(h.release(device), 0);
     h.release(root);
+});
+
+test('what never changes of a resource is answered in the guest, as the host answers it', ()=>{
+    const h = seamed({ shadow: true });
+    const root = h.create();
+    const device = h.createDevice(root);
+    const { memory } = h.box;
+    const HANDED = -1;
+    // What the functions read and write of it: the rest of the guest's helpers are not theirs.
+    const guest = /** @type {any} */ ({
+        u32: (/** @type {number} */ at)=>memory.readU32(at),
+        setU32: (/** @type {number} */ at, /** @type {number} */ value)=>
+            memory.writeU32(at, value >>> 0),
+        host: ()=>HANDED,
+        pointerBytes: 4,
+    });
+    const out = 0x3000;
+    const desc = 0x3100;
+    const words = ()=>Array.from({ length: 8 }, (_, k)=>memory.readU32(desc + k * 4));
+    const clear = ()=>words().forEach((_, k)=>memory.writeU32(desc + k * 4, 0xdeadbeef));
+    const format = D3DFMT.A8R8G8B8;
+    for (const [name, args, slots, type, levels] of
+        /** @type {[string, number[], readonly [string, number, string?][], number, number][]} */ ([
+            ['CreateTexture', [16, 8, 3, 0, format, D3DPOOL.MANAGED, out],
+                IDIRECT3DTEXTURE8_SLOTS, 3, 3],
+            ['CreateTexture', [16, 8, 0, 0, format, D3DPOOL.DEFAULT, out],
+                IDIRECT3DTEXTURE8_SLOTS, 3, 5],
+            ['CreateCubeTexture', [8, 0, 0, format, D3DPOOL.MANAGED, out],
+                IDIRECT3DCUBETEXTURE8_SLOTS, 5, 4],
+            ['CreateVolumeTexture', [8, 8, 4, 2, 0, format, D3DPOOL.MANAGED, out],
+                IDIRECT3DVOLUMETEXTURE8_SLOTS, 4, 2],
+            ['CreateVertexBuffer', [96, 0x208, 0x12, D3DPOOL.DEFAULT, out],
+                IDIRECT3DVERTEXBUFFER8_SLOTS, 6, 0],
+            ['CreateVertexBuffer', [64, 0, 0, D3DPOOL.MANAGED, out],
+                IDIRECT3DVERTEXBUFFER8_SLOTS, 6, 0],
+            ['CreateIndexBuffer', [48, 8, 102, D3DPOOL.MANAGED, out],
+                IDIRECT3DINDEXBUFFER8_SLOTS, 7, 0],
+        ]))
+    {
+        assert.equal(h.device(device, name, args), 0, name);
+        const object = memory.readU32(out);
+        const code = memory.readU32(memory.readU32(object) + slot(slots, 'GetType') * 4);
+        assert.ok(h.box.isGuest(object, slot(slots, 'GetType')), `${name}: its type`);
+        // mov eax, the type.
+        assert.equal(memory.readU32(code) & 0xff, 0xb8);
+        assert.equal(memory.readU32(code + 1), type, name);
+        assert.equal(h.box.host(object, 'GetType'), type, name);
+        if (levels > 0)
+        {
+            assert.ok(h.box.isGuest(object, slot(slots, 'GetLevelCount')), name);
+            assert.equal(inGuest.GetLevelCount(guest, object), levels, name);
+            assert.equal(h.box.host(object, 'GetLevelCount'), levels, name);
+            continue;
+        }
+        assert.ok(h.box.isGuest(object, slot(slots, 'GetDesc')), name);
+        clear();
+        assert.equal(inGuest.BufferGetDesc(guest, object, desc), 0, name);
+        const told = words();
+        clear();
+        assert.equal(h.box.host(object, 'GetDesc', [desc]), 0);
+        assert.deepEqual(told, words(), name);
+        assert.equal(inGuest.BufferGetDesc(guest, object, 0), HANDED, 'nowhere to write');
+    }
 });
 
 test('the guest\'s TestCooperativeLevel answers as the host\'s, a lost device left to it', ()=>{

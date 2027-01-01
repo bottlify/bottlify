@@ -20,8 +20,9 @@ import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { createMixer, outputMemory } from './mixer.js';
-import { mixBlock, resampleInto, tableViews } from './mix.js';
-import { playedIn, spanOf } from './sound.fixture.js';
+import { mixBlock, playedTable, resampleInto } from './mix.fixture.js';
+import { spanOf } from './sound.fixture.js';
+import { tableViews } from './table.js';
 
 const WORKER = new URL('./arena.worker.fixture.js', import.meta.url);
 const VOICE = { sampleRate: 48000, channels: 2, bitsPerSample: 16, bytes: 64 << 10 };
@@ -34,7 +35,8 @@ test('a worker ended holding voices leaves them to the table\'s maker, which giv
     const maker = createMixer({ made });
     const views = tableViews(made.table);
     const spans = run.spansAt(views.arenaAt);
-    const played = playedIn(made.table, run);
+    // The reference device, which places nothing in the run: its places are counted below.
+    const played = playedTable(made.table, run.memory);
     const before = spans.figures().usedBytes;
 
     const worker = new Worker(WORKER);

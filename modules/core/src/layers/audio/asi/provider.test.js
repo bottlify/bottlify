@@ -7,7 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMp3Provider, PROVIDER_LIBRARY, ATTRIB } from './provider.js';
-import { decodeLayer3Frame, LAYER3_STATE_BYTES } from './layer3.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { decodeLayer3, decodeLayer3Frame } from './layer3.fixture.js';
+import { LAYER3_STATE_BYTES, createLayer3 } from './layer3.js';
+import { roomIn, soundRun } from '../output/sound.fixture.js';
 import { makeStream } from './layer3-frames.fixture.js';
 
 const RIB_HANDLE = 0x7100;
@@ -40,10 +43,10 @@ function mp3Stream(count){
  * Stands in for the decoder over `mp3Stream`'s frames: every sample of a
  * frame is the frame's own fill byte, its index plus one.
  *
- * @type {typeof decodeLayer3Frame}
+ * @type {import('./layer3.js').DecodeLayer3}
  */
-const stamp = (_state, frame, pcm)=>{
-    pcm.fill(frame[4], 0, 1152 * 2);
+const stamp = (_state, bytes, from, _length, pcm)=>{
+    pcm.fill(bytes[from + 4], 0, 1152 * 2);
     return true;
 };
 
@@ -51,12 +54,12 @@ const stamp = (_state, frame, pcm)=>{
  * A flat guest, and a sound library that records what the provider tells it
  * and answers a fetch a chunk at a time.
  *
- * @param {{ file?: Uint8Array, chunk?: number, decode?: typeof decodeLayer3Frame | null,
+ * @param {{ file?: Uint8Array, chunk?: number, decode?: import('./layer3.js').DecodeLayer3,
  *     slowFetch?: boolean, high?: number }} [options]
  */
 function fixture(options = {}){
-    const bytes = new Uint8Array(0x100000);
-    const view = new DataView(bytes.buffer);
+    const bytes = roomIn(0x100000);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let nextAddress = 0x10000;
     const file = options.file ?? mp3Stream(4);
     // What the library hands back to one read: its own buffer's worth.
@@ -75,14 +78,18 @@ function fixture(options = {}){
     /** @type {string[]} */
     const losses = [];
     let decodes = 0;
-    const decode = options.decode === null ? undefined : options.decode ?? stamp;
+    const decode = options.decode ?? stamp;
 
     // A 64-bit program's data past 4 GiB (`options.high`) is these same bytes.
     const below = (/** @type {number} */ address)=>(options.high !== undefined
         && address >= options.high ? address - options.high : address);
     const provider = createMp3Provider({
         window: (address, length)=>bytes.subarray(below(address), below(address) + length),
+        // The guest here never moves, nor is it taken from under a view.
+        windowStands: ()=>true,
         writeMemory: (address, data)=>bytes.set(data, below(address)),
+        copyMemory: (to, from, length)=>void bytes.copyWithin(below(to), below(from),
+            below(from) + length),
         allocate: (size, alignment = 16)=>{
             const address = Math.ceil(nextAddress / alignment) * alignment;
             nextAddress = address + size;
@@ -131,10 +138,10 @@ function fixture(options = {}){
             }
             return /** @type {number} */ (exports.get(name));
         },
-        decode: decode && ((state, frame, pcm)=>{
+        decode: (state, from, at, length, pcm)=>{
             decodes++;
-            return decode(state, frame, pcm);
-        }),
+            return decode(state, from, at, length, pcm);
+        },
         lose: text=>losses.push(text),
     });
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
@@ -390,7 +397,7 @@ test('the stream decodes in place what the decoder decodes from the frames thems
         file.set(frame, at);
         at += frame.length;
     }
-    const f = fixture({ file, decode: null, chunk: 300 });
+    const f = fixture({ file, decode: decodeLayer3, chunk: 300 });
     const handle = await f.call('ASI_stream_open', [1, FETCH, file.length]);
     const buffer = 0x80000;
     assert.equal(await f.call('ASI_stream_process', [handle, buffer, 6 * 4608]), 6 * 4608);
@@ -399,14 +406,15 @@ test('the stream decodes in place what the decoder decodes from the frames thems
     frames.forEach(({ frame }, index)=>{
         decodeLayer3Frame(state, frame, expected.subarray(index * 2304, (index + 1) * 2304));
     });
-    assert.deepEqual(new Int16Array(f.bytes.buffer, buffer, 6 * 2304), expected);
+    assert.deepEqual(new Int16Array(f.bytes.buffer, f.bytes.byteOffset + buffer, 6 * 2304),
+        expected);
     assert.deepEqual(f.losses, []);
 });
 
 test('a frame decoded as silence is a loss, said and counted', async()=>{
-    const f = fixture({ decode: (_state, frame, pcm)=>{
+    const f = fixture({ decode: (_state, bytes, from, _length, pcm)=>{
         pcm.fill(0, 0, 2304);
-        return frame[4] !== 2;
+        return bytes[from + 4] !== 2;
     } });
     const handle = await f.call('ASI_stream_open', [1, FETCH, f.file.length]);
     assert.equal(await f.call('ASI_stream_process', [handle, 0x80000, 4 * 4608]), 4 * 4608);
@@ -506,4 +514,29 @@ test('a stream is read no further ahead of the program than the frame it is taki
         }
     }
     assert.equal(taken, 40 * perFrame);
+});
+
+test('a stream played on makes nothing but the calls it reads the next bytes by', async()=>{
+    const layer3 = createLayer3(()=>soundRun);
+    const f = fixture({ file: mp3Stream(64), decode: layer3.decode });
+    const stream = await f.table.ASI_stream_open.handler([1, FETCH, 0]);
+    const process = f.table.ASI_stream_process.handler;
+    await process([stream, 0x80000, 2304]);
+    const held = [...f.provider.streams().values()][0];
+    // Of the frame held, the same samples again each time: what is handed over makes nothing.
+    const args = [stream, 0x80000, 64];
+    const handed = await bytesPerCall(()=>{
+        held.pcmAt = 0;
+        process(args);
+    });
+    assert.ok(handed < 16, `${handed} bytes a request of what is held`);
+    // And the same frame decoded each time.
+    held.inputDone = true;
+    const from = held.scannedAt;
+    const decoded = await bytesPerCall(()=>{
+        held.pcmAt = held.pcmCount;
+        held.scannedAt = from - 417;
+        process(args);
+    }, { calls: 2000 });
+    assert.ok(decoded < 64, `${decoded} bytes a frame`);
 });

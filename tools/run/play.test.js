@@ -49,6 +49,8 @@ test('an address sets a run, each parameter over its mode, and one not known is 
     assert.deepEqual(of('drive=0&graphics=off&concurrency=2&cacheHot={"blocks":1}'), {
         cache: { hotMost: { blocks: 1048576 } }, driveGuestCalls: false, concurrency: 2,
         device: { graphicsWorker: false } });
+    assert.deepEqual(of('cores=3&placement=beside'), { cpu: { cores: 3, placement: 'beside' } });
+    assert.throws(()=>of('placement=besides'), /placement=besides is none/);
     assert.throws(()=>of('core=1'), /no setting "core"; there are: mode, cores/);
     assert.throws(()=>of('cores=one'), /cores=one is no number/);
     assert.deepEqual(settingsOf(new URLSearchParams('bottle=a'), ['bottle']).options, {});

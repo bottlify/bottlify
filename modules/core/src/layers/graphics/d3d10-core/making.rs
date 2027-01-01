@@ -1,0 +1,446 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+//! The pipeline of a draw, found by what it is made of or made aside: `pipeline.rs` says what it
+//! is by Direct3D's numbers, and here they become the table's.
+use crate::bindings::{Bindings, Bound, Groups};
+use crate::declare::Kind as Asks;
+use crate::device::{Held, Stream as BoundStream, STREAMS};
+use crate::dxbc;
+use crate::frame::Frame;
+use crate::ir::Statement;
+use crate::link::Pass;
+use crate::objects::{translated, Blending, Object, Program, Target};
+use crate::pipeline::{self, describe, Asked, Blend, Depth, Made, Raster, Refused};
+use crate::said::{cannot, Said};
+use crate::shader::{dimension, returned, Options, Shader};
+use crate::table::{self, *};
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// What the GPU can do.
+pub struct Can {
+    pub dual_source: bool,
+    pub clips: bool,
+    pub blends_floats: bool,
+    pub unclips: bool,
+    /// A viewport's corner past the edge is a whole pixel's, as at feature level 11.
+    pub floors: bool,
+    /// The formats it has: compressed blocks, a deeper depth with stencil, and those of sixteen bits
+    /// and the signed ones to draw into; whether it draws into small floats and filters large ones.
+    pub compressed: bool,
+    pub depth32_stencil: bool,
+    pub tier1: bool,
+    pub draws_rg11b10: bool,
+    pub filters_floats: bool,
+    /// The textures a stage is bound.
+    pub textures: u32,
+}
+
+const KEPT: pipeline::Face = pipeline::Face { compare: 8, fail: 1, depth_fail: 1, pass: 1 };
+/// What no state bound stands for.
+pub static DEFAULT_DEPTH: Depth = Depth { enabled: true, writes: true, compare: 2, stencil: false,
+    read_mask: 255, write_mask: 255, faces: [KEPT; 2] };
+static DEFAULT_RASTER: Raster = Raster { fill: 3, cull: 3, counter_clockwise: false, bias: 0,
+    clamp: 0, slope: 0, clips_depth: true };
+static DEFAULT_BLENDING: Blending = Blending { alpha_to_coverage: false,
+    targets: [Blend { enabled: false, colour: [1, 2, 1], alpha: [1, 2, 1], mask: 15 }; 8] };
+
+/// What a pipeline hangs on.
+pub struct State<'a> {
+    pub objects: &'a [Held],
+    pub vertex: &'a Bound,
+    pub pixel: &'a Bound,
+    pub layout: u32,
+    pub blending: u32,
+    pub depth: u32,
+    pub raster: u32,
+    pub topology: Topology,
+    /// The format of its indices, by which a strip is cut.
+    pub strip: IndexFormat,
+    pub streams: &'a [BoundStream],
+    pub colours: &'a [Option<Target>],
+    pub over: Option<&'a Target>,
+    pub samples: u32,
+    pub sample_mask: u32,
+    /// The one of several layers, or of several viewports, this drawing of the draw is to.
+    pub layer: Option<Pass>,
+    pub viewport: Option<Pass>,
+}
+
+/// A stream a pipeline fetches.
+pub struct Stream {
+    pub slot: u32,
+    pub stride: u32,
+    pub instanced: bool,
+}
+
+pub struct Pipeline {
+    pub number: Number,
+    pub bindings: [Bindings; 2],
+    pub streams: Vec<Stream>,
+    /// The slots the vertex stage reads itself, and whether it is told the draw's first vertex.
+    pub pulled: Vec<u32>,
+    pub based: bool,
+}
+
+/// How far a pipeline is, by its number.
+enum Stand {
+    /// And whether what it is of is gone meanwhile.
+    Asked(bool),
+    Refused,
+}
+
+#[derive(Default)]
+pub struct Pipelines {
+    made: BTreeMap<Vec<u32>, Result<Pipeline, String>>,
+    /// Those not ready: most never are here for long.
+    stands: BTreeMap<Number, Stand>,
+    waiting: usize,
+    key: Vec<u32>,
+}
+
+/// What the views and samplers bound make of a shader: a word of what, and its value.
+#[derive(Clone, Copy)]
+enum Varies {
+    Multisampled,
+    Depth,
+    Stencil,
+    Bias,
+    Reach,
+}
+
+impl State<'_> {
+    fn object(&self, number: u32) -> &Object {
+        &self.objects[number as usize].object
+    }
+    fn program(&self, number: u32) -> Option<&Program> {
+        match self.object(number) {
+            Object::Program(program) => Some(program),
+            _ => None,
+        }
+    }
+
+    /// Each way a stage's shader is made otherwise for what is bound to it.
+    fn vary(&self, bound: &Bound, mut each: impl FnMut(Varies, u32, u32)) {
+        let Some(program) = self.program(bound.program) else { return };
+        for one in &program.textures {
+            let number = bound.views.get(one.slot as usize).copied().unwrap_or(0);
+            let Object::View(view) = self.object(number) else { continue };
+            let whole = matches!(one.returned, returned::SINT | returned::UINT);
+            let layered = matches!(one.dimension, dimension::TEXTURE2D | dimension::TEXTURE2DARRAY
+                | dimension::TEXTURECUBE | dimension::TEXTURECUBEARRAY);
+            if one.dimension == dimension::TEXTURE2DMS && view.multisampled {
+                each(Varies::Multisampled, one.slot, 0);
+            } else if view.sampled == Sampled::Depth && !view.multisampled && !whole && layered {
+                each(Varies::Depth, one.slot, 0);
+            } else if view.stencil {
+                each(Varies::Stencil, one.slot, 0);
+            }
+        }
+        for one in &program.samplers {
+            let number = bound.samplers.get(one.slot as usize).copied().unwrap_or(0);
+            if let Object::Sampler(state) = self.object(number) {
+                // Zero of either sign adds nothing.
+                if state.bias() << 1 != 0 {
+                    each(Varies::Bias, one.slot, state.bias());
+                }
+            }
+        }
+        // One read at a register the shader computes reaches as far as the buffer bound.
+        for one in program.buffers.iter().filter(|one| one.indexed) {
+            let number = bound.constants.get(one.slot as usize).copied().unwrap_or(0);
+            if let Object::Buffer(buffer) = self.object(number) {
+                let registers = buffer.size.div_ceil(16).min(4096);
+                if registers > one.size {
+                    each(Varies::Reach, one.slot, registers);
+                }
+            }
+        }
+    }
+
+    fn key(&self, key: &mut Vec<u32>) {
+        key.clear();
+        for number in [self.vertex.program, self.pixel.program, self.layout, self.blending,
+            self.depth, self.raster]
+        {
+            key.push(self.objects[number as usize].serial);
+        }
+        let of = |one: &Option<Pass>| one.as_ref().map_or(0, |one| one.index << 16 | one.count);
+        let strip = if strips(self.topology) { self.strip } else { IndexFormat::None };
+        key.extend([self.topology as u32, strip as u32, self.samples, self.sample_mask,
+            of(&self.viewport), of(&self.layer),
+            self.over.map_or(0, |one| one.format as u32 | one.read_only << 16),
+            self.colours.len() as u32]);
+        key.extend(self.colours.iter().map(|one| {
+            one.as_ref().map_or(0, |one| one.format as u32 | one.mask << 16)
+        }));
+        if let Object::Layout(layout) = self.object(self.layout) {
+            key.extend(layout.slots.iter().map(|&slot| self.stride(slot)));
+        }
+        for bound in [self.vertex, self.pixel] {
+            self.vary(bound, |what, slot, value| key.extend([(what as u32) << 16 | slot, value]));
+            key.push(u32::MAX);
+        }
+    }
+    fn stride(&self, slot: u32) -> u32 {
+        self.streams.get(slot as usize).map_or(0, |one| one.stride)
+    }
+
+    fn options(&self, bound: &Bound) -> Options<'static> {
+        let mut options = Options::default();
+        self.vary(bound, |what, slot, value| match what {
+            Varies::Multisampled => options.multisampled.push(slot),
+            Varies::Depth => options.depth.push(slot),
+            Varies::Stencil => options.stencil.push(slot),
+            Varies::Bias => options.biases.push((slot, value)),
+            Varies::Reach => options.sizes.push((slot, value)),
+        });
+        options
+    }
+}
+
+fn strips(topology: Topology) -> bool {
+    matches!(topology, Topology::LineStrip | Topology::TriangleStrip)
+}
+
+/// A factor by Direct3D's number, which `pipeline.rs` has looked at.
+fn factor(number: u32) -> BlendFactor {
+    use BlendFactor::*;
+    const ALL: [BlendFactor; 19] = [Zero, One, Src, OneMinusSrc, SrcAlpha, OneMinusSrcAlpha,
+        DstAlpha, OneMinusDstAlpha, Dst, OneMinusDst, SrcAlphaSaturated, Zero, Zero, Constant,
+        OneMinusConstant, Src1, OneMinusSrc1, Src1Alpha, OneMinusSrc1Alpha];
+    ALL[(number as usize - 1).min(18)]
+}
+fn part([operation, from, to]: pipeline::Part) -> Part {
+    (BlendOp::at(operation.wrapping_sub(1)).unwrap_or(BlendOp::Add), factor(from), factor(to))
+}
+fn face(of: &pipeline::Face) -> Face {
+    let done = |number: u32| StencilOp::at(number.wrapping_sub(1)).unwrap_or(StencilOp::Keep);
+    Face { compare: Compare::at(of.compare).unwrap_or(Compare::Always), fail: done(of.fail),
+        depth_fail: done(of.depth_fail), pass: done(of.pass) }
+}
+
+impl Pipelines {
+    /// The pipeline of a draw, asked for where there is none like it yet; or why there is none.
+    pub fn of(&mut self, state: &State, can: &Can, groups: &mut Groups, frame: &mut Frame,
+        said: &mut Said) -> Result<&Pipeline, &str>
+    {
+        let mut key = core::mem::take(&mut self.key);
+        state.key(&mut key);
+        if !self.made.contains_key(&key) {
+            let made = self.make(state, can, groups, frame, said);
+            self.made.insert(key.clone(), made);
+        }
+        self.key = key;
+        self.made[&self.key].as_ref().map_err(String::as_str)
+    }
+
+    /// A pipeline of a description, asked for. No draw by it reaches the GPU before it is there.
+    pub fn ask(&mut self, words: &Words, frame: &mut Frame) -> Number {
+        let number = frame.numbers.take();
+        compile_pipeline(number, words);
+        self.stands.insert(number, Stand::Asked(false));
+        self.waiting += 1;
+        number
+    }
+    pub fn waits(&self) -> bool {
+        self.waiting > 0
+    }
+    pub fn refused(&self, number: Number) -> bool {
+        matches!(self.stands.get(&number), Some(Stand::Refused))
+    }
+    pub fn compiled(&mut self, number: Number, made: bool, frame: &mut Frame) {
+        self.waiting -= 1;
+        match self.stands.remove(&number) {
+            Some(Stand::Asked(true)) => frame.leave(Kind::Pipeline, number),
+            _ if !made => {
+                self.stands.insert(number, Stand::Refused);
+            }
+            _ => (),
+        }
+    }
+    /// The pipelines of an object that is gone.
+    pub fn forget(&mut self, serial: u32, frame: &mut Frame) {
+        let stands = &mut self.stands;
+        self.made.retain(|key, made| {
+            if !key[..6].contains(&serial) {
+                return true;
+            }
+            if let Ok(Pipeline { number, .. }) = made {
+                // One still being made is let go of as it is there.
+                match stands.get_mut(number) {
+                    Some(Stand::Asked(gone)) => *gone = true,
+                    _ => frame.leave(Kind::Pipeline, *number),
+                }
+            }
+            false
+        });
+    }
+
+    fn make(&mut self, state: &State, can: &Can, groups: &mut Groups, frame: &mut Frame,
+        said: &mut Said) -> Result<Pipeline, String>
+    {
+        let bytes = |bound: &Bound| state.program(bound.program).map(|program| &program.bytes[..]);
+        let (Some(vertex), pixel) = (bytes(state.vertex), bytes(state.pixel)) else {
+            return Err("it has no vertex shader".into());
+        };
+        let damaged = || String::from("a shader whose program is damaged");
+        let read = |bytes| dxbc::read(bytes).ok_or_else(damaged);
+        let vertex = read(vertex)?;
+        let vs = translated(&vertex, &state.options(state.vertex)).ok_or_else(damaged)?;
+        let pixel = pixel.map(read).transpose()?;
+        let ps = match &pixel {
+            Some(pixel) => translated(pixel, &state.options(state.pixel)).ok_or_else(damaged)?,
+            // A draw with none writes its depth all the same.
+            None => {
+                let shader = Shader::empty();
+                shader.ir.emit(Statement::Return);
+                shader
+            }
+        };
+        if !vs.uavs.is_empty() || !ps.uavs.is_empty() {
+            cannot("a shader that writes through views");
+        }
+
+        let mut asked = ask(state, can);
+        let mut departures = Vec::new();
+        let made = describe(&vs, &ps, &mut asked, &mut departures);
+        departures.iter().for_each(|one| said.diverge(one));
+        let made = made.map_err(|why| match why {
+            Refused::Shaders(why) | Refused::Other(why) => why,
+        })?;
+        for (entries, stage) in made.linked.groups.iter().zip(["vertex", "pixel"]) {
+            let count = entries.iter().filter(|one| matches!(one.kind, Asks::Texture(..))).count();
+            if count > can.textures as usize {
+                return Err(format!("its {stage} shader reads {count} textures, past the {} this GPU \
+                    binds to one stage", can.textures));
+            }
+        }
+        if made.buffers.len() > STREAMS {
+            return Err(format!("it reads {} vertex streams, past the {STREAMS} a GPU takes",
+                made.buffers.len()));
+        }
+        let pulls = (made.pulled.len() + made.based as usize).max(1) as u32 * 16;
+        let numbers = &mut frame.numbers;
+        let bindings = [0, 1].map(|at| {
+            Bindings::of(&made.linked.groups[at], pulls, groups, numbers)
+        });
+        let number = compile(state, &made, &bindings, self, frame);
+        Ok(Pipeline {
+            number,
+            bindings,
+            streams: made.buffers.iter().map(|(slot, of)| Stream { slot: *slot, stride: of.stride,
+                instanced: of.instanced }).collect(),
+            based: made.based,
+            pulled: made.pulled,
+        })
+    }
+}
+
+fn one_of(pass: &Pass) -> Pass {
+    Pass { index: pass.index, count: pass.count }
+}
+
+fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
+    let objects = state.objects;
+    let object = |number: u32| &objects[number as usize].object;
+    let blending = match object(state.blending) {
+        Object::Blending(blending) => blending,
+        _ => &DEFAULT_BLENDING,
+    };
+    let elements = match object(state.layout) {
+        Object::Layout(layout) => layout.elements.iter().map(|one| {
+            pipeline::Element { semantic: &one.semantic, ..one.element }
+        }).collect(),
+        _ => Vec::new(),
+    };
+    let named = |format: Format| Format::NAMES[format as usize];
+    Asked {
+        elements,
+        strides: state.streams.iter().map(|one| one.stride).collect(),
+        indirect: false,
+        targets: state.colours.iter().map(|one| {
+            one.as_ref().map_or((None, 0), |one| (Some(named(one.format)), one.mask))
+        }).collect(),
+        depth_format: state.over.map(|one| named(one.format)),
+        depth_read_only: state.over.map_or(0, |one| one.read_only),
+        samples: state.samples,
+        layer: state.layer.as_ref().map(one_of),
+        viewport: state.viewport.as_ref().map(one_of),
+        early: None,
+        raster: match object(state.raster) {
+            Object::Raster(raster, _) => *raster,
+            _ => DEFAULT_RASTER,
+        },
+        depth: match object(state.depth) {
+            Object::Depth(depth) => *depth,
+            _ => DEFAULT_DEPTH,
+        },
+        alpha_to_coverage: blending.alpha_to_coverage,
+        blends: blending.targets.to_vec(),
+        dual_source: can.dual_source,
+        clips: can.clips,
+        blends_floats: can.blends_floats,
+        unclips: can.unclips,
+    }
+}
+
+/// Has the GPU make it, aside: many at once, and none in the way of a draw.
+fn compile(state: &State, made: &Made, bindings: &[Bindings; 2], pipelines: &mut Pipelines,
+    frame: &mut Frame) -> Number
+{
+    let texts = [&made.linked.vertex, &made.linked.fragment];
+    let modules = texts.map(|text| {
+        frame.numbers.make(Kind::Shader, &Words::shader(text.as_str()))
+    });
+    let attributes: Vec<Vec<Attribute>> = made.buffers.iter().map(|(_, of)| {
+        of.attributes.iter().filter_map(|&(location, offset, format)| {
+            Some(Attribute { location, offset, format: VertexFormat::named(format)? })
+        }).collect()
+    }).collect();
+    let streams: Vec<table::Stream> = made.buffers.iter().zip(&attributes)
+        .map(|((_, of), attributes)| {
+            table::Stream { stride: of.stride, instanced: of.instanced, attributes }
+        }).collect();
+    let targets: Vec<Option<table::Target>> = made.targets.iter().zip(state.colours)
+        .map(|(one, colour)| {
+            let (one, colour) = (one.as_ref()?, colour.as_ref()?);
+            Some(table::Target { format: colour.format, mask: one.mask,
+                blend: one.blend.map(|(colour, alpha)| (part(colour), part(alpha))) })
+        }).collect();
+    const UNTESTED: Face = Face { compare: Compare::Always, fail: StencilOp::Keep,
+        depth_fail: StencilOp::Keep, pass: StencilOp::Keep };
+    let depth = made.depth.as_ref().zip(state.over).map(|(one, over)| {
+        let (faces, read_mask, write_mask) = one.stencil.map_or(([UNTESTED; 2], 255, 255),
+            |(faces, read, write)| ([face(&faces[0]), face(&faces[1])], read, write));
+        DepthState { format: over.format, writes: one.writes,
+            compare: Compare::at(one.compare).unwrap_or(Compare::Always), faces, read_mask,
+            write_mask, bias: one.bias, slope: f32::from_bits(one.slope),
+            clamp: f32::from_bits(one.clamp) }
+    });
+    let number = pipelines.ask(&Words::pipeline(&table::Pipeline {
+        layouts: &[bindings[0].layout, bindings[1].layout],
+        vertex: modules[0],
+        fragment: modules[1],
+        streams: &streams,
+        targets: &targets,
+        topology: state.topology,
+        strip: if strips(state.topology) { state.strip } else { IndexFormat::None },
+        cull: Cull::at(made.cull.wrapping_sub(1)).unwrap_or(Cull::None),
+        counter_clockwise: made.counter_clockwise,
+        unclipped: made.unclipped,
+        depth,
+        samples: state.samples,
+        sample_mask: state.sample_mask,
+        alpha_to_coverage: made.alpha_to_coverage,
+    }), frame);
+    // What a pipeline is being made of the GPU holds for itself.
+    modules.iter().for_each(|&module| frame.numbers.let_go(Kind::Shader, module));
+    number
+}

@@ -51,6 +51,7 @@ import * as inGuestRtti from './inguest-rtti.js';
 import { COMPILED as RTTI_CODE } from './inguest-rtti.calls.js';
 import { createMathFunctions } from './math.js';
 import { createStartupFunctions } from './startup.js';
+import { createStreamRows } from './stream-rows.js';
 import { createStdioFunctions, standardRecords, STREAM_TEXT } from './stdio.js';
 import {
     createTextForms, FORMS_2013, LATER_TEXT_FORMS, TEXT_FORMS,
@@ -59,7 +60,7 @@ import { createThreadFunctions } from './threads.js';
 import { createConsoleFunctions } from './console.js';
 import { createSortFunctions } from './sort.js';
 import { createRestartableFunctions } from './mbstate.js';
-import { createGlobals, EINVAL, ERANGE } from './globals.js';
+import { createGlobals, EINVAL } from './globals.js';
 import { IOINFO_EXPORT, O_BINARY, createDescriptors, createIoFunctions, ioinfoExport }
     from './io.js';
 import { withPipes } from './pipes.js';
@@ -71,9 +72,11 @@ import { createProcessFunctions } from './process.js';
 import { MAX_WIDE, O_UNICODE } from './widetext.js';
 import { carriedPages, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { CT_CTYPE1, stringTypes } from '../kernel32/string-types.js';
-import { blockLayouts } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf, signed } from '../../../system/signature.js';
+import { threadOwned } from './thread-own.js';
+import { whyPrinted } from './print-handed.js';
+import { createThreadWords, roomAt, threadFunctions, wordsFor } from './thread-words.js';
 
 /** How many argument slots a `va_list` is read for, since it carries no count. */
 const VA_LIST_SLOTS = 64;
@@ -84,9 +87,6 @@ const VA_LIST_SLOTS = 64;
  * address space before failing.
  */
 const MAX_STRING = 1 << 20;
-
-/** The largest number `rand` produces, which a caller scales its range by. */
-const RAND_MAX = 0x7fff;
 
 /** The key what the 2005 runtime added to msvcrt.dll's printers and readers is carried under. */
 export const LATER_PRINTERS = Symbol('later printers');
@@ -107,99 +107,6 @@ const O_TEXT = 0x4000;
 const DEFAULT_STDIO = 512;
 const MIN_STDIO = 20;
 const MAX_STDIO = 2048;
-
-/** The variable `srand` and `rand` keep the generator in, and where it starts. */
-const RAND_SEED = '_holdrand';
-
-/**
- * int rand(void), as the guest runs it: the generator below on the library's
- * own variable, whose address the loader writes at 1 and 17.
- *
- *     mov eax, [seed]
- *     imul eax, eax, 214013
- *     add eax, 2531011
- *     mov [seed], eax
- *     shr eax, 16
- *     and eax, RAND_MAX
- *     ret
- */
-export const RAND_CODE = Object.freeze({
-    code: new Uint8Array([
-        0xa1, 0, 0, 0, 0,
-        0x69, 0xc0, 0xfd, 0x43, 0x03, 0x00,
-        0x05, 0xc3, 0x9e, 0x26, 0x00,
-        0xa3, 0, 0, 0, 0,
-        0xc1, 0xe8, 0x10,
-        0x25, 0xff, 0x7f, 0x00, 0x00,
-        0xc3,
-    ]),
-    seedAt: [1, 17],
-});
-
-/**
- * void srand(unsigned int seed), as the guest runs it: the seed into the
- * variable, whose address the loader writes at 5.
- *
- *     mov eax, [esp+4]
- *     mov [seed], eax
- *     ret
- */
-export const SRAND_CODE = Object.freeze({
-    code: new Uint8Array([0x8b, 0x44, 0x24, 0x04, 0xa3, 0, 0, 0, 0, 0xc3]),
-    seedAt: [5],
-});
-
-/**
- * rand and srand for a 64-bit process: the same, the variable's address an
- * absolute disp32 (`[disp32]` through a SIB byte, which long mode does not
- * read as RIP-relative) -- the library lies below 2 GiB -- and srand's seed
- * in ECX.
- *
- *     mov eax, [seed]                  mov [seed], ecx
- *     imul eax, eax, 214013            ret
- *     add eax, 2531011
- *     mov [seed], eax
- *     shr eax, 16
- *     and eax, RAND_MAX
- *     ret
- */
-const RAND_LONG = Object.freeze({
-    code: new Uint8Array([
-        0x8b, 0x04, 0x25, 0, 0, 0, 0,
-        0x69, 0xc0, 0xfd, 0x43, 0x03, 0x00,
-        0x05, 0xc3, 0x9e, 0x26, 0x00,
-        0x89, 0x04, 0x25, 0, 0, 0, 0,
-        0xc1, 0xe8, 0x10,
-        0x25, 0xff, 0x7f, 0x00, 0x00,
-        0xc3,
-    ]),
-    seedAt: [3, 21],
-});
-const SRAND_LONG = Object.freeze({
-    code: new Uint8Array([0x89, 0x0c, 0x25, 0, 0, 0, 0, 0xc3]),
-    seedAt: [3],
-});
-
-/**
- * An export whose body is `code` with the generator's variable written at
- * `seedAt`, and whose handler answers as the code does where a handler is
- * asked for directly; `long` the same for a 64-bit process.
- *
- * @template {(...args: any[]) => number} H @param {string} sig
- * @param {{ code: Uint8Array, seedAt: readonly number[] }} made
- * @param {{ code: Uint8Array, seedAt: readonly number[] }} long
- * @param {H} handler
- */
-const seededCode = (sig, made, long, handler)=>({
-    sig,
-    convention: 'cdecl',
-    handler,
-    code: ()=>made.code,
-    pointers: made.seedAt.map(at=>({ at, to: RAND_SEED })),
-    long: ()=>long.code,
-    longPointers: long.seedAt.map(at=>({ at, to: RAND_SEED })),
-});
-
 
 /**
  * @typedef {Object} MsvcrtHost
@@ -228,6 +135,8 @@ const seededCode = (sig, made, long, handler)=>({
  *           and `allocateCode`, malloc, free, calloc, realloc and _msize are
  *           guest code over the runtime's heap (`heap.js`).
  * @property {() => number} [heapHandle]  The runtime's heap.
+ * @property {import('../kernel32/heap-handed.js').HeapHanded} [heapHanded]  Told of each call over
+ *           that heap the guest's code hands over.
  * @property {(bytes: number) => number} [allocateCode]
  * @property {<T>(part: string, place: () => T) => T} [sharedPart]  Runs what places code every
  *           C runtime shares in a part of the engine's span of its own.
@@ -241,6 +150,11 @@ const seededCode = (sig, made, long, handler)=>({
  *           kernel32's handle table, as far as files go: what `_get_osfhandle`
  *           hands out and `_open_osfhandle` takes. Absent, the two stay
  *           unexported.
+ * @property {(address: number, expected: number, value: number) => number} [compareExchange]
+ * @property {() => import('../kernel32/file-rows.js').Changes | null} [changes]  The volume's
+ *           change words in the process's memory: with them the guest reads streams by itself.
+ * @property {(rows: import('./stream-rows.js').StreamRows | undefined) => void} [streamsGiven]
+ * @property {import('./calls-handed.js').CallsHanded} [handed]
  * @property {() => string[]} [drives]      Letters the filesystem has mounted.
  * @property {() => number} [iob]           Where the runtime's `_iob` was placed, once it has been.
  * @property {number} [pointerSize]     8 in a 64-bit process, whose argv, FILE and
@@ -306,9 +220,6 @@ const seededCode = (sig, made, long, handler)=>({
  * @param {MsvcrtHost} host
  */
 export function createMsvcrtFunctions(host){
-    /** What `rand` draws from next; where this runtime starts before any srand. */
-    let randomSeed = 1;
-
     const { guest } = host;
 
     /**
@@ -334,9 +245,37 @@ export function createMsvcrtFunctions(host){
 
     /** Where %Z reads and %n writes. */
     const memoryAccess = guestAccess(guest);
+    const allocate = host.allocate ?? (()=>0);
+
+    // Where a runtime with an invalid-parameter handler hears what its
+    // functions refuse: every refusal sets errno through here.
+    const invalidParameters = createInvalidParameterWatch();
+    /**
+     * errno is the calling thread's own, as the runtime keeps it: the
+     * scheduler may switch threads between a failing call and the line that
+     * reads errno after it. Without a thread to ask, there is the one. And it
+     * is the runtime's own: a call through ucrtbase's or MSVCR80's export
+     * sets that runtime's errno, never msvcrt.dll's - a C++ library on the
+     * universal runtime failing a call leaves a program's msvcrt errno as it
+     * was, as on Windows.
+     */
+    const ofThread = threadOwned(host.currentThread);
+    const words = createThreadWords({ guest: host.guest, allocate,
+        currentThread: host.currentThread, runtime: invalidParameters.runtime });
+
 
     /** What `_set_output_format` was given: `_TWO_DIGIT_EXPONENT` or nothing. */
     let outputFormat = 0;
+    /** Where the printers in the guest read it, once one is placed; 0 before. */
+    let outputCell = 0;
+    const placedFormat = ()=>{
+        if (outputCell === 0)
+        {
+            outputCell = allocate(8);
+            outputCell !== 0 && guest.set32(outputCell, outputFormat);
+        }
+        return outputCell;
+    };
 
     /**
      * The style a universal runtime's call asked for, while that call runs
@@ -470,30 +409,30 @@ export function createMsvcrtFunctions(host){
     const scanList = guestEntry(inGuestScan.scanList, SCAN_CODE.scanList, host,
         { handler: vsscanf.handler });
 
-    /** The thread's word where the guest's code says what it cut short (`CUT_SHORT`). */
-    const CUT_WORD = blockLayouts(guest.pointerSize).teb.USER_RESERVED;
-    /** A form of 2013's, which has only errno to set where the code has written the text. */
-    const cutShort = (/** @type {any} */ form)=>({ ...form,
-        tables: ()=>({ CUT_SHORT: CUT_WORD }),
-        handler: (/** @type {number[]} */ args)=>{
-            const list = args[args.length - 1] >>> 0;
-            const block = host.currentThread?.()?.tebAddress ?? 0;
-            const cut = block === 0 ? 0 : wholeAddress(block) + CUT_WORD;
-            const told = cut === 0 ? 0 : guest.u32(cut);
-            if (list === 0 || (list & 1) !== 0 || (told & ~1) >>> 0 !== list)
-            {
-                return form.handler(args);
-            }
-            guest.set32(cut, 0);
-            errno(ERANGE);
-            // The room is what a text that only lacks its terminator is as long as.
-            return (told & 1) !== 0 ? -1 : args[1];
-        } });
+    /** What the printers' code is placed with: 2013's sets errno for a text cut short. */
+    const printTables = (/** @type {boolean} */ counted, /** @type {boolean} */ setsErrno)=>
+        (/** @type {any} */ builder, /** @type {32 | 64} */ bits)=>({ // cold: as it is placed
+            PRINT_ROOM: roomAt(bits / 8), OUTPUT_FORMAT: placedFormat(),
+            // cold: as it is placed.
+            ...counted ? { ERRNO: setsErrno ? wordsFor(builder, bits).THREAD_WORDS : 0 } : {} });
+    /**
+     * A printer's handler, told of each call its code handed over.
+     *
+     * @param {string} name  whose format is wide where it has a w
+     * @param {(args: number[]) => number} handler @param {number} at  the format among its
+     *     arguments @param {number} buffer  or -1 for none
+     */
+    const told = (name, handler, at, buffer)=>(/** @type {number[]} */ args)=>{
+        host.handed?.note(name, whyPrinted(wholeAddress(args[at]) === 0 ? null
+            : (name.includes('w') ? utf16 : ansi).read(wholeAddress(args[at])),
+        buffer >= 0 && wholeAddress(args[buffer]) === 0));
+        return handler(args);
+    };
 
     /**
      * A printer with code in the guest (`inguest-print.js`) and its `...` form, that code after
-     * the instructions that make its arguments a list. What the code does not take, a double or
-     * a refusal, is the form's own.
+     * the instructions that make its arguments a list. What the code does not take, a number that
+     * is none or a refusal, is the form's own.
      *
      * @template {keyof typeof inGuestPrint & keyof typeof PRINT_CODE} L
      * @template {string} N
@@ -501,10 +440,16 @@ export function createMsvcrtFunctions(host){
      * @returns {{ [K in L | N]: any }}
      */
     const printers = (listed, name, year)=>{
+        // cold: once a process, and so is what follows.
         const forms = /** @type {any} */ (textForms([listed, name], year));
         const entry = signed(forms[listed].sig, guestEntry(/** @type {any} */ (inGuestPrint[listed]),
-            PRINT_CODE[listed], host,
-            year === 2013 ? cutShort(forms[listed]) : forms[listed]));
+            PRINT_CODE[listed], { ...host, teb: words.room }, // cold: once a process
+            // cold: once a process.
+            { ...forms[listed], handler: told(listed, forms[listed].handler,
+                partsOf(forms[listed].sig).params.split(',').length - 2,
+                /** @type {string} */ (listed).startsWith('_vsc') ? -1 : 0),
+            tables: printTables(listed === '_vsnprintf' || listed === '_vsnwprintf',
+                year === 2013) }));
         const fixed = partsOf(forms[name].sig).params.split(',').length - 1;
         // The code that makes a list is there for two and three fixed arguments.
         return /** @type {any} */ ({ [listed]: entry,
@@ -709,37 +654,6 @@ export function createMsvcrtFunctions(host){
                 { ...host.fpu ? { fpu: host.fpu } : {} })),
 
         /**
-         * This runtime's own generator, not a better one. The sequence is part
-         * of the contract: a program that seeds with a constant expects the same
-         * numbers every run -- a level layout, a shuffled deck, a name picked
-         * from a table -- and one that seeds from the clock still expects
-         * fifteen bits, because it scales the result by RAND_MAX. Substituting
-         * anything else changes what the program produces, and the arithmetic
-         * below is small enough that there is no reason to.
-         *
-         * One sequence for the library, where this runtime keeps one per thread.
-         * The difference shows only in which thread draws which number, and no
-         * program can depend on that ordering in the first place.
-         *
-         * Both are code in the guest over the library's own variable
-         * (`RAND_SEED`): a program draws numbers by the hundred thousand -- the
-         * Crysis demo 423 716 in 172 s -- and each was a crossing into the host
-         * for an instruction's worth of work. The handlers are the reference
-         * the code is tested against, with a sequence of their own.
-         */
-        srand: seededCode('void srand(unsigned int seed)', SRAND_CODE, SRAND_LONG, ([seed])=>{
-            randomSeed = seed >>> 0;
-            return 0; // void
-        }),
-
-        rand: seededCode('int rand(void)', RAND_CODE, RAND_LONG, ()=>{
-            randomSeed = (Math.imul(randomSeed, 214013) + 2531011) >>> 0;
-            return (randomSeed >>> 16) & RAND_MAX;
-        }),
-
-        [RAND_SEED]: { data: ()=>new Uint8Array([1, 0, 0, 0]) },
-
-        /**
          * Code in the guest's own msvcrt (`inguest.js`): the comparator is the
          * program's, and a sort on the host ran the guest from the host once a
          * comparison -- a hundred milliseconds a frame for Warcraft III's two
@@ -761,8 +675,6 @@ export function createMsvcrtFunctions(host){
         },
     };
 
-    const allocate = host.allocate ?? (()=>0);
-
     // One set of the runtime's variables for the whole table: errno is set by
     // whichever function fails and read through the address `_errno` hands out.
     const globals = createGlobals({
@@ -772,40 +684,9 @@ export function createMsvcrtFunctions(host){
             ? host.addressOf?.(`_${name}`) ?? 0 : 0),
     });
 
-    // Where a runtime with an invalid-parameter handler hears what its
-    // functions refuse: every refusal sets errno through here.
-    const invalidParameters = createInvalidParameterWatch();
-    /**
-     * errno is the calling thread's own, as the runtime keeps it: the
-     * scheduler may switch threads between a failing call and the line that
-     * reads errno after it. Without a thread to ask, there is the one. And it
-     * is the runtime's own: a call through ucrtbase's or MSVCR80's export
-     * sets that runtime's errno, never msvcrt.dll's - a C++ library on the
-     * universal runtime failing a call leaves a program's msvcrt errno as it
-     * was, as on Windows.
-     *
-     * @type {WeakMap<object, string>}
-     */
-    const errnoOf = new WeakMap();
-    let threadsSeen = 0;
-    const errnoName = ()=>{
-        const runtime = invalidParameters.runtime();
-        const thread = host.currentThread?.();
-        let name = 'errno';
-        if (thread !== null && typeof thread === 'object')
-        {
-            name = errnoOf.get(thread) ?? '';
-            if (name === '')
-            {
-                name = `errno:${++threadsSeen}`;
-                errnoOf.set(thread, name);
-            }
-        }
-        return runtime === null ? name : `${runtime}:${name}`;
-    };
     /** @param {number} code @param {boolean} [refused]  As the watch's `note` takes it. */
     const errno = (code, refused)=>{
-        globals.set(errnoName(), code);
+        words.setErrno(code);
         invalidParameters.note(code, refused);
     };
 
@@ -828,8 +709,13 @@ export function createMsvcrtFunctions(host){
     // The volume with `_pipe`'s pipes in it, which the descriptors and
     // streams on one read and write as they do a file.
     const files = host.files ? withPipes(host.files) : null;
+    const rows = files && host.allocate && host.compareExchange && host.changes
+        ? createStreamRows({ guest: host.guest, allocate: host.allocate, files,
+            compareExchange: host.compareExchange, changes: host.changes }) : undefined;
+    host.streamsGiven?.(rows);
     const descriptors = files
         ? createDescriptors({
+            rows,
             files, write: host.write, errno, fmode: ()=>globals.get('fmode'),
             handles: host.handles,
             guest: host.guest,
@@ -855,9 +741,11 @@ export function createMsvcrtFunctions(host){
             write: host.write,
             iob: host.iob,
             errno,
-            errnoValue: ()=>globals.get(errnoName()),
+            errnoValue: words.errno,
             printStyle,
             descriptors: descriptors ?? undefined,
+            rows,
+            handed: host.handed?.note,
             varargs: varargsAt,
             setRegisters: host.setRegisters,
         })
@@ -919,6 +807,8 @@ export function createMsvcrtFunctions(host){
         // the same channel as this table's divergences.
         [INVALID_PARAMETERS]: {
             watch: invalidParameters,
+            words,
+            told,
             exitProcess: host.exitProcess,
             report: host.divergence,
         },
@@ -972,6 +862,7 @@ export function createMsvcrtFunctions(host){
         },
         ...narrow,
         ...createBitFunctions(host),
+        ...threadFunctions(guest, words),
         // Bound to the byte functions above, so the two families cannot drift.
         ...createMultiByteFunctions(narrow, {
             guest: host.guest,
@@ -979,16 +870,18 @@ export function createMsvcrtFunctions(host){
             addressOf: host.addressOf,
             divergence: host.divergence,
             page: multiBytePage,
+            words,
         }),
         ...wideClasses,
         ...secure,
         ...createErrorFunctions({
             guest: host.guest,
             allocate,
-            errno: ()=>globals.get(errnoName()),
+            errno: words.errno,
             setErrno: errno,
-            doserrno: ()=>globals.get('doserrno'),
-            setDoserrno: code=>globals.set('doserrno', code),
+            doserrno: words.doserrno,
+            setDoserrno: words.setDoserrno,
+            ofThread,
         }),
 
         /**
@@ -1030,6 +923,7 @@ export function createMsvcrtFunctions(host){
             handler: ([format])=>{
                 const previous = outputFormat;
                 outputFormat = format & TWO_DIGIT_EXPONENT;
+                outputCell !== 0 && guest.set32(outputCell, outputFormat);
                 return previous;
             },
         },
@@ -1110,6 +1004,7 @@ export function createMsvcrtFunctions(host){
         /** strnlen's. */
         __strncnt: signed('size_t __strncnt(const char *string, size_t count)', secure.strnlen),
         ...createConversionFunctions({
+            ofThread,
             guest: host.guest,
             allocate,
             fpu: host.fpu,
@@ -1186,7 +1081,7 @@ export function createMsvcrtFunctions(host){
                 exitProcess: host.exitProcess,
                 exit: host.exit,
                 globals,
-                errnoName,
+                setErrno: words.setErrno,
                 closeStreams,
                 version: host.version,
                 ...environment ? { environment } : {},
@@ -1210,12 +1105,14 @@ export function createMsvcrtFunctions(host){
                 ...host.currentThread ? { currentThread: host.currentThread } : {},
                 ...(host.guestHeap && host.heapHandle && host.allocateCode
                     ? { guestHeap: host.guestHeap, heapHandle: host.heapHandle,
-                        allocateCode: host.allocateCode, sharedPart: host.sharedPart }
+                        allocateCode: host.allocateCode, sharedPart: host.sharedPart,
+                        ...host.heapHanded ? { heapHanded: host.heapHanded } : {} }
                     : {}),
             })
             : {}),
         ...(host.systemTimeMs && host.now
             ? createTimeFunctions({
+                ofThread,
                 guest: host.guest,
                 allocate,
                 systemTimeMs: host.systemTimeMs,
@@ -1235,6 +1132,7 @@ export function createMsvcrtFunctions(host){
                 drives: host.drives,
                 files: host.files,
                 errno,
+                ofThread,
                 ...host.setLastError ? { setLastError: host.setLastError } : {},
                 getenv: name=>environment?.value(name) ?? null,
                 isLead: byte=>multiBytePage.isLead(byte),
@@ -1245,7 +1143,7 @@ export function createMsvcrtFunctions(host){
                 guest: host.guest,
                 files,
                 errno,
-                doserrno: code=>globals.set('doserrno', code),
+                doserrno: words.setDoserrno,
                 divergence: host.divergence,
                 setRegisters: host.setRegisters,
                 systemTimeMs: host.systemTimeMs,
@@ -1264,7 +1162,7 @@ export function createMsvcrtFunctions(host){
             handler: ([message])=>{
                 const lead =
                     wholeAddress(message) === 0 ? '' : guest.cstr(wholeAddress(message), 4096);
-                const line = `${lead ? `${lead}: ` : ''}${messageOf(globals.get(errnoName()))}\n`;
+                const line = `${lead ? `${lead}: ` : ''}${messageOf(words.errno())}\n`;
                 const stderr = descriptors?.get(2);
                 if (stderr)
                 {

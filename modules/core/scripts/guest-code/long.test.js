@@ -412,12 +412,24 @@ const HELD_ELSEWHERE = Object.freeze({
     // And a file's row it names.
     'layers/win32/kernel32/file-guest.js': 'the table and its rows laid out: '
         + 'kernel32/file-guest.test.js',
+    // The rows of blocks and a heap's shelves, and the slabs of its cells.
+    'layers/win32/kernel32/long-blocks-guest.js': 'rows, shelves and slabs laid out: '
+        + 'kernel32/long-blocks.test.js',
+    // The thread's own room a number is written in, and its digits there.
+    'layers/win32/msvcrt/inguest-print.js': 'a format, its list and the room laid out: '
+        + 'msvcrt/inguest-print.test.js',
     // A mutex's block, and kernel32's exports called through tables the binding places.
     'layers/win32/msvcrt/inguest-threads.js': 'a mutex laid out: '
         + 'msvcrt/inguest-threads.test.js',
     // kernel32's exports called through a table, each with arguments of its own.
     'layers/win32/msvcrt/inguest-files.js': 'the export and the last error stood in for: '
         + 'msvcrt/inguest-files.test.js',
+    // A thread's own block, and the place in it of what the last call left.
+    'layers/win32/msvcrt/inguest-words.js': 'a thread\'s words laid out: '
+        + 'msvcrt/inguest-words.test.js',
+    // A stream's FILE, its row and its window.
+    'layers/win32/msvcrt/inguest-streams.js': 'a stream and its row laid out: '
+        + 'msvcrt/inguest-streams.test.js',
     // user32's words, read through a table its binding places (USER_WORDS).
     'layers/win32/user32/inguest.js': 'the words laid out: user32/inguest.test.js',
     'layers/win32/d3dx9/inguest-matrix.js': 'matrices without NaN: d3dx9/inguest-matrix.test.js',

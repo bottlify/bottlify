@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
-import { PLAIN, roomInRust } from './room-in-rust.mjs';
+import { PLAIN_FILE, roomInRust } from './room-in-rust.mjs';
 
 const ENTRY = `import { createMemory, createSpansMemory } from '@bottlify/cellar';
 export { createMemory, createSpansMemory };`;
@@ -23,9 +23,9 @@ test('a bundle has the crate alone: a run places room by it, a buffer is refused
         format: 'esm', platform: 'browser', external: ['node:*'], write: false, metafile: true,
         plugins: [roomInRust()] });
         const plain = Object.entries(Object.values(made.metafile.outputs)[0].inputs)
-            .filter(([path])=>PLAIN.test(path));
-        assert.equal(plain.length, 1, 'Cellar has that module still, under that name');
-        assert.ok(plain[0][1].bytesInOutput < 500, `${plain[0][1].bytesInOutput} bytes of it`);
+            .filter(([path])=>PLAIN_FILE.test(path));
+        assert.equal(plain.length, 2, 'Cellar has those modules still, under those names');
+        assert.ok(plain.every(([, { bytesInOutput }])=>bytesInOutput < 500), 'their names alone');
         const directory = await mkdtemp(join(tmpdir(), 'room-in-rust-'));
         try
         {

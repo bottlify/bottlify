@@ -45,6 +45,7 @@ import * as inGuestPrint from './inguest-print.js';
 import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
 import { createUcrtMathFunctions } from './ucrt-math.js';
 import { wholeAddress } from '../common/pointers.js';
+import { errnoAt, roomAt } from './thread-words.js';
 import { signed } from '../../../system/signature.js';
 import { afterWait } from '../after-wait.js';
 
@@ -106,7 +107,7 @@ export function createUcrtbaseFunctions(crt, host){
     const pointer = guest.pointerSize;
     /** The calling thread's errno, set. @param {number} code */
     const fail = code=>{
-        guest.set32(crt._errno.handler([]), code);
+        guest.set32(errnoAt(crt), code);
         seam?.watch.note(code);
         return code;
     };
@@ -145,6 +146,13 @@ export function createUcrtbaseFunctions(crt, host){
         exitProcess: seam?.exitProcess,
         report: seam?.report,
     });
+    /** What the printers' code is placed with, and whose room their handlers write a number in. */
+    const printTables = (/** @type {any} */ _, /** @type {32 | 64} */ bits)=>
+        ({ PRINT_ROOM: roomAt(bits / 8) }); // cold: as it is placed
+    /** @param {string} name @param {(args: number[]) => any} handler */
+    const toldOf = (name, handler)=>seam?.told?.(name, handler, 4, 2) ?? handler;
+    const printHost = { ...host, teb: seam?.words?.room ?? (()=>0) };
+
     /** What `_set_app_type` was given: unknown until the start-up says. */
     let appType = 0;
     /** What `at_quick_exit` registered, run backwards by `quick_exit`. @type {number[]} */
@@ -382,10 +390,12 @@ export function createUcrtbaseFunctions(crt, host){
             'int __stdio_common_vsprintf(unsigned __int64 options, '
                 + 'char *buffer, size_t count, const char *format, _locale_t locale, va_list args)',
             guestEntry(inGuestPrint.__stdio_common_vsprintf,
-                PRINT_CODE.__stdio_common_vsprintf, host, {
+                PRINT_CODE.__stdio_common_vsprintf, printHost, {
+                    tables: printTables,
                     /** @param {number[]} args */
-                    handler: ([options, , buffer, count, format, , list])=>styled(options,
-                        ()=>narrowCounted(options, buffer, count, format, list)),
+                    handler: toldOf('__stdio_common_vsprintf', ([options, , buffer, count,
+                        format, , list])=>styled(options, ()=>
+                        narrowCounted(options, buffer, count, format, list))),
                 })),
 
         /** The same in wide characters. */
@@ -393,20 +403,24 @@ export function createUcrtbaseFunctions(crt, host){
             'int __stdio_common_vswprintf(unsigned __int64 options, wchar_t *buffer, '
                 + 'size_t count, const wchar_t *format, _locale_t locale, va_list args)',
             guestEntry(inGuestPrint.__stdio_common_vswprintf,
-                PRINT_CODE.__stdio_common_vswprintf, host, {
+                PRINT_CODE.__stdio_common_vswprintf, printHost, {
+                    tables: printTables,
                     /** @param {number[]} args */
-                    handler: ([options, , buffer, count, format, , list])=>styled(options,
-                        ()=>wideCounted(options, buffer, count, format, list)),
+                    handler: toldOf('__stdio_common_vswprintf', ([options, , buffer, count,
+                        format, , list])=>styled(options, ()=>
+                        wideCounted(options, buffer, count, format, list))),
                 })),
 
         __stdio_common_vsprintf_s: signed(
             'int __stdio_common_vsprintf_s(unsigned __int64 options, '
                 + 'char *buffer, size_t size, const char *format, _locale_t locale, va_list args)',
             guestEntry(inGuestPrint.__stdio_common_vsprintf_s,
-                PRINT_CODE.__stdio_common_vsprintf_s, host, {
+                PRINT_CODE.__stdio_common_vsprintf_s, printHost, {
+                    tables: printTables,
                     /** @param {number[]} args */
-                    handler: ([options, , buffer, size, format, , list])=>styled(options,
-                        ()=>crt.vsprintf_s.handler([buffer, size, format, list])),
+                    handler: toldOf('__stdio_common_vsprintf_s', ([options, , buffer, size,
+                        format, , list])=>styled(options, ()=>
+                        crt.vsprintf_s.handler([buffer, size, format, list]))),
                 })),
 
         __stdio_common_vsnprintf_s: {
@@ -831,10 +845,12 @@ export function createUcrtbaseFunctions(crt, host){
             'int __stdio_common_vswprintf_s(unsigned __int64 options, wchar_t *buffer, '
                 + 'size_t size, const wchar_t *format, _locale_t locale, va_list args)',
             guestEntry(inGuestPrint.__stdio_common_vswprintf_s,
-                PRINT_CODE.__stdio_common_vswprintf_s, host, {
+                PRINT_CODE.__stdio_common_vswprintf_s, printHost, {
+                    tables: printTables,
                     /** @param {number[]} args */
-                    handler: ([options, , buffer, size, format, , list])=>styled(options,
-                        ()=>crt.vswprintf_s.handler([buffer, size, format, list])),
+                    handler: toldOf('__stdio_common_vswprintf_s', ([options, , buffer, size,
+                        format, , list])=>styled(options, ()=>
+                        crt.vswprintf_s.handler([buffer, size, format, list]))),
                 })),
 
 

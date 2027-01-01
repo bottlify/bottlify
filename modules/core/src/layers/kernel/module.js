@@ -21,6 +21,7 @@ import { createClock, createHostClock } from './internal/time.js';
 import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
+import { placeWords, wordsAt as wordsOf } from '../../system/placed-words.js';
 import { dueAfter } from '../../system/guest-time.js';
 
 /** How often the need of executors is looked at where no turn does (`lookAtNeed`). */
@@ -73,6 +74,9 @@ const slept = { deadline: 0.5, result: 0 };
 
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */
 const FLUSH_LOOK_MS = 20;
+
+/** Words of what the scheduler's Rust is told of the tables by (`sched-rust/posts.rs`). */
+const TABLES = 5;
 
 /**
  * Runs `look` once another executor rings the process's bell - each does at the end of every
@@ -209,7 +213,7 @@ function describeEvents(instance){
         let separator = '';
         for (let at = 0; at < (object.waiters?.count ?? 0); at++)
         {
-            text += separator + (object.waiters.items[at].name ?? '');
+            text += separator + (object.waiters.list()[at].name ?? '');
             separator = ',';
         }
     };
@@ -281,7 +285,7 @@ export function createKernelModule(){
              *          hostAnswering: (() => boolean) | undefined, readyWord: number,
              *          words: any, handleWords: any,
              *          readWord: ((address: number) => number) | null,
-             *          unwake: (() => void) | null, needLook: any }}
+             *          unwake: (() => void) | null, unpin: (() => void) | null, needLook: any }}
              */
             const state = {
                 stacks,
@@ -294,6 +298,7 @@ export function createKernelModule(){
                 disposed: false,
                 // Stops this machine hearing the link's wakes (`onWake`).
                 unwake: null,
+                unpin: null,
                 needLook: null,
                 refreshClock: undefined,
                 othersRunning: undefined,
@@ -464,11 +469,50 @@ export function createKernelModule(){
             // kernel32 places them (`placeWords`): a mutex's owner is the id
             // FS:[0x24] holds.
             const words = createSyncWords(/** @type {any} */ (memory),
-                state.scheduler.liveThread, config?.run);
+                state.scheduler.liveThread, config?.run, ()=>cpu.posts());
             state.words = words;
+            /**
+             * Where the tables of handles and of objects' words lie in the run's memory, for the
+             * scheduler's Rust; where they lie in no one piece nothing is posted, and every call
+             * is asked.
+             *
+             * @param {number} handles @param {number} count
+             * @param {number} from @param {number} room
+             */
+            // cold: once a process.
+            const placeTables = (handles, count, from, room)=>{
+                const posts = cpu.posts();
+                const { run } = config ?? {};
+                if (posts === null || run === undefined || from === 0 || !memory.ramInRun())
+                {
+                    return;
+                }
+                const handlesAt = memory.pinnedRun(handles, count * 4);
+                const wordsAt = memory.pinnedRun(from, room * 4);
+                if (handlesAt < 0 || wordsAt < 0)
+                {
+                    handlesAt >= 0 && memory.unpinRun(handles, count * 4);
+                    wordsAt >= 0 && memory.unpinRun(from, room * 4);
+                    return;
+                }
+                const placed = placeWords(run, TABLES + room, 'posted');
+                const tables = placed.at / 4;
+                const places = tables + TABLES;
+                // A place is counted from the RAM's start, and the Rust from the run's.
+                const wordAt = (/** @type {number} */ at)=>(memory.ramStart() + at) / 4;
+                wordsOf(placed).set([wordAt(handlesAt), wordAt(wordsAt), from, places, room]);
+                words.pin({ from, at: wordAt(wordsAt), places, count: room });
+                // cold: once a process.
+                posts.takenBy((/** @type {number} */ ring)=>state.sync.takePosts(ring, tables));
+                state.unpin = ()=>{
+                    run.give(placed.at);
+                    memory.unpinRun(handles, count * 4);
+                    memory.unpinRun(from, room * 4);
+                };
+            };
             state.sync = createSyncObjects({ scheduler: state.scheduler,
                 ...hostClock.virtual ? { wall: hostClock.now } : {},
-                remote: config?.remoteObjects ?? null, words });
+                remote: config?.remoteObjects ?? null, words, run: config?.run });
             // A wait of this process on another's object, across a link,
             // ends there; the word comes back here. Every machine of a
             // worker hears every word on the link and takes its own: a child
@@ -1188,8 +1232,6 @@ export function createKernelModule(){
                  * @returns {boolean} whether it runs nowhere now
                  */
                 settleThread: thread=>!live() || state.scheduler.settle(thread),
-                /** @param {any} thread */
-                threadRuns: thread=>live() && state.scheduler.running(thread),
 
                 /**
                  * Answers the traps the other executors are waiting on, between
@@ -1465,6 +1507,7 @@ export function createKernelModule(){
                 {
                     if (live())
                     {
+                        placeTables(table, count, eventTable, eventCount + semaphoreCount * 2);
                         if (mutexTable !== 0 && mutexCount > 0)
                         {
                             state.words.attach(SyncKind.MUTEX, mutexTable, mutexCount);
@@ -1501,6 +1544,8 @@ export function createKernelModule(){
                     {
                         return false;
                     }
+                    // What is posted names its object by the handle's word.
+                    cpu.takePosts();
                     if (on)
                     {
                         words.reattach();
@@ -1762,6 +1807,7 @@ export function createKernelModule(){
                 // Its waiters from other machines stay on it.
                 current.sync?.settleAll(ourThread(current), current.scheduler?.all() ?? []);
                 current.unwake?.();
+                current.unpin?.();
                 clearInterval(current.needLook);
                 current.handles?.dispose();
                 current.processes?.dispose();

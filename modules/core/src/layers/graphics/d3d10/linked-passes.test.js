@@ -23,6 +23,7 @@ import {
     passThroughVertexShader, quadDomainShader, quadHullShader, triangleGeometryShader,
 } from './shader-fixtures.js';
 import { createTessellation } from './tessellation.js';
+import * as inJavaScript from './wgsl.js';
 import { translateShader } from './wgsl.js';
 
 /** @param {Uint8Array} bytes @param {object} [more] */
@@ -80,6 +81,7 @@ function rig(){
             arrayStride: strides[layout.slot], stepMode: 'vertex',
             attributes: [{ shaderLocation: 0, offset: layout.offset, format: 'float32x4' }] }] }),
         bindingsFor: ()=>[],
+        shaders: inJavaScript,
         records: new DrawRecords(),
         backingOf: ()=>null,
         placeholder: ()=>({ gpu: {} }),

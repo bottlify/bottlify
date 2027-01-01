@@ -93,7 +93,7 @@ function plainOf(services){
  * @property {() => { roots: number, frames: number, dropped: number,
  *     waits: Record<string, { count: number, ms: number, maxMs: number }>, behind: number[],
  *     readBack: { sent: number, shared: number, asked: number, unused: number, given: number,
- *     touched: number, near: number }, lent: Record<string, any>,
+ *     touched: number, near: number }, lent: Record<string, any>, ringWalk: string,
  *     sent: { batches: number, bytes: number, ms: number, made: number, grown: number,
  *         copied: number, spilled: number, inPlace: number, copiedIn: number, parts: number,
  *         waited: number, waitedMs: number, waitedMost: number, waitedLong: number,
@@ -702,13 +702,27 @@ export function connectGraphicsWorker(options){
     const ending = new Map();
     /** Ends the reading of each root's answers by turns. @type {WeakMap<object, () => void>} */
     const unheard = new WeakMap();
+    /** The rooms of the roots' walks.
+     * @type {Map<object, ReturnType<typeof import('./ring-walk.js').walkRooms>>} */
+    const walked = new Map();
+    /** Of the root made last that has one, which stays in the reports as it ends.
+     * @type {(() => string) | null} */
+    let walkTold = null;
+    /** @param {ReturnType<typeof createSender>} sender */
+    const finish = async sender=>{
+        // cold: once a root, as it ends.
+        await sender.finish();
+        walked.get(sender)?.close();
+        // cold: once a root, as it ends.
+        walked.delete(sender);
+    };
     /** @param {ReturnType<typeof createSender>} sender */
     const end = async sender=>{
         // Not inside the call that let it go, whose record is not written yet.
         await Promise.resolve();
         // Its rings are given back as it ends.
         unheard.get(sender)?.();
-        await sender.finish();
+        await finish(sender);
         ending.delete(sender);
         lentTo.delete(sender);
         // The last let go of stays in the reports: often the program's only one.
@@ -921,6 +935,14 @@ export function connectGraphicsWorker(options){
             {
                 unheard.set(sender, arrivals.reads(sender.listen));
             }
+            // Where the walk of a Direct3D 8 or 9 ring works, for as long as the root records.
+            const rooms = lending && (api === 'd3d8' || api === 'd3d9')
+                ? apiCode.get('direct3d').walkRooms(run) : null;
+            if (rooms)
+            {
+                walked.set(sender, rooms);
+                walkTold = rooms.told;
+            }
             const letGo = ()=>void ending.set(sender, end(sender));
             switch (api)
             {
@@ -956,6 +978,7 @@ export function connectGraphicsWorker(options){
                         { ...services,
                             ...api === 'd3d9' ? { sharing } : {},
                             gone: letGo,
+                            walkRoom: rooms?.room,
                             countsInGuest: Boolean(lending) && countsInGuest,
                             touches: lending ? touches : undefined,
                             holdPages: lending ? holdPages : undefined }, sender);
@@ -986,6 +1009,7 @@ export function connectGraphicsWorker(options){
             }
             const { calls, promiseCalls } = link.link.figures();
             return { roots, frames: presentation.frames(), dropped, waits,
+                ringWalk: walkTold?.() ?? 'none: no Direct3D 8 or 9 root has lent its memory',
                 link: { calls, promiseCalls },
                 handoff: handoff.frames === 0 ? null : {
                     frames: handoff.frames,
@@ -1109,7 +1133,7 @@ export function connectGraphicsWorker(options){
             const ends = [];
             for (const sender of senders)
             {
-                ends.push(ending.get(sender) ?? sender.finish());
+                ends.push(ending.get(sender) ?? finish(sender));
             }
             await Promise.all(ends);
             presentation.dispose();

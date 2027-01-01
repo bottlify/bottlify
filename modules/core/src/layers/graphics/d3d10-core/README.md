@@ -1,0 +1,104 @@
+# Direct3D 10 and 11 in Rust
+
+What stands: the shaders and the pipelines, which the renderer in JavaScript asks for, and ordinary
+drawing by itself (*Drawing* below), which no program runs on yet.
+
+**Shaders and pipelines.** A compiled program of Shader Model 4 or 5 (DXBC) is translated into WGSL and
+linked with the stages it is drawn with, and a draw's states, streams and targets become every field
+of its pipeline. The renderer is still `../d3d10/render.js`; it asks either
+`../d3d10/wgsl.js` and `../d3d10/pipeline-description.js` or this core, which answer the same, and takes this one where `graphics.rust` is
+`'direct3d10'` or `true` (`../remote/plays-d3d10-rust.js`), in programs of either width.
+
+```sh
+node modules/core/scripts/build-d3d10-core.mjs          # the module, with rustc 1.100.1
+node modules/core/scripts/build-d3d10-core.mjs --check  # that it is of the sources
+# the gate, in modules/core
+node --import ../cork/src/testing/workspace.preload.js --test "src/layers/graphics/d3d10-core/*test.js"
+```
+
+## The way of a shader
+
+| File | What it does |
+| --- | --- |
+| `dxbc.rs` | the container: its signatures and its instruction stream |
+| `sm4.rs` | the stream decoded: instructions, operands |
+| `translate.rs` | the flow, the subroutines and the classes' functions; how an operand is read and written |
+| `instructions.rs`, `sampling.rs`, `memory.rs`, `doubles.rs` | each instruction into the body |
+| `../shader-core/ir.rs` | a body as tables of expressions and statements: nothing in it of DXBC or of WGSL |
+| `../shader-core/wgsl.rs` | a body written as WGSL. Another language is another file like it |
+| `shader.rs` | what a shader says beside its body: what it binds, its registers, what it asks of a link |
+| `declare.rs`, `library.rs`, `helpers/` | the bindings and the functions written out beside a body |
+| `link.rs` | a vertex and a pixel stage, the interface between them numbered once |
+| `stages.rs` | the stages WebGPU lacks, each a compute module: hull, geometry, and what runs before them |
+| `pipeline.rs` | a pipeline: the streams the vertex stage reads itself, the link, every state by Direct3D's own number |
+| `wire.rs`, `shaders.mjs` | the requests and the replies |
+
+A request is words in the module's memory, and so is its reply. `scratch.rs` lays everything a request
+makes one after another and lets go of it all as the next begins: nothing is collected and nothing is
+kept. So a body never leaves the module. A translation in JavaScript holds what it was made of, and a
+link translates again, which costs less than a text held or read back.
+
+A program that ends in the middle of an instruction, leaves a block open or asks for more than 4,096
+registers of a kind is refused whole. `wgsl.js` writes such a one down as far as it goes, and the GPU
+refuses it.
+
+## Drawing
+
+`drawing.rs` is a module of its own, `drawing.wasm`: a device whole. It is given a program's objects
+by the program's own numbers, each as Direct3D's structure of it, and the records of the Direct3D 10
+command ring, with numbers for the objects in them; it makes the calls of `../gpu-core`. It is the
+one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps nothing.
+
+| File | What it does |
+| --- | --- |
+| `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
+| `objects.rs` | each object read from its description |
+| `textures.rs` | what a GPU keeps a format in, a texture's part that is written, and the image a view is |
+| `making.rs` | a draw's pipeline: its key, and one made aside where there is none like it |
+| `bindings.rs` | a stage's layout, and the group of what is bound, found again by what is in it |
+| `frame.rs` | the frame's commands, passes and clears, its uniforms, and writes that follow a draw |
+| `standins.rs` | the images a draw renders into where its depth image is of another size than its targets |
+| `blits.rs` | what is worked out by drawing: levels out of the ones above, and samples made one |
+| `counts.rs` | occlusion queries: a place for each draw counted, and the answers as they come back |
+| `said.rs` | what is drawn otherwise, what is lost, and the stop at what it cannot draw |
+
+A frame goes to the GPU whole, once every pipeline it waits for is there (`finish`, then `done`);
+nothing is played meanwhile. A draw whose pipeline the GPU refused is taken out of it. What a frame
+makes is kept by the next: one drawn again makes nothing and takes no more memory.
+
+**It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
+or wholly the other way:
+
+- geometry shaders, the tessellator, stream output, compute, and what writes through views;
+- a write into a buffer that begins or ends inside a word;
+- an indirect draw, a predicate;
+- bytes of the GPU's back to the program: a staging resource, and a texture the program maps;
+- a texture a GPU has no such texels of: A8, three channels of 32 bits, sixteen bits a pixel, blocks
+  where it samples none, and sixteen normalised bits without texture-formats-tier1;
+- a typeless texture seen as another format than it is kept in, but for its twin in sRGB; bytes into
+  a depth texture; a volume of blocks;
+- a copy between textures of other samples, or between a depth texture and another; of a buffer's
+  constants out of what only the GPU has, and one that begins or ends inside a word;
+- levels generated in a format a GPU filters none of, or of a texture that is no target.
+
+A view made outside is taken by number too (`adopt`): what a swap chain shows is not the core's.
+
+**What a program maps** lies in its own memory. An unmap in the ring has the core ask its host for
+what was written there since the last look (`guest_writes`, by pages), which `watch` begins as the
+place is given to the buffer.
+
+## The gate
+
+`drawing.itest.js` plays 300 programs made from a seed - objects of every kind, state in any order,
+writes between draws, clears - on the device in JavaScript and on the core, each over a recording
+GPU, and holds equal what every draw reads there: its pipeline, targets, vertices, indices,
+constants, textures and samplers (`drawn.fixture.js`). `drawing-edges.itest.js` has what chance does
+not meet, and `npm run cdp:d3d10` the pixels of a triangle in a browser.
+
+`shaders.itest.js` makes programs of every stage and every opcode from a seed
+(`random-shaders.fixture.js`), and holds every answer of the two translators equal to the character:
+the modules' text, the layout entries, and what is said of what is not translated. An opcode no random
+program has fails it. `pipeline.itest.js` does the same with states, input layouts and targets, over
+1,500 seeds. `../remote/d3d10-played.itest.js` and `d3d11-played.itest.js` draw their seeded
+frames with these shaders too, and `node tools/gates/player-gate.mjs --only once-d3d11 --rust` shows a
+program drawn with them in a browser beside the same drawn without.

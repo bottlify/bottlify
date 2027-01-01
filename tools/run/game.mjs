@@ -25,7 +25,7 @@
  *                                  [--cork-config JSON] [--cache-hot JSON]
  *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
- *                                  [--placement spread|concentrate]
+ *                                  [--placement spread|concentrate|beside]
  *                                  [--graphics-worker] [--rust-gl | --rust-gl-direct]
  *                                  [--rust-gl-page] [--rust-gl-yield-ms N] [--rust-gl-compact]
  *                                  [--fake-gpu] [--journal-calls]
@@ -92,7 +92,8 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
-    describeLinks, describeCodeRoom, describeMade, describeModuleFlow, describeModuleLives,
+    describeLinks, describeCodeRoom, describeRounds, describeMade, describeModuleFlow,
+    describeModuleLives,
     describePageFile, describeRegionPace,
     describeProcesses,
     describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
@@ -852,7 +853,7 @@ function parse(argv){
         // one, threads that are ready together run at once.
         executors: number('--executors', mode.cores ?? 0),
         // Where the process's ready threads run past one executor (`createApp`'s
-        // `cpu.placement`, a debugging switch): spread or concentrate.
+        // `cpu.placement`, a debugging switch): spread, concentrate or beside.
         placement: argv.includes('--placement') ? argv[argv.indexOf('--placement') + 1] : null,
         // Direct3D and OpenGL drawn in a graphics worker, the program's thread
         // keeping only their state, as the player runs them.
@@ -1177,6 +1178,7 @@ function describeCork(cork, say){
     say(`    ${describeModuleLives(cork)}`);
     say(`    ${describeModuleFlow(cork)}`);
     say(`    ${describeCodeRoom(cork)}`);
+    say(`    ${describeRounds(cork)}`);
     describeRegionPace(cork).forEach(line=>say(`    ${line}`));
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
@@ -1579,6 +1581,10 @@ function describe(result, context, calls, symbols){
                 + ` between turns ${seconds(own.betweenMs)}; retired`
                 + ` ${(own.hereRetired / 1e9).toFixed(1)} G, ${rate(own.hereRetired, own.hereMs)}`
                 + ' in its slices');
+            say(`    others' calls: ${own.crossings}, ${own.crossingsInTurn} inside`
+                + ` e0's slices; ${own.stoodTold} stood ${seconds(own.stoodMs)} before e0 came,`
+                + ` ${seconds(own.stoodInTurnMs)} of it while e0 ran the program; e0's turns`
+                + ` ${own.turns}, its slices by ms ${JSON.stringify(own.hereUnder)}`);
         }
         const series = /** @type {any[]} */ (result.series ?? []);
         const half = series[Math.floor(series.length / 2)];

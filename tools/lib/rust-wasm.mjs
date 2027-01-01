@@ -13,6 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
+import { asksAtomics, atomicsOf, sourcesOfRoot } from './wasm-atomics.mjs';
 
 /** The compiler the committed bytes come from: another one's are other bytes for the same code. */
 export const RUSTC = '1.100.1';
@@ -58,16 +59,33 @@ const flagsOf = root=>['-C', 'target-feature=+bulk-memory,+mutable-globals',
     // The same bytes wherever the tree lies.
     `--remap-path-prefix=${dirname(root)}${sep}=`, ownLibrary().named];
 
-/** For a memory of 32-bit addresses. @param {string} dir  to work in @param {string} root  the
- * file of the sources' root @param {string[]} [own]  what this root asks beside
+/** A module as it was built, refused where its atomic operations came out as plain ones, which the
+ * compiler does not say. @param {Uint8Array<ArrayBuffer>} bytes @param {string} root */
+const withItsAtomics = (bytes, root)=>{
+    const read = (/** @type {string} */ path)=>(existsSync(path) ? readFileSync(path, 'utf8') : null);
+    const source = sourcesOfRoot(root.replaceAll(sep, '/'), read)
+        .find(path=>asksAtomics(read(path) ?? ''));
+    if (source !== undefined && atomicsOf(bytes) === 0)
+    {
+        throw new Error(`${source} has atomic operations and the module has none: build it with`
+            + ' -C target-feature=+atomics');
+    }
+    return bytes;
+};
+
+/** For a memory of 32-bit addresses. A source may ask for what is the nightly's alone, as the wide
+ * build does for its library: waking a wait on a word is. @param {string} dir  to work in
+ * @param {string} root  the file of the sources' root
+ * @param {string[]} [own]  what this root asks beside
  * @returns {Uint8Array<ArrayBuffer>} */
 export function narrowModule(dir, root, own = []){
     const out = join(dir, 'emit.wasm');
     execFileSync('rustc', ['--edition', '2021', '--crate-type', 'cdylib', '--target',
         'wasm32-unknown-unknown', '-C', 'opt-level=3', '-C', 'panic=abort', '-C', 'lto=fat',
         '-C', 'codegen-units=1', '-C', 'strip=symbols', '-C', 'overflow-checks=off',
-        ...flagsOf(root), ...own, '-D', 'warnings', '-o', out, root], { stdio: 'inherit' });
-    return readFileSync(out);
+        ...flagsOf(root), ...own, '-D', 'warnings', '-o', out, root], { stdio: 'inherit',
+        env: { ...process.env, RUSTC_BOOTSTRAP: '1' } });
+    return withItsAtomics(readFileSync(out), root);
 }
 
 /**
@@ -103,5 +121,5 @@ overflow-checks = false
         '--', '-D', 'warnings'], { cwd: dir, stdio: 'inherit', env: { ...process.env,
         RUSTC_BOOTSTRAP: '1', CARGO_TARGET_DIR: join(dir, 'target'),
         CARGO_ENCODED_RUSTFLAGS: [...flagsOf(root), ...own].join('\x1f') } });
-    return readFileSync(join(dir, 'target', target, 'release', 'emit.wasm'));
+    return withItsAtomics(readFileSync(join(dir, 'target', target, 'release', 'emit.wasm')), root);
 }

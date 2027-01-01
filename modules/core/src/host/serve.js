@@ -29,7 +29,9 @@ import { placeLeaving, whenLeaving } from '../system/leaving.js';
 import { journalPlaces } from './journal-places.js';
 import { createFrameClock } from './frame-clock.js';
 import { giveCanvas } from '../layers/graphics/remote/screen-there.js';
+import { tellOpen } from '../system/link-tell.js';
 import { leaveRun, losesReadback, openGraphicsWorker } from './graphics-worker.js';
+import { workerOver } from './page-graphics.js';
 import { exitVolume } from './exit-volume.js';
 import { lendingFile } from '../layers/loader/internal/pe.js';
 import { gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../layers/graphics/webgpu/features.js';
@@ -281,6 +283,15 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     /** The relay transport opened for the run, closed with it. @type {any} */
     let transport = null;
     let hidden = false;
+    /** How long a refresh of the page's display is, 0 until it measured one. */
+    let refresh = 0;
+    /** The thread that has the canvas is told. */
+    const tellRefresh = ()=>{
+        if (refresh > 0 && canvasGiven && drawingLink)
+        {
+            tellOpen(/** @type {any} */ (drawingLink).link, 'graphics', 'refreshes', [refresh]);
+        }
+    };
     /** @type {import('./messages.js').Presented[]} */
     const presented = [];
     // Every frame on this worker's canvas, read by the page's fps meter
@@ -314,11 +325,13 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     /**
      * The run's graphics worker: made for each run, joined to its memory by the
      * run (`attach`), and ended with it, but for one that was given the canvas: that
-     * cannot be taken back, so the worker leaves the run and waits for the next.
+     * cannot be taken back, so the worker leaves the run and waits for the next. One the page
+     * opened (`handed`) is the page's to end, and waits for the next with a canvas or none.
      *
      * @type {any}
      */
     let drawing = null;
+    let handed = false;
     /** The memory of the run it is in. @type {import('@bottlify/cellar').MemoryHandle | null} */
     let drawingRun = null;
     /** This side's end of their link. @type {any} */
@@ -549,8 +562,12 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             {
                 pictures && goesBy(canvas, pictures);
                 // Another canvas: a worker that has the one before is of no use to it.
-                drawing?.terminate();
-                drawing = drawingRun = drawingLink = shownSize = null;
+                if (!handed || canvasGiven)
+                {
+                    drawing?.terminate();
+                    drawing = null;
+                }
+                drawingRun = drawingLink = shownSize = null;
                 canvasGiven = false;
                 viewport = canvas;
             }
@@ -570,7 +587,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             // for a context here it could not be sent there any more.
             const waits = viewport && (graphicsWorker === true || graphicsWorker === 'canvas')
                 && !screenOf && typeof OffscreenCanvas === 'function'
-                && viewport instanceof OffscreenCanvas;
+                && (canvasGiven || viewport instanceof OffscreenCanvas);
             /** What the frames shown there said of their size, for the pointer's scale. */
             const picture = viewport && { width: (shownSize ?? viewport).width,
                 height: (shownSize ?? viewport).height };
@@ -677,6 +694,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                         },
                         failed: message=>emit('present-failed', { index: -1, message }),
                     });
+                tellRefresh();
                 return canvasGiven ? { ...answer, shows: true,
                     instead: /** @type {any} */ (answer.link).instead }
                     : withOwn(answer);
@@ -906,7 +924,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         answerMessageBox: (id, button)=>app.answerMessageBox(id, button),
         /**
          * Ends the program and frees its device, and keeps the canvas for
-         * the next one: the worker is the page's to end.
+         * the next one: the worker is the page's to end. Whether it has nothing of the canvas
+         * to keep, a graphics worker of the page's having it all.
          */
         async dispose(){
             try
@@ -941,7 +960,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                     // Out of the run first, which destroys its device: ended with one, some
                     // browsers keep all that was on it.
                     const left = worker && run ? await leaveRun(run, worker) : null;
-                    if (canvasGiven)
+                    if (canvasGiven || handed)
                     {
                         drawing = left;
                     }
@@ -962,6 +981,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                     }
                 }
             }
+            return handed && canvasGiven && drawing !== null;
         },
         /**
          * Every layer's table, or one layer's: a reader after a few counters
@@ -1134,9 +1154,23 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             // It may be closing: what the next run is to have is written while there is time.
             pageHidden && drawingLink?.link.tell('graphics', 'keep', []);
         },
+        /** How long a refresh of its display is. @param {number} ms */
+        refreshes: ms=>{
+            refresh = ms;
+            tellRefresh();
+        },
     } };
     // Only start precedes the link. The run request itself always uses it.
     const start = async(/** @type {{ data: import('./messages.js').ToEngine }} */ { data })=>{
+        if (data?.type === 'graphics')
+        {
+            // Before the first start: what the page opened, and the canvas it has by then.
+            drawing = workerOver(data);
+            handed = true;
+            canvasGiven = data.canvas !== null;
+            viewport = data.canvas;
+            return;
+        }
         if (data?.type !== 'request' || data.method !== 'start')
         {
             return;

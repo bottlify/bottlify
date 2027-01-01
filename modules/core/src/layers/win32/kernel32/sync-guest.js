@@ -54,6 +54,12 @@ const HANDED = 1;
  * copy of this table where the code is placed.
  */
 export const HANDLE_WORDS = new Uint32Array(1);
+/** Where the word after the handles' says whether calls of other executors are left to be done
+ * (`cpu/internal/posts.js`): an object the host keeps may be signalled by one of them, and what
+ * it says is the host's to answer then. */
+export const POSTED_AT = EVENT_SLOTS * 4;
+/** An event the host keeps (`EVENT_WORD`). */
+const EVENT_HOST = 0x80;
 /** The kernel's word of how many threads wait to run with no executor: its address, the same way. */
 export const READY_WORD = new Uint32Array(1);
 /** The word of how many routines (APCs) the process's threads have queued, the same way. */
@@ -67,6 +73,11 @@ export const QUEUED_WORD = new Uint32Array(1);
 export const MUTEX_LOOKS = new Uint32Array(1);
 /** Chosen by a sweep of 0 to 4000 over holds of 200 to 8000 instructions. */
 export const LOOKS_BESIDE = 4000;
+
+/** The most handles of one wait (MAXIMUM_WAIT_OBJECTS). */
+const MOST_HANDLES = 64;
+/** What `waitAny` says where the host is to answer: no wait answers so. */
+const NONE_HERE = 0xfffffffe;
 
 /**
  * One wait on one handle: its answer, or `HANDED` for the host's. An alertable one with a
@@ -124,7 +135,8 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
     {
         if ((state & SIGNALLED) === 0)
         {
-            return timeout !== 0 ? HANDED : WAIT_TIMEOUT;
+            return timeout !== 0 || (state & EVENT_HOST) !== 0
+                && u32(HANDLE_WORDS[0] + POSTED_AT) !== 0 ? HANDED : WAIT_TIMEOUT;
         }
         if (state > (SIGNALLED | MANUAL))
         {
@@ -148,7 +160,8 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
     {
         if (state >>> COUNT_SHIFT === 0)
         {
-            return timeout !== 0 ? HANDED : WAIT_TIMEOUT;
+            return timeout !== 0 || (state & HOST) !== 0
+                && u32(HANDLE_WORDS[0] + POSTED_AT) !== 0 ? HANDED : WAIT_TIMEOUT;
         }
         if ((state & HOST) !== 0)
         {
@@ -202,8 +215,53 @@ export function WaitForSingleObjectEx({ u32, setU32, compareExchange, teb, host,
 }
 
 /**
+ * A wait for any of several: the place of the first signalled, which is taken, or `NONE_HERE`.
+ * All are looked at first, as one that names nothing, or no object with a word, is the host's.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'teb' | 'pointerBytes'>} guest
+ * @param {u32} count @param {ptr} handles @param {u32} timeout @param {u32} alertable
+ * @returns {u32}
+ */
+export function waitAny({ u32, setU32, compareExchange, teb, pointerBytes }, count, handles,
+    timeout, alertable)
+{
+    if (handles === 0 || count > MOST_HANDLES)
+    {
+        return NONE_HERE;
+    }
+    for (let at = 0; at >>> 0 < count; at++)
+    {
+        const index = u32(handles + at * pointerBytes) >>> 2;
+        if (index >= EVENT_SLOTS)
+        {
+            return NONE_HERE;
+        }
+        const word = u32(HANDLE_WORDS[0] + index * 4);
+        if (word < 4 || (word & 3) === 0)
+        {
+            return NONE_HERE;
+        }
+    }
+    for (let at = 0; at >>> 0 < count; at++)
+    {
+        const answer = waitOne({ u32, setU32, compareExchange, teb, pointerBytes },
+            u32(handles + at * pointerBytes), 0, alertable);
+        if (answer === WAIT_OBJECT_0)
+        {
+            return at >>> 0;
+        }
+        if (answer !== WAIT_TIMEOUT)
+        {
+            return NONE_HERE;
+        }
+    }
+    return timeout === 0 ? WAIT_TIMEOUT : NONE_HERE;
+}
+
+/**
  * DWORD WaitForMultipleObjects(DWORD, const HANDLE *, BOOL bWaitAll, DWORD): one handle's
- * wait is that handle's, as .NET makes most of its own.
+ * wait is that handle's, as .NET makes most of its own; of several, a wait for any.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {u32} count @param {ptr} handles @param {u32} all
@@ -213,6 +271,16 @@ export function WaitForSingleObjectEx({ u32, setU32, compareExchange, teb, host,
 export function WaitForMultipleObjects({ u32, setU32, compareExchange, teb, host, pointerBytes },
     count, handles, all, timeout)
 {
+    if (count > 1 && all === 0)
+    {
+        const index = waitAny({ u32, setU32, compareExchange, teb, pointerBytes }, count,
+            handles, timeout, 0);
+        if (index === NONE_HERE)
+        {
+            return host();
+        }
+        return index;
+    }
     if (count !== 1 || handles === 0)
     {
         return host();
@@ -237,6 +305,16 @@ export function WaitForMultipleObjects({ u32, setU32, compareExchange, teb, host
 export function WaitForMultipleObjectsEx({ u32, setU32, compareExchange, teb, host,
     pointerBytes }, count, handles, all, timeout, alertable)
 {
+    if (count > 1 && all === 0)
+    {
+        const index = waitAny({ u32, setU32, compareExchange, teb, pointerBytes }, count,
+            handles, timeout, alertable);
+        if (index === NONE_HERE)
+        {
+            return host();
+        }
+        return index;
+    }
     if (count !== 1 || handles === 0)
     {
         return host();
@@ -281,8 +359,9 @@ export function ReleaseMutex({ u32, compareExchange, teb, host, pointerBytes }, 
 }
 
 /**
- * BOOL SetEvent(HANDLE): an event signalled already, whoever keeps its word, is
- * left so. Call of Duty 4 set such events 16.9 million times in nine minutes.
+ * BOOL SetEvent(HANDLE): an event signalled already, whoever keeps its word, is left so, but
+ * where a call left to be done may take it for one who waits for all of a set. Call of Duty 4
+ * set such events 16.9 million times in nine minutes.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {u32} handle
@@ -301,7 +380,8 @@ export function SetEvent({ u32, compareExchange, host }, handle){
     }
     const at = (word - EVENT_TAG) >>> 0;
     const state = u32(at);
-    if ((state & SIGNALLED) === 0 && state > (SIGNALLED | MANUAL)
+    if (state > (SIGNALLED | MANUAL)
+        && ((state & SIGNALLED) === 0 || u32(HANDLE_WORDS[0] + POSTED_AT) !== 0)
         || compareExchange(at, state, state | SIGNALLED) !== state)
     {
         return host();
@@ -329,7 +409,8 @@ export function ResetEvent({ u32, compareExchange, host }, handle){
     }
     const at = (word - EVENT_TAG) >>> 0;
     const state = u32(at);
-    if ((state & SIGNALLED) !== 0 && state > (SIGNALLED | MANUAL)
+    if (state > (SIGNALLED | MANUAL)
+        && ((state & SIGNALLED) !== 0 || u32(HANDLE_WORDS[0] + POSTED_AT) !== 0)
         || compareExchange(at, state, state & ~SIGNALLED) !== state)
     {
         return host();

@@ -36,9 +36,15 @@ const P = 5024;
 const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
+// What the link of a pipeline answers in (shader.rs link).
+const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [640, 656, 660];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
 const DEPTH_KEY = 1 << 21;
+/** And this: it is compared as it is read. */
+const COMPARE_KEY = 1 << 22;
+/** What a texture is seen as, by its target's number (`texture.rs` binding). */
+const VIEWS = ['2d', 'cube', '2d', '3d', '2d-array', 'cube-array', '2d', '2d', '2d-array', '2d'];
 /** The frame of commands being made, any context's: an image that is in it has its number
  * (`inFrame`). */
 let making = 1;
@@ -74,8 +80,8 @@ export function createDevice(services, s, f, wasm, holder){
     const pipelines = new Map();
     const samplers = new Map();
     const sampledState = wasm.sampled_state();
-    /** @type {any[]} */
-    const incomplete = [];
+    /** By a view's dimension (`missing`). @type {Map<string, any>} */
+    const incomplete = new Map();
     /** @type {any} */
     const ringIndices = { copy: null, from: 0 };
     /** @type {any[]} */
@@ -108,8 +114,40 @@ export function createDevice(services, s, f, wasm, holder){
         }
         return gpu.createBuffer({ size, usage: 60 });
     }
+    /**
+     * A store on the GPU, made as something first reads or writes it: till then it is a size. A
+     * program may give the size of one many times over and no bytes. One first written whole,
+     * `whole`, may be one used before.
+     * @param {number} id @param {boolean} [whole]
+     */
+    function storeOf(id, whole = false){
+        const named = storesFor(id);
+        let store = named.get(id);
+        if (typeof store === 'number')
+        {
+            store = bufferOf(store, whole);
+            named.set(id, store);
+        }
+        return store;
+    }
+    /** What a name had goes once what draws with it is sent. @param {number} id */
+    function leaveStore(id){
+        const old = storesFor(id).get(id);
+        typeof old === 'object' && recycling.push(old);
+    }
     const colourFormat = 'rgba8unorm';
     const depthFormat = 'depth24plus-stencil8';
+    /** A drawable with a depth, to draw with or to read. @param {any} item */
+    function deepen(item){
+        if (!item.depth)
+        {
+            item.depth = gpu.createTexture({ format: depthFormat, size: [item.width, item.height],
+                usage: 20 });
+            item.depthView = item.depth.createView();
+            item.depthRead = item.depth.createView({ aspect: 'depth-only' });
+        }
+        return item;
+    }
     /**
      * A window or pbuffer is owned by its DC, independently of context share
      * groups. A resize retires it, preserving other contexts' live references.
@@ -133,12 +171,7 @@ export function createDevice(services, s, f, wasm, holder){
                 holder.drawables.set(key, item);
             }
         }
-        if (draw && !item.depth)
-        {
-            item.depth =
-                gpu.createTexture({ format: depthFormat, size: [width, height], usage: 16 });
-            item.depthView = item.depth.createView();
-        }
+        draw && deepen(item);
         item.users++;
         return item;
     }
@@ -186,6 +219,10 @@ export function createDevice(services, s, f, wasm, holder){
         wasm.direct_encoder(s.byteOffset, plan);
     }
     let heap = new Uint8Array(run.memory.buffer);
+    /** The run's memory seen as far as there, where it has grown. @param {number} to */
+    const seen = to=>{
+        to > heap.byteLength && (heap = new Uint8Array(run.memory.buffer));
+    };
     /** @type {any} */
     let copyPass = null;
     /** @type {any} */
@@ -204,7 +241,8 @@ export function createDevice(services, s, f, wasm, holder){
     let immediateAt = 0;
     let immediateEnd = 0;
     let immediateSent = 0;
-    const immediateName = 0xffffffff;
+    // The core's `immediate::NAME`, signed: V8 makes an object of a number past 2^31 at each use.
+    const immediateName = -1;
     /** @type {any} */
     let error = null;
     const stats = ()=>({ indexHits: wasm.hit_count(plan), submitted: issued, lists,
@@ -359,16 +397,30 @@ export function createDevice(services, s, f, wasm, holder){
     let targetBits = 7;
     let drawWidth = s[0];
     let drawHeight = s[1];
-    /** @param {number} key @param {any[]} [into]  a list its image is put on */
-    function imageView(key, into){
+    /** @param {number} key @param {any[]} [into]  a list its image is put on
+     * @param {boolean} [deep]  a depth, to be read */
+    function imageView(key, into, deep){
         const flat = key & 0x40000;
         const image = imageOf(key & (flat ? 0x7ffff : 0x3ffff));
         const level = flat ? 0 : key>>20 & 15;
         into?.push(rootOf(image, level));
-        return layerView(image, level, flat ? key>>>20 : key>>>24);
+        return layerView(image, level, flat ? key>>>20 : key>>>24, deep);
     }
-    /** The image whose storage a level is. @param {any} image @param {number} level */
-    const rootOf = (image, level)=>image.alias?.[level]?.source ?? image;
+    /** Where a level's slice is stored, its image's own or another's, written over by the next. */
+    const spot = { image: /** @type {any} */ (null), level: 0, layer: 0 };
+    /** @param {any} image @param {number} level @param {number} [layer] */
+    function stored(image, level, layer = 0){
+        for (let at; (at = image.alias?.[level]); ({ source: image, mip: level } = at))
+        {
+            layer += at.layer;
+        }
+        spot.image = image;
+        spot.level = level;
+        spot.layer = layer;
+        return spot;
+    }
+    /** @param {any} image @param {number} level */
+    const rootOf = (image, level)=>stored(image, level).image;
     /** An image's texels are read or written by the commands being made. @param {any} image */
     function note(image){
         commands();
@@ -390,15 +442,13 @@ export function createDevice(services, s, f, wasm, holder){
             bound.images[k].inFrame = making;
         }
     }
-    /** @param {any} image @param {number} level @param {number} face */
-    function layerView(image, level, face){
-        const alias = image.alias?.[level];
-        if (alias)
-        {
-            return layerView(alias.source, alias.mip, alias.layer+face);
-        }
-        return image.attachments[face*16+level] ??= image.gpu.createView({
-            dimension: '2d', baseMipLevel: level, mipLevelCount: 1,
+    /** @param {any} image @param {number} level @param {number} face @param {boolean} [deep] */
+    function layerView(image, level, face, deep = false){
+        ({ image, level, layer: face } = stored(image, level, face));
+        const one = deep && image.format === depthFormat;
+        return image.attachments[(one ? 4096 : 0)+face*16+level] ??= image.gpu.createView({
+            dimension: '2d', aspect: one ? 'depth-only' : 'all', baseMipLevel: level,
+            mipLevelCount: 1,
             baseArrayLayer: face, arrayLayerCount: 1 });
     }
     /** @param {any} width @param {any} height */
@@ -443,10 +493,7 @@ export function createDevice(services, s, f, wasm, holder){
             entry.loadOp = 'load';
         }
         colourPass.length = count;
-        if (count)
-        {
-            colourPass[0] = color;
-        }
+        count && (colourPass[0] = color);
         render.colorAttachments = colourPass;
         render.depthStencilAttachment = bits & 6 ? z : undefined;
     }
@@ -491,10 +538,7 @@ export function createDevice(services, s, f, wasm, holder){
     function flush(present = false, wrap = false, why = present ? 'the frame\'s end' : 'a submit'){
         if (immediateEnd > immediateSent)
         {
-            if (immediateAt + immediateEnd > heap.byteLength)
-            {
-                heap = new Uint8Array(run.memory.buffer);
-            }
+            seen(immediateAt + immediateEnd);
             queue.writeBuffer(stores.get(immediateName), immediateSent, heap,
                 immediateAt + immediateSent, immediateEnd - immediateSent);
             immediateSent = immediateEnd;
@@ -635,8 +679,8 @@ export function createDevice(services, s, f, wasm, holder){
     function textureView(w, i){
         const t = texture(w[i]);
         const level = w[i+1];
-        const source = imageOf(w[i+2]);
-        const mip = w[i+3], layer = w[i+4], count = w[i+5], layers = w[i+6];
+        const { image: source, level: mip, layer } = stored(imageOf(w[i+2]), w[i+3], w[i+4]);
+        const count = w[i+5], layers = w[i+6];
         t.alias ??= [];
         t.alias[level] = { source, mip, layer };
         if (count)
@@ -645,18 +689,46 @@ export function createDevice(services, s, f, wasm, holder){
             t.views[level] = source.gpu.createView({
                 dimension: layers === 6 ? 'cube' : '2d', baseMipLevel: mip,
                 mipLevelCount: count, baseArrayLayer: layer, arrayLayerCount: layers });
-            if (!level)
-            {
-                t.view = t.views[level];
-            }
+            level || (t.view = t.views[0]);
         }
     }
-    /** @param {any} t @param {number} level @param {any} x @param {any} y @param {number} deep */
-    function subresource(t, level, x, y, deep){
-        const alias = t.alias?.[level];
-        return alias ? { texture: alias.source.gpu, mipLevel: alias.mip,
-            origin: [x, y, alias.layer+deep] }
-            : { texture: t.gpu, mipLevel: level, origin: [x, y, deep] };
+    /** A level's image is a place in another's storage from now on. @param {any} w @param {number} i */
+    function moveLevel(w, i){
+        const t = texture(w[i]);
+        const source = imageOf(w[i+1]);
+        const mip = w[i+2];
+        if (t.gpu || t.alias)
+        {
+            end('levels in one storage');
+            note(source);
+            commands().copyTextureToTexture(subresource(t, 0, 0, 0, 0, readPart),
+                subresource(source, mip, 0, 0, 0, writePart), [w[i+3], w[i+4], w[i+5]]);
+            readPart.texture = writePart.texture = null;
+        }
+        t.gpu && letGo(t.gpu);
+        t.gpu = t.view = null;
+        t.alias = [{ source, mip, layer: 0 }];
+    }
+    /** What a copy or an upload is given, filled again by the next: where it reads from and what it
+     * writes, which the backend's `uploadTexture` reads whole. */
+    const readPart = { texture: /** @type {any} */ (null), mipLevel: 0, origin: { x: 0, y: 0, z: 0 } };
+    const writePart = { texture: /** @type {any} */ (null), mipLevel: 0, origin: { x: 0, y: 0, z: 0 },
+        aspect: 'all', format: '', width: 0, height: 0, data: /** @type {any} */ (null),
+        offset: 0, bytesPerRow: 0, staging: true };
+    const extent = { width: 0, height: 0, depthOrArrayLayers: 1 };
+    const rowsOf = { bytesPerRow: 0 };
+    /**
+     * @param {any} t @param {number} level @param {number} x @param {number} y
+     * @param {number} deep @param {typeof readPart} part
+     */
+    function subresource(t, level, x, y, deep, part){
+        stored(t, level, deep);
+        part.texture = spot.image.gpu;
+        part.mipLevel = spot.level;
+        part.origin.x = x;
+        part.origin.y = y;
+        part.origin.z = spot.layer;
+        return part;
     }
     /**
      * @param {any} t @param {any} w @param {any} h @param {boolean} cube @param {any} levels
@@ -674,7 +746,7 @@ export function createDevice(services, s, f, wasm, holder){
     function showWhole(t, levels){
         t.attachments = [];
         t.inFrame = 0;
-        t.views = null;
+        t.views = t.alias = null;
         t.levels = levels;
         t.aspect = t.format === depthFormat ? 'depth-only' : 'all';
         t.view = t.gpu.createView({ dimension: t.size[2] === 6 ? 'cube' : '2d',
@@ -699,36 +771,43 @@ export function createDevice(services, s, f, wasm, holder){
         showWhole(t, levels);
         note(t);
     }
-    /** @param {boolean} cube */
-    function missing(cube){
-        const n = cube ? 6 : 1;
-        if (!incomplete[n])
+    /** What is sampled where there is no whole texture. @param {string} dimension  a view's */
+    function missing(dimension){
+        if (!incomplete.has(dimension))
         {
             // Fragment programs and GLSL sample opaque black on missing images.
+            const n = dimension.startsWith('cube') ? 6 : 1;
             const size = [1, 1, n];
-            const image = gpu.createTexture({ format: colourFormat, size, usage: 6 });
+            const image = gpu.createTexture({ format: colourFormat, size, usage: 6,
+                dimension: dimension === '3d' ? '3d' : '2d' });
             const pixels = new Uint32Array(n).fill(0xff000000);
             const layout = { bytesPerRow: 4, rowsPerImage: 1 };
             queue.writeTexture({ texture: image }, pixels, layout, size);
-            incomplete[n] = { texture: image,
-                view: image.createView({ dimension: cube ? 'cube' : '2d' }),
-                sampler: gpu.createSampler({}) };
+            incomplete.set(dimension, { texture: image, view: image.createView({ dimension }),
+                sampler: gpu.createSampler({}) });
         }
-        return incomplete[n];
+        return incomplete.get(dimension);
     }
-    /** @param {number} at */
-    function sampler(at){
+    /** @type {any} */
+    let noDepth = null;
+    /** What a missing texture is compared as: black, as `missing` has it. */
+    const missingDepth = ()=>noDepth ??= gpu.createTexture({ format: depthFormat, size: [1, 1],
+        usage: 20 }).createView({ aspect: 'depth-only' });
+    /** @param {number} at @param {number} [how]  a depth compared: 1 never to 8 always */
+    function sampler(at, how = 0){
         const flags = s[at];
         const least = f[at+2];
         const most = f[at+3];
-        const key = least === 0 && Number.isInteger(most)
-            ? (most << 17) | flags : flags + '/' + s[at+2] + '/' + s[at+3];
+        const key = how ? `${flags}/${s[at+2]}/${s[at+3]}/${how}`
+            : least === 0 && Number.isInteger(most)
+                ? (most << 17) | flags : flags + '/' + s[at+2] + '/' + s[at+3];
         let result = samplers.get(key);
         if (!result)
         {
             result = gpu.createSampler({ addressModeU: addressMode(flags>>4),
                 addressModeV: addressMode(flags>>7), addressModeW: addressMode(flags>>10),
-                maxAnisotropy: (flags & 11) === 11 ? 1 + (flags>>13) : 1,
+                maxAnisotropy: !how && (flags & 11) === 11 ? 1 + (flags>>13) : 1,
+                compare: how ? compare[how-1] : undefined,
                 magFilter: flags & 1 ? 'linear' : 'nearest',
                 minFilter: flags & 2 ? 'linear' : 'nearest',
                 mipmapFilter: flags & 8 ? 'linear' : 'nearest',
@@ -745,17 +824,14 @@ export function createDevice(services, s, f, wasm, holder){
         addressModeW: addressMode(flags>>10), magFilter: 'nearest', minFilter: 'nearest',
         mipmapFilter: 'nearest' });
     const formats = [colourFormat, 'bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm',
-        depthFormat];
+        depthFormat, 'r32float'];
     const bc = gpu.features?.has('texture-compression-bc') ?? false;
     const maxTexture = gpu.limits?.maxTextureDimension2D ?? 8192;
     /** @param {number} required */
     function scratch(required){
         if (uploadBytes < required)
         {
-            if (uploadAt)
-            {
-                run.give(uploadAt);
-            }
+            uploadAt && run.give(uploadAt);
             uploadAt = run.place(required, { name: 'gl' });
             uploadBytes = required;
         }
@@ -769,13 +845,14 @@ export function createDevice(services, s, f, wasm, holder){
         const t = imageOf(w[i]);
         const x = w[i+3];
         const y = w[i+4];
-        const bytes = w[i+7];
-        let data;
+        let bytes = w[i+7];
+        let data = null;
+        // Where they are in the run's memory.
+        let place = w[i+6];
         if (w[i+8] === 3)
         {
-            const at = scratch(bytes);
-            wasm.fill_texels(at, x*y, w[i+6]);
-            data = new Uint8Array(run.memory.buffer, at, bytes);
+            place = scratch(bytes);
+            wasm.fill_texels(place, x*y, w[i+6]);
         }
         else if (w[i+8])
         {
@@ -793,79 +870,71 @@ export function createDevice(services, s, f, wasm, holder){
             {
                 wasm.unpack(from, dst, x, y, w[i+9]);
             }
+            else if (w[i+8] > 3)
+            {
+                wasm.unpack_depth(from, dst, x, y, w[i+9], w[i+15], w[i+14], !!w[i+16],
+                    w[i+8] === 5);
+            }
             else
             {
                 wasm.unpack_colour(from, dst, x, y, w[i+10], w[i+9], w[i+15], w[i+14],
                     !!w[i+16], w[i+17]);
             }
-            data = new Uint8Array(run.memory.buffer, dst, x*y*4);
+            place = dst;
+            bytes = w[i+5]*y;
         }
-        else
+        else if (!w[i+13])
         {
-            data = w[i+13] ? new Uint8Array(run.memory.buffer, w[i+6], bytes)
-                : guest.view(given(w[i+6]), bytes);
+            data = guest.view(given(w[i+6]), bytes);
+            place = 0;
         }
-        const to = subresource(t, w[i+1], w[i+11], w[i+12], w[i+2]);
+        if (!data && place + bytes > heap.byteLength)
+        {
+            heap = new Uint8Array(run.memory.buffer);
+        }
+        subresource(t, w[i+1], w[i+11], w[i+12], w[i+2], writePart);
+        writePart.aspect = w[i+8] === 5 ? 'stencil-only' : 'all';
+        writePart.width = extent.width = x;
+        writePart.height = extent.height = y;
+        writePart.bytesPerRow = w[i+5];
         const root = rootOf(t, w[i+1]);
         if (frame && root.inFrame === making)
         {
             // Draws before it in the frame sample the old texels, and the queue would write
             // ahead of them all: it is copied among them.
             end('a texture written');
-            [patch.origin.x, patch.origin.y, patch.origin.z] = to.origin;
-            patch.texture = to.texture;
-            patch.format = to.texture.format;
-            patch.mipLevel = to.mipLevel;
-            patch.width = x;
-            patch.height = y;
-            patch.data = data;
-            patch.bytesPerRow = w[i+5];
-            backend.uploadTexture(patch);
-            patch.texture = patch.data = null;
-            return;
+            writePart.format = writePart.texture.format;
+            writePart.data = data ?? heap;
+            writePart.offset = place;
+            backend.uploadTexture(writePart);
         }
-        queue.writeTexture(to, data, { bytesPerRow: w[i+5] }, [x, y, 1]);
+        else
+        {
+            rowsOf.bytesPerRow = w[i+5];
+            queue.writeTexture(writePart, data ?? heap.subarray(place, place+bytes), rowsOf,
+                extent);
+        }
+        writePart.texture = writePart.data = null;
+        writePart.aspect = 'all';
     }
-    /** What the backend is given of such a part, filled again by each. */
-    const patch = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
-        height: 0, origin: { x: 0, y: 0, z: 0 }, data: /** @type {any} */ (null),
-        bytesPerRow: 0, staging: true };
-    let compiler = 0;
-    function translate(){
-        compiler ||= run.place(196608+649*4, { name: 'gl' });
-        const arena = new Uint8Array(run.memory.buffer, compiler, 196608);
-        // Raster pixel rectangles bypass both bound programs.
-        const pixels = s[P+7] & 512;
-        const vs = pixels ? 0 : s[5841];
-        const fs = pixels ? 0 : s[5843];
-        const bytes = new Uint8Array(run.memory.buffer);
-        if (vs)
-        {
-            arena.set(bytes.subarray(s[5840], s[5840]+vs));
-        }
-        if (fs)
-        {
-            arena.set(bytes.subarray(s[5842], s[5842]+fs), 65536);
-        }
-        const size = wasm.link(s.byteOffset, compiler, vs, fs);
+    /** A call of the module's in a stack for shaders (`bridge.mjs`). @type {any} */
+    const inDeepStack = holder?.deep
+        ?? ((/** @type {any} */ call, /** @type {any[]} */ ...args)=>call(...args));
+    /** The text of the state's pipeline, what its draws gather put in a place. @param {any} slot */
+    function translate(slot){
+        const size = inDeepStack(wasm.link, s.byteOffset, slot);
         if (size <= 0)
         {
+            run.give(slot);
             throw new Error('Rust shader link ' + s[60] + '/' + s[61] + ' failed at ' + size);
         }
-        const code = utf8.decode(arena.slice(131072, 131072+size));
-        const layout = new Uint32Array(run.memory.buffer, compiler+196608, 649);
-        const bindings = [];
-        for (let unit = 0; unit < 8; unit++)
-        {
-            if (layout[640+unit])
-            {
-                const encoded = layout[640+unit];
-                bindings.push({ unit, encoded, target: (encoded & 3) === 2 ? 'CUBE' : '2D' });
-            }
-        }
-        const count = layout[648];
-        return { code, textures: bindings, slots: layout.subarray(0, 640), count,
-            blocks: [{ binding: 0, size: count*16, offset: 0 }] };
+        const words = new Uint32Array(run.memory.buffer, slot, SLOT_WORDS);
+        const [count, lead, text, owner] = words.subarray(COUNT_AT);
+        const code = utf8.decode(new Uint8Array(run.memory.buffer, text, size).slice());
+        wasm.link_over(owner);
+        const sampled = [...words.subarray(TEXTURES_AT, COUNT_AT)]
+            .map((encoded, unit)=>({ unit, encoded, target: VIEWS[encoded >>> 28] }));
+        return { code, textures: sampled.filter(one=>one.encoded), bytes: (count + lead)*16 };
     }
     /** @type {any} */
     let pixelLayout;
@@ -919,19 +988,22 @@ export function createDevice(services, s, f, wasm, holder){
             streams[s[a+6]].attributes.push({ shaderLocation: location++,
                 offset: s[a+7], format });
         }
-        const linked = translate();
+        const slot = run.place(SLOT_WORDS*4, { name: 'gl' });
+        const linked = translate(slot);
         const module = gpu.createShaderModule({ code: linked.code });
         /** @type {any[]} */
-        const entries = linked.blocks.map(({ binding, size })=>({ binding, visibility: 3,
-            buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: size } }));
+        const entries = [{ binding: 0, visibility: 3, buffer: { type: 'uniform',
+            hasDynamicOffset: true, minBindingSize: linked.bytes } }];
         for (const { unit, encoded, target: targetHere } of linked.textures)
         {
             const deep = encoded & DEPTH_KEY;
-            entries.push({ binding: 1+2*unit, visibility: 2,
-                texture: { viewDimension: targetHere === 'CUBE' ? 'cube' : '2d',
-                    sampleType: deep ? 'unfilterable-float' : 'float' } });
-            entries.push({ binding: 2+2*unit, visibility: 2,
-                sampler: { type: deep ? 'non-filtering' : 'filtering' } });
+            const compared = encoded & COMPARE_KEY;
+            entries.push({ binding: 1+2*unit, visibility: 3,
+                texture: { viewDimension: targetHere,
+                    sampleType: compared ? 'depth' : deep ? 'unfilterable-float' : 'float' } },
+            { binding: 2+2*unit, visibility: 3,
+                sampler: { type: compared ? 'comparison'
+                    : deep ? 'non-filtering' : 'filtering' } });
         }
         const group = gpu.createBindGroupLayout({ entries });
         /** @param {any} at */
@@ -974,19 +1046,9 @@ export function createDevice(services, s, f, wasm, holder){
                 depthBiasSlopeScale: f[P+6], stencilFront: face(P+8), stencilBack: face(P+16),
                 stencilReadMask: s[P+10], stencilWriteMask: s[P+11] } : undefined,
         });
-        const slot = run.place(linked.slots.byteLength + 36, { name: 'gl' });
-        new Uint32Array(run.memory.buffer, slot, linked.slots.length).set(linked.slots);
-        const kinds = new Uint32Array(run.memory.buffer, slot + linked.slots.byteLength, 9);
-        kinds.fill(0);
-        for (const { unit, encoded } of linked.textures)
-        {
-            kinds[unit] = encoded;
-        }
-        kinds[8] = linked.count;
-        wasm.layout(plan, id, buffers.length, linked.count*16);
+        wasm.layout(plan, id, buffers.length, linked.bytes);
         pipelines.set(id, { group, handle, slot, points, copyPixels, streams: buffers.length,
-            constant: s[P+2]>>>25, textures: linked.textures,
-            blocks: linked.blocks, bytes: 16*linked.count });
+            constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes });
         return slot;
     }
 
@@ -1010,38 +1072,36 @@ export function createDevice(services, s, f, wasm, holder){
         // The first page holds a list of 512 minimum-size aligned records.
         params ??= gpu.createBuffer({ size: s[5056] || (512*256), usage: 72 });
         const images = [];
-        const entries = p.blocks.map((/** @type {any} */ { binding, size })=>({ binding,
-            resource: { buffer: params, size } }));
+        /** @type {any[]} */
+        const entries = [{ binding: 0, resource: { buffer: params, size: p.bytes } }];
         for (const { unit, encoded, target: into } of p.textures)
         {
             const name = s[5376+unit];
             if (name === 0xffffffff)
             {
-                const black = missing(into === 'CUBE');
-                entries.push({ binding: 1+unit*2, resource: black.view },
-                    { binding: 2+unit*2,
-                        resource: encoded & DEPTH_KEY ? nearest() : black.sampler });
+                const deep = encoded & COMPARE_KEY;
+                const black = deep ? null : missing(into);
+                entries.push({ binding: 1+unit*2, resource: black?.view ?? missingDepth() },
+                    { binding: 2+unit*2, resource: deep ? sampler(sampledState + unit*4, 8)
+                        : encoded & DEPTH_KEY ? nearest() : black.sampler });
                 continue;
             }
             const t = imageOf(name);
-            if (!t?.view)
+            if (!t?.view && !t?.gpu)
             {
                 throw new Error('missing GPU storage for complete texture ' + name);
             }
             images.push(t);
             t.alias?.forEach((/** @type {any} */ { source })=>images.push(source));
             const at = sampledState + unit*4;
-            const base = s[at+1];
-            let view = t.view;
-            if (base)
-            {
-                t.views ??= [];
-                view = t.views[base] ??= t.gpu.createView({ baseMipLevel: base,
-                    aspect: t.aspect, dimension: into === 'CUBE' ? 'cube' : '2d' });
-            }
+            const base = s[at+1] & 255;
+            // A storage of volumes has no view till a draw asks for one.
+            const view = base || !t.view ? (t.views ??= [])[base] ??= t.gpu.createView({
+                baseMipLevel: base, aspect: t.aspect, dimension: into }) : t.view;
             entries.push({ binding: 1+unit*2, resource: view },
                 { binding: 2+unit*2,
-                    resource: encoded & DEPTH_KEY ? nearest(s[at]) : sampler(at) });
+                    resource: encoded & COMPARE_KEY ? sampler(at, s[at+1] >> 8)
+                        : encoded & DEPTH_KEY ? nearest(s[at]) : sampler(at) });
         }
         groups.set(id, { group: gpu.createBindGroup({ layout: p.group, entries }), images,
             inFrame: 0 });
@@ -1070,10 +1130,7 @@ export function createDevice(services, s, f, wasm, holder){
         if (range.bytes)
         {
             entry ??= services.retainIndices(range);
-            if (entry.address+bytes > heap.byteLength)
-            {
-                heap = new Uint8Array(run.memory.buffer);
-            }
+            seen(entry.address+bytes);
             if (mode >= 3)
             {
                 guest.snapshot(address, bytes, heap, to);
@@ -1093,10 +1150,7 @@ export function createDevice(services, s, f, wasm, holder){
         }
         else
         {
-            if (entry.address+bytes > heap.byteLength)
-            {
-                heap = new Uint8Array(run.memory.buffer);
-            }
+            seen(entry.address+bytes);
             heap.copyWithin(to, entry.address, entry.address+bytes);
         }
         if (mode === 4)
@@ -1148,45 +1202,12 @@ export function createDevice(services, s, f, wasm, holder){
 
     // A copy observes the old framebuffer even when subsequent draws overwrite it.
     // Read it directly in the shader. Consecutive rectangles share one render pass.
-    /** @type {any} */
-    let blitLayout;
-    /** @type {any} */
-    let blit = null;
     let frameGroup = null;
-    function createBlit(){
-        const module = gpu.createShaderModule({ code: `
-@group(0) @binding(0) var frame: texture_2d<f32>;
-struct Out {
-    @builtin(position) pos: vec4f,
-    @location(0) @interpolate(flat) delta: vec2i,
-}
-@vertex fn v(@builtin(vertex_index) n: u32, @builtin(instance_index) packed: u32) -> Out {
-    let pos = vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),0.,1.);
-    return Out(pos, vec2i(i32(packed << 16u) >> 16u, i32(packed) >> 16u));
-}
-@fragment fn p(in: Out) -> @location(0) vec4f {
-    let xy = vec2i(in.pos.xy) + in.delta;
-    return textureLoad(frame, vec2i(xy.x, i32(textureDimensions(frame).y)-1-xy.y), 0);
-}` });
-        blitLayout = gpu.createBindGroupLayout({ entries: [
-            { binding: 0, visibility: 2, texture: {} },
-        ] });
-        blit = gpu.createRenderPipeline({
-            layout: gpu.createPipelineLayout({ bindGroupLayouts: [blitLayout] }),
-            vertex: { module }, fragment: { module, targets: [{ format: colourFormat }] },
-        });
-    }
     /** @param {any} w @param {number} i @param {any} face @param {any} readSource */
     function copy(w, i, face, readSource){
         let t = imageOf(w[i]);
         let level = w[i+1];
-        const alias = t.alias?.[level];
-        if (alias)
-        {
-            t = alias.source;
-            level = alias.mip;
-            face += alias.layer;
-        }
+        ({ image: t, level, layer: face } = stored(t, level, face));
         note(t);
         if (readSource)
         {
@@ -1200,22 +1221,19 @@ struct Out {
             return;
         }
         // A 3D attachment selects its slice on the pass, arrays on the view.
-        const view = t.solid ? (t.view ??= t.gpu.createView({ dimension: '3d' }))
-            : layerView(t, level, face);
+        const view = t.solid ? (t.attachments[level] ??= t.gpu.createView({ dimension: '3d',
+            baseMipLevel: level, mipLevelCount: 1 })) : layerView(t, level, face);
         const slice = t.solid ? face : undefined;
         if (copyTarget !== view || destination.depthSlice !== slice)
         {
             end('a copy');
-            if (!blit)
-            {
-                createBlit();
-            }
-            frameGroup ??= gpu.createBindGroup({ layout: blitLayout,
+            const { layout, pipeline } = transfers.ways[2];
+            frameGroup ??= gpu.createBindGroup({ layout,
                 entries: [{ binding: 0, resource: reader.surface.view }] });
             destination.view = view;
             destination.depthSlice = slice;
             copyPass = commands().beginRenderPass(blitPass);
-            copyPass.setPipeline(blit);
+            copyPass.setPipeline(pipeline);
             copyPass.setBindGroup(0, frameGroup);
             copyTarget = view;
         }
@@ -1224,45 +1242,51 @@ struct Out {
         copyPass.draw(3, 1, 0, w[i+6]);
     }
 
-    /** @type {any} */
-    let transferPipeline;
-    /** @type {any} */
-    let transferLayout;
-    /** @type {any} */
-    let transferParams;
-    /** @type {any} */
-    let transferSamplers;
     let transferOffset = 0;
     const transferGroups = new WeakMap();
+    /** What `createTransfer` made: the pipelines, and what they bind. @type {any} */
+    let transfers;
     /** @param {number} address @param {number} bytes */
     function createTransfer(address, bytes){
         const code = utf8.decode(new Uint8Array(run.memory.buffer, address, bytes).slice());
         const module = gpu.createShaderModule({ code });
-        transferLayout = gpu.createBindGroupLayout({ entries: [
-            { binding: 0, visibility: 2, texture: {} },
-            { binding: 1, visibility: 2, sampler: {} },
-            { binding: 2, visibility: 2, buffer: { hasDynamicOffset: true, minBindingSize: 16 } },
-        ] });
-        transferPipeline = gpu.createRenderPipeline({
-            layout: gpu.createPipelineLayout({ bindGroupLayouts: [transferLayout] }),
-            vertex: { module }, fragment: { module, targets: [{ format: colourFormat }] },
-        });
-        transferSamplers = [gpu.createSampler(), gpu.createSampler({
-            minFilter: 'linear', magFilter: 'linear' })];
-        transferParams = gpu.createBuffer({ size: 65536, usage: 72 });
+        const reads = { binding: 0, visibility: 2, texture: {} };
+        const where = { binding: 2, visibility: 2,
+            buffer: { hasDynamicOffset: true, minBindingSize: 16 } };
+        // Of colours, of depths, which nothing filters, and of texels one to one.
+        const ways = [[reads, { binding: 1, visibility: 2, sampler: {} }, where],
+            [{ ...reads, texture: { sampleType: 'unfilterable-float' } }, where], [reads]];
+        transfers = { samplers: [gpu.createSampler(), gpu.createSampler({
+            minFilter: 'linear', magFilter: 'linear' })],
+        params: gpu.createBuffer({ size: 65536, usage: 72 }),
+        ways: ways.map((entries, k)=>{
+            const layout = gpu.createBindGroupLayout({ entries });
+            return { layout, pipeline: gpu.createRenderPipeline({
+                layout: gpu.createPipelineLayout({ bindGroupLayouts: [layout] }),
+                vertex: { module, entryPoint: k === 2 ? 'rectangle' : 'v' },
+                fragment: { module, entryPoint: 'pdc'[k],
+                    targets: k === 1 ? [] : [{ format: colourFormat }] },
+                depthStencil: k === 1 ? { format: depthFormat, depthWriteEnabled: true,
+                    depthCompare: 'always' } : undefined }) };
+        }) };
     }
     /** The images of a transfer. @type {any[]} */
     const ends = [];
-    /** @param {any} w @param {number} i @param {any} linear */
-    function transfer(w, i, linear){
+    const deepPass = { colorAttachments: [], depthStencilAttachment: { view: null,
+        depthLoadOp: 'load', depthStoreOp: 'store', stencilLoadOp: 'load',
+        stencilStoreOp: 'store' } };
+    /** @param {any} w @param {number} i @param {number} how  0 nearest, 1 linear, 2 a depth */
+    function transfer(w, i, how){
+        const deep = how === 2;
         end('a copy');
         if (transferOffset === 65536)
         {
             early('transfer parameters full');
         }
         ends.length = 0;
-        const src = w[i] ? imageView(w[i], ends) : reader.surface.view;
-        const dst = w[i+1] ? imageView(w[i+1], ends) : surface.view;
+        const src = w[i] ? imageView(w[i], ends, deep)
+            : deep ? deepen(reader).depthRead : reader.surface.view;
+        const dst = w[i+1] ? imageView(w[i+1], ends) : deep ? depthView : surface.view;
         ends.forEach(note);
         let entries = transferGroups.get(src);
         if (!entries)
@@ -1270,15 +1294,17 @@ struct Out {
             entries = [];
             transferGroups.set(src, entries);
         }
-        const group = entries[linear] ??= gpu.createBindGroup({ layout: transferLayout, entries: [
-            { binding: 0, resource: src }, { binding: 1, resource: transferSamplers[linear] },
-            { binding: 2, resource: { buffer: transferParams, size: 16 } },
+        const { layout, pipeline } = transfers.ways[how >> 1];
+        const group = entries[how] ??= gpu.createBindGroup({ layout, entries: [
+            { binding: 0, resource: src },
+            ...deep ? [] : [{ binding: 1, resource: transfers.samplers[how] }],
+            { binding: 2, resource: { buffer: transfers.params, size: 16 } },
         ] });
-        queue.writeBuffer(transferParams, transferOffset, w.buffer, (i+6)*4, 16);
-        destination.view = dst;
+        queue.writeBuffer(transfers.params, transferOffset, w.buffer, (i+6)*4, 16);
         destination.depthSlice = undefined;
-        const into = commands().beginRenderPass(blitPass);
-        into.setPipeline(transferPipeline);
+        /** @type {any} */ (deep ? deepPass.depthStencilAttachment : destination).view = dst;
+        const into = commands().beginRenderPass(deep ? deepPass : blitPass);
+        into.setPipeline(pipeline);
         into.setBindGroup(0, group, [transferOffset]);
         into.setScissorRect(w[i+2], w[i+3], w[i+4], w[i+5]);
         into.draw(3);
@@ -1286,22 +1312,23 @@ struct Out {
         transferOffset += 256;
     }
     /** @param {number} key @param {any} x @param {any} y */
-    function readImage(key, x, y, window = reader.surface){
+    function readImage(key, x, y, window = reader.surface, part = readPart){
         if (!key)
         {
-            return { texture: window.texture, origin: [x, y] };
+            subresource(window, 0, x, y, 0, part).texture = window.texture;
+            return part;
         }
         const flat = key & 0x40000;
         const image = imageOf(key & (flat ? 0x7ffff : 0x3ffff));
         const level = flat ? 0 : key>>20 & 15;
         note(rootOf(image, level));
-        return subresource(image, level, x, y, flat ? key>>>20 : key>>>24);
+        return subresource(image, level, x, y, flat ? key>>>20 : key>>>24, part);
     }
     /** @param {any} w @param {number} i @param {any} from @param {any} to */
     function copyImage(w, i, from, to){
         end('a copy');
         const source = readImage(from, w[i], w[i+1]);
-        const into = readImage(to, w[i+2], w[i+3], surface);
+        readImage(to, w[i+2], w[i+3], surface, writePart);
         const size = [w[i+4], w[i+5], w[i+6]];
         const command = commands();
         if (w[i+7])
@@ -1317,12 +1344,13 @@ struct Out {
                 copyScratch = { format, size, side: { texture: temp } };
             }
             command.copyTextureToTexture(source, copyScratch.side, size);
-            command.copyTextureToTexture(copyScratch.side, into, size);
+            command.copyTextureToTexture(copyScratch.side, writePart, size);
         }
         else
         {
-            command.copyTextureToTexture(source, into, size);
+            command.copyTextureToTexture(source, writePart, size);
         }
+        readPart.texture = writePart.texture = null;
     }
     /**
      * @param {any} x @param {any} top @param {any} width @param {any} height
@@ -1419,7 +1447,7 @@ struct Out {
                 return sink;
             }
             const map = storesFor(id);
-            const old = map.get(id);
+            const old = storeOf(id);
             if ((old.usage & 384) === 384)
             {
                 return old;
@@ -1479,8 +1507,8 @@ struct Out {
      * @param {number} from
      */
     function transferBytes(id, to, length, sourceId, from){
-        const dst = storesFor(id).get(id);
-        const src = sourceId ? storesFor(sourceId).get(sourceId) : null;
+        const dst = storeOf(id);
+        const src = sourceId ? storeOf(sourceId) : null;
         if (src && src !== dst && !((from | to | length) & 3))
         {
             const copyHere = gpu.createCommandEncoder();
@@ -1549,10 +1577,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             }
             else
             {
-                if (from-srcPad+input > heap.byteLength)
-                {
-                    heap = new Uint8Array(run.memory.buffer);
-                }
+                seen(from-srcPad+input);
                 queue.writeBuffer(byteStage, 16, heap, from-srcPad, input);
             }
             // Only boundary words can contain bytes outside GL's interval.
@@ -1587,7 +1612,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
         {
             return;
         }
-        const source = storesFor(id).get(id);
+        const source = storeOf(id);
         return (async()=>{
             early('compute read');
             // A partial reply does not refresh the whole CPU mirror. Copy
@@ -1704,7 +1729,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             {
                 t.gpu?.destroy();
             }
-            for (const black of incomplete)
+            for (const black of incomplete.values())
             {
                 black?.texture.destroy();
             }
@@ -1714,15 +1739,11 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             }
             for (const store of stores.values())
             {
-                store.destroy();
+                store.destroy?.();
             }
             if (uploadAt)
             {
                 run.give(uploadAt);
-            }
-            if (compiler)
-            {
-                run.give(compiler);
             }
             if (immediateAt)
             {
@@ -1736,7 +1757,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             index?.destroy();
             params?.destroy();
             byteStage?.destroy();
-            transferParams?.destroy();
+            transfers?.params.destroy();
             if (reader !== target)
             {
                 release(reader);
@@ -1844,7 +1865,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 }
                 case 23: pass.setScissorRect(w[i+12], w[i+13], w[i+14], w[i+15]); break;
                 case 24: pass.setStencilReference(length); break;
-                case 25: pass.setVertexBuffer(length, storesFor(w[i]).get(w[i]), w[i+1]); break;
+                case 25: pass.setVertexBuffer(length, storeOf(w[i] | 0), w[i+1]); break;
                 case 26:
                     offsets[0] = w[i+2];
                     pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
@@ -1885,7 +1906,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         indexCapacity = 16384;
                         index = gpu.createBuffer({ size: indexCapacity, usage: 24 });
                     }
-                    pass.setIndexBuffer(length ? storesFor(length).get(length) : index,
+                    pass.setIndexBuffer(length ? storeOf(length) : index,
                         mode ? 'uint16' : 'uint32');
                     break;
                 case 35: {
@@ -1915,23 +1936,22 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 36: immediateEnd = length; break;
                 case 27: queue.writeBuffer(index, length, indexBytes, length, mode); break;
                 case 28: queue.writeBuffer(params, length, paramBytes, length, mode); break;
-                case 30: {
-                    const named = storesFor(w[i]);
-                    const old = named.get(w[i]);
-                    old && recycling.push(old);
-                    named.set(w[i], bufferOf(w[i+1], w[i+2]));
+                case 30:
+                    leaveStore(w[i]);
+                    storesFor(w[i]).set(w[i], w[i+1]);
                     break;
-                }
                 case 31:
                     w[i+2]+w[i+3] > heap.byteLength && (heap = new Uint8Array(run.memory.buffer));
-                    queue.writeBuffer(storesFor(w[i]).get(w[i]), w[i+1], heap, w[i+2], w[i+3]);
+                    // A store's size while none is made: `storeOf`.
+                    queue.writeBuffer(storeOf(w[i], w[i+3] === storesFor(w[i]).get(w[i])), w[i+1],
+                        heap, w[i+2], w[i+3]);
                     break;
                 case 45:
                     early(mode ? 'as much waits as may' : 'buffer updated under draws (list)');
                     length && (immediateSent = immediateEnd = 0);
                     break;
                 case 44:
-                    recycling.push(storesFor(length).get(length));
+                    leaveStore(length);
                     storesFor(length).delete(length);
                     break;
                 case 13: return createPipeline(mode);
@@ -1957,9 +1977,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     {
                         const t = texture(length);
                         const isColour = w[i+2] === 1;
+                        t.format = isColour ? colourFormat : depthFormat;
                         t.gpu = gpu.createTexture({ size: [w[i], w[i+1]], label: labelOf(t),
-                            format: isColour ? colourFormat : depthFormat,
-                            usage: isColour ? 23 : 16 });
+                            format: t.format,
+                            usage: isColour ? 23 : 20 });
                         t.attachments = [];
                     }
                     break;
@@ -1999,27 +2020,18 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 61: snapshotPixels(w, i, mode); break;
                 case 59: {
                     const t = texture(w[i]);
-                    if (t.gpu)
-                    {
-                        if (frame)
-                        {
-                            retired.push(t.gpu);
-                        }
-                        else
-                        {
-                            t.gpu.destroy();
-                        }
-                    }
+                    t.gpu && letGo(t.gpu);
                     t.solid = mode === 1;
-                    t.view = null;
+                    t.view = t.views = t.alias = null;
                     t.attachments = [];
                     t.inFrame = 0;
-                    t.gpu = gpu.createTexture({ label: labelOf(t),
+                    t.gpu = gpu.createTexture({ label: labelOf(t), mipLevelCount: w[i+4],
                         format: mode >= 2 ? arrayFormats[mode-2] : colourFormat,
                         usage: mode >= 2 ? 7 : 23,
                         dimension: t.solid ? '3d' : '2d', size: [w[i+1], w[i+2], w[i+3]] });
                     break;
                 }
+                case 65: moveLevel(w, i); break;
                 case 40:
                     allocate(texture(w[i]), w[i+1], w[i+2], !!w[i+3], w[i+4], formats[w[i+5]]);
                     break;
@@ -2045,17 +2057,11 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 46: return reach(s, services.allocate?.(length) ?? 0);
                 case 47: services.free?.(farther(mode, length)); break;
                 case 48:
-                    if ((mode >>> 0) + length > heap.byteLength)
-                    {
-                        heap = new Uint8Array(run.memory.buffer);
-                    }
+                    seen((mode >>> 0) + length);
                     guest.setBytes(farther(w[i+1], w[i]), heap, mode >>> 0, length);
                     break;
                 case 43:
-                    if ((mode >>> 0) + length > heap.byteLength)
-                    {
-                        heap = new Uint8Array(run.memory.buffer);
-                    }
+                    seen((mode >>> 0) + length);
                     guest.snapshot(farther(w[i+1], w[i]), length, heap, mode >>> 0);
                     break;
                 case 11:

@@ -6,6 +6,8 @@
 
 /** GL wire adapter. The remote worker consumes a transport stream. The direct
  * worker installs local query and memory hooks on the same Rust context. */
+import { createIndexCopies } from '../../opengl/index-copies.js';
+import { utf8 } from '../../../../system/text.js';
 import { putBytes } from '../../../../system/byte-source.js';
 import { DEFAULT_VERSION, shadingLanguageVersion, versionString } from '../../opengl/version.js';
 import { VIDEO_ADAPTER_NAME } from '../../../win32/devices.js';
@@ -53,6 +55,10 @@ const slot = name=>GL_COMMANDS.commandSlot(name);
 const known = new Map(Object.keys(GL_COMMANDS.COMMANDS).map(n=>[slot(n), n]));
 const drawElements = slot('glDrawElements');
 const KB = 1024;
+/** A context's state past the module's own constants and the stack, which grows down from it. */
+export const STATE_AT = 192 * KB;
+/** The stack a shader is walked in (shader-language/mod.rs STACK). */
+const SHADER_STACK = 1024 * KB;
 /** @type {any} */
 const packedKinds = { attrib: 0, vertex: 1, texCoord: 2, normal: 3, color: 4, secondary: 5 };
 const swapped = ()=>1;
@@ -83,6 +89,25 @@ export function rustPlayer(services, module, createDevice){
     } };
 }
 
+/** What is accepted and not all of it done, by what says so (`renderer.rs`, 91).
+ * @type {Record<number, string>} */
+const DEPARTS = {
+    0x0200: 'the accumulation buffer is accepted and empty: glAccum has no effect',
+    0xc40: 'selection and feedback modes are accepted and record nothing: a program that picks'
+        + ' objects with them finds no hits',
+    0x884c: 'a draw sampled a depth texture with its comparison on: the depth is read as a value,'
+        + ' not compared',
+    0x1003: 'a texture of internal format 0x% is kept in eight bits a channel, nought to one: a'
+        + ' finer step, a value past one or below nought, or the curve of sRGB is lost',
+    0x84f9: 'a depth was copied, or given in part, into a texture that has a stencil too: the'
+        + ' stencil there is left as it was',
+    0x8d40: 'a draw sampled a texture its framebuffer draws into, and sampled black instead',
+    0xbf2: 'a colour logic operation was enabled and the fragments were written as they are: the'
+        + ' GPU path has no logic operations',
+    0x8e52: 'a sample mask (glSampleMaski) left out the first sample: every framebuffer here is'
+        + ' drawn with one sample, which the mask does not stop',
+};
+
 /** A run's import: it reaches the run's functions through `relay`, emptied as the run ends.
  * Chrome's compiled code can outlive the run with the instance in it (`check-wasm-callers.mjs`).
  * @param {any} relay */
@@ -97,6 +122,14 @@ const gone = ()=>0;
 export function createRustRoot(given, module, createDevice, local){
     const { run } = given;
     const contexts = new Set();
+    /** The state of the heap the contexts' shaders and programs are on (heap.rs), 0 before one. */
+    let heapState = 0;
+    /** The stack shaders are walked in, from the first of a frame to the frame's end. */
+    let shaderStack = 0;
+    const leaveStack = ()=>{
+        shaderStack && run.give(shaderStack);
+        shaderStack = 0;
+    };
     /** Theirs, walked after each call. @type {any[]} */
     const holders = [];
     // The read and draw DCs can belong to different contexts.
@@ -139,32 +172,29 @@ export function createRustRoot(given, module, createDevice, local){
         {
             for (const texture of group.images.values()) texture.gpu?.destroy();
             group.images.clear();
-            for (const buffer of group.buffers.values()) buffer.destroy();
+            for (const buffer of group.buffers.values()) buffer.destroy?.();
             group.buffers.clear();
         }
     }
     // Index spans belong to this root, not to whichever context last drew them.
     const spans = new Set();
+    const copies = createIndexCopies(run);
     /** @param {any} range */
     const release = range=>{
-        run.give(range.buffer.address);
+        copies.rest(range.buffer);
         spans.delete(range);
         range.buffer = range.drop = null;
     };
     given.retainIndices = (/** @type {any} */ range)=>{
-        // Byte and short lists can end mid-word. Keep subsequent Rust draw
-        // storage aligned without reading padding from the guest.
-        const address = run.place(Math.ceil(range.length / 4) * 4, { name: 'gl' });
-        range.buffer = { address, owner: null, first: 0, generation: 0 };
+        range.buffer = copies.take(range.length);
         range.drop = release;
         spans.add(range);
         return range.buffer;
     };
     /** @type {any} */
-    let latest;
-    /** @type {any} */
     let failure = null;
-    const report = ()=>({ rust: latest?.stats(), failure });
+    /** The newest context's figures, of those there are: one gone has given its memory back. */
+    const report = ()=>({ rust: [...contexts].at(-1)?.stats(), failure }); // cold: a report
     given.liveDump?.devices.add(report);
     /** @param {any} e */
     const abort = e=>{
@@ -187,9 +217,9 @@ export function createRustRoot(given, module, createDevice, local){
             ? names.filter((/** @type {any} */ n)=>n !== 'GL_ARB_compatibility') : [...names];
         const memory = run.memory;
         const stateBytes = 1040 * KB + 368;
-        const size = stateBytes + 128 * KB;
+        const size = STATE_AT + stateBytes + 64 * KB;
         const base = run.place(size, { name: 'gl' });
-        const state = base + 64 * KB;
+        const state = base + STATE_AT;
         let cap = 64 * KB;
         let at = state + stateBytes;
         let scratch = 0;
@@ -254,47 +284,10 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     const target = packets[address >>> 2];
                     const value = packets[(address >>> 2)+1];
-                    if (target === 0x0200)
-                    {
-                        given.divergence?.(
-                            'the accumulation buffer is accepted and empty: glAccum has no'
-                                + ' effect');
-                        return 0;
-                    }
-                    if (target === 0xc40)
-                    {
-                        given.divergence?.(
-                            'selection and feedback modes are accepted and record nothing:'
-                            + ' a program that picks objects with them finds no hits');
-                        return 0;
-                    }
-                    if (target === 0x884c)
-                    {
-                        given.divergence?.('a draw sampled a depth texture with its comparison'
-                            + ' on: the depth is read as a value, not compared');
-                        return 0;
-                    }
-                    if (target === 0x8d40)
-                    {
-                        given.divergence?.('a draw sampled a texture its framebuffer draws'
-                            + ' into, and sampled black instead');
-                        return 0;
-                    }
-                    if (target === 0xbf2)
-                    {
-                        given.divergence?.(
-                            'a colour logic operation was enabled and the fragments were'
-                                + ' written as'
-                            + ' they are: the GPU path has no logic operations');
-                        return 0;
-                    }
-                    given.divergence?.(target === 0x8e52
-                        ? 'a sample mask (glSampleMaski) left out the first sample: every'
-                            + ' framebuffer here is drawn with one sample, which the mask'
-                                + ' does not stop'
-                        : `glClampColor(0x${target.toString(16)}) was set to`
-                            + ` 0x${value.toString(
-                                16)}, kept and not done: colours are clamped as by default`);
+                    given.divergence?.(DEPARTS[target]?.replace('%', value.toString(16))
+                        ?? `glClampColor(0x${target.toString(16)})`
+                        + ` was set to 0x${value.toString(16)}, kept and not done: colours are`
+                        + ' clamped as by default');
                     return 0;
                 }
                 if (op === 90)
@@ -325,6 +318,13 @@ export function createRustRoot(given, module, createDevice, local){
                     run.give(length);
                     return 0;
                 }
+                // Of a program that is not drawn, and why.
+                if (op === 96)
+                {
+                    given.divergence?.(utf8.decode(new Uint8Array(memory.buffer, address,
+                        length).slice()), 'loss');
+                    return 0;
+                }
                 const answer = device.issue(op, packets, address >>> 2, length, mode);
                 if (op === 12)
                 {
@@ -334,14 +334,41 @@ export function createRustRoot(given, module, createDevice, local){
                     ? answer : 0;
             },
         };
+        const top = new WebAssembly.Global({ value: 'i32', mutable: true }, state);
         const instance = new WebAssembly.Instance(module, { env: {
             memory, __indirect_function_table: new WebAssembly.Table(
-                { initial: 16, element: 'anyfunc' }),
+                { initial: 128, element: 'anyfunc' }),
             __memory_base: base, __table_base: 0,
-            __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, state),
+            __stack_pointer: top,
             emit: relayed(relay),
         } });
         const wasm = /** @type {any} */ (instance.exports);
+        // A context's objects are its group's, and any member may be the last to have one.
+        if (!heapState)
+        {
+            heapState = run.place(wasm.heap_bytes(), { name: 'gl' });
+            new Uint8Array(memory.buffer, heapState, wasm.heap_bytes()).fill(0);
+        }
+        wasm.heap_share(heapState);
+        /**
+         * A call that walks a shader, in a stack for it: the language refuses one nested deeper
+         * than this holds (shader-language/mod.rs STACK).
+         *
+         * @param {(...args: any[]) => any} call @param {...any} args
+         */
+        const deep = (call, ...args)=>{
+            shaderStack ||= run.place(SHADER_STACK, { name: 'gl' });
+            const was = top.value;
+            top.value = shaderStack + SHADER_STACK;
+            try
+            {
+                return call(...args);
+            }
+            finally
+            {
+                top.value = was;
+            }
+        };
         function initialize(width = 0, height = 0){
             wasm.init(state, width, height);
             wasm.drawable(state, false, 0);
@@ -354,7 +381,7 @@ export function createRustRoot(given, module, createDevice, local){
         // Direct WGL checks the group identity and its sticky used flag.
         // On replay shareLists receives the played source, not a model group.
         /** @type {any} */
-        const holder = { state, drawables, forget, drawKey: undefined, read: null,
+        const holder = { deep, state, drawables, forget, drawKey: undefined, read: null,
             // The error of the call before this one, not said to be the program's yet.
             alone: 0, by: '', given: '', words,
             // What was wrong with the last shader or program refused.
@@ -1183,7 +1210,8 @@ export function createRustRoot(given, module, createDevice, local){
             },
             /** @param {any} kind @param {any} name @param {any} text */
             glObjectLabel(kind, name, text){
-                wasm.set_debug_label(state, kind, name, at, textBytes(text ?? ''));
+                const n = textBytes(text ?? '');
+                wasm.set_debug_label(state, kind, name, at, n);
             },
             glGetObjectLabel: (/** @type {any} */ kind, /** @type {any} */ name)=>
                 textResult(wasm.get_debug_label(state, kind, name, at)),
@@ -1744,6 +1772,7 @@ export function createRustRoot(given, module, createDevice, local){
             glIsTexture: (/** @type {any} */ name)=>wasm.is_texture(state, name),
             isTextureComplete: (/** @type {any} */ target)=>
                 !!wasm.is_texture_complete(state, target),
+            wholeTexture: (/** @type {any} */ target)=>wasm.whole_texture(state, target) >>> 0,
             glGetTexParameterfv: getTexParameter,
             glGetTexParameteriv: getTexParameter,
             getTextureParameter: (/** @type {any} */ name, /** @type {any} */ key)=>
@@ -1944,14 +1973,25 @@ export function createRustRoot(given, module, createDevice, local){
         function delivery(){
             return { ...debugCallback(), message: debugMessage(0) };
         }
-        /** @param {string} value */
-        function textBytes(value, offset = 0){
-            const n = value.length;
-            if (n + offset <= 65536)
+        /** Texts one after another in the scratch, a byte a character, and their length together.
+         * @param {string[]} values */
+        function textsBytes(values, offset = 0){
+            const end = values.reduce((sum, one)=>sum + one.length, offset);
+            grow(end);
+            let to = offset;
+            for (const value of values)
             {
-                for (let i = 0; i < n; i++) input[offset+i] = value.charCodeAt(i);
+                for (let i = 0; i < value.length; i++) input[to++] = value.charCodeAt(i);
             }
-            return n;
+            return end - offset;
+        }
+        /** @param {string} value */
+        const textBytes = (value, offset = 0)=>textsBytes([value], offset);
+        /** A shader's strings after the length of each, -1 for none. @param {string[]} sources */
+        function sourceBytes(sources){
+            const bytes = sources ? textsBytes(sources, 4*sources.length) : -1;
+            sources?.forEach((one, k)=>{ view[k] = one.length; });
+            return bytes;
         }
         /** @param {number} n */
         function textResult(n, offset = 0){
@@ -1967,6 +2007,8 @@ export function createRustRoot(given, module, createDevice, local){
             }
             return value;
         }
+        /** The words an answer left in the scratch, none below 0. @param {number} n */
+        const wordsLeft = n=>n < 0 ? null : Array.from(view.subarray(0, n));
         const glslInfo = new Uint32Array(words.buffer, words.byteOffset + 6104*4, 1);
         const groupSize = new Uint32Array(words.buffer, words.byteOffset + 6104*4, 3);
         /** @param {any} kind */
@@ -1974,16 +2016,22 @@ export function createRustRoot(given, module, createDevice, local){
             kind=>(/** @type {any} */ id, /** @type {number} */ key)=>
                 wasm.glsl_query(state, id, kind, key)
                     ? (key === 0x8267 ? groupSize : glslInfo) : null;
+        /** A log or a source, of any length.
+         * @param {number} id @param {number} kind @param {boolean} source */
+        const shaderText = (id, kind, source)=>{
+            const length = wasm.glsl_string(state, id, kind, source, 0);
+            grow(length);
+            return textResult(length < 0 ? length : wasm.glsl_string(state, id, kind, source, at));
+        };
         /** @param {any} kind */
-        const objectLog =
-            kind=>(/** @type {any} */ id)=>textResult(wasm.glsl_string(state, id, kind, false, at));
+        const objectLog = kind=>(/** @type {any} */ id)=>shaderText(id, kind, false);
         /** Keeps what is said of a shader (1) or a program (2) that failed.
          * @param {number} id @param {number} kind @param {number} status */
         const noteLog = (id, kind, status)=>{
             const answered = wasm.glsl_query(state, id, kind, status);
             if (answered && !glslInfo[0] && (kind === 1 || !holder.glslLog))
             {
-                holder.glslLog = textResult(wasm.glsl_string(state, id, kind, false, at)) ?? '';
+                holder.glslLog = shaderText(id, kind, false) ?? '';
             }
         };
         /** @param {any} kind */
@@ -1991,14 +2039,14 @@ export function createRustRoot(given, module, createDevice, local){
             kind=>(/** @type {any} */ id, /** @type {any} */ name, /** @type {string} */ what)=>{
                 const extent = textBytes(name);
                 return wasm.glsl_location(state, id, kind === 2 && what === 'index' ? 3 : kind,
-                    at, extent > 65536 ? 0 : extent);
+                    at, extent);
             };
         /** @param {any} uniform */
         const subroutineSlot =
             uniform=>(/** @type {any} */ id, /** @type {any} */ type, /** @type {any} */ name)=>{
                 const n = textBytes(name);
                 const place =
-                wasm.glsl_subroutine_slot(state, id, type, uniform, at, n > 65536 ? 0 : n);
+                wasm.glsl_subroutine_slot(state, id, type, uniform, at, n);
                 return uniform ? place : place >>> 0;
             };
         /** @param {any} uniform */
@@ -2009,7 +2057,7 @@ export function createRustRoot(given, module, createDevice, local){
         const resourceLocation =
             index=>(/** @type {any} */ id, /** @type {any} */ iface, /** @type {any} */ name)=>{
                 const n = textBytes(name);
-                return wasm.glsl_resource_location(state, id, iface, index, at, n > 65536 ? 0 : n);
+                return wasm.glsl_resource_location(state, id, iface, index, at, n);
             };
         /** @param {any} kind */
         const activeName = kind=>(/** @type {any} */ id, /** @type {any} */ index)=>{
@@ -2042,20 +2090,15 @@ export function createRustRoot(given, module, createDevice, local){
         function setUniform(program, loc, count, values, kind, cols, rows, transpose){
             const type = kind === 'f' ? 0 : kind === 'i' ? 1 : kind === 'u' ? 2
                 : kind === 'd' ? 4 : 255;
-            // Each linked uniform store holds at most 128 four-word vectors.
-            const n = Math.min(values.length, 512);
-            const target = type === 0 ? single : view;
+            const n = values.length;
+            grow((kind === 'd' ? 8 : 4)*n);
             if (kind === 'd')
             {
                 for (let i = 0; i < n; i++) doubles.setFloat64(i*8, values[i], true);
             }
-            else if (values.length === n)
-            {
-                target.set(values);
-            }
             else
             {
-                for (let i = 0; i < n; i++) target[i] = values[i];
+                (type === 0 ? single : view).set(values);
             }
             wasm.glsl_write(state, program !== undefined, program, loc, count, type, cols, rows,
                 !!transpose, at, kind === 'd' ? 2*n : n);
@@ -2094,24 +2137,26 @@ export function createRustRoot(given, module, createDevice, local){
                 grow(n*8 + entry.length);
                 view.set(indices);
                 view.set(values, n);
-                for (let i = 0; i < entry.length; i++) input[n*8+i] = entry.charCodeAt(i);
-                wasm.glsl_specialize(state, id, at, n, entry.length);
+                textBytes(entry, n*8);
+                deep(wasm.glsl_specialize, state, id, at, n, entry.length);
             },
             /** @param {any} type @param {any} sources */
             glCreateShaderProgramv(type, sources){
-                return wasm.glsl_create_shader_program(state, type, at,
-                    sources ? textBytes(sources.join('')) : -1);
+                const bytes = sourceBytes(sources);
+                return deep(wasm.glsl_create_shader_program, state, type, at,
+                    sources?.length ?? 0, bytes);
             },
             /** @param {any} id @param {any} sources */
             glShaderSource(id, sources){
-                wasm.glsl_source(state, id, at, sources ? textBytes(sources.join('')) : -1);
+                const bytes = sourceBytes(sources);
+                wasm.glsl_source(state, id, at, sources?.length ?? 0, bytes);
             },
             glCompileShader(/** @type {number} */ id){
-                wasm.glsl_compile(state, id);
+                deep(wasm.glsl_compile, state, id);
                 noteLog(id, 1, 0x8b81);
             },
             glLinkProgram(/** @type {number} */ id){
-                wasm.glsl_link(state, id);
+                deep(wasm.glsl_link, state, id);
                 noteLog(id, 2, 0x8b82);
             },
             glValidateProgram: (/** @type {any} */ id)=>wasm.glsl_validate(state, id),
@@ -2123,28 +2168,24 @@ export function createRustRoot(given, module, createDevice, local){
             glGetShaderiv: objectQuery(1), glGetProgramiv: objectQuery(2),
             getObjectParameterARB: objectQuery(0),
             getHandleARB: (/** @type {any} */ key)=>wasm.glsl_handle(state, key),
-            glGetShaderSource: (/** @type {any} */ id)=>
-                textResult(wasm.glsl_string(state, id, 1, true, at)),
+            glGetShaderSource: (/** @type {any} */ id)=>shaderText(id, 1, true),
             glGetShaderInfoLog: objectLog(1), glGetProgramInfoLog: objectLog(2),
             getInfoLogARB: objectLog(0),
             glAttachShader: (/** @type {any} */ id, /** @type {any} */ shader)=>
                 wasm.glsl_attach(state, id, shader, false),
             glDetachShader: (/** @type {any} */ id, /** @type {any} */ shader)=>
                 wasm.glsl_attach(state, id, shader, true),
-            /** @param {any} id */
-            glGetAttachedShaders(id){
-                const n = wasm.glsl_attached(state, id, at);
-                return n < 0 ? null : Array.from(view.subarray(0, n));
-            },
+            glGetAttachedShaders: (/** @type {any} */ id)=>
+                wordsLeft(wasm.glsl_attached(state, id, at)),
             /** @param {any} id @param {any} index @param {any} name */
             glBindAttribLocation(id, index, name){
                 const n = textBytes(name);
-                wasm.glsl_bind(state, id, index, at, n > 65536 ? 0 : n);
+                wasm.glsl_bind(state, id, index, at, n);
             },
             /** @param {any} id @param {any} location @param {any} index @param {any} name */
             bindFragData(id, location, index, name){
                 const n = textBytes(name);
-                wasm.glsl_bind_frag(state, id, location, index, at, n > 65536 ? 0 : n);
+                wasm.glsl_bind_frag(state, id, location, index, at, n);
             },
             fragData: lookupName(2),
             /** @param {any} type @param {any} indices */
@@ -2153,31 +2194,24 @@ export function createRustRoot(given, module, createDevice, local){
                 view.set(indices);
                 wasm.glsl_choose_subroutines(state, type, at, indices.length);
             },
-            /** @param {any} type @param {any} location */
-            glGetUniformSubroutineuiv(type, location){
-                const index = wasm.glsl_chosen_subroutine(state, type, location);
-                return index < 0 ? null : [index];
-            },
+            glGetUniformSubroutineuiv: (/** @type {any} */ type, /** @type {any} */ location)=>
+                scalar(wasm.glsl_chosen_subroutine(state, type, location)),
             glGetSubroutineIndex: subroutineSlot(false),
             glGetSubroutineUniformLocation: subroutineSlot(true),
             glGetActiveSubroutineName: subroutineName(false),
             glGetActiveSubroutineUniformName: subroutineName(true),
             /** @param {any} id @param {any} type @param {any} index @param {any} key */
-            glGetActiveSubroutineUniformiv(id, type, index, key){
-                const n = wasm.glsl_subroutine_uniform(state, id, type, index, key, at);
-                return n < 0 ? null : Array.from(view.subarray(0, n));
-            },
+            glGetActiveSubroutineUniformiv: (id, type, index, key)=>
+                wordsLeft(wasm.glsl_subroutine_uniform(state, id, type, index, key, at)),
             glGetProgramStageiv: (/** @type {any} */ id, /** @type {any} */ type,
                 /** @type {any} */ key)=>scalar(wasm.glsl_stage_info(state, id, type, key)),
             /** @param {any} id @param {any} iface @param {any} key */
-            glGetProgramInterfaceiv(id, iface, key){
-                const value = wasm.glsl_interface(state, id, iface, key);
-                return value < 0 ? null : [value];
-            },
+            glGetProgramInterfaceiv: (id, iface, key)=>
+                scalar(wasm.glsl_interface(state, id, iface, key)),
             /** @param {any} id @param {any} iface @param {any} name */
             glGetProgramResourceIndex(id, iface, name){
                 const n = textBytes(name);
-                return wasm.glsl_resource_index(state, id, iface, at, n > 65536 ? 0 : n) >>> 0;
+                return wasm.glsl_resource_index(state, id, iface, at, n) >>> 0;
             },
             /** @param {any} id @param {any} iface @param {any} index @param {any} extent */
             glGetProgramResourceName(id, iface, index, extent){
@@ -2201,15 +2235,7 @@ export function createRustRoot(given, module, createDevice, local){
             glGetProgramResourceLocationIndex: resourceLocation(true),
             /** @param {any} id @param {any} strings @param {any} mode */
             glTransformFeedbackVaryings(id, strings, mode){
-                let n = 0;
-                for (const name of strings) n += name.length + 1;
-                grow(n);
-                let offset = 0;
-                for (const name of strings)
-                {
-                    for (let i = 0; i < name.length; i++) input[offset++] = name.charCodeAt(i);
-                    input[offset++] = 0;
-                }
+                const n = textBytes(strings.map((/** @type {string} */ one)=>one + '\0').join(''));
                 wasm.glsl_feedback(state, id, mode, strings.length, at, n);
             },
             glGetTransformFeedbackVarying: activeName(2),
@@ -2222,7 +2248,7 @@ export function createRustRoot(given, module, createDevice, local){
             /** @param {any} id @param {any} name */
             glGetUniformBlockIndex(id, name){
                 const n = textBytes(name);
-                return wasm.glsl_block_index(state, id, at, n > 65536 ? 0 : n) >>> 0;
+                return wasm.glsl_block_index(state, id, at, n) >>> 0;
             },
             /** @param {any} id @param {any} index */
             glGetActiveUniformBlockName(id, index){
@@ -2230,15 +2256,11 @@ export function createRustRoot(given, module, createDevice, local){
                 return n ? textResult(n) : null;
             },
             /** @param {any} id @param {any} index @param {any} key */
-            glGetActiveAtomicCounterBufferiv(id, index, key){
-                const n = wasm.glsl_counter_query(state, id, index, key, at);
-                return n ? Array.from(view.subarray(0, n)) : null;
-            },
+            glGetActiveAtomicCounterBufferiv: (id, index, key)=>
+                wordsLeft(wasm.glsl_counter_query(state, id, index, key, at) || -1),
             /** @param {any} id @param {any} index @param {any} key */
-            glGetActiveUniformBlockiv(id, index, key){
-                const n = wasm.glsl_block_query(state, id, index, key, at);
-                return n ? Array.from(view.subarray(0, n)) : null;
-            },
+            glGetActiveUniformBlockiv: (id, index, key)=>
+                wordsLeft(wasm.glsl_block_query(state, id, index, key, at) || -1),
             glShaderStorageBlockBinding: (/** @type {any} */ id, /** @type {any} */ index,
                 /** @type {any} */ binding)=>
                 wasm.glsl_storage_binding(state, id, index, binding),
@@ -2253,7 +2275,7 @@ export function createRustRoot(given, module, createDevice, local){
                 for (const name of strings.length ? strings : [''])
                 {
                     const n = textBytes(name);
-                    const index = wasm.glsl_uniform_index(state, id, at, n > 65536 ? 0 : n);
+                    const index = wasm.glsl_uniform_index(state, id, at, n);
                     if (index === -2)
                     {
                         return null;
@@ -2595,7 +2617,6 @@ export function createRustRoot(given, module, createDevice, local){
         resources.set(context, holder);
         contexts.add(context);
         holders.push(holder);
-        latest = context;
         return context;
     }
     return {
@@ -2630,6 +2651,7 @@ export function createRustRoot(given, module, createDevice, local){
         /** @param {any} context */
         Swap(context){
             context.swap();
+            leaveStack();
             given.keep?.frame();
             return true;
         },
@@ -2648,7 +2670,11 @@ export function createRustRoot(given, module, createDevice, local){
                 context.destroy();
             }
             spans.forEach(release);
+            copies.close();
             for (const key of drawables.keys()) forget(key);
+            leaveStack();
+            heapState && run.give(heapState);
+            heapState = 0;
         },
     };
 }

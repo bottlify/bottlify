@@ -115,28 +115,27 @@ function nanBits(args, params){
 /** @typedef {import('../../../system/guest-code.js').GuestFunction} GuestFunction */
 
 /**
- * What the binding hands a `code` export: the means to register the trap its
- * code jumps to, a trap into the host answering as the export, and to have
- * a direct jump's displacement filled in where the code lands.
+ * What the binding hands a `code` export: the means to register the trap its code jumps to, and
+ * to have a direct jump's displacement filled in where the code lands.
  *
  * @typedef {Object} CodeBuilder
  * @property {(trap: { convention: string, argBytes?: number, sig?: string, handler: Function,
  *     lastError?: boolean, floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[] },
  *     label?: string) => number} register
  *     Answers the trap's address; `label` is what the journal calls it, the export unless given.
- * @property {(at: number, target: number) => void} jump
- *     The four bytes at `at` in the code are a jump's displacement to `target`.
+ * @property {(at: number, target: number) => void} jump  A jump's four bytes at `at`.
+ * @property {string} [runtime]  The C runtime it is for, when not msvcrt.dll.
  */
 
 /**
  * The host's handler of a function the guest's code hands a call to.
- *
  * @typedef {Object} HostFallback
  * @property {number} [argBytes]
  * @property {string} [sig]
- * @property {(args: number[]) => number} handler
+ * @property {(args: number[]) => number} [handler]  none where the code hands nothing over
  * @property {number} [noRoom]  The answer where there is no memory for the call.
- * @property {() => Record<string, number>} [tables]  The address each table named holds.
+ * @property {(builder: CodeBuilder | undefined, bits: 32 | 64) => Record<string, number>} [tables]
+ *     What each table named holds where the code is placed.
  */
 
 /**
@@ -519,7 +518,7 @@ export function guestExport(compiled, fallback){
     const { convention } = compiled;
     const argBytes = compiled.params.reduce((sum, type)=>
         sum + (type === 'f64' || type === 'i64' ? 8 : type === 'x87' ? 0 : 4), 0);
-    if (compiled.uses.includes('host') && !fallback)
+    if (compiled.uses.includes('host') && !fallback?.handler)
     {
         throw new Error('guest code: a function that hands calls to the host wants its handler');
     }
@@ -575,9 +574,10 @@ export function guestExport(compiled, fallback){
     const bound = (bits, builder)=>{
         const record = /** @type {CompiledGuestCode} */ (compiled.at(bits));
         const { host } = record;
-        if (host === undefined || !fallback)
+        const tables = fallback?.tables?.(builder, bits);
+        if (host === undefined || !fallback?.handler)
         {
-            return record.code;
+            return tables ? compiledAt(record, 0, 0, tables) : record.code;
         }
         if (!builder)
         {
@@ -594,11 +594,11 @@ export function guestExport(compiled, fallback){
         if (record.code[host - 1] !== MOV_EAX)
         {
             builder.jump(host, trap);
-            return fallback.tables ? compiledAt({ ...record, host: undefined }, 0, 0,
-                fallback.tables()) : record.code;
+            return tables ? compiledAt({ ...record, host: undefined }, 0, 0, tables)
+                : record.code;
         }
         // The address itself, which no placement moves: the trap's stub is the bridge's.
-        return compiledAt(record, 0, trap, fallback.tables?.());
+        return compiledAt(record, 0, trap, tables);
     };
     return {
         convention, ...declared,
@@ -714,10 +714,11 @@ export function guestEntry(source, compiled, host, fallback){
         let handed = false;
         /** @type {Guest | null} */
         const own = nan && guest ? { ...guest, ...nanBits(args, params) } : guest;
-        const helpers = handsOver && own && fallback
+        const over = fallback?.handler;
+        const helpers = handsOver && own && over
             ? { ...own, host: ()=>{
                 handed = true;
-                return fallback.handler(args);
+                return over(args);
             } } : own;
         const result = helpers === null ? source(...values) : source(helpers, ...values);
         return handed ? result : answered(result, nan, nans);
@@ -776,8 +777,9 @@ export function guestEntry(source, compiled, host, fallback){
     /** The call that `host()` hands over, and whether it did. */
     let given = /** @type {number[]} */ ([]);
     let handed = false;
-    const helpers = handsOver && guest && fallback ? { ...guest, host: ()=>{
-        const answer = fallback.handler(given);
+    const over = fallback?.handler;
+    const helpers = handsOver && guest && over ? { ...guest, host: ()=>{
+        const answer = over(given);
         handed = true;
         return answer;
     } } : guest;
@@ -810,6 +812,16 @@ function wholeNumber(type, args, slot){
     return type === 'i32' ? args[slot] | 0
         : type === 'ptr' && args[slot] >= 2 ** 32 ? args[slot] : args[slot] >>> 0;
 }
+
+/** A builder for code that comes `length` bytes after where it builds: its jumps lie so much on.
+ * @param {CodeBuilder | undefined} builder @param {number} length
+ * @returns {CodeBuilder | undefined} */
+// cold: as a library is placed.
+const after = (builder, length)=>(builder ? buildingAfter(builder, length) : undefined);
+/** cold: as a library is placed. @param {CodeBuilder} builder @param {number} length */
+const buildingAfter = (builder, length)=>({ register: builder.register, // cold: as it says
+    jump: (/** @type {number} */ at, /** @type {number} */ target)=>
+        builder.jump(at + length, target), runtime: builder.runtime });
 
 /**
  * A cdecl function whose arguments end in `...`, as code in the guest: its
@@ -865,13 +877,11 @@ export function variadicEntry(fixed, form, own){
      * @param {CodeBuilder} [builder]
      */
     const joined = (before, body, builder)=>{
-        const shifted = builder && { register: builder.register,
-            jump: (/** @type {number} */ at, /** @type {number} */ target)=>
-                builder.jump(at + before.length, target) };
-        const after = typeof body === 'function' ? body(shifted) : body;
-        const bytes = new Uint8Array(before.length + after.length);
+        const shifted = after(builder, before.length);
+        const rest = typeof body === 'function' ? body(shifted) : body;
+        const bytes = new Uint8Array(before.length + rest.length);
         bytes.set(before);
-        bytes.set(after, before.length);
+        bytes.set(rest, before.length);
         return bytes;
     };
     const { long } = form;
@@ -938,9 +948,7 @@ export function xmmEntry(form, own){
     ];
     return { ...own,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>{
-            const shifted = builder && { register: builder.register,
-                jump: (/** @type {number} */ at, /** @type {number} */ target)=>
-                    builder.jump(at + head.length, target) };
+            const shifted = after(builder, head.length);
             const body = form.code(shifted);
             const bytes = new Uint8Array(head.length + body.length);
             bytes.set(head);
@@ -981,9 +989,7 @@ export function halvesEntry(form){
     ];
     return { ...form,
         long: (/** @type {CodeBuilder | undefined} */ builder)=>{
-            const shifted = builder && { register: builder.register,
-                jump: (/** @type {number} */ at, /** @type {number} */ target)=>
-                    builder.jump(at + head.length, target) };
+            const shifted = after(builder, head.length);
             const body = long(shifted);
             const bytes = new Uint8Array(head.length + body.length);
             bytes.set(head);

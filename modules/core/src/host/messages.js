@@ -16,8 +16,8 @@
  * files are transferred under their own request id. The file layout goes on the
  * link with the rest of the report. All later requests go on that
  * link: a request (`engine.request`, answered with a result or a failure),
- * input, visibility and the page's going for good (`engine.input`,
- * `engine.visibility`, never waited for), and what the engine
+ * input, visibility, how long its display's refresh is and the page's going for good
+ * (`engine.input`, `engine.visibility`, `engine.refreshes`, never waited for), and what the engine
  * tells the page (`page.event`; `frame` is always told, because the page's
  * cursor and viewport depend on it).
  */
@@ -134,7 +134,15 @@
  * @property {unknown[]} args
  */
 
-/** @typedef {RequestMessage} ToEngine */
+/**
+ * The page's graphics worker, before the first start (`page-graphics.js`), and the size of the
+ * canvas it has from the program before.
+ *
+ * @typedef {{ type: 'graphics', port: MessagePort, said: MessagePort,
+ *     canvas: { width: number, height: number } | null }} GraphicsMessage
+ */
+
+/** @typedef {RequestMessage | GraphicsMessage} ToEngine */
 
 /**
  * A failure as it travels: an Error does not carry its own properties across

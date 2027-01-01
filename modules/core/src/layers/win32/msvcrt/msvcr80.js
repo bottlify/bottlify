@@ -27,6 +27,7 @@ import { INVALID_CRUNTIME_PARAMETER, INVALID_PARAMETERS, createInvalidParameterR
 import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
 import { wholeAddress } from '../common/pointers.js';
+import { errnoAt } from './thread-words.js';
 import { signed } from '../../../system/signature.js';
 
 const EINVAL = 22;
@@ -76,7 +77,7 @@ export function createMsvcr80Functions(crt, host){
 
     /** The calling thread's errno, set. @param {number} code */
     const fail = code=>{
-        guest.set32(crt._errno.handler([]), code);
+        guest.set32(errnoAt(crt), code);
         seam?.watch.note(code);
         return code;
     };
@@ -159,7 +160,7 @@ export function createMsvcr80Functions(crt, host){
             return settle(crt[open].handler([path, flags, share, mode]), fd=>{
                 if ((fd | 0) < 0)
                 {
-                    return guest.u32(crt._errno.handler([]));
+                    return guest.u32(errnoAt(crt));
                 }
                 guest.set32(out, fd);
                 return 0;
@@ -228,29 +229,6 @@ export function createMsvcr80Functions(crt, host){
                 const before = purecallHandler;
                 purecallHandler = wholeAddress(handler);
                 return before;
-            },
-        },
-
-        /**
-         * fopen, the stream written through `file` (NULL on a failure) and
-         * errno answered.
-         */
-        fopen_s: {
-            sig: 'errno_t fopen_s(FILE **file, const char *name, const char *mode)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([file, name, mode])=>{
-                if (wholeAddress(file) === 0)
-                {
-                    return fail(EINVAL);
-                }
-                const stream = wholeAddress(crt.fopen.handler([name, mode]));
-                guest.setPtr(file, stream);
-                if (stream !== 0)
-                {
-                    return 0;
-                }
-                return guest.i32(crt._errno.handler([]));
             },
         },
 

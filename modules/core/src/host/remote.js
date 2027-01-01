@@ -35,6 +35,7 @@ import { sayLeaving } from '../system/leaving.js';
 import { sentAgain } from './crossing-files.js';
 import { receivedVolume } from './exit-volume.js';
 import { tellOpen } from '../system/link-tell.js';
+import { measureRefresh } from './screen.js';
 import { errorText } from '../system/error-text.js';
 import { openLink } from '@bottlify/cellar';
 import { callInParts } from '../system/answer-parts.js';
@@ -152,7 +153,7 @@ export async function createRemoteApp(wiring){
     // through the callbacks that only need the run's export mode.
     const collect = Boolean(options.collectOnExit);
     /** What crossed, by kind: the cost of the page's own tooling, counted. */
-    const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0,
+    const traffic = { input: 0, request: 0, visibility: 0, refreshes: 0, answer: 0, event: 0,
         'log-memory': 0,
         'page-link': 0 };
     /** @param {import('./messages.js').RequestMessage} message @param {any[]} [handOver] */
@@ -198,7 +199,7 @@ export async function createRemoteApp(wiring){
     /**
      * Tells the engine on the link, waiting for nothing.
      *
-     * @param {'input' | 'visibility'} kind @param {unknown} value
+     * @param {'input' | 'visibility' | 'refreshes'} kind @param {unknown} value
      */
     const tell = (kind, value)=>{
         traffic[kind]++;
@@ -219,6 +220,12 @@ export async function createRemoteApp(wiring){
     let frame = { width: canvas?.width ?? 0, height: canvas?.height ?? 0 };
     let frames = 0;
     let gone = false;
+    /** @type {() => void} */
+    let over = ()=>{};
+    /** Settles once the app is disposed of, or its engine failed. @type {Promise<void>} */
+    const disposed = new Promise(resolve=>{
+        over = resolve;
+    });
     /** Why the worker went, told to every request after it, not only those waiting then. */
     let goneWhy = /** @type {Error & { reason?: string }} */ (new Error(''));
     /** What is asked once it went, refused with why. @param {string} what */
@@ -561,6 +568,7 @@ export async function createRemoteApp(wiring){
             beforeLink.length = 0;
             handlers.clear();
             sinks.clear();
+            over();
         }
     };
     worker.onmessage = receive;
@@ -572,7 +580,15 @@ export async function createRemoteApp(wiring){
     {
         if (page && typeof page.addEventListener === 'function')
         {
-            const tellSeen = ()=>tell('visibility', Boolean(page.hidden));
+            let stopMeasuring = ()=>{};
+            const tellRefreshes = (/** @type {number} */ ms)=>tell('refreshes', ms);
+            const tellSeen = ()=>{
+                tell('visibility', Boolean(page.hidden));
+                // Measured each time it is seen: it may be on another display by then.
+                stopMeasuring();
+                stopMeasuring = measureRefresh(page.hidden ? null : page.defaultView,
+                    tellRefreshes);
+            };
             tellSeen();
             page.addEventListener('visibilitychange', tellSeen);
             // A browser's graphics process may keep what no one destroyed after the tab is gone.
@@ -586,6 +602,7 @@ export async function createRemoteApp(wiring){
             };
             view?.addEventListener('pagehide', left);
             stopWatching = ()=>{
+                stopMeasuring();
                 page.removeEventListener('visibilitychange', tellSeen);
                 view?.removeEventListener('pagehide', left);
             };
@@ -634,6 +651,7 @@ export async function createRemoteApp(wiring){
     let left = null;
 
     return {
+        disposed,
         /**
          * Runs the program to completion. Resolves with its exit code once
          * this side's last relay to the keeper is done, so the keeper holds
@@ -1014,15 +1032,16 @@ export async function createRemoteApp(wiring){
             return left.systemLibraries ?? [];
         },
 
+        /** @returns {Promise<boolean>}  whether its worker has nothing of the canvas to keep */
         async dispose(){
             if (gone)
             {
-                return;
+                return false;
             }
             try
             {
                 stopInput();
-                await request('dispose');
+                return await request('dispose');
             }
             finally
             {

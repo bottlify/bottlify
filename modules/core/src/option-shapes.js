@@ -95,6 +95,7 @@ const SHAPE = {
         executorNeed: 'object',
         executorsAfterMs: 'number',
         fillerBeside: 'boolean',
+        posts: 'boolean',
         stretch: 'boolean',
         outlived: ['object', {
             space: 'function',
@@ -153,7 +154,7 @@ const SHAPE = {
         presenter: '*',
         compressedTextures: 'boolean',
         maxFrameLatency: 'number',
-        rust: '"direct3d"|"direct3d9"|"opengl"|boolean',
+        rust: '"direct3d"|"direct3d10"|"direct3d9"|"opengl"|boolean',
         videoMemory: 'number',
         guestCode: 'boolean',
         guestTraps: 'array',

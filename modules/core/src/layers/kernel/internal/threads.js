@@ -21,6 +21,7 @@
  */
 
 import { createExecutorNeed } from './executor-need.js';
+import { createHandovers } from './handovers.js';
 import { NOBODY, signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
@@ -82,7 +83,7 @@ const threadFields = slotLayout({
     state: THREAD_STATES, entry: 'number', tebAddress: 'number', stackTop: 'number',
     stackBase: 'optional', stackLimit: 'optional', priority: 'number', suspendCount: 'number',
     frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
-    answeredElsewhere: 'boolean', affinityMask: 'optional',
+    answeredElsewhere: 'boolean', affinityMask: 'optional', lastOn: 'number',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
     'cpuMs', 'crossRate', 'instructions', 'elsewhere', 'hostTotal', 'blockedAt',
     'wokenAt', 'publishedAt', 'had', 'readyMs', 'windowCpu', 'windowCrossed',
@@ -924,6 +925,8 @@ export function createScheduler(options){
             return;
         }
         expiringAt[0] = at;
+        // What was posted was so before the time ran out.
+        cpu.takePosts();
         // Timers first: one of them may signal an object and wake a waiter,
         // and that wake has to be visible to the selection this turn makes.
         // A timer cancelled from inside another's callback is not fired.
@@ -1253,6 +1256,25 @@ export function createScheduler(options){
     /** Slices run on the other executors, and the most threads running at once, this one's included. */
     let executorSlices = 0;
     let mostAtOnce = 0;
+    const handovers = createHandovers(wallMs);
+    /** When this executor's last slice of its own began and ended; Infinity while it is on. */
+    const ownSlice = new Float64Array(2).fill(-1);
+    /**
+     * A call of another executor's is come to that was made `ms` ago, less than none where it did
+     * not say: how much of that this executor spent on a thread of the program's.
+     * @param {number} ms
+     */
+    const noteStood = ms=>{
+        if (!(ms >= 0))
+        {
+            return;
+        }
+        const at = wall();
+        sharedTime.stoodTold++;
+        sharedTime.stoodMs += ms;
+        sharedTime.stoodInTurnMs += Math.max(0, Math.min(at, ownSlice[1])
+            - Math.max(at - ms, ownSlice[0]));
+    };
     /**
      * Where this thread's time went while the process had other executors, in
      * milliseconds: its own slices (`hereMs`, which hold the answers given at
@@ -1269,6 +1291,9 @@ export function createScheduler(options){
      */
     const sharedTime = { hereMs: 0, answerMs: 0, waitMs: 0, waits: 0, answers: 0, crossings: 0,
         crossingsInTurn: 0, turns: 0,
+        // How long the others' calls had stood when this executor came to them, and of that,
+        // while it ran a thread of the program's (`noteStood`).
+        stoodMs: 0, stoodInTurnMs: 0, stoodTold: 0,
         betweenMs: 0, heldMs: 0, gapMs: 0, gaps: 0, hereRetired: 0, elsewhereRetired: 0,
         // Counts by bound in ms: the gaps before another executor's next slice,
         // and this executor's own turns.
@@ -2023,6 +2048,8 @@ export function createScheduler(options){
             sharedTime.gaps++;
             bucket(sharedTime.gapsUnder, gap);
         }
+        handovers.begins(next, remote.index, placed.length - (placed.includes(on) ? 1 : 0)
+            + (inSlice ? 1 : 0), queue.ready());
         startsRunning(next);
         on.began = began;
         on.hereFrom = sharedTime.hereRetired;
@@ -2187,6 +2214,7 @@ export function createScheduler(options){
     const answerCrossing = reply=>{
         const on = answeringOn;
         sharedTime.crossings++;
+        noteStood(on.remote.askedMs?.() ?? -1);
         on.thread.crossings++;
         clockCrossing();
         const was = current;
@@ -2210,6 +2238,8 @@ export function createScheduler(options){
         inSlice = true;
         try
         {
+            // Made before this call, by whichever thread.
+            cpu.takePosts();
             crossingAs(on.thread, reply);
         }
         finally
@@ -2277,6 +2307,7 @@ export function createScheduler(options){
     const answerExecutors = ()=>{
         if (answering || placed.length === 0)
         {
+            answering || cpu.takePosts();
             answeredTurn.ran = null;
             answeredTurn.instructions = 0;
             return answeredTurn;
@@ -2293,6 +2324,7 @@ export function createScheduler(options){
         const from = wallMs[0];
         try
         {
+            cpu.takePosts();
             for (let next = 0; next < placed.length;)
             {
                 const on = placed[next];
@@ -2305,7 +2337,9 @@ export function createScheduler(options){
                     continue;
                 }
                 removeAt(placed, next);
-                on.takenAt = wall();
+                readWall();
+                on.takenAt = wallMs[0];
+                handovers.ends();
                 sharedTime.heldMs += wall() - on.began;
                 takingOff = on;
                 cpu.onExecutor(remote.index, takeContext);
@@ -3036,8 +3070,13 @@ export function createScheduler(options){
             {
                 readWall();
                 const hereFrom = wallMs[0];
+                handovers.begins(here, 0, placed.length, queue.ready());
+                ownSlice[0] = hereFrom;
+                ownSlice[1] = Infinity;
                 const turn = runHere(here, true);
                 readWall();
+                ownSlice[1] = wallMs[0];
+                handovers.ends();
                 const elapsed = wallMs[0] - hereFrom;
                 sharedTime.hereMs += elapsed;
                 sharedTime.hereRetired += turn.instructions;
@@ -3338,6 +3377,8 @@ export function createScheduler(options){
                  * (`crossRate`, `account`): what running it on another executor
                  * costs in crossings, for the report.
                  */
+                /** The executor its last slice began on (`handovers.js`). */
+                lastOn: -1,
                 crossings: 0,
                 crossingsAt: 0,
                 crossRate: 0,
@@ -4313,11 +4354,12 @@ export function createScheduler(options){
                 executorSlices,
                 recentPlacements: recentPlacements(),
                 mostAtOnce,
-                sharedTime: JSON.stringify(sharedTime),
+                sharedTime: JSON.stringify({ ...sharedTime, ...handovers.diagnostics() }),
                 wakes: { boundsUs: WAKE_BOUNDS_US,
                     here: { ...wakes.here, under: [...wakes.here.under] },
                     elsewhere: { ...wakes.elsewhere, under: [...wakes.elsewhere.under] } },
-                placement: JSON.stringify({ way: concentrated ? 'concentrate' : 'spread' }),
+                placement: JSON.stringify({ way: concentrated ? 'concentrate'
+                    : allBeside ? 'beside' : 'spread' }),
                 // The processor each executor plays, where a trade moved one
                 // (`playPinned`), and how many trades.
                 played: trades === 0 ? '' : `${Array.from({ length: Math.max(played.length, 1) },
@@ -4384,13 +4426,14 @@ export function createScheduler(options){
                 // Each thread's running totals, for a reader that subtracts two
                 // readings to get a window: [instructions, ms in its slices
                 // (here or on another executor, answers waited for included),
-                // ms ready while others' slices ran here, ms its slices elsewhere
-                // waited for this executor's answers, its host calls' ms here,
+                // ms ready while others' slices ran here, null - what it waited for this executor's
+                // answers is kept by the executor it ran on (`answerWaitMs`, `awaitedAnswers`) and
+                // not by thread - its host calls' ms here,
                 // its crossings, its priority now, the times it was raised for having
                 // starved, its instructions on other executors].
                 threadTimes: JSON.stringify(Object.fromEntries(threads.map(thread=>[thread.name,
                     [thread.instructions, Math.round(thread.cpuMs),
-                        Math.round(thread.readyMs), Math.round(thread.waitedMs ?? 0),
+                        Math.round(thread.readyMs), null,
                         Math.round(thread.hostTotal), thread.crossings ?? 0,
                         absolutePriority(thread.priority), thread.boosts,
                         thread.elsewhere]]))),

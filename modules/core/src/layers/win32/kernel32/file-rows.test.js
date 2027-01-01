@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CHANGE_KINDS, CHANGE_WORDS } from '../../../system/change-kinds.js';
-import { CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, SIZE_LOW } from './file-guest.js';
+import { CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, READERS, SIZE_LOW, WINDOW }
+    from './file-guest.js';
 import { WINDOW_BYTES, createFileRows, watchWriters } from './file-rows.js';
 
 /** Where the handles' words are. */
@@ -225,4 +226,29 @@ test('a row that goes to another file is named by none of its handles any more, 
     assert.deepEqual([4, 0x200, 0x204, 4 * 17].map(word), [0, 0, 0x5001, had[0]]);
     rows.takeAll();
     assert.deepEqual(files.map((_, k)=>word(4 * k + 4)), files.map(()=>0));
+});
+
+test('nothing is written in a window a call in the guest is reading yet: the row has another, and'
+    + ' takes them again once none is', ()=>{
+    const { guest, given, open, read } = world();
+    const file = open('C:\\a');
+    /** A window filled anew, and where it lies. @param {number} at */
+    const filled = at=>{
+        read(file, at);
+        return read(file, at + 8) ? guest.u32(given.get(4) + WINDOW) : 0;
+    };
+    const first = filled(0);
+    const row = given.get(4);
+    guest.set32(row + READERS, 1);
+    const lie = [first];
+    for (let turn = 1; turn <= 4; turn++)
+    {
+        lie.push(filled(turn % 2 === 0 ? 0 : 40_000));
+    }
+    assert.ok(lie.every(at=>at !== 0) && new Set(lie).size === 5, `${lie}: each another`);
+    assert.equal(filled(40_000), 0, 'a reader that never ends leaves the reads to the host');
+    guest.set32(row + READERS, 0);
+    assert.ok(lie.includes(filled(0)), 'one of those there are');
+    guest.set32(row + READERS, 1);
+    assert.ok(lie.includes(filled(40_000)), 'and no more is taken of the program\'s memory');
 });

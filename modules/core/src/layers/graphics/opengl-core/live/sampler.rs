@@ -12,8 +12,10 @@ const BOUND: usize = texture::VOLUME_END;
 const TABLE: usize = BOUND + 16;
 const CAPACITY: usize = TABLE + 1;
 const COUNT: usize = TABLE + 2;
-const OUTPUT: usize = TABLE + 3;
-const KEYS: usize = OUTPUT + 8 * 4;
+const KEYS: usize = TABLE + 3;
+/// Four words of each texture of the group being made, past the names of the textures.
+const OUTPUT: usize = texture::NAMES + texture::CUBE;
+const _: () = assert!(OUTPUT + shader::TEXTURES * 4 <= REVISIONS);
 pub(super) const END: usize = KEYS + 64 * 5;
 const LIMIT: usize = 16384;
 const KEYS_GL: [u32; 10] = [
@@ -238,7 +240,25 @@ pub extern "C" fn sampled_state() -> usize {
 
 // The image revision includes its base level and range. Intern the override
 // alongside it. A collision evicts an entry but never aliases bindings.
-pub unsafe fn revision(s: &mut State, physical: usize, logical: usize, id: usize) -> u32 {
+// `texture::comparison`, of the sampler object where the unit has one.
+pub(super) fn comparison(s: &State, unit: usize, id: usize, always: bool) -> u32 {
+    let name = bound(s, unit);
+    if name == 0 { return texture::comparison(s, id, always); }
+    let p = unsafe { &*object(s, name as usize).unwrap() };
+    if p.values[7] == 0. && !always { 0 } else { p.values[8] as u32 - 0x1ff }
+}
+/// Whether a unit's filter reads smaller levels: its sampler object's, or the texture's.
+pub unsafe fn mips(s: &State, unit: usize, id: usize) -> bool {
+    let flags = match bound(s, unit) {
+        0 => texture::sampler_flags(s, id),
+        name => (*object(s, name as usize).unwrap()).flags,
+    };
+    flags & 4 != 0
+}
+// `shadow`: read by a shadow sampler of GLSL (`shader::shadow`).
+pub unsafe fn revision(
+    s: &mut State, physical: usize, logical: usize, id: usize, shadow: bool,
+) -> u32 {
     let revision = texture::word(s, texture::revision(id));
     let name = bound(s, logical);
     let [mut min, mut max, base, last] = texture::levels(s, id);
@@ -259,13 +279,14 @@ pub unsafe fn revision(s: &mut State, physical: usize, logical: usize, id: usize
     };
     let at = OUTPUT + 4 * physical;
     s[at] = flags;
-    s[at + 1] = base as u32;
+    let compared = comparison(s, logical, id, shadow);
+    s[at + 1] = base as u32 | compared << 8;
     s[at + 2] = least.to_bits();
     s[at + 3] = most.to_bits();
-    if name == 0 {
+    if name == 0 && compared == 0 {
         return revision;
     }
-    let key = [revision, flags, least.to_bits(), most.to_bits()];
+    let key = [revision, flags | compared << 17, least.to_bits(), most.to_bits()];
     let pos = KEYS + (hash(&key) & 63) * 5;
     if s[pos + 4] == 0 || s[pos..pos + 4] != key {
         s[pos..pos + 4].copy_from_slice(&key);

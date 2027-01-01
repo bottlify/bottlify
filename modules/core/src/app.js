@@ -961,10 +961,6 @@ export function withCpuSetup(options, host = coresHost()){
             + ` ${MAX_EXECUTORS}, as many as an affinity mask has bits`);
     }
     const placement = host.placement ?? options.cpu?.placement;
-    if (placement === 'beside' && !host.node)
-    {
-        throw new Error('cpu: placement `beside` is for the suites, in node');
-    }
     return { ...options, cpu: { ...options.cpu, cores,
         eager: options.cpu?.eager ?? (named || placement === 'beside'),
         ...placement === undefined ? {} : { placement } } };

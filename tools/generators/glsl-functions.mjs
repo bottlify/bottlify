@@ -13,6 +13,8 @@
  * optional `[, float bias]` made a second overload, and each parameter's
  * direction. The section a prototype is under is kept, since stage rules
  * follow sections ("Geometry Shader Functions" are the geometry stage's).
+ * The same in Rust, `graphics/opengl-core/shader-language/catalog.rs`, is
+ * written beside it, packed: its tables are in the module a page loads.
  *
  *     node tools/generators/glsl-functions.mjs <builtinfunctions.adoc>
  *
@@ -29,6 +31,14 @@ import { isMain } from '../lib/common.mjs';
 
 const OUT = fileURLToPath(new URL(
     '../../modules/core/src/layers/graphics/opengl/glsl-catalog.js', import.meta.url));
+
+export const RUST_OUT = fileURLToPath(new URL(
+    '../../modules/core/src/layers/graphics/opengl-core/shader-language/catalog.rs',
+    import.meta.url));
+
+/** The sections whose functions the compatibility profile alone has. */
+const COMPATIBILITY = new Set(['Texture1D', 'Texture2D', 'Texture3D', 'TextureCube', 'Shadow',
+    'FTransform']);
 
 /** The generic types and what each stands for, in parallel lists. */
 const GENERIC = /** @type {Record<string, string[]>} */ ({
@@ -241,6 +251,75 @@ export function readCatalog(text){
     return rows;
 }
 
+/**
+ * The catalogue as Rust: the types once, and for each function its overloads one after
+ * another, a byte each: what it is, its return type, how many parameters, each one's type.
+ *
+ * @param {readonly (readonly [string, string, string, readonly string[], readonly number[],
+ *     number])[]} catalog
+ */
+export function rustCatalog(catalog){
+    // Vulkan's subpass inputs are no types of ours.
+    const rows = catalog.filter(([, , returns, params])=>![returns, ...params]
+        .some(type=>type.includes('subpass')));
+    const types = [...new Set(rows.flatMap(([, , returns, params])=>[returns, ...params]))];
+    /** @type {Map<string, number[]>} */
+    const functions = new Map();
+    for (const [section, name, returns, params, outs, bias] of rows)
+    {
+        const flags = (bias ? 1 : 0) + (COMPATIBILITY.has(section) ? 2 : 0);
+        const bytes = functions.get(name) ?? [];
+        functions.set(name, bytes);
+        bytes.push(flags, types.indexOf(returns), params.length);
+        params.forEach((type, k)=>{
+            const direction = outs.includes(2 * k) ? [254] : outs.includes(2 * k + 1) ? [255] : [];
+            bytes.push(...direction, types.indexOf(type));
+        });
+    }
+    /** @param {readonly string[]} words @param {string} indent */
+    const wrapped = (words, indent)=>{
+        const lines = [''];
+        for (const word of words)
+        {
+            const last = lines[lines.length - 1];
+            if (last.length + word.length + indent.length + 2 > 99)
+            {
+                lines.push(word + ',');
+            }
+            else
+            {
+                lines[lines.length - 1] = last ? `${last} ${word},` : word + ',';
+            }
+        }
+        return lines.map(line=>indent + line);
+    };
+    return [
+        '/*',
+        ' * Copyright © 2026 Bottlify Project',
+        ' * Licensed under the Mozilla Public License, version 2.0',
+        ' * See LICENSE for details',
+        ' */',
+        '',
+        '//! The built-in functions of GLSL 4.60, written by tools/generators/glsl-functions.mjs: do',
+        '//! not edit. An overload is its flags (1 the form with a bias, 2 the compatibility',
+        '//! profile\'s), its return type, how many parameters it has and the type of each, 254',
+        '//! before one that is `out` and 255 before one that is `inout`. A type is its place in',
+        '//! `TYPES`.',
+        '',
+        '#[rustfmt::skip]',
+        `pub static TYPES: [&str; ${types.length}] = [`,
+        ...wrapped(types.map(type=>JSON.stringify(type)), '    '),
+        '];',
+        '',
+        '#[rustfmt::skip]',
+        `pub static FUNCTIONS: [(&str, &[u8]); ${functions.size}] = [`,
+        ...[...functions].flatMap(([name, bytes])=>[`    ("${name}", &[`,
+            ...wrapped(bytes.map(String), '        '), '    ]),']),
+        '];',
+        '',
+    ].join('\n');
+}
+
 function main(){
     const text = readFileSync(process.argv[2], 'utf8');
     const rows = readCatalog(text);
@@ -268,7 +347,8 @@ function main(){
         '',
     ];
     writeFileSync(OUT, lines.join('\n'));
-    console.log(`${rows.length} overloads -> ${OUT}`);
+    writeFileSync(RUST_OUT, rustCatalog(rows));
+    console.log(`${rows.length} overloads -> ${OUT}, ${RUST_OUT}`);
 }
 
 if (isMain(import.meta.url))

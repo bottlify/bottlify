@@ -79,6 +79,11 @@ unsafe fn enter_region(m: &Machine, _: &Turn, index: u32, label: u32, budget: u3
     region(label, budget, m.reg(1), m.reg(2), m.reg(8), m.reg(9))
 }
 
+/// What the last turn retired.
+pub unsafe fn retired() -> u32 {
+    (*TURN.words).retired
+}
+
 /// A word of the state page past the registers (`call_stack`).
 unsafe fn stacked(m: &Machine, at: u32) -> *mut u32 {
     (m.regs as *mut u8).add(at as usize) as *mut u32

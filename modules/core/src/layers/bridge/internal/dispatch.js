@@ -9,6 +9,7 @@ import {
     answerHigh, argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
+import { LateAnswer } from '../../../system/late-answer.js';
 import { isDriven } from './drive.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { KeptList } from '../../../system/kept-list.js';
@@ -79,6 +80,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     no signed integer, by the kind it is taken as: a DWORD or a handle unsigned, a WORD its
  *     sixteen bits, whatever the caller left above them.
  * @property {boolean} [undeclared]  Its arguments are known by their bytes alone.
+ * @property {{ kind: 'semaphore' | 'event', handles: number }} [posted]  Made on another executor
+ *     it is left for the process to do and answered at once, where its answer is known
+ *     (`cpu/internal/posts.js`); `handles`: the address of the handles' words.
  * @property {boolean} [answeredElsewhere]  A promise it answers with is another thread's or the
  *     display's clock's to settle, as a Present's: not looked for in microtasks.
  * @property {string} [returns]  'pointer': the answer is an address or an
@@ -1764,7 +1768,8 @@ class Dispatcher {
             {
                 kinds[at] = WAITING;
                 late = true;
-                if (this.guestFault !== null && !entry.hook)
+                // A late answer is refused by nobody but who takes a step ahead of it.
+                if (this.guestFault !== null && !entry.hook && !(result instanceof LateAnswer))
                 {
                     result = /** @type {Promise<number>} */ (result)
                         .catch(entry.raisesLate ??= this.lateRaise(entry.name));

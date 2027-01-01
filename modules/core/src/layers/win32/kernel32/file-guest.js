@@ -6,14 +6,16 @@
 
 /**
  * ReadFile, SetFilePointer, GetFileSize and their Ex forms in the guest, over the rows of
- * `file-rows.js`, which a handle's word names (`kernel/internal/handle-words.js`). What is not whole
- * in a row's window, or is the host's now, goes there as it was made. A row's place is taken with
- * its generation, another once the host has had the row: one exchange says that all read of it
- * still held. The generation is read by a locked instruction, which keeps the rest behind it; the
- * handle's word is read again after it, as the row may have become another file's in between.
- * And what is said of the file is so while its change word stands as it stood when the window was
- * filled (`filesystem/internal/change-words.js`): any process may change it, with no word to the row.
+ * `file-rows.js`, which a handle's word names (`kernel/internal/handle-words.js`). A row's place is
+ * taken with its generation, another once the host has had the row: one exchange says that all
+ * read of it still held, and until it nothing is changed, so a call handed over is as it was made.
  */
+
+// Bytes are copied after the exchange, out of a window the host writes nothing in while the row
+// counts a reader. The generation is read by a locked instruction, which keeps the rest behind it;
+// the handle's word is read again after it, as the row may have become another file's in between.
+// And what is said of the file is so while its change word stands as it stood when the window was
+// filled (`filesystem/internal/change-words.js`): any process may change it, with no word to the row.
 
 /** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
 /** @typedef {import('../msvcrt/guest-code.js').u32} u32 */
@@ -24,8 +26,8 @@
 /** Handles below four times this have a word, as `sync-guest.js` has it. */
 const HANDLE_SLOTS = 0x4000;
 /** A row, by byte: the file pointer less BASE; the generation, odd while the host has the row; the
- * window's first byte in the file, how many it has and where it lies; the file's size; and where
- * its change word is, and what it said. */
+ * window's first byte in the file, how many it has and where it lies; the file's size; where its
+ * change word is, and what it said; and how many calls are copying out of the window. */
 export const PLACE = 0;
 export const GENERATION = 4;
 export const BASE_LOW = 8;
@@ -36,6 +38,7 @@ export const SIZE_LOW = 24;
 export const SIZE_HIGH = 28;
 export const CHANGE_AT = 32;
 export const CHANGE_WAS = 36;
+export const READERS = 40;
 export const HOST = 1;
 
 const PAGE = 4096;
@@ -78,21 +81,36 @@ export function ReadFile({ u8, u32, setU8, setU32, copyUp, compareExchange, exch
     {
         return host();
     }
-    // A page of the buffer that is not there refuses the read with nothing written, so each is
-    // written as it is first; and the count before the place is taken, so that a fault takes none.
-    setU32(read, 0);
+    // What is not there to be written refuses the read with nothing changed, so each page of the
+    // buffer, and the count, is written as it is before the place is taken.
+    setU32(read, u32(read));
     for (let at = 0; at < (count | 0); at = (at + PAGE) | 0)
     {
         setU8(buffer + at, u8(buffer + at));
     }
     const last = (count - 1) >>> 0;
     setU8(buffer + last, u8(buffer + last));
-    copyUp(buffer, (u32(row + WINDOW) + place) >>> 0, count);
-    setU32(read, count);
-    if (exchangePair(row, place, generation, (place + count) >>> 0, generation) === 0)
+    const window = u32(row + WINDOW);
+    let readers = u32(row + READERS);
+    while (compareExchange(row + READERS, readers, (readers + 1) >>> 0) !== readers)
+    {
+        readers = u32(row + READERS);
+    }
+    const isTaken = exchangePair(row, place, generation, (place + count) >>> 0, generation);
+    if (isTaken !== 0)
+    {
+        copyUp(buffer, (window + place) >>> 0, count);
+    }
+    readers = u32(row + READERS);
+    while (compareExchange(row + READERS, readers, (readers - 1) >>> 0) !== readers)
+    {
+        readers = u32(row + READERS);
+    }
+    if (isTaken === 0)
     {
         return host();
     }
+    setU32(read, count);
     return 1;
 }
 
@@ -219,12 +237,18 @@ export function SetFilePointerEx({ u32, setU32, compareExchange, exchangePair, l
     }
     if (moved !== 0)
     {
-        setU32(moved, (base + next) >>> 0);
-        setU32(moved + 4, 0);
+        // As it is, so that what is not there to be written takes no place.
+        setU32(moved, u32(moved));
+        setU32(moved + 4, u32(moved + 4));
     }
     if (exchangePair(row, place, generation, next, generation) === 0)
     {
         return host();
+    }
+    if (moved !== 0)
+    {
+        setU32(moved, (base + next) >>> 0);
+        setU32(moved + 4, 0);
     }
     return 1;
 }

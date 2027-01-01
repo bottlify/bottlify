@@ -33,14 +33,12 @@ import { ByteWindow, GuestSpan, noteRead, putBytes, putRows, viewOf as spanOf }
     from '../internal/guest-span.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import {
-    D3D10_BIND, D3D10_CPU_ACCESS, D3D10_MAP,
-    D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
-    D3D10_DEPTH_WRITE_MASK, D3D10_FILL_MODE, D3D10_FILTER, D3D10_FILTER_ANISOTROPIC_BIT,
-    D3D10_FILTER_COMPARISON_BIT, D3D10_INPUT_CLASSIFICATION, D3D10_PRIMITIVE_TOPOLOGY,
-    D3D10_RESOURCE_DIMENSION, D3D10_RESOURCE_MISC, D3D10_STENCIL_OP, D3D10_TEXTURE_ADDRESS,
-    D3D10_USAGE,
-    D3D10_APPEND_ALIGNED_ELEMENT, D3D11_BIND_UNORDERED_ACCESS, D3D11_BUFFER_UAV_FLAG,
-    D3D11_DSV_FLAG, D3D11_RESOURCE_MISC, D3D_FEATURE_LEVEL, DXGI_FORMAT, FORMAT_INFO, formatPitch,
+    D3D10_BIND, D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR,
+    D3D10_COMPARISON, D3D10_CPU_ACCESS, D3D10_FILTER, D3D10_FILTER_ANISOTROPIC_BIT,
+    D3D10_FILTER_COMPARISON_BIT, D3D10_MAP, D3D10_PRIMITIVE_TOPOLOGY, D3D10_RESOURCE_DIMENSION,
+    D3D10_RESOURCE_MISC, D3D10_TEXTURE_ADDRESS, D3D10_USAGE, D3D11_BIND_UNORDERED_ACCESS,
+    D3D11_BUFFER_UAV_FLAG, D3D11_DSV_FLAG, D3D11_RESOURCE_MISC, D3D_FEATURE_LEVEL, DXGI_FORMAT,
+    FORMAT_INFO, formatPitch,
 } from './constants.js';
 import { channelsOf, clearElement, clearTexel } from './uavclear.js';
 import { SO_NO_RASTERIZED_STREAM } from './streamout.js';
@@ -70,7 +68,7 @@ import { convertTexels, convertedTexelBytes, isSixteenBit, isThreeWords, program
     sixteenBitFromFloats, threeWordsFromFour }
     from './blocks.js';
 import {
-    INDEX_FORMAT, PULLED_VERTEX_FORMAT, TEXEL_BYTES, VERTEX_FORMAT, VERTEX_FORMAT_BYTES,
+    INDEX_FORMAT, TEXEL_BYTES,
     copyCompatible,
     MIPS_GENERATED, gpuRenderable, isDepthFormat, resolvable, textureStorage, viewFormatOf,
 } from './gpuformats.js';
@@ -78,17 +76,20 @@ import { levelExtent } from './validity.js';
 import {
     BindingRun, CommandList, DrawRecords, IdList, PassRequest, WaitingClears,
 } from './draw-records.js';
-import { blendPart } from '../webgpu/internal/blend-part.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, GEOMETRY_DRAW_BINDING,
     NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
-    constantsAtOffsets, layoutKey, linkCompute,
-    RETURN, linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
+    constantsAtOffsets, layoutKey, RETURN, normalized,
 } from './wgsl.js';
+import * as inJavaScript from './wgsl.js';
 import { DOMAIN_ENTRIES, FIRST_PATCH_LIST, createTessellation } from './tessellation.js';
 import { GEOMETRY_DRAW_ENTRIES, createGeometry } from './geometry.js';
+import {
+    DEFAULT_DEPTH_STENCIL, DEFAULT_RASTERIZER, describePipeline, vertexLayouts, vertexPullOf,
+} from './pipeline-description.js';
+import { COMPARE } from './pipeline-names.js';
 import { createDrawState, createPipelineKeys, keptState } from './pipeline-key.js';
 import { LockFlags } from '../webgpu/internal/buffers.js';
 import { textureBreach } from '../webgpu/features.js';
@@ -98,6 +99,10 @@ import { RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
 import { SYSTEM_VALUE } from './dxbc.js';
 
 /** @typedef {import('../webgpu/internal/shader-text.js').ShaderText} ShaderText */
+/** What translates and links a device's shaders: `wgsl.js`, or the core in Rust that answers the
+ * same (`d3d10-core/shaders.mjs`). @typedef {import('../d3d10-core/shaders.mjs').Shaders} Shaders */
+/** The text of a translation that keeps none: its links make it. @type {ShaderText} */
+const NO_TEXT = Object.freeze({ name: '', read: ()=>'', hold: ()=>'', letGo: ()=>{} });
 
 /**
  * The shapes WGSL has a depth texture of, which a float texture over a depth
@@ -117,6 +122,7 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  counts what is presented
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
+ * @property {Shaders} [shaders]  What translates and links, where it is not `wgsl.js`.
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *                                          without it they are decoded on the processor.
  * @property {boolean} [astcTextures]  Whether it samples ASTC and not BC: BC1 to BC3 are kept as
@@ -171,18 +177,6 @@ const TOPOLOGY = Object.freeze({
     [D3D10_PRIMITIVE_TOPOLOGY.TRIANGLESTRIP]: 'triangle-strip',
 });
 
-/** @type {Readonly<Record<number, string>>} */
-const COMPARE = Object.freeze({
-    [D3D10_COMPARISON.NEVER]: 'never',
-    [D3D10_COMPARISON.LESS]: 'less',
-    [D3D10_COMPARISON.EQUAL]: 'equal',
-    [D3D10_COMPARISON.LESS_EQUAL]: 'less-equal',
-    [D3D10_COMPARISON.GREATER]: 'greater',
-    [D3D10_COMPARISON.NOT_EQUAL]: 'not-equal',
-    [D3D10_COMPARISON.GREATER_EQUAL]: 'greater-equal',
-    [D3D10_COMPARISON.ALWAYS]: 'always',
-});
-
 /**
  * The formats of the typeless families a depth buffer is of: a copy between one of these and a
  * depth buffer moves bytes, which WebGPU makes in neither direction.
@@ -215,69 +209,6 @@ const COMPARE_OPERATOR = Object.freeze(/** @type {Record<number, string>} */ ({
 }));
 
 /** @type {Readonly<Record<number, string>>} */
-const STENCIL_OP = Object.freeze({
-    [D3D10_STENCIL_OP.KEEP]: 'keep',
-    [D3D10_STENCIL_OP.ZERO]: 'zero',
-    [D3D10_STENCIL_OP.REPLACE]: 'replace',
-    [D3D10_STENCIL_OP.INCR_SAT]: 'increment-clamp',
-    [D3D10_STENCIL_OP.DECR_SAT]: 'decrement-clamp',
-    [D3D10_STENCIL_OP.INVERT]: 'invert',
-    [D3D10_STENCIL_OP.INCR]: 'increment-wrap',
-    [D3D10_STENCIL_OP.DECR]: 'decrement-wrap',
-});
-
-/**
- * The dual-source factors blend by the pixel shader's second output, which
- * a device has only with its dual-source-blending feature; without it a
- * state that names one is refused at draw time by name.
- *
- * @type {Readonly<Record<number, string>>}
- */
-const BLEND_FACTOR = Object.freeze({
-    [D3D10_BLEND.ZERO]: 'zero',
-    [D3D10_BLEND.ONE]: 'one',
-    [D3D10_BLEND.SRC_COLOR]: 'src',
-    [D3D10_BLEND.INV_SRC_COLOR]: 'one-minus-src',
-    [D3D10_BLEND.SRC_ALPHA]: 'src-alpha',
-    [D3D10_BLEND.INV_SRC_ALPHA]: 'one-minus-src-alpha',
-    [D3D10_BLEND.DEST_ALPHA]: 'dst-alpha',
-    [D3D10_BLEND.INV_DEST_ALPHA]: 'one-minus-dst-alpha',
-    [D3D10_BLEND.DEST_COLOR]: 'dst',
-    [D3D10_BLEND.INV_DEST_COLOR]: 'one-minus-dst',
-    [D3D10_BLEND.SRC_ALPHA_SAT]: 'src-alpha-saturated',
-    [D3D10_BLEND.BLEND_FACTOR]: 'constant',
-    [D3D10_BLEND.INV_BLEND_FACTOR]: 'one-minus-constant',
-    [D3D10_BLEND.SRC1_COLOR]: 'src1',
-    [D3D10_BLEND.INV_SRC1_COLOR]: 'one-minus-src1',
-    [D3D10_BLEND.SRC1_ALPHA]: 'src1-alpha',
-    [D3D10_BLEND.INV_SRC1_ALPHA]: 'one-minus-src1-alpha',
-});
-
-/**
- * The factors that blend by the pixel shader's second output.
- *
- * @type {ReadonlySet<number>}
- */
-const DUAL_SOURCE = new Set([D3D10_BLEND.SRC1_COLOR, D3D10_BLEND.INV_SRC1_COLOR,
-    D3D10_BLEND.SRC1_ALPHA, D3D10_BLEND.INV_SRC1_ALPHA]);
-
-/** @type {Readonly<Record<number, string>>} */
-const BLEND_OP = Object.freeze({
-    [D3D10_BLEND_OP.ADD]: 'add',
-    [D3D10_BLEND_OP.SUBTRACT]: 'subtract',
-    [D3D10_BLEND_OP.REV_SUBTRACT]: 'reverse-subtract',
-    [D3D10_BLEND_OP.MIN]: 'min',
-    [D3D10_BLEND_OP.MAX]: 'max',
-});
-
-/** @type {Readonly<Record<number, string>>} */
-const CULL = Object.freeze({
-    [D3D10_CULL_MODE.NONE]: 'none',
-    [D3D10_CULL_MODE.FRONT]: 'front',
-    [D3D10_CULL_MODE.BACK]: 'back',
-});
-
-/** @type {Readonly<Record<number, string>>} */
 const ADDRESS = Object.freeze({
     [D3D10_TEXTURE_ADDRESS.WRAP]: 'repeat',
     [D3D10_TEXTURE_ADDRESS.MIRROR]: 'mirror-repeat',
@@ -287,52 +218,10 @@ const ADDRESS = Object.freeze({
     [D3D10_TEXTURE_ADDRESS.MIRROR_ONCE]: 'clamp-to-edge',
 });
 
-/**
- * Formats WebGPU blends. An integer target is never blended (Direct3D skips
- * blending for one too), and a 32-bit float one only on a device made with
- * float32-blendable; CheckFormatSupport, which answers before any device
- * draws, does not claim it blendable.
- *
- * @param {string} format @param {boolean} float32  the device blends 32-bit floats
- */
-const blendable = (format, float32)=>!/int$/.test(format)
-    && (float32 || !/32float$/.test(format));
-
-/** The state a null rasterizer, depth-stencil or blend state stands for. */
 /** What a draw with no input layout bound is fed by: nothing. */
 const NO_INPUT_LAYOUT = Object.freeze({ elements: Object.freeze([]) });
 
-const DEFAULT_RASTERIZER = Object.freeze({
-    FillMode: D3D10_FILL_MODE.SOLID,
-    CullMode: D3D10_CULL_MODE.BACK,
-    FrontCounterClockwise: false,
-    DepthBias: 0,
-    DepthBiasClamp: 0,
-    SlopeScaledDepthBias: 0,
-    DepthClipEnable: true,
-    ScissorEnable: false,
-    MultisampleEnable: false,
-    AntialiasedLineEnable: false,
-});
-
-const DEFAULT_STENCIL_FACE = Object.freeze({
-    StencilFailOp: D3D10_STENCIL_OP.KEEP,
-    StencilDepthFailOp: D3D10_STENCIL_OP.KEEP,
-    StencilPassOp: D3D10_STENCIL_OP.KEEP,
-    StencilFunc: D3D10_COMPARISON.ALWAYS,
-});
-
-const DEFAULT_DEPTH_STENCIL = Object.freeze({
-    DepthEnable: true,
-    DepthWriteMask: D3D10_DEPTH_WRITE_MASK.ALL,
-    DepthFunc: D3D10_COMPARISON.LESS,
-    StencilEnable: false,
-    StencilReadMask: 0xff,
-    StencilWriteMask: 0xff,
-    FrontFace: DEFAULT_STENCIL_FACE,
-    BackFace: DEFAULT_STENCIL_FACE,
-});
-
+/** What a null blend state stands for. */
 const DEFAULT_BLEND = Object.freeze({
     AlphaToCoverageEnable: false,
     BlendEnable: Object.freeze([false, false, false, false, false, false, false, false]),
@@ -510,11 +399,6 @@ const CANVAS_FORMAT = Object.freeze({
  * @returns {number} `a` rounded up to a multiple of `b`
  */
 const roundUp = (a, b)=>Math.ceil(a / b) * b;
-
-/** The normalised depth formats and their bits: a constant depth bias is steps of 2^-bits. */
-const UNORM_DEPTH_BITS = Object.freeze(/** @type {Record<string, number>} */ ({
-    depth16unorm: 16, depth24plus: 24, 'depth24plus-stencil8': 24,
-}));
 
 /**
  * The depth formats read back by a compute pass (`depthReadback`), and
@@ -711,6 +595,10 @@ const unitsCopied = (edge, toEdge, start, end, room, into)=>Math.min(Math.ceil(e
  */
 export function createRenderer(services){
     const { createSampler } = services;
+    /** @type {Shaders} */
+    const shaders = services.shaders ?? inJavaScript;
+    const { linkCompute, linkDomain, linkGeometryDraw, linkProgram, ownEntries, translateShader }
+        = shaders;
     // The device's own view: what it still holds goes back when it goes (`dispose`).
     const backend = services.backend?.scope() ?? null;
     const divergence = services.divergence ?? null;
@@ -3453,6 +3341,21 @@ export function createRenderer(services){
     // --- shaders and pipelines ---
 
     const shaderTexts = createShaderTexts(detail=>lose(detail));
+    /** A shader's container when it is asked for, the shader held weakly as by its text.
+     * @param {any} shader */
+    const containerLater = shader=>{
+        const from = new WeakRef(shader);
+        return ()=>{
+            const still = from.deref();
+            if (!still)
+            {
+                const detail = 'a shader is linked after it is gone: what it was for is not drawn';
+                lose(detail);
+                throw new Error(detail);
+            }
+            return still.container;
+        };
+    };
     /**
      * A shader's translation whose body is a text let go of (`shader-text.js`): read by a link,
      * it is kept while links read it.
@@ -3461,7 +3364,13 @@ export function createRenderer(services){
      * @returns {import('./wgsl.js').TranslatedShader & { text: ShaderText }}
      */
     const textOnDemand = (shader, options)=>{
-        const { body, ...rest } = translateShader(shader.container, options);
+        const translated = translateShader(shader.container, options, containerLater(shader));
+        return translated.source ? Object.assign(translated, { text: NO_TEXT })
+            : withText(shader, translated, options);
+    };
+    /** @param {any} shader @param {import('./wgsl.js').TranslatedShader} translated
+     * @param {Parameters<typeof translateShader>[1]} [options] */
+    const withText = (shader, { body, ...rest }, options)=>{
         const text = shaderTexts.of(body, shader, one=>
             translateShader(one.container, options).body);
         text.hold();
@@ -3664,156 +3573,6 @@ export function createRenderer(services){
         return layout;
     };
 
-    /**
-     * A vertex format's spelling: WebGPU's, or one the vertex stage reads
-     * itself (`PULLED_VERTEX_FORMAT`), whose slot is always pulled.
-     *
-     * @param {number} format
-     * @returns {string | undefined}
-     */
-    const vertexFormatOf = format=>VERTEX_FORMAT[format] ?? PULLED_VERTEX_FORMAT[format];
-
-    /**
-     * The streams of an input layout the vertex stage reads from storage
-     * itself (`VertexPull`): those WebGPU does not fetch as vertex buffers -
-     * a stride or an element offset it does not align (Direct3D steps a
-     * stream of bytes one by one), or per-instance data stepping once every
-     * several instances, or any per-instance data of an indirect draw, whose
-     * first instance only the GPU knows. Null where every stream is a vertex
-     * buffer.
-     *
-     * A vertex shader that reads its vertex ID reads the draw's first or
-     * base vertex beside them (`vertexBase`).
-     *
-     * @param {any} inputLayout @param {number[]} strides @param {boolean} indirect
-     * @param {any} shader  the vertex shader
-     * @returns {{ pull: import('./wgsl.js').VertexPull, slots: number[] } | null}
-     */
-    const vertexPullOf = (inputLayout, strides, indirect, shader)=>{
-        const vertexBase = (shader?.container?.inputs ?? []).some((/** @type {any} */ element)=>
-            element.systemValue === SYSTEM_VALUE.VERTEX_ID);
-        /** @type {Map<number, number>} */
-        const cursor = new Map();
-        const placed = inputLayout.elements.map((/** @type {any} */ element)=>{
-            const format = vertexFormatOf(element.Format);
-            const slot = element.InputSlot;
-            const offset = element.AlignedByteOffset === D3D10_APPEND_ALIGNED_ELEMENT
-                ? roundUp(cursor.get(slot) ?? 0, 4)
-                : element.AlignedByteOffset;
-            cursor.set(slot, offset + (format ? VERTEX_FORMAT_BYTES[format] : 0));
-            const perInstance = element.InputSlotClass
-                === D3D10_INPUT_CLASSIFICATION.PER_INSTANCE_DATA;
-            return { element, format, slot, offset, perInstance,
-                rate: perInstance ? element.InstanceDataStepRate ?? 1 : 1 };
-        });
-        /** @type {number[]} */
-        const slots = [];
-        for (const { element, format, slot, offset, rate, perInstance } of placed)
-        {
-            const bytes = VERTEX_FORMAT_BYTES[format] ?? 4;
-            if (format && !slots.includes(slot) && ((strides[slot] ?? 0) % 4 !== 0
-                || offset % Math.min(4, bytes) !== 0 || rate > 1 || (indirect && perInstance)
-                || PULLED_VERTEX_FORMAT[element.Format]))
-            {
-                slots.push(slot);
-            }
-        }
-        if (slots.length === 0 && !vertexBase)
-        {
-            return null;
-        }
-        slots.sort((a, b)=>a - b);
-        const streams = slots.map(slot=>{
-            const first = placed.find((/** @type {any} */ one)=>one.slot === slot);
-            return { stepMode: /** @type {'vertex' | 'instance'} */ (first.perInstance
-                ? 'instance' : 'vertex'), rate: first.rate };
-        });
-        const attributes = placed.filter((/** @type {any} */ one)=>slots.includes(one.slot))
-            .map((/** @type {any} */ one)=>({ semantic: one.element.SemanticName,
-                index: one.element.SemanticIndex ?? 0, stream: slots.indexOf(one.slot),
-                offset: one.offset, format: one.format }));
-        return { pull: { streams, attributes, ...(vertexBase ? { vertexBase } : {}) }, slots };
-    };
-
-    /**
-     * The vertex buffer layouts an input layout describes at the strides a
-     * draw binds, matched by semantic to the shader's attributes.
-     *
-     * @param {any} inputLayout
-     * @param {import('./wgsl.js').LinkedProgram} program
-     * @param {number[]} strides
-     * @param {readonly number[]} [pulled]  slots the vertex stage reads itself
-     * @returns {{ buffers: object[], slots: number[] } | string}
-     */
-    const vertexLayouts = (inputLayout, program, strides, pulled = [])=>{
-        /** @type {Map<number, { arrayStride: number, stepMode: string, attributes: object[] }>} */
-        const bySlot = new Map();
-        /** @type {Map<number, number>} the next append-aligned offset per slot */
-        const cursor = new Map();
-        for (const element of inputLayout.elements)
-        {
-            const format = vertexFormatOf(element.Format);
-            if (!format)
-            {
-                return `input element format ${element.Format} has no vertex spelling`;
-            }
-            const slot = element.InputSlot;
-            const offset = element.AlignedByteOffset === D3D10_APPEND_ALIGNED_ELEMENT
-                ? roundUp(cursor.get(slot) ?? 0, 4)
-                : element.AlignedByteOffset;
-            cursor.set(slot, offset + VERTEX_FORMAT_BYTES[format]);
-            if (pulled.includes(slot))
-            {
-                continue;
-            }
-            const attribute = program.attributes.find(candidate=>
-                candidate.semantic.toUpperCase() === element.SemanticName.toUpperCase()
-                && candidate.index === (element.SemanticIndex ?? 0));
-            if (!attribute)
-            {
-                // The shader never reads it; a vertex format is still consumed
-                // from the stream, which the cursor above accounts for.
-                continue;
-            }
-            let buffer = bySlot.get(slot);
-            if (!buffer)
-            {
-                const perInstance = element.InputSlotClass
-                    === D3D10_INPUT_CLASSIFICATION.PER_INSTANCE_DATA;
-                const stepRate = perInstance ? element.InstanceDataStepRate ?? 1 : 1;
-                if (stepRate > 1)
-                {
-                    diverge('per-instance data stepping once every several instances steps'
-                        + ' every instance: WebGPU steps an instance buffer by one');
-                }
-                buffer = {
-                    // A rate of zero feeds every instance the same element,
-                    // which a stride of zero is.
-                    arrayStride: stepRate === 0 ? 0 : strides[slot] ?? 0,
-                    stepMode: perInstance ? 'instance' : 'vertex',
-                    attributes: [],
-                };
-                bySlot.set(slot, buffer);
-            }
-            buffer.attributes.push({ shaderLocation: attribute.location, offset, format });
-        }
-        for (const attribute of program.attributes)
-        {
-            const bound = [...bySlot.values()].some(buffer=>buffer.attributes.some(
-                (/** @type {any} */ entry)=>entry.shaderLocation === attribute.location));
-            if (!bound)
-            {
-                return 'the input layout has no element for'
-                    + ` ${attribute.semantic}${attribute.index}`;
-            }
-        }
-        const slots = [...bySlot.keys()].sort((a, b)=>a - b);
-        return {
-            buffers: slots.map(slot=>bySlot.get(slot) ?? { attributes: [] }),
-            slots,
-        };
-    };
-
     const keys = createPipelineKeys();
     const { idOf } = keys;
     /** The draws of the frame being recorded, used again once it is over. */
@@ -3927,144 +3686,70 @@ export function createRenderer(services){
         };
     };
 
+    /** What of the device a pipeline hangs on. */
+    const deviceCan = { dualSource: backend?.hasFeature?.('dual-source-blending') === true,
+        clips: backend?.hasFeature?.('clip-distances') === true, float32Blending,
+        unclips: services.depthClipControl === true };
     /**
+     * What a draw's state asks of its pipeline (`pipeline-description.js`).
+     *
      * @param {any} state the draw's captured state
-     * @returns {Promise<any>}
      */
-    const buildPipeline = async state=>{
+    const describe = state=>{
         const vs = translationOf(state.vertexShader, state.vsVariant);
         const ps = translationOf(state.pixelShader, state.psVariant);
-        /** @type {(string | null)[]} */
-        const formats = state.targetFormats;
-        const bound = formats.flatMap((format, index)=>(format ? [index] : []));
-        const rasterizer = state.rasterizerState
-            ? stateDesc(state.rasterizerState)
-            : DEFAULT_RASTERIZER;
-        // A constant bias on a normalised depth is n-bit steps in Direct3D;
-        // WebGPU leaves its step to the implementation (a 24-bit depth kept as
-        // a float steps by the depth's exponent), so the fragment stage adds
-        // the whole bias itself.
-        const unormBits = UNORM_DEPTH_BITS[state.depthFormat ?? ''] ?? 0;
-        const emulatedBias = unormBits && rasterizer.DepthBias
-            ? { units: rasterizer.DepthBias * 2 ** -unormBits,
-                slope: rasterizer.SlopeScaledDepthBias, clamp: rasterizer.DepthBiasClamp }
-            : undefined;
-        const pulling = state.hullShader || state.geometry ? null
-            : vertexPullOf(state.inputLayout, state.strides, state.indirect, state.vertexShader);
-        const [layerIndex, layerCount] = (state.layerPass || '').split('/').map(Number);
-        // The first target blended by the shader's second output: both
-        // outputs go to it (`dualSource` in `linkProgram`).
-        const firstBlend = blendTargetsOf(state.blendState).targets[0];
-        const dualSource = backend.hasFeature?.('dual-source-blending') === true
-            && !!firstBlend?.BlendEnable && [firstBlend.SrcBlend, firstBlend.DestBlend,
-            firstBlend.SrcBlendAlpha, firstBlend.DestBlendAlpha].some(factor=>
-            DUAL_SOURCE.has(factor));
-        // Each target's scalar, which its output is whatever the shader says.
-        const targetScalars = Object.fromEntries(bound.map(index=>[index,
-            /uint$/.test(formats[index] ?? '') ? 'u32'
-                : /sint$/.test(formats[index] ?? '') ? 'i32' : 'f32']));
-        const linking = { targets: bound, targetScalars, depthBias: emulatedBias,
-            sampleCount: state.sampleCount,
-            alphaCoverage: !!blendTargetsOf(state.blendState).alphaToCoverage
-                && state.sampleCount === 1,
-            clipDistances: backend.hasFeature?.('clip-distances') === true,
-            ...(state.layerPass ? { layerPass: { index: layerIndex, count: layerCount } } : {}),
-            ...(state.viewportPass ? { viewportPass: { index: Number(state.viewportPass
-                .split('/')[0]), count: Number(state.viewportPass.split('/')[1]) } } : {}),
-            ...(pulling ? { vertexPull: pulling.pull } : {}),
-            ...(dualSource ? { dualSource } : {}),
-            ...(state.earlyDepth ? { earlyDepth: {
-                compare: state.earlyDepth.split(':')[0],
-                multisampled: state.earlyDepth.endsWith(':ms') } } : {}) };
-        const program = state.hullShader
+        const fetches = !state.hullShader && !state.geometry;
+        const asked = { vs, ps, fetches, inputLayout: state.inputLayout, strides: state.strides,
+            indirect: state.indirect, topology: state.topology, indexFormat: state.indexFormat,
+            targetFormats: state.targetFormats, targetWriteMasks: state.targetWriteMasks,
+            depthFormat: state.depthFormat, depthReadOnly: state.depthReadOnly,
+            sampleMask: state.sampleMask, sampleCount: state.sampleCount,
+            layerPass: state.layerPass, viewportPass: state.viewportPass,
+            earlyDepth: state.earlyDepth, blend: blendTargetsOf(state.blendState),
+            rasterizer: state.rasterizerState ? stateDesc(state.rasterizerState)
+                : DEFAULT_RASTERIZER,
+            depthStencil: state.depthStencilState ? stateDesc(state.depthStencilState)
+                : DEFAULT_DEPTH_STENCIL, device: deviceCan };
+        return fetches && shaders.describePipeline ? shaders.describePipeline(asked)
+            : describeLinked(state, asked);
+    };
+    /** The same, its stages linked here. @param {any} state
+     * @param {import('./pipeline-description.js').PipelineAsked} asked */
+    const describeLinked = (state, asked)=>{
+        const { vs, ps } = asked;
+        return describePipeline(asked, linking=>(state.hullShader
             ? linkDomain(vs, state.vertexShader.container, ps, state.hullShader.container,
                 tessellationOf().hullOf(state.hullShader).stage, linking)
             : state.geometry
                 ? linkGeometryDraw(state.geometry.gs, state.geometry.stage, state.geometry.stream,
                     ps, linking)
-                : linkProgram(vs, ps, linking);
-        if (program.unsupported.length > 0)
-        {
-            throw Object.assign(new Error('the shaders cannot be translated:'
-                + ` ${program.unsupported.join('; ')}`), { untranslatable: true });
-        }
-        // A domain or geometry shader's vertices come from storage, not from buffers.
-        const layout = state.hullShader || state.geometry ? { buffers: [], slots: [] }
-            : vertexLayouts(state.inputLayout, program, state.strides, pulling?.slots);
-        if (typeof layout === 'string')
-        {
-            throw new Error(layout);
-        }
-        const depthStencil = state.depthStencilState
-            ? stateDesc(state.depthStencilState)
-            : DEFAULT_DEPTH_STENCIL;
-        const blend = blendTargetsOf(state.blendState);
-        if (rasterizer.FillMode === D3D10_FILL_MODE.WIREFRAME)
-        {
-            diverge('wireframe fill is drawn solid: the backend has no line rasterisation'
-                + ' of a triangle');
-        }
-        // With clipping off Direct3D 10 clamps depth to the viewport's range,
-        // which WebGPU does whether or not it clips.
-        const unclipped = !rasterizer.DepthClipEnable && services.depthClipControl === true;
-        if (!rasterizer.DepthClipEnable && !unclipped)
-        {
-            diverge('depth clipping stays on: turning it off needs a GPU device made with'
-                + ' depth-clip-control, which this one was not');
-        }
-        /**
-         * @param {string | null} format
-         * @param {number} index
-         * @returns {object | null}
-         */
-        const colourTarget = (format, index)=>{
-            if (!format)
-            {
-                return null;
-            }
-            const target = blend.targets[index];
-            /** @param {number} factor */
-            const factorOf = factor=>{
-                if (!BLEND_FACTOR[factor] || (DUAL_SOURCE.has(factor) && !dualSource))
-                {
-                    throw new Error(`blend factor ${factor} has no counterpart`
-                        + `${DUAL_SOURCE.has(factor) ? ' without dual-source-blending' : ''}`);
-                }
-                return BLEND_FACTOR[factor];
-            };
-            /** @param {number} operation @param {number} from @param {number} to */
-            const part = (operation, from, to)=>blendPart(BLEND_OP[operation],
-                ()=>factorOf(from), ()=>factorOf(to));
-            const blended = target.BlendEnable
-                ? { color: part(target.BlendOp, target.SrcBlend, target.DestBlend),
-                    alpha: part(target.BlendOpAlpha, target.SrcBlendAlpha, target.DestBlendAlpha) }
-                : null;
-            if (target.BlendEnable && !blendable(format, float32Blending) && !/int$/.test(format))
-            {
-                diverge(`a ${format} target is drawn unblended: WebGPU blends one only with a`
-                    + ' device feature');
-            }
-            return {
-                format,
-                // A target the shader does not write keeps what it holds.
-                writeMask: program.targets.includes(index)
-                    ? target.RenderTargetWriteMask & state.targetWriteMasks[index]
-                    : 0,
-                ...(blended && blendable(format, float32Blending) ? { blend: blended } : {}),
-            };
-        };
-        const colourTargets = formats.map(colourTarget);
+                : linkProgram(vs, ps, linking)));
+    };
 
+    /**
+     * @param {any} state the draw's captured state
+     * @returns {Promise<any>}
+     */
+    const buildPipeline = async state=>{
+        const made = describe(state);
+        made.said.forEach(diverge);
+        if (made.refused !== null)
+        {
+            throw Object.assign(new Error(made.refused),
+                made.untranslatable ? { untranslatable: true } : {});
+        }
         const [vertexModule, fragmentModule] = await Promise.all([
-            backend.createShaderModule({ code: program.vertex, label: `d3d10:vs#${idOf(vs)}` }),
-            backend.createShaderModule({ code: program.fragment, label: `d3d10:ps#${idOf(ps)}` }),
+            backend.createShaderModule({ code: made.vertex,
+                label: `d3d10:vs#${idOf(translationOf(state.vertexShader, state.vsVariant))}` }),
+            backend.createShaderModule({ code: made.fragment,
+                label: `d3d10:ps#${idOf(translationOf(state.pixelShader, state.psVariant))}` }),
         ]);
         // Direct3D binds 128 resources to a stage; a GPU binds as many
         // textures as its limit, 16 at least. A stage reading more cannot be
         // drawn there, and is said so before the device refuses the layout
         // and with it the frame.
         const most = backend.limit?.('maxSampledTexturesPerShaderStage') ?? null;
-        program.groups.forEach((entries, index)=>{
+        made.groups.forEach((entries, index)=>{
             const textures = entries.filter(entry=>entry.texture).length;
             if (most !== null && textures > most)
             {
@@ -4073,7 +3758,7 @@ export function createRenderer(services){
             }
         });
         // As `entriesOf` binds them: the constants of both stages at offsets.
-        const groupLayouts = [...program.groups.map((/** @type {any[]} */ entries)=>
+        const groupLayouts = [...made.groups.map((/** @type {any[]} */ entries)=>
             constantsAtOffsets(entries, offsetsAStage)),
         ...(state.hullShader ? [/** @type {any[]} */(DOMAIN_ENTRIES)]
             : state.geometry ? [/** @type {any[]} */(GEOMETRY_DRAW_ENTRIES)] : [])]
@@ -4082,14 +3767,6 @@ export function createRenderer(services){
             label: 'd3d10', bindGroupLayouts: groupLayouts,
         });
 
-        /** @param {string} which */
-        const face = which=>({
-            compare: COMPARE[depthStencil[which].StencilFunc],
-            failOp: STENCIL_OP[depthStencil[which].StencilFailOp],
-            depthFailOp: STENCIL_OP[depthStencil[which].StencilDepthFailOp],
-            passOp: STENCIL_OP[depthStencil[which].StencilPassOp],
-        });
-        const depthEnabled = depthStencil.DepthEnable;
         // Built off the device's queue: a pipeline made synchronously is
         // compiled in turn with every other, and a frame of a few new ones
         // waited on all of them; made asynchronously they compile side by
@@ -4097,61 +3774,16 @@ export function createRenderer(services){
         const gpu = await backend.createRenderPipelineAsync({
             label: `d3d10:${keys.textOf(state)}`,
             layout: pipelineLayout,
-            vertex: { module: vertexModule, entryPoint: 'vertexMain', buffers: layout.buffers },
-            fragment: {
-                module: fragmentModule,
-                entryPoint: 'fragmentMain',
-                targets: colourTargets,
-            },
-            primitive: {
-                topology: state.topology,
-                cullMode: CULL[rasterizer.CullMode],
-                frontFace: rasterizer.FrontCounterClockwise ? 'ccw' : 'cw',
-                ...(unclipped ? { unclippedDepth: true } : {}),
-                ...(state.topology.endsWith('strip') && state.indexFormat
-                    ? { stripIndexFormat: state.indexFormat }
-                    : {}),
-            },
-            ...(state.depthFormat
-                ? {
-                    depthStencil: {
-                        format: state.depthFormat,
-                        // A pass over a read-only aspect takes no pipeline
-                        // that writes it; Direct3D writes nothing there either.
-                        depthWriteEnabled: depthEnabled
-                            && depthStencil.DepthWriteMask === D3D10_DEPTH_WRITE_MASK.ALL
-                            && (state.depthReadOnly & D3D11_DSV_FLAG.READ_ONLY_DEPTH) === 0,
-                        depthCompare: depthEnabled ? COMPARE[depthStencil.DepthFunc] : 'always',
-                        // A format with no stencil makes the stencil test a
-                        // no-op in Direct3D; WebGPU refuses the pipeline instead.
-                        ...(depthStencil.StencilEnable && state.depthFormat.includes('stencil')
-                            ? {
-                                stencilFront: face('FrontFace'),
-                                stencilBack: face('BackFace'),
-                                stencilReadMask: depthStencil.StencilReadMask,
-                                stencilWriteMask: (state.depthReadOnly
-                                    & D3D11_DSV_FLAG.READ_ONLY_STENCIL) !== 0
-                                    ? 0 : depthStencil.StencilWriteMask,
-                            }
-                            : {}),
-                        depthBias: emulatedBias ? 0 : rasterizer.DepthBias,
-                        depthBiasSlopeScale: emulatedBias ? 0 : rasterizer.SlopeScaledDepthBias,
-                        depthBiasClamp: emulatedBias ? 0 : rasterizer.DepthBiasClamp,
-                    },
-                }
-                : {}),
-            multisample: {
-                count: state.sampleCount,
-                mask: state.sampleMask >>> 0,
-                // One sample covers by alpha in the fragment stage
-                // (`linkProgram`'s `alphaCoverage`).
-                alphaToCoverageEnabled: !!blend.alphaToCoverage && state.sampleCount > 1,
-            },
+            vertex: { module: vertexModule, entryPoint: 'vertexMain', buffers: made.buffers },
+            fragment: { module: fragmentModule, entryPoint: 'fragmentMain', targets: made.targets },
+            primitive: made.primitive,
+            ...(made.depthStencil ? { depthStencil: made.depthStencil } : {}),
+            multisample: made.multisample,
         });
         return {
-            gpu, groupLayouts, slots: layout.slots,
-            steps: layout.buffers.map((/** @type {any} */ buffer)=>buffer.stepMode),
-            strides: layout.buffers.map((/** @type {any} */ buffer)=>buffer.arrayStride ?? 0),
+            gpu, groupLayouts, slots: made.slots,
+            steps: made.buffers.map((/** @type {any} */ buffer)=>buffer.stepMode),
+            strides: made.buffers.map((/** @type {any} */ buffer)=>buffer.arrayStride ?? 0),
         };
     };
 
@@ -4523,11 +4155,11 @@ export function createRenderer(services){
     /** What draws through a geometry shader and stream output are recorded with. */
     const geometryOf = ()=>{
         geometryPasses ??= createGeometry({
-            backend, BufferUsage, records: drawRecords, lose, diverge, computeFor, computed, idOf,
-            translationOf,
+            shaders, backend, BufferUsage, records: drawRecords, lose, diverge, computeFor,
+            computed, idOf, translationOf,
             bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>
-                vertexLayouts(inputLayout, program, strides),
+                vertexLayouts(inputLayout, program, strides, [], diverge),
             backingOf: resource=>backingOf(resource),
             placeholder: ()=>placeholdersOf().storage,
         });
@@ -4539,11 +4171,11 @@ export function createRenderer(services){
     /** What draws through the tessellator are recorded with, made at the first. */
     const tessellationOf = ()=>{
         tessellation ??= createTessellation({
-            backend, BufferUsage, records: drawRecords, lose, computeFor, computed, idOf,
+            shaders, backend, BufferUsage, records: drawRecords, lose, computeFor, computed, idOf,
             translationOf,
             bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>
-                vertexLayouts(inputLayout, program, strides),
+                vertexLayouts(inputLayout, program, strides, [], diverge),
             backingOf: resource=>backingOf(resource),
             placeholder: ()=>placeholdersOf().storage,
         });
@@ -6049,7 +5681,7 @@ export function createRenderer(services){
         {
             key.pulling = tessellated || drawnGeometry ? null
                 : vertexPullOf(state.inputLayout, state.strides, state.indirect,
-                    state.vertexShader);
+                    state.vertexShader?.container?.inputs ?? NO_VIEWS);
         }
         const { pulling } = key;
         const command = drawRecords.take();
@@ -7282,15 +6914,20 @@ export function createRenderer(services){
             {
                 return;
             }
-            const target = targetOf(view);
-            if (!target)
+            // A clear writes every texel of every slice the view names.
+            const count = view?.range?.count ?? 1;
+            for (let layer = 0; layer < count; layer++)
             {
-                counters.skipped.noTarget++;
-                return;
+                const target = targetAtLayer(view, layer);
+                if (!target)
+                {
+                    counters.skipped.noTarget++;
+                    return;
+                }
+                wroteOnGpu(target.backing);
+                record(drawRecords.takeDepthClear().of(target, flags, depth, stencil));
             }
             counters.clears++;
-            wroteOnGpu(target.backing);
-            record(drawRecords.takeDepthClear().of(target, flags, depth, stencil));
         },
 
         /**

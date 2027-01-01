@@ -5,14 +5,13 @@
  */
 
 /**
- * A window of a frame series (`game.mjs --series N`, `game-<stamp>-series.json`) by thread and
- * by executor, a frame: what each thread retired, the ms it held an executor, the ms it waited
- * ready for one (contention), the ms its slices on another executor waited for the process's
- * answers, and the rate it ran at in the rest, its priority and the times it was raised for
- * having starved in the window; then each executor's slices, answers, idle time
- * and what it retired. A frame rate bound by one thread shows as that thread's held ms near
- * the frame's; one bound by the scheduler as its ready ms. game.mjs prints it below its frame
- * series.
+ * A window of a frame series (`game.mjs --series N`, `game-<stamp>-series.json`) by thread and by
+ * executor, a frame: what each thread retired, the ms it held an executor, the ms it waited ready
+ * for one (contention), and the rate it ran at while it held one, its priority and the times it
+ * was raised for having starved in the window; then each executor's slices, its waits for the
+ * process's answers, idle time and what it retired. A frame rate bound by one thread shows as that
+ * thread's held ms near the frame's; one bound by the scheduler as its ready ms. game.mjs prints
+ * it below its frame series.
  */
 
 /**
@@ -25,8 +24,9 @@ export function threadWindow(before, row, frames = row.frames){
     const per = 1 / Math.max(1, frames);
     const lines = [`threads a frame from ${(before.at / 1000).toFixed(0)} s to ${
         (row.at / 1000).toFixed(0)} s (${frames} frames, ${((row.at - before.at) * per).toFixed(1)
-    } ms wall a frame): M instr, held ms, ready ms, answer-wait ms, host-call ms, crossings,`
-        + ' M instr/s computing (held less answer waits), priority, times raised'];
+    } ms wall a frame): M instr, held ms, ready ms, host-call ms, crossings,`
+        + ' M instr/s held (what it waited for answers in it, by executor below),'
+        + ' priority, times raised'];
     const rows = Object.entries(row.threadTimes ?? {}).map(([name, now])=>{
         const was = before.threadTimes?.[name] ?? [];
         const d = now.map((/** @type {number} */ value, /** @type {number} */ at)=>
@@ -36,11 +36,10 @@ export function threadWindow(before, row, frames = row.frames){
         .sort((left, right)=>right.d[0] - left.d[0]);
     for (const { name, d, priority, raised } of rows.slice(0, 10))
     {
-        const computing = d[1] - d[3];
         lines.push(`  ${name.padEnd(10)} ${(d[0] / 1e6).toFixed(2).padStart(7)}  ${d[1].toFixed(1)
-            .padStart(6)}  ${d[2].toFixed(1).padStart(6)}  ${d[3].toFixed(1).padStart(6)}  ${
-            d[4].toFixed(1).padStart(6)}  ${d[5].toFixed(0).padStart(5)}  ${computing > 0.05
-            ? (d[0] / computing / 1000).toFixed(0).padStart(5) : '    -'}${
+            .padStart(6)}  ${d[2].toFixed(1).padStart(6)}  ${
+            d[4].toFixed(1).padStart(6)}  ${d[5].toFixed(0).padStart(5)}  ${d[1] > 0.05
+            ? (d[0] / d[1] / 1000).toFixed(0).padStart(5) : '    -'}${
             priority === undefined ? '' : `  p${priority} raised ${raised}`}`);
     }
     const own = row.executors?.own;

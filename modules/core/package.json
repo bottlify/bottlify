@@ -71,7 +71,7 @@
     "src/host/sound-meter.js",
     "src/icon.js",
     "src/iso.js",
-    "src/layers/audio/output/mix.js",
+    "src/layers/audio/output/table.js",
     "src/layers/bridge/com-seam.js",
     "src/layers/cpu/internal/store-writes.js",
     "src/layers/cpu/internal/translation-store.js",

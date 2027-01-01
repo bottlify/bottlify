@@ -26,9 +26,10 @@ export class GateProcess {
     /**
      * @param {string} process @param {number[]} threads  their ids, no other thread's in the run
      * @param {(sync: any) => any} names  its side of the names
+     * @param {import('./system/slot-rows.js').Run} run
      * @param {any} [remote]  the link's objects
      */
-    constructor(process, threads, names, remote){
+    constructor(process, threads, names, run, remote){
         /** @type {Map<number, any>} */
         this.threads = new Map();
         /** Its handles, as far as they matter here: by name, how many. @type {Map<string, { object: any, handles: number }>} */
@@ -43,7 +44,7 @@ export class GateProcess {
             liveThread: (/** @type {number} */ id)=>mine.get(id) ?? null,
         };
         this.scheduler = scheduler;
-        this.sync = createSyncObjects({ scheduler, remote });
+        this.sync = createSyncObjects({ run, scheduler, remote });
         this.stopWaiting = (/** @type {any} */ thread)=>expire(thread);
         this.names = names(this.sync);
         this.unwake = remote?.onWake(this.sync.wakeRemote);

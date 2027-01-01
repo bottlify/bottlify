@@ -4,13 +4,14 @@
  * See LICENSE for details
  */
 
+import { testRun } from './system/byte-run.fixture.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory, openTable, RoomRefused } from '@bottlify/cellar';
 import { RunNames } from './system/object-names.js';
 import { objectHandlers } from './system-objects.js';
 import { createHandleTable } from './layers/kernel/internal/handles.js';
-import { createSyncObjects } from './layers/kernel/internal/sync.js';
+import { NOBODY, createSyncObjects } from './layers/kernel/internal/sync.js';
 import { runWords } from './system/placed-words.js';
 import { waitWords } from './system/wait-words.js';
 import { remoteObjects } from './system-link.js';
@@ -84,7 +85,7 @@ test('a thread across the link waits on an object a process here named, and a se
     ()=>{
         const table = new RunNames(run);
         const scheduler = { block(){}, wake(){}, onTimeout(){} };
-        const here = createSyncObjects({ scheduler });
+        const here = createSyncObjects({ run: testRun, scheduler });
         const event = here.createEvent({ manualReset: false, signalled: false, name: 'Ready' });
         table.set('Ready', { kind: 'event', object: event, refs: 1 });
         const { objects, woken } = service(table);
@@ -121,7 +122,7 @@ test('a process across the link that ends leaves no wait behind, and abandons th
     ()=>{
         const table = new RunNames(run);
         const scheduler = { block(){}, wake(){}, onTimeout(){} };
-        const here = createSyncObjects({ scheduler });
+        const here = createSyncObjects({ run: testRun, scheduler });
         const event = here.createEvent({ manualReset: true, signalled: false, name: 'E' });
         table.set('E', { kind: 'event', object: event, refs: 1 });
         const { objects, dispose } = service(table);
@@ -153,7 +154,7 @@ function farProcess(){
     const woken = [];
     const remote = /** @type {any} */ (remoteObjects((_target, method, args)=>
         /** @type {any} */ (objects)[method](...args), null, run));
-    far = createSyncObjects({ scheduler: schedulerOf(woken), remote });
+    far = createSyncObjects({ run: testRun, scheduler: schedulerOf(woken), remote });
     const { id } = /** @type {any} */ (objects.create('event', 'Served', { manualReset: false,
         signalled: false }));
     const standIn = far.createEvent({ name: 'Served' });
@@ -210,7 +211,8 @@ test('an object of another process handed over after the wait had ended goes bac
 
 test('a process of the run is waited on across the link by its id: its exit is an object there',
     ()=>{
-        const here = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+        const here = createSyncObjects({ run: testRun,
+            scheduler: { block(){}, wake(){}, onTimeout(){} } });
         const record = { kind: 'process', id: 8120, threadId: 8121, imagePath: 'C:\\ngen.exe',
             completed: false, exitCode: 259,
             exited: here.createEvent({ manualReset: true, signalled: false,
@@ -248,7 +250,7 @@ function twoOnOneLink(){
             onTimeout: (/** @type {(thread: any) => void} */ stop)=>{
                 expire = stop;
             } };
-        const sync = createSyncObjects({ scheduler, remote: link });
+        const sync = createSyncObjects({ run: testRun, scheduler, remote: link });
         const unwake = link.onWake((/** @type {number} */ threadId,
             /** @type {number} */ token)=>sync.wakeRemote(threadId, token));
         return { sync, woken, unwake, expire: (/** @type {any} */ thread)=>expire(thread) };
@@ -473,10 +475,10 @@ test('cancelled and completed wait records leave a live link before the names cl
     const mutex = /** @type {any} */ (objects.create('mutex', 'held', { owner: 3 }));
     const records = (()=>{
         assert.equal(objects.wait(4, 1, event.id), null);
-        const cancelled = new WeakRef(entryOf(table, 'ready').object.waiters.items[0]);
+        const cancelled = new WeakRef(entryOf(table, 'ready').object.waiters.list()[0]);
         assert.equal(objects.cancel(1), null);
         assert.equal(objects.wait(5, 2, event.id), null);
-        const woken = new WeakRef(entryOf(table, 'ready').object.waiters.items[0]);
+        const woken = new WeakRef(entryOf(table, 'ready').object.waiters.list()[0]);
         objects.set(event.id);
         const released = new WeakRef(entryOf(table, 'held').object.owner);
         assert.equal(objects.releaseMutex(mutex.id, 3), true);
@@ -650,7 +652,8 @@ test('a name whose last handle closes as a create finds it is made anew, and an 
         const table = new RunNames(run);
         const here = service(table);
         const there = service(table);
-        const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+        const sync = createSyncObjects({ run: testRun,
+            scheduler: { block(){}, wake(){}, onTimeout(){} } });
         const names = createRemoteNamedObjects({ objects: here.objects, kernel: sync, run });
         const old = /** @type {any} */ (there.objects.create('event', 'Ready', {}));
         const { peek } = here.objects;
@@ -693,7 +696,8 @@ test('a thread that ends abandons a mutex another process made, and keeps those 
         objects.create('mutex', name, {});
         return entryOf(table, name);
     });
-    const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    const sync = createSyncObjects({ run: testRun,
+        scheduler: { block(){}, wake(){}, onTimeout(){} } });
     /** @type {any} */
     const thread = { id: 50 };
     for (const { object } of [held, freed, last])
@@ -807,7 +811,7 @@ test('looking up process exits leaves no numbered objects on a live link', async
     const directory = new Map();
     const { objects } = service(undefined, directory);
     const find = ()=>{
-        const exited = { kind: 'event', manualReset: true, signalled: true, waiters: [] };
+        const exited = { kind: 'event', manualReset: true, signalled: true, waiters: NOBODY };
         directory.set(42, { exited });
         assert.equal(objects.poll(-1 - 42, 9), OBJECT_0);
         directory.delete(42);
@@ -823,7 +827,8 @@ test('looking up process exits leaves no numbered objects on a live link', async
 test('a process exit signalled by another scheduler withdraws the remote half of a wait', ()=>{
     const { objects, one, standIn } = twoOnOneLink();
     const observer = one();
-    const signaller = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    const signaller = createSyncObjects({ run: testRun,
+        scheduler: { block(){}, wake(){}, onTimeout(){} } });
     const exit = signaller.createEvent({ manualReset: true, runOwned: true });
     const other = standIn(observer.sync, 'Other');
     const thread = { id: 8, waitResult: -1,
@@ -873,7 +878,7 @@ test('a link gone holds neither its rings nor the objects it signalled', async()
         const token = objects.lend();
         objects.wait(1, token, event.id);
         assert.equal(resultOf(token), null);
-        const waiter = new WeakRef(object.waiters.items[0]);
+        const waiter = new WeakRef(object.waiters.list()[0]);
         objects.set(event.id);
         dispose();
         assert.throws(()=>objects.close(event.id), /has gone/);
@@ -921,7 +926,7 @@ test('one Cellar name table spans links and survives until the last worker leave
     const a = objectHandlers({ table, run: owner, wake(){} });
     const b = objectHandlers({ table, run: owner, wake(){} });
     const local = createNamedObjects({ table });
-    const event = { kind: 'event', manualReset: false, signalled: false, waiters: [] };
+    const event = { kind: 'event', manualReset: false, signalled: false, waiters: NOBODY };
     local.remember('Ready', 'event', event, false, ()=>{});
     const memory = a.join();
     assert.ok(memory);
@@ -1061,7 +1066,8 @@ test('a create the run has no room to hold leaves no name behind, here or across
     refuse = false;
     const objects = remoteObjects((_target, method, args)=>
         /** @type {any} */ (link.objects)[method](...args), null, owner);
-    const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    const sync = createSyncObjects({ run: testRun,
+        scheduler: { block(){}, wake(){}, onTimeout(){} } });
     link.objects.create('event', 'Mine', {});
     const across = createRemoteNamedObjects({ objects, kernel: sync, run: /** @type {any} */ ({
         ...owner, place(){
@@ -1086,7 +1092,8 @@ test('Win32 stands in for a live name without a peek request and drops its last 
         calls.push(method);
         return /** @type {any} */ (connection.objects)[method](...args);
     }, structuredClone(memory));
-    const kernel = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    const kernel = createSyncObjects({ run: testRun,
+        scheduler: { block(){}, wake(){}, onTimeout(){} } });
     const other = createRemoteNamedObjects({ objects, kernel });
     const event = kernel.createEvent({ name: 'Ready', runOwned: true });
     local.remember('Ready', 'event', event, false, ()=>{});
@@ -1210,7 +1217,7 @@ test('two subscriptions of the same wake callback share one lifetime', async()=>
 test('cancelling the final linked wait releases a closed local object and its word', ()=>{
     const handles = createHandleTable();
     let forgotten = 0;
-    const here = createSyncObjects({ scheduler: { onTimeout(){} },
+    const here = createSyncObjects({ run: testRun, scheduler: { onTimeout(){} },
         words: { made(){}, settle(){}, forget(){ forgotten++; } } });
     const { objects, table, dispose } = service();
     const event = here.createEvent({ handleOwned: true, name: 'Pending' });

@@ -17,7 +17,7 @@
  */
 
 import { watchStalls } from '../../../src/host/stall-watch.js';
-import { drainTable, packCapture } from './sound-drain.js';
+import { drainOutput, packCapture } from './sound-drain.js';
 
 const out = /** @type {HTMLElement} */ (document.querySelector('#out'));
 const canvas = /** @type {HTMLCanvasElement} */ (document.querySelector('#frame'));
@@ -106,7 +106,7 @@ if (inWorker)
                 break;
             case 'audioTable':
                 sampleRate = data.sampleRate;
-                drainTable(data.table, data.ram, data.sampleRate, capture);
+                drainOutput(data.output, data.sampleRate, capture);
                 break;
             case 'result':
                 finish(capture && capture.blocks.length > 0

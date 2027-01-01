@@ -12,6 +12,7 @@ import {
     IID_DIRECTMUSIC_PERFORMANCE, IID_DIRECTMUSIC_PERFORMANCE8, registerDirectMusic,
 } from './classes.js';
 import { CLSID_DIRECTMUSIC_SYNTH, DMUS_PORTCAPS, IID_DIRECTMUSIC_PORT } from './ids.js';
+import { decodeLayer3 } from '../asi/layer3.fixture.js';
 import { guestOver } from '../../win32/common/guest.fixture.js';
 
 function registered(){
@@ -21,6 +22,7 @@ function registered(){
         registry: { registerClass: (clsid, factory)=>classes.set(clsid, factory) },
         divergence: ()=>{},
         guest: guestOver(new Uint8Array(16)),
+        decode: decodeLayer3,
     });
     return { classes, music };
 }
@@ -74,6 +76,7 @@ test('the DirectMusic object has a default port, which it creates and activates'
         registry: { registerClass: (clsid, factory)=>classes.set(clsid, factory) },
         divergence: ()=>{},
         guest: guestOver(bytes),
+        decode: decodeLayer3,
         publishInterface: (/** @type {any} */ object)=>published.push(object) * 0x100,
     });
     const view = new DataView(bytes.buffer);

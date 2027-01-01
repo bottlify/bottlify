@@ -7,6 +7,7 @@
 import { createSeqlockMemory, openSeqlock, openWords, seqlockBytes, wordsBytes }
     from '@bottlify/cellar';
 import { reservedOf } from '../../../system/reserved.js';
+import { deviceBytes } from './table.js';
 
 // One publisher (the engine), one device. Each slot names an opening and a
 // byte offset in the run, including the high word on memory64. A slot stays
@@ -29,9 +30,11 @@ export function soundDirectory(run, fixed = null){
     const slots = Math.max(1, Math.floor(run.hot / reservedOf(run)));
     const words = slots * ENTRY;
     const bytes = seqlockBytes({ words });
-    const at = run.place(bytes + wordsBytes({ count: COUNT }), { name: 'sound' });
+    const room = bytes + Math.ceil(wordsBytes({ count: COUNT }) / 64) * 64;
+    const at = run.place(room + deviceBytes(slots), { name: 'sound' });
     const list = openSeqlock(createSeqlockMemory({ memory: run.memory, at, words }));
-    const memory = { ram: run.memory, list: list.memory, gate: at + bytes, fixed };
+    const memory = { ram: run.memory, list: list.memory, gate: at + bytes, room: at + room,
+        fixed };
     const gate = openWords({ memory: run.memory, at: memory.gate, count: COUNT });
     gate.view.fill(0);
     const taken = new Uint8Array(slots);

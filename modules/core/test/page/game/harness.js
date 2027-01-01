@@ -35,7 +35,7 @@ import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { createLogReader } from '../../../src/layers/log/reader.js';
 import { createInputRoute } from '../../../src/layers/input/route.js';
-import { drainTable, packCapture, toBase64 } from './sound-drain.js';
+import { drainOutput, packCapture, toBase64 } from './sound-drain.js';
 
 /** How much of each unbounded collection survives the trip back out. */
 const LIMITS = {
@@ -610,7 +610,7 @@ function show(canvas, image){
  * on the browser's own audio-rendering thread; this harness has no `<audio>`
  * a person is meant to hear, so rather than create a real one it stands in
  * for it here instead -- which is deliberately not a no-op: `READ` only ever
- * moves inside `resampleInto`, so with nothing ever calling it a track's
+ * moves as a block is mixed, so with nothing ever calling it a track's
  * backlog policy (`DROP_TO`) would mark where to skip to but `playedBytes()`
  * would stay at zero forever, and a program waiting on a buffer position
  * would wait forever with it. Unlike a real worklet it is not audible, and
@@ -618,31 +618,27 @@ function show(canvas, image){
  * own page creates the real one, on its own thread. This one is not: in the
  * harness's own worker mode this file runs *inside* the engine worker, the
  * same thread a profile of the engine measures, so a run through this stand-
- * in still carries `resampleInto`/`mixBlock`'s cost in that profile, just
+ * in still carries the mixing's cost in that profile, just
  * moved off the per-turn `pump()` call into this timer instead of gone --
  * see `dbg/opengl/report-next-2.md` for what that costs in practice.
  *
  * @param {any} app
  * @param {{ fromMs: number, toMs: number, blocks: Int16Array[] } | null} [capture]
  *     what was mixed between two moments of the run, kept to be written out
- * @param {((table: Uint8Array, ram: WebAssembly.Memory, sampleRate: number) => void)
- *     | undefined} [elsewhere]
- *     who reads the table instead, on a thread of its own: the page, when the
+ * @param {((output: any, sampleRate: number) => void) | undefined} [elsewhere]
+ *     who plays the output instead, on a thread of its own: the page, when the
  *     engine runs in a worker, as a launcher's worklet reads it off the engine's
  * @returns {string} how the sound is read
  */
 function drainSound(app, capture = null, elsewhere = undefined){
-    /** @param {Uint8Array} table */
-    const drain = table=>{
-        const { ram } = app.soundOutput();
+    const drain = ()=>{
         const { sampleRate } = app.audio.format();
-        return elsewhere ? elsewhere(table, ram, sampleRate)
-            : drainTable(table, ram, sampleRate, capture);
+        return elsewhere ? elsewhere(app.soundOutput(), sampleRate)
+            : drainOutput(app.soundOutput(), sampleRate, capture);
     };
-    const table = app.audio.table?.();
-    if (table)
+    if (app.audio.table?.())
     {
-        drain(table);
+        drain();
     }
     else
     {
@@ -650,7 +646,7 @@ function drainSound(app, capture = null, elsewhere = undefined){
         app.on('sound-table', (/** @type {{ id: unknown, table: Uint8Array }} */ event)=>{
             if (event.id === 'run')
             {
-                drain(event.table);
+                drain();
             }
         });
     }

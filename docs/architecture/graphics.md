@@ -36,7 +36,8 @@ flowchart TB
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
-  for Direct3D 7 to 9 one in Rust in its place, and for OpenGL where `graphics.rust` asks for it) and
+  for Direct3D 7 to 9 one in Rust in its place, for OpenGL where `graphics.rust` asks for it, and for
+  Direct3D 10 and 11 the same one with its shaders translated in Rust, `d3d10-core`, where asked) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
   made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
@@ -389,7 +390,9 @@ flowchart TB
   record into a ring in the device's block in guest memory, a getter reads the value its setter
   wrote there. A texture's `GetSurfaceLevel` and `GetLevelDesc` and a surface's `GetDesc` read
   the pointer and the description the host published once in the texture's and the surface's
-  own blocks. What is bound - textures, streams, indices, and Direct3D 9's shaders, declaration
+  own blocks. A texture's `GetLevelCount`, a buffer's `GetDesc` and every resource's `GetType`
+  never change and are answered there too; `GetLevelDesc` of a cube or volume texture and a
+  volume's `GetDesc` are the host's. What is bound - textures, streams, indices, and Direct3D 9's shaders, declaration
   and vertex format - is kept there as the pointers the program gave, and handed out with a
   reference taken (`seam/routines/bound.js`); a cube map's `LockRect` finds its face's level as a
   texture's does. A method the ring has nothing to do with is answered with the ring left as it is
@@ -415,6 +418,16 @@ flowchart TB
   A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
   a pointer that faults is the program's fault there, with nothing left half done. Every version's
   does so.
+- **A draw the engine's device need not make.** A ring is played twice: on the engine's thread, by a
+  device that only records, and by the graphics worker, which draws. The first has to hear of a draw
+  for what it brings - bytes of a buffer not sent yet, a target drawn into. A walk in Rust in the run's
+  memory (`remote/walk-rust/`, `remote/ring-walk.js`) goes over the records first: it lays the states
+  and the bindings, passes over a draw whose buffers are known to have nothing waiting and whose target
+  was drawn into since it was set, and hands the device the first record it must play. What is known of
+  a buffer ends with the run, or as it is locked, given another storage or bound by a call the walk does
+  not read. After eight draws with none passed over it is asked for after one in sixteen: a program
+  that appends has every draw made. The report's `ringWalk` says how many were passed over and why the
+  others were not.
 - **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
   word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
   the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB
@@ -585,8 +598,10 @@ flowchart TB
   `IMMEDIATE` (windowed Direct3D 8 only under `COPY_VSYNC`) the calling thread stops until the next
   blank of the guest's raster, or as many blanks on as the interval says, at the rate of the mode
   the device asked for when the display lists it and 60 Hz otherwise; how often the page shows a
-  frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
-  `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown.
+  frame does not pace the program. Of several frames between two refreshes of the page's display
+  the newest goes onto the canvas, at the refresh (decision A30). OpenGL's `SwapBuffers` waits the
+  same way, as many blanks on as `wglSwapIntervalEXT` set (one unless set, none for zero), once
+  three frames wait to be shown.
   A frame the graphics thread holds is counted for its blank as any other, and its call answers
   at the later of the two. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion
@@ -613,7 +628,9 @@ flowchart TB
   (`webgpu/internal/fixedfunction.js`). OpenGL's GLSL 1.10 to 4.60 is compiled on the engine thread
   (`graphics/opengl/glsl-*.js`: preprocessor, parser, checker, linker) and written as WGSL where it
   is drawn (`glsl-wgsl.js`), with GL's built-in state packed into the program's uniform block; ARB
-  assembly programs go through `arb-wgsl.js`.
+  assembly programs go through `arb-wgsl.js`. The renderer in Rust has a compiler of its own for
+  the same versions ([`opengl-core/shader-language`](../../modules/core/src/layers/graphics/opengl-core/shader-language/README.md)),
+  which answers and writes the same text.
 - **Textures** of up to eight bits a channel go to the GPU as `bgra8unorm`, those of sixteen and
   thirty-two bits a channel as half floats (`rgba16float`, `rg16float`, `r16float`), the formats
   every WebGPU device filters and blends; DXT-compressed ones stay compressed
@@ -686,7 +703,10 @@ flowchart TB
   none can be, the page gives the canvas itself and the report says why. A frame that does not
   reach the canvas is a loss, each reason said once.
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
-  engine thread and a warning goes to the console. What the device still
+  engine thread and a warning goes to the console. OpenGL is played there by the graphics thread's
+  own player, each call as it is made
+  ([`remote/here.js`](../../modules/core/src/layers/graphics/remote/here.js)); a 64-bit program whose
+  image lies past 4 GiB keeps to the JavaScript renderer. What the device still
   owes when it is lost (a pipeline, a shader's messages, a buffer mapped) is refused there and then,
   so nothing waits for it for ever, and an answer owed for over five seconds is said once
   (`webgpu/internal/device-answers.js`). A lost WebGPU device is not recovered for the

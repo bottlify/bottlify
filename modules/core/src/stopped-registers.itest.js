@@ -44,10 +44,14 @@ const BETWEEN = {
     'giving its turn up': w=>w.call('Sleep', [0]),
     'asleep': w=>w.call('Sleep', [1]),
     'in waits that run out': w=>w.call('WaitForSingleObject', [held('event'), 1]),
+    'in what a call of the host called': w=>w.call('EnumSystemLocalesA', [at('called'), 1]),
 };
 
-/** @param {32 | 64} bits @param {string} where */
-function program(bits, where){
+/**
+ * @param {32 | 64} bits @param {string} where
+ * @param {[number, number]} [apart]  the processors of the one that stops and the one stopped
+ */
+function program(bits, where, apart){
     const layout = LAYOUT[bits];
     const wide = bits === 64 ? [0x48] : [];
     const counted = where === 'in its own code'
@@ -76,15 +80,24 @@ function program(bits, where){
     return widthProgram(bits, {
         imports: { 'KERNEL32.dll': ['CreateThread', 'SuspendThread', 'GetThreadContext',
             'ResumeThread', 'Sleep', 'CreateEventA', 'WaitForSingleObject', 'GetCurrentThreadId',
-            'GetThreadPriority', 'ExitProcess'] },
-        data: { thread: 8, event: 8, sp: 8, left: u32(ROUNDS), ctx: layout.size },
-        routines: { worker: { args: 1, body: worker } },
+            'GetThreadPriority', 'EnumSystemLocalesA', 'SetThreadAffinityMask', 'GetCurrentThread',
+            'ExitProcess'] },
+        data: { self: 8, thread: 8, event: 8, sp: 8, left: u32(ROUNDS), ctx: layout.size },
+        routines: { worker: { args: 1, body: worker },
+            called: { args: 1, body: w=>w.call('Sleep', [1]) } },
     }, w=>{
         w.put(0xbf, ...u32(RIGHT)); // mov edi, RIGHT
         w.call('CreateEventA', [0, 0, 0, 0]);
         w.keep('event');
         w.call('CreateThread', [0, 0, at('worker'), 0, 0, 0]);
         w.keep('thread');
+        if (apart)
+        {
+            w.call('GetCurrentThread');
+            w.keep('self');
+            w.call('SetThreadAffinityMask', [held('self'), apart[0]]);
+            w.call('SetThreadAffinityMask', [held('thread'), apart[1]]);
+        }
         w.label('starting');
         w.call('Sleep', [1]);
         w.load('sp');
@@ -125,9 +138,9 @@ function program(bits, where){
                     0xeb, wrong.length]; // jmp past
                 w.put(0x76, from.length + look.length + wrong.length, ...from, ...look, ...wrong);
             }
-            // mov esi, edx; sub esi, [ebx + its stack pointer]; cmp esi, 0x200; jbe past
+            // mov esi, edx; sub esi, [ebx + its stack pointer]; cmp esi, 0x1000; jbe past
             w.put(...wide, 0x89, 0xd6, ...wide, 0x2b, 0xb3, ...u32(layout.registers[SP]),
-                ...wide, 0x81, 0xfe, ...u32(0x200), 0x76, 5, 0xbf, ...u32(0x100 + SP));
+                ...wide, 0x81, 0xfe, ...u32(0x1000), 0x76, 5, 0xbf, ...u32(0x100 + SP));
             w.call('ResumeThread', [held('thread')]);
             w.put(0x81, 0xff, ...u32(RIGHT)); // cmp edi, RIGHT
             w.jump('jnz', 'done');
@@ -140,19 +153,35 @@ function program(bits, where){
     });
 }
 
+/** Executors, who translates, a turn's length, the processors of the two.
+ * @type {[number, 'alone' | false, number?, [number, number]?][]} */
+const PLACES = [[1, false], [1, false, 7], [1, false, 1009], [2, false],
+    [2, false, undefined, [1, 2]], [2, false, undefined, [2, 1]],
+    [1, 'alone'], [1, 'alone', 1009], [2, 'alone', undefined, [1, 2]]];
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     for (const where of Object.keys(BETWEEN))
     {
-        for (const [cores, quantum] of [[1, undefined], [1, 7], [1, 1009], [2, undefined]])
+        for (const [cores, emitRust, quantum, apart] of PLACES)
         {
             test(`every register of a thread stopped ${where}, ${bits} bits, ${cores} executor(s),`
-                + ` a turn of ${quantum ?? 'the usual'}`, { timeout: 120_000 }, async t=>{
-                const app = await createApp({ executable: program(bits, where), exitNotice: false,
-                    cpu: { cores, eager: true }, quantum });
+                + ` a turn of ${quantum ?? 'the usual'}${apart ? `, on ${apart}` : ''}`
+                + `, translated by ${emitRust ? 'the Rust' : 'the JavaScript'}`,
+            { timeout: 120_000 }, async t=>{
+                const app = await createApp({ executable: program(bits, where, apart),
+                    exitNotice: false, cpu: { cores, eager: true }, quantum,
+                    cork: { config: { emitRust, worker: emitRust !== false, hotThreshold: 2 } } });
                 t.after(()=>app.dispose());
                 const code = (await app.run({ timeoutMs: 100_000 })) >>> 0;
                 assert.equal(code, RIGHT, `register ${code - 0x100}`);
+                // One that sleeps may end before its code is translated.
+                if (emitRust !== false && where === 'in its own code')
+                {
+                    const said = JSON.stringify(await app.diagnostics());
+                    const taken = said.match(/"emitters":\{"taken":\{"regions":(\d+)/)?.[1];
+                    assert.ok(Number(taken) > 0, `${taken} regions`);
+                }
             });
         }
     }

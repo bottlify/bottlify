@@ -24,11 +24,11 @@ import { doorbellBytes } from '@bottlify/cellar';
  * it plays, one more than its number, while not its own (the kernel trades them), else zero, set
  * between slices. `EMITTED` is the milliseconds its translator emitted on its own thread: what a
  * pool lending it a worker reads as a want. `GIVEN` is when the process gave it the slice
- * (`stampUs`).
+ * (`stampUs`), and `ASKED` when its thread asked the process for an answer, zero once it is read.
  */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
-    GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9 });
-export const STATE_WORDS = 10;
+    GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9, ASKED: 10 });
+export const STATE_WORDS = 11;
 
 /**
  * The words that say what an executor's own interpreters and translator did since it opened, each

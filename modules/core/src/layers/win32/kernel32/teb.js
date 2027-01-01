@@ -77,7 +77,9 @@ export const TEB = Object.freeze({
     FLS_SLOTS: 0xfb4,
     /** SameTebFlags, a WORD: HasFiberData (`HAS_FIBER_DATA`) among them. */
     SAME_TEB_FLAGS: 0xfca,
-    SIZE: 0x1000,
+    /** Past the end of Windows' own: the C runtimes' words (`msvcrt/thread-words.js`). */
+    RUNTIME_WORDS: 0x1000,
+    SIZE: 0x1240,
 });
 
 /** SameTebFlags' HasFiberData: the thread runs fibers, FiberData is the current one. */
@@ -262,7 +264,8 @@ export const TEB64 = Object.freeze({
     FLS_SLOTS: 0x17c8,
     SAME_TEB_FLAGS: 0x17ee,
     // Past TlsSlots (0x1480) and TlsLinks, the fields a program reads.
-    SIZE: 0x1840,
+    RUNTIME_WORDS: 0x1840,
+    SIZE: 0x1a80,
 });
 
 export const PEB64 = Object.freeze({
