@@ -188,7 +188,7 @@ export async function run(){
         if (measurement)
         {
             rust.endOcclusion(measurement);
-            const counted = await rust.occlusionResult(measurement).settled;
+            const counted = await rust.occlusionResult(measurement, true).settled;
             if (!(counted > 0))
             {
                 throw new Error('Expected non-empty occlusion result');

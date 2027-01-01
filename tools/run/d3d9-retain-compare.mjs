@@ -6,6 +6,7 @@
 
 /** node tools/run/d3d9-retain-compare.mjs [--safari=PORT] */
 import { resolve } from 'node:path';
+import { build } from 'esbuild';
 import { bundlePage } from '../lib/bundle-page.mjs';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
