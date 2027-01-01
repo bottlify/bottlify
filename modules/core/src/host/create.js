@@ -65,7 +65,8 @@ import { openPageGraphics } from './page-graphics.js';
  *
  * @typedef {{ worker: any, close: () => void, closed?: boolean, unwatch?: () => void,
  *     ready?: Promise<void>, failed?: boolean, graphics?: PageGraphics | null,
- *     renew?: (canvas: { width: number, height: number }) => void, open?: () => void }} Host
+ *     renew?: (canvas: { width: number, height: number }) => void, open?: () => void,
+ *     ahead?: () => void, drop?: () => void }} Host
  */
 
 /**
@@ -82,8 +83,8 @@ const hosts = new WeakMap();
 const DETACHED_MS = 1000;
 
 /**
- * How long an engine opened ahead of the next program waits for one: it is loaded by then, 1.2 s in
- * WebKit that a second program would wait, and is 11 to 26 MB of the tab meanwhile. Chosen.
+ * How long an engine opened ahead of the next program waits for one: it is loaded by then, which a
+ * second program would wait for, and is 11 to 26 MB of the tab meanwhile. Chosen.
  */
 const AHEAD_MS = 60_000;
 
@@ -161,60 +162,76 @@ export function whenDetached(canvas, gone, { wait = DETACHED_MS } = {}){
  * @returns {Host}
  */
 function openWorkers(workerUrl, draws){
-    let name = '';
+    /** @typedef {{ worker: any, name: string, failed: boolean }} Engine */
+    /** @returns {Engine} */
+    const load = ()=>{
+        const name = engineName();
+        const worker = workerUrl === undefined
+            ? new Worker(new URL('./engine.worker.js', import.meta.url), { type: 'module', name })
+            : new Worker(workerUrl, { type: 'module', name });
+        const engine = { worker, name, failed: false };
+        worker.addEventListener?.('error', ()=>{
+            engine.failed = true;
+        });
+        return engine;
+    };
+    /** The engine of the program that runs, and the next one's, which loads meanwhile: it is told
+     * nothing until its program comes, so it has no file open and no run.
+     * @type {Engine | null} */
+    let engine = null;
+    /** @type {Engine | null} */
+    let next = load();
+    // After the engine: what a start waits for is that one's.
+    const graphics = draws ? openPageGraphics() : null;
     /** The size of the canvas the graphics worker has. */
     let canvas = /** @type {{ width: number, height: number } | null} */ (null);
-    const graphics = draws ? openPageGraphics() : null;
-    /** Ends an engine opened ahead that no program came for. @type {ReturnType<typeof timerAt> | null} */
-    let ahead = null;
+    /** @type {ReturnType<typeof timerAt> | null} */
+    let unused = null;
+    const drop = ()=>{
+        unused?.clear();
+        unused = null;
+        next?.worker.terminate();
+        next = null;
+    };
     /** @type {Host} */
     const host = {
-        worker: null,
         graphics,
+        get worker(){
+            return engine?.worker;
+        },
+        get failed(){
+            return engine?.failed;
+        },
         open(){
-            ahead?.clear();
-            ahead = null;
-            if (host.worker)
+            if (engine)
             {
                 return;
             }
-            name = engineName();
-            const worker = workerUrl === undefined
-                ? new Worker(new URL('./engine.worker.js', import.meta.url),
-                    { type: 'module', name })
-                : new Worker(workerUrl, { type: 'module', name });
-            worker.addEventListener?.('error', ()=>{
-                host.failed = true;
-            });
-            graphics?.handTo(worker, canvas);
-            host.failed = false;
-            host.worker = worker;
+            unused?.clear();
+            unused = null;
+            engine = next?.failed === false ? next : load();
+            next = null;
+            graphics?.handTo(engine.worker, canvas);
+        },
+        ahead(){
+            next ??= graphics && !graphics.over() ? load() : null;
         },
         renew(size){
+            const { worker, name } = /** @type {Engine} */ (engine);
             canvas = size;
-            host.worker.terminate();
-            host.worker = null;
-            host.ready = engineOver(name).then(()=>{
-                if (host.closed || host.worker)
-                {
-                    return;
-                }
-                host.open?.();
-                ahead = timerAt(deadlineOf(AHEAD_MS), ()=>{
-                    ahead = null;
-                    // Nothing was told to it: it has no file open and no run.
-                    host.worker.terminate();
-                    host.worker = null;
-                });
-            });
+            engine = null;
+            worker.terminate();
+            host.ready = engineOver(name);
+            host.ahead?.();
+            unused = timerAt(deadlineOf(AHEAD_MS), drop);
         },
+        drop,
         close(){
-            ahead?.clear();
-            host.worker?.terminate();
+            drop();
+            engine?.worker.terminate();
             graphics?.end();
         },
     };
-    host.open?.();
     return host;
 }
 
@@ -357,14 +374,17 @@ export async function createApp(options){
     }
 
     const disposeApp = app.dispose;
-    /** A host with no canvas has nothing to keep it for once the program is gone. */
-    const dispose = async()=>{
+    /** A host with no canvas has nothing to keep it for once the program is gone.
+     * @param {boolean} last  no program will be started in the canvas again */
+    const dispose = async last=>{
         // A host closed with its canvas answers nothing more.
         if (opened.closed)
         {
             return;
         }
         let leftAll = false;
+        // The next engine loads while this one ends its program.
+        last || opened.ahead?.();
         try
         {
             leftAll = await disposeApp();
@@ -377,6 +397,7 @@ export async function createApp(options){
             }
             else if (viewport && mode === 'worker' && !opened.failed)
             {
+                opened.drop?.();
                 console.warn('bottlify: the engine showed this program itself and has its canvas:'
                     + ' its thread stays for the next, and what it keeps of this one with it');
             }
@@ -412,7 +433,7 @@ export async function createApp(options){
     app.dispose = async how=>{
         try
         {
-            await (disposing ??= dispose());
+            await (disposing ??= dispose(how?.canvas === 'over'));
         }
         finally
         {

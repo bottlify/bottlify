@@ -3864,8 +3864,9 @@ program gets another (`host/create.js`), once the thread of the one before is kn
 lock it held (`host/engine-life.js`), as it has the origin's files open until then. The graphics
 worker, which has the canvas for good, is opened by the page and handed to each engine by a port
 (`host/page-graphics.js`); an engine that fails leaves the canvas whole. It costs a second program
-its warm code: 1.7 s to start in WebKit and 1.0 in Chrome where the same engine took 0.4, 1.2 and 0.8
-with the next one opened ahead (the Doom 3 demo, a stand with no GPU, one run each). Opened ahead it
+its warm code: where the same engine was ready in 0.24-0.30 s in Chrome and 0.38-0.47 in WebKit, the
+next takes 0.76-0.91 and 1.23-1.36 (the Doom 3 demo, a stand with no GPU, two starts an arm). It is
+opened as the one before begins to end, and was 1.0 and 1.6-1.9 where it came after. Opened ahead it
 is 11 to 26 MB, and is ended after a minute without a program.
 What stays as it was: an engine that shows the frames itself has the canvas, and plays the next
 program too, `codeCount`'s registry (`cork/src/runtime/modules.js`) holding the run before. That is
