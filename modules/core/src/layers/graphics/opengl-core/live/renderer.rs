@@ -1518,7 +1518,7 @@ mod lists {
             | glEnableVertexAttribArrayARB | glDisableVertexAttribArrayARB
             | glBindBufferARB | glBufferDataARB | glBufferSubDataARB | glBindProgramARB
             | glBindFramebuffer | glBindFramebufferEXT | 1002 | 1005..=1007
-            | glLockArraysEXT | glUnlockArraysEXT
+            | glLockArraysEXT | glUnlockArraysEXT | glPixelStorei
             | 1025 | 1032 | 1036 | 1043) { return false; }
         if matches!(op, glDrawArrays | glDrawElements | glDrawRangeElements
             | glDrawRangeElementsEXT | 1035) { return save_draw(s, op, p, mode); }
@@ -1660,7 +1660,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         return true;
     }
     if s[immediate::ACTIVE]!=0 && !matches!(op,
-        glIndexi | glCallList | glCallLists | glEnd | 1035 | 1031 | 1023 | 1029
+        glIndexi | glCallList | glCallLists | glEnd | 1035 | 1031 | 1023 | 1029 | glMaterialfv
         | glVertex2f | glVertex3f | glVertex2fv | glVertex3fv | 1020
         | glEvalCoord1f | glEvalCoord2f | glEvalPoint1 | glEvalPoint2 | glVertex4f | glTexCoord3f
         | glColor3f | glColor4f | glColor3ub | glColor4ub | glColor4ubv | glColor3fv | glColor4fv
@@ -1906,7 +1906,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             s[SLOPE] = a; s[BIAS] = b;
             if op==glPolygonOffsetClamp {s[raster::CLAMP]=c;}
         }
-        glLightf | glLightfv | glLightModelfv | 1027..=1030 => return lighting::apply(s,op,p),
+        glLightf | glLightfv | glLightModelfv | glMaterialfv | 1027..=1030 => return lighting::apply(s,op,p),
         glFogf | glFogfv | 1022 | 1023 => return fog::set(s,op,p),
         1024 if p.len()==2 => return fog::set_hint(s,a,b),
         glAlphaFunc => {
@@ -1920,6 +1920,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         glStencilMask | glStencilFunc | glStencilOp | glStencilFuncSeparate
         | glStencilMaskSeparate | glStencilOpSeparate => return raster::stencil(s,op,p),
         glLockArraysEXT if p.len() >= 2 => vao::lock_arrays(s, p[0] as i32, p[1] as i32, false),
+        glPixelStorei if p.len() >= 2 => buffer::pixels::pixel_store(s, p[0], p[1] as i32),
         glUnlockArraysEXT => vao::lock_arrays(s, 0, 0, true),
         glActiveTexture | glClientActiveTexture | glActiveTextureARB | glClientActiveTextureARB => {
             let client = matches!(op, glClientActiveTexture | glClientActiveTextureARB);
