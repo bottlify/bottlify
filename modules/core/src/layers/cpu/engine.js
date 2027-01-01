@@ -895,10 +895,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [volatileNow]     The pages left to the interpreter now.
  * @property {number} [storesKept]      Stores into code that changed no byte a region on the page
  *     was formed from, and dropped none.
- * @property {number} [codePageCopies]  Pages whose bytes are kept to judge a later store into
- *     none of their regions by: pages code was on when a store came.
  * @property {{ regions: number, sources: number, summaries: number, entries: number,
- *     queue: number, codePages: number, total: number }} [stateBytes]
+ *     queue: number, total: number }} [stateBytes]
  *     Estimated live translation state by kind, where the engine measures it.
  * @property {number} [dropped]        Regions dropped at publication because a page moved.
  * @property {number} [queued]         Candidates noted and not yet formed.

@@ -7683,7 +7683,7 @@ function twoBlockRuntime(image, low){
             low.stackOff(said);
         },
         storesTested,
-        pageAsked: page=>image.pageAsked(page) || low.pageAsked(page),
+        pageAsked: (/** @type {number} */ page)=>image.pageAsked(page) || low.pageAsked(page),
         untestedFrom,
         // Both blocks can write the same low stack. Arm the shared flags once
         // and trust the mark only when stores from both blocks would set it.

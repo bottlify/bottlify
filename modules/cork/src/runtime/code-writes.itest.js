@@ -191,36 +191,22 @@ function besideCode(turns, same = false){
     return { code, variable };
 }
 
-test('a store beside code -- in the page\'s code range, in none of its regions\' bytes --'
-    + ' leaves what the interpreter leaves and does not hold every turn on its exit', async()=>{
-    const turns = 20_000;
-    const { code } = besideCode(turns);
-    const model = await runOn(hostOf({ translate: false, wasmInterpreter: false }), code, [],
-        false);
-    const host = hostOf({ hotThreshold: 2 });
-    const subject = await runOn(host, code, [], true);
-    assert.deepEqual(subject, model);
-    const { exits, translatedShare } = host.cork().diagnostics();
-    const left = exits.untranslated + exits.stale + exits.interpreted;
-    console.log(`beside code: ${turns} stores, ${left} exits, translated share`
-        + ` ${translatedShare.toFixed(3)}`);
-    // Kept as code, the page left its region at every store: one exit a turn.
-    assert.ok(left < turns / 10, `${left} exits for ${turns} stores beside code`);
-});
-
-test('a store of the bytes already there, in the page\'s code range and none of its regions\''
-    + ' bytes, leaves the page translated', async()=>{
-    const turns = 20_000;
-    const { code } = besideCode(turns, true);
-    const model = await runOn(hostOf({ translate: false, wasmInterpreter: false }), code, [],
-        false);
-    const host = hostOf({ hotThreshold: 2 });
-    const subject = await runOn(host, code, [], true);
-    assert.deepEqual(subject, model);
-    const { translatedShare } = host.cork().diagnostics();
-    console.log(`same bytes beside code: translated share ${translatedShare.toFixed(3)}`);
-    // Each store leaves its region and the interpreter runs the rest of the
-    // turn, so about half; dropped whole at each store, the loop ran on the
-    // interpreter alone.
-    assert.ok(translatedShare > 0.25, `translated share ${translatedShare}`);
-});
+for (const same of [false, true])
+{
+    test(`a store ${same ? 'of the bytes already there' : 'beside code'} at every turn of a loop,`
+        + ' in the page\'s code range and none of its regions\' bytes, leaves what the interpreter'
+        + ' leaves and does not hold every turn on its exit', async()=>{
+        // Past the stores the page is judged by (`BESIDE_STORES`).
+        const turns = 100_000;
+        const { code } = besideCode(turns, same);
+        const model = await runOn(hostOf({ translate: false, wasmInterpreter: false }), code, [],
+            false);
+        const host = hostOf({ hotThreshold: 2, clock: 'virtual', worker: false });
+        const subject = await runOn(host, code, [], true);
+        assert.deepEqual(subject, model);
+        const { exits, volatilePages } = host.cork().diagnostics();
+        const left = exits.untranslated + exits.stale + exits.interpreted;
+        assert.ok(left < turns / 10, `${left} exits for ${turns} stores`);
+        assert.equal(volatilePages, 1);
+    });
+}
