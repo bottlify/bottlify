@@ -30,11 +30,15 @@ import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_REPEATS, GL_UNIT_WORDS } fr
  * is: outside `primitive`, a negative one of `signs`, `ordered`'s second below its first, a value
  * `only` does not name; none of `positive`; a matrix `stack` with no room; a `lock` of arrays
  * locked, or an unlock of others; the bound buffer's `store`.
- * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number, spread?: number,
+ */
+/** @typedef {{ key: readonly KeyPart[] | null, places: number, at: number, spread?: number,
  *     only?: Values, primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[],
  *     stack?: 1 | -1, lock?: 1 | -1, positive?: readonly number[],
  *     ordered?: readonly [number, number], store?: 'given' | 'part',
  *     binds?: boolean }} Proof  `binds`: a program */
+
+/** @type {readonly number[]} */
+const NO_ARGS = [];
 
 /** How many places in a row a key may lie in, from its own: keys that share one keep both. */
 const PROBES = 4;
@@ -92,10 +96,12 @@ const stackCode = by=>[
  *
  * @param {1 | -1} by @returns {Part[]}
  */
+// cold: a routine is assembled once.
 const lockCode = by=>[
+    // cold: a routine is assembled once.
     [0x83, 0xb9, ...imm32(GL_BOUND.LOCKED), 0x00],               // cmp dword [ecx+LOCKED], 0
     { jcc: by === 1 ? 0x75 : 0x74, to: 'doubt', near: true },    // jne doubt; je doubt
-    // mov dword [ecx+LOCKED], 1 or 0
+    // mov dword [ecx+LOCKED], 1 or 0. cold: a routine is assembled once.
     [0xc7, 0x81, ...imm32(GL_BOUND.LOCKED), ...imm32(by === 1 ? 1 : 0)],
     { jcc: 0xeb, to: 'proved', near: true },                     // jmp proved
 ];
@@ -180,7 +186,8 @@ const storeCode = (store, base, slot)=>[
  * @returns {Roads}
  */
 export function proofCode(proof, slot, mirrored = false){
-    const { key, primitive = 'outside', signs = [], positive = [], ordered, only, stack, lock,
+    const { key, primitive = 'outside', signs = NO_ARGS, positive = NO_ARGS, ordered, only, stack,
+        lock,
         store, binds = false } = proof;
     /** @type {Part[]} */
     const hot = [];
