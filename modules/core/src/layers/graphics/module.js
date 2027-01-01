@@ -738,7 +738,7 @@ export function createGraphicsModule(){
             };
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
                 state.glHere = apiCode.get('openglHere').openglHere(factory, rootServices, {
-                    run: config?.run, device: device?.device, inRust: glInRust,
+                    run: config?.run, device: device?.device, rust: config?.rust,
                     ram: /** @type {Uint8Array} */ (memory.shared()),
                     table: { frames: memory.framesAt(), frameCount: memory.frameCount(),
                         base: memory.ramStart(), entryBytes: config?.run.entryBytes },
@@ -2230,7 +2230,10 @@ export function createGraphicsModule(){
                         // Which renderer draws each API's roots, and how many it has had.
                         drawnBy: worker ? worker.gpuMemory?.drawnBy
                             ?? 'not said: the worker has not answered'
-                            : 'this thread, in JavaScript',
+                            : `this thread, ${instance.glHere?.drawnBy() ?? 'in JavaScript'}`,
+                        // GLSL programs with what Rust leaves undrawn, linked once it drew: an
+                        // earlier one would have had JavaScript draw (`graphics.rust`).
+                        glslLate: seam?.glslLate ?? null,
                         // What held a Direct3D core in Rust, and for how long at the worst.
                         rustSpent: worker?.gpuMemory?.rustSpent ?? null,
                         readyPipelines: worker?.gpuMemory?.readyPipelines ?? null,

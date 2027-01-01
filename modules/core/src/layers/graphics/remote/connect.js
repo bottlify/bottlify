@@ -967,6 +967,7 @@ export function connectGraphicsWorker(options){
                             {
                                 asked.left ??= what;
                             }
+                            return services.keepsVertices?.(asked) ?? true;
                         } }, sender,
                     lending ? holdPages : undefined);
                 case 'd3d7':

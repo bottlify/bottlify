@@ -23,6 +23,17 @@ const UNIFORM_BYTES = 65536 - 4 * 4 * 128;
 /** The textures a pipeline binds (`shader.rs` TEXTURES). */
 const TEXTURES = 16;
 
+/** What came too late: linked once Rust drew already, by what it is (`remote/opengl.js`).
+ * @type {Map<string, number>} */
+const late = new Map();
+
+/** A program Rust leaves, linked after who draws was settled for it. @param {string} what */
+export const leftTooLate = what=>void late.set(what, (late.get(what) ?? 0) + 1);
+
+/** Those, on a report's line: each is drawn in part or not at all. */
+// cold: for a report.
+export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
+
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
 const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
     ['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],

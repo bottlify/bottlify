@@ -49,8 +49,9 @@ const swapped = ()=>1;
  *     GLSL is given by: what draws it may have to come first
  * @property {(program: import('./glsl-link.js').LinkedProgram, spirv: boolean) => void} [linked]
  *     told of each GLSL program that linked: what draws it may hang on what is in it
- * @property {(what: string) => void} [leftUndrawn]  on a recorded root: told of each thing in a
- *     program it linked that the renderer in Rust leaves undrawn
+ * @property {(what: string) => boolean} [leftUndrawn]  on a recorded root: told of each thing in a
+ *     program it linked that the renderer in Rust leaves undrawn; answers whether who draws
+ *     takes it
  * @property {() => void} [occlusionCounted]  told whenever a query's count is known, where
  *     a twin elsewhere is to be told it (`remote/counted.js`)
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]

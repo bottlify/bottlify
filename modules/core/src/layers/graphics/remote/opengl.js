@@ -18,7 +18,7 @@
 import { createRecording, playedInPlace } from './replay.js';
 import { playedKeep, recordedKeep } from '../opengl/kept-ranges.js';
 import { GL_COUNTS } from './counted.js';
-import { leftByRust } from '../opengl/left-by-rust.js';
+import { leftByRust, leftTooLate } from '../opengl/left-by-rust.js';
 import { spentOnceSent } from '../internal/recorded.js';
 import { createPort, observed } from '../../../system/port.js';
 
@@ -93,7 +93,10 @@ export function recordedOpengl(factory, services, transport, holdPages){
         divergence: undefined,
         linked: leftUndrawn && ((program, spirv)=>{
             const left = leftByRust(program, spirv);
-            left !== null && leftUndrawn(left);
+            if (left !== null && !leftUndrawn(left))
+            {
+                leftTooLate(left);
+            }
         }),
         // What the contexts read and write there the played side is told of.
         guest: guest && createPort(observed(guest, {
