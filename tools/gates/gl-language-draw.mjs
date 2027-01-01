@@ -39,6 +39,11 @@ const UNITS = new Map([[GL.SAMPLER_2D, 1], [GL.SAMPLER_CUBE, 2],
     [SAMPLER_2D_RECT, 7]]);
 /** @param {number} type */
 const unitOf = type=>{
+    // There are sixteen: the multisample ones share the first, as no program here reads two.
+    if (type >= 0x9108 && type <= 0x910d)
+    {
+        return 0;
+    }
     const { size } = UNITS;
     UNITS.has(type) || UNITS.set(type, size + 1);
     return /** @type {number} */ (UNITS.get(type));
@@ -340,6 +345,45 @@ function bindOwn({ gl, texels }, { sampler, internal, format, type, bytes }){
 }
 
 /**
+ * The same of a multisample texture, which only a framebuffer fills: a row of it at a time.
+ *
+ * @param {Side} side @param {{ sampler: number, internal: number, layers: number,
+ *     depth: boolean }} of  `layers` of an array, 0 of none
+ */
+function bindSamples({ gl }, { sampler, internal, layers, depth }){
+    const target = layers ? GL.TEXTURE_2D_MULTISAMPLE_ARRAY : GL.TEXTURE_2D_MULTISAMPLE;
+    const point = depth ? GL.DEPTH_ATTACHMENT : GL.COLOR_ATTACHMENT0;
+    const [own] = gl.glGenTextures(1);
+    const [buffer] = gl.glGenFramebuffers(1);
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    gl.glBindTexture(target, own);
+    gl.glTexImageMultisample(target, 4, internal, 4, 4, layers || 1, 1);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, buffer, false);
+    gl.glEnable(GL.SCISSOR_TEST);
+    for (let layer = 0; layer < (layers || 1); layer++)
+    {
+        layers ? gl.glFramebufferTextureLayer(GL.FRAMEBUFFER, point, own, 0, layer)
+            : gl.framebufferTexture(GL.FRAMEBUFFER, point, target, own, 0);
+        depth && gl.glDrawBuffer(GL.NONE);
+        for (let y = 0; y < 4; y++)
+        {
+            gl.glScissor(0, y, 4, 1);
+            gl.glClearColor(y / 4, layer / 2, 1 - y / 4, 0.5);
+            gl.glClearDepth(y / 5 + 0.1);
+            gl.glClear(depth ? GL.DEPTH_BUFFER_BIT : GL.COLOR_BUFFER_BIT);
+        }
+    }
+    gl.glDisable(GL.SCISSOR_TEST);
+    gl.glClearDepth(1);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+    return ()=>{
+        gl.glDeleteFramebuffers([buffer]);
+        gl.glDeleteTextures([own]);
+    };
+}
+
+/**
  * Has a case drawn into a texture of whole numbers. @param {any} gl
  * @param {{ internal: number, type: number, signed: boolean }} of
  * @returns {() => void} what shows that texture in the window: the JavaScript gives a program
@@ -384,7 +428,8 @@ async function drawn(side, c){
     }
     gl.glUseProgram(program);
     fill(gl, c, program);
-    const unbind = c.texture ? bindOwn(side, c.texture) : null;
+    const unbind = c.texture ? bindOwn(side, c.texture)
+        : c.samples ? bindSamples(side, c.samples) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
         (asked ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);

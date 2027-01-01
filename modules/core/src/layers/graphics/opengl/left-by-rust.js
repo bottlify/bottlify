@@ -24,8 +24,8 @@ const UNIFORM_BYTES = 65536 - 4 * 4 * 128;
 const TEXTURES = 16;
 
 /** @param {import('./glsl-types.js').SamplerType} type @returns {string | null} */
-function leftOfSampler({ dim, array, ms, shadow }){
-    return ms ? 'a multisample texture' : dim === 'Buffer' ? 'a buffer texture'
+function leftOfSampler({ dim, array, shadow }){
+    return dim === 'Buffer' ? 'a buffer texture'
         : array && dim === '1D' ? 'an array of 1D textures'
             : shadow && (array || dim === 'Cube' || dim === '1D')
                 ? 'a comparison in a texture that is not a 2D one' : null;

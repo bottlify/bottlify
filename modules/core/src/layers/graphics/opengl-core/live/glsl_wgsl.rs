@@ -107,6 +107,7 @@ impl<'a> Shader<'a> {
             let unit = exe.unit(sampler);
             let texture = &exe.linked.samplers[sampler].texture;
             let target = match (texture.dim, texture.array) {
+                _ if texture.ms => (texture::MS_SLOT + texture.array as usize) as u32,
                 (Dim::Cube, false) => 1,
                 (Dim::D1, _) => 2,
                 (Dim::D3, _) => 3,

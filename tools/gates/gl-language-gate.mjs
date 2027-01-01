@@ -150,11 +150,33 @@ function targetCases(){
     }));
 }
 
+/**
+ * A multisample texture, drawn into and then read a sample at a time.
+ *
+ * @returns {Case[]}
+ */
+function sampleCases(){
+    return /** @type {[string, number, number, number, string, boolean?][]} */ ([
+        ['RGBA8', 0x9108, 0x8058, 0, 'texelFetch(own, at, 2)'],
+        ['RGBA16F', 0x9108, 0x881a, 0, 'texelFetch(own, at, 0)'],
+        ['an array of RGBA8', 0x910b, 0x8058, 2, 'texelFetch(own, ivec3(at, at.x & 1), 1)'],
+        ['its size', 0x9108, 0x8058, 0, 'vec4(vec2(textureSize(own)) / 8.0, 0.25, 1.0)'],
+        ['a depth', 0x9108, 0x81a6, 0, 'vec4(texelFetch(own, at, 3).r)', true],
+    ]).map(([name, sampler, internal, layers, value, depth = false])=>({
+        name: `samples of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
+        samples: { sampler, internal, layers, depth },
+        fragment: `#version 150 compatibility
+            uniform sampler2DMS${layers ? 'Array' : ''} own; void main() {
+            ivec2 at = ivec2(gl_FragCoord.xy) & 3; gl_FragColor = ${value}; }`,
+    }));
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
  *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
  *     type: number, bytes: number[] }, target?: { internal: number, type: number,
- *     signed: boolean } }} Case */
+ *     signed: boolean }, samples?: { sampler: number, internal: number, layers: number,
+ *     depth: boolean } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -327,7 +349,8 @@ async function main(){
         const at = process.argv.indexOf(name);
         return at < 0 ? fallback : Number(process.argv[at + 1]);
     };
-    const sets = { state: stateCases(), formats: [...formatCases(), ...targetCases()],
+    const sets = { state: stateCases(),
+        formats: [...formatCases(), ...targetCases(), ...sampleCases()],
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
