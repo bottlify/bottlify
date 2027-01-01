@@ -36,7 +36,8 @@ flowchart TB
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
-  for Direct3D 7 to 9 one in Rust in its place, and for OpenGL where `graphics.rust` asks for it) and
+  for Direct3D 7 to 9 one in Rust in its place, for OpenGL where `graphics.rust` asks for it, and for
+  Direct3D 10 and 11 the same one with its shaders translated in Rust, `d3d10-core`, where asked) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
   made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
@@ -389,7 +390,9 @@ flowchart TB
   record into a ring in the device's block in guest memory, a getter reads the value its setter
   wrote there. A texture's `GetSurfaceLevel` and `GetLevelDesc` and a surface's `GetDesc` read
   the pointer and the description the host published once in the texture's and the surface's
-  own blocks. What is bound - textures, streams, indices, and Direct3D 9's shaders, declaration
+  own blocks. A texture's `GetLevelCount`, a buffer's `GetDesc` and every resource's `GetType`
+  never change and are answered there too; `GetLevelDesc` of a cube or volume texture and a
+  volume's `GetDesc` are the host's. What is bound - textures, streams, indices, and Direct3D 9's shaders, declaration
   and vertex format - is kept there as the pointers the program gave, and handed out with a
   reference taken (`seam/routines/bound.js`); a cube map's `LockRect` finds its face's level as a
   texture's does. A method the ring has nothing to do with is answered with the ring left as it is

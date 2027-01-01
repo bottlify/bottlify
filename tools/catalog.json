@@ -3130,6 +3130,15 @@
    "tests": []
   },
   {
+   "path": "tools/generators/glsl-corpus.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Write down every shader the OpenGL tests compile, for the gate of the shading language in Rust",
+   "command": "node tools/generators/glsl-corpus.mjs",
+   "tests": []
+  },
+  {
    "path": "tools/generators/glsl-functions.mjs",
    "category": "generators",
    "kind": "generator",

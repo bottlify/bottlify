@@ -41,7 +41,7 @@ import {
 } from './geometry-wgsl.js';
 import {
     DOMAIN_POSITION_BINDING, GEOMETRY_BINDING, GEOMETRY_DRAW_BINDING, STAGE,
-    VERTEX_PATCH_BINDING, geometryStage, linkDomainPositions, linkGeometry, passThroughGeometry,
+    VERTEX_PATCH_BINDING,
 } from './wgsl.js';
 import { LockFlags } from '../webgpu/internal/buffers.js';
 import { LinkedOf, createVertexPasses } from './linked-passes.js';
@@ -223,6 +223,8 @@ export function streamOutWrites(gs, entries, strides){
 /** @param {import('./linked-passes.js').PassServices} services */
 export function createGeometry(services){
     const { backend, BufferUsage, lose, computeFor, computed, idOf, records } = services;
+    const { geometryStage, linkDomainPositions, linkGeometry, passThroughGeometry }
+        = services.shaders;
     const diverge = services.diverge ?? (()=>{});
     const vertexPass = createVertexPasses(services, { key: 'gs-vs', label: 'd3d11:vs-geometry' });
     /** The domain shader as such a pass, by it, its hull shader and the geometry shader.

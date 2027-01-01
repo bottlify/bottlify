@@ -31,7 +31,7 @@ import {
     TESS_INDIRECT_BINDINGS, TESS_INDIRECT_WGSL, TESS_SCAN_BINDINGS, TESS_SCAN_WGSL,
 } from './tessellator-wgsl.js';
 import {
-    DOMAIN_BINDING, HULL_BINDING, STAGE, VERTEX_PATCH_BINDING, linkHull,
+    DOMAIN_BINDING, HULL_BINDING, STAGE, VERTEX_PATCH_BINDING,
 } from './wgsl.js';
 import { LockFlags } from '../webgpu/internal/buffers.js';
 import { createVertexPasses } from './linked-passes.js';
@@ -152,7 +152,8 @@ export function createTessellation(services){
         let linked = hulls.get(shader);
         if (!linked)
         {
-            linked = { ...linkHull(shader.container), key: `tess-hs:${idOf(shader)}` };
+            linked = { ...services.shaders.linkHull(shader.container),
+                key: `tess-hs:${idOf(shader)}` };
             hulls.set(shader, linked);
         }
         return linked;

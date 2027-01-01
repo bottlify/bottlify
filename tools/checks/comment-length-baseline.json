@@ -729,7 +729,7 @@
  "modules/core/src/layers/win32/msvcrt/environ.js": 2,
  "modules/core/src/layers/win32/msvcrt/float.js": 1,
  "modules/core/src/layers/win32/msvcrt/format.js": 8,
- "modules/core/src/layers/win32/msvcrt/functions.js": 7,
+ "modules/core/src/layers/win32/msvcrt/functions.js": 3,
  "modules/core/src/layers/win32/msvcrt/globals.js": 1,
  "modules/core/src/layers/win32/msvcrt/guest-code.js": 10,
  "modules/core/src/layers/win32/msvcrt/heap.js": 3,

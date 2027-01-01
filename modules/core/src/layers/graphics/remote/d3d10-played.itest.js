@@ -33,6 +33,7 @@ import { colouredPixelShader, colouredVertexShader } from '../d3d10/shader-fixtu
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { gpuReads, idle } from '../seam/frames-contract.itest.js';
+import { rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { constantPixelShader, guestMemory, random, WIDTHS } from './played-fixtures.js';
@@ -101,8 +102,9 @@ const floatBytes = floats=>new Uint8Array(Float32Array.from(floats).buffer);
  *
  * @param {number} seed @param {number} steps @param {boolean} recorded
  * @param {32 | 64} bits  the process's width
+ * @param {typeof rustShaders} [shaders]  the played device's, in Rust
  */
-async function run(seed, steps, recorded, bits){
+async function run(seed, steps, recorded, bits, shaders){
     const gpu = createFakeDevice();
     const reads = gpuReads(gpu);
     const backend = createBackend({ scratches: testScratch,
@@ -112,7 +114,7 @@ async function run(seed, steps, recorded, bits){
     /** @type {string[]} */
     const divergences = [];
     const drawing = {
-        backend,
+        backend, shaders,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             divergences.push(`${api}: ${detail}`),
@@ -343,9 +345,11 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 4, 5].map(
         + ` itself does, seed ${seed}`, async()=>{
         const own = await run(seed, 160, false, bits);
         const played = await run(seed, 160, true, bits);
+        const inRust = await run(seed, 160, true, bits, rustShaders);
         assert.ok(own.reads.length > 0, 'the GPU drew something');
         assert.deepEqual(played.answers, own.answers, 'every answer');
         assert.deepEqual(played.reads, own.reads, 'what every draw read');
         assert.deepEqual(played.divergences, own.divergences);
+        assert.deepEqual(inRust, own, 'its shaders in Rust');
     });
 }

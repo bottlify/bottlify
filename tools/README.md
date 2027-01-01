@@ -2196,6 +2196,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`generators/bc-corpus.mjs`](generators/bc-corpus.mjs) - Rewrite the BC6H/BC7 decoder corpus (`node tools/generators/bc-corpus.mjs`)
 - [`generators/tess-corpus.mjs`](generators/tess-corpus.mjs) - Rewrite the tessellator's corpus from Microsoft's reference tessellator (`node tools/generators/tess-corpus.mjs`)
 - [`generators/gl-registry.mjs`](generators/gl-registry.mjs) - Rewrite OpenGL's command sizes from Khronos' gl.xml (`node tools/generators/gl-registry.mjs`)
+- [`generators/glsl-corpus.mjs`](generators/glsl-corpus.mjs) - Write down every shader the OpenGL tests compile, for the gate of the shading language in Rust (`node tools/generators/glsl-corpus.mjs`)
 - [`generators/glsl-functions.mjs`](generators/glsl-functions.mjs) - Rewrite GLSL's built-in functions from the GLSL specification (`node tools/generators/glsl-functions.mjs`)
 - [`generators/steam-interfaces.mjs`](generators/steam-interfaces.mjs) - Rewrite the Steamworks interfaces' vtables from the SDK headers (`node tools/generators/steam-interfaces.mjs`)
 - [`generators/windows-libraries.mjs`](generators/windows-libraries.mjs) - Rewrite the loader's list of the libraries Windows itself carries, from Wine's configure.ac (`node tools/generators/windows-libraries.mjs <configure.ac>`)

@@ -5920,7 +5920,6 @@
   "(anonymous): object answered": 7,
   "(anonymous): spread": 4,
   "askLongPass: arrow handed over": 3,
-  "beginFrame: empty default": 1,
   "blockEntries: arrow handed over": 1,
   "build: arrow handed over": 1,
   "build: awaited": 2,
@@ -6333,9 +6332,6 @@
   "handler: view made": 1,
   "keep: key taken off": 1,
   "release: key taken off": 1
- },
- "modules/core/src/system/keyed-rows.js": {
-  "KeyedRows: spread": 1
  },
  "modules/core/src/layers/kernel/internal/handles.js": {
   "figures: object answered": 1,
@@ -8725,7 +8721,6 @@
   "waited: awaited": 1
  },
  "modules/core/src/layers/win32/msvcrt/functions.js": {
-  "(anonymous): object answered": 2,
   "closeStreams: arrow handed over": 1,
   "cutShort: object answered": 1,
   "cutShort: spread": 1,
@@ -8735,8 +8730,6 @@
   "printStyle: spread": 1,
   "printed: spread": 2,
   "printers: object answered": 1,
-  "seededCode: arrow handed over": 2,
-  "seededCode: object answered": 1,
   "tables: object answered": 1,
   "varargsAt: arrow handed over": 1
  },
@@ -10260,7 +10253,9 @@
   "(anonymous): view made": 1,
   "ahead: arrow handed over": 1,
   "arrival: arrow handed over": 1,
-  "ask: arrow handed over": 1,
+  "ask: arrow handed over": 3,
+  "ask: awaited": 2,
+  "ask: entries walked": 1,
   "bring: arrow handed over": 4,
   "bring: awaited": 1,
   "bringNow: arrow handed over": 1,
@@ -10316,10 +10311,6 @@
   "refusal: arrow handed over": 1,
   "refusal: key taken off": 1,
   "roomMade: awaited": 1,
-  "send: arrow handed over": 2,
-  "send: awaited": 2,
-  "send: empty default": 1,
-  "send: entries walked": 1,
   "settled: key taken off": 1,
   "stop: arrow handed over": 1,
   "stop: awaited": 3,
@@ -10717,8 +10708,7 @@
   "ringPacing: object answered": 1
  },
  "modules/core/src/host/engine-pacing.js": {
-  "enginePacing: object answered": 2,
-  "enginePacing: spread": 2
+  "enginePacing: object answered": 2
  },
  "modules/core/src/host/serve.js": {
   "'debug.read': awaited": 1,

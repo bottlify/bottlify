@@ -7,6 +7,10 @@
 import '../system/last-words.js';
 import { tickFrameClock } from './frame-clock.js';
 import { joinGraphics } from './graphics-service.js';
+import { servePorts } from './page-graphics.js';
 
-joinGraphics(/** @type {any} */ (globalThis), { gpu: /** @type {any} */ (navigator).gpu,
-    clockAt: tickFrameClock });
+const serving = { alone: async()=>false };
+const scope = servePorts(globalThis, ()=>serving.alone());
+// Opened by the page before there is a run to join: who attaches it says where that fails.
+joinGraphics(scope, { gpu: /** @type {any} */ (navigator).gpu,
+    clockAt: tickFrameClock }, Infinity, serving);

@@ -100,7 +100,7 @@ import {
     SCISSOR_MIRROR, SOFTWARE_MIRROR, STRETCH_GUARD, stageStateMirror,
 } from './routines/command.js';
 import {
-    getDeviceCode, getLevelDescCode,
+    getDeviceCode, getLevelDescCode, getTypeCode,
     getRenderStateCode, getTargetCode, getSamplerStateCode, getSurfaceDescCode,
     getSurfaceLevelCode, getTextureStageStateCode, getTransformCode, getViewportCode,
     getScissorCode,
@@ -675,6 +675,30 @@ export function createDirect3D9Seam(
         GetType: object=>(typeof type === 'function' ? type(object) : type),
     });
 
+    /** A resource's type, which never changes. @param {number} type  D3DRTYPE */
+    // cold: once an interface.
+    const typeRoutine = type=>builtWide((/** @type {{ trap: number }} */ { trap })=>
+        // cold: and its code.
+        placeCode(at=>getTypeCode(at, trap, type, routineWidth)));
+    /**
+     * The guest's answer to it.
+     *
+     * @param {number} type @returns {Record<string, (builder: { trap: number }) => number>}
+     */
+    const typeGuests = type=>guestsBut('getters', allocate ? { GetType: typeRoutine(type) } : {});
+    /** And to how many levels a texture has. */
+    const countGuests = guestsBut('getters', allocate
+        ? { GetLevelCount: builtWide((/** @type {{ trap: number }} */ { trap })=>
+            // cold: once an interface.
+            placeCode(at=>compiledAt(IN_GUEST.GetLevelCount.at(bits), at, trap))) }
+        : {});
+    /** And to a buffer's description. */
+    const describedGuests = guestsBut('getters', allocate
+        ? { GetDesc: builtWide((/** @type {{ trap: number }} */ { trap })=>
+            // cold: once an interface.
+            placeCode(at=>compiledAt(IN_GUEST.BufferGetDesc.at(bits), at, trap))) }
+        : {});
+
     /** @param {number} pointer @returns {any} */
     const readRect = pointer=>(pointer === 0
         ? null
@@ -956,11 +980,11 @@ export function createDirect3D9Seam(
             }
             return queryAs(publisher, guest, device, deviceInterfacesOf(device), id, out);
         },
-    }, guestsBut(levelGroup, allocate
+    }, { ...typeGuests(D3DRTYPE.SURFACE), ...guestsBut(levelGroup, allocate
         ? { GetDesc: builtWide((/** @type {{ trap: number }} */ { trap })=>
             placeCode(at=>getSurfaceDescCode(at, trap, routineWidth))),
         ...levelGuests('surface') }
-        : {}), retire, surfaceState)];
+        : {}) }, retire, surfaceState)];
 
     /**
      * The six every texture kind shares, over the resource eight.
@@ -1124,16 +1148,18 @@ export function createDirect3D9Seam(
             sharedWith: id },
     ];
     const textureInterfaces = textureFamily(IID_IDirect3DTexture9, IDIRECT3DTEXTURE9_SLOTS,
-        textureMethods, guestsBut(levelGroup, allocate
-            ? { GetSurfaceLevel: builtWide((/** @type {{ trap: number }} */ { trap })=>
-                placeCode(at=>getSurfaceLevelCode(at, trap, routineWidth))),
-            GetLevelDesc: builtWide((/** @type {{ trap: number }} */ { trap })=>
-                placeCode(at=>getLevelDescCode(at, trap, routineWidth))),
-            ...levelGuests('texture') }
-            : {}));
+        textureMethods, { ...typeGuests(D3DRTYPE.TEXTURE), ...countGuests,
+            ...guestsBut(levelGroup, allocate
+                ? { GetSurfaceLevel: builtWide((/** @type {{ trap: number }} */ { trap })=>
+                    placeCode(at=>getSurfaceLevelCode(at, trap, routineWidth))),
+                GetLevelDesc: builtWide((/** @type {{ trap: number }} */ { trap })=>
+                    placeCode(at=>getLevelDescCode(at, trap, routineWidth))),
+                ...levelGuests('texture') }
+                : {}) });
     const cubeTextureInterfaces = textureFamily(IID_IDirect3DCubeTexture9,
-        IDIRECT3DCUBETEXTURE9_SLOTS, cubeTextureMethods, guestsBut(levelGroup, allocate
-            ? levelGuests('cube') : {}));
+        IDIRECT3DCUBETEXTURE9_SLOTS, cubeTextureMethods,
+        { ...typeGuests(D3DRTYPE.CUBETEXTURE), ...countGuests,
+            ...guestsBut(levelGroup, allocate ? levelGuests('cube') : {}) });
 
     /**
      * A box as the guest passed it, or null for none -- the whole volume.
@@ -1258,7 +1284,8 @@ export function createDirect3D9Seam(
     /** @type {import('./com.js').InterfaceDescriptor[]} */
     const volumeTextureInterfaces = textureFamily(IID_IDirect3DVolumeTexture9,
         IDIRECT3DVOLUMETEXTURE9_SLOTS, volumeTextureMethods,
-        guestsBut(levelGroup, allocate ? levelGuests('texture', true) : {}));
+        { ...typeGuests(D3DRTYPE.VOLUMETEXTURE), ...countGuests,
+            ...guestsBut(levelGroup, allocate ? levelGuests('texture', true) : {}) });
 
     /**
      * A buffer hands back an address in the guest's own memory, so locking is
@@ -1305,7 +1332,7 @@ export function createDirect3D9Seam(
         },
     };
     /** @type {Record<string, (builder: { trap: number }) => number>} */
-    const bufferGuests = guestsBut('locks', allocate
+    const bufferGuests = { ...describedGuests, ...guestsBut('locks', allocate
         ? {
             // `moves` kept as a trap: a DISCARD under draws comes to the host
             // instead of moving the buffer onto a spare storage in the guest.
@@ -1314,10 +1341,16 @@ export function createDirect3D9Seam(
                 : lockCode(at, trap, commandSlot('Buffer.Rename'), moveCopy(), routineWidth)))),
             Unlock: builtWide(({ trap })=>placeCode(at=>unlockCode(at, trap, routineWidth))),
         }
-        : {});
-    /** Its block, which its locks in the guest are kept in.
+        : {}) };
+    /** Its block, which its locks in the guest are kept in, with its description.
      * @param {any} buffer @param {ReturnType<typeof createShadow>} shadow */
-    const bufferState = (buffer, shadow)=>shadow.attachBuffer(buffer);
+        // cold: once a buffer.
+    const bufferState = (buffer, shadow)=>shadow.attachBuffer(buffer, at=>{
+        /** @type {{ desc?: any }} */
+        const held = {};
+        buffer.GetDesc(held);
+        fields.writeStruct(at, D3DVERTEXBUFFER_DESC9, held.desc);
+    });
 
     const vertexBufferInterfaces = [
         describeResource(IID_IDirect3DVertexBuffer9, IDIRECT3DVERTEXBUFFER9_SLOTS, {
@@ -1334,7 +1367,7 @@ export function createDirect3D9Seam(
                 }
                 return hr;
             },
-        }, bufferGuests, retire, bufferState),
+        }, { ...typeGuests(D3DRTYPE.VERTEXBUFFER), ...bufferGuests }, retire, bufferState),
     ];
     const indexBufferInterfaces = [
         describeResource(IID_IDirect3DIndexBuffer9, IDIRECT3DINDEXBUFFER9_SLOTS, {
@@ -1351,7 +1384,7 @@ export function createDirect3D9Seam(
                 }
                 return hr;
             },
-        }, bufferGuests, retire, bufferState),
+        }, { ...typeGuests(D3DRTYPE.INDEXBUFFER), ...bufferGuests }, retire, bufferState),
     ];
 
     const declarationInterfaces = [

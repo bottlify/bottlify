@@ -44,7 +44,7 @@ import {
     IDIRECT3D9_SLOTS, IDIRECT3DCUBETEXTURE9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS,
     IDIRECT3DSHADER9_SLOTS,
     IDIRECT3DSTATEBLOCK9_SLOTS, IDIRECT3DSURFACE9_SLOTS, IDIRECT3DSWAPCHAIN9_SLOTS,
-    IDIRECT3DTEXTURE9_SLOTS, IDIRECT3DVERTEXBUFFER9_SLOTS,
+    IDIRECT3DTEXTURE9_SLOTS, IDIRECT3DINDEXBUFFER9_SLOTS, IDIRECT3DVERTEXBUFFER9_SLOTS,
     IDIRECT3DVERTEXDECLARATION9_SLOTS, IDIRECT3DVOLUME9_SLOTS, IDIRECT3DVOLUMETEXTURE9_SLOTS,
     IDIRECT3D9EX_SLOTS, IDIRECT3DDEVICE9EX_SLOTS, IDIRECT3DSWAPCHAIN9EX_SLOTS, IID_IDirect3D9,
     IID_IDirect3D9Ex, IID_IDirect3DDevice9Ex, IID_IDirect3DSwapChain9Ex,
@@ -2764,6 +2764,69 @@ test('every slot of a texture\'s table, and of its other kinds\', is something t
                 .filter(([, address])=>address === 0).map(([method])=>method);
             assert.deepEqual(zero, [], `${name} ${args[5]}, shadow: ${shadow}`);
         }
+    }
+});
+
+test('what never changes of a resource is answered in the guest, as the host answers it', ()=>{
+    const h = seamed({ shadow: true });
+    const root = h.create();
+    const { device } = h.createDevice(root);
+    const { memory } = h.box;
+    const HANDED = -1;
+    // What the functions read and write of it: the rest of the guest's helpers are not theirs.
+    const guest = /** @type {any} */ ({
+        u32: (/** @type {number} */ at)=>memory.readU32(at),
+        setU32: (/** @type {number} */ at, /** @type {number} */ value)=>
+            memory.writeU32(at, value >>> 0),
+        host: ()=>HANDED,
+        pointerBytes: 4,
+    });
+    const out = 0x3000;
+    const desc = 0x3100;
+    const words = ()=>Array.from({ length: 8 }, (_, k)=>memory.readU32(desc + k * 4));
+    const clear = ()=>words().forEach((_, k)=>memory.writeU32(desc + k * 4, 0xdeadbeef));
+    const format = D3DFMT.A8R8G8B8;
+    for (const [name, args, slots, type, levels] of
+        /** @type {[string, number[], readonly [string, number, string?][], number, number][]} */ ([
+            ['CreateTexture', [16, 8, 3, 0, format, D3DPOOL.MANAGED, out, 0],
+                IDIRECT3DTEXTURE9_SLOTS, 3, 3],
+            ['CreateTexture', [16, 8, 0, 0, format, D3DPOOL.DEFAULT, out, 0],
+                IDIRECT3DTEXTURE9_SLOTS, 3, 5],
+            ['CreateCubeTexture', [8, 0, 0, format, D3DPOOL.MANAGED, out, 0],
+                IDIRECT3DCUBETEXTURE9_SLOTS, 5, 4],
+            ['CreateVolumeTexture', [8, 8, 4, 2, 0, format, D3DPOOL.MANAGED, out, 0],
+                IDIRECT3DVOLUMETEXTURE9_SLOTS, 4, 2],
+            ['CreateVertexBuffer', [96, 0x208, 0x12, D3DPOOL.DEFAULT, out, 0],
+                IDIRECT3DVERTEXBUFFER9_SLOTS, 6, 0],
+            ['CreateVertexBuffer', [64, 0, 0, D3DPOOL.MANAGED, out, 0],
+                IDIRECT3DVERTEXBUFFER9_SLOTS, 6, 0],
+            ['CreateIndexBuffer', [48, 8, 102, D3DPOOL.MANAGED, out, 0],
+                IDIRECT3DINDEXBUFFER9_SLOTS, 7, 0],
+        ]))
+    {
+        assert.equal(h.device(device, name, args), 0, name);
+        const object = memory.readU32(out);
+        const code = memory.readU32(memory.readU32(object) + slot(slots, 'GetType') * 4);
+        assert.ok(h.box.isGuest(object, slot(slots, 'GetType')), `${name}: its type`);
+        // mov eax, the type.
+        assert.equal(memory.readU32(code) & 0xff, 0xb8);
+        assert.equal(memory.readU32(code + 1), type, name);
+        assert.equal(h.box.host(object, 'GetType'), type, name);
+        if (levels > 0)
+        {
+            assert.ok(h.box.isGuest(object, slot(slots, 'GetLevelCount')), name);
+            assert.equal(guestCode.GetLevelCount(guest, object), levels, name);
+            assert.equal(h.box.host(object, 'GetLevelCount'), levels, name);
+            continue;
+        }
+        assert.ok(h.box.isGuest(object, slot(slots, 'GetDesc')), name);
+        clear();
+        assert.equal(guestCode.BufferGetDesc(guest, object, desc), 0, name);
+        const told = words();
+        clear();
+        assert.equal(h.box.host(object, 'GetDesc', [desc]), 0);
+        assert.deepEqual(told, words(), name);
+        assert.equal(guestCode.BufferGetDesc(guest, object, 0), HANDED, 'nowhere to write');
     }
 });
 

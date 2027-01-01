@@ -846,9 +846,6 @@
   "surfacesFor",
   "uploadWaiting"
  ],
- "modules/core/src/layers/graphics/opengl/matrix.js": [
-  "a list to set variables from"
- ],
  "modules/core/src/layers/graphics/opengl/pipeline.js": [
   "flatten"
  ],
@@ -1074,9 +1071,6 @@
   "an empty default of commandCode",
   "an empty default of commandCode",
   "an empty default of touchedFirst"
- ],
- "modules/core/src/layers/graphics/seam/routines/proof.js": [
-  "an empty default of proofCode"
  ],
  "modules/core/src/layers/graphics/seam/shader-validator.js": [
   "Instruction",

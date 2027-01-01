@@ -35,6 +35,9 @@ import {
     toHalfWidth, jisLevel,
 } from './kana.js';
 import { partsOf, signed } from '../../../system/signature.js';
+import * as inGuestWords from './inguest-words.js';
+import { COMPILED as WORDS_CODE } from './inguest-words.calls.js';
+import { wordsFor } from './thread-words.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -48,8 +51,7 @@ const MAX_WIDE = 1 << 16;
  *           handlers (`guestEntry`): in a 64-bit process the string pointer
  *           `mbsrtowcs` and `wcsrtombs` advance is a quadword.
  * @property {(code: number) => void} [errno]  Where a failure says why.
- * @property {(bytes: number) => number} [allocate]  The heap a duplicate is
- *           made on; without it `_wcsdup` stays unexported.
+ * @property {(bytes: number) => number} [allocate]  a duplicate's heap; none, no `_wcsdup`
  */
 
 /** WEOF, and what no class is answered for. */
@@ -128,12 +130,6 @@ export function createWideFunctions(host){
         }
         guest.setBytes(pointer, bytes);
     };
-
-    /**
-     * wcstok's saved position: one stream for the runtime, apart from
-     * strtok's, kept as strtok keeps its own (`strings.js`).
-     */
-    let wideTokenAt = 0;
 
     /**
      * A unit through a byte table of the C locale's, which folds ASCII alone:
@@ -303,54 +299,6 @@ export function createWideFunctions(host){
                 putUnits(string, guest.wstr(string, MAX_WIDE * 2).split('').reverse().join(''),
                     false);
                 return string;
-            },
-        },
-
-        /**
-         * strtok over units: a terminator written over the delimiter that
-         * ends each token, and null for the text carries on from there.
-         */
-        wcstok: {
-            sig: 'wchar_t *wcstok(wchar_t *text, const wchar_t *delimiters)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([string, delimiters])=>{
-                if (wholeAddress(string) !== 0)
-                {
-                    wideTokenAt = wholeAddress(string);
-                }
-                if (wideTokenAt === 0)
-                {
-                    return 0;
-                }
-                const separators = new Set(guest.wstr(delimiters, MAX_WIDE * 2));
-                const rest = guest.wstr(wideTokenAt, MAX_WIDE * 2);
-                let start = 0;
-                while (start < rest.length && separators.has(rest[start]))
-                {
-                    start++;
-                }
-                if (start === rest.length)
-                {
-                    wideTokenAt = 0;
-                    return 0;
-                }
-                let end = start;
-                while (end < rest.length && !separators.has(rest[end]))
-                {
-                    end++;
-                }
-                const token = wideTokenAt + start * 2;
-                if (end < rest.length)
-                {
-                    guest.set16(wideTokenAt + end * 2, 0);
-                    wideTokenAt += (end + 1) * 2;
-                }
-                else
-                {
-                    wideTokenAt = 0;
-                }
-                return token;
             },
         },
 
@@ -686,14 +634,14 @@ export function createWideClassificationFunctions(){
 
 /**
  * @typedef {Object} MultiByteFunctionsHost
- * @property {import('../common/guest.js').Guest} guest  What the handlers read
- *     and write, and the routines that run in the guest when they answer as
- *     handlers (`guestEntry`).
+ * @property {import('./thread-words.js').ThreadWords} [words]  where _mbstok goes on; without
+ *     them it is not exported
+ * @property {import('../common/guest.js').Guest} guest  the handlers', and the routines' that run
+ *     in the guest when they answer as handlers (`guestEntry`)
  * @property {(code: number) => void} [errno]
  * @property {(name: string) => number} [addressOf]
- *     Where the runtime's own export of that name was placed, zero before it
- *     is: `_mbctype` is rewritten there when the page changes. Absent, the
- *     table a program reads stays the one it was placed with.
+ *     Where the runtime's own export of that name lies, zero before it does: `_mbctype` is
+ *     rewritten there when the page changes, and else stays as it was placed.
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {import('./mbcs.js').MultiBytePage} [page]
  *     The code page, where the rest of the runtime reads by it too.
@@ -845,8 +793,10 @@ export function createMultiByteFunctions(narrow, host){
 
         _mbsspnp: onHost(
             'unsigned char *_mbsspnp(const unsigned char *string, const unsigned char *set)'),
-        _mbstok: onHost(
-            'unsigned char *_mbstok(unsigned char *string, const unsigned char *delimiters)'),
+        ...host.words ? { _mbstok: guestEntry(inGuestWords._mbstok, WORDS_CODE._mbstok,
+            { guest: host.guest, teb: host.words.part },
+            { ...onHost('unsigned char *_mbstok(unsigned char *string, '
+                + 'const unsigned char *delimiters)'), tables: wordsFor }) } : {},
         _mbsninc: onHost('unsigned char *_mbsninc(const unsigned char *string, size_t count)'),
         _mbsnextc: onHost('unsigned int _mbsnextc(const unsigned char *string)'),
         _mbccpy: onHost('void _mbccpy(unsigned char *dest, const unsigned char *src)'),
