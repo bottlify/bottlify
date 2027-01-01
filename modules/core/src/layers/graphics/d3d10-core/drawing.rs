@@ -44,6 +44,7 @@ mod stages;
 mod standins;
 #[path = "../gpu-core/table.rs"]
 mod table;
+mod texels;
 mod textures;
 mod translate;
 #[path = "../shader-core/wgsl.rs"]
@@ -145,22 +146,32 @@ pub extern "C" fn update_texture(number: u32, subresource: u32, bytes: usize) {
 pub extern "C" fn unmap_texture(number: u32, subresource: u32, place: u32) {
     device().unmap_texture(number, subresource, place);
 }
-/// What a map of a resource waits for: nothing, 1 bytes on their way, 2 the frame being made.
+/// Whether a map of a resource waits for bytes on their way. What the frame being made is to bring
+/// it goes now.
 #[no_mangle]
-pub extern "C" fn waits_for(number: u32) -> u32 {
-    device().waits_for(number)
+pub extern "C" fn lands(number: u32) -> bool {
+    device().lands(number)
 }
 /// A part of a subresource into another: the room has where it goes, whether there is a box of the
-/// source, and its six words.
+/// source, and its six words. Whether it was made: one of bytes still on their way to the program
+/// is asked for again once they are there.
 #[no_mangle]
-pub extern "C" fn copy(to: u32, into: u32, from: u32, of: u32) {
+pub extern "C" fn copy(to: u32, into: u32, from: u32, of: u32) -> bool {
+    if device().is_early(to, from) {
+        return false;
+    }
     let w = given(10);
     let area = (w[3] != 0).then(|| core::array::from_fn(|at| w[4 + at]));
     device().copy((from, of, area), (to, into, [w[0], w[1], w[2]]));
+    true
 }
 #[no_mangle]
-pub extern "C" fn copy_all(to: u32, from: u32) {
+pub extern "C" fn copy_all(to: u32, from: u32) -> bool {
+    if device().is_early(to, from) {
+        return false;
+    }
     device().copy_all(to, from);
+    true
 }
 /// The levels a view has below its first, each out of the one above.
 #[no_mangle]

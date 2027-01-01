@@ -32,8 +32,6 @@ const UNCLIPS = 8, FLOORS = 9;
 /** Whether there is a box, and its words. @param {Box | null} box */
 const boxWords = box=>(box ? [1, box.left, box.top, box.front, box.right, box.bottom, box.back]
     : [0]);
-/** `waits_for` of bytes the frame being made is to bring. */
-const FRAME = 2;
 /** The words ahead of a texture's bytes. */
 const WHERE = 9;
 
@@ -135,13 +133,18 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         const at = core.room(Math.ceil(bytes.length / 4)) >>> 0;
         new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes);
     };
-    /** When a frame that waits has gone. */
-    const going = async()=>{
-        while (core.waits())
+    /** Once the GPU has answered what there is to wait for. @param {() => boolean} waits */
+    const until = async waits=>{
+        while (waits())
         {
             await answered();
         }
     };
+    /** @param {number} number */
+    const landed = number=>until(()=>core.lands(number));
+    /** A call the core made, or makes once what it reads has landed: nothing is called till then.
+     * @param {number} from @param {() => boolean} call @returns {Promise<void> | undefined} */
+    const once = (from, call)=>(call() ? undefined : landed(from).then(()=>void call()));
     return {
         /**
          * An object by the program's number, of its description: words, and a text or a program
@@ -210,25 +213,21 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * @param {number} number @param {number} subresource @param {number} place */
         unmapTexture: (number, subresource, place)=>
             core.unmap_texture(number, subresource, place),
-        /** The bytes on their way into a resource the program maps are there, or nothing is: what a
-         * map waits for. @param {number} number */
-        async landed(number){
-            for (let why = core.waits_for(number); why !== 0; why = core.waits_for(number))
-            {
-                why === FRAME && !core.waits() && core.finish();
-                await answered();
-            }
-        },
+        /** The bytes on their way into a resource the program maps are there: what a map waits for.
+         * @param {number} number */
+        landed,
         /** A part of a subresource into another. @param {number} to @param {number} into
          * @param {readonly number[]} at @param {number} from @param {number} of
          * @param {Box | null} box */
         copy(to, into, at, from, of, box){
-            const room = core.room(10) >>> 2;
-            new Uint32Array(core.memory.buffer).set([...at, ...boxWords(box)], room);
-            core.copy(to, into, from, of);
+            return once(from, ()=>{
+                const room = core.room(10) >>> 2;
+                new Uint32Array(core.memory.buffer).set([...at, ...boxWords(box)], room);
+                return core.copy(to, into, from, of);
+            });
         },
         /** @param {number} to @param {number} from */
-        copyAll: (to, from)=>core.copy_all(to, from),
+        copyAll: (to, from)=>once(from, ()=>core.copy_all(to, from)),
         /** @param {number} view */
         mips: view=>core.make_levels(view),
         /** @param {number} to @param {number} into @param {number} from @param {number} of
@@ -259,8 +258,8 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          *
          * @returns {Promise<void> | undefined}
          */
-        finish: ()=>(core.finish() ? going() : undefined),
+        finish: ()=>(core.finish() ? until(core.waits) : undefined),
         /** The same, and `show` is given the texture a back buffer is seen as. @param {number} number */
-        present: number=>(core.present(number) ? going() : undefined),
+        present: number=>(core.present(number) ? until(core.waits) : undefined),
     };
 }

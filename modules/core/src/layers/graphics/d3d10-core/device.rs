@@ -89,7 +89,7 @@ pub struct Device {
     stencil: u32,
     viewports: Vec<Viewport>,
     scissors: Vec<[i32; 4]>,
-    can: Can,
+    pub can: Can,
     pub pipelines: Pipelines,
     pub groups: Groups,
     pub frame: Frame,
@@ -179,7 +179,8 @@ impl Device {
         if kind == objects::TEXTURE {
             // Apart from the numbers the core's own textures have.
             let serial = (self.serials + 1) | 1 << 31;
-            return Some(Object::Image(textures::image(request, serial, &self.can, numbers)));
+            return Some(Object::Image(textures::image(request, serial, &self.can, numbers,
+                &mut self.said)));
         }
         let number = request.word();
         let Object::Image(image) = &self.objects.get(number as usize)?.object else {

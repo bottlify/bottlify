@@ -9,8 +9,9 @@
 use crate::frame::Numbers;
 use crate::making::Can;
 use crate::objects::{Range, Target, View};
-use crate::said::cannot;
+use crate::said::{cannot, Said};
 use crate::staged::Staged;
+use crate::texels::Made;
 use crate::table::{self, *};
 use crate::wire::Request;
 use alloc::format;
@@ -35,9 +36,11 @@ pub struct Kept {
     pub format: Format,
     /// The one other format a view of it may be: a typeless one's twin in sRGB.
     pub twin: Format,
-    /// The bytes of a texel, or of a block of `edge` a side.
+    /// The bytes of a texel, or of a block of `edge` a side: the program's, and as they are `held`.
     pub bytes: u32,
+    pub held: u32,
     pub edge: u32,
+    pub made: Made,
 }
 impl Kept {
     fn name(&self) -> &'static str {
@@ -74,7 +77,8 @@ impl Shape {
     }
     /// A buffer's bytes: texels of one.
     fn bytes(size: u32) -> Self {
-        Self { kept: Kept { format: Format::None, twin: Format::None, bytes: 1, edge: 1 },
+        Self { kept: Kept { format: Format::None, twin: Format::None, bytes: 1, held: 1,
+            edge: 1, made: Made::AsTheyAre },
             size: [size, 1, 1], volume: false, levels: 1, samples: 1 }
     }
 }
@@ -105,7 +109,7 @@ fn typed(format: u32, depth: bool) -> u32 {
         (39, true) => 40,
         (44, true) => 45,
         (53, true) => 55,
-        (1 | 9 | 15 | 23 | 27 | 33 | 48 | 53 | 60 | 70 | 73 | 76 | 79 | 82 | 94 | 97, _) => {
+        (1 | 5 | 9 | 15 | 23 | 27 | 33 | 48 | 53 | 60 | 70 | 73 | 76 | 79 | 82 | 94 | 97, _) => {
             format + 1
         }
         (39, _) => 41,
@@ -211,22 +215,54 @@ fn drawn_into(format: Format, can: &Can) -> bool {
     }
 }
 
-/// What a texture is kept in, or none where its bytes would have to be made into others.
-fn kept(format: u32, bind: u32, can: &Can) -> Option<Kept> {
-    let own = typed(format, bind & BIND_DEPTH != 0);
+/// What keeps a format a GPU has not, or not so that it is filtered: the format, the bytes of the
+/// program's texel and of its own, and how the one is made of the other.
+fn wider(format: u32, can: &Can) -> Option<(Format, u32, u32, Made)> {
+    const ONE: u32 = 0x3f80_0000;
+    let sixteen = |channels: u32, signed| {
+        let format = match channels {
+            1 => Format::R32Float,
+            2 => Format::Rg32Float,
+            _ => Format::Rgba32Float,
+        };
+        // One sampled unfiltered alone is no use to a filtering sampler.
+        (!can.tier1 || can.filters_floats).then_some((format, channels * 2, channels * 4,
+            Made::Sixteen { signed }))
+    };
+    match format {
+        6 => Some((Format::Rgba32Float, 12, 16, Made::Three { one: ONE })),
+        7 => Some((Format::Rgba32Uint, 12, 16, Made::Three { one: 1 })),
+        8 => Some((Format::Rgba32Sint, 12, 16, Made::Three { one: 1 })),
+        11 => sixteen(4, false),
+        13 => sixteen(4, true),
+        35 => sixteen(2, false),
+        37 => sixteen(2, true),
+        56 => sixteen(1, false),
+        58 => sixteen(1, true),
+        65 => Some((Format::Rgba8Unorm, 1, 4, Made::Alpha)),
+        88 => Some((Format::Bgra8Unorm, 4, 4, Made::Opaque)),
+        93 => Some((Format::Bgra8UnormSrgb, 4, 4, Made::Opaque)),
+        _ => None,
+    }
+}
+
+/// What a texture is kept in, or none where its blocks would have to be made into texels.
+fn kept(asked: u32, bind: u32, can: &Can) -> Option<Kept> {
+    let own = typed(asked, bind & BIND_DEPTH != 0);
+    let twin = |format| if own == asked { Format::None } else { twin(format) };
+    if let Some((format, bytes, held, made)) = wider(own, can) {
+        return Some(Kept { format, twin: twin(format), bytes, held, edge: 1, made });
+    }
     let (mut on_gpu, bytes) = of_gpu(own)?;
     if on_gpu == Format::Depth32Stencil8 && !can.depth32_stencil {
         on_gpu = Format::Depth24Stencil8;
     }
     let compressed = Format::NAMES[on_gpu as usize].starts_with("bc");
-    if (compressed && !can.compressed)
-        // One sampled unfiltered alone is no use to a filtering sampler.
-        || (of_tier1(on_gpu) && (!can.tier1 || can.filters_floats))
-    {
+    if compressed && !can.compressed {
         return None;
     }
-    Some(Kept { format: on_gpu, twin: if own == format { Format::None } else { twin(on_gpu) },
-        bytes, edge: if compressed { BLOCK } else { 1 } })
+    Some(Kept { format: on_gpu, twin: twin(on_gpu), bytes, held: bytes,
+        edge: if compressed { BLOCK } else { 1 }, made: Made::AsTheyAre })
 }
 
 /// What a description says of a texture: its dimension, sides, depth, levels, layers and format.
@@ -256,7 +292,9 @@ pub fn staged(request: &mut Request, can: &Can) -> Staged {
 }
 
 /// A texture of its description, which goes on with its samples and what it is bound as.
-pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Numbers) -> Image {
+pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Numbers,
+    said: &mut Said) -> Image
+{
     let mut bind = 0;
     let shape = shape(request, |request| {
         let samples = request.word();
@@ -264,6 +302,13 @@ pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Number
         (samples, bind)
     }, can);
     let Shape { kept, size, volume, levels, samples } = shape;
+    let bound = bind & BIND_TARGET != 0;
+    if let (true, Made::Sixteen { signed }) = (bound, kept.made) {
+        said.diverge(&format!("a {}16{}norm target is kept in {}, which this GPU filters: what is drawn \
+            into it is not held to its range nor rounded to sixteen bits until it is read back",
+            ["r", "rg", "rgba"][kept.held as usize / 8], if signed { "s" } else { "u" },
+            kept.name()));
+    }
     let drawn = bind & (BIND_TARGET | BIND_DEPTH) != 0 || samples > 1;
     let drawn = drawn && drawn_into(kept.format, can);
     let gpu = numbers.make(Kind::Texture, &Words::texture(&Texture {
@@ -293,7 +338,7 @@ pub fn stand_in(of: &Image, format: Format, numbers: &mut Numbers) -> Image {
 }
 
 /// What a view's format is of a texture, or the half of a depth it reads.
-pub fn seen(image: &Image, format: u32) -> (Format, Aspect) {
+pub fn seen(image: &Image, format: u32, can: &Can) -> (Format, Aspect) {
     let Kept { format: own, twin, .. } = image.kept;
     if image.kept.depth() {
         return match format {
@@ -302,8 +347,8 @@ pub fn seen(image: &Image, format: u32) -> (Format, Aspect) {
             _ => (own, Aspect::All),
         };
     }
-    match of_gpu(typed(format, false)) {
-        Some((format, _)) if format == own || format == twin => (format, Aspect::All),
+    match kept(format, 0, can) {
+        Some(Kept { format, .. }) if format == own || format == twin => (format, Aspect::All),
         _ => cannot("a view of a typeless texture as another format than it is kept in"),
     }
 }
@@ -345,7 +390,7 @@ pub fn view(number: u32, image: &Image, request: &mut Request, can: &Can, number
     -> View
 {
     let [format, dimension, level, levels, layer, layers] = request.some();
-    let (format, aspect) = seen(image, format);
+    let (format, aspect) = seen(image, format, can);
     // D3D10_SRV_DIMENSION. What has one dimension is kept as a row of two.
     let (shape, layers) = match dimension {
         3 | 5 | 7 => (ViewDimension::TwoArray, layers),
@@ -373,7 +418,7 @@ pub fn target(number: u32, image: &Image, request: &mut Request, can: &Can, numb
     -> Result<(Target, Vec<Number>), &'static str>
 {
     let [asked, level, layer, layers, flags] = request.some();
-    let (format, _) = seen(image, asked);
+    let (format, _) = seen(image, asked, can);
     if !drawn_into(format, can) {
         return Err(Format::NAMES[format as usize]);
     }

@@ -48,6 +48,8 @@ const KEPT_FORMATS = /** @type {Record<string, number>} */ ({
     r32float: 4,
     rg32float: 8,
     rgba32float: 16,
+    rgba32uint: 16,
+    rgba32sint: 16,
     r8unorm: 1, rgba16uint: 8,
 });
 
@@ -720,9 +722,12 @@ export function createFakeDevice(options = {}){
                     : floats
                         ? new Uint8Array(Float32Array.from([value.r, value.g, value.b, value.a]
                             .slice(0, floats)).buffer)
-                        : texture.format.startsWith('bgra8unorm')
-                            ? [byte(value.b), byte(value.g), byte(value.r), byte(value.a)]
-                            : [byte(value.r), byte(value.g), byte(value.b), byte(value.a)];
+                        : /^rgba32[us]int$/.test(texture.format)
+                            ? new Uint8Array(Int32Array.of(value.r, value.g, value.b, value.a)
+                                .buffer)
+                            : texture.format.startsWith('bgra8unorm')
+                                ? [byte(value.b), byte(value.g), byte(value.r), byte(value.a)]
+                                : [byte(value.r), byte(value.g), byte(value.b), byte(value.a)];
                 const view = attachment.view;
                 deferred.push(()=>fillWith(levelBytes(texture,
                     view.viewDescriptor?.baseMipLevel ?? 0,

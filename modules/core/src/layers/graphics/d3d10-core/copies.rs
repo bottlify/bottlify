@@ -11,8 +11,9 @@ use crate::device::{Device, Held};
 use crate::objects::Object;
 use crate::returns::What;
 use crate::said::cannot;
-use crate::staged::{From, Landing, Lines, Staged};
+use crate::staged::{From, Landing, Staged};
 use crate::table::*;
+use crate::texels::Made;
 use crate::textures::{self, Kept, Part};
 use alloc::format;
 use alloc::vec::Vec;
@@ -144,8 +145,9 @@ impl Device {
         if image.kept.depth() {
             cannot("bytes written into a depth texture");
         }
-        let (block, edge) = (image.kept.bytes, image.kept.edge);
+        let Kept { bytes: block, held, edge, made, .. } = image.kept;
         let row = part.size[0] / edge * block;
+        let own = part.size[0] / edge * held;
         let lines = part.size[1] / edge;
         let frame = &mut self.frame;
         if frame.clears(image.serial) {
@@ -162,13 +164,13 @@ impl Device {
                 return;
             }
             // Rows closer than they are long, or apart by no whole block, a queue takes only
-            // gathered.
-            let (from, pitch) = if pitch < row || pitch % block != 0 {
+            // gathered, and so are those kept as something else.
+            let (from, pitch) = if pitch < row || pitch % block != 0 || made != Made::AsTheyAre {
                 packed.clear();
                 for line in 0..lines {
-                    packed.extend_from_slice(&from[(line * pitch) as usize..][..row as usize]);
+                    made.keep(&from[(line * pitch) as usize..][..row as usize], &mut packed);
                 }
-                (&packed[..], row)
+                (&packed[..], own)
             } else {
                 (from, pitch)
             };
@@ -177,9 +179,9 @@ impl Device {
             let size = [part.size[0], part.size[1], 1];
             let rows = Rows { offset: 0, bytes: pitch, rows: lines };
             if image.touched == frame.number {
-                frame.write_texels_after(&to, size, (block, edge), &rows, from);
+                frame.write_texels_after(&to, size, (held, edge), &rows, from);
             } else {
-                let end = pitch as usize * (lines as usize - 1) + row as usize;
+                let end = pitch as usize * (lines as usize - 1) + own as usize;
                 write_texels(&to, &rows, size, &from[..end]);
             }
         }
@@ -206,6 +208,12 @@ impl Device {
         }
     }
 
+    /// Whether a copy reads bytes that are still on their way to the program, which the GPU is not
+    /// given before they are there: then nothing is done, and the host asks again once they are.
+    pub fn is_early(&self, to: u32, from: u32) -> bool {
+        self.waiting(from).is_some()
+            && !matches!(self.objects[to as usize].object, Object::Staged(_))
+    }
     /// A part of a subresource into another, in its turn among the draws.
     pub fn copy(&mut self, from: (u32, u32, Option<[u32; 6]>), to: (u32, u32, [u32; 3])) {
         let (source, image) = match (&self.objects[from.0 as usize].object,
@@ -237,7 +245,7 @@ impl Device {
                     (image, to.1, to.2))
                 {
                     let lines = source.lines(&copied.from);
-                    let bytes = there(source, &lines);
+                    let bytes = lines.read();
                     self.put_texels(to.0, &copied.to, [lines.row, lines.row * lines.rows], &bytes);
                 }
                 return;
@@ -257,11 +265,14 @@ impl Device {
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
         }
+        if kept.made != image.kept.made {
+            cannot("a copy between textures whose texels are kept in other ways");
+        }
         if copied.alike {
             self.frame.copy_image(&source_place, &place, copied.from.size);
         } else {
             self.frame.copy_bytes(&source_place, &place,
-                (width / kept.edge * kept.bytes, height / kept.edge),
+                (width / kept.edge * kept.held, height / kept.edge),
                 [copied.from.size, copied.to.size]);
         }
         self.touch(from.0);
@@ -293,7 +304,7 @@ impl Device {
                 return;
             }
             (Object::Staged(source), _) => {
-                let held = there(source, &source.lines(&at(left)));
+                let held = source.lines(&at(left)).read();
                 self.put(to, offset, &held, false);
                 return;
             }
@@ -301,7 +312,7 @@ impl Device {
                 // A copy is of whole words, and there are some past the buffer's end.
                 let skip = left % 4;
                 let gpu = source.gpu;
-                let from_bytes = From::Bytes { skip, pitch: bytes };
+                let from_bytes = From::Bytes { skip, pitch: bytes, made: Made::AsTheyAre };
                 let words = (skip + bytes).next_multiple_of(4);
                 let buffer = self.landing(to, &at(offset), words, from_bytes);
                 self.frame.copy_part((gpu, left - skip), (buffer, 0), words);
@@ -368,7 +379,7 @@ impl Device {
     pub fn resolve(&mut self, from: (u32, u32), to: (u32, u32), format: u32) {
         let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
             &self.objects[to.0 as usize].object) else { return };
-        let format = textures::seen(source, format).0;
+        let format = textures::seen(source, format, &self.can).0;
         if format == Format::None || textures::whole(format) || !image.drawn {
             self.said.lose(&format!("a resolve as {} is not made", Format::NAMES[format as usize]));
             return;
@@ -407,7 +418,7 @@ impl Device {
             to.store(&bytes);
             return;
         }
-        let landing = self.turn(number, part, From::Bytes { skip: 0, pitch: to.row });
+        let landing = self.turn(number, part, From::Bytes { skip: 0, pitch: to.row, made: Made::AsTheyAre });
         self.returns.behind(bytes, What::Landing(landing));
     }
     fn stage_staged(&mut self, from: (u32, &Part), to: (u32, &Part)) {
@@ -424,28 +435,34 @@ impl Device {
     /// A part of a texture into the program's memory, once the frame is drawn.
     fn bring(&mut self, from: (u32, &Part), to: (u32, &Part)) {
         let Object::Image(image) = &self.objects[from.0 as usize].object else { return };
-        let Kept { bytes, edge, .. } = image.kept;
+        let Kept { held, edge, made, .. } = image.kept;
         if image.kept.depth() {
             cannot("a depth texture read by the program");
         }
         let Part { level, corner: [x, y, z], size } = *from.1;
         let place = Place { texture: image.gpu, level, x, y, z, aspect: Aspect::All };
         self.frame.settle(image.serial, &mut self.said);
-        let pitch = (size[0] / edge * bytes).next_multiple_of(256);
+        let pitch = (size[0] / edge * held).next_multiple_of(256);
         let rows = Rows { offset: 0, bytes: pitch, rows: size[1] / edge };
         let buffer = self.landing(to.0, to.1, pitch * rows.rows * size[2],
-            From::Bytes { skip: 0, pitch });
+            From::Bytes { skip: 0, pitch, made });
         self.frame.read_image(&place, buffer, &rows, size);
         self.touch(from.0);
     }
-    /// What a map of a resource waits for: nothing, bytes on their way, or the frame being made.
-    pub fn waits_for(&self, number: u32) -> u32 {
+    fn waiting(&self, number: u32) -> Option<&Staged> {
         match &self.objects[number as usize].object {
-            Object::Staged(staged) if staged.waits > 0 => {
-                1 + (staged.frame == self.frame.number) as u32
-            }
-            _ => 0,
+            Object::Staged(staged) if staged.waits > 0 => Some(staged),
+            _ => None,
         }
+    }
+    /// Whether bytes are on their way into a resource the program maps. Those the frame being made
+    /// is to bring are not before it goes.
+    pub fn lands(&mut self, number: u32) -> bool {
+        let of_frame = self.waiting(number).is_some_and(|one| one.frame == self.frame.number);
+        if of_frame && !self.waits() {
+            self.finish(NONE);
+        }
+        self.waiting(number).is_some()
     }
 }
 
@@ -455,11 +472,4 @@ fn size_of(object: &Object) -> Option<u32> {
         Object::Staged(staged) => Some(staged.shape.size[0]),
         _ => None,
     }
-}
-/// The program's bytes as they are now.
-fn there(staged: &Staged, lines: &Lines) -> Vec<u8> {
-    if staged.waits > 0 {
-        cannot("a copy to the GPU of what is on its way back from it");
-    }
-    lines.read()
 }

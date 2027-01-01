@@ -16,7 +16,7 @@ import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { DXGI_FORMAT } from '../d3d10/constants.js';
 import { textureStorage } from '../d3d10/gpuformats.js';
 import { OBJECT } from './drawing.mjs';
-import { clearsAsSeen } from './drawn.fixture.js';
+import { clearsAsSeen, shownOf } from './drawn.fixture.js';
 import {
     add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer, dclInput,
     dclOutput, dclOutputSiv, dclResource, ld, lu, mov, o, passThroughVertexShader, ret,
@@ -275,7 +275,8 @@ test('every format is kept in what the JavaScript keeps it in, or is refused by 
     const ALL = ['texture-compression-bc', 'depth32float-stencil8', 'texture-formats-tier1'];
     const numbers = [...new Set(Object.values(DXGI_FORMAT))].filter(one=>one > 0 && one < 100);
     let made = 0;
-    for (const features of [ALL, []])
+    const FILTERS = 'float32-filterable';
+    for (const features of [ALL, [...ALL, FILTERS], []])
     {
         const has = (/** @type {string} */ name)=>features.includes(name);
         for (const bind of [8, 0x48])
@@ -284,10 +285,12 @@ test('every format is kept in what the JavaScript keeps it in, or is refused by 
             for (const format of numbers)
             {
                 const kept = textureStorage(format, bind, { compressed: has(ALL[0]),
-                    depth32Stencil: has(ALL[1]), formatsTier1: has(ALL[2]) });
+                    depth32Stencil: has(ALL[1]), formatsTier1: has(ALL[2]),
+                    sixteenBitStandIn: has(FILTERS) });
                 const make = ()=>side.drawing.make(OBJECT.TEXTURE, 1, 3, 4, 4, 1, 1, 1, format, 1,
                     bind);
-                if (!kept || kept.conversion)
+                // Blocks a GPU has none of are to be made into texels.
+                if (!kept || kept.conversion?.startsWith('bc'))
                 {
                     assert.throws(make, new RegExp(`a texture of format ${format},`));
                     continue;
@@ -300,7 +303,7 @@ test('every format is kept in what the JavaScript keeps it in, or is refused by 
             }
         }
     }
-    assert.ok(made > 150, `${made} made`);
+    assert.ok(made > 180, `${made} made`);
 });
 
 test('a volume is written a slice at a time, and read whole', async()=>{
@@ -629,6 +632,111 @@ test('a back buffer presented each frame makes nothing new, and lets go of what 
         await side.frame();
         assert.equal(side.gpu.count('destroyTexture'), 2, 'the back buffer, and what stood for it');
     });
+
+test('what is on its way back goes out again as it came', async()=>{
+    const { sides, placed } = pair();
+    sides.forEach(scene);
+    const RGBA = described(DXGI_FORMAT.R8G8B8A8_UNORM, 8 | 32);
+    const place = placed(OTHER, RGBA);
+    placed(SLICES, { ByteWidth: 96, BindFlags: 0 });
+    const seen = [];
+    for (const side of sides)
+    {
+        side.texture(DEPTH_IMAGE, 'from', RGBA, [{ bytes: counted(256), pitch: 32 }]);
+        side.texture(MAPPED, 'to', RGBA);
+        side.view(VIEW, { of: MAPPED, desc: null, whole: RGBA });
+        side.shader(PIXEL, texelPixelShader(), true);
+        play(side, record('PSSetShader', PIXEL), record('PSSetShaderResources', 0, 1, VIEW),
+            TRIANGLE);
+        // The first texels there are the program's own, and the rest the GPU's.
+        await side.copyAll(OTHER, DEPTH_IMAGE);
+        await side.copy(MAPPED, 0, [0, 0, 0], OTHER, 0, boxOf(2, 2, 8, 8));
+        play(side, TRIANGLE);
+        await side.copyAll(SLICES, STREAM);
+        side.update(STREAM, 0, vertices(0.125));
+        await side.copyAll(STREAM, SLICES);
+        play(side, TRIANGLE);
+        seen.push(await side.frame());
+        assert.deepEqual(side.gpu.errors, []);
+    }
+    void place;
+    assert.deepEqual(seen[1], seen[0]);
+    assert.equal(seen[1].filter((/** @type {any} */ one)=>one.draw).length, 3);
+    assert.deepEqual(seen[1].at(-1).streams, seen[1].at(-2).streams, 'what it was before');
+});
+
+test('a format a GPU has in something wider is kept in that, and comes back as it was', async()=>{
+    const F = DXGI_FORMAT;
+    /** @type {[number, number][]} */
+    const formats = [[F.A8_UNORM, 1], [F.B8G8R8X8_UNORM, 4], [F.B8G8R8X8_UNORM_SRGB, 4],
+        [F.R16_UNORM, 2], [F.R16_SNORM, 2], [F.R16G16_UNORM, 4], [F.R16G16_SNORM, 4],
+        [F.R16G16B16A16_UNORM, 8], [F.R16G16B16A16_SNORM, 8], [F.R32G32B32_FLOAT, 12],
+        [F.R32G32B32_UINT, 12], [F.R32G32B32_SINT, 12]];
+    for (const [format, bytes] of formats)
+    {
+        const { sides, placed } = pair();
+        const whole = { ...described(format, 8), MipLevels: 2 };
+        const place = placed(OTHER, whole);
+        // Every code of sixteen bits there is a place for: the ends and the middle among them.
+        const first = Uint8Array.from({ length: 64 * bytes }, (_, at)=>[0, 0, 255, 255, 0, 128, 1,
+            128, 255, 127][at % 10] ^ (at > 20 ? at * 31 & 255 : 0));
+        for (const side of sides)
+        {
+            // What was never written holds nothing that is said.
+            const images = [{ bytes: first, pitch: 8 * bytes },
+                { bytes: counted(16 * bytes), pitch: 4 * bytes }];
+            side.texture(IMAGE, 'from', whole, images);
+            side.texture(DEPTH_IMAGE, 'to', whole, images);
+            side.updateTexture(IMAGE, 0, boxOf(1, 2, 4, 4), { bytes: counted(2 * 40, 9),
+                pitch: 40 });
+            await side.copy(DEPTH_IMAGE, 0, [2, 1, 0], IMAGE, 0, boxOf(0, 2, 5, 6));
+            await side.copyAll(OTHER, IMAGE);
+            await side.written(OTHER, 1, place + 64 * bytes, bytes, counted(bytes * 2, 99));
+            await side.copy(DEPTH_IMAGE, 1, [0, 1, 0], OTHER, 1, boxOf(0, 0, 3, 1));
+            await side.frame();
+            assert.deepEqual(side.gpu.errors, []);
+        }
+        const [asked, own] = sides.map(({ gpu })=>gpu.of('createTexture')
+            .map((/** @type {any} */ call)=>shownOf(call.texture)));
+        assert.deepEqual(own, asked, `format ${format}`);
+        assert.ok(own.every((/** @type {string} */ one)=>/ 0:0=\w+ 1:0=/.test(one)), own.join());
+        // But for what says nothing (A382): the fourth byte of B8G8R8X8, and the other code of -1.
+        const signed = new Set([F.R16_SNORM, F.R16G16_SNORM, F.R16G16B16A16_SNORM]).has(
+            /** @type {any} */ (format));
+        const used = (/** @type {Uint8Array} */ all)=>(signed
+            ? [...new Int16Array(all.slice().buffer)].map(code=>Math.max(code, -32767))
+            : [...all].filter((_, at)=>format < F.B8G8R8X8_UNORM || at % 4 !== 3));
+        for (const [at, from, length] of [[0, place, 64 * bytes], [1, place + 64 * bytes,
+            16 * bytes]])
+        {
+            const [theirs, ours] = [await sides[0].found(OTHER, at, from, length),
+                await sides[1].found(OTHER, at, from, length)];
+            assert.deepEqual(used(ours), used(theirs), `format ${format}, level ${at}`);
+        }
+    }
+});
+
+test('what is drawn into one of sixteen bits comes back in its range, and that is said', async()=>{
+    const { sides, placed, found } = pair();
+    for (const [at, format] of [DXGI_FORMAT.R16_UNORM, DXGI_FORMAT.R16G16B16A16_SNORM,
+        DXGI_FORMAT.A8_UNORM].entries())
+    {
+        const whole = described(format, 32);
+        const [image, staged] = [30 + at, 40 + at];
+        const place = placed(staged, whole);
+        for (const side of sides)
+        {
+            side.texture(image, `target ${at}`, whole);
+            side.target(50 + at, { of: image, depth: false, desc: null, whole });
+            play(side, record('ClearRenderTargetView', 50 + at, bits(0.3), bits(-2), bits(7),
+                bits(0.7)));
+            await side.copyAll(staged, image);
+        }
+        await found(staged, 0, place, [2, 8, 1][at] * 64);
+    }
+    assert.deepEqual(sides[1].said, sides[0].said);
+    assert.equal(sides[1].said.length, 2);
+});
 
 test('nothing lands in memory the program was given back', async()=>{
     const side = inRust(PLAIN);
