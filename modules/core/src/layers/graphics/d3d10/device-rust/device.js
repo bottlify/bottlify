@@ -78,7 +78,22 @@ import { DEVICE10_32, DEVICE10_64 } from './device.bytes.js';
  *         ...out: Span) => number,
  *     capability: (w: number, f: number, format: number, samples: number, asked: number,
  *         ...out: Span) => number }} Capabilities */
-/** @typedef {Device & Objects & Queries & Pipeline & Records & Validation & Capabilities} Kernel */
+/** @typedef {{
+ *     apply_block: (w: number, id: number, ...out: Span) => number,
+ *     checked_command: Pipeline['command'],
+ *     swap_context: (w: number, ctx: number, next: number, want: number) => number,
+ *     create_so_shader: (w: number, passes: number, serial: number, ...ranges: Pair) => number,
+ *     linked_request: (w: number, batch: number, index: number, ...ranges: Pair) => number,
+ *     resource_call: (w: number, batch: number, index: number, step: number,
+ *         ...out: Span) => number
+ * }} Playback */
+/** @typedef {{
+ *     effect_bytes: (w: number, ...input: Span) => number,
+ *     apply_effect: (w: number, ctx: number, ...ranges: Pair) => number,
+ *     effect_refs: (w: number, ...input: Span) => number
+ * }} Effects */
+/** @typedef {Device & Objects & Queries & Pipeline & Records & Validation & Capabilities
+ *     & Playback & Effects} Kernel */
 
 /** @type {Setup} */
 const DEFAULTS = Object.freeze({});
