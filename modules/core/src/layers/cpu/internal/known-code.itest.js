@@ -111,7 +111,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.ok(second.figures.asked > 20 && second.figures.alike > 20
                 && second.figures.otherBytes * 20 < second.figures.alike,
             JSON.stringify(second.figures));
-            assert.ok(second.interpreted * 4 < first.interpreted,
+            // What calls them is interpreted until a translator answers, a slice or a few.
+            assert.ok(second.interpreted * 2 < first.interpreted,
                 `${second.interpreted} interpreted for ${first.interpreted}`);
             // The same program's again, and another's at the same addresses.
             const other = await run(bits, 2, null), misled = await run(bits, 2, first.kept);

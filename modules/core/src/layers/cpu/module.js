@@ -446,8 +446,9 @@ export function executorRow(instance, remote, whole = false){
             : Math.round(performance.now() - answered),
         waiting: unanswered === null && (asked !== undefined || answered === undefined),
         unanswered: unanswered ?? (asked === undefined ? null : out),
+        brief: remote.brief?.() ?? null,
     } : { index: remote.index, instructions, said, waiting: unanswered === null,
-        answer: unanswered ?? out };
+        brief: remote.brief?.() ?? null, answer: unanswered ?? out };
 }
 
 /**

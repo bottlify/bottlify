@@ -89,9 +89,14 @@ export const HOST_ROUNDS = Object.freeze(['', 'asked to stop', 'stepped', 'stack
 export const Rounds = Object.freeze({ MAP: 0, LEFT: 1, RAN: 2, INTERPRETED: 3, UNITS: 4, JUMPED: 5,
     LOOKED: 6, STACKS: 7, TOLD: 8, UNTIL: 9, HOSTED: 10, ENTRY: 11, ANSWER: 12, WENT_ON: 13,
     WORK: 14, MARK: 15, AT: 16, LAST: 17, STRETCHES: 18, NOTED: 19, DUE: 20, TARGETS: 21,
-    MET: 23, MISSES: 25, BARE: 26, SPENT: 27, PUT_OFF: 28, WORDS: 29 });
+    MET: 23, MISSES: 25, BARE: 26, SPENT: 27, PUT_OFF: 28, WENT: 29, WORDS: 30 });
+/** What a loop of Rust's own that runs slices and the host tell each other of them (`Slices` of
+ * `run_slice.rs`). */
+export const Slices = Object.freeze({ HOSTS: 0, BEGUN: 1, PENDING: 2, PAGES: 3, COOL: 4, RAN: 5,
+    INTERPRETED: 6, STRETCHES: 7, WATCHED: 8, WATCHES: 4, WORDS: 16 });
 /** Where an instruction asked about lies, and what it is (`instructionBy`). */
-const INSTRUCTION_AT = TURN_AT + 48 + 128;
+const SLICES_AT = TURN_AT + 48 + 128;
+const INSTRUCTION_AT = SLICES_AT + 64;
 /** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
  * eleven a place, 4,096 places). */
 const HOT_STARTS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
@@ -419,15 +424,19 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             }
             configureTurn?.(area + TURN_AT, layout.origin);
             range === undefined || configureRange?.(range);
-            const { rounds, configureRounds } = hot;
+            const { rounds, configureRounds, configureSlices } = hot;
             const words = area + TURN_AT + 48;
             const stale = layout.staleSpan === undefined ? layout.tables + Tables.STALE_END
                 : layout.staleSpan + 8;
             configureRounds?.(words, Math.max(layout.flagRecord ?? 0, 0), stale,
                 layout.staleSpan === undefined ? stale : stale + 4, interrupt,
                 layout.stackLo ?? 0, layout.stackHi ?? 0, runsFrom);
+            const slices = new Int32Array(buffer, area + SLICES_AT, Slices.WORDS);
+            slices.fill(0);
+            slices[Slices.HOSTS] = 1;
+            configureSlices?.(area + SLICES_AT, layout.regs, stateBlockSize(layout));
             return { enter: turn, at: area + TURN_AT, rounds,
-                words: new Int32Array(buffer, words, Rounds.WORDS) };
+                words: new Int32Array(buffer, words, Rounds.WORDS), slices };
         },
         instructionsRead: ()=>view.getUint32(index + 8, true),
         hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
@@ -456,6 +465,11 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
         },
         starts,
         startIndex: ()=>view.getUint32(index, true),
+        /** Where it counts what it runs (`met_code.rs`): the five places, or five 0 for nowhere. */
+        configureMet(/** @type {number[]} */ ...pages){
+            hot ?? instantiate();
+            hot.configureMet?.(...pages.map(place));
+        },
         setStartIndex(value){
             view.setUint32(index, value >>> 0, true);
         },

@@ -278,6 +278,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     let closing = false;
     /** Its close, once asked. @type {Promise<void> | null} */
     let closed = null;
+    /** What it last said of itself unasked (`tellInterpreted`).
+     * @type {{ at: number, text: string } | null} */
+    let brief = null;
     /** Its account as it stopped (`diagnostics`). @type {Record<string, any> | null} */
     let lastReport = null;
     worker.onMessage(data=>{
@@ -560,6 +563,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             },
             known: (/** @type {Uint8Array} */ body)=>{
                 account.keepKnown?.(body);
+            },
+            brief: (/** @type {string} */ text)=>{
+                // cold: a run under observation has it, every few seconds
+                brief = { at: performance.now(), text };
             },
             refused: (/** @type {any} */ refusal)=>{
                 account.refused(refusal);
@@ -897,6 +904,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             one.word = word;
             return one.all;
         },
+        /** What it said of itself at work, unasked: null where it is not to (`interpretedBy`). */
+        // cold: for a report
+        brief: ()=>(brief === null ? null : Object.assign(JSON.parse(brief.text),
+            { agoMs: Math.round(performance.now() - brief.at) })),
         /**
          * Its translator's diagnostics, asked on its link.
          *
