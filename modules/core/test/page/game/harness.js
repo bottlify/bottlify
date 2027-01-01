@@ -2746,7 +2746,10 @@ export function createHarness(canvas, how = {}){
         });
 
         stopPresses();
-        await app.dispose();
+        // The report is whole by now: a teardown that fails is said in it, and does not take it.
+        await app.dispose().catch((/** @type {any} */ e)=>{
+            result.teardown = String(e?.message ?? e);
+        });
         // As the player's page does: what the GPU had of the run goes with it.
         const left = drawing && await leaveRun(drawing.memory, drawing.worker);
         left?.terminate();
