@@ -283,12 +283,7 @@ impl Values {
                 self.delta[1] -= 1;
                 return;
             }
-            RCL | RCR => {}
-            // What the planner has no word for may have done anything.
-            _ if matches!(one.op, LEA | SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B
-                | BTS | BTR | BTC | CALL | RET | PUSH | PUSHF | POPF | PUSHAD | POPAD | LAHF)
-                || one.op >= MINE || RARE.contains(&one.op) || STRINGS.contains(&one.op)
-                || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && !simd::is_followed(one) => {
+            _ if !writes_first_alone(one) => {
                 (0..self.regs as i8).for_each(|r| self.bump(r));
                 return;
             }
@@ -298,6 +293,17 @@ impl Values {
             self.bump(dst.reg);
         }
     }
+}
+
+/// Whether an instruction is known to write no register but its first operand. One not named
+/// here may have done anything: a new one costs a test a turn, where the other way about it
+/// would leave a loop's accesses untested.
+fn writes_first_alone(one: &Ins) -> bool {
+    matches!(one.op, ADD | OR | ADC | SBB | AND | SUB | XOR | CMP | TEST | MOV | MOVZX | MOVSX
+        | MOVSXD | INC | DEC | NOT | NEG | SHL | SHR | SAR | IMUL | NOP | JMP | JCC | SETCC
+        | CMOVCC | ROL | ROR | RCL | RCR | SHLD | SHRD | BSF | BSR | BT | BSWAP)
+        || X87.contains(&one.op)
+        || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && simd::is_followed(one)
 }
 
 /// The registers a block leaves otherwise than it found them.

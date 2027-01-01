@@ -377,6 +377,10 @@ const EMITTED = {
     321: 'ee1090b0b400769c',
     322: '5ca1d1f88fe25acd',
     323: 'a7d5fef843d1953e',
+    // `cmpxchg16b` writes registers it does not name, which the Rust did not say: none of these has
+    // one. It was made beside 321 to 323, without them.
+    324: '3b59afe641104cbb',
+    325: 'a7d5fef843d1953e',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

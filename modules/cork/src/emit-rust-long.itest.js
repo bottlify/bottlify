@@ -13,7 +13,7 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { HOSTS, JOB_KINDS, OPTION_SETS, USUAL, layoutsOf } from '../../../tools/lib/two-emitters.mjs';
-import { MODE_64 } from './decode/decoder.js';
+import { MODE_64, decode } from './decode/decoder.js';
 import { emitFirstBy } from './emit/region.js';
 import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
@@ -43,12 +43,12 @@ before(placeTestWorkspace);
  * How many of the programs the Rust emits, all the same as the JavaScript does; why it leaves the
  * others, and the operations each is of, its first one's or all.
  * @param {Iterable<number[]>} programs
- * @param {{ jobs?: any[], all?: boolean, atomic?: boolean, helpers?: any[],
+ * @param {{ jobs?: any[], all?: boolean, atomic?: boolean, helpers?: any[], checkReads?: boolean,
  *     held?: Map<number, number> }} [how]  jobs: what is asked besides, by turns; held: the bytes
  *     beside the program
  */
 function compared(programs, { jobs = [{ entryTop: 0, copies: true }], all = false, atomic,
-    helpers, held } = {})
+    helpers, held, checkReads } = {})
 {
     const { emitter, told } = rustEmitter(memory, 1024, MODULE);
     /** @type {Map<string, Set<string>>} */
@@ -79,7 +79,8 @@ function compared(programs, { jobs = [{ entryTop: 0, copies: true }], all = fals
             emitFirstBy(by);
             const { module, rows } = emitBatch([{ region, ...job }], layout, features, {
                 ...asked, looseStacks, ...options,
-                ...atomic === undefined ? {} : { atomic } });
+                ...atomic === undefined ? {} : { atomic },
+                ...checkReads === undefined ? {} : { checkReads } });
             emitFirstBy(null);
             return { module: Buffer.from(module), rows: structuredClone(rows) };
         };
@@ -127,6 +128,43 @@ function *everyForm(){
     }
 }
 
+/** Each form as the one thing a loop does beside a read off its stack, the ways of memory and the
+ * locks among them: how many turns one test of the read answers for follows from which registers
+ * each instruction writes, those it does not name too, which the JavaScript's knowledge is held to
+ * the processor for (`register-writes.test.js`). */
+function *everyFormLooped(){
+    for (const { prefix = [], bytes, row } of TABLE_FORMS)
+    {
+        for (const under of [[], [0x48], [0x4d], [0x66], [0xf0], [0xf0, 0x48], [0xf3], [0xf2]])
+        {
+            for (const modrm of [0x01, 0xc1, 0xda])
+            {
+                const one = [...under.filter(byte=>!isRex(byte)), ...prefix, ...under.filter(isRex),
+                    ...bytes, modrm | Math.max(row, 0) << 3, 1, 0, 0, 0];
+                const decoded = decode(at=>one[at] ?? 0, 0, { bits: 64 });
+                if (!('op' in decoded) || decoded.length > one.length)
+                {
+                    continue;
+                }
+                // L: the instruction; mov rbx, [rsp+8]; jnz L; ret
+                const turn = [...one.slice(0, decoded.length), 0x48, 0x8b, 0x5c, 0x24, 0x08];
+                yield [...turn, 0x75, 256 - turn.length - 2, 0xc3];
+            }
+        }
+    }
+}
+
+test('a loop of each form beside a read: the same', t=>{
+    const { same, taken } = compared(everyFormLooped(), { jobs: [{ entryTop: 0 }], all: true,
+        checkReads: true });
+    t.diagnostic(`${same} the same, of ${taken.size} operations`);
+    // What writes a register it does not name.
+    const implicit = ['cmpxchg16b', 'cmpxchg8b', 'cmpxchg', 'xadd', 'mul', 'imul', 'div', 'idiv',
+        'cpuid', 'rdtsc', 'xlat', 'lods', 'stos', 'movs', 'scas', 'cmps', 'loop', 'leave', 'cdq',
+        'cwde', 'push', 'pop', 'bts', 'lahf', 'pcmpistri'];
+    // Two are the interpreter's.
+    assert.deepEqual(implicit.filter(op=>!taken.has(op)), ['cpuid', 'xlat']);
+});
 /** Of the vectors' and MMX's, those with no form between registers, and those left in long mode. */
 const REACH_MEMORY = new Set(['movntps', 'movntpd', 'movntdq', 'movntq', 'lddqu', 'ldmxcsr',
     'stmxcsr', 'maskmovq', 'maskmovdqu', 'movntdqa', 'movlpd', 'movhpd']);
