@@ -66,6 +66,9 @@ const CASE = 8;
 const CASES = [1, 20, 300, 4000].flatMap((by, k)=>
     [0x81, 0xc3, ...le(by), 0xeb, (3 - k) * CASE]);
 
+/** Whether a translator has or is to be given anything. @param {any} told */
+const asked = ({ waiting, batchesOut, publishing })=>waiting + batchesOut + publishing > 0;
+
 /**
  * @param {string} name @param {32 | 64} bits @param {number} data
  * @param {import('../engine.js').EngineConfig} cork
@@ -127,7 +130,12 @@ async function run(name, bits, data, cork){
             h.runSlice(500);
             h.cork().noteHot(CODE, 0);
             await h.cork().translatePending();
-            cork.worker && await new Promise(resolve=>setTimeout(resolve, 2));
+            // A worker's answers are waited for: what runs translated is then not the load's.
+            while (cork.worker && asked(h.corkDiagnostics()))
+            {
+                await new Promise(resolve=>setTimeout(resolve, 1));
+                await h.cork().translatePending();
+            }
         }
         assert.ok(h.halted(), 'ended');
         const left = { ebx: h.readReg32('ebx') >>> 0, traps };
@@ -150,7 +158,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         for (const [where, data] of /** @type {const} */ ([['in the run', IN_RUN],
             ['past what it is made of', PAST_TOP], ['past it', PAST_RUN]]))
         {
-            test(`${name} ${where}, ${bits} bits: read as interpreted`, async()=>{
+            test(`${name} ${where}, ${bits} bits: read as interpreted`, {
+                timeout: 120_000 }, async()=>{
                 const wanted = await run(name, bits, data, { translate: false });
                 for (const how of /** @type {const} */ ([{}, { checkReads: true },
                     // On a worker, which a clock that stands gets none of.
@@ -162,9 +171,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     assert.equal((got.emitters?.taken?.regions ?? 0) > 0, 'emitRust' in how);
                     assert.equal((got.crtFormed.strlen ?? 0) > 0,
                         bits === 32 && name.includes('slot'), 'formed as the routine');
-                    // A worker's answers come by the clock: less of so short a program.
-                    const least = 'worker' in how ? 0.3 : 0.8;
-                    assert.ok(got.translatedShare > least, `${got.translatedShare} translated`);
+                    assert.ok(got.translatedShare > 0.8, `${got.translatedShare} translated`);
                     assert.ok(/** @type {number} */ (got.runMisses) < 60, `${got.runMisses} misses`);
                 }
             });
