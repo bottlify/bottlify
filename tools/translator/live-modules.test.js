@@ -25,7 +25,9 @@ for (const [bits, executors] of /** @type {const} */ ([[32, 1], [64, 2]]))
 {
     test(`a phase's readings count the same modules and the peaks hold every phase's end,`
         + ` ${bits}-bit, ${executors} executor(s)`, async()=>{
-        const { rows, peak, compiled } = await runOnce(bits, executors, { scale: 0.001 });
+        // Long enough for the load to come back to its functions: code hot in one slice alone is
+        // not translated, and a load five times shorter is over in one or two.
+        const { rows, peak, compiled } = await runOnce(bits, executors, { scale: 0.01 });
         assert.equal(WebAssembly.Module, Module);
         assert.equal(WebAssembly.compile, compile);
         assert.ok(compiled.functions > 0 && compiled.modules > 0);
