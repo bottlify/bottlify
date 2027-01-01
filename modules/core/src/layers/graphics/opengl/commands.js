@@ -259,7 +259,9 @@ const sizedVector = (leading, method, sizes)=>({
     },
 });
 
-const COLOURED = [GL.AMBIENT, GL.DIFFUSE, GL.SPECULAR];
+/** The parameters of a light or a face that are four floats. @param {number} more  one beside the
+ * three colours @returns {Map<number, number>} */
+const fours = more=>new Map([[GL.AMBIENT, 4], [GL.DIFFUSE, 4], [GL.SPECULAR, 4], [more, 4]]);
 
 /** Four numbers a list form is given, a byte's 255th among them, which a float would round. */
 const NUMBERS = new Float64Array(4);
@@ -548,6 +550,8 @@ const TABLE = {
             c.arg(3), textIn(c, 4)) },
     glObjectLabel: { args: 4, pointer: 3, text: { length: 2, most: MESSAGE_BYTES },
         make: (context, c)=>context.glObjectLabel(c.arg(0), c.arg(1), textIn(c, 2)) },
+    // --- how the program's pixels lie, set around each image it gives ---
+    glPixelStorei: direct(2, (gl, w, at)=>gl.glPixelStorei(w[at] >>> 0, w[at + 1] | 0)),
     // --- a promise the arrays stay as they are: some four hundred a frame of Warcraft 3 ---
     glLockArraysEXT: direct(2, (gl, w, at)=>gl.glLockArraysEXT(w[at], w[at + 1])),
     glUnlockArraysEXT: direct(0, gl=>gl.glUnlockArraysEXT()),
@@ -571,12 +575,13 @@ const TABLE = {
     glProgramEnvParameter4fARB: inlineFloats(2, 'glProgramEnvParameter4fARB', 4),
     glProgramLocalParameter4fARB: inlineFloats(2, 'glProgramLocalParameter4fARB', 4),
     // --- lights and fog: a frame sets them per object ---
-    glLightfv: sizedVector(2, 'glLightfv', new Map([...COLOURED, GL.POSITION]
-        .map(name=>/** @type {[number, number]} */ ([name, 4])).concat([[GL.SPOT_DIRECTION, 3]]))),
+    glLightfv: sizedVector(2, 'glLightfv', fours(GL.POSITION).set(GL.SPOT_DIRECTION, 3)),
     glLightf: inlineFloats(2, 'glLightfv'),
     glFogfv: sizedVector(1, 'glFogfv', new Map([[GL.FOG_COLOR, 4]])),
     glFogf: inlineFloats(1, 'glFogfv'),
     glLightModelfv: sizedVector(1, 'glLightModelfv', new Map([[GL.LIGHT_MODEL_AMBIENT, 4]])),
+    glMaterialfv: sizedVector(2, 'glMaterialfv', fours(GL.EMISSION).set(GL.AMBIENT_AND_DIFFUSE, 4)
+        .set(GL.COLOR_INDEXES, 3)),
     // --- texture environment, generation and parameters ---
     glTexEnvf: inlineFloats(2, 'glTexEnvfv'),
     glTexEnvi: integerParameter('glTexEnvfv', GL.TEXTURE_ENV_COLOR),

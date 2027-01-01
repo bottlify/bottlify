@@ -454,6 +454,8 @@ export function installArrayCalls(context, kernel){
     const sources = new Uint32Array(9);
     /** @type {{ first: number, count: number, epoch: number } | null} */
     let locked = null;
+    /** The one range there can be, filled again by each lock: a saved one is a copy. */
+    const LOCK = { first: 0, count: 0, epoch: 0 };
     /** How many locks the arrays have had: the epoch the next one is. */
     let lockEpoch = 0;
 
@@ -1531,7 +1533,8 @@ export function installArrayCalls(context, kernel){
                 pointers: pointersNow(pointers),
                 texCoordPointers: texCoordPointers.map(pointer=>pointer.saved()),
                 clientActive,
-                locked,
+                // cold: a push of the client's state.
+                locked: locked && { ...locked },
             };
         },
 
@@ -1549,7 +1552,7 @@ export function installArrayCalls(context, kernel){
                 Object.assign(pointer, saved.texCoordPointers[i]);
             });
             clientActive = saved.clientActive;
-            locked = saved.locked;
+            locked = saved.locked && Object.assign(LOCK, saved.locked);
             coordinatesEnabled();
         },
     });
@@ -2977,7 +2980,10 @@ export function installArrayCalls(context, kernel){
             // change until the unlock: each lock is a new epoch, and a
             // renderer copies the range once an epoch rather than at every
             // pass of a multi-pass surface drawn from it.
-            locked = { first, count, epoch: ++lockEpoch };
+            LOCK.first = first;
+            LOCK.count = count;
+            LOCK.epoch = ++lockEpoch;
+            locked = LOCK;
             setValue(GL.ARRAY_ELEMENT_LOCK_FIRST, first);
             setValue(GL.ARRAY_ELEMENT_LOCK_COUNT, count);
         },
