@@ -17,11 +17,13 @@ pub const DRAW: u32 = 1102;
 pub enum Listed {
     DrawBuffers, ClearBuffer, Uniform, Subroutines, Feedback, Attribute, Packed, RestartIndex,
     PixelZoom, PixelTransfer, PixelMap, Stipple, Bitmap, CopyPixels, DrawPixels,
+    Blocks,
 }
 use Listed::*;
-const ALL: [Listed; 15] = [
+const ALL: [Listed; 16] = [
     DrawBuffers, ClearBuffer, Uniform, Subroutines, Feedback, Attribute, Packed, RestartIndex,
     PixelZoom, PixelTransfer, PixelMap, Stipple, Bitmap, CopyPixels, DrawPixels,
+    Blocks,
 ];
 
 /// A double as two words of a call.
@@ -77,6 +79,13 @@ pub unsafe fn again(s: &mut State, call: u32, p: &[u32]) -> bool {
             0 => return false,
             2 => glsl::lose("glCopyPixels of depth or stencil in a display list copied nothing"),
             _ => (),
+        },
+        Blocks => {
+            s[framebuffer::IMAGE_HERE] = 1;
+            let data = if p.len() > 12 { p[12..].as_ptr() as u32 } else { 0 };
+            texture::compressed_volume(s, p[0], p[1], p[2], p[3], p[4], p[5], p[6], data, p[7] != 0,
+                p[8], p[9], p[10], p[11] != 0);
+            s[framebuffer::IMAGE_HERE] = 0;
         },
         DrawPixels => match buffer::pixels::draw_pixels(s, p[0] as i32, p[1] as i32, p[2],
             p[4..].as_ptr().cast(), p[3] as usize) {

@@ -1340,9 +1340,6 @@ mod lists {
     pub unsafe fn save_volume(s: &mut State, args: [u32; 11], pixels: u32) -> bool {
         if s[INDEX] == 0 || playing(s) { return false; }
         let [_, t, _, _, _, _, w, h, d, format, ty] = args;
-        if pixels != 0 && matches!(format, 0x1902 | 0x84f9) {
-            glsl::lose("depths given to an array of depth textures in a display list are not taken");
-        }
         // What the call has wrong it is refused for when the list is called.
         let (source, rows, stride) = buffer::pixels::volume_upload(s, w, h, d, t == 0x8c18, format, ty, pixels)
             .unwrap_or_default();
@@ -1372,13 +1369,6 @@ mod lists {
             s[DEPTH] -= 1;
         }
         true
-    }
-
-    /// Says of a call that a list should have and has not: it is done as it is made, and only then.
-    pub fn not_kept(s: &State, name: &str) {
-        if s[INDEX] != 0 && !playing(s) {
-            glsl::lose(&alloc::format!("{name} in a display list is done at once, and not again when the list is called"));
-        }
     }
 
     unsafe fn save_image(s: &mut State, op: u32, p: &[u32]) -> Result<bool, u32> {

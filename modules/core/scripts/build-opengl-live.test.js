@@ -14527,8 +14527,7 @@ test('a 1D array is given by calls of two dimensions, its height its layers, in 
     assert.deepEqual(answers[2], answers[0], 'worker');
 });
 
-test('a list keeps the images of a 1D array and a volume with their texels, and a call it cannot'
-    + ' keep is said', async t=>{
+test('a list keeps the images of 1D arrays and volumes with their texels, and blocks', async t=>{
     const from = 0x2000, to = 0x3000;
     const rows = TEX.TEXTURE_1D_ARRAY, solid = GL.TEXTURE_3D;
     const answers = [];
@@ -14578,17 +14577,28 @@ test('a list keeps the images of a 1D array and a volume with their texels, and 
         call('glCallList', 8);
         say('called again');
         await held('solid', solid);
+        const array = GL.TEXTURE_2D_ARRAY;
+        const blocks = async(/** @type {string} */ what)=>{
+            bytes.fill(0xcc, to, to + 32);
+            await call('glGetCompressedTexImage', array, 0, to);
+            say(what, ...bytes.subarray(to, to + 32));
+            assert.equal(bytes[to + 9], 153, 'the part over the whole');
+        };
+        call('glBindTexture', array, 7);
+        bytes.set(Array.from({ length: 24 }, (_, k)=>k * 9 & 255), from);
+        call('glNewList', 9, GL.COMPILE);
+        call('glCompressedTexImage3D', array, 0, 0x83f0, 4, 4, 2, 0, 16, from);
+        call('glCompressedTexSubImage3D', array, 0, 0, 0, 1, 4, 4, 1, 0x83f0, 8, from + 16);
+        call('glCompressedTexImage3D', array, 0, 0x83f0, 4, 4, 2, 0, 15, from);
+        call('glEndList');
+        say('blocks kept');
+        bytes.fill(0x55, from, from + 24);
+        call('glCallList', 9);
+        say('blocks given, and what was wrong');
+        await blocks('blocks');
         answers.push(said);
         fake && assert.deepEqual(fake.errors, []);
-        if (fake)
-        {
-            lost.length = 0;
-            call('glNewList', 9, GL.COMPILE);
-            call('glCompressedTexImage3D', GL.TEXTURE_3D, 0, 0x83f0, 4, 4, 1, 0, 8, from);
-            call('glEndList');
-            await call('glFinish');
-            assert.match(lost.join(), /glCompressedTexImage3D in a display list is done at once/);
-        }
+        assert.deepEqual(lost, []);
     }
     assert.deepEqual(answers[1], answers[0], 'direct');
     assert.deepEqual(answers[2], answers[0], 'worker');
