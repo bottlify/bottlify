@@ -274,6 +274,17 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
         rows.told(object);
         return result;
     };
+    /** A mutex's owner and how often it took it. @param {any} object @param {any} owner
+     * @param {number} recursion */
+    const hold = (object, owner, recursion)=>{
+        if (object.held !== undefined)
+        {
+            object.held(owner, recursion);
+            return;
+        }
+        object.owner = owner;
+        object.recursion = recursion;
+    };
     /** @param {any} object @param {any} thread */
     const taken = (object, thread)=>{
         switch (object.kind)
@@ -298,14 +309,14 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
 
             case SyncKind.MUTEX: {
                 const abandoned = object.abandoned;
-                object.owner = thread;
-                object.recursion = 1;
+                // Before its owner is put down: the word says by both who may have it.
                 object.abandoned = false;
                 if (!objects.has(object) || (thread.scheduler ?? scheduler) !== scheduler)
                 {
                     object.heldBefore = thread.held ?? null;
                     thread.held = object;
                 }
+                hold(object, thread, 1);
                 // A mutex whose owner died still hands over ownership, but says so:
                 // whatever it was protecting was left in an unknown state.
                 return abandoned ? WaitResult.ABANDONED : WaitResult.OBJECT_0;
@@ -336,8 +347,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
      */
     const disown = object=>{
         const { owner } = object;
-        object.owner = null;
-        object.recursion = 0;
+        hold(object, null, 0);
         for (let one = owner.held, after = null; one; after = one, one = one.heldBefore)
         {
             if (one === object)
@@ -358,8 +368,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
 
     /** Its owner ended: the next to take it is told. @param {any} object */
     const abandon = object=>{
-        disown(object);
         object.abandoned = true;
+        disown(object);
         rows.released(object, hand);
     };
 
@@ -413,6 +423,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
             case SyncKind.MUTEX:
                 plain('owner');
                 plain('recursion');
+                Object.defineProperty(object, 'held', { value: undefined, writable: true });
                 break;
             case SyncKind.SEMAPHORE:
                 plain('count');
@@ -429,7 +440,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
         delete object[HANDLE_CHANGE];
         delete object.handleRefs;
         delete object.word;
-        object.stateAt > 0 && rows.keepState(object);
+        object.placeAt > 0 && rows.keepState(object);
+        object.wordAt = 0;
         delete object.hostOwner;
         delete object.hostDepth;
         delete object.hostKeeps;
@@ -790,7 +802,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
         createMutex({ name, runOwned = false, handleOwned = false, owner = null } = {}){
             const object = {
                 kind: SyncKind.MUTEX, name: name ?? 'mutex',
-                owner: null, recursion: 0, abandoned: false, waiters: NOBODY,
+                owner: null, recursion: 0, held: undefined, abandoned: false, waiters: NOBODY,
             };
             if (!runOwned)
             {
@@ -800,8 +812,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
             }
             if (owner)
             {
-                object.owner = owner;
-                object.recursion = 1;
+                hold(object, owner, 1);
             }
             return object;
         },
