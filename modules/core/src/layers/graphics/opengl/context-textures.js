@@ -1287,15 +1287,23 @@ export function installTextureCalls(context, kernel){
             // A model keeps no texels: nothing is made, and its recording is told of the
             // rows the played side is to be handed, but those its record has.
             const lent = source === pixels ? 0 : rows.count;
-            for (let y = 0; y < lent; y++)
+            try
             {
-                noteRead(rows.rowOf(y));
+                for (let y = 0; y < lent; y++)
+                {
+                    noteRead(rows.rowOf(y));
+                }
+            }
+            finally
+            {
+                rows.done();
             }
             return null;
         }
         const into = keptTexels('glTexImage', width * height * 4);
         if (into === null)
         {
+            rows.done();
             return 'no room';
         }
         const texels = unpackImage(source, width, height, format, type, unpacked, into);

@@ -38,7 +38,8 @@ export const isDraw = (/** @type {string} */ name)=>DRAWS.includes(name);
 
 /** The block a draw is judged by, in place, the program's memory where its indices are read, and
  * how many bytes its record would take. */
-const JUDGED = { words: /** @type {Int32Array | Uint32Array} */ (new Int32Array(0)), at: 0,
+const NO_BLOCK = new Int32Array(0);
+const JUDGED = { words: /** @type {Int32Array | Uint32Array} */ (NO_BLOCK), at: 0,
     bytes: 0, guest: /** @type {import('../../../system/port.js').Port | null} */ (null) };
 /** Where the judged block and its ring lie: past what a 32-bit program's indices are in. */
 const BLOCK = 0xfff00000;
@@ -92,6 +93,7 @@ const recordOf = (indexed, args, block, guest)=>{
         JUDGED.bytes = -1;
     }
     JUDGED.guest = null;
+    JUDGED.words = NO_BLOCK;
     return JUDGED.bytes;
 };
 

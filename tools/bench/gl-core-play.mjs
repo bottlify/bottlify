@@ -18,7 +18,15 @@ import { GL_COMMANDS, RING_KEPT } from '../../modules/core/src/layers/graphics/o
 import { createGpuRenderer } from '../../modules/core/src/layers/graphics/opengl/gpu.js';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 
-const engine = { serveGraphics, createWriteStamps, ...ring, createReader, createFakeDevice };
+/** The renderer measured is the one in JavaScript: what is hooked into below is its own. */
+const engine = { createWriteStamps, ...ring, createReader, createFakeDevice,
+    /** @param {any} scope @param {any} deps */
+    serveGraphics(scope, deps){
+        const handlers = /** @type {any} */ ({});
+        const served = serveGraphics(scope, { ...deps, handlers });
+        handlers.graphics.rust(false);
+        return served;
+    } };
 const names = new Map(Object.keys(GL_COMMANDS.COMMANDS).map(name=>
     [GL_COMMANDS.commandSlot(name), name]));
 
