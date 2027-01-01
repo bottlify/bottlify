@@ -3755,7 +3755,8 @@ host's own time in the two calls, two runs: 1824 ms before, 1173 and 1194 after 
 What differs from the host's answers, and is left so: into a page made read-only the guest writes
 (A248: every store of the program's does), where Windows and the host answer ERROR_NOACCESS - to
 be looked at again when such a page refuses a store; and the bytes of the buffer past the count,
-where another thread moved the pointer meanwhile, may be the window's.
+where another thread moved the pointer meanwhile, may be the window's - or another file's, where
+its row went to one at that moment: a copy in between would cost every read as much again.
 
 A window holds for as long as its file's change word stands (`filesystem/internal/change-words.js`):
 each process lends 257 words of its own memory, 1 KB, and a change of a file by any process, under

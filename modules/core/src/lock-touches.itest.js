@@ -101,6 +101,12 @@ for (const version of /** @type {const} */ ([8, 9]))
                 assert.match(lines[0], new RegExp(`^format 22 64x64 flags 0x0: ${LOCKS} locks, 0 of`
                     + ' them not watched, 0 never touched; of [45] pages a lock 2\\.0 touched,'
                     + ' 1\\.0 changed'));
+                // The program's own code between them, and nothing it asks of the host.
+                const [, each, most] = /between them (\d+) instructions of all threads, the most (\d+)/
+                    .exec(lines[0]) ?? [];
+                assert.ok(Number(each) > 0 && Number(most) < 500, lines[0]);
+                assert.ok(lines[0].includes(`(${LOCKS} to 500, `)
+                    && lines[0].endsWith(', 0.0 calls of the host'), lines[0]);
             }
             finally
             {

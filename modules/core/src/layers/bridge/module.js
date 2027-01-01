@@ -1455,6 +1455,17 @@ export function createBridgeModule(){
                     }
                 },
                 calls: ()=>live() ? state.dispatcher.calls() : [],
+                /**
+                 * What the program did till now, all its threads: a report takes one from another.
+                 * `named`: the last calls of it, by name.
+                 */
+                progress: {
+                    instructions: ()=>live() ? cpu.instructionCount() : 0,
+                    calls: ()=>live() ? state.dispatcher.made() : 0,
+                    /** @param {number} count @returns {string[]} */
+                    // cold: a report's.
+                    named: count=>live() ? state.dispatcher.recent(count) : [],
+                },
             };
         },
 
