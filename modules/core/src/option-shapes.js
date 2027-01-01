@@ -83,6 +83,7 @@ const SHAPE = {
         network: '*',
         trustedRoots: 'array',
         handleWords: 'boolean',
+        memoryReport: 'object',
         userWords: 'array|boolean',
         steam: 'object',
     }],

@@ -88,6 +88,7 @@ const SHAPE = {
     countTransfers: 'boolean',
     checkTransfers: 'boolean',
     watchWrites: 'array',
+    hostWrites: 'boolean|string',
     checkStale: 'boolean',
     interpretRange: 'array|null',
     relinkAfter: 'number',
