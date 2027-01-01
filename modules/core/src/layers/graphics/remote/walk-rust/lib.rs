@@ -50,7 +50,9 @@ const UNKNOWN: u32 = 18;
 const WAITING: u32 = 19;
 /// And one that is not.
 const NOTHING: u32 = 0;
-const HEAD: u32 = 20;
+/// Of the draws passed over, those of a buffer known for this run alone.
+const PASSED_BRIEF: u32 = 20;
+const HEAD: u32 = 21;
 
 /// A place a program binds at: OWED, the object's number in the run and 1, or FORMAT for a vertex
 /// format; its pointer; and the arguments beside. The streams are first, and then these.
@@ -108,6 +110,8 @@ const INDICES: u32 = 10;
 const TEXTURE: u32 = 11;
 const BIND: u32 = 12;
 const FORMAT: u32 = 13;
+/// Played, and what is known of a buffer for this run alone stands no more: one has other storage.
+const MOVED: u32 = 14;
 
 /// D3DPT_LINELIST and D3DPT_TRIANGLELIST, and the strips of both, a bit each: a fan and points
 /// may have the processor read a buffer.
@@ -117,6 +121,8 @@ const STRIPS: u32 = 1 << 3 | 1 << 5;
 /// A mark: owed, or a state never laid, as a draw here reads it.
 const OWED: u8 = 1;
 const AT_ONCE: u8 = 2;
+/// And one that is played so, after which a draw reads what it read before.
+const AT_ONCE_BESIDE: u8 = 3;
 
 const TRANSFORMS: u32 = 32;
 const WORLD: u32 = 256;
@@ -175,7 +181,7 @@ unsafe fn lay(room: u32, area: u32, how: u32, args: u32, length: u32) -> bool {
         }
     }
     let marks = (word(room + MARKS) as usize * 4 + (word(area + UNIT) + state) as usize) as *mut u8;
-    if how == STATE && read(marks) == AT_ONCE {
+    if how == STATE && read(marks) >= AT_ONCE {
         return false;
     }
     let size = count * words;
@@ -249,11 +255,14 @@ unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> u32 {
         _ => primitives + 2,
     };
     let places = room + word(room + PLACES);
+    let run = word(room + RUN);
+    let mut brief = false;
     if how == INDEXED {
         let entry = known(room, word(places + INDICES_AT * PLACE + POINTER));
         if entry == 0 {
             return UNKNOWN;
         }
+        brief = word(entry + STAMP) == run;
         // Twice the size of an index and, in its lowest bit, whether strips may be.
         let may = word(entry + MAY);
         let size = (may >> 1) as i64;
@@ -273,6 +282,7 @@ unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> u32 {
         if entry == 0 {
             return UNKNOWN;
         }
+        brief |= word(entry + STAMP) == run;
         // A stride of whole words and an offset of them is one any draw can be folded into.
         if stride == 0 || (offset | stride) & 3 != 0 {
             return READ;
@@ -286,7 +296,15 @@ unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> u32 {
             }
         }
     }
+    put(room + PASSED_BRIEF, word(room + PASSED_BRIEF).wrapping_add(brief as u32));
     NOTHING
+}
+
+/// Whether a state is one played at once that leaves the next draw as fit as it was.
+#[inline(always)]
+unsafe fn beside(room: u32, area: u32, state: u32) -> bool {
+    let marks = word(room + MARKS) as usize * 4 + (word(area + UNIT) + state) as usize;
+    state < word(area + FIRST) && read(marks as *const u8) == AT_ONCE_BESIDE
 }
 
 /// Marks a place as owed.
@@ -341,7 +359,9 @@ unsafe fn lay_binding(room: u32, how: u32, of: u32, args: u32, length: u32) -> b
                 }
                 let entry = known(room, pointer);
                 if entry == 0 {
+                    // Which streams it reads is told by the draw after it: until then, any.
                     put(room + FIT, 0);
+                    put(room + MASK, (1 << STREAMS) - 1);
                 } else {
                     put(room + MASK, word(entry + LOW_BYTE));
                 }
@@ -385,6 +405,11 @@ pub unsafe extern "C" fn next(room: u32, mut at: u32, end: u32) -> u32 {
         let taken = match how {
             BESIDE => return at,
             UNFIT => false,
+            MOVED => {
+                put(room + RUN, word(room + RUN).wrapping_add(1) & 0x7fff_ffff);
+                return at;
+            }
+            STATE if rest > 1 && beside(room, room + (code >> 8), word(args)) => return at,
             DRAW | INDEXED => {
                 let why = nothing_new(room, how, args, rest);
                 if why != NOTHING {

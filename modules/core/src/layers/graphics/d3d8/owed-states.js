@@ -23,7 +23,7 @@ import { D3DRS } from './constants.js';
 import { D3DRS as D3DRS9 } from '../d3d9/constants.js';
 import { AREA, ENTRY, HOW, MARK, PLACE, ROOM } from '../remote/ring-walk.js';
 import { vectorAt } from './commands.js';
-import { TURNED, passLast } from './drawn.js';
+import { TURNED } from './drawn.js';
 
 /** The matrices laid: the types under this many, and the four worlds after. */
 const TRANSFORMS = 32;
@@ -45,8 +45,8 @@ const UNFIT = Object.freeze(['SetRenderTarget', 'SetDepthStencilSurface', 'SetVe
 /** What Direct3D 9 binds by one argument, and where. */
 const BOUND_9 = Object.freeze({ SetVertexDeclaration: PLACE.DECLARATION,
     SetVertexShader: PLACE.VERTEX_SHADER, SetPixelShader: PLACE.PIXEL_SHADER });
-/** After how many draws with none passed over what a draw read is asked for only after one in so
- * many: a program that appends what it draws has every draw made. Chosen. */
+/** After how many draws, none of a written buffer passed over, what was sent of such a one is asked
+ * for only after one in so many: a program that appends has every draw made. Chosen. */
 const MISSES = 8;
 const ASKED_ONE_IN = 16;
 /** The stamps of what lasts past a run: no run's. */
@@ -81,9 +81,11 @@ const ASIDE = Object.freeze(['SetStreamSource', 'SetIndices', 'SetStreamSourceFr
 
 /**
  * @typedef {{ room?: (words: number) => import('../remote/ring-walk.js').WalkRoom,
- *     known?: (of: import('./drawn.js').Known) => boolean, moves?: () => number }} Walked
+ *     known?: (of: import('./drawn.js').Known, asks: boolean) => boolean,
+ *     moves?: () => number }} Walked
  *     `room`: where the walk in Rust reaches it; `known`: what the draw just made lets the next be
- *     known by (`tellKnown`); `moves`: how often the device's streams or indices were bound
+ *     known by (`tellKnown`), what was sent of a written buffer where it `asks`; `moves`: how
+ *     often the device's streams or indices were bound
  */
 /**
  * @param {{ commandSlot: (name: string) => number }} set  the version's commands
@@ -140,7 +142,9 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
     room[ROOM.PLACES] = placesAt;
     room[ROOM.TABLE] = tableAt;
     AT_ONCE.forEach(state=>{
-        owed[areas[0].unit + state] = MARK.AT_ONCE;
+        // The scissor's switch is a clear's to read.
+        owed[areas[0].unit + state] = state === D3DRS9.SCISSORTESTENABLE ? MARK.AT_ONCE_BESIDE
+            : MARK.AT_ONCE;
     });
     /** By a command's slot, what is laid of it, and whether it is made with nothing settled. */
     const laid = /** @type {(Area | undefined)[]} */ ([]);
@@ -154,6 +158,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
     takenAs('DrawIndexedPrimitive', HOW.INDEXED);
     BESIDE.forEach(name=>takenAs(name, HOW.BESIDE));
     UNFIT.forEach(name=>takenAs(name, HOW.UNFIT));
+    takenAs('Buffer.Rename', HOW.MOVED);
     takenAs('SetStreamSource', HOW.STREAM, nine ? 1 : 0);
     takenAs('SetIndices', HOW.INDICES, nine ? 0 : 1);
     takenAs('SetTexture', HOW.TEXTURE);
@@ -288,6 +293,10 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
     /** What a draw that was made lets the next be known by (`tellKnown`).
      * @type {import('./drawn.js').Known} */
     const KNOWN = {
+        afresh(){
+            room[ROOM.MASK] = 0;
+            told = true;
+        },
         // A stream the declaration reads, whatever is bound there.
         reads(index){
             room[ROOM.MASK] |= 1 << index;
@@ -300,9 +309,11 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
                 size << 1 | (strips ? 1 : 0), lasts);
         },
     };
+    /** Whether the streams a draw reads were told of the last one made. */
+    let told = false;
     let turned = -1;
     let moves = -1;
-    /** The draws made since one was passed over, and how many were passed over by then. */
+    /** The draws made since one of a written buffer was passed over, and how many were by then. */
     let missed = 0;
     let passedThen = 0;
 
@@ -399,7 +410,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         {
             case STATE:
                 // Never owed, so made with nothing settled.
-                if (state >>> 0 >= one.first || owed[one.unit + state] === MARK.AT_ONCE)
+                if (state >>> 0 >= one.first || owed[one.unit + state] >= MARK.AT_ONCE)
                 {
                     return false;
                 }
@@ -537,19 +548,14 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
             room[ROOM.OBJECTS] = run.next;
             if (draws)
             {
-                missed = room[ROOM.PASSED] === passedThen ? missed + 1 : 0;
-                passedThen = room[ROOM.PASSED];
-                if (missed > MISSES && missed % ASKED_ONE_IN !== 0)
-                {
-                    // What it read is not asked for, and the next draw is made.
-                    passLast();
-                    room[ROOM.FIT] = 0;
-                    return;
-                }
-                room[ROOM.MASK] = 0;
-                room[ROOM.FIT] = walked.known?.(KNOWN) === true ? 1 : 0;
+                missed = room[ROOM.PASSED_BRIEF] === passedThen ? missed + 1 : 0;
+                passedThen = room[ROOM.PASSED_BRIEF];
+                told = false;
+                // What was sent of a written buffer costs a look at its pages; any other is known.
+                room[ROOM.FIT] = walked.known?.(KNOWN, missed <= MISSES
+                    || missed % ASKED_ONE_IN === 0) === true ? 1 : 0;
                 // What a declaration has read of the streams is so wherever it is set.
-                know(pointerAt(PLACE.DECLARATION), room[ROOM.MASK], 0, 0, true);
+                told && know(pointerAt(PLACE.DECLARATION), room[ROOM.MASK], 0, 0, true);
             }
         },
         /** Records the walk took so far, and the draws of them. */
