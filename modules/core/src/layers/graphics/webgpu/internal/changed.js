@@ -553,6 +553,96 @@ const takeWritten = (tracked, page, place, bytes)=>{
 };
 
 /**
+ * The watch asked of the pages from `first` to `last` not in `asked`, which then are.
+ *
+ * @param {Parameters<typeof takeWritten>[0]} tracked
+ * @param {number} first @param {number} last @param {PageMarks} asked
+ */
+const askUnasked = (tracked, first, last, asked)=>{
+    for (let page = asked.find(first, last, false); page >= 0;
+        page = asked.find(page, last, false))
+    {
+        const known = asked.find(page, last, true);
+        const end = known < 0 ? last : known - 1;
+        takeWritten(tracked, page, 0, (end - page + 1) * 4096);
+        asked.mark(page, end);
+    }
+};
+
+/** How many pages past a draw's first byte are looked at for what was sent: a program that
+ * appends draws what comes next. */
+const AHEAD = 16;
+/** Past a buffer's beginning and its end: words, as a number past them is an object each time. */
+export const BEFORE_ALL = -0x80000000, AFTER_ALL = 0x7fffffff;
+/** What `sentFrom` found: of no more than one buffer, read before the next. */
+export const SENT = { low: 0, high: 0 };
+
+/**
+ * The bytes from about `at` on of which none was written and not sent, into `SENT`: from `low` up
+ * to `high`, the same where that byte waits; past the buffer's ends where they reach them, since a
+ * draw that names more is cut there. With `at` below 0 it is the whole buffer or none of it.
+ *
+ * @param {Parameters<typeof takeWritten>[0]} tracked @param {number} length
+ * @param {number} at @param {PageMarks} asked  as `writtenSpans` has it
+ */
+export function sentFrom(tracked, length, at, asked){
+    const { dirty, parts } = tracked;
+    const { first: home, place, count } = dirty;
+    SENT.low = SENT.high = 0;
+    if (at < 0 || dirty.size === 0)
+    {
+        // Nothing waits that is known of: the rest is asked about, once a run.
+        dirty.size === 0 && askUnasked(tracked, home, home + count - 1, asked);
+        if (dirty.size === 0)
+        {
+            SENT.low = BEFORE_ALL;
+            SENT.high = AFTER_ALL;
+        }
+        if (at < 0 || dirty.size === 0)
+        {
+            return;
+        }
+    }
+    const here = home + (place + at >>> 12);
+    const last = Math.min(home + count - 1, here + AHEAD);
+    if (at >= length)
+    {
+        return;
+    }
+    askUnasked(tracked, here, last, asked);
+    let high = at;
+    for (let page = here; page >= 0 && high === Math.max(at, (page - home << 12) - place);)
+    {
+        if (dirty.has(page))
+        {
+            high = partEnd(parts?.of(page), high);
+            page = page < last ? page + 1 : -1;
+            continue;
+        }
+        page = dirty.find(page, last, true);
+        high = ((page < 0 ? last + 1 : page) - home << 12) - place;
+    }
+    const low = dirty.has(here) ? at : (here - home << 12) - place;
+    SENT.low = low <= 0 ? BEFORE_ALL : low;
+    SENT.high = high >= length ? AFTER_ALL : high;
+}
+
+/** Where the part that holds byte `at` ends, or `at`. @param {PageParts | undefined} parts
+ * @param {number} at */
+const partEnd = (parts, at)=>{
+    const held = parts === undefined ? 0 : parts.count;
+    for (let k = 0; k < held; k += 2)
+    {
+        const { ends } = /** @type {PageParts} */ (parts);
+        if (ends[k] <= at && at < ends[k + 1])
+        {
+            return ends[k + 1];
+        }
+    }
+    return at;
+};
+
+/**
  * The parts of a buffer's `[from, to)` on pages its write watch says were
  * written since they were last taken: what is sent or uploaded of them as it
  * is, with no comparison, since a write the watch saw is all a comparison
@@ -595,14 +685,7 @@ export function writtenSpans(tracked, length, from, reach, asked = null){
     }
     else
     {
-        for (let page = asked.find(first, last, false); page >= 0;
-            page = asked.find(page, last, false))
-        {
-            const known = asked.find(page, last, true);
-            const end = known < 0 ? last : known - 1;
-            takeWritten(tracked, page, 0, (end - page + 1) * 4096);
-            asked.mark(page, end);
-        }
+        askUnasked(tracked, first, last, asked);
     }
     if (dirty.size === 0)
     {
@@ -644,14 +727,14 @@ export function writtenSpans(tracked, length, from, reach, asked = null){
         }
         // Only its first and last pages can be held in part: those keep what
         // was sent of them, and the rest are sent whole.
-        const sentFrom = holdsPage(length, pageAt, low, high) ? page : page + 1;
-        const sentTo = holdsPage(length, endAt, low, high) ? end : end - 1;
-        if (sentFrom <= sentTo)
+        const wholeFrom = holdsPage(length, pageAt, low, high) ? page : page + 1;
+        const wholeTo = holdsPage(length, endAt, low, high) ? end : end - 1;
+        if (wholeFrom <= wholeTo)
         {
-            dirty.take(sentFrom, sentTo);
+            dirty.take(wholeFrom, wholeTo);
             for (let k = 0; k < reached; k++)
             {
-                if (partKeys[k] >= sentFrom && partKeys[k] <= sentTo)
+                if (partKeys[k] >= wholeFrom && partKeys[k] <= wholeTo)
                 {
                     parts.drop(partKeys[k]);
                 }
@@ -659,7 +742,7 @@ export function writtenSpans(tracked, length, from, reach, asked = null){
         }
         for (let part = page; part <= end; part = part === end ? end + 1 : end)
         {
-            if (part >= sentFrom && part <= sentTo)
+            if (part >= wholeFrom && part <= wholeTo)
             {
                 continue;
             }

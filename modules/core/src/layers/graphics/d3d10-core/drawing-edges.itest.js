@@ -14,19 +14,23 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { DXGI_FORMAT } from '../d3d10/constants.js';
+import { textureStorage } from '../d3d10/gpuformats.js';
+import { OBJECT } from './drawing.mjs';
 import {
     add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer, dclInput,
-    dclOutput, dclOutputSiv, o, passThroughVertexShader, ret, solidPixelShader,
-    triangleGeometryShader, v,
+    dclOutput, dclOutputSiv, dclResource, ld, lu, mov, o, passThroughVertexShader, ret,
+    solidPixelShader, t, triangleGeometryShader, v,
 } from '../d3d10/shader-fixtures.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
+import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { bits, inJavaScript, inRust, record } from './two-sides.fixture.js';
 
 /** @typedef {import('./two-sides.fixture.js').Side} Side */
 
 const PLAIN = { features: [], unclips: false };
 const SIDE = 8;
-const [VERTEX, PIXEL, LAYOUT, STREAM, COLOUR, DEPTH, TESTS, OTHER] = [1, 2, 3, 4, 5, 6, 7, 8];
+const [VERTEX, PIXEL, LAYOUT, STREAM, COLOUR, DEPTH, TESTS, OTHER, MAPPED, VIEW, IMAGE,
+    DEPTH_IMAGE] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, SemanticIndex: 0,
     Format: DXGI_FORMAT.R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: at * 16,
     InputSlotClass: 0, InstanceDataStepRate: 0 }));
@@ -49,18 +53,27 @@ const constantVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
         dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), add(o(0), v(0), cb(0, 0)),
         add(o(1), v(1), cb(0, 0)), ret()] });
 
+/** One that reads an element through a view. */
+const elementVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
+    inputs: [{ name: 'POSITION', register: 0 }],
+    outputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+        { name: 'COLOR', register: 1 }],
+    instructions: [dclResource(0, RESOURCE_DIMENSION.BUFFER, RETURN_TYPE.FLOAT), dclInput(v(0)),
+        dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), mov(o(0), v(0)),
+        ld(o(1), lu(0, 0, 0, 0), t(0)), ret()] });
+
 /** A coloured triangle over one target, all of it bound. @param {Side} side */
 function scene(side){
-    side.texture({ name: 'colour', desc: described(DXGI_FORMAT.R8G8B8A8_UNORM, 32),
-        format: 'rgba8unorm', usage: 0x1f });
-    side.texture({ name: 'depth', desc: described(DXGI_FORMAT.D32_FLOAT, 64, 16),
-        format: 'depth32float', usage: 0x1f });
+    const images = { colour: described(DXGI_FORMAT.R8G8B8A8_UNORM, 32),
+        depth: described(DXGI_FORMAT.D32_FLOAT, 64, 16) };
+    side.texture(IMAGE, 'colour', images.colour);
+    side.texture(DEPTH_IMAGE, 'depth', images.depth);
     side.shader(VERTEX, colouredVertexShader(), false);
     side.shader(PIXEL, colouredPixelShader(), true);
     side.layout(LAYOUT, ELEMENTS, colouredVertexShader());
     side.buffer(STREAM, vertices(0.5), 1);
-    side.target(COLOUR, { of: 'colour', depth: false, desc: null, format: 'rgba8unorm' });
-    side.target(DEPTH, { of: 'depth', depth: true, desc: null, format: 'depth32float' });
+    side.target(COLOUR, { of: IMAGE, depth: false, desc: null, whole: images.colour });
+    side.target(DEPTH, { of: DEPTH_IMAGE, depth: true, desc: null, whole: images.depth });
     side.depth(TESTS, { DepthEnable: false, DepthWriteMask: 1, DepthFunc: 2, StencilEnable: false,
         StencilReadMask: 255, StencilWriteMask: 255, FrontFace: FACE, BackFace: FACE });
     play(side, record('VSSetShader', VERTEX), record('PSSetShader', PIXEL),
@@ -82,9 +95,7 @@ test('every call of the ring is one the core has', ()=>{
     for (const name of Object.keys(D3D10_COMMANDS.COMMANDS))
     {
         const side = inRust(PLAIN);
-        const given = ()=>play(side, record(name, 0, 0, 0, 0, 0, 0, 0));
-        // A dynamic buffer's storage is in the guest's memory, which the core does not read yet.
-        name === 'Buffer.Unmap' ? assert.throws(given, /cannot draw this yet/) : given();
+        play(side, record(name, 0, 0, 0, 0, 0, 0, 0));
     }
     assert.throws(()=>play(inRust(PLAIN), [97, 8]), /could not have written/);
     assert.throws(()=>play(inRust(PLAIN), [D3D10_COMMANDS.commandSlot('Draw'), 400]),
@@ -132,6 +143,7 @@ test('a frame drawn again and again makes nothing and takes no more memory', asy
     const side = ready();
     const constants = new Uint8Array(64).fill(7);
     side.buffer(OTHER, constants, 4);
+    side.mapped(MAPPED, 96, 1);
     const frame = async(/** @type {number} */ at)=>{
         for (let draw = 0; draw < 20; draw++)
         {
@@ -139,9 +151,15 @@ test('a frame drawn again and again makes nothing and takes no more memory', asy
             side.update(OTHER, 0, constants);
             side.update(STREAM, 0, vertices(at + draw));
             side.update(STREAM, 32, vertices(draw).subarray(0, 32));
-            play(side, record('VSSetConstantBuffers', 0, 1, OTHER), TRIANGLE);
+            // Two places in turn, as the guest's map has them for a DISCARD.
+            const place = 0x10000 * (1 + draw % 2);
+            side.store(place, vertices(at + draw));
+            play(side, record('VSSetConstantBuffers', 0, 1, OTHER), TRIANGLE,
+                record('Buffer.Unmap', MAPPED, place, 4),
+                record('IASetVertexBuffers', 0, 1, MAPPED, 32, 0), TRIANGLE,
+                record('IASetVertexBuffers', 0, 1, STREAM, 32, 0));
         }
-        assert.equal((await side.frame()).length, 20);
+        assert.equal((await side.frame()).length, 40);
     };
     for (let at = 0; at < 5; at++)
     {
@@ -154,6 +172,62 @@ test('a frame drawn again and again makes nothing and takes no more memory', asy
         await frame(at);
     }
     assert.deepEqual([made(), side.drawing.memory()], [before, memory]);
+});
+
+test('a buffer mapped between two draws is read by each as it was, and the pass goes on', async()=>{
+    const PAGE = 4096;
+    const [place, other] = [0x10000, 0x20000];
+    /** @param {Side} side @param {number} first  a vertex */
+    const draw = (side, first)=>play(side, record('Draw', 3, first));
+    for (const viewed of [false, true])
+    {
+        const side = ready();
+        side.mapped(MAPPED, PAGE * 3, viewed ? 8 : 1, [place, other]);
+        if (viewed)
+        {
+            side.bufferView(VIEW, { of: MAPPED, format: 2, first: 0, count: 8, bytes: 16 });
+            side.shader(OTHER, elementVertexShader(), false);
+            play(side, record('VSSetShader', OTHER), record('VSSetShaderResources', 0, 1, VIEW));
+        }
+        else
+        {
+            play(side, record('IASetVertexBuffers', 0, 1, MAPPED, 32, 0));
+        }
+        const unmap = (/** @type {number} */ at, /** @type {number} */ how)=>
+            play(side, record('Buffer.Unmap', MAPPED, at, how));
+        side.store(place, new Uint8Array(PAGE * 3).fill(1));
+        unmap(place, 4);
+        draw(side, 0);
+        // Two pages apart, written beside what was drawn with.
+        side.store(place + PAGE, vertices(2));
+        side.store(place + PAGE * 2, vertices(3));
+        side.store(place + PAGE * 2 - 32, vertices(3).subarray(0, 32));
+        unmap(place, 5);
+        draw(side, PAGE / 32);
+        draw(side, PAGE * 2 / 32);
+        side.store(other, new Uint8Array(PAGE * 3).fill(4));
+        unmap(other, 4);
+        draw(side, 0);
+        const drawn = await side.frame();
+        const read = new Set(drawn.map((/** @type {any} */ one)=>(viewed ? one.groups[0]['16']
+            : one.streams[0])));
+        // A view's buffer is hashed whole: what overwrites nothing in use came before every draw.
+        assert.equal(read.size, viewed ? 2 : 4);
+        assert.deepEqual([side.gpu.count('beginRenderPass'), side.gpu.count('copyBufferToBuffer')],
+            [1, 0]);
+    }
+    // And a write apart on two pages is both of them, and no page between.
+    const side = ready();
+    side.mapped(MAPPED, PAGE * 3, 1, [place]);
+    side.store(place, new Uint8Array(PAGE * 3).fill(1));
+    play(side, record('Buffer.Unmap', MAPPED, place, 4));
+    await side.frame();
+    const before = side.gpu.calls.length;
+    side.store(place, vertices(2));
+    side.store(place + PAGE * 2, vertices(3));
+    play(side, record('Buffer.Unmap', MAPPED, place, 5));
+    assert.deepEqual(side.gpu.calls.slice(before).map(({ op, bufferOffset, size })=>
+        [op, bufferOffset, size]), [['writeBuffer', 0, PAGE], ['writeBuffer', PAGE * 2, PAGE]]);
 });
 
 test('a depth image of another size than the targets is left out where nothing tests it',
@@ -179,8 +253,77 @@ test('a viewport of Direct3D 11 is of floats, its corner past the edge a whole p
     assert.deepEqual([viewport, scissor], [[-2, 0.25, 4.5, 6, 0, 1], [0, 0, 3, 7]]);
 });
 
+test('every format is kept in what the JavaScript keeps it in, or is refused by name', ()=>{
+    const ALL = ['texture-compression-bc', 'depth32float-stencil8', 'texture-formats-tier1'];
+    const numbers = [...new Set(Object.values(DXGI_FORMAT))].filter(one=>one > 0 && one < 100);
+    let made = 0;
+    for (const features of [ALL, []])
+    {
+        const has = (/** @type {string} */ name)=>features.includes(name);
+        for (const bind of [8, 0x48])
+        {
+            const side = inRust({ features, unclips: false });
+            for (const format of numbers)
+            {
+                const kept = textureStorage(format, bind, { compressed: has(ALL[0]),
+                    depth32Stencil: has(ALL[1]), formatsTier1: has(ALL[2]) });
+                const make = ()=>side.drawing.make(OBJECT.TEXTURE, 1, 3, 4, 4, 1, 1, 1, format, 1,
+                    bind);
+                if (!kept || kept.conversion)
+                {
+                    assert.throws(make, new RegExp(`a texture of format ${format},`));
+                    continue;
+                }
+                make();
+                made++;
+                const { descriptor } = side.gpu.of('createTexture').at(-1);
+                assert.deepEqual([descriptor.format, descriptor.viewFormats], [kept.format,
+                    kept.viewFormats], `${format} bound as ${bind}`);
+            }
+        }
+    }
+    assert.ok(made > 150, `${made} made`);
+});
+
+test('a volume is written a slice at a time, and read whole', async()=>{
+    const side = ready();
+    const { drawing, gpu } = side;
+    drawing.make(OBJECT.TEXTURE, OTHER, 4, 4, 2, 4, 2, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 8);
+    // D3D10_SRV_DIMENSION_TEXTURE3D, all its levels.
+    drawing.make(OBJECT.TEXTURE_VIEW, VIEW, OTHER, DXGI_FORMAT.R8G8B8A8_UNORM, 8, 0, 0xffffffff, 0,
+        0xffffffff);
+    const before = gpu.calls.length;
+    const bytes = Uint8Array.from({ length: 200 }, (_, at)=>at);
+    drawing.updateTexture(OTHER, 0, { left: 1, top: 0, front: 1, right: 3, bottom: 2, back: 3 },
+        bytes, 16, 48);
+    drawing.updateTexture(OTHER, 1, null, bytes, 8, 8);
+    const written = gpu.calls.slice(before).map((/** @type {any} */ { op, destination, size,
+        bytes: sent })=>[op, destination.mipLevel, Object.values(destination.origin), size,
+        sent[0]]);
+    assert.deepEqual(written, [['writeTexture', 0, [1, 0, 1], [2, 2, 1], 0],
+        ['writeTexture', 0, [1, 0, 2], [2, 2, 1], 48], ['writeTexture', 1, [0, 0, 0], [2, 1, 1], 0],
+        ['writeTexture', 1, [0, 0, 1], [2, 1, 1], 8]]);
+    assert.deepEqual(gpu.errors, []);
+});
+
+test('texels written into what was drawn into come after the draw', async()=>{
+    const side = ready();
+    play(side, TRIANGLE);
+    side.drawing.updateTexture(IMAGE, 0, null, new Uint8Array(SIDE * SIDE * 4), SIDE * 4, 0);
+    await side.frame();
+    assert.deepEqual(side.gpu.calls.map(({ op })=>op)
+        .filter(op=>/^draw|writeTexture|ToTexture/.test(op)), ['draw', 'copyBufferToTexture']);
+});
+
+test('texels fewer than their rows are lost, and said', ()=>{
+    const side = ready();
+    side.drawing.updateTexture(IMAGE, 0, null, new Uint8Array(100), SIDE * 4, 0);
+    assert.deepEqual(side.said, ['lost: UpdateSubresource of fewer bytes than its rows have']);
+    assert.equal(side.gpu.count('writeTexture'), 0);
+});
+
 test('what the core cannot draw stops it, by name', ()=>{
-    /** @type {[RegExp, (side: Side) => void][]} */
+    /** @type {[RegExp, (side: ReturnType<typeof inRust>) => void][]} */
     const stops = [
         [/geometry shader/, side=>{
             side.shader(OTHER, triangleGeometryShader(), false);
@@ -189,6 +332,17 @@ test('what the core cannot draw stops it, by name', ()=>{
         [/tessellator/, side=>play(side, record('IASetPrimitiveTopology', 35), TRIANGLE)],
         [/depth buffer of another size/, side=>play(side,
             record('OMSetRenderTargets', 1, DEPTH, COLOUR), TRIANGLE)],
+        [/into a depth texture/, side=>side.drawing.updateTexture(DEPTH_IMAGE, 0, null,
+            new Uint8Array(1024), 64, 0)],
+        [/as another format/, side=>{
+            side.texture(OTHER, 'cast', described(DXGI_FORMAT.R32_TYPELESS, 8));
+            side.view(VIEW, { of: OTHER, whole: null, desc: { Format: DXGI_FORMAT.R32_UINT,
+                ViewDimension: 4, MostDetailedMip: 0, MipLevels: 1 } });
+        }],
+        [/slice of a volume/, ({ drawing })=>{
+            drawing.make(OBJECT.TEXTURE, OTHER, 4, 4, 4, 4, 1, 1, 28, 1, 32);
+            drawing.make(OBJECT.TEXTURE_TARGET, VIEW, OTHER, 28, 0, 0, 1, 0);
+        }],
         [/inside a word/, side=>side.update(STREAM, 2, new Uint8Array(4))],
         [/inside a word/, side=>side.update(STREAM, 0, new Uint8Array(3))],
         [/made for something else/, side=>play(side,

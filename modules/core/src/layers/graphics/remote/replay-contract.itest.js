@@ -63,6 +63,7 @@ import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
+import { ROOM, walkRooms } from './ring-walk.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
@@ -262,7 +263,7 @@ async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
     const lend = way !== 'direct';
     const { reuse = false, putOut = false, refuses = 0, unsaid = false,
-        packed = false, early = undefined } = /** @type {any} */ (caps);
+        packed = false, early = undefined, walks = true } = /** @type {any} */ (caps);
     const memory = await guestMemory(lend, reuse, putOut, packed);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
@@ -308,6 +309,15 @@ async function rig(version, way, caps = {}){
         allocate: memory.allocate,
         free: memory.free,
     };
+    /** Where the walk in Rust works: told of each room, `walks` false for a ring played whole. */
+    const rooms = walks && memory.over ? walkRooms(memory.over.run) : null;
+    /** @type {Int32Array[]} */
+    const walked = [];
+    const walkRoom = rooms ? (/** @type {number} */ words)=>{
+        const room = rooms.room(words);
+        walked.push(room.words);
+        return room;
+    } : undefined;
     /**
      * Lends refused by a seed, as a full stash, a full table and a page that will not pin have
      * them: one in `refuses`, those ahead of their call and a call's own alike.
@@ -398,7 +408,14 @@ async function rig(version, way, caps = {}){
         let probing = false;
         let reached = 0;
         played.play = (/** @type {any} */ call)=>{
-            given.push(JSON.stringify(plain(callFields(call))));
+            const fields = callFields(call);
+            if (fields.m === 'commands' && fields.a?.length === 4)
+            {
+                // A run is a part of the ring of calls: what lies about it is of no call.
+                const [records, objects, from, to] = fields.a;
+                fields.a = [records.subarray(from, to), objects];
+            }
+            given.push(JSON.stringify(plain(fields)));
             const answer = unsaid && call.op === OP.LENT ? undefined : play(call);
             if (probing && call.m === 'CreateDevice')
             {
@@ -449,7 +466,7 @@ async function rig(version, way, caps = {}){
             close = carried.close;
             lent = ()=>sender.lentBy();
             d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
-                ...services, holdPages }, refusing(sender));
+                ...services, holdPages, walkRoom }, refusing(sender));
         }
         else if (way.startsWith('ring'))
         {
@@ -493,10 +510,11 @@ async function rig(version, way, caps = {}){
             };
             lent = ()=>sender.lentBy();
             d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
-                ...services, holdPages }, refusing(sender));
+                ...services, holdPages, walkRoom }, refusing(sender));
         }
     }
-    return { version, way, early, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
+    return { version, way, early, walked, d3d, gpu, memory, settle, release, meanwhile, close, lent,
+        given,
         losses, numbered, textures };
 }
 
@@ -769,8 +787,17 @@ function parting(direct, played, what){
     {
         if (direct[index] !== played[index])
         {
+            /** Where the two part, of lines too long to be shown. */
+            let alike = 0;
+            while (direct[index]?.[alike] === played[index]?.[alike]
+                && alike < direct[index]?.length)
+            {
+                alike++;
+            }
+            const from = Math.max(0, alike - 200);
             const cut = (/** @type {string | undefined} */ line)=>(line === undefined
-                ? '(nothing)' : line.length > 600 ? `${line.slice(0, 600)}...` : line);
+                ? '(nothing)' : line.length > 600 ? `${from > 0 ? '...' : ''}${
+                    line.slice(from, from + 600)}...` : line);
             return `${what} parts at line ${index}`
                 + (index > 0 ? `\n    after:  ${cut(direct[index - 1])}` : '')
                 + `\n    direct: ${cut(direct[index])}\n    played: ${cut(played[index])}`;
@@ -797,7 +824,8 @@ function parting(direct, played, what){
 async function divergences(version, scenario, ways = WAYS, caps = {}, against = 'direct',
     given = false)
 {
-    const direct = runner(await rig(version, against, caps));
+    const direct = runner(await rig(version, against, { ...caps,
+        .../** @type {any} */ (caps).reference }));
     try
     {
         await scenario(direct);
@@ -833,6 +861,7 @@ async function divergences(version, scenario, ways = WAYS, caps = {}, against = 
         {
             played.on.close();
         }
+        played.on.walked.forEach(words=>/** @type {any} */ (caps).walked?.(words));
         refused(way, played.on);
         found.push(...played.on.losses.concat(played.on.memory.missed)
             .map(loss=>`[${way}] lost: ${loss}`));
@@ -4781,6 +4810,480 @@ test('seeded Direct3D 9 and 8 programs whose textures and buffers come and go ov
                 assert.deepEqual(found, [], `Direct3D ${version}, seed ${seed}, ${early ? 'some'
                     : 'none'} sent before a draw asks:\n${found.join('\n')}`);
             }
+        }
+    }
+});
+
+/** Where a program of `ringed` names an object in its records: no address of the RAM's. */
+const NAMED_AT = 0x1000;
+const FVF_DARK = FVF.XYZ | FVF.DIFFUSE;
+
+/** Of a program that appends and then draws again (`ringed`): the draws of each, and how often. */
+const APPENDED = 40;
+const REPEATED = 64;
+const TURNS = 3;
+
+/**
+ * A program made of a seed whose calls come by the ring, in runs of guest memory as the routines
+ * write them: draws from static buffers and from dynamic ones, the same and others after them, with
+ * states, constants, textures, targets and queries between, and between the runs what may have
+ * bytes wait - a lock of every kind, a store with no lock, a storage given for another - and what
+ * asks for what was drawn: a target locked, copied out of, updated.
+ *
+ * @param {8 | 9} version @param {number} seed @param {number} entries
+ * @returns {(run: ReturnType<typeof runner>) => Promise<void>}
+ */
+const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
+    const pick = seeded(seed);
+    const nine = version === 9;
+    const { device, vertices, indices } = nine ? await device9(run) : await device8(run);
+    const slot = nine ? commandSlot : D3D8_COMMANDS.commandSlot;
+    const SIZE = 3 * 4096;
+    /** @param {string} name @param {(out: any) => number} make */
+    const made = async(name, make)=>{
+        /** @type {Record<string, any>} */
+        const out = {};
+        await run.call(name, ()=>make(out), [out]);
+        return Object.values(out)[0];
+    };
+    /** @type {any[]} */
+    const dynamic = [];
+    for (const kind of ['vertices', 'more vertices'])
+    {
+        dynamic.push(await made(kind, out=>device.CreateVertexBuffer(SIZE,
+            D3DUSAGE.DYNAMIC | D3DUSAGE.WRITEONLY, FVF_LIT, D3DPOOL.DEFAULT, out)));
+    }
+    const order = await made('indices', out=>device.CreateIndexBuffer(4096,
+        D3DUSAGE.DYNAMIC | D3DUSAGE.WRITEONLY, D3DFMT_INDEX.INDEX16, D3DPOOL.DEFAULT, out));
+    const texture = await makeTexture(run, device, 'texture', { levels: 1, seed });
+    const other = await makeTexture(run, device, 'other', { levels: 1, seed: seed + 1 });
+    /** @type {any[]} */
+    const targets = [];
+    for (let k = 0; k < 2; k++)
+    {
+        // Lockable, as a program that reads what it drew has them.
+        targets.push(await made(`target ${k}`, out=>device.CreateRenderTarget(32, 32,
+            D3DFMT.X8R8G8B8, true, out)));
+    }
+    const image = await made('image', out=>(nine
+        ? device.CreateOffscreenPlainSurface(32, 32, D3DFMT.X8R8G8B8, D3DPOOL.DEFAULT, out)
+        : device.CreateImageSurface(32, 32, D3DFMT.X8R8G8B8, out)));
+    // What the program writes into a target from its own memory.
+    const own = await made('own', out=>(nine
+        ? device.CreateOffscreenPlainSurface(32, 32, D3DFMT.X8R8G8B8, D3DPOOL.SYSTEMMEM, out)
+        : device.CreateImageSurface(32, 32, D3DFMT.X8R8G8B8, out)));
+    const query = nine ? await made('query', out=>device.CreateQuery(D3DQUERYTYPE.EVENT, out))
+        : null;
+    const objects = [vertices, indices, ...dynamic, order, texture, other, ...targets];
+    const named = (/** @type {any} */ object)=>(object === null ? 0
+        : NAMED_AT + 16 * objects.indexOf(object));
+    const ring = run.on.memory.allocate(1 << 16);
+    /** What a buffer's block holds, filled whole once. @param {any} buffer */
+    const filled = async buffer=>{
+        /** @type {{ pBits?: number }} */
+        const locked = {};
+        await run.call('Lock whole', ()=>buffer.Lock(0, 0, locked, 0), [locked]);
+        write(buffer, /** @type {number} */ (locked.pBits), 0, buffer === order ? 1024 : 128);
+        await run.call('Unlock whole', ()=>buffer.Unlock());
+    };
+    /** Vertices or indices from `first` on. @param {any} buffer @param {number} at
+     * @param {number} first @param {number} count */
+    const write = (buffer, at, first, count)=>{
+        if (buffer !== order)
+        {
+            writeVertices(run, at + first * STRIDE, pick(60), count);
+            return;
+        }
+        const into = new Uint16Array(run.on.memory.ram.buffer,
+            byteAt(run, at + first * 2, count * 2), count);
+        into.forEach((_, k)=>{
+            into[k] = pick(100);
+        });
+    };
+    for (const buffer of [...dynamic, order])
+    {
+        await filled(buffer);
+    }
+    const index = nine ? 5 : 4;
+    /** What the next draw has for its indices: a start is within them. */
+    let inOrder = false;
+    /** @returns {{ words: number[], objects?: any[] }} */
+    const command = ()=>{
+        const kind = pick(40);
+        if (kind < 9 || kind > 23)
+        {
+            const type = [4, 4, 4, 5, 2, 6, 1][pick(7)];
+            const first = pick(3) === 0 ? pick(90) : 0;
+            const start = inOrder ? pick(40) : 0;
+            return { words: pick(3) === 0
+                ? record(slot('DrawPrimitive'), [type, first, 1 + pick(2)])
+                : record(slot('DrawIndexedPrimitive'), nine
+                    ? [type, first, 0, 4, start, 1 + pick(2)]
+                    : [type, first, 4, start, 1 + pick(2)]) };
+        }
+        switch (kind)
+        {
+            case 9:
+            case 10:
+            {
+                const buffer = [vertices, ...dynamic, null][pick(4)];
+                const offset = pick(4) * STRIDE;
+                return { words: record(slot('SetStreamSource'), nine
+                    ? [0, named(buffer), offset, STRIDE] : [0, named(buffer), STRIDE]),
+                objects: [buffer] };
+            }
+            case 11:
+            {
+                const buffer = [indices, order, null][pick(3)];
+                inOrder = buffer === order;
+                return { words: record(slot('SetIndices'), nine ? [named(buffer)]
+                    : [named(buffer), pick(3)]), objects: [buffer] };
+            }
+            case 12:
+                return { words: record(slot(nine ? 'SetFVF' : 'SetVertexShader'),
+                    [[FVF_LIT, FVF_DARK][pick(2)]]) };
+            case 13:
+            {
+                const surface = targets[pick(2)];
+                return { words: record(slot('SetRenderTarget'), nine ? [0, named(surface)]
+                    : [named(surface), 0]), objects: nine ? [surface] : [surface, null] };
+            }
+            case 14:
+                return { words: record(slot('Clear'), [0, 0, 1, 0xff000000 + pick(256),
+                    0x3f800000, 0]) };
+            case 15:
+                return { words: record(slot('SetRenderState'),
+                    [D3DRS.FILLMODE, [3, 3, 3, 3, 2, 1][pick(6)]]) };
+            case 16:
+                return { words: record(slot('SetRenderState'),
+                    [D3DRS.SHADEMODE, pick(4) ? 2 : 1]) };
+            case 17:
+            case 18:
+            {
+                const bound = [texture, other, null][pick(3)];
+                // The last stage Direct3D 9 has, past the first word of places.
+                return { words: record(slot('SetTexture'), [[0, 1, nine ? 15 : 7][pick(3)],
+                    named(bound)]),
+                objects: [bound] };
+            }
+            case 19:
+                return { words: record(slot('SetTransform'), [[2, 3, 256, 300][pick(4)], 0],
+                    [...new Int32Array(identity(pick(8)).buffer)]) };
+            case 20:
+                return { words: record(slot('SetTextureStageState'), [pick(3), 1 + pick(5),
+                    1 + pick(4)]) };
+            case 21:
+            {
+                const count = 1 + pick(3);
+                return { words: record(slot(nine ? 'SetVertexShaderConstantF'
+                    : 'SetVertexShaderConstant'), [pick(90), 0, count],
+                Array.from({ length: count * 4 }, ()=>pick(1 << 20))) };
+            }
+            case 22:
+                return { words: record(slot(pick(2) ? 'BeginScene' : 'EndScene'), []) };
+            default:
+                return { words: record(slot('SetRenderState'),
+                    [[D3DRS.LIGHTING, D3DRS.TEXTUREFACTOR, 400][pick(3)], pick(2)]) };
+        }
+    };
+    /** @param {{ words: number[], objects?: any[] }[]} commands @param {string} label */
+    const play = async(commands, label)=>{
+        const words = commands.flatMap(one=>one.words);
+        const at = ring + 4 * pick(64);
+        const lies = byteAt(run, at, words.length * 4);
+        const records = new Uint8Array(run.on.memory.ram.buffer, lies, words.length * 4);
+        new Int32Array(run.on.memory.ram.buffer, lies, words.length).set(words);
+        await run.call(`commands ${label}`, ()=>device.commands(records,
+            commands.flatMap(one=>one.objects ?? [])));
+    };
+    await play([
+        { words: record(slot('BeginScene'), []) },
+        { words: record(slot(nine ? 'SetFVF' : 'SetVertexShader'), [FVF_LIT]) },
+        { words: record(slot('SetStreamSource'), nine ? [0, named(vertices), 0, STRIDE]
+            : [0, named(vertices), STRIDE]), objects: [vertices] },
+        { words: record(slot('SetIndices'), nine ? [named(indices)] : [named(indices), 0]),
+            objects: [indices] },
+    ], 'first');
+    assert.ok(index > 0);
+    /** @param {any} surface @returns {{ words: number[], objects: any[] }} */
+    const drawInto = surface=>({ words: record(slot('SetRenderTarget'), nine ? [0, named(surface)]
+        : [named(surface), 0]), objects: nine ? [surface] : [surface, null] });
+    /** @param {any} buffer @returns {{ words: number[], objects: any[] }} */
+    const indexed = buffer=>({ words: record(slot('SetIndices'), nine ? [named(buffer)]
+        : [named(buffer), 0]), objects: [buffer] });
+    const byVertex = { words: record(slot('DrawPrimitive'), [4, 0, 1]) };
+    const byIndex = { words: record(slot('DrawIndexedPrimitive'), nine ? [4, 0, 0, 4, 0, 2]
+        : [4, 0, 4, 0, 2]) };
+    /** @param {any} surface @param {string} label */
+    const look = async(surface, label)=>{
+        /** @type {any} */
+        const locked = {};
+        await run.call(`LockRect ${label}`, ()=>surface.LockRect(locked, null, 0x10), [locked]);
+        await run.call(`UnlockRect ${label}`, ()=>surface.UnlockRect());
+    };
+    /** A target written from the program's memory. @param {any} surface @param {string} label */
+    const updated = async(surface, label)=>{
+        if (nine)
+        {
+            await run.call(`UpdateSurface ${label}`, ()=>device.UpdateSurface(own, null, surface,
+                null));
+            return;
+        }
+        const held = {};
+        await run.call(`CopyRects into ${label}`, ()=>device.CopyRects(own, null, 0, surface, null,
+            held));
+        applyMoves(run, held);
+    };
+    /**
+     * Of two targets read back, what each has next is known by what was drawn into it alone: by
+     * draws passed over, or by one that drew nothing.
+     *
+     * @param {string} label
+     */
+    const drawnInto = async label=>{
+        await play([{ words: record(slot('SetRenderState'), [D3DRS.FILLMODE, 3]) },
+            { words: record(slot('SetRenderState'), [D3DRS.SHADEMODE, 2]) },
+            { words: record(slot('SetStreamSource'), nine ? [0, named(vertices), 0, STRIDE]
+                : [0, named(vertices), STRIDE]), objects: [vertices] }], `${label} plain`);
+        const [one, two] = pick(2) ? targets : [...targets].reverse();
+        await look(one, `${label} one`);
+        await look(two, `${label} two`);
+        await play([drawInto(one), byVertex, byVertex, drawInto(two), byVertex, byVertex],
+            `${label} both`);
+        await look(two, `${label} two drawn`);
+        await look(one, `${label} one drawn`);
+        await play([drawInto(one), byVertex, drawInto(two), byVertex, byVertex],
+            `${label} under an update`);
+        await updated(two, label);
+        await look(two, `${label} two updated`);
+        await look(one, `${label} one not updated`);
+        await play([drawInto(one), indexed(null), byIndex, ...pick(2) ? [byVertex] : []],
+            `${label} none`);
+        await look(one, `${label} none drawn`);
+        await play([drawInto(two), indexed(indices), byIndex, byIndex, byVertex], `${label} last`);
+        inOrder = false;
+        await look(two, `${label} last`);
+    };
+    /** A program that draws what it appends, a draw each, and then the last of it again and again.
+     * @param {string} label */
+    const turned = async label=>{
+        const [buffer] = dynamic;
+        // Through a pointer it kept: a draw sends what it reads alone, and the rest waits.
+        write(buffer, buffer.base, 0, 3 * APPENDED);
+        const bound = { words: record(slot('SetStreamSource'), nine
+            ? [0, named(buffer), 0, STRIDE] : [0, named(buffer), STRIDE]), objects: [buffer] };
+        /** @param {number} k */
+        const drawn = k=>[bound, { words: record(slot('DrawPrimitive'), [4, 3 * k, 1]) }];
+        await play([...Array.from({ length: APPENDED }, (_, k)=>drawn(k)).flat(),
+            ...Array.from({ length: REPEATED }, ()=>drawn(APPENDED - 1)).flat()], label);
+    };
+    /** @param {any} buffer @returns {{ words: number[], objects: any[] }} */
+    const from = buffer=>({ words: record(slot('SetStreamSource'), nine
+        ? [0, named(buffer), 0, STRIDE] : [0, named(buffer), STRIDE]), objects: [buffer] });
+    /**
+     * What is known of a buffer stands no more once it is changed, whatever was drawn from
+     * another since: each way it changes, and a draw from the other before it is drawn from again.
+     *
+     * @param {string} label
+     */
+    const changed = async label=>{
+        const [one, two] = dynamic;
+        await play([{ words: record(slot('SetRenderState'), [D3DRS.FILLMODE, 3]) },
+            { words: record(slot('SetRenderState'), [D3DRS.SHADEMODE, 2]) },
+            drawInto(targets[0])], `${label} plain`);
+        // A storage given for another within the run.
+        const spare = { at: 0 };
+        await run.call(`AddStorage ${label}`, ()=>{
+            spare.at = one.AddStorage();
+            return spare.at;
+        });
+        if (spare.at !== 0)
+        {
+            write(one, spare.at, 0, 12);
+            await play([from(one), byVertex, from(two), byVertex,
+                { words: record(slot('Buffer.Rename'), [named(one), spare.at]), objects: [one] },
+                from(two), byVertex, byVertex, from(one), byVertex], `${label} another storage`);
+        }
+        // One written only under a lock, locked between two runs.
+        await play([from(vertices), byVertex, byVertex], `${label} still`);
+        await filled(vertices);
+        await play([from(two), byVertex, from(vertices), byVertex], `${label} still, written`);
+        // Drawn from while it is locked, written since.
+        /** @type {{ pBits?: number }} */
+        const locked = {};
+        await run.call(`Lock ${label}`, ()=>vertices.Lock(0, 0, locked, 0), [locked]);
+        write(vertices, /** @type {number} */ (locked.pBits), 0, 12);
+        await play([from(two), byVertex, from(vertices), byVertex], `${label} still, locked`);
+        await run.call(`Unlock ${label}`, ()=>vertices.Unlock());
+        // Another bound by a state block the ring applies, and bytes of the first not sent yet.
+        /** @type {{ stateBlock?: any, handle?: number }} */
+        const block = {};
+        await run.call(`BeginStateBlock ${label}`, ()=>device.BeginStateBlock());
+        await run.call(`SetStreamSource into ${label}`, ()=>(nine
+            ? device.SetStreamSource(0, vertices, 0, STRIDE)
+            : device.SetStreamSource(0, vertices, STRIDE)));
+        await run.call(`EndStateBlock ${label}`, ()=>device.EndStateBlock(block), [block]);
+        write(one, one.base, 0, 60);
+        await play([from(one), byVertex, nine
+            ? { words: record(slot('StateBlock.Apply'), [NAMED_AT - 16]),
+                objects: [Object.values(block)[0]] }
+            : { words: record(slot('ApplyStateBlock'), [Number(block.handle)]) },
+        byVertex, from(one), { words: record(slot('DrawPrimitive'), [4, 30, 1]) }],
+        `${label} by a state block`);
+        // Another bound by a call of its own, after which the ring draws with none bound in it.
+        await play([from(one), byVertex], `${label} bound`);
+        await run.call(`SetStreamSource ${label}`, ()=>(nine
+            ? device.SetStreamSource(0, vertices, 0, STRIDE)
+            : device.SetStreamSource(0, vertices, STRIDE)));
+        write(one, one.base, 0, 9);
+        await play([byVertex, from(one), byVertex], `${label} bound apart`);
+    };
+    for (let turn = 0; turn < rounds; turn++)
+    {
+        await changed(`changed ${turn}`);
+    }
+    for (let turn = 0; turn < turnings; turn++)
+    {
+        await turned(`turn ${turn}`);
+        await run.call(`Present turn ${turn}`, ()=>device.Present(null, null, 0, null));
+    }
+    for (let entry = 0; entry < entries; entry++)
+    {
+        const label = `${entry}`;
+        if (pick(8) === 0)
+        {
+            await drawnInto(label);
+        }
+        await play(Array.from({ length: 1 + pick(40) }, command), label);
+        /** @type {{ texture?: any }} */
+        const bound = {};
+        await run.call(`GetTexture ${label}`, ()=>device.GetTexture(nine ? 15 : 7, bound), [bound]);
+        bound.texture && await run.call(`Release ${label}`, ()=>bound.texture.release());
+        const buffer = [...dynamic, order][pick(3)];
+        const surface = targets[pick(2)];
+        switch (pick(9))
+        {
+            case 0:
+            case 1:
+            {
+                const [flags, first] = [[0, 0], [D3DLOCK.DISCARD, 0],
+                    [D3DLOCK.NOOVERWRITE, 8]][pick(3)];
+                const unit = buffer === order ? 2 : STRIDE;
+                /** @type {{ pBits?: number }} */
+                const locked = {};
+                const count = 4 + pick(8);
+                await run.call(`Lock ${label}`, ()=>buffer.Lock(first * unit, count * unit, locked,
+                    flags), [locked]);
+                write(buffer, /** @type {number} */ (locked.pBits), 0, count);
+                await run.call(`Unlock ${label}`, ()=>buffer.Unlock());
+                break;
+            }
+            case 2:
+                // Through a pointer it kept from a lock long over.
+                write(buffer, buffer.base, pick(30), 1 + pick(8));
+                break;
+            case 3:
+            {
+                const held = { desc: null };
+                /** @type {any} */
+                const locked = {};
+                await run.call(`LockRect target ${label}`, ()=>surface.LockRect(locked, null, 0x10),
+                    [locked]);
+                await run.call(`UnlockRect target ${label}`, ()=>surface.UnlockRect());
+                await run.call(`GetDesc ${label}`, ()=>surface.GetDesc(held), [held]);
+                break;
+            }
+            case 4:
+                if (nine)
+                {
+                    await run.call(`StretchRect ${label}`, ()=>device.StretchRect(surface, null,
+                        image, null, 0));
+                }
+                else
+                {
+                    const held = {};
+                    await run.call(`CopyRects ${label}`, ()=>device.CopyRects(surface, null, 0,
+                        image, null, held));
+                    applyMoves(run, held);
+                }
+                break;
+            case 5:
+                if (query)
+                {
+                    await run.call(`Issue ${label}`, ()=>query.Issue(D3DISSUE.END));
+                    await play(Array.from({ length: 1 + pick(6) }, command), `${label} in a query`);
+                    const signalled = new Uint8Array(4);
+                    await run.call(`GetData ${label}`, ()=>query.GetData(signalled, 4, 1),
+                        [signalled]);
+                }
+                break;
+            default:
+                await run.call(`Present ${label}`, ()=>device.Present(null, null, 0, null));
+                if (pick(3) === 0)
+                {
+                    await run.call(`idle ${label}`, ()=>device.idle());
+                    await run.look(`entry ${label}`);
+                }
+        }
+    }
+    await run.call('Present last', ()=>device.Present(null, null, 0, null));
+    await run.call('idle', ()=>device.idle());
+    await run.look('last');
+};
+
+test('a ring walked in Rust tells the played side, and the program, what one played whole does',
+    async()=>{
+        for (const version of /** @type {const} */ ([9, 8]))
+        {
+            /** What the walks took, and the draws they passed over. */
+            const sum = { taken: 0, passed: 0, made: [0, 0, 0, 0] };
+            for (let seed = 1; seed <= 16; seed++)
+            {
+                for (const given of [true, false])
+                {
+                    const walked = (/** @type {Int32Array} */ words)=>{
+                        sum.taken += words[1];
+                        sum.passed += words[2];
+                        sum.made.forEach((was, why)=>{
+                            sum.made[why] = was + words[ROOM.CHANGED + why];
+                        });
+                    };
+                    const found = await divergences(version, ringed(version, seed, 30), ['ring'],
+                        { walked, reference: { walks: false } }, 'ring', given);
+                    assert.deepEqual(found, [], `Direct3D ${version}, seed ${seed}:\n${
+                        found.join('\n')}`);
+                }
+            }
+            assert.ok(sum.taken > 2000 && sum.passed > 300 && sum.made.every(one=>one > 10),
+                JSON.stringify(sum));
+        }
+    });
+
+test('what a ring walked in Rust knows of a buffer ends as the buffer changes', async()=>{
+    for (const version of /** @type {const} */ ([9, 8]))
+    {
+        for (const given of [true, false])
+        {
+            const found = await divergences(version, ringed(version, 3, 0, 0, 3), ['ring'],
+                { reference: { walks: false } }, 'ring', given);
+            assert.deepEqual(found, [], `Direct3D ${version}:\n${found.join('\n')}`);
+        }
+    }
+});
+
+test('a program that stops appending is passed over again within sixteen draws', async()=>{
+    for (const version of /** @type {const} */ ([9, 8]))
+    {
+        for (const given of [true, false])
+        {
+            let passed = 0;
+            const found = await divergences(version, ringed(version, 1, 0, TURNS), ['ring'],
+                { walked: (/** @type {Int32Array} */ words)=>{
+                    passed += words[2];
+                }, reference: { walks: false } }, 'ring', given);
+            assert.deepEqual(found, [], `Direct3D ${version}:\n${found.join('\n')}`);
+            assert.ok(passed >= TURNS * (REPEATED - 17) && passed <= TURNS * REPEATED,
+                `Direct3D ${version}: ${passed} of ${TURNS * REPEATED} passed over`);
         }
     }
 });

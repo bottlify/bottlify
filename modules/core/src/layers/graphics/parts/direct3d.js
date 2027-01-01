@@ -12,3 +12,4 @@ export { createDirect3D9 } from '../d3d9/device.js';
 export { createDirect3DLibraries } from '../seam/direct3d-libraries.js';
 export { recordedDirect3D } from '../remote/direct3d.js';
 export { recordedDirect3D7 } from '../remote/d3d7.js';
+export { walkRooms } from '../remote/ring-walk.js';

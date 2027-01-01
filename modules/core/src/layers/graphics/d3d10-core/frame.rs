@@ -179,6 +179,17 @@ impl Frame {
         }
         self.zeros.0
     }
+    /// A few words a shader reads, which never change.
+    pub fn told(&mut self, words: &[u32]) -> Number {
+        // Words are bytes one after another.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4)
+        };
+        let number = self.numbers.make(Kind::Buffer,
+            &Words::buffer(bytes.len() as u32, UNIFORM | COPY_DST));
+        write_buffer(number, 0, bytes);
+        number
+    }
     /// A buffer no draw to come names.
     pub fn rest(&mut self, number: Number, room: u32) {
         self.spares.push(Spare { room, number, frame: self.number });
@@ -202,6 +213,30 @@ impl Frame {
         let at = self.staged.len() as u32;
         self.staged.extend_from_slice(bytes);
         self.commands.copy_buffer((self.staging.0, at), (to, offset), bytes.len() as u32);
+    }
+
+    /// Texels into a part of a texture, after what was drawn: rows a pitch apart.
+    pub fn write_texels_after(&mut self, to: &Place, size: Size, block: (u32, u32), rows: &Rows,
+        texels: &[u8])
+    {
+        self.close();
+        if self.staging.0 == NONE {
+            self.staging.0 = self.numbers.take();
+        }
+        let (bytes, edge) = block;
+        let row = (size[0] / edge * bytes) as usize;
+        let lines = (size[1] / edge) as usize;
+        // A copy's rows are so far apart, and begin where a block may.
+        let apart = row.next_multiple_of(ALIGNED);
+        self.staged.resize(self.staged.len().next_multiple_of(16), 0);
+        let offset = self.staged.len() as u32;
+        for line in 0..lines {
+            let at = self.staged.len();
+            self.staged.extend_from_slice(&texels[line * rows.bytes as usize..][..row]);
+            self.staged.resize(at + apart, 0);
+        }
+        let rows = Rows { offset, bytes: apart as u32, rows: lines as u32 };
+        self.commands.buffer_to_image(self.staging.0, &rows, to, size);
     }
 
     // Its passes.
@@ -239,6 +274,10 @@ impl Frame {
         self.clears.iter().position(|one| one.target.key() == key)
     }
 
+    /// Whether a clear waits on a texture.
+    pub fn clears(&self, texture: u32) -> bool {
+        self.clears.iter().any(|one| one.target.of.texture == texture)
+    }
     /// A clear that waits on a texture about to be read is made first, in a pass of its own.
     pub fn settle(&mut self, texture: u32, said: &mut Said) {
         let of = |one: &Clear| one.target.of.texture == texture;
@@ -440,6 +479,7 @@ impl Frame {
             make_object(Kind::Buffer, number,
                 &Words::buffer(self.staging.1, COPY_SRC | COPY_DST));
         }
+        self.staged.resize(self.staged.len().next_multiple_of(4), 0);
         write_buffer(number, 0, &self.staged);
         self.staged.clear();
     }
@@ -447,5 +487,5 @@ impl Frame {
 
 /// What every buffer but a constant one may be: a draw reads a stream as storage too.
 pub fn any_usage() -> u32 {
-    VERTEX | INDEX | STORAGE | COPY_SRC | COPY_DST
+    VERTEX | INDEX | UNIFORM | STORAGE | COPY_SRC | COPY_DST
 }
