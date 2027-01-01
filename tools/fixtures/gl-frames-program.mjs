@@ -29,7 +29,8 @@
  * With `patches` each draw is of one texture, a corner of it given anew for it: a font's glyphs, or
  * a game's lights; with `each`, a texture of its own to each draw.
  * With `lights` a buffered draw has a scissor box of its own and a stencil test, and every other
- * one writes depth: a light whose shadows are drawn into the stencil.
+ * one writes depth: a light whose shadows are drawn into the stencil; with `cleared`, the whole
+ * stencil is cleared before each in place of the boxes.
  * With `moves` the client array is written before each draw of it, as a game's sprites are.
  * The uploaded draw samples a texture on alternate frames and rewrites its
  * client indices while the preceding draws still need their copies.
@@ -57,6 +58,7 @@ const GL = {
     FLOAT: 0x1406,
     COLOR_BUFFER_BIT: 0x4000,
     DEPTH_BUFFER_BIT: 0x0100,
+    STENCIL_BUFFER_BIT: 0x0400,
     ARRAY_BUFFER: 0x8892,
     STATIC_DRAW: 0x88e4,
     MAP_WRITE_BIT: 2,
@@ -95,7 +97,7 @@ const PATCH_EDGE = 16;
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
  *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean | 'each',
- *     moves?: boolean, lights?: boolean,
+ *     moves?: boolean, lights?: boolean | 'cleared',
  *     priorities?: number,
  *     reserve?: number, high?: boolean }} [shape]  `priorities`: textures given one before each
  *     draw, a call each
@@ -165,6 +167,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 ...call(iat, 'glDrawElements', [GL.TRIANGLES]),
             ] : call(iat, 'glDrawElements', [GL.TRIANGLES, 6, GL.UNSIGNED_INT, at('indices')]);
             const bufferedDraw = [
+                ...(lights === 'cleared' ? call(iat, 'glClear', [GL.STENCIL_BUFFER_BIT]) : []),
                 ...call(iat, 'glLoadMatrixf', [at('matrix')]),
                 ...call(iat, 'glColor4f', [f(1), f(0.5), f(-0.25), f(1)]),
                 ...(lights ? [0x6a, 64, 0x6a, 64, 0x53, //              push 64, 64, ebx
@@ -310,9 +313,10 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                     0x0f, 0x85, ...u32(-(patched.length + 7)), //       jnz
                 ] : patches ? patched : []),
                 ...call(iat, 'glEnable', [GL.TEXTURE_2D]),
-                ...(lights ? [...call(iat, 'glEnable', [GL.SCISSOR_TEST]),
-                    ...call(iat, 'glEnable', [GL.DEPTH_TEST]),
-                    ...call(iat, 'glEnable', [GL.STENCIL_TEST])] : []),
+                ...(lights ? [...(lights === 'cleared' ? []
+                    : call(iat, 'glEnable', [GL.SCISSOR_TEST])),
+                ...call(iat, 'glEnable', [GL.DEPTH_TEST]),
+                ...call(iat, 'glEnable', [GL.STENCIL_TEST])] : []),
                 ...call(iat, 'glEnableClientState', [GL.VERTEX_ARRAY]),
                 ...call(iat, 'glVertexPointer', [3, GL.FLOAT, 0, at('vertices')]),
                 ...(buffered || stream || makes ? [
