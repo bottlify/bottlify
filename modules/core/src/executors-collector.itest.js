@@ -26,7 +26,8 @@ const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value
 const THREADS = 3;
 /** So many that threads run beside one another between two collections. */
 const BLOCKS = 512;
-const ROUNDS = 100_000;
+// Long enough for the other executors to open within it: at 100,000 it was over in half a second.
+const ROUNDS = 800_000;
 /** Turns of a loop a block is held for. */
 const WORK = 100;
 const BLOCK_WORDS = 8;
