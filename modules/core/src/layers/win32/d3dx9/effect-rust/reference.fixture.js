@@ -23,8 +23,8 @@ const high = x=>Math.floor(x / HIGH);
 
 /**
  * @param {4 | 8} width
- * @param {typeof import('../../../graphics/seam/wide.fixture.js').processAt} processAt  a layer of
- *     its own: the test's to bring
+ * @param {(width: 4 | 8, base: number) => any} processAt  graphics' (`seam/wide.fixture.js`), a
+ *     layer of its own: the test's to bring
  */
 export function reference(width, processAt){
     const process = processAt(width, width === 8 ? HIGH + 0x20000000 : 0x90000000);
