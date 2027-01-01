@@ -107,12 +107,12 @@ function formatCases(){
     const wide = 'fract(texel * 0.25 + 0.3)';
     return /** @type {[string, number[], number[], string, boolean?][]} */ ([
         ['RGBA8', [SAMPLER_2D, 0x8058, RGBA, 0x1401], BYTES.byte, 'texel'],
-        ['SRGB8_ALPHA8', [SAMPLER_2D, 0x8c43, RGBA, 0x1401], BYTES.byte, 'texel', true],
-        // Of eight bits in the JavaScript as well.
-        ['RGBA16', [SAMPLER_2D, 0x805b, RGBA, 0x1403], BYTES.short, 'texel'],
-        ['RGBA16F', [SAMPLER_2D, 0x881a, RGBA, 0x140b], BYTES.half, wide, true],
-        ['RGBA32F', [SAMPLER_2D, 0x8814, RGBA, 0x1406], BYTES.float(4), wide, true],
-        ['R32F', [SAMPLER_2D, 0x822e, RED, 0x1406], BYTES.float(1), wide, true],
+        ['SRGB8_ALPHA8', [SAMPLER_2D, 0x8c43, RGBA, 0x1401], BYTES.byte, 'texel'],
+        // Of eight bits in both, and Rust says so.
+        ['RGBA16', [SAMPLER_2D, 0x805b, RGBA, 0x1403], BYTES.short, 'texel', true],
+        ['RGBA16F', [SAMPLER_2D, 0x881a, RGBA, 0x140b], BYTES.half, wide],
+        ['RGBA32F', [SAMPLER_2D, 0x8814, RGBA, 0x1406], BYTES.float(4), wide],
+        ['R32F', [SAMPLER_2D, 0x822e, RED, 0x1406], BYTES.float(1), wide],
         ['RGBA8UI', [UNSIGNED_2D, 0x8d7c, RGBA_INTEGER, 0x1401], BYTES.byte, 'texel / 255.0', true],
         ['RGBA8I', [INT_2D, 0x8d8e, RGBA_INTEGER, 0x1400], BYTES.byte,
             'texel / 255.0 + 0.5', true],

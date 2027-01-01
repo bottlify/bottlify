@@ -437,6 +437,9 @@ export function createForming(state){
                 postingAlone = false;
             }
         }
+        // Before a program asks for it, and after all it asked for.
+        candidates.queued < settings.batchRegions
+            && rt.knownCode.feed(settings.batchRegions - candidates.queued, rt.nowMs());
         if (candidates.queued === 0)
         {
             return 0;

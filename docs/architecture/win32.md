@@ -143,7 +143,9 @@ value where it lies, `f32s` a fixed count of floats into an array the caller kee
 matrix, a shader's constants: their span checked once) and `i32s` as many dwords, signed (a ring
 record's words, none made a heap number on the way), `set8` to `setPtr` and `set32s` write
 one (a quadword in one store, so one that faults on its second half writes nothing of its
-first), `snapshot` copies a block into a
+first), `setWords` up to four dwords in a row (a RECT, a POINT), which the memory looks at once, in
+Rust, as it does at any dword ([`word-stores.js`](../../modules/core/src/layers/cpu/internal/word-stores.js)):
+what is out of the ordinary there goes the long way, `snapshot` copies a block into a
 buffer it is given (at an offset in it, no view made on the way) or one it makes, `view` is the block in place until anything else runs,
 `setBytes`, `fill` and `copy` (as memmove) write one, and `load32` and `compareExchange32` are
 the memory's ordered read and indivisible swap of a dword, against the guest's threads on other
@@ -302,8 +304,8 @@ sequenceDiagram
   An alertable wait asks the host while any thread has a routine queued (QueueUserAPC), as it
   runs before the object is looked at. All of these run in 32-bit and
   64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
-  keeps. With `win32.userWords` user32 has words of its own there, off by default as a game
-  drew fewer frames with them. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
+  keeps. user32 has words of its own there (`win32.userWords` says which calls they answer, all
+  below but PeekMessage by default). GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
   changes its count there, the host called only as the count crosses zero and the cursor shows or
   hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,

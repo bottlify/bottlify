@@ -14,6 +14,7 @@ extern crate alloc;
 
 mod bindings;
 mod blits;
+mod copies;
 mod counts;
 mod declare;
 mod device;
@@ -32,10 +33,12 @@ mod making;
 mod memory;
 mod objects;
 mod pipeline;
+mod returns;
 mod said;
 mod sampling;
 mod shader;
 mod sm4;
+mod staged;
 mod stages;
 mod standins;
 #[path = "../gpu-core/table.rs"]
@@ -135,6 +138,16 @@ pub extern "C" fn update_texture(number: u32, subresource: u32, bytes: usize) {
     };
     let area = (words[0] != 0).then(|| core::array::from_fn(|at| words[1 + at]));
     device().update_texture(number, subresource, area, [words[7], words[8]], texels);
+}
+/// A subresource of a texture the program wrote into in its own memory, at `place`.
+#[no_mangle]
+pub extern "C" fn unmap_texture(number: u32, subresource: u32, place: u32) {
+    device().unmap_texture(number, subresource, place);
+}
+/// What a map of a resource waits for: nothing, 1 bytes on their way, 2 the frame being made.
+#[no_mangle]
+pub extern "C" fn waits_for(number: u32) -> u32 {
+    device().waits_for(number)
 }
 /// A part of a subresource into another: the room has where it goes, whether there is a box of the
 /// source, and its six words.

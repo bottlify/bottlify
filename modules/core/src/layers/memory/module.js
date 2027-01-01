@@ -908,6 +908,9 @@ export function createMemoryModule(){
                         state.accessors.writeU32(address, value);
                     }
                 },
+                /** @type {import('../../system/port.js').StoreWords} */
+                storeWords: (address, count, a, b, c, d)=>
+                    live() && state.accessors.storeWords(address, count, a, b, c, d),
                 placedRun,
                 /**
                  * Where a span lies whole in the shared RAM (`placedRun`), for a reader that

@@ -608,6 +608,8 @@ export function stretchRecorder(host, engine, config){
         enteredAt = performance.now();
     };
 
+    // Each dword is recorded by the long way.
+    host.storeWords = ()=>false;
     for (const [name, where] of Object.entries(STORES))
     {
         host[name] = (/** @type {any[]} */ ...args)=>{

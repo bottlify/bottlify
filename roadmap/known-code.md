@@ -1,0 +1,34 @@
+# Code translated before the program asks for it
+
+Status: made for a program's second run on (`runtime/known-code.js`), measured on Doom 3's demo alone. 2027-01-01.
+
+## Why
+
+Code met for the first time is interpreted until a translator answers, in every run anew. In the first second and a
+half of a battle of Call of Duty 4 that was 31 % of the engine's thread, and some 0.64 to 0.77 s of it in all could go
+(one run with a profile, Chrome).
+
+## What
+
+A run keeps where each of its regions begins and at which x87 top, the blocks that had run by then, and a sum of its
+bytes: about 60 bytes a region, in the run's cache by the bottle, the program and the executor (`disk: 'kept'`). No
+translation is kept. The next run has a translator form them while it has nothing else to do, in the order the last one
+came to them and up to 500 past the last the program reached; one whose bytes do not lie there yet is looked at again
+once a second, twenty times, and then passed over. What is formed is formed of the bytes there are, so a list of other
+code costs a look and changes nothing.
+
+- **Before it**: two runs of a program had 89.6 % of their regions alike in Doom 3 and 79.4 % in Call of Duty 4, and a
+  list read 500 ahead covered 92 % and 83 to 96 % of what they interpreted while loading (`recipe.mjs`).
+- **Limits**: 1 MB of list, this run's first; a region two runs in a row did not come to goes. Where an engine has a bound
+  on machine code, only while half of it is free.
+- **Kept**: 2.5 s after the last region came, ten after the first at most.
+
+## Measured
+
+Doom 3's demo, Chrome 159, fake GPU, 512 MB, one executor, 100 s, one run each, the same profile: the second had 3055
+on the list and asked for 2944; it interpreted 81 M instructions for 153, in 293 thousand stretches for 572, and its
+worst frames in play were 67, 44 and 40 ms for 178, 131 and 119. Its frames a second were 61.6 for 60.6. Not measured:
+the time to play, memory, Safari, Call of Duty 4.
+
+With two executors, one run each, 100 s: the program's thread's had 2837 on its list, 2792 asked for, and 255 thousand
+stretches interpreted; the worst frames 116, 78 and 58 ms for 132, 116 and 88.

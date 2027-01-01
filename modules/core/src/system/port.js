@@ -62,6 +62,14 @@ import { lowDword } from './address.js';
  */
 
 /**
+ * Stores the first `count`, 1 to 4, of four dwords in a row at one look at what they go into.
+ * False, and nothing stored, where that is out of the ordinary: the caller's own stores then make
+ * it or say what is wrong.
+ * @typedef {(address: number, count: number, a: number, b: number, c: number, d: number)
+ *     => boolean} StoreWords
+ */
+
+/**
  * What the port is made over: the memory layer's api, or its accessors.
  *
  * @typedef {Object} PortMemory
@@ -71,6 +79,7 @@ import { lowDword } from './address.js';
  * @property {(address: number, value: number) => void} writeU8
  * @property {(address: number, value: number) => void} writeU16
  * @property {(address: number, value: number) => void} writeU32
+ * @property {StoreWords} [storeWords]
  * @property {(address: number, length: number) => Uint8Array} readBytes  a copy
  * @property {(address: number, length: number, pitch?: number, row?: number,
  *     scratch?: (length: number) => Uint8Array | undefined) => Uint8Array} window
@@ -134,6 +143,9 @@ import { lowDword } from './address.js';
  * @property {(address: number, value: number) => void} set8  either sign: the low byte
  * @property {(address: number, value: number) => void} set16
  * @property {(address: number, value: number) => void} set32
+ * @property {(address: number, count: number, a: number, b: number, c: number, d: number) => void}
+ *     setWords  the first `count` of four dwords in a row, as `set32` of each after the other: a
+ *     structure's fields, looked at once
  * @property {(address: number, value: bigint | number) => void} set64
  * @property {(address: number, value: number) => void} setF32
  * @property {(address: number, value: number) => void} setF64
@@ -283,6 +295,9 @@ function inPlaceMover(fold, put){
     };
 }
 
+/** A memory that stores no dwords at one look. @type {StoreWords} */
+const noneStored = ()=>false;
+
 /**
  * @param {PortMemory} memory
  * @param {4 | 8} [pointerSize]
@@ -290,7 +305,7 @@ function inPlaceMover(fold, put){
  */
 export function createPort(memory, pointerSize = 4){
     const { readU8, readU16, readU32, writeU8, writeU16, writeU32, writeBytes, readF32sInto,
-        readU32sInto, readInto } = memory;
+        readU32sInto, readInto, storeWords = noneStored } = memory;
     const wide = pointerSize === 8;
     // The graphics mirror is lent by 4 KiB page. Keep each fallback window
     // inside one page even for an unaligned first byte.
@@ -329,6 +344,10 @@ export function createPort(memory, pointerSize = 4){
      * @param {number} address @param {number} low @param {number} high
      */
     const set64 = (address, low, high)=>{
+        if (storeWords(address, 2, low, high, 0, 0))
+        {
+            return;
+        }
         word.setUint32(0, low, true);
         word.setUint32(4, high, true);
         store(address, wordBytes);
@@ -386,6 +405,27 @@ export function createPort(memory, pointerSize = 4){
         set8: writeU8,
         set16: writeU16,
         set32: writeU32,
+        setWords: (address, count, a, b, c, d)=>{
+            if (storeWords(address, count, a, b, c, d))
+            {
+                return;
+            }
+            const length = count * 4;
+            if (length > 4 && address % 0x1000 + length <= 0x1000)
+            {
+                // In one page none faults with a part of them written.
+                run.setInt32(0, a, true);
+                run.setInt32(4, b, true);
+                run.setInt32(8, c, true);
+                run.setInt32(12, d, true);
+                store(address, runBytes, 0, length);
+                return;
+            }
+            writeU32(address, a);
+            count > 1 && writeU32(address + 4, b);
+            count > 2 && writeU32(address + 8, c);
+            count > 3 && writeU32(address + 12, d);
+        },
         set64: (address, value)=>{
             const whole = BigInt.asUintN(64, BigInt(value));
             set64(address, Number(whole & 0xffffffffn), Number(whole >> 32n));

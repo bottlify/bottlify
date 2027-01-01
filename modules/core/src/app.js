@@ -875,7 +875,8 @@ async function openTranslationPool(options){
         // The machine's own load of the same module says why; no pool for it.
         return null;
     }
-    const url = config.workerUrl ?? engine.translatorWorkerUrl?.(config.emitRust) ?? null;
+    const url = config.workerUrl ?? engine.translatorWorkerUrl?.(config.emitRust,
+        config.checkEmitter === true) ?? null;
     if (url === null)
     {
         return null;
@@ -4407,6 +4408,9 @@ async function startApp(options, onFailure){
 
     if (runCache)
     {
+        // What a process keeps for the next run, its translated code, is on the disk soon.
+        // cold: once a run
+        events.on('kept', ()=>runCache.persist?.());
         onFailure(()=>runCache.close());
         // Where its processes run in workers this thread has no frames, and places memory all
         // the same: a link to the next one, while those that hold the RAM may sleep.
