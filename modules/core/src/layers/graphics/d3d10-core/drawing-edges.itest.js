@@ -906,6 +906,69 @@ test('a texture is there while a view sees it, and a number given again is not b
     assert.deepEqual(drawn.streams, none.streams);
 });
 
+test('a depth texture comes back as the words of its format, read as the JavaScript reads it',
+    async()=>{
+        const F = DXGI_FORMAT;
+        const can = { ...PLAIN, features: ['depth32float-stencil8'] };
+        for (const [format, bytes, staging] of /** @type {const} */ ([[F.D32_FLOAT, 4, F.D32_FLOAT],
+            [F.D16_UNORM, 2, F.R16_TYPELESS], [F.D24_UNORM_S8_UINT, 4, F.R24G8_TYPELESS],
+            [F.R24G8_TYPELESS, 4, F.R24G8_TYPELESS], [F.R32_TYPELESS, 4, F.R32_TYPELESS],
+            [F.D32_FLOAT_S8X24_UINT, 8, F.D32_FLOAT_S8X24_UINT]]))
+        {
+            const sides = [inJavaScript(can), inRust(can)];
+            const whole = described(format, 64, 10, 2);
+            const place = sides[0].placed(OTHER, described(staging, 0, 10, 2));
+            sides[1].placed(OTHER, described(staging, 0, 10, 2), undefined, place);
+            const said = [];
+            for (const side of sides)
+            {
+                side.texture(IMAGE, 'depth', whole);
+                await side.copyAll(OTHER, IMAGE);
+                await side.found(OTHER, 1, place + 100 * bytes, 100 * bytes);
+                const modules = side.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
+                    call.descriptor.code);
+                said.push({ modules, grids: side.gpu.of('dispatchWorkgroups')
+                    .map((/** @type {any} */ call)=>call.grid),
+                copied: side.gpu.of('copyBufferToBuffer').map((/** @type {any} */ call)=>
+                    call.size), layers: side.gpu.of('dispatchWorkgroups').map(
+                    (/** @type {any} */ call)=>call.groups[0].entries.filter(
+                        (/** @type {any} */ { resource })=>resource.texture).map(
+                        (/** @type {any} */ { resource })=>[resource.viewDescriptor.aspect,
+                            resource.viewDescriptor.baseArrayLayer])) });
+                assert.deepEqual(side.gpu.errors, []);
+            }
+            assert.deepEqual(said[1], said[0], `format ${format}`);
+            assert.equal(said[1].grids.length, 2, 'a layer each');
+            const { drawing, gpu } = /** @type {ReturnType<typeof inRust>} */ (sides[1]);
+            const buffers = [];
+            for (let at = 0; at < 8; at++)
+            {
+                drawing.copyAll(OTHER, IMAGE);
+                await sides[1].frame();
+                await drawing.landed(OTHER);
+                buffers.push(gpu.count('createBuffer'));
+            }
+            assert.equal(buffers.at(-1), buffers[3], 'the same buffers again');
+        }
+    });
+
+test('a depth texture is read after what was drawn into it, and before what is drawn next',
+    async()=>{
+        const side = ready();
+        const { drawing, gpu } = side;
+        side.placed(OTHER, described(DXGI_FORMAT.R32_TYPELESS, 0, 16), undefined, 0x20000);
+        play(side, record('OMSetRenderTargets', 1, DEPTH, COLOUR), TRIANGLE);
+        const from = gpu.calls.length;
+        drawing.copyAll(OTHER, DEPTH_IMAGE);
+        play(side, TRIANGLE);
+        await side.frame();
+        const ops = gpu.calls.slice(from).map((/** @type {any} */ { op })=>op).filter(
+            (/** @type {string} */ op)=>['draw', 'dispatchWorkgroups', 'copyBufferToBuffer']
+                .includes(op));
+        assert.deepEqual(ops, ['draw', 'dispatchWorkgroups', 'copyBufferToBuffer', 'draw']);
+        assert.deepEqual(gpu.errors, []);
+    });
+
 test('a depth texture is drawn into by the words of its format, as the JavaScript reads them',
     async()=>{
         const F = DXGI_FORMAT;

@@ -320,8 +320,8 @@ export function serveGraphics(scope, deps){
             }
             catch (e){
                 unloadable[api] = true;
-                tellDisplay('late', [`${api} is drawn in JavaScript: its renderer in Rust did not`
-                    + ` load: ${e instanceof Error ? e.message : String(e)}`]);
+                tellDisplay('unloaded', [`${api} is drawn in JavaScript: its renderer in Rust`
+                    + ` did not load: ${e instanceof Error ? e.message : String(e)}`]);
             }
         }
         // cold: once a library or a root.

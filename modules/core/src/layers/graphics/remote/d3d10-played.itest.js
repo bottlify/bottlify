@@ -285,6 +285,41 @@ async function run(seed, steps, recorded, bits, shaders, live){
                 MinDepth: 0, MaxDepth: 1 }]);
         },
         draw: async()=>draw(),
+        depthOut: async()=>{
+            // Of its stencil's format and of none: each read by a program of its own.
+            const [format, family] = pick.pick([[DXGI_FORMAT.D24_UNORM_S8_UINT,
+                DXGI_FORMAT.R24G8_TYPELESS], [DXGI_FORMAT.D32_FLOAT, DXGI_FORMAT.R32_TYPELESS]]);
+            const [depth, back] = [{ Format: format, Usage: D3D10_USAGE.DEFAULT, CPUAccessFlags: 0,
+                BindFlags: D3D10_BIND.DEPTH_STENCIL }, { Format: family, BindFlags: 0,
+                Usage: D3D10_USAGE.STAGING, CPUAccessFlags: D3D10_CPU_ACCESS.READ }].map(one=>{
+                /** @type {{ resource?: any }} */
+                const out = {};
+                assert.equal(device.CreateTexture2D({ Width: 8, Height: 8, MipLevels: 1,
+                    ArraySize: 1, SampleDesc: { Count: 1, Quality: 0 }, MiscFlags: 0, ...one },
+                null, out), S_OK);
+                return out.resource;
+            });
+            /** @type {{ view?: any }} */
+            const into = {};
+            assert.equal(device.CreateDepthStencilView(depth, { Format: format === DXGI_FORMAT
+                .D32_FLOAT ? format : DXGI_FORMAT.D24_UNORM_S8_UINT, ViewDimension: 3,
+            MipSlice: 0 }, into), S_OK);
+            device.ClearDepthStencilView(into.view, 3, pick.float(), pick.below(256));
+            // Cleared alone, or drawn into after it.
+            if (pick.below(2))
+            {
+                device.OMSetRenderTargets([], into.view);
+                draw();
+                device.OMSetRenderTargets([view.view], null);
+            }
+            device.CopyResource(back, depth);
+            device.Flush();
+            await idle(gpu);
+            const found = await map(back, D3D10_MAP.READ);
+            answered('depth read', [...guest.load(/** @type {number} */ (found.pData), 256)]);
+            back.Unmap(0);
+            [into.view, depth, back].forEach(one=>one.release());
+        },
         // What a program lets go of as it is bound yet, or seen through a view.
         brief: async()=>{
             const made = buffer({ ByteWidth: BUFFER_BYTES, Usage: D3D10_USAGE.DEFAULT,

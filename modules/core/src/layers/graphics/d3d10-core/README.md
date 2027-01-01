@@ -54,7 +54,7 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
-| `depths.rs` | a program's bytes into a depth texture, drawn into it |
+| `depths.rs` | a program's bytes into a depth texture, drawn into it, and out of one by a compute stage |
 | `objects.rs` | each object read from its description |
 | `textures.rs` | what a GPU keeps a format in, a texture's part that is written, and the image a view is |
 | `texels.rs` | texels of a format a GPU has not, as those of the wider one it is kept in, and back |
@@ -80,7 +80,7 @@ or wholly the other way:
 - geometry shaders, the tessellator, stream output, compute, and what writes through views;
 - a write into a buffer that begins or ends inside a word;
 - an indirect draw, a predicate;
-- a depth texture read by the program, a texture shared between devices, a device context over one;
+- a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
   between two textures whose texels are kept in other ways;
 - a typeless texture seen as another format than it is kept in, but for its twin in sRGB; a

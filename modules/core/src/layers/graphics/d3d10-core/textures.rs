@@ -253,7 +253,9 @@ fn kept(asked: u32, bind: u32, can: &Can) -> Option<Kept> {
     if let Some((format, bytes, held, made)) = wider(own, can) {
         return Some(Kept { format, twin: twin(format), bytes, held, edge: 1, made });
     }
-    let (mut on_gpu, bytes) = of_gpu(own)?;
+    // Of no one format where nothing binds it: a depth's family, mapped alone.
+    let (mut on_gpu, bytes) = of_gpu(own)
+        .or_else(|| if bind == 0 { of_gpu(typed(asked, true)) } else { None })?;
     if on_gpu == Format::Depth32Stencil8 && !can.depth32_stencil {
         on_gpu = Format::Depth24Stencil8;
     }
@@ -287,7 +289,9 @@ fn shape(request: &mut Request, bind: impl FnOnce(&mut Request) -> (u32, u32), c
 
 /// A resource the program maps and nothing draws with: what it is, and where its bytes lie.
 pub fn staged(request: &mut Request, can: &Can) -> Staged {
-    let shape = shape(request, |_| (1, 0), can);
+    let mut shape = shape(request, |_| (1, 0), can);
+    // Its texels are the program's alone, and bytes: no GPU keeps them.
+    shape.kept.format = Format::None;
     Staged { shape, place: request.place(), waits: 0, frame: 0, read: 0 }
 }
 
@@ -499,12 +503,14 @@ pub fn copied(from: (&Shape, u32, Option<[u32; 6]>), to: (&Shape, u32, [u32; 3])
 {
     let (source, subresource, area) = from;
     let (image, into, [x, y, z]) = to;
+    // The program's own bytes go as they are, into and out of what has as many.
+    let mapped = source.kept.format == Format::None || image.kept.format == Format::None;
     let alike = alike(source.kept.format, image.kept.format);
     let whole = area.is_none() && [x, y, z] == [0; 3];
     if source.samples != image.samples || (source.samples > 1 && !(whole && alike)) {
         cannot("a copy between textures of other samples");
     }
-    if (source.kept.depth() || image.kept.depth()) && !(whole && alike) {
+    if (source.kept.depth() || image.kept.depth()) && !(whole && (alike || mapped)) {
         cannot("a copy between a depth texture and another");
     }
     if source.kept.bytes != image.kept.bytes {

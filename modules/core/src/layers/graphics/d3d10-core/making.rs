@@ -244,9 +244,9 @@ impl Pipelines {
     }
 
     /// A pipeline of a description, asked for. No draw by it reaches the GPU before it is there.
-    pub fn ask(&mut self, words: &Words, frame: &mut Frame) -> Number {
+    pub fn ask(&mut self, kind: Kind, words: &Words, frame: &mut Frame) -> Number {
         let number = frame.numbers.take();
-        compile_pipeline(number, words);
+        compile_pipeline(kind, number, words);
         self.stands.insert(number, Stand::Asked(false));
         number
     }
@@ -425,7 +425,7 @@ fn compile(state: &State, made: &Made, bindings: &[Bindings; 2], pipelines: &mut
             write_mask, bias: one.bias, slope: f32::from_bits(one.slope),
             clamp: f32::from_bits(one.clamp) }
     });
-    let number = pipelines.ask(&Words::pipeline(&table::Pipeline {
+    let number = pipelines.ask(Kind::Pipeline, &Words::pipeline(&table::Pipeline {
         layouts: &[bindings[0].layout, bindings[1].layout],
         vertex: modules[0],
         fragment: modules[1],

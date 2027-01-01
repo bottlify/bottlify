@@ -247,7 +247,7 @@ pub extern "C" fn waits() -> bool {
 /// What was asked of the table aside is there, or never will be.
 #[no_mangle]
 pub extern "C" fn done(kind: u32, number: u32, made: bool) {
-    if kind == table::Kind::Pipeline as u32 {
+    if kind == table::Kind::Pipeline as u32 || kind == table::Kind::Compute as u32 {
         device().compiled(number, made);
     } else {
         device().read(number, made);

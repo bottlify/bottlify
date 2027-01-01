@@ -53,7 +53,8 @@ async function brought(rust, api, { fails = false, shaders = false } = {}){
     }
     await linking.shows.call('graphics', 'bring', [api, shaders]);
     await linking.shows.call('graphics', 'bring', [api, shaders]);
-    const said = linking.told.filter(({ type })=>type === 'late').map(({ message })=>message);
+    const said = linking.told.filter(({ type })=>type === 'unloaded')
+        .map(({ message })=>message);
     await served.close?.();
     await linking.close();
     return { loaded, said };
