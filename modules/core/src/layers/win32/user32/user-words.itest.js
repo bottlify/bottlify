@@ -12,8 +12,9 @@
  * screen and past what the guest's word holds, confine it, and read it back
  * through GetCursorPos (a null pointer too) and GetCursorInfo. Every answer
  * and every position folds into the exit code, which must be the same with
- * every call in the host (`win32.userWords: false`), as must what the page is
- * told of the cursor, and the guest's crossing fewer. Then the page's pointer
+ * every call in the host (`win32.userWords: false`), and the guest's crossing fewer. The page is
+ * told of the cursor as the program leaves it as a turn of the engine's begins, not of each
+ * change between. Then the page's pointer
  * moves while a program reads the cursor, and threads on several executors
  * change the count together.
  */
@@ -108,8 +109,10 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 const inGuest = await run(executable, CROSSED);
                 const inHost = await run(executable, CROSSED, IN_HOST);
                 assert.equal(inGuest.code, inHost.code, `seed ${seed}: the answers differ`);
-                assert.deepEqual(inGuest.shown, inHost.shown, `seed ${seed}: the page's cursor`);
                 assert.ok(inHost.shown.length > 4, `seed ${seed}: shown and hidden`);
+                assert.ok(inGuest.shown.length <= inHost.shown.length, `seed ${seed}: told less`);
+                assert.equal(inGuest.shown.at(-1) ?? true, true, `seed ${seed}: at the end`);
+                assert.equal(inHost.shown.at(-1), true, `seed ${seed}: at the end`);
                 assert.ok(inGuest.calls * 2 < inHost.calls, `seed ${seed}: ${inGuest.calls} calls`
                     + ` crossed with the guest's answers, ${inHost.calls} without`);
                 codes.add(inGuest.code);
@@ -254,6 +257,52 @@ for (const bits of /** @type {const} */ ([32, 64]))
     });
 }
 
+/** Long past what the program's clock is behind by as it starts, which a sleep makes up first. */
+const SLEPT_MS = 3000;
+
+/** Hides the cursor and shows it, `turns` times, then leaves it as `last` says and waits `ms`. */
+const blinker = (/** @type {32 | 64} */ bits, /** @type {number} */ turns,
+    /** @type {number} */ last, /** @type {number} */ ms)=>widthProgram(bits, {
+    imports: { 'USER32.dll': ['ShowCursor'], 'KERNEL32.dll': ['Sleep', 'ExitProcess'] },
+    data: { turn: 4 },
+}, w=>{
+    w.label('again');
+    w.call('ShowCursor', [0]);
+    w.call('ShowCursor', [1]);
+    w.add('turn', 1);
+    w.compare('turn', 0, turns);
+    w.jump('jnz', 'again');
+    w.call('ShowCursor', [last]);
+    w.fold();
+    w.call('Sleep', [ms]);
+    w.exit();
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a program that hides the cursor and shows it each frame asks the host of neither, and the`
+        + ` page has it as it was left, at ${bits} bits`, { timeout: 90_000 }, async()=>{
+        for (const last of [0, 1])
+        {
+            for (const cores of [1, 2])
+            {
+                const { code, calls, shown, shownAt } = await run(
+                    blinker(bits, 500, last, SLEPT_MS), CROSSED, { cpu: { cores } });
+                const said = `left ${last}, ${cores} executors`;
+                assert.equal(calls, 0, said);
+                assert.equal(code, (last ? 1 : -1) >>> 0, said);
+                assert.equal(shown.at(-1) ?? true, true, `${said}: shown at the end`);
+                if (last === 0)
+                {
+                    assert.equal(shown.at(-2), false, said);
+                    const [hidden, ended] = shownAt.slice(-2);
+                    assert.ok(ended - hidden > 200, `${said}: as the program slept`);
+                }
+            }
+        }
+    });
+}
+
 /** Hides the cursor, or shows it again too, and ends. @param {number[]} shows */
 const hider = shows=>widthProgram(32, {
     imports: { 'USER32.dll': ['ShowCursor'], 'KERNEL32.dll': ['ExitProcess'] },
@@ -295,8 +344,8 @@ test('a program that ends with the cursor hidden leaves the page its own',
             const inGuest = await run(hider(shows), CROSSED);
             const inHost = await run(hider(shows), CROSSED, IN_HOST);
             assert.equal(inGuest.code, inHost.code);
-            assert.deepEqual(inGuest.shown, inHost.shown, `${shows}`);
-            assert.equal(inGuest.shown.at(-1), true, `${shows}: shown at the end`);
+            assert.equal(inHost.shown.at(-1), true, `${shows}: shown at the end`);
+            assert.equal(inGuest.shown.at(-1) ?? true, true, `${shows}: and in the guest`);
         }
     });
 
@@ -309,9 +358,14 @@ test('two processes keep a count each, and one that ends gives the page the othe
             const inGuest = await run(outer, CROSSED, options);
             const inHost = await run(outer, CROSSED, { ...options, ...IN_HOST });
             assert.equal(inGuest.code, inHost.code, `${concurrency} at once`);
-            assert.deepEqual(inGuest.shown, inHost.shown, `${concurrency} at once`);
+            // Told of less where both changed between two turns, and of nothing else, in order.
+            let met = 0;
+            inHost.shown.forEach(one=>{ met += one === inGuest.shown[met] ? 1 : 0; });
+            assert.equal(met, inGuest.shown.length, `${concurrency} at once: ${inGuest.shown}`);
+            assert.deepEqual([inGuest.shown[0], inGuest.shown.includes(true),
+                inGuest.shown.at(-1)], [false, true, true], `${concurrency} at once`);
             // Hidden, the other ended, its own again; shown, so too; hidden; all ended.
-            assert.deepEqual(inGuest.shown, [false, false, false, true, false, true, false, false,
+            assert.deepEqual(inHost.shown, [false, false, false, true, false, true, false, false,
                 false, true], `${concurrency} at once`);
         }
     });
