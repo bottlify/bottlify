@@ -123,7 +123,7 @@ even if Cellar reuses both places and the volume issues the same ticket. Repeate
 disposal does nothing. Discard the volume descriptor when the owner releases it.
 
 Each placement has a slot budget including its root. `tree_bytes(slots)` gives the
-exact allocation. Tree version 0x465407 uses 57100 bytes plus 896 per slot, 1820 per
+exact allocation. Tree version 0x465408 uses 122648 bytes plus 896 per slot, 1824 per
 handle row and 56 per page of budget. The page budget is the larger of 16 times the
 handle capacity and twice the slot count. This includes two bucket arrays and
 a shared pool of 4096 + 64 × slots words for source keys, store spelling and point data.
@@ -725,7 +725,7 @@ bare filenames under C:\WINDOWS and null B to C:\WINDOWS\win.ini.
 Cold setup `openDriveMove(run, source.place, destination.place)` registers a
 private attachment on each tree. Its saved `move(number, flags, msLow, msHigh,
 requestLow, requestHigh, length, ready)` locks both trees for the call and
-rejects identical trees. Use the same media descriptor and retry protocol.
+rejects identical trees for moves. Use the same media descriptor and retry protocol.
 Dispose the pair before retiring either tree. A saved method returns `BAD_LAYOUT`
 after disposal even after both private addresses are reused.
 
@@ -776,8 +776,8 @@ after disposal even after both private addresses are reused.
 ## Wave 7 kernel entry
 
 The existing counted entries and their signatures remain available. Regenerate
-both widths together. Workspace version 0x465305 includes guest width and identity.
-Allocate with `bytes()`. Views carry a split guest base and process index. Neither
+both widths together. Workspace version 0x465306 includes guest width and identity.
+Allocate with `bytes()`. Views carry a split guest base and process key. Neither
 the old workspace nor the old tree layout is attachable.
 
 Cold setup creates one tree, initializes a catalog with `DRIVE_INIT`, binds the
@@ -804,13 +804,13 @@ argument is the resident prefix in bytes. Use the exported offsets in words.
 | 0–35 | Nine API argument slots in declaration order. Each holds low, high, byte capacity, resident bytes. Use zero lengths for scalars. |
 | `K_GUEST` | Word 24, scalar slot 6 for `K_FULL`, `K_MAP` and `K_ALIAS_MAP`. Guest address of the string buffer or view. |
 | 36 `K_NEW` | Fresh kernel HANDLE from the caller, at least 64 and divisible by four. |
-| 37 `K_EXPECT` | Optional generation token for the input file or section. Zero skips the check. |
+| 37 `K_EXPECT` | Generation for a file, section, search or view. Only the compatibility entry allows zero for ordinary handle calls. |
 | 38–41 `K_CATALOG` | Span of exactly `CATALOG_BYTES` for drive and path calls. Serialize access across volumes. |
 | 42–45 `K_ERROR` | Required span of exactly four writable bytes of thread last error. |
 | 46–49 `K_GRANT` | Optional storage span for a page, view, search or new profile. |
 | 50–51 `K_STAMP` | Milliseconds since the Unix epoch, low word first. |
 | 52–53 `K_RETURN` | Two result words. HANDLE and DWORD results are zero extended. |
-| 54 `K_NUMBER`, 55 `K_TOKEN` | Published volume number and internal generation token for file and section handles. |
+| 54 `K_NUMBER`, 55 `K_TOKEN` | Volume file number and generation. Scoped searches and maps also publish a generation. |
 | 56–61 `K_REPLY` | Six service or I/O words. Only specified words change. |
 
 Rebuild frames prepared with the earlier wave 7 offsets for words 36–51.
@@ -853,6 +853,7 @@ Retry the original call after servicing it. Keep arguments and generation stable
 | `NEED_NUMBER` | Issue `K_FILE_ID` on the routed path of the existing profile, then retry. |
 | `NEED_COMPLETION` | Lend an empty 72-byte completion slot. |
 | `NEED_SEGMENT` | Reply 0 is the first short segment, counting from one. |
+| `NEED_SECTOR` | Reply 0–2 give missing image offset low/high and byte count. |
 | `STALE_IO` | Discard this retry. Its operation, owner, handle generation, serial or block no longer matches. |
 | `BUSY` | Contention, stale grant, conflicting owner or migration in use. Recheck ownership before retrying. |
 | `NO_ROOM` | Placement, generation, revision or decoding budget exhausted. Only placement budgets grow by relocation. |
@@ -860,7 +861,7 @@ Retry the original call after servicing it. Keep arguments and generation stable
 
 ### Holds and relocation
 
-The three page service operations return status directly. `PIN_PAGE` takes the
+The page service operations including `PIN_ISO` return status directly. `PIN_PAGE` takes the
 file number, aligned 64-bit offset, access, meaningful prefix and previous address
 in argument slots 0–4. A new pin uses previous address zero. Supply a fully
 resident grant of 1–4096 bytes. Access 0 permits reading, 1 permits edits, 2
@@ -917,8 +918,9 @@ and matching guest pointer sizes. A mismatch returns `BAD_LAYOUT`.
   `PATH_NOT_FOUND` for a missing leaf. Neither changes the directory on failure.
 * `K_FIRST`, `K_FIRST_EX`, `K_NEXT`, `K_FIND_CLOSE` use WIN32_FIND_DATAA/W
   of 320/592 bytes. Lend an even-addressed snapshot until close. Each record
-  has 40 bytes of attributes, times, size and tag, a DWORD unit count and
-  that many UTF-16 units. Next can change character width.
+  has 40 bytes of attributes, times, size and tag, then two WORD unit counts
+  for the long and alternate names, then both strings in UTF-16 without NULs.
+  Next can change character width.
 * `K_GET_TIME`, `K_SET_TIME`, `K_INFO`, `K_INFO_EX`, `K_SET_INFO`. The 52-byte
   handle record and query classes 0, 1, 2, 9, 10 and 11 follow filetime.js,
   including partial name bytes. Directory listings occupy the volume pool,
@@ -971,7 +973,7 @@ Each worker owns a private attachment. The guest thread identity follows the
 guest across executors. The lifetime still belongs to the attachment. Give a
 thread one executor at a time. Use fresh IDs even when the kernel recycles names.
 
-* The tree records up to 256 distinct scoped PIDs including retired IDs.
+* The tree admits up to 256 simultaneous scoped processes. Retiring frees a slot.
   Unscoped attachments use slot zero and the earlier current-directory rules.
   A scoped process starts at the bound drive root with ANSI file APIs. Its
   directory hold follows the node through renames and prevents removal from
@@ -991,7 +993,7 @@ thread one executor at a time. Use fresh IDs even when the kernel recycles names
   need adoption. Lower-level catalog operations still address explicit loans.
 * `K_DRAIN()` clears every retry owned by this PID and TID. Invoke it at thread
   exit. `K_RETIRE()` returns `BUSY` while the process has aliases, section
-  handles, views or search cursors. Success drops its directory hold and OEM
+  handles, views, file searches or volume cursors. Success drops its directory hold and OEM
   selection and invalidates every attachment of that PID. They remain disposable.
   Detaching a worker alone preserves guest state. Relocation requires matching
   PIDs and widths and carries the process table, catalog and outstanding requests.
@@ -1045,6 +1047,8 @@ The linker must reject unsupported input forms that have no frame representation
 | GetPrivateProfileString, GetPrivateProfileSectionNames, GetPrivateProfileSection, GetPrivateProfileInt | `K_INI_STRING`, `K_INI_NAMES`, `K_INI_SECTION`, `K_INI_INT` |
 | WritePrivateProfileString, WritePrivateProfileSection | `K_INI_WRITE`, `K_INI_REPLACE` |
 | GetPrivateProfileStruct, WritePrivateProfileStruct | `K_INI_STRUCT`, `K_INI_PACK` |
+| GetProfileString, GetProfileSection, GetProfileInt | `K_WIN_STRING`, `K_WIN_SECTION`, `K_WIN_INT` |
+| WriteProfileString, WriteProfileSection | `K_WIN_WRITE`, `K_WIN_REPLACE` |
 
 | Native method | Operation and scope |
 | --- | --- |
@@ -1149,7 +1153,141 @@ odd final byte. A failing set leaves the block alone.
   backings become coherent at settlement. Scoped unmap returns the remaining
   backing holds in reply 0. Keep the physical grant until this reaches zero.
 
+## Wave 9 namespace and owner lifetimes
+
+`src/app.js` starts a machine below 0x2000 and removes ended machines from
+`standing` in `retire`. In `kernel/internal/processes.js` the run counter
+starts children at 0x2000, takes eight IDs at a time and assigns PID + 1 to
+the initial thread. `system/process-directory.js` retains 1024 pages of 16
+listings until run end. IDs are never reissued. A run can exceed 256 births.
+
+The low half of `PROCESS_BUDGET` is the live process limit. The high half is
+16385, covering all directory listings plus a separate initial machine. Each
+tree records first admissions in a DWORD array. Its one-based ordinal shifted
+left nine bits, OR the live slot 1–256, identifies every retained owner.
+The history costs 65544 bytes including the count. The other new header word
+is a monotone view serial. Each handle row adds one search generation word.
+Relocation copies these fields. A fresh PID needs one history scan at bind.
+Joining a live PID and verifying a call do not scan retired PIDs.
+
+### Register once per executor
+
+`openFileExecutor(run, place)` returns the placement, private registration,
+`ticket`, sizes, constants, raw exports and the cold `dispose` method.
+
+1. Call `attach(word, slots, local, ticket, lifetime, width, pid, tid)`
+   (wasm `bind_executor`). Use fresh positive 31-bit lifetimes in increasing
+   order per registration and unique across reused placements. Width must
+   agree for the PID. A retired PID returns `BAD_LAYOUT`. Full live slots
+   or exhausted history return `NO_ROOM`. Failed attachment consumes neither
+   a slot nor a lifetime. A thread owns its private registration exclusively.
+2. Link `thunk`, `transfer` and `relocate` directly. Keep each operation's
+   lifetime and input generation across every retry. A missing generation
+   on a handle, view or native root-directory call returns `STALE_IO`.
+   A wrong generation follows invalid-handle or invalid-address semantics.
+   The armed I/O rules above still apply. The original `openFileKernel`
+   accepts a zero generation on ordinary synchronous calls for compatibility.
+   Supply it on delayed work. HANDLE alone cannot identify its past owner.
+3. Call `detach(word, slots, local, lifetime)` (wasm `unbind_process`) at
+   worker handoff. This also works after retirement. Success restores the
+   registration ticket. The old lifetime cannot call, detach or bind again.
+   Both attach and detach return zero on success. Dispose returns the private
+   placement after the worker stops. Neither detach nor dispose closes handles.
+4. On thread exit issue `K_DRAIN` for that TID. On process exit stop dispatch,
+   close aliases and searches, settle and unmap views, close sections and
+   volume cursors, then issue `K_RETIRE` on each joined tree. A busy attempt
+   leaves everything intact. Close the outstanding objects and retry. Success
+   erases width, current directory and OEM flag, frees the slot and rejects
+   calls from every old worker even after a new PID occupies that slot.
+
+The kernel supplies numeric HANDLEs in `K_NEW`. Keep `K_TOKEN` from successful
+opens, duplicates, first searches and maps in the kernel's object record.
+Return it unchanged in `K_EXPECT`, including for close. Scoped section tokens
+set bit 31 to distinguish them from file tokens. Search tokens advance by
+4096 per reuse. Maps use a tree-wide increasing DWORD, including alias maps.
+Exhaustion returns `NO_ROOM` before wrapping. Volume cursors already use
+unique increasing catalog numbers. The linker resolves the object kind,
+volume and PID before handing a frame to Rust. The trusted counted interfaces
+keep their original token format and cannot use a bound session as a ticket.
+
+### Additional operations
+
+* `K_OPEN_ID(number, access, share, flags)` opens the owner by its existing
+  volume number with a fresh position and OPEN_EXISTING checks. Reserve
+  `K_NEW` as for create. `K_PATH_ID(number, output, capacity)` returns its
+  long name relative to the root, in A or W units. Both reject absent IDs.
+  These are internal calls. Native FILE_OPEN_BY_FILE_ID still takes the
+  root handle and counted eight-byte identifier in OBJECT_ATTRIBUTES.
+* `K_LONG` and `K_SHORT` expand and contract opted-in aliases component by
+  component. Both keep separators and support in-place output. FindFirst
+  matches either spelling once. The snapshot keeps the alternate spelling
+  across renames. FindExInfoBasic suppresses the alternate field. JS supplies
+  no aliases, so explicit aliases have directed expectations.
+* The five `K_WIN_*` entries take the public GetProfile and WriteProfile
+  argument order on C:\WINDOWS\win.ini. They share the private profile
+  decoder, loans, A/W conversions, error handling and section rewrite path.
+* For a mounted ISO, `K_READ` accepts sector runs in argument 5, the immutable
+  index in 6 and an eight-byte final image length span in 8. Argument 7
+  remains the guest OVERLAPPED address. All argument indices start at zero.
+  With the index span absent the ordinary page path applies. `NEED_SECTOR`
+  writes the missing image offset low and high and byte count in reply 0–2.
+  Supply the bytes and retry the whole read. Even a gap in a later extent
+  leaves the buffer, completion, count and position unchanged.
+* `PIN_ISO(number, pageOffset, runs, index, imageLengthSpan)` stages one
+  aligned file page into `K_GRANT`, at most 4096 bytes. Rust validates all
+  extents needed for its stored prefix before copying, registers a read-only
+  pin and returns zero directly. A short physical image gives `IO_DEVICE`
+  for an incomplete page. Use `PIN_INFO` and `RELEASE_PAGE` as usual. Maps,
+  native reads and copies consume these pins independently of any seek.
+* `transfer` takes the source and destination four-word thunk prefixes, then
+  number, flags, time pair and the four media request words. Both live
+  registrations must name the same PID, TID and width. It locks both trees
+  without waiting. Number zero with `SWITCH_DIR` uses absent A and counted
+  DOS path B with the adopted target catalog. On success the old directory
+  becomes inactive and the new tree takes the current OEM flag. Removing an
+  inactive directory clears its remembered slot before reuse.
+* Flags 0 and 1 retain the cross-drive move contract. `COPY_NEW` refuses an
+  existing destination. `COPY_ACROSS` can overwrite a writable file and keeps
+  its number. Both copy a single regular file on one or two trees and return
+  the destination number. The source may be sealed. Use the move record,
+  omitting C when the source has resident pins. D supplies exclusive output
+  pages for this call only. Persist or register them before exposing the new
+  contents to another reader. The copy preserves explicit attributes and
+  nonzero modification time and uses the supplied stamp otherwise.
+
+### Outside ownership
+
+The scheduler owns the run's ID sequence, unique lifetimes, exit ordering
+and serialization of a guest thread. The kernel owns HANDLE allocation,
+thread errors, address translation, placement lifetimes and delivery of
+events and completions. It must keep unrelated trees' grants disjoint.
+The clock owner supplies Unix milliseconds in `K_STAMP` or the media time
+pair and supplies timezone and year records. The mount owner supplies the
+ordered source entries, store records, image identity, exact image length,
+sector runs and immutable index storage. Cellar and the store owner provide
+physical page lifetimes, writeback and dirty-revision acknowledgements.
+Rust owns all namespace, process, cursor, view and open-description state
+inside these placements. No runtime entry is enabled.
+
 ## Gate
+
+`owners.itest.js` is the separate wave 9 gate. Regenerate both byte modules
+centrally before running it alone with the workspace preload, shared memory64,
+worker threads and test concurrency one. The digest guard rejects old bytes.
+Two seeds cover each guest/backing byte-width pair 4/4, 8/8, 4/8 and 8/4.
+The memory64 cases address frames and retained data above 4 GiB and the
+8/8 buffer straddles the boundary. The oracle uses two kernel HANDLE tables,
+kernel32 files, drives, filetime, mapping and profile handlers, createVolume and an actual
+split-extent ISO mounted through the filesystem module. Directed cases check
+refusals twice against both trees, local workspaces and the full data arena.
+The churn phase uses createProcessTable to fill 256 live slots, retry after
+retirement and run another 4096 owners reusing HANDLE 64. Workers receive one
+command at a time. This source snapshot has no local execution result.
+
+Two negative controls for the central runner are to ignore the first vacant
+slot in `attach_process` (the pending process still gets `NO_ROOM`) and to
+change the first `disc_read` in `disc_slice` to writing mode (the first
+extent changes guest bytes before the second extent requests a sector).
 
 `process.itest.js` is the separate wave 8 gate. It needs the workspace preload,
 Node workers, shared memory64 and regenerated files bytes. Use the same serial
@@ -1308,8 +1446,8 @@ Two further mutations for the guest ABI review
   have no process identity. Only scoped thunks enforce process ownership.
 * Inputs beyond 32,767 units, either matcher operand beyond 4,096 units, and more than
   32,768 directory-tail units across drives (`NO_ROOM`). Shell MAX_PATH rules still apply.
-* Automatic dispatch from a run's drive number to its tree, synchronizing
-  per-process drive selection and OEM settings across multiple trees,
+* Automatic dispatch from a run's drive number to its tree, broadcasting
+  process settings to inactive trees outside an explicit drive switch,
   preservation of a deleted inactive directory's spelling,
   remote shares and cross-drive reparse traversal. Current slots track the
   directory node and use its stored display spelling. `ENTER_DIR` alone cannot
@@ -1338,8 +1476,8 @@ Two further mutations for the guest ABI review
   capture and emission can therefore have the replacement's number.
 * Integration with the global kernel HANDLE allocator, cross-process duplication,
   inheritance, protection from close and forced process teardown. The scheduler
-  must drain threads, close objects and retire each PID. Retired slots are
-  reserved for this volume lifetime. No sharing with JS opens or separate trees.
+  must drain threads, close objects and retire each PID. PID history lasts
+  for the volume lifetime. No sharing with JS opens or separate trees.
 * Security descriptors, EA buffers, allocation hints, alternate streams, devices,
   pipes, consoles, nonlocal native names, native reparse traversal at the last
   component, creating untrimmed native names, native rename with a root or a
@@ -1379,12 +1517,12 @@ Two further mutations for the guest ABI review
   no earlier pages. The integrating caller must report any error returned by
   implicit settlement. Unrelated trees have independent address spaces.
 * Host image selection, supplying final image length and larger work grants,
-  sector cache fills, ownership of the index and automatic dispatch of sealed
-  opens to ISO transfers. The caller ties the actual image to the immutable index.
-  No UDF or Rock Ridge interpretation. Cross-volume copy from sealed media,
-  mapped or pending names, streaming a move over multiple grant batches and
-  replay of the JS store's incremental failures remain outside the move entry.
-* Profile registry redirection, fixed win.ini wrappers, process code
+  sector cache fills and ownership of the index. The caller ties the actual
+  image to the immutable index. No UDF or Rock Ridge interpretation. Copying
+  reparse points, writable mapped sources, mapped destinations or pending
+  names, progress callbacks, streaming over multiple grant batches and
+  replay of the JS store's incremental failures remain outside the copy entry.
+* Profile registry redirection, process code
   pages and encoding history after deletion. Profile input fits 196612 bytes
   and 65536 decoded UTF-16 units, sections and keys 4096 each, E 131072 bytes.
   Rewrites beyond the decode budget return `NO_ROOM` before storing. Case comparison

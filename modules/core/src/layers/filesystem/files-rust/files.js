@@ -284,7 +284,33 @@ export function openFileKernel(run, place, lifetime, pointerSize, processId, thr
     // cold: the linker retains these raw wasm exports and four words until detach.
     return {
         word, slots, local, lifetime, bytes, numbers,
-        thunk: kernel.thunk, relocate: kernel.relocate,
+        thunk: kernel.thunk, relocate: kernel.relocate, transfer: kernel.transfer,
+        dispose(){
+            if (live)
+            {
+                leave();
+                live = false;
+            }
+        },
+    };
+}
+
+/**
+ * One reusable workspace for an executor. Bind with the registration ticket and
+ * a fresh lifetime, detach with that lifetime before the next bind.
+ * @param {Run} run @param {TreePlace} place
+ */
+export function openFileExecutor(run, place){
+    const wasm = instance(run);
+    const { kernel, numbers } = wasm;
+    const { word, slots } = place;
+    const { bytes, local, ticket, leave } = join(run, place, wasm);
+    let live = true;
+    // cold: the scheduler links these wasm exports once per executor.
+    return {
+        word, slots, local, ticket, bytes, numbers,
+        attach: kernel.bind_executor, detach: kernel.unbind_process,
+        thunk: kernel.thunk, relocate: kernel.relocate, transfer: kernel.transfer,
         dispose(){
             if (live)
             {

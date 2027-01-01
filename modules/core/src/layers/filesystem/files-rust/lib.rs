@@ -33,7 +33,7 @@ macro_rules! numbers {
 }
 
 numbers! {
-    VERSION = 0x465305, BAD_LAYOUT = -1001, BAD_RANGE = -1002, UNSUPPORTED = -1003,
+    VERSION = 0x465306, BAD_LAYOUT = -1001, BAD_RANGE = -1002, UNSUPPORTED = -1003,
     NEED_A = -1004, NEED_B = -1005, NEED_OUT = -1006, INVALID_PATH = -1007, NO_ROOM = -1008,
     INVALID_NAME = -123, INVALID_PARAMETER = -87, NOT_FOUND = -2, PATH_NOT_FOUND = -3,
     PARSE = 101, RESOLVE = 102, CHDIR = 103, FOLD = 104, SLASHES = 105, SETTLE = 106,
@@ -72,7 +72,9 @@ const GUEST_WIDTH: usize = NEW_PAGES + 49 * 7;
 const PROCESS: usize = GUEST_WIDTH + 1;
 const THREAD_ID: usize = PROCESS + 1;
 const PID: usize = THREAD_ID + 1;
-const WORDS: usize = PID + 1;
+const JOIN_TICKET: usize = PID + 1;
+const LAST_SESSION: usize = JOIN_TICKET + 1;
+const WORDS: usize = LAST_SESSION + 1;
 
 #[no_mangle]
 pub extern "C" fn bytes() -> u32 {
@@ -1198,7 +1200,7 @@ pub extern "C" fn path(
 use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
 numbers! {
-    TREE_VERSION = 0x465407, BUSY = -1010, ALREADY_EXISTS = -183, ACCESS_DENIED = -5,
+    TREE_VERSION = 0x465408, BUSY = -1010, ALREADY_EXISTS = -183, ACCESS_DENIED = -5,
     NOT_A_DIRECTORY = -267, DIRECTORY_NOT_EMPTY = -145, SHARING_VIOLATION = -32,
     WRITE_PROTECTED = -19, IS_A_DIRECTORY = -1011,
     STAT = 201, LIST = 202, FILE_ID = 203, PATH_OF_ID = 204, CREATE_FILE = 205,
@@ -1255,14 +1257,20 @@ const PIN_COUNT: usize = DISC + 3;
 const SEARCH_HIGH: usize = PIN_COUNT + 1;
 const PROCESS_COUNT: usize = SEARCH_HIGH + 1;
 const PROCESSES: usize = PROCESS_COUNT + 1;
-const PROC_ID: usize = 0;
+const PROC_KEY: usize = 0;
 const PROC_WIDTH: usize = 1;
 const PROC_DIR: usize = 2;
 const PROC_OEM: usize = 3;
 const PROC_WORDS: usize = 4;
 const DRIVE_TABLE: usize = PROCESSES + (ATTACHMENTS + 1) * PROC_WORDS;
 const VOLUME_OWNERS: usize = DRIVE_TABLE + CATALOG;
-const HEADER: usize = VOLUME_OWNERS + 32;
+// ProcessDirectory keeps 1024 pages of 16 IDs for the run. Allow a separate initial machine.
+const BIRTHS: usize = VOLUME_OWNERS + 32;
+const PID_LIMIT: usize = 1024 * 16 + 1;
+const VIEW_SERIAL: usize = BIRTHS + 1 + PID_LIMIT;
+const HEADER: usize = VIEW_SERIAL + 1;
+const SLOT_BITS: usize = 9;
+const SLOT_MASK: usize = (1 << SLOT_BITS) - 1;
 const ROOT: usize = 1;
 const SESSION: usize = 30;
 const VOLUME: usize = 31;
@@ -1456,6 +1464,10 @@ impl Tree {
         self.recycle(slot);
     }
     fn recycle(self, slot: usize) {
+        for i in 1..=self.head.get(PROCESS_COUNT) {
+            let p = self.process(i);
+            if p.get(PROC_DIR) == (slot | FLAT) { p.put(PROC_DIR, FLAT); }
+        }
         let node = self.node(slot);
         node.put(LENGTH, 0);
         node.put(PARENT, self.head.get(FREE));
@@ -1561,6 +1573,7 @@ pub unsafe extern "C" fn tree_join(word: u32, slots: u32, private: u32, probe: i
     let ticket = (t.atomic(TICKET).fetch_add(1, SeqCst) & 0x7fff_ffff) as i32;
     t.atomic(USERS).fetch_add(1, SeqCst);
     r.put(VOLUME, word as usize);
+    r.put(JOIN_TICKET, ticket as usize);
     r.put(SESSION, ticket as usize);
     ticket
 }
@@ -1989,7 +2002,7 @@ pub unsafe extern "C" fn tree(
     let t = Tree { head: room(word) };
     let r = room(private);
     if !r.valid() || r.get(0) != VERSION() as usize || r.get(VOLUME) != word as usize
-        || r.get(SESSION) != ticket as usize || !t.valid(slots)
+        || ticket > i32::MAX as u32 || r.get(SESSION) != ticket as usize || !t.valid(slots)
         || !t.outside(slots, r.0 as u64, bytes() as u64) { return BAD_LAYOUT(); }
     let handle = op >= OPEN_FILE() && op <= LEGACY_SEEK();
     let io = op == READ_FILE() || op == WRITE_FILE();
@@ -2098,7 +2111,8 @@ const SEARCH_ID: usize = NATIVE_FILE + 1;
 const SEARCH_AT: usize = SEARCH_ID + 1;
 const SEARCH_SIZE: usize = SEARCH_AT + 2;
 const SEARCH_NEXT: usize = SEARCH_SIZE + 1;
-const LISTING: usize = SEARCH_NEXT + 1;
+const SEARCH_TOKEN: usize = SEARCH_NEXT + 1;
+const LISTING: usize = SEARCH_TOKEN + 1;
 const LIST_WORDS: usize = LISTING + 1;
 const NT_LIST: usize = LIST_WORDS + 1;
 const NT_WORDS: usize = NT_LIST + 1;
@@ -3148,7 +3162,9 @@ impl Tree {
                 || (protect != 1 && !section_page(protect))
                 || v.get(V_WRITER) > 1 || (through(protect) && v.get(V_WRITER) == 0)
                 || (through(protect) && v.view_end() > self.node(slot).get_pair(SIZE))
-                || v.get(V_ORDER) == 0 { return false; }
+                || v.get(V_ORDER) == 0 || v.get(V_ORDER) > self.head.get(VIEW_SERIAL) {
+                return false;
+            }
             for j in 1..i {
                 let other = self.view(j);
                 if other.get(V_SLOT) != 0 && (other.get(V_ORDER) == v.get(V_ORDER)
@@ -3600,7 +3616,7 @@ impl Tree {
         if length > capacity as u64 { return BAD_RANGE(); }
         if length > ready as u64 { return NEED_A(); }
         if !alias && self.view_overlap(at, capacity as u64) { return INVALID_ADDRESS(); }
-        let mut order = 0;
+        let order = self.head.get(VIEW_SERIAL);
         let mut shared = 0;
         let mut vacant = 0;
         let high = self.head.get(VIEW_HIGH);
@@ -3613,7 +3629,6 @@ impl Tree {
             }
             else {
                 if alias && v.same_backing(slot, at, length, offset, protect) { shared = i; }
-                order = order.max(v.get(V_ORDER));
             }
         }
         if vacant == 0 { vacant = high + 1; }
@@ -3644,6 +3659,7 @@ impl Tree {
         v.put(V_PROTECT, protect);
         v.put(V_WRITER, through(page) as usize);
         v.put(V_ORDER, order + 1);
+        self.head.put(VIEW_SERIAL, order + 1);
         self.head.put(VIEW_HIGH, high.max(vacant));
         out.put_pair(0, guest);
         out.put(2, length as usize);
@@ -3788,7 +3804,7 @@ pub unsafe extern "C" fn io(
     let t = Tree { head: room(word) };
     let r = room(private);
     if !r.valid() || r.get(0) != VERSION() as usize || r.get(VOLUME) != word as usize
-        || r.get(SESSION) != ticket as usize || !t.valid(slots)
+        || ticket > i32::MAX as u32 || r.get(SESSION) != ticket as usize || !t.valid(slots)
         || !t.outside(slots, r.0 as u64, bytes() as u64) { return BAD_LAYOUT(); }
     if op < PAGE_READ() || op > SETTLE_VIEWS() { return UNSUPPORTED(); }
     let a = address(alo, ahi);
@@ -3925,7 +3941,7 @@ pub unsafe extern "C" fn media(
     let t = Tree { head: room(word) };
     let r = room(private);
     if !r.valid() || r.get(0) != VERSION() as usize || r.get(VOLUME) != word as usize
-        || r.get(SESSION) != ticket as usize || !t.valid(slots)
+        || ticket > i32::MAX as u32 || r.get(SESSION) != ticket as usize || !t.valid(slots)
         || !t.outside(slots, r.0 as u64, bytes() as u64)
         || t.workspaces(private, 0, 0, 0, 0, 0, 0) < 0 { return BAD_LAYOUT(); }
     let base = address(at, high);
@@ -6934,6 +6950,13 @@ impl Room {
         if alias.get(GRANT) & 1 == 0 { return ACCESS_DENIED(); }
         let open = t.row(alias.get(DESCRIPTION));
         let slot = open.get(FILE);
+        let pos = open.get_pair(POSITION_AT);
+        let count = self.disc_slice(t, r, slot, number, pos, false);
+        if count > 0 { open.put_pair(POSITION_AT, pos + count as u64); }
+        count
+    }
+    fn disc_slice(self, t: Tree, r: Room, slot: usize, number: usize, pos: u64,
+        entire: bool) -> i32 {
         let index = Room(self.ptr(B));
         if !t.named_file(slot, number) || !t.disc_matches(index, self.len(B)) {
             return BAD_LAYOUT();
@@ -6946,12 +6969,11 @@ impl Room {
         let entry = Room(index.0 + offset);
         if entry.get(1) & 2 != 0 || item.get_pair(SIZE) != entry.get_pair(4)
             || !t.owns_path(r, slot, entry.iso_path()) { return BAD_LAYOUT(); }
-        let pos = open.get_pair(POSITION_AT);
         let count = self.disc_read(entry, pos, false);
-        if count <= 0 { return count; }
-        let copied = self.disc_read(entry, pos, true);
-        open.put_pair(POSITION_AT, pos + copied as u64);
-        copied
+        if count < 0 { return count; }
+        if entire && count as usize != self.len(OUT) { return IO_DEVICE(); }
+        if count == 0 { return 0; }
+        self.disc_read(entry, pos, true)
     }
 }
 
@@ -7245,7 +7267,7 @@ impl Tree {
             && r.get(0) == VERSION() as usize && r.get(VOLUME) == self.head.0 / 4
             && r.get(SESSION) == ticket as usize
     }
-    fn cross_check(self, other: Tree, q: Room, switching: bool) -> i32 {
+    fn cross_check(self, other: Tree, q: Room, read_only: bool) -> i32 {
         if !self.sane() || !self.valid_mappings() { return BAD_LAYOUT(); }
         if self.view_overlap(q.0 as u64, MEDIA_BYTES() as u64)
             || self.view_overlap(other.head.0 as u64,
@@ -7256,7 +7278,7 @@ impl Tree {
         }
         let status = q.validate_media(self);
         if status != 0 { return status; }
-        if !switching && self.head.get(SEALED) != 0 { return WRITE_PROTECTED(); }
+        if !read_only && self.head.get(SEALED) != 0 { return WRITE_PROTECTED(); }
         0
     }
     fn move_allowed(self, slot: usize) -> i32 {
@@ -7297,6 +7319,28 @@ impl Tree {
 }
 
 impl Room {
+    fn switch_process(self, from: Tree, to: Tree, source: Room, target: Room) -> i32 {
+        let prior = from.process(source.get(PROCESS));
+        if prior.get(PROC_DIR) & FLAT != 0 || from.head.get(DRIVE) == 0
+            || from.head.get(DRIVE) == to.head.get(DRIVE) || to.drive_table().get(0) == 0 {
+            return BAD_LAYOUT();
+        }
+        if self.ptr(A) != 0 || self.ptr(B) == 0 || self.len(B) == 0
+            || self.ptr(C) != 0 || self.ptr(D) != 0 || self.ptr(E) != 0 || self.ptr(OUT) != 0 {
+            return BAD_RANGE();
+        }
+        let q = target.request();
+        q.field(A, to.drive_table().0, CATALOG * 4);
+        q.field(B, self.ptr(B), self.len(B));
+        let code = q.drive_route(to, target, K_CHDIR(), 0, 0, 0);
+        Room(target.area(TEMP).p).clear(ROUTED - TEMP);
+        q.clear(PATH_ONE - REQUEST);
+        if code == 1 {
+            prior.put(PROC_DIR, prior.get(PROC_DIR) | FLAT);
+            to.process(target.get(PROCESS)).put(PROC_OEM, prior.get(PROC_OEM));
+        }
+        code
+    }
     fn switch_dir(self, from: Tree, to: Tree, r: Room) -> i32 {
         if self.ptr(A) & 3 != 0 || self.len(A) != CATALOG * 4 || self.ptr(B) == 0 {
             return BAD_RANGE();
@@ -7346,9 +7390,12 @@ impl Room {
         let node = from.node(owner);
         let size = node.get_pair(SIZE);
         let stored = node.get_pair(STORED);
-        let source = Room(self.ptr(C));
+        let id = node.get(ID);
+        let first = from.pin_start(id);
+        let pinned = self.len(C) == 0 && from.has_pins(id);
+        let source = if pinned { from.pinned(first) } else { Room(self.ptr(C)) };
         let dest = Room(self.ptr(D));
-        let a = self.len(C) / 28;
+        let a = if pinned { from.pin_length(id, first) } else { self.len(C) / 28 };
         let b = self.len(D) / 28;
         let mut base = 0;
         let mut pages = 0;
@@ -7359,8 +7406,10 @@ impl Room {
                 base = from.index(i).get_pair(P_AT);
             }
             let used = from.used(owner, base, i);
+            if used == 0 { base += PAGE; continue; }
             let key = start + base;
-            let src = source.find_loan(a, key);
+            let origin = if pinned { base } else { key };
+            let src = source.find_loan(a, origin);
             let dst = dest.find_loan(b, key);
             if target == 0 {
                 let reply = Room(self.ptr(E));
@@ -7371,7 +7420,9 @@ impl Room {
                     return code;
                 }
             } else {
-                unsafe { copy(src.data(a, key) as *const u8, dst.data(b, key) as *mut u8, used); }
+                unsafe {
+                    copy(src.data(a, origin) as *const u8, dst.data(b, key) as *mut u8, used);
+                }
                 to.changed(target, base, used, stamp);
             }
             pages += 1;
@@ -7379,13 +7430,70 @@ impl Room {
         }
         pages
     }
+    fn copy_file(self, from: Tree, to: Tree, r: Room, root: usize, old: usize,
+        new_only: bool, stamp: u64) -> i32 {
+        let src = from.owner(root);
+        let n = from.node(src);
+        let target = self.text(B);
+        if n.directory_bit() || from.node(root).get(FLAGS) & PENDING != 0 {
+            return ACCESS_DENIED();
+        }
+        if n.get(TAG) != 0 || n.get_pair(SIZE) > MAX_FILE { return UNSUPPORTED(); }
+        if self.len(C) != 0 && from.has_pins(n.get(ID)) { return BUSY(); }
+        if from.mapped_as(src) == 2 { return BUSY(); }
+        if from.conflicts(r, self.text(A), root, 1, 7) { return SHARING_VIOLATION(); }
+        if old != 0 {
+            if from.head.0 == to.head.0 && root == old { return SHARING_VIOLATION(); }
+            if new_only { return FILE_EXISTS(); }
+            if !to.valid_file(old) { return BAD_LAYOUT(); }
+            let prev = to.data_node(old);
+            if from.head.0 == to.head.0 && src == to.owner(old) { return SHARING_VIOLATION(); }
+            if prev.directory_bit() || prev.get(ATTR) & 1 != 0
+                || to.node(old).get(FLAGS) & PENDING != 0 { return ACCESS_DENIED(); }
+            if prev.get(TAG) != 0 { return UNSUPPORTED(); }
+            if to.mapped_as(old) != 0 { return USER_MAPPED_FILE(); }
+            if to.has_pins(prev.get(ID)) { return BUSY(); }
+        }
+        if to.conflicts(r, target, old, 2, 3) { return SHARING_VIOLATION(); }
+        if (old == 0 || to.data_node(old).get(ID) == 0)
+            && to.head.get(NEXT_ID) > i32::MAX as usize { return NO_ROOM(); }
+        let time = if n.get_pair(MS) == 0 { stamp } else { n.get_pair(MS) };
+        let pages = self.copy_body(from, src, to, 0, 0, time);
+        if pages < 0 { return pages; }
+        let mut available = to.page_capacity() - to.head.get(PAGE_COUNT);
+        if old != 0 {
+            let body = to.owner(old);
+            available += to.locate_page(body + 1, 0) - to.locate_page(body, 0);
+        }
+        if pages as usize > available
+            || pages as usize > u32::MAX as usize - to.head.get(REVISION) { return NO_ROOM(); }
+        let slot = if old != 0 {
+            let body = to.owner(old);
+            to.cut_pages(body, 0);
+            to.node(body).put_pair(STORED, 0);
+            body
+        } else {
+            let made = to.create(r, target, CREATE_FILE(), 0, time, 0);
+            if made < 0 { return made; }
+            made as usize
+        };
+        let number = to.file_id(slot);
+        let item = to.node(slot);
+        item.put_pair(SIZE, n.get_pair(SIZE));
+        item.put_pair(MS, time);
+        item.set_attrs(n.get(ATTR), n.get(FLAGS) & MARKED != 0);
+        self.copy_body(from, src, to, slot, 0, time);
+        number
+    }
     fn cross_move(self, from: Tree, to: Tree, r: Room, number: usize, replace: u32,
         stamp: u64) -> i32 {
-        if replace > 1 || !self.wide(A, LIMIT() as usize) || !self.wide(B, LIMIT() as usize)
+        let copying = replace == COPY_ACROSS() as u32 || replace == COPY_NEW() as u32;
+        if (!copying && replace > 1) || !self.wide(A, LIMIT() as usize)
+            || !self.wide(B, LIMIT() as usize)
             || !self.move_loans(from, to) { return BAD_RANGE(); }
         let a = self.text(A);
         let b = self.text(B);
-        if !valid_path(a) || !valid_path(b) { return INVALID_PATH(); }
+        if !valid_path(a) || !valid_path(b) || b.n == 0 { return INVALID_PATH(); }
         let found = from.find(r, a);
         if found < 0 { return found; }
         let root = found as usize;
@@ -7396,6 +7504,9 @@ impl Room {
         let name = b.after(b.cut(false));
         let old = to.child(r, parent as usize, name);
         if old == usize::MAX { return BAD_LAYOUT(); }
+        if copying {
+            return self.copy_file(from, to, r, root, old, replace == COPY_NEW() as u32, stamp);
+        }
         if old != 0 {
             if replace == 0 { return ALREADY_EXISTS(); }
             if !to.can_release(old) { return BAD_LAYOUT(); }
@@ -7504,27 +7615,80 @@ pub unsafe extern "C" fn cross(
     number: u32, flags: u32, ms: u32, upper: u32,
     at: u32, high: u32, length: u32, ready: u32,
 ) -> i32 {
+    transfer_inner(src, slots, local, ticket, dst, capacity, other, key, number, flags,
+        ms, upper, at, high, length, ready, false)
+}
+
+#[no_mangle]
+#[target_feature(enable = "atomics")]
+pub unsafe extern "C" fn transfer(
+    src: u32, slots: u32, local: u32, lifetime: u32,
+    dst: u32, capacity: u32, other: u32, next: u32,
+    number: u32, flags: u32, ms: u32, upper: u32,
+    at: u32, high: u32, length: u32, ready: u32,
+) -> i32 {
+    transfer_inner(src, slots, local, lifetime, dst, capacity, other, next, number, flags,
+        ms, upper, at, high, length, ready, true)
+}
+
+fn transfer_inner(
+    src: u32, slots: u32, local: u32, ticket: u32,
+    dst: u32, capacity: u32, other: u32, key: u32,
+    number: u32, flags: u32, ms: u32, upper: u32,
+    at: u32, high: u32, length: u32, ready: u32, scoped: bool,
+) -> i32 {
     let a = Tree { head: room(src) };
     let b = Tree { head: room(dst) };
-    if !a.attached(slots, local, ticket) || !b.attached(capacity, other, key)
-        || a.head.get(PROFILE) != b.head.get(PROFILE) { return BAD_LAYOUT(); }
+    if scoped {
+        if !a.linked(slots, local, ticket) || !b.linked(capacity, other, key) {
+            return BAD_LAYOUT();
+        }
+    } else if (ticket | key) > i32::MAX as u32
+        || !a.attached(slots, local, ticket) || !b.attached(capacity, other, key) {
+        return BAD_LAYOUT();
+    }
+    if a.head.get(PROFILE) != b.head.get(PROFILE) { return BAD_LAYOUT(); }
+    let copying = flags == COPY_ACROSS() as u32 || flags == COPY_NEW() as u32;
+    let same = src == dst && copying;
     let p = address(at, high);
-    if !a.outside(slots, b.head.0 as u64, tree_bytes(capacity) as u64)
+    if (!same && !a.outside(slots, b.head.0 as u64, tree_bytes(capacity) as u64))
         || length != MEDIA_BYTES() as u32 || ready > length || p & 3 != 0
         || !a.pin(p, length as u64) || !b.pin(p, length as u64) { return BAD_RANGE(); }
     if ready < length { return NEED_REPLY(); }
     if !a.enter() { return BUSY(); }
-    if !b.enter() { a.leave(); return BUSY(); }
+    if !same && !b.enter() { a.leave(); return BUSY(); }
     let q = Room(p as usize);
+    let source = room(local);
+    let target = room(other);
     let switching = flags == SWITCH_DIR() as u32 && number == 0;
-    let mut result = a.cross_check(b, q, switching);
-    if result == 0 { result = b.cross_check(a, q, switching); }
+    let mut result = a.cross_check(b, q, switching || (copying && !same));
+    if result == 0 && !same { result = b.cross_check(a, q, switching); }
+    if result == 0 && scoped && (!source.kernel_ready() || !target.kernel_ready()
+        || source.get(PID) == 0 || source.get(PID) != target.get(PID)
+        || source.get(THREAD_ID) != target.get(THREAD_ID) || source.width() != target.width()
+        || !a.valid_process(source) || !b.valid_process(target)) { result = BAD_LAYOUT(); }
+    if result == 0 && !same && (!a.pin(target.0 as u64, bytes() as u64)
+        || !b.pin(source.0 as u64, bytes() as u64)
+        || a.view_overlap(target.0 as u64, bytes() as u64)
+        || b.view_overlap(source.0 as u64, bytes() as u64)) { result = BAD_RANGE(); }
+    if result == 0 && !same && copying && q.len(C) == 0 {
+        for i in 0..a.head.get(PIN_COUNT) {
+            let pin = a.pinned(i);
+            let data = pin.get_pair(L_ADDRESS);
+            let n = pin.get(L_ROOM) as u64;
+            if n != 0 && (!b.pin(data, n) || b.view_overlap(data, n)) {
+                result = BAD_RANGE();
+                break;
+            }
+        }
+    }
     if result == 0 && switching {
-        result = q.switch_dir(a, b, room(local));
+        result = if scoped { q.switch_process(a, b, source, target) }
+            else { q.switch_dir(a, b, source) };
     } else if result == 0 {
         result = q.cross_move(a, b, room(local), number as usize, flags, address(ms, upper));
     }
-    b.leave();
+    if !same { b.leave(); }
     a.leave();
     result
 }
@@ -7594,17 +7758,19 @@ impl Room {
     }
 }
 
-// Process slots outlive an executor. The zero slot keeps the original unscoped ABI.
+// Every retained owner is a birth number and a slot. Only the slot is recycled.
 impl Tree {
-    fn process(self, i: usize) -> Room {
-        Room(self.head.0 + 4 * (PROCESSES + i * PROC_WORDS))
+    fn process(self, key: usize) -> Room {
+        Room(self.head.0 + 4 * (PROCESSES + (key & SLOT_MASK) * PROC_WORDS))
     }
     fn valid_processes(self) -> bool {
         let n = self.head.get(PROCESS_COUNT);
         let catalog = self.drive_table();
         if catalog.get(0) != 0 && (!catalog.catalog_valid()
             || catalog.drive_at(self.head.get(DRIVE) as u16).0 == 0) { return false; }
-        if n > ATTACHMENTS || self.process(0).get(PROC_OEM) > 1 { return false; }
+        let births = self.head.get(BIRTHS);
+        if n > ATTACHMENTS || births > PID_LIMIT || n > births
+            || self.process(0).get(PROC_OEM) > 1 { return false; }
         for i in 0..32 {
             let owner = self.head.get(VOLUME_OWNERS + i);
             if owner != 0 && (!self.active_process(owner) || catalog.get(0) == 0
@@ -7612,13 +7778,20 @@ impl Tree {
         }
         for i in 1..=n {
             let p = self.process(i);
-            let dir = p.get(PROC_DIR);
-            if p.get(PROC_ID) == 0 || !matches!(p.get(PROC_WIDTH), 0 | 4 | 8)
-                || (p.get(PROC_WIDTH) == 0 && (dir != 0 || p.get(PROC_OEM) != 0))
+            let dir = p.get(PROC_DIR) & !FLAT;
+            let key = p.get(PROC_KEY);
+            if key == 0 {
+                if p.get(PROC_DIR) != 0 || p.get(PROC_OEM) != 0 || p.get(PROC_WIDTH) != 0 {
+                    return false;
+                }
+                continue;
+            }
+            if key & SLOT_MASK != i || !self.active_process(key)
+                || !matches!(p.get(PROC_WIDTH), 4 | 8)
                 || p.get(PROC_OEM) > 1 || (dir != 0 && (!self.valid_file(dir)
                     || !self.node(dir).directory_bit())) { return false; }
         }
-        if n != 0 {
+        if births != 0 {
             for i in 1..=self.head.get(OPEN_HIGH) {
                 let alias = self.row(i);
                 if alias.get(FILE_PROCESS) != 0 && (alias.get(NATIVE_FILE) == 0
@@ -7627,15 +7800,19 @@ impl Tree {
         }
         true
     }
-    fn active_process(self, index: usize) -> bool {
-        index == 0 || (index <= ATTACHMENTS && index <= self.head.get(PROCESS_COUNT)
-            && self.process(index).get(PROC_WIDTH) != 0)
+    fn active_process(self, key: usize) -> bool {
+        let i = key & SLOT_MASK;
+        let birth = key >> SLOT_BITS;
+        key == 0 || (i != 0 && i <= ATTACHMENTS && i <= self.head.get(PROCESS_COUNT)
+            && birth != 0 && birth <= PID_LIMIT && birth <= self.head.get(BIRTHS)
+            && self.head.get(BIRTHS + birth) != 0 && self.process(i).get(PROC_KEY) == key)
     }
     fn valid_process(self, r: Room) -> bool {
         let i = r.get(PROCESS);
         if i == 0 { return r.get(PID) == 0 && r.get(THREAD_ID) == 0; }
-        i <= self.head.get(PROCESS_COUNT) && r.get(THREAD_ID) != 0
-            && self.process(i).get(PROC_ID) == r.get(PID)
+        self.active_process(i) && r.get(THREAD_ID) != 0
+            && r.get(SESSION) == (r.get(LAST_SESSION) | FLAT)
+            && self.head.get(BIRTHS + (i >> SLOT_BITS)) == r.get(PID)
             && self.process(i).get(PROC_WIDTH) == r.width()
     }
     fn valid_io(self, alias: Room) -> bool {
@@ -7655,7 +7832,6 @@ impl Tree {
             && size != 0 && block != 0 && guest_range(width, block, size as u64)
     }
     // The scheduler ends a thread separately from detaching an executor.
-    // A retired PID stays reserved, so old attachments can never address its successor.
     fn end_scope(self, r: Room, process: bool) -> i32 {
         let index = r.get(PROCESS);
         if index == 0 { return UNSUPPORTED(); }
@@ -7688,7 +7864,10 @@ impl Tree {
                 if s.get(SEARCH_ID) != 0 && s.get(SEARCH_PROCESS) == index { return BUSY(); }
                 i += 1;
             }
-            Room(self.process(index).0 + 4).clear(PROC_WORDS - 1);
+            self.process(index).clear(PROC_WORDS);
+            let mut high = self.head.get(PROCESS_COUNT);
+            while high != 0 && self.process(high).get(PROC_KEY) == 0 { high -= 1; }
+            self.head.put(PROCESS_COUNT, high);
         } else {
             for i in 1..=self.head.get(OPEN_HIGH) {
                 let a = self.row(i);
@@ -7705,8 +7884,8 @@ impl Tree {
     }
     fn cwd(self, r: Room) -> usize {
         let index = r.get(PROCESS);
-        if index == 0 || index > ATTACHMENTS { self.head.get(CURRENT_DIR) & !FLAT }
-        else { self.process(index).get(PROC_DIR) }
+        if index == 0 { self.head.get(CURRENT_DIR) & !FLAT }
+        else { self.process(index).get(PROC_DIR) & !FLAT }
     }
     fn active_drive(self, r: Room, catalog: Room) -> usize {
         if r.get(PROCESS) != 0 && self.head.get(DRIVE) != 0 { self.head.get(DRIVE) }
@@ -7716,6 +7895,35 @@ impl Tree {
     fn catalog(self, f: Room) -> usize {
         let table = self.drive_table();
         if table.get(0) == 0 { f.ptr(K_CATALOG() as usize) } else { table.0 }
+    }
+    fn attach_process(self, pid: usize, width: usize) -> i32 {
+        let high = self.head.get(PROCESS_COUNT);
+        let mut free = high + 1;
+        for i in 1..=high {
+            let p = self.process(i);
+            let key = p.get(PROC_KEY);
+            if key == 0 {
+                free = free.min(i);
+            } else if self.head.get(BIRTHS + (key >> SLOT_BITS)) == pid {
+                return if p.get(PROC_WIDTH) == width { key as i32 } else { BAD_LAYOUT() };
+            }
+        }
+        // A delayed worker must not be able to create a retired process again.
+        let births = self.head.get(BIRTHS);
+        for birth in 1..=births {
+            if self.head.get(BIRTHS + birth) == pid { return BAD_LAYOUT(); }
+        }
+        if free > ATTACHMENTS || births == PID_LIMIT { return NO_ROOM(); }
+        let birth = births + 1;
+        let key = (birth << SLOT_BITS) | free;
+        let p = self.process(free);
+        p.clear(PROC_WORDS);
+        p.put(PROC_KEY, key);
+        p.put(PROC_WIDTH, width);
+        self.head.put(PROCESS_COUNT, high.max(free));
+        self.head.put(BIRTHS + birth, pid);
+        self.head.put(BIRTHS, birth);
+        key as i32
     }
 }
 
@@ -7730,36 +7938,58 @@ impl Room {
 #[target_feature(enable = "atomics")]
 pub unsafe extern "C" fn bind_process(word: u32, slots: u32, private: u32, ticket: u32,
     lifetime: u32, width: u32, pid: u32, thread: u32) -> i32 {
+    bind_owner(word, slots, private, ticket, lifetime, width, pid, thread, false)
+}
+
+// Reusable registrations require a generation on every handle input.
+#[no_mangle]
+#[target_feature(enable = "atomics")]
+pub unsafe extern "C" fn bind_executor(word: u32, slots: u32, private: u32, ticket: u32,
+    lifetime: u32, width: u32, pid: u32, thread: u32) -> i32 {
+    bind_owner(word, slots, private, ticket, lifetime, width, pid, thread, true)
+}
+
+fn bind_owner(word: u32, slots: u32, private: u32, ticket: u32, lifetime: u32, width: u32,
+    pid: u32, thread: u32, strict: bool) -> i32 {
     let t = Tree { head: room(word) };
     if !matches!(width, 4 | 8) || pid == 0 || thread == 0 { return BAD_RANGE(); }
     if lifetime == 0 || lifetime > i32::MAX as u32 || ticket > i32::MAX as u32
         || !t.attached(slots, private, ticket) { return BAD_LAYOUT(); }
     if !t.enter() { return BUSY(); }
-    let status = if !t.sane() { BAD_LAYOUT() } else {
-        let count = t.head.get(PROCESS_COUNT);
-        let mut i = 1;
-        while i <= count && t.process(i).get(PROC_ID) != pid as usize { i += 1; }
-        if i > ATTACHMENTS { NO_ROOM() }
-        else if i <= count && t.process(i).get(PROC_WIDTH) != width as usize { BAD_LAYOUT() }
-        else {
-            if i > count {
-                let p = t.process(i);
-                p.clear(PROC_WORDS);
-                p.put(PROC_ID, pid as usize);
-                p.put(PROC_WIDTH, width as usize);
-                t.head.put(PROCESS_COUNT, i);
-            }
-            let r = room(private);
-            r.put(PROCESS, i);
-            r.put(PID, pid as usize);
-            r.put(THREAD_ID, thread as usize);
-            r.put(GUEST_WIDTH, width as usize);
-            r.put(SESSION, lifetime as usize | FLAT);
-            0
-        }
+    let r = room(private);
+    let key = if !t.sane() || !t.valid_mappings() || r.get(JOIN_TICKET) != ticket as usize
+        || r.get(PROCESS) != 0 || (r.get(LAST_SESSION) & !FLAT) >= lifetime as usize {
+        BAD_LAYOUT()
+    } else {
+        t.attach_process(pid as usize, width as usize)
     };
+    if key > 0 {
+        r.put(PROCESS, key as usize);
+        r.put(PID, pid as usize);
+        r.put(THREAD_ID, thread as usize);
+        r.put(GUEST_WIDTH, width as usize);
+        r.put(LAST_SESSION, lifetime as usize | if strict { FLAT } else { 0 });
+        r.put(SESSION, lifetime as usize | FLAT);
+    }
     t.leave();
-    status
+    key.min(0)
+}
+
+// Only the executor touches its private registration. Detach also works after retirement.
+#[no_mangle]
+pub extern "C" fn unbind_process(word: u32, slots: u32, private: u32, lifetime: u32) -> i32 {
+    let t = Tree { head: room(word) };
+    let r = room(private);
+    if !t.linked(slots, private, lifetime) || r.get(PROCESS) == 0
+        || (r.get(LAST_SESSION) & !FLAT) != lifetime as usize || r.get(JOIN_TICKET) >= FLAT {
+        return BAD_LAYOUT();
+    }
+    r.put(SESSION, r.get(JOIN_TICKET));
+    r.put(GUEST_WIDTH, 0);
+    r.put(PROCESS, 0);
+    r.put(PID, 0);
+    r.put(THREAD_ID, 0);
+    0
 }
 
 // locale.js CP437_HIGH, packed immediates to keep the module free of data segments.
@@ -8030,6 +8260,7 @@ impl Room {
             let i = t.native(r, root, NATIVE_FILE);
             if i == 0 { return self.nt(NT_BAD_HANDLE); }
             let alias = t.row(i);
+            if !self.expects(alias.get(TOKEN)) { return self.nt(NT_BAD_HANDLE); }
             if t.resolve(alias.get(TOKEN)) != i as i32 { return BAD_LAYOUT(); }
             let mut slot = t.row(alias.get(DESCRIPTION)).get(FILE);
             if options & 0x2000 != 0 {
@@ -8289,6 +8520,10 @@ impl Room {
             return self.nt_named(t, r, op);
         }
         if op == K_RESULT() {
+            if self.get(K_EXPECT() as usize) != 0 {
+                let i = t.native(r, self.arg(0), NATIVE_FILE);
+                if i == 0 || !self.expects(t.row(i).get(TOKEN)) { return INVALID_HANDLE(); }
+            }
             if !self.has(1, 3 * r.width() + 8) || !self.has(2, 4) { return BAD_RANGE(); }
             let at = self.pointer(1);
             let status = long_at(at);
@@ -8587,7 +8822,11 @@ numbers! {
     K_SCATTER = 832, K_GATHER = 833, NEED_SEGMENT = -1027,
     K_DRAIN = 834, K_RETIRE = 835,
     NT_BASIC = 836, NT_NETWORK = 837, NT_DELETE = 838, K_RESULT = 839,
-    NT_DIRECTORY = 840,
+    NT_DIRECTORY = 840, PIN_ISO = 841,
+    K_WIN_STRING = 842, K_WIN_SECTION = 843, K_WIN_INT = 844, K_WIN_WRITE = 845,
+    K_WIN_REPLACE = 846, K_OPEN_ID = 847, K_PATH_ID = 848,
+    COPY_ACROSS = 849, COPY_NEW = 850,
+    PROCESS_BUDGET = ((PID_LIMIT << 16) | ATTACHMENTS) as i32,
 }
 
 // Span ordinals skip the two handle words after the nine API arguments.
@@ -8604,6 +8843,10 @@ fn guest_range(width: usize, base: u64, length: u64) -> bool {
 
 impl Room {
     fn width(self) -> usize { self.get(GUEST_WIDTH) }
+    fn kernel_ready(self) -> bool {
+        self.get(ACTIVE) == 67 && (0..26).all(|i| self.get(LENGTHS + i) == 0)
+            && (REQUEST..PATH_ONE).all(|i| self.get(i) == 0)
+    }
     fn put_pointer(self, at: usize, value: u64) {
         if self.width() == 8 { put_quad(at, value); } else { put_long(at, value as u32); }
     }
@@ -8635,6 +8878,35 @@ impl Room {
     fn stamp(self) -> u64 { self.get_pair(K_STAMP() as usize) }
     fn issued(self) -> usize { self.get(K_NEW() as usize) }
     fn reply(self) -> Room { Room(self.0 + K_REPLY() as usize * 4) }
+    // Both paths borrow an immutable index and sector runs. Nested run data must
+    // also miss the outer frame, including the completion and last-error cells.
+    fn iso_bytes(self, t: Tree, r: Room, slot: usize, id: usize, base: u64,
+        dst: usize, size: usize, page: bool) -> i32 {
+        let runs = if page { 2 } else { 5 };
+        let eof = if page { 4 } else { 8 };
+        if self.len(eof * 4) != 8 || self.pointer(runs + 1) & 3 != 0
+            || !self.has(runs + 1, ISO_HEADER() as usize * 4) { return BAD_RANGE(); }
+        let q = r.request();
+        q.field(A, self.pointer(runs), self.len(runs * 4));
+        q.field(B, self.pointer(runs + 1), self.len((runs + 1) * 4));
+        q.field(C, self.reply().0, 12);
+        q.field(E, self.pointer(eof), 8);
+        q.field(OUT, dst, size);
+        if !q.disc_runs(t) { return BAD_RANGE(); }
+        for i in 0..q.len(A) / RUN_BYTES {
+            let run = q.run_at(i);
+            let p = run.get_pair(2);
+            let n = run.get(4) as u64;
+            if overlaps(p, n, self.0 as u64, K_BYTES() as u64) { return BAD_RANGE(); }
+            for j in 0..12 {
+                let field = call_span(j);
+                if overlaps(p, n, self.get_pair(field), self.len(field) as u64) {
+                    return BAD_RANGE();
+                }
+            }
+        }
+        q.disc_slice(t, r, slot, id, base, page)
+    }
     fn validate_call(self, t: Tree, op: i32) -> i32 {
         if !(PIN_PAGE()..=K_FILE_ID()).contains(&op) && !(K_CREATE()..=K_TYPE()).contains(&op)
             && !(K_SECTION()..=K_MARK()).contains(&op) && !(K_FULL()..=K_FIRST_EX()).contains(&op)
@@ -8642,7 +8914,7 @@ impl Room {
             && !(K_DRIVES()..=K_HOST_EX()).contains(&op)
             && !(K_INI_STRING()..=K_INI_PACK()).contains(&op)
             && !(K_OEM()..=K_IS_ANSI()).contains(&op)
-            && !(NT_CREATE()..=NT_DIRECTORY()).contains(&op) { return UNSUPPORTED(); }
+            && !(NT_CREATE()..=K_PATH_ID()).contains(&op) { return UNSUPPORTED(); }
         if (op == K_FULL() || op == K_MAP() || op == K_ALIAS_MAP())
             && self.len(K_GUEST() as usize) != 0 {
             return BAD_RANGE();
@@ -8794,6 +9066,7 @@ impl Tree {
             let size = row.get(SEARCH_SIZE);
             let addr = row.get_pair(SEARCH_AT);
             if !self.active_process(row.get(SEARCH_PROCESS))
+                || row.get(SEARCH_TOKEN) == 0 || (row.get(SEARCH_TOKEN) - 1) % 4096 + 1 != i
                 || size < 46 || size > i32::MAX as usize || row.get(SEARCH_NEXT) > size
                 || addr & 1 != 0 || !self.pin(addr, size as u64)
                 || self.hits_pin(addr, size as u64) { return false; }
@@ -8805,7 +9078,7 @@ impl Tree {
         }
         true
     }
-    fn pin_call(self, f: Room, op: i32) -> i32 {
+    fn pin_call(self, r: Room, f: Room, op: i32) -> i32 {
         let id = f.arg(0);
         let base = f.value(1);
         if id < 64 || id >= self.head.get(NEXT_ID) || within(base) != 0 { return BAD_RANGE(); }
@@ -8852,12 +9125,22 @@ impl Tree {
         }
         let addr = f.ptr(K_GRANT() as usize);
         let cap = f.len(K_GRANT() as usize);
-        let access = f.arg(2);
-        let ready = f.arg(3);
-        if slot == 0 || cap > PAGE as usize || ready > cap || access > UNREADABLE
+        let iso = op == PIN_ISO();
+        let access = if iso { 0 } else { f.arg(2) };
+        if slot == 0 { return BAD_RANGE(); }
+        let used = self.used(slot, base, index);
+        let ready = if iso { used } else { f.arg(3) };
+        if cap > PAGE as usize || ready > cap || access > UNREADABLE
             || (cap == 0 && (access <= MUTABLE || f.get_pair(K_GRANT() as usize) != 0))
-            || (!found && f.value(4) != 0)
-            || ready > self.used(slot, base, index) { return BAD_RANGE(); }
+            || (!iso && !found && f.value(4) != 0) || ready > used { return BAD_RANGE(); }
+        if !found && count == self.page_capacity() { return NO_ROOM(); }
+        if iso {
+            if found { return BUSY(); }
+            if ready == 0 { return BAD_RANGE(); }
+            let code = f.iso_bytes(self, r, slot, id, base, addr, ready, true);
+            r.request().clear(PATH_ONE - REQUEST);
+            if code < 0 { return code; }
+        }
         if found {
             // Moving a hold preserves the resident prefix, including unsaved edits.
             let old = p.get(L_READY).min(self.used(slot, base, index));
@@ -8869,7 +9152,6 @@ impl Tree {
             self.erase_address(at, false);
             p.put(L_READY, ready.max(old));
         } else {
-            if count == self.page_capacity() { return NO_ROOM(); }
             if at < count {
                 unsafe {
                     copy(p.0 as *const u32, self.pinned(at + 1).0 as *mut u32, (count - at) * 7);
@@ -9012,12 +9294,12 @@ pub unsafe extern "C" fn relocate(
         || to.head.get(POOL_USED) != 1 || to.head.get(SEARCH_HIGH) != 0
         || to.head.get(PIN_COUNT) != 0 || to.head.get(SECTION_HIGH) != 0
         || to.head.get(VIEW_HIGH) != 0 || to.head.get(DRIVE) != 0
-        || to.head.get(PROCESS_COUNT) > (room(local).get(PROCESS) != 0) as usize
+        || to.head.get(BIRTHS) > (room(local).get(PROCESS) != 0) as usize
         || to.head.get(SEALED) != 0 { BUSY() }
     else {
         t.move_to(room(private), to);
         room(local).put(PROCESS, room(private).get(PROCESS));
-        room(private).put(SESSION, 0);
+        room(private).put(SESSION, FLAT);
         0
     };
     to.leave();
@@ -9065,7 +9347,7 @@ impl Tree {
         } else { f.result(f.issued() as u64) }
     }
     fn kernel_open(self, r: Room, f: Room, path: Text, op: i32) -> i32 {
-        let reopening = op == K_REOPEN();
+        let reopening = op == K_REOPEN() || op == K_OPEN_ID();
         let status = self.issue(r, f.issued());
         if status != 0 { return status; }
         if self.head.get(NEXT_ID) > i32::MAX as usize { return NO_ROOM(); }
@@ -9160,8 +9442,28 @@ impl Tree {
             else if write { WRITE_AT() } else { READ_AT() };
         let first = self.pin_start(number);
         let out = f.reply();
-        let code = self.paged_transfer(transfer, token, number, offset, f.stamp(), at, n,
-            self.pinned(first), self.pin_length(number, first), out);
+        let direct = op == K_READ() && self.head.get(DISC) != 0 && f.len(24) != 0;
+        let code = if direct {
+            if alias.get(GRANT) & 1 == 0 || self.node(slot).directory_bit() {
+                return ACCESS_DENIED();
+            }
+            if at == 0 && n != 0 { return NO_ACCESS(); }
+            if ov == 0 { offset = open.get_pair(POSITION_AT); }
+            let read = f.iso_bytes(self, r, slot, number, offset, at, n, false);
+            if read < 0 { return read; }
+            if ov == 0 || open.get(MODE) == 0 {
+                open.put_pair(POSITION_AT, offset + read as u64);
+            }
+            out.put(0, read as usize);
+            let pending = ov != 0 && open.get(MODE) == 2;
+            if ov != 0 {
+                out.put(1, if pending && read == 0 && n != 0 { NT_EOF as usize } else { 0 });
+            }
+            if pending { IO_PENDING() } else { 0 }
+        } else {
+            self.paged_transfer(transfer, token, number, offset, f.stamp(), at, n,
+                self.pinned(first), self.pin_length(number, first), out)
+        };
         if service(code) { return code; }
         if code != 0 && code != IO_PENDING() {
             if native && write && (code == DISK_FULL() || code == IO_DEVICE()) {
@@ -9503,7 +9805,7 @@ impl Tree {
         section.put(S_NATIVE, f.issued());
         section.put(S_PROCESS, r.get(PROCESS));
         f.put(K_NUMBER() as usize, section.get(S_NUMBER));
-        f.put(K_TOKEN() as usize, token);
+        f.put(K_TOKEN() as usize, token | if r.get(PROCESS) != 0 { FLAT } else { 0 });
         if duplicate {
             r.put_pointer(f.pointer(3), f.issued() as u64);
             f.result(1)
@@ -9511,6 +9813,10 @@ impl Tree {
     }
     fn kernel_section(self, r: Room, f: Room, op: i32, wide: bool) -> i32 {
         let opening = op == K_OPEN_SECTION();
+        if !opening && f.get(K_EXPECT() as usize) != 0 {
+            let i = self.native(r, f.arg(0), NATIVE_FILE);
+            if i == 0 || !f.expects(self.row(i).get(TOKEN)) { return INVALID_HANDLE(); }
+        }
         let code = f.string_arg(r, if opening { 2 } else { 5 }, B, wide, UNITS - 1, false);
         if code != 0 { return code; }
         let raw = r.request().text(B);
@@ -9571,7 +9877,8 @@ impl Tree {
         if i == 0 { return INVALID_HANDLE(); }
         let s = self.section(i);
         let token = s.get(S_TOKEN);
-        if token == 0 || !f.expects(token) { return INVALID_HANDLE(); }
+        let expected = token | if r.get(PROCESS) != 0 { FLAT } else { 0 };
+        if token == 0 || !f.expects(expected) { return INVALID_HANDLE(); }
         if op == K_CLOSE() { return self.close_mapping(r, s); }
         if op == K_DUP() {
             let rights = if f.arg(6) & 2 != 0 { s.get(S_RIGHTS) as i32 }
@@ -9608,6 +9915,7 @@ impl Tree {
             length as usize, at, guest, capacity, capacity, self.pinned(start),
             self.pin_length(number, start), f.reply());
         if code != 0 { return code; }
+        if r.get(PROCESS) != 0 { f.put(K_TOKEN() as usize, self.head.get(VIEW_SERIAL)); }
         f.result(guest)
     }
     fn kernel_view(self, r: Room, f: Room, op: i32) -> i32 {
@@ -9624,6 +9932,7 @@ impl Tree {
                 || at < address || at - address >= v.get(V_LENGTH) as u64 {
                 continue;
             }
+            if !f.expects(v.get(V_ORDER)) { return INVALID_ADDRESS(); }
             let number = v.get(V_NUMBER);
             let start = self.pin_start(number);
             let kind = if op == K_MARK() { DIRTY_VIEW() } else if op == K_UNMAP() { UNMAP_VIEW() }
@@ -9649,7 +9958,8 @@ impl Tree {
         put_long(p + 28, n.get(SIZE + 1) as u32);
         put_long(p + 32, n.get(SIZE) as u32);
     }
-    fn capture(self, r: Room, folder: usize, mask: Text, data: usize, room: usize) -> i32 {
+    fn capture(self, r: Room, folder: usize, mask: Text, data: usize, room: usize,
+        basic: bool) -> i32 {
         if mask.n == 0 { return NOT_FOUND(); }
         if mask.n > MASK_LIMIT() as usize { return UNSUPPORTED(); }
         if !self.valid_children(folder) { return BAD_LAYOUT(); }
@@ -9667,15 +9977,20 @@ impl Tree {
             let mut slot = if dot != 0 { folder } else { first };
             while slot != 0 {
                 let name = if dot == 0 { self.node(slot).name() } else { dots.take(dot) };
-                if search(r, expr, name, r.area(WORK), true) != 0 {
-                    let end = size + 44 + 2 * name.n;
+                let alias = self.node(slot).short_name();
+                if search(r, expr, name, r.area(WORK), true) != 0
+                    || (dot == 0 && alias.n != 0
+                        && search(r, expr, alias, r.area(WORK), true) != 0) {
+                    let short = if dot != 0 || basic { 0 } else { alias.n };
+                    let end = size + 44 + 2 * (name.n + short);
                     if end > i32::MAX as usize { return NO_ROOM(); }
                     if writing {
                         let p = data + size;
                         self.find_head(p, slot);
                         put_long(p + 36, self.data_node(slot).get(TAG) as u32);
-                        put_long(p + 40, name.n as u32);
+                        put_long(p + 40, (name.n | (short << 16)) as u32);
                         name.send(Text { p: p + 44, n: name.n }, 0);
+                        if short != 0 { alias.send(Text { p: p + 44, n: name.n + short }, name.n); }
                     }
                     size = end;
                 }
@@ -9696,8 +10011,11 @@ impl Tree {
             return BAD_LAYOUT();
         }
         let p = row.ptr(SEARCH_AT) + at;
-        let n = long_at(p + 40) as usize;
-        if n == 0 || n > MAX_NAME || 44 + 2 * n > size - at { return BAD_LAYOUT(); }
+        let n = short_at(p + 40) as usize;
+        let short = short_at(p + 42) as usize;
+        if n == 0 || n > MAX_NAME || short > 12 || 44 + 2 * (n + short) > size - at {
+            return BAD_LAYOUT();
+        }
         let dst = f.pointer(dest);
         let bytes = if wide { 592 } else { 320 };
         if !f.has(dest, bytes) { return BAD_RANGE(); }
@@ -9706,7 +10024,11 @@ impl Tree {
             copy(p as *const u8, dst as *mut u8, 40);
         }
         r.file_name(dst + 44, Text { p: p + 44, n }, wide);
-        row.put(SEARCH_NEXT, at + 44 + 2 * n);
+        if short != 0 {
+            let alias = Text { p: p + 44 + 2 * n, n: short };
+            r.file_name(dst + if wide { 564 } else { 304 }, alias, wide);
+        }
+        row.put(SEARCH_NEXT, at + 44 + 2 * (n + short));
         0
     }
     fn find_call(self, r: Room, f: Room, op: i32, wide: bool) -> i32 {
@@ -9718,8 +10040,11 @@ impl Tree {
             let i = self.native(r, f.arg(0), SEARCH_ID);
             if i == 0 { return INVALID_HANDLE(); }
             let row = self.row(i);
+            if !f.expects(row.get(SEARCH_TOKEN)) { return INVALID_HANDLE(); }
             if op == K_NEXT() { return self.find_next(r, f, wide, row, 1); }
             row.put(SEARCH_ID, 0);
+            row.put(SEARCH_PROCESS, 0);
+            Room(row.0 + 4 * SEARCH_AT).clear(4);
             let mut high = self.head.get(SEARCH_HIGH);
             while high > 0 && self.row(high).get(SEARCH_ID) == 0 { high -= 1; }
             self.head.put(SEARCH_HIGH, high);
@@ -9728,7 +10053,8 @@ impl Tree {
         let status = self.issue(r, f.issued());
         if status != 0 { return status; }
         let mut i = 1;
-        while i <= self.head.get(SEARCH_HIGH) && self.row(i).get(SEARCH_ID) != 0 { i += 1; }
+        while i <= self.capacity() && (self.row(i).get(SEARCH_ID) != 0
+            || self.row(i).get(SEARCH_TOKEN) > 0x7fffefff) { i += 1; }
         if i > self.capacity() { return NO_ROOM(); }
         let code = f.string_arg(r, 0, B, wide, UNITS - 1, false);
         if code != 0 { return code; }
@@ -9748,10 +10074,14 @@ impl Tree {
         let cap = f.len(K_GRANT() as usize);
         let dest = if ex { 2 } else { 1 };
         if data & 1 != 0 || !f.has(dest, if wide { 592 } else { 320 }) { return BAD_RANGE(); }
-        let size = self.capture(r, found as usize, mask, data, cap);
+        let size = self.capture(r, found as usize, mask, data, cap, ex && f.arg(1) == 1);
         if size < 0 { return size; }
         if size as usize > cap { f.reply().put(0, size as usize); return NEED_CURSOR(); }
         let row = self.row(i);
+        let old = row.get(SEARCH_TOKEN);
+        let token = if old == 0 { i } else { old + 4096 };
+        row.put(SEARCH_TOKEN, token);
+        if r.get(PROCESS) != 0 { f.put(K_TOKEN() as usize, token); }
         row.put(SEARCH_ID, f.issued());
         row.put(SEARCH_PROCESS, r.get(PROCESS));
         row.put_pair(SEARCH_AT, data as u64);
@@ -9798,6 +10128,18 @@ impl Room {
         self.give_string(r, 2, self.arg(1), wide, out.take(length as usize), r.get(TEMP))
     }
     fn kernel_path(self, t: Tree, r: Room, op: i32, wide: bool) -> i32 {
+        if op == K_OPEN_ID() || op == K_PATH_ID() {
+            let id = self.arg(0);
+            if self.value(0) != id as u64 || (id != 5 && id < 64) { return INVALID_PARAMETER(); }
+            let slot = t.numbered(id);
+            if slot == 0 { return NOT_FOUND(); }
+            if !t.valid_file(slot) { return BAD_LAYOUT(); }
+            let path = r.area(PATH_ONE).take(UNITS);
+            let n = t.write_path(slot, LONG_PATH(), path);
+            if n < 0 { return n; }
+            if op == K_OPEN_ID() { return t.kernel_open(r, self, path.take(n as usize), op); }
+            return self.give_string(r, 1, self.arg(2), wide, path.take(n as usize), 0);
+        }
         if op == K_FIRST() || op == K_FIRST_EX() || op == K_NEXT() || op == K_FIND_CLOSE() {
             return t.find_call(r, self, op, wide);
         }
@@ -9865,24 +10207,39 @@ impl Room {
         }
         if op == K_SHORT() || op == K_LONG() {
             let tmp = r.area(STAGE);
-            raw.send(tmp, 0);
-            if op == K_LONG() {
-                let mut end = raw.n;
-                let mut at = slot;
-                while end > 0 && at != ROOT {
-                    while end > 0 && sep(raw.unit(end - 1)) { end -= 1; }
-                    let cut = raw.take(end).cut(true);
-                    let part = raw.part(cut, end - cut);
-                    if !t.valid_file(at) { return BAD_LAYOUT(); }
-                    let name = t.node(at).name();
-                    if !part.dots() && legal(part, false) == 1 && compare(r, name, part) == 0 {
-                        name.send(tmp, cut);
-                    }
-                    if !part.dots() { at = t.parent(at); }
-                    end = cut;
-                }
+            let mut end = raw.n;
+            let mut start = UNITS;
+            let mut at = slot;
+            let prefix = if raw.drive() != 0 { 2 } else { 0 };
+            // Work backwards so substitutions may grow or shrink a component.
+            while end > prefix && at != ROOT {
+                let past = end;
+                while end > prefix && sep(raw.unit(end - 1)) { end -= 1; }
+                if past - end > start { return -206; }
+                start -= past - end;
+                raw.part(end, past - end).send(tmp, start);
+                if end == prefix { break; }
+                let cut = raw.take(end).cut(true).max(prefix);
+                let part = raw.part(cut, end - cut);
+                if !t.valid_file(at) { return BAD_LAYOUT(); }
+                let name = t.node(at).name();
+                let alias = t.node(at).short_name();
+                let long = compare(r, name, part) == 0;
+                let short = alias.n != 0 && compare(r, alias, part) == 0;
+                let value = if op == K_SHORT() && alias.n != 0 && (long || short) { alias }
+                    else if op == K_LONG() && (short || (long && legal(part, false) == 1)) {
+                        name
+                    } else { part };
+                if value.n > start { return -206; }
+                start -= value.n;
+                value.send(tmp, start);
+                if !part.dots() { at = t.parent(at); }
+                end = cut;
             }
-            return self.give_string(r, 1, self.arg(2), wide, tmp.take(raw.n), 0);
+            if end >= start { return -206; }
+            start -= end;
+            raw.take(end).send(tmp, start);
+            return self.give_string(r, 1, self.arg(2), wide, tmp.part(start, UNITS - start), 0);
         }
         if sealed { return WRITE_PROTECTED(); }
         if op == K_SET_ATTRIBUTES() { node.set_attrs(self.arg(1) & SETTABLE, true); return 0; }
@@ -10022,6 +10379,9 @@ impl Room {
 
     fn kernel_profile(self, t: Tree, r: Room, op: i32, wide: bool) -> i32 {
         let q = r.request();
+        let fixed = op >= K_WIN_STRING();
+        let op = if !fixed { op } else if op == K_WIN_STRING() { K_INI_STRING() }
+            else { K_INI_SECTION() + op - K_WIN_SECTION() };
         let kind = if op == K_INI_STRING() { INI_STRING() }
             else if op == K_INI_NAMES() { INI_NAMES() }
             else if op == K_INI_SECTION() { INI_SECTION() }
@@ -10035,10 +10395,12 @@ impl Room {
         let file = if kind == INI_STRING() { 5 }
             else if binary { 4 }
             else if kind == INI_NAMES() || kind == INI_REPLACE() { 2 } else { 3 };
-        let code = self.string_arg(r, file, B, wide, UNITS - 1, false);
-        if code != 0 { return code; }
+        if !fixed {
+            let code = self.string_arg(r, file, B, wide, UNITS - 1, false);
+            if code != 0 { return code; }
+        }
         let edit = kind == INI_WRITE() || kind == INI_REPLACE() || kind == INI_PACK();
-        let path = if q.ptr(B) == 0 { Text { p: 0, n: 0 } } else {
+        let path = if !fixed && q.ptr(B) == 0 { Text { p: 0, n: 0 } } else {
             let n = self.route_arg(t, r, q.text(B), PROFILE_PATH(), PATH_ONE);
             if n < 0 { return n; }
             r.area(PATH_ONE).take(n as usize)
@@ -10123,11 +10485,28 @@ fn service(code: i32) -> bool {
         || code == UNSUPPORTED() || code == NEED_PAGE() || code == NEED_HANDLE()
         || code == NEED_VIEW() || code == NEED_CURSOR() || code == NEED_NUMBER()
         || code == NEED_COMPLETION() || code == STALE_IO() || code == NEED_SEGMENT()
+        || code == NEED_SECTOR()
 }
 
 impl Room {
+    fn needs_token(self, r: Room, op: i32) -> bool {
+        if op == NT_CREATE() || op == NT_OPEN() || (NT_BASIC()..=NT_DELETE()).contains(&op) {
+            let input = if op == NT_CREATE() || op == NT_OPEN() { 2 } else { 0 };
+            return self.has(input, 6 * r.width())
+                && long_at(self.pointer(input) + r.width()) != 0;
+        }
+        (K_REOPEN()..=K_TYPE()).contains(&op) || (K_GET_TIME()..=K_FINAL()).contains(&op)
+            || op == K_SECTION() || (K_MAP()..=K_MARK()).contains(&op) || op == K_ALIAS_MAP()
+            || op == K_NEXT() || op == K_FIND_CLOSE() || op == K_HANDLE_VOLUME()
+            || (NT_QUERY()..=K_SETTLE()).contains(&op) || op == K_RESULT()
+            || op == K_SCATTER() || op == K_GATHER() || op == NT_DIRECTORY()
+    }
     fn dispatch(self, t: Tree, r: Room, op: i32, wide: bool) -> i32 {
-        if (PIN_PAGE()..=PIN_INFO()).contains(&op) { return t.pin_call(self, op); }
+        if r.get(LAST_SESSION) & FLAT != 0 && self.get(K_EXPECT() as usize) == 0
+            && self.needs_token(r, op) { return STALE_IO(); }
+        if (PIN_PAGE()..=PIN_INFO()).contains(&op) || op == PIN_ISO() {
+            return t.pin_call(r, self, op);
+        }
         if op == K_ADOPT_DRIVE() {
             let source = Room(self.ptr(K_CATALOG() as usize));
             if source.0 == 0 || source.drive_at(t.head.get(DRIVE) as u16).0 == 0 {
@@ -10162,8 +10541,9 @@ impl Room {
             return 0;
         }
         let paths = (K_FULL()..=K_FIRST_EX()).contains(&op)
-            || op == K_CREATE() || op == K_FILE_ID();
-        let profiles = (K_INI_STRING()..=K_INI_PACK()).contains(&op);
+            || op == K_CREATE() || op == K_FILE_ID() || op == K_OPEN_ID() || op == K_PATH_ID();
+        let profiles = (K_INI_STRING()..=K_INI_PACK()).contains(&op)
+            || (K_WIN_STRING()..=K_WIN_REPLACE()).contains(&op);
         let drives = (K_DRIVES()..=K_HOST_EX()).contains(&op);
         if !wide && (paths || op == K_FINAL()) && process.get(PROC_OEM) != 0 {
             r.put(ANSWER + 23, 1);
@@ -10205,6 +10585,7 @@ impl Room {
                 else if code == IS_A_DIRECTORY() { ACCESS_DENIED() } else { code };
             self.last_error((-error) as usize);
             let invalid = op == K_CREATE() || op == K_CREATE2() || op == K_REOPEN()
+                || op == K_OPEN_ID()
                 || op == K_SEEK()
                 || op == K_SIZE() || op == K_ATTRIBUTES() || op == K_FIRST()
                 || op == K_COMPRESSED() || op == K_VOLUME_FIRST() || op == K_FIRST_EX();
@@ -10230,8 +10611,7 @@ pub unsafe extern "C" fn thunk(
     if !t.enter() { return BUSY(); }
     let f = Room(at as usize);
     let status = if !t.sane() || !t.valid_process(r) || !t.valid_mappings()
-        || (REQUEST..PATH_ONE).any(|i| r.get(i) != 0)
-        || r.get(ACTIVE) != 67 || (0..26).any(|i| r.get(LENGTHS + i) != 0) { BAD_LAYOUT() }
+        || !r.kernel_ready() { BAD_LAYOUT() }
         else if t.view_overlap(at, bytes as u64) { BAD_RANGE() }
         else { f.validate_call(t, op) };
     let code = if status == 0 { f.dispatch(t, r, op, unit == 2) } else { status };
