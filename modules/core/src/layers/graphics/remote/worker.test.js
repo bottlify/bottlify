@@ -1922,8 +1922,10 @@ for (const killed of [false, true])
                 await settle();
             }
             const ready = served.ready()?.ready ?? -1;
-            sender.close();
+            // The page is hidden as it is closed, and the run has no end.
+            endless && linking.handlers.graphics.keep();
             endless && await /** @type {any} */ (keeper).killed();
+            sender.close();
             await served.leave();
             await linking.close();
             assert.deepEqual(gpu.errors, []);

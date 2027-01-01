@@ -27,6 +27,8 @@
  *                                    (`shown.js`), a place of the run's memory: the next
  *                                    goes once the one sent last was, read at each present
  *                                    and waited on while a frame is in flight
+ *   keep()                           the page is hidden, and may be closing: what the next run is
+ *                                    to have is written now
  *   leaving(at)                      where the page says that it goes for good: the devices
  *                                    are destroyed then
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
@@ -1547,6 +1549,9 @@ export function serveGraphics(scope, deps){
         },
         ...controls(own),
         ...screenOn.answers,
+        keep(){
+            ready?.keep();
+        },
         /**
          * Where the page says that it goes for good. Its GPU objects are destroyed then, which
          * some browsers keep past the page otherwise; the rest of the run ends with its threads.
