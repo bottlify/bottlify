@@ -1018,7 +1018,9 @@ pub(super) fn pixel_rect(s: &mut State, width: i32, height: i32) -> bool {
 }
 
 #[no_mangle]
-pub extern "C" fn bitmap_move(s: &mut State, w: i32, h: i32, dx: f64, dy: f64) -> bool {
+pub unsafe extern "C" fn bitmap_move(s: &mut State, w: i32, h: i32, dx: f64, dy: f64) -> bool {
+    let [[a, b], [c, d]] = [dx, dy].map(listed::halves);
+    if listed::keep_words(s, Listed::Bitmap, &[w as u32, h as u32, a, b, c, d]) { return false; }
     if pixel_rect(s, w, h) {
         let x = matrix::double(&s[POSITION..], 0);
         let y = matrix::double(&s[POSITION..], 1);

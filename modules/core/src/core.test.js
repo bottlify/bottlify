@@ -82,7 +82,8 @@ test('a dispose that throws leaves the others disposed and rejects with every ca
     const first = core.dispose();
     assert.equal(core.dispose(), first);
     await assert.rejects(first, error=>error instanceof AggregateError
-        && error.errors.length === 2 && error.errors[0] === ec && error.errors[1] === eb);
+        && error.errors.length === 2 && error.errors[0] === ec && error.errors[1] === eb
+        && error.message === '2 modules failed to dispose: c (dispose c); b (dispose b)');
     assert.deepEqual(log, ['dispose c', 'dispose b', 'dispose a']);
 });
 

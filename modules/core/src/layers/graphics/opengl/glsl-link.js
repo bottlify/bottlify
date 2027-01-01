@@ -246,8 +246,8 @@ export const FEEDBACK_LIMITS = Object.freeze({
  *     each a word's offset and its value; every other word is zero
  * @property {Varying[]} varyings  what the stages pass, by name
  * @property {{ leaf: UniformLeaf, element: number, dim: string, shadow: boolean,
- *     type: import('./glsl-types.js').SamplerType, binding?: number | null }[]} samplers  in the order they are
- *     bound; `binding`: the unit its layout gives it
+ *     type: import('./glsl-types.js').SamplerType, binding?: number | null }[]} samplers
+ *     in the order they are bound; `binding`: the unit its layout gives it
  * @property {boolean} writesData  the fragment stage writes gl_FragData
  * @property {number} fragmentOutputs  how many colour outputs it writes at most
  * @property {FragmentOutput[]} outputs  the fragment shader's own outputs
@@ -884,7 +884,7 @@ export function linkProgram(given){
     }
     for (const { leaf, element, binding } of samplers)
     {
-        binding === null || defaults.ints.push(leaf.offset + element, binding);
+        typeof binding === 'number' && defaults.ints.push(leaf.offset + element, binding);
     }
     checkImageStages(linkedStages, images, error);
     // WebGPU's storage buffers a stage: the blocks and the counter buffers together.

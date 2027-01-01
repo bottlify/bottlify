@@ -584,7 +584,8 @@ pub unsafe extern "C" fn glsl_write(
     s: &mut State, named: bool, id: u32, location: i32, count: i32, kind: u8, cols: u8, rows: u8,
     transposed: bool, at: *const u32, len: usize,
 ) {
-    if !named { lists::not_kept(s, "glUniform"); }
+    let shape = [location as u32, count as u32, kind as u32, cols as u32, rows as u32, transposed as u32];
+    if !named && listed::keep(s, Listed::Uniform, &shape, at.cast(), 4 * len) { return; }
     let kind = match kind {
         0 => Kind::Float,
         1 => Kind::Int,

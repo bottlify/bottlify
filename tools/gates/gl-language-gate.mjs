@@ -361,9 +361,8 @@ function computeCases(){
     const head = '#version 430 compatibility\nlayout(local_size_x = 4, local_size_y = 4) in;\n';
     const at = 'vec2 place = vec2(gl_GlobalInvocationID.xy);';
     const same = [...writtenCases(), ...imageCases()].filter(one=>!one.image?.hidden)
-        .map(({ fragment = '', ...one })=>({ ...one, vertex: undefined,
-            name: `computed, ${one.name}`,
-            compute: head + fragment.replace(/#version.*\n/, '').replaceAll('gl_FragCoord', 'place')
+        .map(one=>({ ...one, vertex: null, fragment: null, name: `computed, ${one.name}`,
+            compute: head + `${one.fragment}`.replace(/#version.*\n/, '').replaceAll('gl_FragCoord', 'place')
                 .replace('gl_FragColor = vec4(0.5);', '').replace('main() {', `main() { ${at}`) }));
     const given = Uint8Array.from({ length: 1024 }, (_, k)=>k * 7 % 251);
     const own = (/** @type {number} */ k)=>k * 7 % 120;
@@ -395,7 +394,8 @@ function computeCases(){
     ]).map(([name, declared, body, write])=>{
         const bytes = given.slice();
         write(new Uint32Array(bytes.buffer));
-        return { name: `computed: ${name}`, seed: 5, written: true, image: { internal: 0x8058 },
+        return { name: `computed: ${name}`, seed: 5, vertex: null, fragment: null, written: true,
+            image: { internal: 0x8058 },
             expected: [...bytes],
             compute: `${head}${kept}\n${declared}\nvoid main() { ${k} ${body} }` };
     }));
@@ -409,7 +409,9 @@ function computeCases(){
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
  *     made?: boolean, tall?: number },
- *     compute?: string, written?: boolean, expected?: number[], image?: import('./gl-language-draw.mjs').ImageCase, depths?: { sampler: number, target: number, layers: number } }} Case */
+ *     compute?: string, written?: boolean, expected?: number[], listed?: boolean,
+ *     image?: import('./gl-language-draw.mjs').ImageCase,
+ *     depths?: { sampler: number, target: number, layers: number } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -535,6 +537,35 @@ function corpusCases(){
     });
 }
 
+/**
+ * What a display list keeps of a program's draws and the calls between them: Rust draws by a list
+ * called when the arrays hold something else, the JavaScript at once. @returns {Case[]}
+ */
+function listCases(){
+    const own = (/** @type {string} */ what, /** @type {string} */ value, more = {})=>({
+        name: `a list of ${what}${Object.keys(more).map(one=>`, ${one}`).join('')}`, seed: 5,
+        arrays: { what, ...more },
+        vertex: `#version 330 compatibility
+            layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
+            layout(location = 6) in ivec2 whole; uniform uvec2 counted; flat out vec4 seen;
+            void main() { gl_Position = vec4(place * (1.0 - float(gl_InstanceID) * 0.15)
+                + vec2(whole) * 0.1, 0.0, 1.0); seen = ${value}; }`,
+        fragment: `#version 330 compatibility
+            flat in vec4 seen; void main() { gl_FragColor = seen; }` });
+    const numbers = 'vec4(float(gl_VertexID & 7) / 7.0, float(gl_InstanceID) / 4.0,'
+        + ' float(counted.x) / 4.0, 1.0)';
+    return [own('range', 'tinted'), own('range', numbers), own('instances', numbers),
+        own('instances', 'tinted', { divided: 1 }), own('instances', 'tinted', { divided: 2 }),
+        own('based instances', 'tinted', { divided: 1 }), own('indices', 'tinted'),
+        own('indices', numbers, { restarts: true }), own('moved indices', numbers),
+        own('instances of indices', 'tinted', { divided: 1, restarts: true }),
+        own('instances of indices', numbers, { restarts: true }),
+        { name: 'a list of corners given between', seed: 5, listed: true,
+            vertex: `attribute vec4 corner; varying vec4 seen;
+                void main() { gl_Position = gl_Vertex; seen = corner; }`,
+            fragment: 'varying vec4 seen; void main() { gl_FragColor = seen; }' }];
+}
+
 /* c8 ignore start -- the page's. */
 function pageRunner(){
     /** @type {any} */ (globalThis).languageRun = async(/** @type {any[]} */ cases)=>{
@@ -587,6 +618,7 @@ async function main(){
             ...storeCases(), ...depthCases(), ...rowCases(), ...imageCases(),
             // Last: a case may read what the window holds, and the JavaScript draws none of these.
             ...writtenCases(), ...computeCases()],
+        lists: listCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');

@@ -338,13 +338,14 @@ for the access keeps testing one window for several (`closedReached`).
   the bytes they were formed from, and a later write drops only those whose bytes it actually
   changed: a mixer that rewrites its voice patches with the bytes already there keeps its code,
   and the code it drops is queued for translation at once. A page keeps one range of the 32-byte
-  granules its code covers, so data between two pieces of code is inside that range. A write there
-  that touches no region's bytes is judged against a copy of the page. If it changed the value (a
-  variable written every turn of a loop), the page loses its translations: kept as code, it would
-  send every such write to the interpreter. If it wrote the bytes already there, the page stays.
-  A page that loses its translations 8 times within 100 ms is marked volatile (`VOLATILE`) and
-  interpreted for 2 s, twice as long each time it is marked again, then translated again. With
-  several executors a page loses all its translations on every such write.
+  granules its code covers, so data between two pieces of code is inside that range, and a write
+  there leaves the region too, half a microsecond. It drops none: a program that keeps a variable
+  beside its code is given no new code for it, however seldom or often it writes. Only where 4096
+  such writes come in fewer than 128 instructions each does interpreting the page cost less, and
+  it is marked volatile (`VOLATILE`), as is a page whose code is changed 8 times within 100 ms: it
+  is interpreted for 2 s, twice as long each time it is marked again soon after, then translated
+  again. Another executor is told of the page alone, at its next slice, and compares every region
+  it has there with the bytes.
 - **Whose clock.** A page's rewrites are timed by the runtime's `now`, a slice's length and the
   time-stamp counter by the host's clock: the machine's in the product. On `clock: 'virtual'`
   ([`settings.md`](../cork/settings.md)) they are the instructions the guest retired, and the

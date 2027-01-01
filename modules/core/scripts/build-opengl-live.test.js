@@ -14690,10 +14690,10 @@ test('a list keeps the images of a 1D array and a volume with their texels, and 
         {
             lost.length = 0;
             call('glNewList', 9, GL.COMPILE);
-            call('glDrawBuffers', 1, from);
+            call('glCompressedTexImage3D', GL.TEXTURE_3D, 0, 0x83f0, 4, 4, 1, 0, 8, from);
             call('glEndList');
             await call('glFinish');
-            assert.match(lost.join(), /glDrawBuffers in a display list is done at once/);
+            assert.match(lost.join(), /glCompressedTexImage3D in a display list is done at once/);
         }
     }
     assert.deepEqual(answers[1], answers[0], 'direct');
@@ -15270,6 +15270,82 @@ test('display list definitions, ranges, errors and queries match JS on both path
     assert.equal(played.glGetIntegerv(GL.LIST_BASE)[0], 33);
     assert.equal(played.listOpen, false);
 });
+
+test('a display list keeps the calls that are no records, each done as it is called', async t=>{
+    const contexts = await libraries(t);
+    const from = 512;
+    const out = 4096;
+    const call = compareGuests(contexts, out);
+    const write = (/** @type {number[]} */ words)=>contexts.forEach(({ bytes })=>
+        new Uint32Array(bytes.buffer, bytes.byteOffset + from, words.length).set(words));
+    const float = key=>()=>call('glGetFloatv', key, out);
+    const map = ()=>call('glGetPixelMapfv', 0xc76, out);
+    const pattern = ()=>call('glGetPolygonStipple', out);
+    /** @type {[string, any[], number[], () => number][]} */
+    const kept = [
+        ['glVertexAttrib4f', [3, ...floats(0.25, 0.5, 0.75, 1)], [],
+            ()=>call('glGetVertexAttribfv', 3, 0x8626, out)],
+        ['glVertexAttribI4ui', [9, 7, 8, 9, 10], [],
+            ()=>call('glGetVertexAttribIuiv', 9, 0x8626, out)],
+        ['glColorP4ui', [GL.UNSIGNED_INT_2_10_10_10_REV, 512], [], float(GL.CURRENT_COLOR)],
+        ['glPixelZoom', floats(2, 3), [], float(GL.ZOOM_X)],
+        ['glPixelTransferf', [0xd14, ...floats(0.5)], [], float(0xd14)],
+        ['glPixelMapfv', [0xc76, 2, from], floats(0.25, 0.75), map],
+        ['glPolygonStipple', [from], Array(32).fill(0x0f3355aa), pattern],
+        ['glDrawBuffers', [1, from], [GL.NONE], ()=>call('glGetIntegerv', GL.DRAW_BUFFER, out)],
+        ['glPrimitiveRestartIndex', [77], [],
+            ()=>call('glGetIntegerv', GL.PRIMITIVE_RESTART_INDEX, out)],
+    ];
+    for (const [name, args, words, asked] of kept)
+    {
+        const before = asked();
+        write(words);
+        call('glNewList', 3, GL.COMPILE);
+        call(name, ...args);
+        call('glEndList');
+        // What it was given lies there no more.
+        write(words.map(()=>9));
+        assert.notEqual(before, 0xcccccccc, `${name} is asked about`);
+        assert.equal(asked(), before, `${name} is not done as it is kept`);
+        call('glCallList', 3);
+        assert.notEqual(asked(), before, `${name} is done by the list`);
+    }
+});
+
+test('a list made as it is done keeps each call once, and a draw by a buffer of draws not at all',
+    async t=>{
+        for (const { call, bytes, fake, worker } of (await libraries(t)).slice(1))
+        {
+            const words = new Uint32Array(bytes.buffer, bytes.byteOffset, 1024);
+            const drawn = async()=>{
+                worker ? await call('glFinish') : call('glFlush');
+                const now = fake.count('draw') + fake.count('drawIndexed');
+                const made = now - seen;
+                seen = now;
+                return made;
+            };
+            let seen = 0;
+            words.set(floats(-1, -1, 1, -1, 0, 1), 128);
+            words.set([3, 2, 0, 0], 160);
+            call('glVertexPointer', 2, GL.FLOAT, 0, 512);
+            call('glEnableClientState', GL.VERTEX_ARRAY);
+            call('glNewList', 1, GL.COMPILE_AND_EXECUTE);
+            call('glDrawArraysInstanced', GL.TRIANGLES, 0, 3, 2);
+            call('glEndList');
+            assert.equal(await drawn(), 1, 'at once');
+            words.fill(0, 128, 134);
+            call('glCallList', 1);
+            assert.equal(await drawn(), 1, 'by the list');
+            call('glNewList', 2, GL.COMPILE);
+            call('glDrawArraysIndirect', GL.TRIANGLES, 640);
+            call('glEndList');
+            assert.equal(await drawn(), 1, 'whose words a buffer may hold');
+            call('glCallList', 2);
+            assert.equal(await drawn(), 0);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(fake.errors, []);
+        }
+    });
 
 test('display lists copy operands, resolve nested names at replay and limit recursion', async t=>{
     let played;
