@@ -47,6 +47,8 @@ export const PARTS = Object.freeze({
     'mix-gate': { source: 'layers/audio/output/mix-rust/lib.rs',
         target: 'layers/audio/output/mix-gate.bytes.fixture.js', name: 'MIX_GATE',
         own: ['--cfg', 'gate'], asks: 'between' },
+    files: { source: 'layers/filesystem/files-rust/lib.rs',
+        target: 'layers/filesystem/files-rust/files.bytes.js', name: 'FILES' },
     sched: { source: 'layers/kernel/internal/sched-rust/lib.rs',
         target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED' },
     raster: { source: 'layers/graphics/gdi/raster-rust/lib.rs',
