@@ -8,7 +8,7 @@
  * The gate of the run queue: whole schedulers over the queue that is kept and over the one that
  * walks every thread (`run-queue.before.fixture.js`), run on the same seeded programs, choose
  * the same threads, on the same executors, and report the same. So do they over the queue in Rust
- * with its choice (`sched-rust/lib.rs`), in a memory of either width. And a turn's cost: what it
+ * with its choice and its slices (`sched-rust/lib.rs`), in a memory of either width. And a turn's cost: what it
  * reads does not grow with the threads a program has made.
  */
 
@@ -23,7 +23,7 @@ import { createWalkedQueue } from './run-queue.before.fixture.js';
 import { runProgram } from './run-programs.fixture.js';
 import { SCHED_32, SCHED_64, SOURCE_SHA256 } from './sched-kernel.bytes.js';
 import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
-import { rustChoice, rustQueueOver } from './sched-queue.fixture.js';
+import { rustChoice, rustQueueOver, rustSlices } from './sched-queue.fixture.js';
 import { processBytes } from '../../../system/byte-range.js';
 import { testRun } from '../../../system/byte-run.fixture.js';
 import { createSwitcher } from './switch.js';
@@ -41,7 +41,7 @@ after(()=>{
     far.close();
 });
 const inRust = (/** @type {any} */ run)=>(
-    { run, runQueue: rustQueueOver(run), turnChoice: rustChoice });
+    { run, runQueue: rustQueueOver(run), turnChoice: rustChoice, sliceAccount: rustSlices });
 /** The queues held to the one that walks. */
 const KEPT = { kept: { run: testRun, runQueue: createRunQueue }, 'in Rust': inRust(testRun),
     'in Rust, by 64-bit addresses,': inRust(farRun) };

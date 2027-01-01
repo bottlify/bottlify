@@ -16,19 +16,22 @@ export const PLACE = Object.freeze({ STATE: 4, FLAGS: 5, LEVEL: 7, MASK: 8, ROW:
     WORDS: 18 });
 /** The queue's head: where its lists begin, its counts, its processors, and its words. */
 export const HEAD = Object.freeze({ TAKING: 2, HELD: 4, PASSED: 6, READY: 8, STANDING: 9,
-    NAMED: 80, PINNED: 112, RAISED: 144, WORDS: 166 });
-/** What the choice counts, and its numbers of 64 bits, by word of the head. */
+    NAMED: 80, PINNED: 112, RAISED: 144, WORDS: 180 });
+/** What the choice counts, and the numbers of 64 bits, by word of the head: those of `SLICE` are
+ * `of` of `slice-account.js`. */
 export const CHOICE = Object.freeze({ BOOSTS: 145, USED: 146, WAITED: 147, REPLACED: 148,
     CONTINUED: 149, OUTRANKED: 150, STARVED: 151, LATE: 152, STARVATION: 154, QUANTUM_MS: 156,
-    LEAD_MS: 158, BOOST_MS: 160, BOOST_LEFT: 162, RAISED_MS: 164 });
+    LEAD_MS: 158, BOOST_MS: 160, BOOST_LEFT: 162, RAISED_MS: 164,
+    QUANTUM: 166, SOLO_QUANTUM: 168, TURN_MS: 170, SLICE: 172 });
 /** A row's numbers that it reads. */
-export const ROW = Object.freeze({ READY_SINCE: 1, USED: 2, HAD: 14 });
+export const ROW = Object.freeze({ LAST_RAN: 0, READY_SINCE: 1, USED: 2, SINCE_WAIT: 3,
+    BETWEEN_WAITS: 4, RATE: 5, CPU: 6, CROSSED: 7, RETIRED: 8, ELSEWHERE: 9, HAD: 14 });
 /** Where a place has its next in each list. */
 export const NEXT = Object.freeze({ TAKING: 11, HELD: 13, PASSED: 15 });
 /** A place's flags. */
 export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32, RESUMED: 64,
     REJOINED: 128, CONTINUES: 256, AWAY: 512, GAVE_TURN: 1024, TAKES_TURN: 2048,
-    BOOSTED: 4096, OFFERED: 8192 });
+    BOOSTED: 4096, OFFERED: 8192, ON_SLICE: 16384 });
 
 /** @typedef {(head: number, place: number) => void} OfPlace */
 /** @typedef {(head: number, place: number, ms: number) => number} OfPlaceAndTime */
@@ -42,7 +45,14 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     continues_late: (head: number) => number }} OfQueue
  */
 /**
- * @typedef {OfQueue & { join: OfPlace, to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
+ * @typedef {{ asked: (head: number, place: number, solo: number, others: number) => number,
+ *     rated: (head: number, place: number, did: number, asked: number) => void,
+ *     called_in: (place: number, instructions: number, calls: number) => void,
+ *     ended: (head: number, place: number, instructions: number, away: number, runs: number)
+ *         => void }} OfSlice
+ */
+/**
+ * @typedef {OfQueue & OfSlice & { join: OfPlace, to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
  *     pick: (head: number, at: number) => number, ran: OfPlaceAndTime,
  *     outranked: OfPlaceAndTime }} SchedKernel

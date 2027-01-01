@@ -5,8 +5,8 @@
  */
 
 /**
- * The run queue and the choice of `sched-rust` behind the interfaces of `run-queue.js` and
- * `turn-choice.js`, for the gate that holds them together: threads are objects here and places
+ * The parts of `sched-rust` behind the interfaces of `run-queue.js`, `turn-choice.js` and
+ * `slice-account.js`, for the gate that holds them together: threads are objects here and places
  * there, and the lists are read out as lists of threads after every change. Nothing of the
  * product's takes it so.
  */
@@ -14,6 +14,7 @@
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { CHOICE, FLAG, HEAD, NEXT, PLACE, ROW, schedKernelOf } from './sched-kernel.js';
 import assert from 'node:assert/strict';
+import { CLEAR, SOLO_CLEAR_MS } from './slice-account.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 import { KeptList } from '../../../system/kept-list.js';
 
@@ -72,10 +73,15 @@ export const rustQueueOver = run=>(rowOf, had)=>{
         ? /** @type {Uint32Array} */ (lastOf.get(thread))[at] : words()[thread.stood + at]);
     /** Those that ended since the last choice. @type {any[]} */
     const ended = [];
-    /** A place is read till the choice after its thread's end. */
+    /** A place is read till the choice after its thread's end, and written till its slice's. */
     const release = ()=>{
         for (const thread of ended.splice(0))
         {
+            if (said(thread, PLACE.FLAGS) & FLAG.ON_SLICE)
+            {
+                ended.push(thread);
+                continue;
+            }
             lastOf.set(thread, words().slice(thread.stood, thread.stood + PLACE.WORDS));
             run.give(/** @type {number} */ (given.get(thread.stood)));
             given.delete(thread.stood);
@@ -107,18 +113,11 @@ export const rustQueueOver = run=>(rowOf, had)=>{
             for (const [field, flag] of Object.entries(TOLD))
             {
                 const was = thread[field];
-                // Kept past its end: a slice's account writes of a thread that ended in it, and
-                // one on another executor after the place is given back here.
                 Object.defineProperty(thread, field, {
                     get: ()=>(said(thread, PLACE.FLAGS) & flag) !== 0,
                     set(to){
-                        if (thread.stood !== 0)
-                        {
-                            kernel.flag(head, place, flag, to ? 1 : 0);
-                            return;
-                        }
-                        const last = /** @type {Uint32Array} */ (lastOf.get(thread));
-                        last[PLACE.FLAGS] = last[PLACE.FLAGS] & ~flag | (to ? flag : 0);
+                        assert.notEqual(thread.stood, 0, 'its place is given back');
+                        kernel.flag(head, place, flag, to ? 1 : 0);
                     } });
                 thread[field] = was;
             }
@@ -184,7 +183,6 @@ export const rustQueueOver = run=>(rowOf, had)=>{
         naming: (/** @type {number} */ index)=>words()[head + HEAD.NAMED + index],
         pinnedTo: (/** @type {number} */ index)=>words()[head + HEAD.PINNED + index],
         clear(){
-            release();
             threads.forEach((thread, place)=>{
                 thread.place = null;
                 thread.stood = 0;
@@ -192,6 +190,7 @@ export const rustQueueOver = run=>(rowOf, had)=>{
                 given.delete(place);
             });
             threads.clear();
+            ended.length = 0;
             byId.clear();
             words().fill(0, head, head + HEAD.WORDS);
             told();
@@ -238,5 +237,34 @@ export const rustChoice = ({ queue, clock, columns, starvation, quantumMs, leadM
             starved: count('STARVED'), late: count('LATE') }),
         raises: ()=>({ ms: numbers()[(head + CHOICE.RAISED_MS) / 2], used: count('USED'),
             waited: count('WAITED'), replaced: count('REPLACED') }),
+    };
+};
+
+/** The slices of such a queue.
+ * @type {typeof import('./slice-account.js').createSliceAccount} */
+export const rustSlices = ({ queue, columns, quantum, soloQuantum, turnMs })=>{
+    const { kernel, head, words, told } = /** @type {any} */ (queue).rust;
+    assert.deepEqual(columns, { used: ROW.USED, sinceWait: ROW.SINCE_WAIT,
+        betweenWaits: ROW.BETWEEN_WAITS, rate: ROW.RATE, cpu: ROW.CPU, crossed: ROW.CROSSED,
+        retired: ROW.RETIRED, elsewhere: ROW.ELSEWHERE, had: ROW.HAD, lastRan: ROW.LAST_RAN });
+    const settings = { QUANTUM: quantum, SOLO_QUANTUM: soloQuantum, TURN_MS: turnMs };
+    const numbers = new Float64Array(words().buffer);
+    for (const [name, value] of Object.entries(settings))
+    {
+        numbers[(head + CHOICE[/** @type {keyof typeof settings} */ (name)]) / 2] = value;
+    }
+    const of = numbers.subarray((head + CHOICE.SLICE) / 2, (head + CHOICE.SLICE) / 2 + 4);
+    return {
+        of,
+        isClear: ()=>of[CLEAR] > SOLO_CLEAR_MS,
+        asked: (thread, solo, others)=>
+            kernel.asked(head, thread.stood, Number(solo), Number(others)),
+        rated: (thread, did, asked)=>kernel.rated(head, thread.stood, did, asked),
+        calledIn: (thread, instructions, calls)=>
+            kernel.called_in(thread.stood, instructions, calls),
+        ended(thread, instructions, away, runs){
+            kernel.ended(head, thread.stood, instructions, Number(away), Number(runs));
+            told();
+        },
     };
 };
