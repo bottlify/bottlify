@@ -17,7 +17,7 @@
 
 import { bufferReaching } from '@bottlify/cellar';
 import { neededBy, reportingWrites, writeInput } from './store-writes.js';
-import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
+import { joinedReader, joinedSpace } from '../../cache/module.js';
 import { asFramed, hotIn, namesUnder } from './translation-store.js';
 
 /**
@@ -68,8 +68,9 @@ export function answerStoreAsks({ store, space, failed }){
     /**
      * The rooms an executor was given and has not finished, until it does or is gone.
      * @param {import('../engine.js').TranslationStore['roomFor']} reserve
+     * @param {(key: string, length: number) => void} refused
      */
-    const reservations = reserve=>{
+    const reservations = (reserve, refused)=>{
         /** @type {Map<string, import('../../cache/module.js').CacheRoom>} */
         const rooms = new Map();
         return {
@@ -82,7 +83,7 @@ export function answerStoreAsks({ store, space, failed }){
                 }
                 if (room === null)
                 {
-                    noRoom(key, length);
+                    refused(key, length);
                     return -1;
                 }
                 rooms.set(key, room);
@@ -103,7 +104,9 @@ export function answerStoreAsks({ store, space, failed }){
             },
         };
     };
-    const modules = reservations(store?.roomFor?.bind(store));
+    const modules = reservations(store?.roomFor?.bind(store), noRoom);
+    // One with no room is a miss: the executor makes the region again.
+    const scratches = reservations((key, length)=>space?.room?.(key, length) ?? null, ()=>{});
     /**
      * A record as the store hands it: a copy, the caller's own.
      *
@@ -136,26 +139,19 @@ export function answerStoreAsks({ store, space, failed }){
         /** The rooms the executor did not finish, let go of: called once it is gone. */
         end(){
             modules.end();
+            scratches.end();
         },
         handlers: {
             failed,
             room: modules.room,
             recorded: modules.recorded,
-            /** Only the process can reserve a body in the executor's cache.
-             * @param {string} key @param {string} room */
-            async inflate(key, room){
-                try
-                {
-                    return await store?.layRecord?.(key, (size, write)=>
-                        space?.fill(room, size, write) ?? false) ?? false;
-                }
-                catch (e){
-                    said(`could not inflate ${key}`)(e);
-                    return false;
-                }
-            },
+            /**
+             * Room for a record the executor inflates itself: only the process can reserve it. By
+             * this thread, a game's own, 1.8 s of four went into another executor's records.
+             */
+            scratch: scratches.room,
             /** @param {string} room */
-            release: room=>space?.drop(room),
+            scratched: room=>scratches.recorded(room, false),
             /** @param {string} key */
             async warm(key){
                 try
@@ -373,7 +369,6 @@ export function storeClient({ call, tell }, frames){
             /** Whether the store has answered: a seed on its way in was in by then, and a name
              * the run's cache does not know after it is no record. */
             let seeded = false;
-            const scratch = cacheSpace(reader, STORE_SPACE);
             const { memory } = joined.shared;
             /** @param {string} key @param {import('../engine.js').Framed} frame */
             const writeOne = async(key, frame)=>{
@@ -407,63 +402,105 @@ export function storeClient({ call, tell }, frames){
             // while another executor is still compiling from its room.
             const prefix = `inflate/${crypto.randomUUID()}/`;
             let sequence = 0;
-            /** @template T @param {string} key
-             * @param {(bytes: Uint8Array, lent: boolean) => T} take */
-            const inflated = async(key, take)=>{
-                const room = prefix + sequence++;
+            /**
+             * The record under `name`, `length` bytes, inflated into the run's memory at `at`.
+             * @template T @param {string} name @param {string} key @param {number} length
+             * @param {number} at @param {(bytes: Uint8Array, lent: boolean) => T} take
+             * @returns {T | null | Promise<T | null>}
+             */
+            const inflate = (name, key, length, at, take)=>{
+                const into = new Uint8Array(bufferReaching(memory, at + length), at, length);
+                let whole = false;
                 try
                 {
-                    if (!await call('inflate', [key, room]))
-                    {
-                        return null;
-                    }
+                    reader.with(name, body=>{
+                        // Put anew meanwhile, it is asked for as it is now.
+                        whole = frames.compressedLength(body) === length;
+                        if (whole)
+                        {
+                            frames.inflateInto(body, into);
+                        }
+                        return true;
+                    });
                 }
-                catch {
-                    // A link closed meanwhile is a miss.
+                catch (e){
+                    tell('failed', [`could not inflate ${key}: ${
+                        /** @type {any} */ (e)?.message ?? e}`]);
                     return null;
                 }
+                if (!whole)
+                {
+                    return current(key, take);
+                }
+                counts.reads++;
+                counts.inflatedBytes += length;
+                return take(into, true);
+            };
+            /** What `inflate` answers, its room given back once the taker is through.
+             * @template T @param {string} room @param {string} name @param {string} key
+             * @param {number} length @param {number} at
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take */
+            const inflatedIn = async(room, name, key, length, at, take)=>{
                 try
                 {
-                    return await scratch.with(room, bytes=>{
-                        counts.reads++;
-                        counts.inflatedBytes += bytes.length;
-                        return take(bytes, true);
-                    }) ?? null;
+                    return await inflate(name, key, length, at, take);
                 }
                 finally
                 {
-                    tell('release', [room]);
+                    tell('scratched', [room]);
                 }
             };
-            /** What a read in hand takes the record with, whether there is one, and whether it
-             * is compressed: one function takes them all, so a read that finds none makes
-             * nothing. A read made within another puts them back as they were. */
+            /**
+             * A compressed record of `length`, inflated here into room of the run's cache.
+             * @template T @param {string} name @param {string} key @param {number} length
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take
+             * @returns {Promise<T | null>}
+             */
+            const inflated = async(name, key, length, take)=>{
+                const room = prefix + sequence++;
+                let at = -1;
+                try
+                {
+                    at = await call('scratch', [room, length]);
+                }
+                catch {
+                    // A link closed meanwhile is a miss, as one with no room.
+                }
+                return at < 0 ? null : inflatedIn(room, name, key, length, at, take);
+            };
+            /** What a read in hand takes the record with, whether there is one, and its length
+             * where it is compressed, else -1: one function takes them all, so a read that finds
+             * none makes nothing. A read made within another puts them back as they were. */
             let taking = /** @type {(bytes: Uint8Array, lent: boolean) => any} */ (()=>null);
             let found = false;
-            let compressed = false;
+            let compressed = -1;
             /** @param {Uint8Array} body */
             const taken = body=>{
                 found = true;
-                compressed = body[0] !== 0;
-                if (compressed)
+                compressed = frames.compressedLength(body);
+                if (compressed >= 0)
                 {
                     return null;
                 }
                 counts.reads++;
-                counts.borrowedBytes += body.length - 1;
-                const answer = taking(body.subarray(1), true);
+                // Compressed with no length said: into an array of its own.
+                const plain = body[0] === 0;
+                const bytes = plain ? body.subarray(1) : frames.unframe(body);
+                counts.borrowedBytes += plain ? body.length - 1 : 0;
+                const answer = bytes === null ? null : taking(bytes, plain);
                 found = true;
-                compressed = false;
+                compressed = -1;
                 return answer;
             };
             /** The record under `name` as the cache holds it, `ABSENT` where it does not.
              * @template T @param {string} name @param {string} key
-             * @param {(bytes: Uint8Array, lent: boolean) => T} take */
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take
+             * @returns {T | null | Promise<T | null> | typeof ABSENT} */
             const read = (name, key, take)=>{
                 const outer = taking;
                 taking = take;
                 found = false;
-                compressed = false;
+                compressed = -1;
                 let result;
                 try
                 {
@@ -473,7 +510,8 @@ export function storeClient({ call, tell }, frames){
                 {
                     taking = outer;
                 }
-                return compressed ? inflated(key, take) : found ? result ?? null : ABSENT;
+                return compressed >= 0 ? inflated(name, key, compressed, take)
+                    : found ? result ?? null : ABSENT;
             };
             /** @template T @param {string} name @param {string} key
              * @param {(bytes: Uint8Array, lent: boolean) => T} take
