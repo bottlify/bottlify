@@ -43,10 +43,10 @@ const GIVEN = Object.freeze(['GetCursorPos', 'ShowCursor', 'GetForegroundWindow'
 
 /**
  * `userWords`: every word, none, or the names of the calls answered by one; `GIVEN` unless said.
- * `whenCursorMoves` tells where the cursor is, now and at every move. `wordsOver`: a word
- * the run's thread can write, or null.
+ * `whenCursorMoves` tells where the cursor is, now and at every move; `wordsOver` gives a word.
  * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
- *     userWords?: boolean | string[], timeStampMhz?: number, allocate?: Bytes, allocateCode?: Bytes,
+ *     userWords?: boolean | string[], timeStampMhz?: number, allocate?: Bytes,
+ *     allocateCode?: Bytes,
  *     compareExchangeU32?: (address: number, expected: number, value: number) => number,
  *     whenCursorMoves?: (listener: (x: number, y: number) => void) => void,
  *     wordsOver?: (address: number, bytes: number) => Int32Array | null }} UserWordsHost
