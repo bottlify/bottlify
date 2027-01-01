@@ -13,7 +13,7 @@ use super::*;
 pub(super) fn needs_stage(s: &State, at: usize) -> bool {
     let size = s[at + 3];
     let native = match s[at + 4] {
-        0x1406 => (2..=4).contains(&size),
+        0x1406 => (1..=4).contains(&size),
         0x1401 => size == 4 && s[at + 5] != 0,
         _ => false,
     };
@@ -548,6 +548,9 @@ unsafe fn convert(
         1 + (WINDOW - span) / stride
     };
     let resident = if s[at] != 0 {
+        if buffer::only_on_device(s, s[at] as usize) {
+            glsl::lose("an array of a type converted here, in a buffer a shader wrote: what it held before is drawn");
+        }
         let p = buffer::read_store(s, s[at] as usize, base, bytes);
         if p == 0 {
             return None;

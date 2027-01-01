@@ -8,7 +8,9 @@
  * A program of Direct3D 10 drawn by the core in Rust from its first call to its last, on whatever
  * device it is given: the image cleared to red, a triangle below the diagonal whose green comes
  * out of a texture, a constant and its vertices' colour, and behind it a red one the depth test
- * hides. Then the program reads the depth and the stencil back. The gate of both is
+ * hides. Both are drawn as they are, through a geometry shader that hands them on, or streamed out
+ * and then drawn as many as were. Then the program reads the depth and the stencil back. The gate
+ * of both is
  * `tools/gates/d3d10-core-gate.mjs`.
  */
 
@@ -16,20 +18,21 @@ import { utf8 } from '../../../system/text.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    assemble, cb, colouredVertexShader, dclConstantBuffer, dclInputPs, dclOutput, dclResource,
+    assemble, cb, colouredGeometryShader, colouredVertexShader, dclConstantBuffer, dclInputPs,
+    dclOutput, dclResource,
     dclSampler, dclTemps, mul, o, r, ret, s, sample, t, v,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { OBJECT, createDrawing } from './drawing.mjs';
 
 const [VERTEX, PIXEL, LAYOUT, NEAR, FAR, INDICES, TINT, TEXTURE, COLOUR, DEPTH, SAMPLER,
-    IMAGE, BACK, DEPTH_IMAGE, READ] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    IMAGE, BACK, DEPTH_IMAGE, READ, THROUGH, OUT] = Array.from({ length: 17 }, (_, at)=>at + 1);
 /** DXGI_FORMAT_R32G32B32A32_FLOAT, R8G8B8A8_UNORM, D24_UNORM_S8_UINT and R16_UINT;
  * D3D10_BIND_VERTEX_BUFFER and its like. */
 const FLOATS = 2, RGBA = 28, DEPTHS = 45, SHORTS = 57;
 /** Where the program keeps what it reads back. */
 const PLACE = 256;
-const BIND = { VERTEX: 1, INDEX: 2, CONSTANT: 4, TARGET: 32, DEPTH: 64 };
+const BIND = { VERTEX: 1, INDEX: 2, CONSTANT: 4, TARGET: 32, DEPTH: 64, STREAM_OUTPUT: 16 };
 
 const bits = (/** @type {number} */ value)=>new Uint32Array(Float32Array.of(value).buffer)[0];
 const bytesOf = (/** @type {ArrayBufferView} */ of)=>new Uint8Array(of.buffer);
@@ -55,10 +58,11 @@ const corners = (depth, colour)=>bytesOf(Float32Array.from([[-1, 1], [1, -1], [-
 /**
  * @param {WebAssembly.Module} module  `drawing.wasm` @param {any} device  a GPUDevice
  * @param {number} side  the image's, in pixels
+ * @param {'plain' | 'geometry' | 'streamed'} [way]
  * @returns {Promise<{ shown: any, depths: Uint32Array }>} the texture it drew and showed, and the
  *     words of its depth texture
  */
-export async function drawTriangle(module, device, side){
+export async function drawTriangle(module, device, side, way = 'plain'){
     /** @type {any} */
     let shown = null;
     const memory = new Uint8Array(PLACE + 4 * side * side);
@@ -104,9 +108,31 @@ export async function drawTriangle(module, device, side){
     buffer(FAR, BIND.VERTEX, corners(0.75, [1, 1, 1, 1]));
     buffer(INDICES, BIND.INDEX, bytesOf(Uint16Array.of(0, 1, 2, 0)));
     buffer(TINT, BIND.CONSTANT, bytesOf(Float32Array.of(0, 1, 1, 1)));
+    if (way !== 'plain')
+    {
+        drawing.make(OBJECT.SHADER, THROUGH, colouredGeometryShader());
+    }
+    if (way === 'streamed')
+    {
+        buffer(OUT, BIND.VERTEX | BIND.STREAM_OUTPUT, new Uint8Array(192));
+        // No stream drawn, no strides said; each output whole: its stream, index, first component,
+        // components and slot.
+        drawing.streamsOut(THROUGH, 0xffffffff, 0, 0, 0, 0, 2, utf8.encode('SV_POSITION'),
+            0, 0, 0, 4, 0, utf8.encode('COLOR'), 0, 0, 0, 4, 0);
+    }
     /** @param {number} vertices */
-    const draw = vertices=>[...record('IASetVertexBuffers', 0, 1, vertices, 32, 0),
-        ...record('DrawIndexed', 3, 0, 0)];
+    const draw = vertices=>{
+        drawing.play(Uint32Array.from([...record('IASetVertexBuffers', 0, 1, vertices, 32, 0),
+            ...record('GSSetShader', way === 'plain' ? 0 : THROUGH)]));
+        way === 'streamed' && drawing.streamTo([OUT], [0]);
+        drawing.play(Uint32Array.from(record('DrawIndexed', 3, 0, 0)));
+        if (way === 'streamed')
+        {
+            drawing.play(Uint32Array.from([...record('GSSetShader', 0),
+                ...record('IASetVertexBuffers', 0, 1, OUT, 32, 0)]));
+            drawing.drawAuto();
+        }
+    };
     drawing.play(Uint32Array.from([
         ...record('OMSetRenderTargets', 1, DEPTH, COLOUR),
         ...record('RSSetViewports', 1, 0, 0, side, side, bits(0), bits(1)),
@@ -117,11 +143,12 @@ export async function drawTriangle(module, device, side){
         ...record('IASetIndexBuffer', INDICES, SHORTS, 0),
         ...record('PSSetConstantBuffers', 0, 1, TINT),
         ...record('PSSetShaderResources', 0, 1, TEXTURE),
-        ...record('PSSetSamplers', 0, 1, SAMPLER), ...draw(NEAR),
+        ...record('PSSetSamplers', 0, 1, SAMPLER),
     ]));
+    draw(NEAR);
     // Behind what is drawn, and another colour: only the depth test keeps it from being seen.
     drawing.update(TINT, 0, bytesOf(Float32Array.of(1, 0, 0, 1)));
-    drawing.play(Uint32Array.from(draw(FAR)));
+    draw(FAR);
     await drawing.present(BACK);
     drawing.make(OBJECT.STAGED, READ, 3, side, side, 1, 1, 1, DEPTHS, PLACE, 0);
     drawing.copyAll(READ, DEPTH_IMAGE);

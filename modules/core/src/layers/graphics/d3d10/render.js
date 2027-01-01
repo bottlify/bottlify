@@ -523,6 +523,14 @@ const DEPTH_FLOAT_SHADER = [
     '}',
 ].join('\n');
 
+const nothing = ()=>{};
+/** One refused is heard of as its frame is made, which may be later than it is told.
+ * @param {Promise<any>} promise */
+const heard = promise=>{
+    promise.catch(nothing);
+    return promise;
+};
+
 /** The next backing's number: one count for all devices, as one may open another's texture. */
 let nextBacking = 1;
 
@@ -5479,7 +5487,7 @@ export function createRenderer(services){
         {
             if (settledPipelines.get(waits[index])?.status !== 'fulfilled')
             {
-                return Promise.all([pipeline, ...waits.slice(0, count)]).then(([one])=>one);
+                return heard(Promise.all([pipeline, ...waits.slice(0, count)]).then(([one])=>one));
             }
         }
         return pipeline;

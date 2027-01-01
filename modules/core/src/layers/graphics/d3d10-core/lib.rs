@@ -35,7 +35,6 @@ mod wire;
 
 use pipeline::Refused;
 use scratch::Scratch;
-use shader::Shader;
 use translate::Damaged;
 use wire::{Reply, Request};
 
@@ -113,17 +112,9 @@ requests! {
             }
             _ => {
                 let (stream, registers) = (request.word(), request.word());
-                let mut drawn = Shader::empty();
-                drawn.outputs = vs.shader.outputs.iter().copied()
-                    .filter(|one| one.stream == stream).collect();
-                drawn.output_registers = registers;
-                declare::read_made(&drawn.ir, registers);
+                let (drawn, load) = stages::drawn(&vs.shader, stream, registers);
                 vs.shader = drawn;
-                let mut text = wgsl::Text::default();
-                text.add("@group(2) @binding(0) var<storage, read> gsVertices: \
-                    array<vec4<u32>>;\n");
-                Some(link::Load { text, params: "@builtin(vertex_index) gsVertex: u32",
-                    load: wgsl::Text::default() })
+                Some(load)
             }
         };
         let linked = link::program(&vs.shader, &ps, &linking, load.as_ref());
@@ -138,7 +129,7 @@ requests! {
         let vs = request.shader()?.shader;
         let ps = request.shader()?.shader;
         let mut said = alloc::vec::Vec::new();
-        let made = pipeline::describe(&vs, &ps, &mut request.pipeline(), &mut said);
+        let made = pipeline::describe(&vs, &ps, None, &mut request.pipeline(), &mut said);
         reply.strings(&said);
         match &made {
             Ok(made) => {

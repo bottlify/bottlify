@@ -7047,6 +7047,39 @@ test('a blend takes the shader\'s second output on a device that has it, and is 
         }
     });
 
+test('a query has what transform feedback had room for, and what it was given', async t=>{
+    const { gl, lost } = await glslPair(t);
+    const program = gl.glCreateProgram();
+    const shader = gl.glCreateShader(GL.VERTEX_SHADER);
+    gl.glShaderSource(shader, ['void main(){gl_Position=vec4(1.0);}']);
+    gl.glCompileShader(shader);
+    gl.glAttachShader(program, shader);
+    gl.glTransformFeedbackVaryings(program, ['gl_Position'], GL.INTERLEAVED_ATTRIBS);
+    gl.glLinkProgram(program);
+    gl.glUseProgram(program);
+    const [into] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, into);
+    // Of two triangles and a half.
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 120, 0, GL.STATIC_DRAW);
+    gl.glBindBufferBase(GL.TRANSFORM_FEEDBACK_BUFFER, 0, into);
+    const asked = [0x8c87, 0x8c88];
+    const queries = [...gl.glGenQueries(2)];
+    asked.forEach((target, k)=>gl.glBeginQuery(target, queries[k]));
+    gl.glBeginTransformFeedback(GL.TRIANGLES);
+    gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+    gl.glDrawArrays(GL.TRIANGLE_STRIP, 0, 5);
+    gl.glPauseTransformFeedback();
+    gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+    gl.glResumeTransformFeedback();
+    gl.glEndTransformFeedback();
+    asked.forEach(target=>gl.glEndQuery(target));
+    gl.glFinish();
+    assert.equal(gl.glGetError(), 0);
+    assert.deepEqual(await Promise.all(queries.map(async one=>
+        Number(await gl.glGetQueryObject(one, 0x8866)))), [5, 2]);
+    assert.deepEqual(lost, []);
+});
+
 test('a shader reads a 1D texture with its smaller levels, and from another base', async t=>{
     const { gl, lost, fake } = await glslPair(t);
     fake.device.createSampler = descriptor=>({ descriptor });

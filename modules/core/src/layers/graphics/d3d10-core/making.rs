@@ -7,7 +7,7 @@
 //! The pipeline of a draw, found by what it is made of or made aside: `pipeline.rs` says what it
 //! is by Direct3D's numbers, and here they become the table's.
 use crate::bindings::{Bindings, Bound, Groups};
-use crate::declare::Kind as Asks;
+use crate::declare::{self, Kind as Asks};
 use crate::device::{Held, STREAMS};
 use crate::setting::Stream as BoundStream;
 use crate::dxbc;
@@ -18,6 +18,7 @@ use crate::objects::{translated, Blending, Object, Program, Target};
 use crate::pipeline::{self, describe, Asked, Blend, Depth, Made, Raster, Refused};
 use crate::said::{lacks, Said};
 use crate::shader::{dimension, returned, Options, Shader};
+use crate::stages;
 use crate::table::{self, *};
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -74,6 +75,15 @@ pub struct State<'a> {
     /// The one of several layers, or of several viewports, this drawing of the draw is to.
     pub layer: Option<Pass>,
     pub viewport: Option<Pass>,
+    /// What a geometry shader made is drawn, and not what the streams have.
+    pub drawn: Option<Drawn>,
+}
+/// A geometry shader's stream, and the registers of a vertex.
+#[derive(Clone, Copy)]
+pub struct Drawn {
+    pub program: u32,
+    pub stream: u32,
+    pub registers: u32,
 }
 
 /// A stream a pipeline fetches.
@@ -94,8 +104,8 @@ pub struct Pipeline {
 
 /// How far a pipeline is, by its number.
 enum Stand {
-    /// And whether what it is of is gone meanwhile.
-    Asked(bool),
+    /// What of, and whether what it is of is gone meanwhile.
+    Asked(Kind, bool),
     Refused,
 }
 
@@ -168,9 +178,13 @@ impl State<'_> {
 
     fn key(&self, key: &mut Vec<u32>) {
         key.clear();
-        for number in [self.vertex.program, self.pixel.program, self.layout, self.blending,
-            self.depth, self.raster]
-        {
+        // One drawn through a geometry shader is the same whatever made its vertices.
+        let (first, layout) = match self.drawn {
+            Some(drawn) => (drawn.program, 0),
+            None => (self.vertex.program, self.layout),
+        };
+        key.push(self.drawn.is_some() as u32);
+        for number in [first, self.pixel.program, layout, self.blending, self.depth, self.raster] {
             key.push(self.objects[number as usize].serial);
         }
         let of = |one: &Option<Pass>| one.as_ref().map_or(0, |one| one.index << 16 | one.count);
@@ -182,10 +196,10 @@ impl State<'_> {
         key.extend(self.colours.iter().map(|one| {
             one.as_ref().map_or(0, |one| one.format as u32 | one.mask << 16)
         }));
-        if let Object::Layout(layout) = self.object(self.layout) {
+        if let Object::Layout(layout) = self.object(layout) {
             key.extend(layout.slots.iter().map(|&slot| self.stride(slot)));
         }
-        for bound in [self.vertex, self.pixel] {
+        for bound in [self.vertex, self.pixel].into_iter().skip(self.drawn.is_some() as usize) {
             self.vary(bound, |what, slot, value| key.extend([(what as u32) << 16 | slot, value]));
             key.push(u32::MAX);
         }
@@ -205,6 +219,20 @@ impl State<'_> {
         });
         options
     }
+}
+
+fn leave(stands: &mut BTreeMap<Number, Stand>, kind: Kind, number: Number, frame: &mut Frame) {
+    // One still being made is let go of as it is there.
+    match stands.get_mut(&number) {
+        Some(Stand::Asked(_, gone)) => *gone = true,
+        _ => frame.leave(kind, number),
+    }
+}
+
+/// The third group of a draw of what a geometry shader made: its vertices.
+pub fn made_layout() -> Words {
+    Words::layout(&[LayoutEntry { binding: 0, visibility: declare::VERTEX,
+        kind: Binding::Buffer(BufferBinding::ReadOnly, 0, false) }])
 }
 
 fn strips(topology: Topology) -> bool {
@@ -247,19 +275,19 @@ impl Pipelines {
     pub fn ask(&mut self, kind: Kind, words: &Words, frame: &mut Frame) -> Number {
         let number = frame.numbers.take();
         compile_pipeline(kind, number, words);
-        self.stands.insert(number, Stand::Asked(false));
+        self.stands.insert(number, Stand::Asked(kind, false));
         number
     }
     /// Whether one is not there yet.
     pub fn asked(&self, number: Number) -> bool {
-        matches!(self.stands.get(&number), Some(Stand::Asked(_)))
+        matches!(self.stands.get(&number), Some(Stand::Asked(..)))
     }
     pub fn refused(&self, number: Number) -> bool {
         matches!(self.stands.get(&number), Some(Stand::Refused))
     }
     pub fn compiled(&mut self, number: Number, made: bool, frame: &mut Frame) {
         match self.stands.remove(&number) {
-            Some(Stand::Asked(true)) => frame.leave(Kind::Pipeline, number),
+            Some(Stand::Asked(kind, true)) => frame.leave(kind, number),
             _ if !made => {
                 self.stands.insert(number, Stand::Refused);
             }
@@ -270,31 +298,45 @@ impl Pipelines {
     pub fn forget(&mut self, serial: u32, frame: &mut Frame) {
         let stands = &mut self.stands;
         self.made.retain(|key, made| {
-            if !key[..6].contains(&serial) {
+            if !key[1..7].contains(&serial) {
                 return true;
             }
             if let Ok(Pipeline { number, .. }) = made {
-                // One still being made is let go of as it is there.
-                match stands.get_mut(number) {
-                    Some(Stand::Asked(gone)) => *gone = true,
-                    _ => frame.leave(Kind::Pipeline, *number),
-                }
+                leave(stands, Kind::Pipeline, *number, frame);
             }
             false
         });
+    }
+    /// One nothing is drawn by any more.
+    pub fn leave(&mut self, kind: Kind, number: Number, frame: &mut Frame) {
+        leave(&mut self.stands, kind, number, frame);
     }
 
     fn make(&mut self, state: &State, can: &Can, groups: &mut Groups, frame: &mut Frame,
         said: &mut Said) -> Result<Pipeline, String>
     {
         let bytes = |bound: &Bound| state.program(bound.program).map(|program| &program.bytes[..]);
-        let (Some(vertex), pixel) = (bytes(state.vertex), bytes(state.pixel)) else {
+        let first = match state.drawn {
+            Some(drawn) => state.program(drawn.program).map(|program| &program.bytes[..]),
+            None => bytes(state.vertex),
+        };
+        let (Some(vertex), pixel) = (first, bytes(state.pixel)) else {
             return Err("it has no vertex shader".into());
         };
         let damaged = || String::from("a shader whose program is damaged");
         let read = |bytes| dxbc::read(bytes).ok_or_else(damaged);
         let vertex = read(vertex)?;
-        let vs = translated(&vertex, &state.options(state.vertex)).ok_or_else(damaged)?;
+        let options = if state.drawn.is_some() { Options::default() } else {
+            state.options(state.vertex)
+        };
+        let vs = translated(&vertex, &options).ok_or_else(damaged)?;
+        let (vs, load) = match state.drawn {
+            Some(drawn) => {
+                let (vs, load) = stages::drawn(&vs, drawn.stream, drawn.registers);
+                (vs, Some(load))
+            }
+            None => (vs, None),
+        };
         let pixel = pixel.map(read).transpose()?;
         let ps = match &pixel {
             Some(pixel) => translated(pixel, &state.options(state.pixel)).ok_or_else(damaged)?,
@@ -312,7 +354,7 @@ impl Pipelines {
 
         let mut asked = ask(state, can);
         let mut departures = Vec::new();
-        let made = describe(&vs, &ps, &mut asked, &mut departures);
+        let made = describe(&vs, &ps, load.as_ref(), &mut asked, &mut departures);
         departures.iter().for_each(|one| said.diverge(one));
         let made = made.map_err(|why| match why {
             Refused::Shaders(why) | Refused::Other(why) => why,
@@ -333,7 +375,11 @@ impl Pipelines {
         let bindings = [0, 1].map(|at| {
             Bindings::of(&made.linked.groups[at], pulls, groups, numbers)
         });
-        let number = compile(state, &made, &bindings, self, frame);
+        let mut layouts: Vec<Number> = bindings.iter().map(|one| one.layout).collect();
+        if state.drawn.is_some() {
+            layouts.push(groups.layout(made_layout(), &mut frame.numbers));
+        }
+        let number = compile(state, &made, &layouts, self, frame);
         Ok(Pipeline {
             number,
             bindings,
@@ -357,9 +403,7 @@ fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
         _ => &DEFAULT_BLENDING,
     };
     let elements = match object(state.layout) {
-        Object::Layout(layout) => layout.elements.iter().map(|one| {
-            pipeline::Element { semantic: &one.semantic, ..one.element }
-        }).collect(),
+        Object::Layout(layout) if state.drawn.is_none() => layout.named(),
         _ => Vec::new(),
     };
     let named = |format: Format| Format::NAMES[format as usize];
@@ -394,7 +438,7 @@ fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
 }
 
 /// Has the GPU make it, aside: many at once, and none in the way of a draw.
-fn compile(state: &State, made: &Made, bindings: &[Bindings; 2], pipelines: &mut Pipelines,
+fn compile(state: &State, made: &Made, layouts: &[Number], pipelines: &mut Pipelines,
     frame: &mut Frame) -> Number
 {
     let texts = [&made.linked.vertex, &made.linked.fragment];
@@ -427,7 +471,7 @@ fn compile(state: &State, made: &Made, bindings: &[Bindings; 2], pipelines: &mut
             clamp: f32::from_bits(one.clamp) }
     });
     let number = pipelines.ask(Kind::Pipeline, &Words::pipeline(&table::Pipeline {
-        layouts: &[bindings[0].layout, bindings[1].layout],
+        layouts,
         vertex: modules[0],
         fragment: modules[1],
         streams: &streams,
