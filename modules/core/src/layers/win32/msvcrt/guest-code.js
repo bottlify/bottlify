@@ -813,6 +813,16 @@ function wholeNumber(type, args, slot){
         : type === 'ptr' && args[slot] >= 2 ** 32 ? args[slot] : args[slot] >>> 0;
 }
 
+/** A builder for code that comes `length` bytes after where it builds: its jumps lie so much on.
+ * @param {CodeBuilder | undefined} builder @param {number} length
+ * @returns {CodeBuilder | undefined} */
+// cold: as a library is placed.
+const after = (builder, length)=>(builder ? buildingAfter(builder, length) : undefined);
+/** cold: as a library is placed. @param {CodeBuilder} builder @param {number} length */
+const buildingAfter = (builder, length)=>({ register: builder.register, // cold: as it says
+    jump: (/** @type {number} */ at, /** @type {number} */ target)=>
+        builder.jump(at + length, target), runtime: builder.runtime });
+
 /**
  * A cdecl function whose arguments end in `...`, as code in the guest: its
  * `v` form's code, called with the address of the first variadic slot as the
@@ -867,13 +877,11 @@ export function variadicEntry(fixed, form, own){
      * @param {CodeBuilder} [builder]
      */
     const joined = (before, body, builder)=>{
-        const shifted = builder && { register: builder.register,
-            jump: (/** @type {number} */ at, /** @type {number} */ target)=>
-                builder.jump(at + before.length, target) };
-        const after = typeof body === 'function' ? body(shifted) : body;
-        const bytes = new Uint8Array(before.length + after.length);
+        const shifted = after(builder, before.length);
+        const rest = typeof body === 'function' ? body(shifted) : body;
+        const bytes = new Uint8Array(before.length + rest.length);
         bytes.set(before);
-        bytes.set(after, before.length);
+        bytes.set(rest, before.length);
         return bytes;
     };
     const { long } = form;
@@ -940,9 +948,7 @@ export function xmmEntry(form, own){
     ];
     return { ...own,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>{
-            const shifted = builder && { register: builder.register,
-                jump: (/** @type {number} */ at, /** @type {number} */ target)=>
-                    builder.jump(at + head.length, target) };
+            const shifted = after(builder, head.length);
             const body = form.code(shifted);
             const bytes = new Uint8Array(head.length + body.length);
             bytes.set(head);
@@ -983,9 +989,7 @@ export function halvesEntry(form){
     ];
     return { ...form,
         long: (/** @type {CodeBuilder | undefined} */ builder)=>{
-            const shifted = builder && { register: builder.register,
-                jump: (/** @type {number} */ at, /** @type {number} */ target)=>
-                    builder.jump(at + head.length, target) };
+            const shifted = after(builder, head.length);
             const body = long(shifted);
             const bytes = new Uint8Array(head.length + body.length);
             bytes.set(head);

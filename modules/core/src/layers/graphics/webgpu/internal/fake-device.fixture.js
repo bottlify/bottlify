@@ -1528,6 +1528,8 @@ export function createFakeDevice(options = {}){
         screen.getCurrentTexture = ()=>screenTexture;
     }
 
+    // As a browser's has it, for a renderer given the device alone.
+    /** @type {any} */ (device).queue = queue;
     return {
         device,
         queue,

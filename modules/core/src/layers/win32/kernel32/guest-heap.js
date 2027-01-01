@@ -112,7 +112,7 @@ const REFILLS = CELL_SIZES.map(size=>(size > 1024 ? Math.floor(SLAB / size) : RE
 const SLABS_AT_ONCE = 4;
 
 /** `HANDED`'s places (`heap-handed.js`). */
-const WHY = Object.freeze({ LOCKED: 0, CACHE: 1, FLAGS: 2, NO_BLOCK: 3, RACED: 4 });
+const WHY = Object.freeze({ LOCKED: 0, CACHE: 1, FLAGS: 2, NO_BLOCK: 3, RACED: 4, CELL: 5 });
 
 /** Where a heap's handle is aligned, as HeapCreate's are on Windows. */
 const HEAP_ALIGNMENT = 0x10000;
@@ -651,11 +651,13 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
          * place of the reason in `HANDED` (`heap-handed.js`), or -1 for a block past its sizes.
          * Its bytes are `handedBytes`'s until the next.
          *
-         * @param {boolean} freed @param {number} heap @param {number} flags
+         * @param {boolean} freed @param {number} of  the heap, or 0 for a free that takes a block
+         *     of any @param {number} flags
          * @param {number} value  the bytes asked for, or the block
          */
-        whyHanded(freed, heap, flags, value){
+        whyHanded(freed, of, flags, value){
             const slab = freed ? slabAt(value) : 0;
+            const heap = of === 0 && slab !== 0 ? rows.get(slab + ROW.HEAP) : of;
             handedBytes = freed ? slab === 0 ? allocator.block(value)?.size ?? 0 : 0 : value;
             if (handedBytes > SMALL_LIMIT)
             {
@@ -673,6 +675,22 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
             const count = memory.readU32(classArea(heap, cls) + CONTROL.COUNT);
             return memory.readU32(heap + CONTROL.LOCK) !== 0 ? WHY.LOCKED
                 : count === (freed ? CACHE : 0) ? WHY.CACHE : WHY.RACED;
+        },
+        /**
+         * The same of a block made another size, of no block and of no bytes: those are an
+         * allocation's and a free's. Its bytes are the larger of the two sizes.
+         *
+         * @param {number} heap @param {number} block @param {number} bytes
+         */
+        whyResized(heap, block, bytes){
+            if (block === 0 || bytes === 0)
+            {
+                return guestHeap.whyHanded(block !== 0, heap, 0, block === 0 ? bytes : block);
+            }
+            const slab = slabAt(block);
+            handedBytes = Math.max(bytes, slab === 0 ? allocator.block(block)?.size ?? 0 : 0);
+            return handedBytes > SMALL_LIMIT ? -1 : slab === 0 ? WHY.NO_BLOCK
+                : bytes > rows.get(slab + ROW.CELL) ? WHY.CELL : WHY.RACED;
         },
         handedBytes: ()=>handedBytes,
         /**

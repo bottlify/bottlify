@@ -656,6 +656,7 @@ pub unsafe extern "C" fn image(
         framebuffer::invalidate(s);
     }
     if allocate {
+        if !compressed { texture::say_coarse(s, fmt); }
         let (w, h) = (w << level, h << level);
         if w.max(h) > max.min(8192) {
             return false;
@@ -1201,6 +1202,7 @@ unsafe fn texture_storage(s: &mut State, named: bool, dimensions: u32, target: u
         && (0x83f0..=0x83f3).contains(&internal) {
         (internal - 0x83f0).max(1)
     } else { 0 };
+    texture::say_coarse(s, internal);
     (*image_slot(s, plan, id)) = Image { w, h, levels, format, internal, cube, immutable: true, defined,
         grown: false };
     emit(40, [id as u32, w, h, cube as u32, levels, format].as_ptr(), 0, 0);

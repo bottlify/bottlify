@@ -21,13 +21,16 @@ import { guestEntry } from './guest-code.js';
 const RUNTIMES = ['msvcrt.dll', 'MSVCR71.dll', 'CRTDLL.dll', 'MSVCR80.dll', 'MSVCR90.dll',
     'MSVCR120.dll', 'ucrtbase.dll'];
 const PART = 0x40;
+/** After them, for whichever runtime prints: where the text of a number is made. */
+const ROOM = RUNTIMES.length * PART;
+const ROOM_BYTES = 0x80;
 
 /** From a thread's block to a runtime's part. @param {string | null} library
  * @param {number} pointerBytes */
 export const areaOf = (library, pointerBytes)=>{
     const at = library === null ? 0 : RUNTIMES.indexOf(library);
     const { RUNTIME_WORDS, SIZE } = blockLayouts(pointerBytes).teb;
-    if (at < 0 || RUNTIME_WORDS + (at + 1) * PART > SIZE)
+    if (at < 0 || RUNTIME_WORDS + ROOM + ROOM_BYTES > SIZE)
     {
         throw new Error(`thread words: ${library} has no part in a thread's block`);
     }
@@ -40,6 +43,9 @@ export const areaOf = (library, pointerBytes)=>{
  */
 export const wordsFor = (builder, bits)=>({ // cold: as a library is placed
     THREAD_WORDS: areaOf(builder?.runtime ?? null, bits === 64 ? 8 : 4) });
+
+/** From a thread's block to the printer's room. @param {number} pointerBytes */
+export const roomAt = pointerBytes=>blockLayouts(pointerBytes).teb.RUNTIME_WORDS + ROOM;
 
 /** A builder that places for one runtime, unless one that wraps it said another first.
  * @template T @param {T} builder @param {string} runtime @returns {T} */
@@ -103,6 +109,12 @@ export function createThreadWords({ guest, allocate, currentThread, runtime }){
     };
     return {
         part,
+        /** The printer's room, 0 where there is none. */
+        room: ()=>{
+            const at = part();
+            return at === 0 ? 0 : at - areaOf(runtime(), guest.pointerSize)
+                + roomAt(guest.pointerSize);
+        },
         errno: ()=>get(0),
         /** @param {number} code */
         setErrno: code=>set(0, code),

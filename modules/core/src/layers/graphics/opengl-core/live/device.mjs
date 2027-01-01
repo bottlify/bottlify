@@ -480,10 +480,7 @@ export function createDevice(services, s, f, wasm, holder){
             entry.loadOp = 'load';
         }
         colourPass.length = count;
-        if (count)
-        {
-            colourPass[0] = color;
-        }
+        count && (colourPass[0] = color);
         render.colorAttachments = colourPass;
         render.depthStencilAttachment = bits & 6 ? z : undefined;
     }

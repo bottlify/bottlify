@@ -627,7 +627,7 @@ function convertFloat(argument, spec, style){
                 : fixedText(argument, count - 1 - exponent, spec.alt, style);
             if (!spec.alt)
             {
-                body = body.replace(/\.([^e]*?)0+(?=$|[eE])/, '.$1').replace(/\.(?=$|[eE])/, '');
+                body = body.replace(/\.([^eE]*?)0+(?=$|[eE])/, '.$1').replace(/\.(?=$|[eE])/, '');
             }
             break;
         }
