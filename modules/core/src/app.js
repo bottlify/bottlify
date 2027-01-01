@@ -237,13 +237,17 @@ export const PENDING_YIELD_MS = 1;
  * @param {() => number} deps.now             Wall milliseconds.
  * @param {number} deps.intervalMs
  * @param {() => boolean} [deps.signalled]    Whether a message is known to be waiting.
+ * @param {() => boolean} [deps.soon]  Whether the interval is `soonMs` for now.
+ * @param {number} [deps.soonMs]
  * @param {Record<string, number>} [deps.counts]  Counted into: each turn, by why it went to
  *     the event loop (`suspended`, `fetching`, `spun`, `signalled`, `interval`) or `kept`.
  * @returns {{ yield: RunPacing['yield'], resumed: () => void, waited: () => void }}
  *     `waited` is told of a wait made on the event loop: the turn after it goes there for
  *     nothing the wait was there for.
  */
-export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, counts }){
+export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, soon = ()=>false,
+    soonMs = intervalMs, counts })
+{
     // When the loop last came back, and the clock as it is read: by cells, as a fraction kept in
     // a variable or handed back is an object made at every turn.
     const cells = new Float64Array([now(), 0]);
@@ -278,7 +282,7 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
         const why = pending.suspended > 0 && look ? 'suspended'
             : pending.fetching > 0 && look ? 'fetching'
                 : spun ? 'spun' : signalled() ? 'signalled'
-                    : since >= intervalMs ? 'interval' : null;
+                    : since >= intervalMs || since >= soonMs && soon() ? 'interval' : null;
         if (counts)
         {
             counts[why ?? 'kept'] = (counts[why ?? 'kept'] ?? 0) + 1;
@@ -339,13 +343,15 @@ export function napOn(bell){
  * @param {number} [deps.yieldMs]
  * @param {() => number} [deps.now]
  * @param {() => boolean} [deps.signalled]
+ * @param {() => boolean} [deps.soon]  as `pacedYield` has it
+ * @param {number} [deps.soonMs]
  * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'>} [deps.inbound]
  * @param {import('./app-options.js').Nap | null} [deps.nap]  A sleep to a deadline, the
  *     run's (`AppOptions.nap`); null or left out spins macrotasks to it.
  * @returns {RunPacing}
  */
 export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs = PAGE_YIELD_MS,
-    now = hostNow, signalled, nap = null, inbound })
+    now = hostNow, signalled, soon, soonMs, nap = null, inbound })
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
@@ -355,7 +361,8 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
     // program sleeping a millisecond a frame had its engine post 80 000 a
     // second, whose garbage held 356 MB of a worker's heap in Chromium and more
     // where JavaScriptCore lets it grow.
-    const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts });
+    const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, soon,
+        soonMs, counts });
     /**
      * A wait of its own timer, the gap between guest device updates bounded even without input.
      *
@@ -4144,6 +4151,12 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
+            if (drawing?.link)
+            {
+                const { link } = drawing.link;
+                // cold: once a run.
+                options.pacing?.arrivals?.reads(()=>link.closed() || link.pump());
+            }
             if (options.graphics?.rust !== undefined && drawing?.link)
             {
                 // On the link every process's comes after: said before anything is brought. `false`

@@ -813,6 +813,8 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
             }
         }
     }, run);
+    const unreadable = (/** @type {any} */ e)=>stop(
+        `what it said back could not be read: ${e?.message ?? e}`);
     /** Settled once this side waits on the replies no more. @type {Promise<void> | null} */
     let serving = null;
     if (serve)
@@ -823,7 +825,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
                 stop(back.otherGone() ? 'the graphics worker\'s thread is gone: it ended, or was'
                     + ' ended' : 'the graphics worker closed its reply ring');
             }
-        }, e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
+        }, unreadable);
     }
     /** Asks the played side to say once it has played everything so far. */
     const askFence = ()=>{
@@ -1270,6 +1272,23 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
 
         /** Takes what the played side has said and not been read yet. */
         take: ()=>back.drain(),
+
+        /** The same by a turn of the run loop, which an answer that cannot be read does not end:
+         * it stops this side, as it does where the answers are served. */
+        listen(){
+            if (ended || failure)
+            {
+                return 0;
+            }
+            try
+            {
+                return back.drain();
+            }
+            catch (e){
+                unreadable(e);
+                return 0;
+            }
+        },
 
         /**
          * Ends both rings once the played side has played everything recorded: what it plays

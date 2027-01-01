@@ -663,6 +663,7 @@ export function createGraphicsModule(){
                     ramStart: ()=>memory.ramStart(),
                     ramInRun: ()=>memory.ramInRun(),
                     run: config?.run,
+                    arrivals: config?.arrivals,
                     memoryGrown: listener=>memory.onGrow(listener),
                     adoptMemory: (address, length)=>memory.adopt(address, length),
                     openWrite: (address, length, stop)=>memory.openWrite(address, length, stop),

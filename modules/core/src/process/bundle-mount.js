@@ -631,6 +631,7 @@ export async function mountBundle({ options, events, translationStore, home, fra
     // One bundle that fails fails the run: the others stop waiting for its
     // cache's name, and those already mounted stop fetching and close theirs.
     const outcomes = await Promise.allSettled(specs.map(one=>mountOneBundle({ ...one,
+        arrivals: options.pacing?.arrivals,
         opened, home, frames, openWorker, untimed: isVirtual(options),
         // A layer's events say whose they are.
         events: one.layer ? { emit: (/** @type {string} */ name, /** @type {any} */ payload)=>
@@ -781,6 +782,9 @@ function missesNamed(source, layer){
     };
 }
 
+/** How blocks a read waits for are asked for. */
+const WAITED_FOR = Object.freeze({});
+
 /**
  * Mounts one bundle as (part of) the read-only half of the volume.
  *
@@ -804,6 +808,7 @@ function missesNamed(source, layer){
  *     opened: (name: string) => Promise<void>, untimed?: boolean,
  *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome,
  *     openWorker?: typeof import('../system/open-worker.js').openWorker,
+ *     arrivals?: import('../app-options.js').RunPacing['arrivals'],
  *     frames: import('../layers/cpu/engine.js').RecordFrames | null }} deps
  *     `spec`: the bundle's options. `opened`: told this bundle's cache's
  *     name once its index is read, and waited on before the cache is opened.
@@ -814,7 +819,7 @@ function missesNamed(source, layer){
  */
 async function mountOneBundle(deps){
     const { spec, id, layer, events, translationStore, opened, home, frames,
-        openWorker, untimed = false } = deps;
+        openWorker, untimed = false, arrivals } = deps;
     // Everything below fetches through this, the index included: the first
     // range of the run is as exposed to a dropped connection as the last.
     /** Brings a range on the unpacker's thread, once it is open; null where it does not.
@@ -1434,10 +1439,10 @@ async function mountOneBundle(deps){
      * until it is kept or its request is over. Settles with the last request.
      *
      * @param {any[]} blocks
-     * @param {{ atOnce?: number, spare?: boolean, left?: AbortSignal }} [how]  how many
+     * @param {{ atOnce?: number, spare?: boolean, left?: AbortSignal }} how  how many
      *     requests; `spare`: nobody waits for them, and their room is a read's that does
      */
-    const send = async(blocks, { atOnce = MAX_CONCURRENT_REQUESTS, spare = false, left } = {})=>{
+    const ask = async(blocks, { atOnce = MAX_CONCURRENT_REQUESTS, spare = false, left })=>{
         const gone = !spare ? undefined
             : left ? AbortSignal.any([left, spared.signal]) : spared.signal;
         /** @type {Map<number, Arrival>} */
@@ -1477,6 +1482,12 @@ async function mountOneBundle(deps){
             throw failure;
         }
         await cache.persist();
+    };
+    /** `ask`, the run loop told of one nobody waits for: a download is a row of answers.
+     * @param {any[]} blocks @param {Parameters<typeof ask>[1]} [how] */
+    const send = (blocks, how = WAITED_FOR)=>{
+        const asked = ask(blocks, how);
+        return how.spare ? arrivals?.during(asked) ?? asked : asked;
     };
 
     /** The block a body of the cache is, -1 for one not of this bundle.
