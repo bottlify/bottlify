@@ -208,22 +208,26 @@ A texture's levels, targets read back, state blocks and every call with an answe
 | DISCARD | moves to a storage the host let go of | the same, let go of once `READ` is past its last draw; none free, the lock is the host's and waits |
 | NOOVERWRITE | the host lends at the draw | nothing to do: it promised. A breach is looked for, below |
 | a lock with neither, over what is not read | the host claims: a copy of what was lent | the same copy, made of the range not read, and the record pointed at it; the program does not wait for the worker |
-| a write with no lock, or a promise broken | found by the page's stamp at the next draw | by stamps and ranges together, below |
+| a write with no lock, or a promise broken | found by the page's mark at the next draw | by marks and ranges together, below |
 
-**The weak place.** A page's stamp says it was written since somebody last looked, and only a look moves
-the clock (Cellar's `stamps.js`). So it says nothing of before or after a record unless the routine that
-writes the record moves the clock, an atomic addition that has every page stamped anew at its next write.
-And a page is 4 KiB: a program that appends writes beside what a draw not read yet needs, and breaks no
-promise. So a page newer than a record is no breach by itself. It is one where no Unlock after the record
-and no lock held now covers those bytes. Two things are to be measured before any code: what moving the
-clock costs at each Unlock, and how many buffers of Call of Duty 4, Crysis and Warcraft 3 break the rule.
+**The weak place.** A store of the program's leaves a flag on its page and no time (`WATCH` and `WRITTEN`,
+`modules/cork/src/runtime/pages.js`): written since somebody last looked. A look arms the page again for
+every watcher, and two threads are told apart only by the engine's clock (`write-clock.js`). So "written
+after this record" would be a look at the pages at each Unlock, by the engine's thread, and cannot be a
+word the routine writes. And a page is 4 KiB: a program that appends writes beside what a draw not read
+yet needs, and breaks no promise. So the pages only say where to compare: a breach is bytes a draw reads
+that are others, where no Unlock after the record and no lock held now covers them. That is looked for by
+the engine once a run, not at each record.
+
+To be measured before any code: what such a look costs (`tools/bench/write-looks.mjs`), and how many
+buffers of Call of Duty 4, Crysis and Warcraft 3 break the rule (`bufferRules`, `tools/live/README.md`).
 
 **What the gate holds.** A way of its own in `replay-contract.itest.js`: the seeded programs of both
 versions and widths through the device that draws itself, through today's ring and through the worker that
 reads, everything the GPU is asked compared. The worker is stopped at any record, and the program goes on
 writing past it - by each row above, and by breaking each. Sabotages: a storage let go of a record too
 soon, an object's pointer given to another while a record names the first, a host call played before its
-place, the clock not moved, a range one byte short.
+place, a look left out, a range one byte short.
 
 **Where it stops**
 

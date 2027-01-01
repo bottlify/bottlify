@@ -1138,6 +1138,13 @@ export function processController(deps){
              */
             lendPlay: on=>core.api('graphics').lendPlay?.(on) ?? [],
             /**
+             * Which of Direct3D 8's and 9's buffers the program writes after its draws read them,
+             * and under what lock: as `ringPlay`, and the frames are slower while it counts.
+             *
+             * @param {boolean} [on]
+             */
+            bufferRules: on=>core.api('graphics').bufferRules?.(on) ?? [],
+            /**
              * A stretch of the run recorded, to be run again with nothing of the engine
              * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).
              *

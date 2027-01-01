@@ -14,6 +14,7 @@ import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/ring-trace.js';
 import { noIndexReads } from './d3d8/drawn.js';
+import { bufferRulesPlay } from './seam/buffer-rules.js';
 import { ringPlay } from './seam/ring-tally.js';
 import { lendPlay } from './remote/lend-tally.js';
 import { cardCaps } from './seam/adapter.js';
@@ -2121,6 +2122,14 @@ export function createGraphicsModule(){
                 lendPlay: (/** @type {boolean | undefined} */ on)=>lendPlay(on),
 
                 /**
+                 * Which buffers the program writes after its draws read them (`buffer-rules.js`),
+                 * told from now on while `on`: every lock comes to the host meanwhile.
+                 *
+                 * @param {boolean} [on]
+                 */
+                bufferRules: (/** @type {boolean | undefined} */ on)=>bufferRulesPlay(on),
+
+                /**
                  * Turns the draw check on or off as the program runs: each draw
                  * recorded for the graphics worker from a buffer compares the
                  * bytes it reads with what the worker was sent of them, from
@@ -2194,6 +2203,8 @@ export function createGraphicsModule(){
                     workerAnswers: worker ? worker.answers : null,
                     // How much of Direct3D 8's and 9's rings the engine's device was spared.
                     ringWalk: worker ? worker.ringWalk : 'none: no graphics worker',
+                    // While asked for (`bufferRules`).
+                    bufferRules: bufferRulesPlay(undefined).join('\n') || null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.
                     blockCompression: worker

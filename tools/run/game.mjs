@@ -1913,6 +1913,7 @@ function describe(result, context, calls, symbols){
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
             say(`      fenced for: ${graphics.fencedForWorker ?? 'not measured'}`);
             say(`      the ring's walk: ${graphics.ringWalk ?? 'not measured'}`);
+            graphics.bufferRules && say(`      ${graphics.bufferRules}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
                 + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms, the longest`
