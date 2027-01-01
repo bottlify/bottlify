@@ -1,14 +1,20 @@
 # The scheduler and the waits in Rust
 
-Status: begun 2027-01-01, nothing of it in the product yet. Done: the run queue and the
-choice of who runs (`kernel/internal/sched-rust/lib.rs`), held to `run-queue.js` and
-`turn-choice.js` by whole schedulers over random programs, in a memory of either width. The order of
-the parts is the owner's: the turn (the queue, the choice, how long, the account after, deadlines,
-the need of executors), then waits and wakes, then the loop that calls cork from wasm
-([wasm-to-wasm.md](wasm-to-wasm.md)). What is measured is how many large functions of JavaScript
-are left on a turn and a sleep, and what their compiled code holds in Safari: 2.1 MB of the
-kernel's 2.8 a generation are `threads.js`. The numbers below are of 2026-12-31 (node 24.24, one
-executor, a 4-core VM) unless marked as an estimate.
+Status: begun 2027-01-01. In the product: the run queue, the choice of who runs, a slice's length
+and its account, and the deadlines of its threads' waits and timers
+(`kernel/internal/sched-rust/lib.rs`, taken by `scheduling.js` and `rust-deadlines.js`; Win32's own
+timers keep `system/deadlines.js`). The JavaScript of the first four is in the tests as the
+reference (`*.reference.fixture.js`): whole schedulers over random programs are held to it, in a
+memory of either width. A sleep costs 3 % more with them (31.7 and 30.8 us, four pairs, node 24.24,
+a 4-core VM), and no more with the deadlines: each is a call from JavaScript yet, which the third
+part ends.
+
+The order of the parts is the owner's: the turn (with the need of executors, not begun), then waits
+and wakes, then the loop that calls cork from wasm ([wasm-to-wasm.md](wasm-to-wasm.md)). What is
+measured is how many large functions of JavaScript are left on a turn and a sleep, and what their
+compiled code holds in Safari: 2.1 MB of the kernel's 2.8 a generation were `threads.js`. The
+numbers below are of 2026-12-31 (node 24.24, one executor, a 4-core VM) unless marked as an
+estimate.
 
 ## Why
 

@@ -295,11 +295,11 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     const shades = {};
     const held = ()=>{
-        const [draws, software, own, past] =
-            new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
-        return `${images.held()}; vertex shaders: ${draws} draws, ${software} in software, ${
-            Math.round(own / draws)} B of constants each and ${Math.round(past / draws)} past c255,`
-            + ` written up to c${core.highest_written()}; pixel stages: ${JSON.stringify(shades)}`;
+        const [draws, soft, own, far] = new Float64Array(core.memory.buffer, core.vertex_sent(), 4);
+        return `${images.held()}; vertex shaders: ${draws} draws, ${soft} in software, ${
+            Math.round(own / draws)} B of constants each and ${Math.round(far / draws)} past c255,`
+            + ` written up to c${core.highest_written()}; pixel stages: ${
+                Object.entries(shades).join('; ')}`;
     };
     HELD.add(held);
     const queries = queryAdapter(device, options);
@@ -1931,9 +1931,9 @@ export function createProbeSync(device, compiledModule, width, height,
         const key = [entry, level, reads, shape].join();
         if (!fixedTexts.has(key))
         {
-            const { written: bytes } = new TextEncoder().encodeInto(entry,
-                new Uint8Array(core.memory.buffer, core.token_input(), 64));
-            const size = checked(core.compile_fixed(level, reads, shape, bytes));
+            new Uint8Array(core.memory.buffer, core.token_input(), 64)
+                .set(Uint8Array.from(entry, one=>one.charCodeAt(0)));
+            const size = checked(core.compile_fixed(level, reads, shape, entry.length));
             fixedTexts.set(key, { code: utf8.decode(
                 new Uint8Array(core.memory.buffer, core.wgsl(), size)) });
         }

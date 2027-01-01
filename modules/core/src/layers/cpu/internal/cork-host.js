@@ -4473,15 +4473,18 @@ export function createCorkHost(config){
     /** The thread followed from a host call (`watchThread`). @type {import('./watched-thread.js')
      *     .Watched | null} */
     let watched = null;
+    const registerWords = new Uint32Array(stateBuffer, layout.regs, long ? 32 : 8);
     const onWatchedStack = ()=>{
-        const at = regLow(4);
+        const at = registerWords[long ? 8 : 4];
         return watched !== null && at >= watched.stackFrom && at < watched.stackTo;
     };
     /** Whether a general register holds an address of the range. @param {number} from @param {number} to */
     const registerIn = (from, to)=>{
-        for (let index = reg64 === null ? 7 : 15; index >= 0; index--)
+        for (let index = long ? 15 : 7; index >= 0; index--)
         {
-            const value = reg64 === null ? reg32[index] >>> 0 : Number(reg64[index]);
+            // By words: a whole one is a BigInt, an object at each of sixteen a step.
+            const value = !long ? registerWords[index]
+                : registerWords[index * 2] + registerWords[index * 2 + 1] * 2 ** 32;
             if (value >= from && value < to)
             {
                 return true;
@@ -4489,9 +4492,9 @@ export function createCorkHost(config){
         }
         return false;
     };
-    /** @param {number} at */
-    const byteAt = at=>{
-        const place = placed(at);
+    /** A byte of the instruction at eip, by its place in it. @param {number} index */
+    const followedByte = index=>{
+        const place = placed(eip() + index);
         return holds(place, 1) ? ram[place] : 0;
     };
     /** Another executor may take the thread from here, which follows none (`watchThread`). */
@@ -4501,22 +4504,28 @@ export function createCorkHost(config){
         has();
     };
     /**
-     * An instruction of a thread that is followed, or the end of that: the instructions run.
+     * An instruction of a thread that is followed, or the end of that: the instructions run, or
+     * -1 where it stands where it stood. Thousands a frame, so no address goes by a call.
      *
-     * @param {import('./watched-thread.js').Watched} thread @param {number} at
+     * @param {import('./watched-thread.js').Watched} thread
      */
-    const stepWatched = (thread, at)=>{
-        if (thread.left-- <= 0 || movesUnseen(byteAt, at, long))
+    const stepWatched = thread=>{
+        if (thread.left-- <= 0 || movesUnseen(followedByte, long))
         {
             watched = null;
             thread.has();
             return 0;
         }
         const tier = /** @type {NonNullable<typeof wasmTier>} */ (wasmTier);
+        const before = eip();
         const code = tier.step();
         const ran = tier.retired();
         countTier(ran);
         goesOnAfter(tier, code);
+        if (ran === 0 && eip() === before && watched !== null)
+        {
+            return -1;
+        }
         if (watched === thread && registerIn(thread.from, thread.to))
         {
             watched = null;
@@ -4979,19 +4988,19 @@ export function createCorkHost(config){
                 formPending();
                 formMs += clock() - formAt;
             }
-            const at = eip();
             if (watched !== null && !trapFlag() && onWatchedStack())
             {
-                const once = stepWatched(watched, at);
-                remaining -= once;
-                ran += once;
+                const once = stepWatched(watched);
                 jumpedIn = false;
-                if (once === 0 && eip() === at && watched !== null)
+                if (once < 0)
                 {
                     break;
                 }
+                remaining -= once;
+                ran += once;
                 continue;
             }
+            const at = eip();
             if (trapFlag())
             {
                 const once = stepOnce(at);

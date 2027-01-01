@@ -527,7 +527,9 @@ impl Emitter<'_> {
                 || (0..NULL_RANGE).contains(&operand.disp()))
     }
 
-    /// Pushes whether the address local's access is past the run, or below it.
+    /// Pushes whether the address local's access is past the run, or below it. One wider than all the
+    /// run holds is past it wherever it begins, which the one compare took for the opposite: what
+    /// the run holds less the width had gone below 0. None of a null range's width or less is.
     fn past_run(&mut self, width: i64, held: Held) {
         let top = self.lazy(lazy::RUN_TOP);
         if self.is_long() {
@@ -542,6 +544,9 @@ impl Emitter<'_> {
                 self.b.i64((width - WIDEST) as i32).op(op::SUB_64);
             }
             self.b.op(op::GE_U_64);
+            if width > NULL_RANGE as i64 {
+                self.b.get(top).i64((width - WIDEST) as i32).op(op::LT_U_64).op(op::OR);
+            }
             return;
         }
         self.b.get(local::ADDR).i32(NULL_RANGE as i32).op(op::SUB).get(top);
@@ -549,6 +554,9 @@ impl Emitter<'_> {
             self.b.i32((width - WIDEST) as i32).op(op::SUB);
         }
         self.b.op(op::GE_U);
+        if width > NULL_RANGE as i64 {
+            self.b.get(top).i32((width - WIDEST) as i32).op(op::LT_U).op(op::OR);
+        }
     }
 
     /// Whether an access at an address of its own is looked at as the function is entered.

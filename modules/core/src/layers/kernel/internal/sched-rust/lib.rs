@@ -6,11 +6,13 @@
 
 //! The threads of a process by what a turn asks of them: who can run, in the queue's order, the
 //! most any has had of the processors, and the processors their masks name; and which of them runs
-//! next. `run-queue.js` and `turn-choice.js` are the reference. A thread's place and the queue's head lie in the run's memory, each told by the
+//! next, for how long, and what its slice is counted as. `run-queue.js`, `turn-choice.js` and
+//! `slice-account.js` are the reference, and `system/deadlines.js` that of the deadlines at the
+//! end, a list of due times by ids their owner keeps. A thread's place and the queue's head lie in the run's memory, each told by the
 //! number of its first 32-bit word, 0 for none; only the process's own thread calls. Every live
 //! thread has its place in the order, which one suspended keeps; one that ended is in no list, and
 //! its place is read till the next `pick`, and written till its slice, on whichever executor, is
-//! accounted for: given back only after both.
+//! accounted for: given back only after both, which ON_SLICE says of the second.
 
 #![no_std]
 
@@ -39,10 +41,20 @@ const HELD_LIST: u32 = 12;
 const PASSED_LIST: u32 = 14;
 const BOOSTS: u32 = 16;
 
-/// Of a row's numbers (`threadFields`): since when it is ready, what it used of its quantum, and
-/// what it has had of the processors.
+/// Of a row's numbers (`threadFields`): when its last slice ended, since when it is ready, what it
+/// used of its quantum, ran since its last wait and runs between two, its instructions a ms, its
+/// processor time, its calls an instruction, its instructions, those on other executors, and what
+/// it has had of the processors.
+const LAST_RAN: u32 = 0;
 const READY_SINCE: u32 = 1;
 const USED: u32 = 2;
+const SINCE_WAIT: u32 = 3;
+const BETWEEN_WAITS: u32 = 4;
+const RATE: u32 = 5;
+const CPU: u32 = 6;
+const CROSSED: u32 = 7;
+const RETIRED: u32 = 8;
+const ELSEWHERE: u32 = 9;
 const HAD: u32 = 14;
 
 /// What a place's flags say. MASKED: it has a mask. From RESUMED on they are told (`flag`), and
@@ -62,9 +74,12 @@ const GAVE_TURN: u32 = 1024;
 const TAKES_TURN: u32 = 2048;
 const BOOSTED: u32 = 4096;
 const OFFERED: u32 = 8192;
+/// From its slice's start to its account, whatever its state in between.
+const ON_SLICE: u32 = 16384;
 
 const READY: u32 = 0;
 const RUNNING: u32 = 1;
+const BLOCKED: u32 = 2;
 const TERMINATED: u32 = 3;
 
 /// The head, by word: the order's ends, the lists' (first and last of each), the counts, and by
@@ -101,6 +116,22 @@ const LEAD_MS: u32 = STARVATION + 4;
 const BOOST_MS: u32 = STARVATION + 6;
 const BOOST_LEFT: u32 = STARVATION + 8;
 const RAISED_MS: u32 = STARVATION + 10;
+/// More settings, and the numbers of a slice (`of` of `slice-account.js`).
+const QUANTUM: u32 = STARVATION + 12;
+const SOLO_QUANTUM: u32 = STARVATION + 14;
+const TURN_MS: u32 = STARVATION + 16;
+const CLEAR: u32 = STARVATION + 18;
+const HELD_MS: u32 = STARVATION + 20;
+const ENDED: u32 = STARVATION + 22;
+const LAST_RATE: u32 = STARVATION + 24;
+
+/// The instructions a thread's rate of calls forgets half over, the fewest of a slice cut short by
+/// a deadline, and how many turns of TURN_MS one must be beyond for a turn to take as long.
+const CROSS_HALF: f64 = 1_000_000.0;
+const DEADLINE_SLICE: f64 = 1000.0;
+const TURN_CLEAR: f64 = 4.0;
+/// The terms of `halved`.
+const TERMS: u32 = 17;
 
 /// Above anything a thread can ask for: what a starved thread is raised to for its next turn; and
 /// for the rest of its boost, level with time-critical threads.
@@ -335,7 +366,12 @@ unsafe fn leave(head: u32, place: u32) {
 pub unsafe extern "C" fn changed(head: u32, place: u32, field: u32, value: u32) -> u32 {
     count_ready(head, place, LESS);
     match field {
-        0 => set(place + STATE, value),
+        0 => {
+            set(place + STATE, value);
+            if value == RUNNING {
+                put(place, ON_SLICE, true);
+            }
+        }
         1 => {
             if is(place, HELD) && value == 0 {
                 let answers = get(head + ANSWERS).wrapping_add(1) & ((1 << ANSWER_BITS) - 1);
@@ -682,4 +718,370 @@ pub unsafe extern "C" fn outranked(head: u32, place: u32, at: f64) -> u32 {
         other = get(other + TAKING + 1);
     }
     0
+}
+
+fn least(one: f64, other: f64) -> f64 {
+    if other < one { other } else { one }
+}
+
+fn most(one: f64, other: f64) -> f64 {
+    if other > one { other } else { one }
+}
+
+/// A number of 0 or more without its fraction.
+fn whole(of: f64) -> f64 {
+    of as u64 as f64
+}
+
+/// The instructions its slice is given. `solo`: nobody is ready beside it; `others`: other
+/// executors' threads do not wait for its end.
+#[no_mangle]
+pub unsafe extern "C" fn asked(head: u32, place: u32, solo: u32, others: u32) -> f64 {
+    let its = number(cell(place, RATE));
+    let per_ms = if its == 0.0 { number(head + LAST_RATE) } else { its };
+    let clear = number(head + CLEAR);
+    let turn = number(head + TURN_MS);
+    let mut given = number(head + QUANTUM);
+    if solo != 0 {
+        given = number(head + SOLO_QUANTUM);
+    } else if turn > 0.0 && others != 0 && clear > turn * TURN_CLEAR {
+        given = least(number(head + SOLO_QUANTUM), most(given, whole(per_ms * turn)));
+    }
+    // No turn past the soonest deadline, at that rate.
+    if clear == f64::INFINITY || per_ms == 0.0 {
+        return given;
+    }
+    least(given, most(DEADLINE_SLICE, whole(per_ms * most(0.0, clear))))
+}
+
+/// An average that takes a quarter of what is new.
+fn nearer(was: f64, new: f64) -> f64 {
+    was * 0.75 + new * 0.25
+}
+
+/// Its rate, of a slice that ran its length: `did` instructions of `asked` in HELD_MS.
+#[no_mangle]
+pub unsafe extern "C" fn rated(head: u32, place: u32, did: f64, asked: f64) {
+    let held = number(head + HELD_MS);
+    let turn = number(head + TURN_MS);
+    if held > 0.0 && (did >= asked || turn > 0.0 && held >= turn) {
+        let at = cell(place, RATE);
+        let was = number(at);
+        let rate = if was == 0.0 { did / held } else { nearer(was, did / held) };
+        set_number(at, rate);
+        set_number(head + LAST_RATE, rate);
+    }
+}
+
+/// 0.5 to the power of `x`, at least 0, by the sums and products of its reference.
+fn halved(x: f64) -> f64 {
+    let wholes = whole(x);
+    if wholes > 1023.0 {
+        return 0.0;
+    }
+    let part = (x - wholes) * core::f64::consts::LN_2;
+    let mut sum = 1.0;
+    let mut term = TERMS;
+    while term > 0 {
+        sum = 1.0 - part / term as f64 * sum;
+        term -= 1;
+    }
+    for _ in 0..wholes as u32 {
+        sum *= 0.5;
+    }
+    sum
+}
+
+/// Its rate of calls, once it ran `instructions` more and called `calls` times in them: before the
+/// slice is counted.
+#[no_mangle]
+pub unsafe extern "C" fn called_in(place: u32, instructions: f64, calls: f64) {
+    let ran = if instructions > 0.0 { instructions } else { 1.0 };
+    let kept = halved(ran / CROSS_HALF);
+    // The part of the window it had filled before, and has now.
+    let filled = 1.0 - halved(number(cell(place, RETIRED)) / CROSS_HALF);
+    let known = filled * kept + 1.0 - kept;
+    let at = cell(place, CROSSED);
+    set_number(at, (number(at) * filled * kept + calls * (1.0 - kept) / ran) / known);
+}
+
+unsafe fn add(at: u32, more: f64) {
+    set_number(at, number(at) + more);
+}
+
+/// Its slice took HELD_MS and the last of any ended at ENDED; one that `runs` on and used its
+/// quantum gives way. `away`: it ran on another executor.
+#[no_mangle]
+pub unsafe extern "C" fn ended(head: u32, place: u32, instructions: f64, away: u32, runs: u32) {
+    let held = number(head + HELD_MS);
+    set_number(cell(place, LAST_RAN), number(head + ENDED));
+    add(cell(place, RETIRED), instructions);
+    if away != 0 {
+        add(cell(place, ELSEWHERE), instructions);
+    }
+    add(cell(place, CPU), held);
+    add(cell(place, USED), held);
+    add(cell(place, HAD), held);
+    let state = get(place + STATE);
+    if state != TERMINATED {
+        count_had(head, place);
+    }
+    put(place, AWAY, !is(place, TAKES));
+    put(place, ON_SLICE, false);
+    add(cell(place, SINCE_WAIT), held);
+    // A turn given away is no wait.
+    if state == BLOCKED && !is(place, GAVE_TURN) {
+        let ran = number(cell(place, SINCE_WAIT));
+        let at = cell(place, BETWEEN_WAITS);
+        let was = number(at);
+        set_number(at, if was < 0.0 { ran } else { nearer(was, ran) });
+        set_number(cell(place, SINCE_WAIT), 0.0);
+    }
+    if runs != 0 && number(cell(place, USED)) >= number(head + QUANTUM_MS) {
+        give_way(head, place);
+    }
+}
+
+/// Deadlines, by word of their place: how many are due some time, how many ids there ever were
+/// and are free, for how many there is room, and the next rank, a number of 64 bits. After them
+/// by id when each is due and its rank, 64 bits; the ids by place in the heap; each id's place
+/// there or what it is instead; the ids free, the last given back last; and those `due_taken`
+/// took out, in order. Of two due together the one of the lesser rank is first.
+const SIZE: u32 = 0;
+const CLAIMED: u32 = 1;
+const FREED: u32 = 2;
+const ROOM: u32 = 3;
+const RANK: u32 = 4;
+const DUES: u32 = 8;
+/// What an id's place says instead: claimed and not due, taken and not visited, nobody's.
+const IDLE: u32 = u32::MAX;
+const TAKEN: u32 = u32::MAX - 1;
+const FREE: u32 = u32::MAX - 2;
+
+unsafe fn due_at(of: u32, id: u32) -> u32 {
+    of + DUES + id * 2
+}
+
+unsafe fn rank_at(of: u32, id: u32) -> u32 {
+    of + DUES + (get(of + ROOM) + id) * 2
+}
+
+/// The `which`th of the lists of ids, from 0: HEAP, WHERE, SPARE and OUT.
+unsafe fn ids(of: u32, which: u32) -> u32 {
+    of + DUES + get(of + ROOM) * (4 + which)
+}
+
+const HEAP: u32 = 0;
+const WHERE: u32 = 1;
+const SPARE: u32 = 2;
+const OUT: u32 = 3;
+
+unsafe fn sooner(of: u32, one: u32, other: u32) -> bool {
+    let (mine, its) = (number(due_at(of, one)), number(due_at(of, other)));
+    mine < its || mine == its && number(rank_at(of, one)) < number(rank_at(of, other))
+}
+
+unsafe fn sit(of: u32, at: u32, id: u32) {
+    set(ids(of, HEAP) + at, id);
+    set(ids(of, WHERE) + id, at);
+}
+
+unsafe fn up(of: u32, mut at: u32) {
+    let heap = ids(of, HEAP);
+    let id = get(heap + at);
+    while at > 0 {
+        let parent = (at - 1) / 2;
+        if !sooner(of, id, get(heap + parent)) {
+            break;
+        }
+        sit(of, at, get(heap + parent));
+        at = parent;
+    }
+    sit(of, at, id);
+}
+
+unsafe fn down(of: u32, mut at: u32) {
+    let heap = ids(of, HEAP);
+    let id = get(heap + at);
+    let size = get(of + SIZE);
+    loop {
+        let mut child = at * 2 + 1;
+        if child >= size {
+            break;
+        }
+        if child + 1 < size && sooner(of, get(heap + child + 1), get(heap + child)) {
+            child += 1;
+        }
+        if !sooner(of, get(heap + child), id) {
+            break;
+        }
+        sit(of, at, get(heap + child));
+        at = child;
+    }
+    sit(of, at, id);
+}
+
+unsafe fn is_scheduled(of: u32, id: u32) -> bool {
+    get(ids(of, WHERE) + id) < FREE
+}
+
+unsafe fn insert(of: u32, id: u32) {
+    let at = get(of + SIZE);
+    set(of + SIZE, at + 1);
+    sit(of, at, id);
+    up(of, at);
+}
+
+/// Out of the heap, where it is in it.
+unsafe fn withdraw(of: u32, id: u32) {
+    let at = get(ids(of, WHERE) + id);
+    if at >= FREE {
+        return;
+    }
+    set(ids(of, WHERE) + id, IDLE);
+    let last = get(of + SIZE) - 1;
+    set(of + SIZE, last);
+    if at == last {
+        return;
+    }
+    let moved = get(ids(of, HEAP) + last);
+    sit(of, at, moved);
+    up(of, at);
+    down(of, get(ids(of, WHERE) + moved));
+}
+
+/// Whether an id is its owner's.
+unsafe fn held(of: u32, id: u32) -> bool {
+    id < get(of + ROOM) && get(ids(of, WHERE) + id) != FREE
+}
+
+/// A place of words, zeros, made ready for `room` ids: DUES and eight words an id.
+#[no_mangle]
+pub unsafe extern "C" fn due_open(of: u32, room: u32) {
+    set(of + ROOM, room);
+    for id in 0..room {
+        set(ids(of, WHERE) + id, FREE);
+    }
+}
+
+/// All of `from` in `to`, opened with more room.
+#[no_mangle]
+pub unsafe extern "C" fn due_grown(from: u32, to: u32) {
+    for at in [SIZE, CLAIMED, FREED] {
+        set(to + at, get(from + at));
+    }
+    set_number(to + RANK, number(from + RANK));
+    for id in 0..get(from + ROOM) {
+        set_number(due_at(to, id), number(due_at(from, id)));
+        set_number(rank_at(to, id), number(rank_at(from, id)));
+        for which in [HEAP, WHERE, SPARE, OUT] {
+            set(ids(to, which) + id, get(ids(from, which) + id));
+        }
+    }
+}
+
+/// An id, the last given back first; -1 where there is no room for another.
+#[no_mangle]
+pub unsafe extern "C" fn due_claim(of: u32) -> i32 {
+    let freed = get(of + FREED);
+    let id = if freed > 0 {
+        set(of + FREED, freed - 1);
+        get(ids(of, SPARE) + freed - 1)
+    } else {
+        let id = get(of + CLAIMED);
+        if id >= get(of + ROOM) {
+            return -1;
+        }
+        set(of + CLAIMED, id + 1);
+        id
+    };
+    set(ids(of, WHERE) + id, IDLE);
+    set_number(rank_at(of, id), -1.0);
+    id as i32
+}
+
+/// The id is nobody's. -1 where it was already, as each of the next three answers.
+#[no_mangle]
+pub unsafe extern "C" fn due_release(of: u32, id: u32) -> i32 {
+    if !held(of, id) {
+        return -1;
+    }
+    withdraw(of, id);
+    set(ids(of, WHERE) + id, FREE);
+    set(ids(of, SPARE) + get(of + FREED), id);
+    count(of + FREED);
+    0
+}
+
+/// Due at `due`, ranked after every one added before; with `keeps`, at the rank it has.
+#[no_mangle]
+pub unsafe extern "C" fn due_set(of: u32, id: u32, due: f64, keeps: u32) -> i32 {
+    if !held(of, id) {
+        return -1;
+    }
+    if keeps == 0 || number(rank_at(of, id)) < 0.0 {
+        let rank = number(of + RANK);
+        set_number(rank_at(of, id), rank);
+        set_number(of + RANK, rank + 1.0);
+    }
+    set_number(due_at(of, id), due);
+    if is_scheduled(of, id) {
+        up(of, get(ids(of, WHERE) + id));
+        down(of, get(ids(of, WHERE) + id));
+    } else {
+        insert(of, id);
+    }
+    0
+}
+
+/// Due no more.
+#[no_mangle]
+pub unsafe extern "C" fn due_remove(of: u32, id: u32) -> i32 {
+    if !held(of, id) {
+        return -1;
+    }
+    withdraw(of, id);
+    set(ids(of, WHERE) + id, IDLE);
+    0
+}
+
+/// Takes out all due by `now`, in order: how many, each then asked of `due_visit`.
+#[no_mangle]
+pub unsafe extern "C" fn due_taken(of: u32, now: f64) -> u32 {
+    let mut taken = 0;
+    while get(of + SIZE) > 0 {
+        let id = get(ids(of, HEAP));
+        if number(due_at(of, id)) > now {
+            break;
+        }
+        withdraw(of, id);
+        set(ids(of, WHERE) + id, TAKEN);
+        set(ids(of, OUT) + taken, id);
+        taken += 1;
+    }
+    taken
+}
+
+/// The `at`th of those taken, to be visited; -1 where a visit before removed it, moved it or added
+/// it again.
+#[no_mangle]
+pub unsafe extern "C" fn due_visit(of: u32, at: u32) -> i32 {
+    let id = get(ids(of, OUT) + at);
+    if get(ids(of, WHERE) + id) != TAKEN {
+        return -1;
+    }
+    set(ids(of, WHERE) + id, IDLE);
+    id as i32
+}
+
+/// Those taken from the `at`th to `count` and not visited go back as they were.
+#[no_mangle]
+pub unsafe extern "C" fn due_back(of: u32, mut at: u32, count: u32) {
+    while at < count {
+        let id = get(ids(of, OUT) + at);
+        if get(ids(of, WHERE) + id) == TAKEN {
+            insert(of, id);
+        }
+        at += 1;
+    }
 }

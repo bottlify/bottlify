@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDeadlines } from './deadlines.js';
+import { testRun } from './byte-run.fixture.js';
+import { createRustDeadlines } from '../layers/kernel/internal/rust-deadlines.js';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 
 /**
@@ -194,6 +196,11 @@ function run(impl, seed){
                 {
                     impl.move(pick(held), clock);
                 }
+                if (what > 0.5 && what < 0.55)
+                {
+                    // A callback starts a timer: there may be no room for it where they lie.
+                    held.push(impl.claim());
+                }
                 return what > 0.9;
             });
         }
@@ -203,79 +210,84 @@ function run(impl, seed){
     return log;
 }
 
-test('the heap answers as a sorted list: order, ties by when added, removal in a visit', ()=>{
-    for (let seed = 1; seed <= 200; seed++)
-    {
-        assert.deepEqual(run(createDeadlines(1), seed), run(createReference(), seed),
-            `seed ${seed}`);
-    }
-});
-
-test('a visit that stops leaves the rest where they were, in order', ()=>{
-    const deadlines = createDeadlines();
-    const ids = [deadlines.claim(), deadlines.claim(), deadlines.claim()];
-    ids.forEach(id=>deadlines.add(5, id));
-    /** @type {number[]} */
-    const seen = [];
-    deadlines.takeDue(5, id=>{
-        seen.push(id);
-        return true;
-    });
-    assert.deepEqual(seen, [ids[0]]);
-    assert.equal(deadlines.size(), 2);
-    deadlines.takeDue(5, id=>{
-        seen.push(id);
-    });
-    assert.deepEqual(seen, ids, 'the two left came out in the order they were added');
-});
-
-test('a periodic deadline moved on keeps its place among the ones due with it', ()=>{
-    const deadlines = createDeadlines();
-    const [early, late] = [deadlines.claim(), deadlines.claim()];
-    deadlines.add(10, early);
-    deadlines.add(20, late);
-    deadlines.takeDue(10, id=>deadlines.move(id, 20));
-    assert.equal(deadlines.first(), early, 'added first, it is first at the tie');
-});
-
-test('an id is reused after its release, and one not claimed is refused', ()=>{
-    const deadlines = createDeadlines();
-    const id = deadlines.claim();
-    deadlines.add(3, id);
-    deadlines.release(id);
-    assert.equal(deadlines.soonest(), Infinity);
-    assert.equal(deadlines.claim(), id);
-    assert.throws(()=>deadlines.add(1, 99), RangeError);
-    assert.throws(()=>deadlines.remove(-1), RangeError);
-});
-
-test('takeDue is not called from inside its own visit', ()=>{
-    const deadlines = createDeadlines();
-    const id = deadlines.claim();
-    deadlines.add(1, id);
-    deadlines.add(1, deadlines.claim());
-    assert.throws(()=>deadlines.takeDue(1, ()=>deadlines.takeDue(1, ()=>{})),
-        /inside its own visit/);
-    assert.equal(deadlines.size(), 1, 'the one not visited went back');
-});
-
-test('a tick - the soonest asked, the due ones taken and moved on - makes nothing', async()=>{
-    const deadlines = createDeadlines();
-    for (let i = 0; i < 64; i++)
-    {
-        deadlines.add(i, deadlines.claim());
-    }
-    const clock = new Float64Array(1);
-    /** @param {number} id @param {number} due */
-    const periodic = (id, due)=>{
-        deadlines.move(id, due + 64);
-    };
-    const bytes = await bytesPerCall(()=>{
-        clock[0] += 1;
-        if (deadlines.soonest() <= clock[0])
+/** Both that are kept: Win32's own, and a scheduler's in the run's memory. */
+for (const [where, make] of Object.entries({ 'in JavaScript': createDeadlines,
+    'in Rust': (/** @type {number} */ room = 8)=>createRustDeadlines(testRun, room) }))
+{
+    test(`${where}: the heap answers as a sorted list: order, ties by when added, a removal`, ()=>{
+        for (let seed = 1; seed <= 200; seed++)
         {
-            deadlines.takeDue(clock[0], periodic);
+            assert.deepEqual(run(make(1), seed), run(createReference(), seed),
+                `seed ${seed}`);
         }
     });
-    assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes a tick`);
-});
+
+    test(`${where}: a visit that stops leaves the rest where they were, in order`, ()=>{
+        const deadlines = make();
+        const ids = [deadlines.claim(), deadlines.claim(), deadlines.claim()];
+        ids.forEach(id=>deadlines.add(5, id));
+        /** @type {number[]} */
+        const seen = [];
+        deadlines.takeDue(5, id=>{
+            seen.push(id);
+            return true;
+        });
+        assert.deepEqual(seen, [ids[0]]);
+        assert.equal(deadlines.size(), 2);
+        deadlines.takeDue(5, id=>{
+            seen.push(id);
+        });
+        assert.deepEqual(seen, ids, 'the two left came out in the order they were added');
+    });
+
+    test(`${where}: a periodic deadline moved on keeps its place among the ones due with it`, ()=>{
+        const deadlines = make();
+        const [early, late] = [deadlines.claim(), deadlines.claim()];
+        deadlines.add(10, early);
+        deadlines.add(20, late);
+        deadlines.takeDue(10, id=>deadlines.move(id, 20));
+        assert.equal(deadlines.first(), early, 'added first, it is first at the tie');
+    });
+
+    test(`${where}: an id is reused after its release, and one not claimed is refused`, ()=>{
+        const deadlines = make();
+        const id = deadlines.claim();
+        deadlines.add(3, id);
+        deadlines.release(id);
+        assert.equal(deadlines.soonest(), Infinity);
+        assert.equal(deadlines.claim(), id);
+        assert.throws(()=>deadlines.add(1, 99), RangeError);
+        assert.throws(()=>deadlines.remove(-1), RangeError);
+    });
+
+    test(`${where}: takeDue is not called from inside its own visit`, ()=>{
+        const deadlines = make();
+        const id = deadlines.claim();
+        deadlines.add(1, id);
+        deadlines.add(1, deadlines.claim());
+        assert.throws(()=>deadlines.takeDue(1, ()=>deadlines.takeDue(1, ()=>{})),
+            /inside its own visit/);
+        assert.equal(deadlines.size(), 1, 'the one not visited went back');
+    });
+
+    test(`${where}: a tick - the due ones taken and moved on - makes nothing`, async()=>{
+        const deadlines = make();
+        for (let i = 0; i < 64; i++)
+        {
+            deadlines.add(i, deadlines.claim());
+        }
+        const clock = new Float64Array(1);
+        /** @param {number} id @param {number} due */
+        const periodic = (id, due)=>{
+            deadlines.move(id, due + 64);
+        };
+        const bytes = await bytesPerCall(()=>{
+            clock[0] += 1;
+            if (deadlines.soonest() <= clock[0])
+            {
+                deadlines.takeDue(clock[0], periodic);
+            }
+        });
+        assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes a tick`);
+    });
+}

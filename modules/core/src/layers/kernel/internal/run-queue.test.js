@@ -7,9 +7,9 @@
 /**
  * The gate of the run queue: whole schedulers over the queue that is kept and over the one that
  * walks every thread (`run-queue.before.fixture.js`), run on the same seeded programs, choose
- * the same threads, on the same executors, and report the same. So do they over the queue in Rust
- * with its choice (`sched-rust/lib.rs`), in a memory of either width. And a turn's cost: what it
- * reads does not grow with the threads a program has made.
+ * the same threads, on the same executors, and report the same. So do they over the queue in
+ * Rust with its choice and its slices (`sched-rust/lib.rs`), in a memory of either width. And a
+ * turn's cost: what it reads does not grow with the threads a program has made.
  */
 
 import { after, test } from 'node:test';
@@ -18,12 +18,12 @@ import { createMemory } from '@bottlify/cellar';
 import { random } from '../../../../../cork/src/testing/sequences.js';
 import { SlotRecord } from '../../../system/slot-rows.js';
 import { oneExecutorCpu, scheduled } from './cpu.fixture.js';
-import { createRunQueue } from './run-queue.js';
+import { createRunQueue } from './run-queue.reference.fixture.js';
 import { createWalkedQueue } from './run-queue.before.fixture.js';
 import { runProgram } from './run-programs.fixture.js';
 import { SCHED_32, SCHED_64, SOURCE_SHA256 } from './sched-kernel.bytes.js';
 import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
-import { rustChoice, rustQueueOver } from './sched-queue.fixture.js';
+import { referenceOver, referenceScheduling } from './scheduling.reference.fixture.js';
 import { processBytes } from '../../../system/byte-range.js';
 import { testRun } from '../../../system/byte-run.fixture.js';
 import { createSwitcher } from './switch.js';
@@ -40,11 +40,10 @@ after(()=>{
     farRun.scope.close();
     far.close();
 });
-const inRust = (/** @type {any} */ run)=>(
-    { run, runQueue: rustQueueOver(run), turnChoice: rustChoice });
-/** The queues held to the one that walks. */
-const KEPT = { kept: { run: testRun, runQueue: createRunQueue }, 'in Rust': inRust(testRun),
-    'in Rust, by 64-bit addresses,': inRust(farRun) };
+/** What is held to the scheduling whose queue walks every thread. */
+const KEPT = { 'in JavaScript': { run: testRun, scheduling: referenceScheduling },
+    'in Rust': { run: testRun }, 'in Rust, by 64-bit addresses,': { run: farRun } };
+const walkedScheduling = referenceOver(createWalkedQueue);
 
 for (const [[which, parts], executors, timed] of Object.entries(KEPT).flatMap(queue=>
     [1, 2, 3].flatMap(count=>[false, true].map(one=>
@@ -64,7 +63,7 @@ for (const [[which, parts], executors, timed] of Object.entries(KEPT).flatMap(qu
             const kept = runProgram(options=>scheduled(
                 { ...options, ...parts }), random(seed), how);
             const walked = runProgram(options=>scheduled(
-                { ...options, run: testRun, runQueue: createWalkedQueue }), random(seed), how);
+                { ...options, run: testRun, scheduling: walkedScheduling }), random(seed), how);
             for (let at = 0; at < walked.picks.length; at++)
             {
                 assert.equal(kept.picks[at], walked.picks[at], `seed ${seed}, pick ${at}`);
@@ -121,7 +120,7 @@ function queued(names){
     {
         queue.join(thread);
     }
-    return { queue, threads, order: ()=>queue.taking.items.slice(0, queue.taking.count)
+    return { queue, threads, order: ()=>queue.taking().items.slice(0, queue.taking().count)
         .map(({ name })=>name).join('') };
 }
 
