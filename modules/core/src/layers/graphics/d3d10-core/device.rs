@@ -14,7 +14,7 @@ use crate::frame::{any_usage, Frame};
 use crate::link::Pass;
 use crate::making::{Can, Pipelines, State, DEFAULT_DEPTH};
 use crate::objects::{self, Object, Program, Range, Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
-use crate::said::{cannot, Said};
+use crate::said::{lacks, Said};
 use crate::returns::{Returned, Returns, What};
 use crate::setting::{Setting, Stream, Viewport, SLOTS, TARGETS};
 use crate::shown::Shown;
@@ -497,10 +497,12 @@ impl Device {
             return;
         }
         if self.now.geometry != 0 {
-            cannot("a draw through a geometry shader");
+            lacks("a draw through a geometry shader");
+            return;
         }
         if self.now.topology >= FIRST_PATCH_LIST {
-            cannot("a draw through the tessellator");
+            lacks("a draw through the tessellator");
+            return;
         }
         // The stage before the rasterizer may send its primitives to a layer and a viewport: it is
         // drawn once for each, each keeping its own.

@@ -13,6 +13,9 @@
 
 import { createHash } from 'node:crypto';
 
+/** @param {string} text */
+const textHash = text=>createHash('sha256').update(text).digest('hex').slice(0, 12);
+
 /** @param {ArrayLike<number>} bytes  the zeros past the last byte that is none say nothing */
 export const hash = bytes=>{
     let end = bytes.length;
@@ -243,6 +246,15 @@ function readCalls(calls, bytesOf, viewed, sampled){
                     stencil: depth.stencilClearValue });
                 break;
             }
+            // A depth texture's read back: the program it is read by, and how much of what.
+            case 'dispatchWorkgroups':
+                said.push({ dispatch: [...call.grid, 1, 1].slice(0, 3), targets: [],
+                    code: textHash(call.pipeline.descriptor.compute.module.descriptor.code),
+                    groups: [Object.fromEntries(call.groups[0].entries.filter(
+                        (/** @type {any} */ { resource })=>resource.texture).map(
+                        (/** @type {any} */ { binding, resource })=>[binding,
+                            `${viewed(resource)}:${resource.viewDescriptor?.aspect}`]))] });
+                break;
             case 'setPipeline':
                 now.pipeline = call.pipeline;
                 break;
