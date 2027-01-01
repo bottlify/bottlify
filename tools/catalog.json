@@ -2945,6 +2945,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-unsigned-places.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Is a place of the run's memory the Rust answers read unsigned, as one past 2 GiB comes below zero?",
+   "command": "node tools/checks/check-unsigned-places.mjs",
+   "tests": [
+    "tools/checks/check-unsigned-places.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-kept-rooms.mjs",
    "category": "checks",
    "kind": "check",
