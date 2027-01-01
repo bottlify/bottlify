@@ -19,6 +19,7 @@ mod ir;
 mod library;
 mod link;
 mod memory;
+mod pipeline;
 mod sampling;
 mod scratch;
 mod shader;
@@ -29,6 +30,7 @@ mod translate;
 mod wgsl;
 mod wire;
 
+use pipeline::Refused;
 use scratch::Scratch;
 use shader::Shader;
 use translate::Damaged;
@@ -122,12 +124,33 @@ requests! {
             }
         };
         let linked = link::program(&vs.shader, &ps, &linking, load.as_ref());
-        reply.bytes(&linked.vertex.0);
-        reply.bytes(&linked.fragment.0);
-        linked.groups.iter().for_each(|entries| reply.entries(entries));
+        reply.stages(&linked);
         reply.attributes(&linked.attributes);
         reply.words(&linked.targets);
         reply.strings(&linked.unsupported);
+    }
+
+    /// Everything of a draw's pipeline but its modules made and its layout.
+    describe_pipeline(request, reply) {
+        let vs = request.shader()?.shader;
+        let ps = request.shader()?.shader;
+        let mut said = alloc::vec::Vec::new();
+        let made = pipeline::describe(&vs, &ps, &mut request.pipeline(), &mut said);
+        reply.strings(&said);
+        match &made {
+            Ok(made) => {
+                reply.word(0);
+                reply.pipeline(made);
+            }
+            Err(Refused::Shaders(why)) => {
+                reply.word(1);
+                reply.bytes(why.as_bytes());
+            }
+            Err(Refused::Other(why)) => {
+                reply.word(2);
+                reply.bytes(why.as_bytes());
+            }
+        }
     }
 
     link_compute(request, reply) {

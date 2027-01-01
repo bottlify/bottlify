@@ -20,6 +20,7 @@ import { OPCODE } from '../d3d10/sm4.js';
 import * as reference from '../d3d10/wgsl.js';
 import { diceOf, randomShader } from './random-shaders.fixture.js';
 import { rustShaders as rust } from './rust-shaders.fixture.js';
+import { same } from './same.fixture.js';
 
 /** @typedef {import('./random-shaders.fixture.js').Dice} Dice */
 /** @typedef {Parameters<typeof reference.translateShader>} Asked */
@@ -32,27 +33,6 @@ const FORMATS = [...Object.values(reference.STORAGE_TEXTURE_FORMAT),
     ...Object.keys(reference.PACKED_TEXELS)];
 const FETCHED = [...Object.values(VERTEX_FORMAT), 'unorm8x4-bgra', 'rg11b10ufloat',
     'unorm10-10-10-2', 'float32x9', 'none'];
-/** What one of the two keeps beside what a shader is, and no renderer reads. */
-const OWN = new Set(['source', 'own', 'atomicOps', 'bytes']);
-
-/** Whether a fact says nothing, and may as well not be there. @param {string} key
- * @param {any} value */
-const silent = (key, value)=>OWN.has(key) || (key === 'rasterizerSamples' && value === false)
-    || (/^(unboundInterfaces|interpolation)$/.test(key) && Object.keys(value).length === 0);
-/**
- * An answer as the two are held: a thing said twice of one shader is said once, as an operand read
- * twice is asked twice in JavaScript.
- *
- * @param {any} answer
- */
-const held = answer=>JSON.parse(JSON.stringify(answer, (key, value)=>(silent(key, value)
-    ? undefined : key === 'unsupported' ? [...new Set(value)] : value)));
-
-/** Both answers, held equal. @param {string} what @param {any} js @param {any} core */
-function same(what, js, core){
-    assert.deepEqual(held(core), held(js), what);
-}
-
 /** @param {Dice} dice @returns {Asked[1]} */
 function options({ roll, once, pick }){
     const slots = (/** @type {number} */ most)=>Array.from({ length: most }, (_, slot)=>slot)

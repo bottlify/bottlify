@@ -12,6 +12,9 @@
  */
 
 import { utf8 } from '../../../system/text.js';
+import {
+    BLEND_FACTOR, BLEND_OP, COMPARE, CULL, STENCIL_OP,
+} from '../d3d10/pipeline-names.js';
 
 /** @typedef {import('../d3d10/wgsl.js').TranslatedShader} TranslatedShader */
 /** @typedef {import('../d3d10/wgsl.js').BindGroupLayoutEntry} Entry */
@@ -24,19 +27,25 @@ import { utf8 } from '../../../system/text.js';
  *     Options */
 /** @typedef {NonNullable<Parameters<typeof import('../d3d10/wgsl.js').linkProgram>[2]>} Linking */
 
+/** @typedef {import('../d3d10/pipeline-description.js').PipelineAsked} PipelineAsked */
+/** @typedef {import('../d3d10/pipeline-description.js').PipelineMade} PipelineMade */
+/** @typedef {import('../d3d10/pipeline-description.js').PipelineRefused} PipelineRefused */
+
 /** What a translation is made of: a program and its options, or a vertex shader that hands its
  * vertices on. @typedef {{ container: () => Container, options: Options }
  *     | { vertices: number, of: Source }} Source */
 /** @typedef {TranslatedShader & { source: Source, own: Entry[] }} Translated */
+/** The functions of `d3d10/wgsl.js` both have. @typedef {Pick<typeof import('../d3d10/wgsl.js'),
+ *     'ownEntries' | 'linkProgram' | 'linkDomain' | 'linkGeometryDraw' | 'linkCompute'
+ *     | 'geometryStage' | 'passThroughGeometry' | 'linkGeometry' | 'linkHull'
+ *     | 'linkVertexPatches' | 'linkDomainPositions'>} Links */
 /**
  * What a renderer asks of either translator. `later`: the same container, asked for again at each
  * link by the one that keeps no body; `source` says a translation is such a one's.
  *
- * @typedef {Pick<typeof import('../d3d10/wgsl.js'), 'ownEntries' | 'linkProgram' | 'linkDomain'
- *     | 'linkGeometryDraw' | 'linkCompute' | 'geometryStage' | 'passThroughGeometry'
- *     | 'linkGeometry' | 'linkHull' | 'linkVertexPatches' | 'linkDomainPositions'>
- *     & { translateShader: (container: Container, options?: Options, later?: () => Container) =>
- *         TranslatedShader & { source?: Source } }} Shaders
+ * @typedef {Links & { translateShader: (container: Container, options?: Options,
+ *         later?: () => Container) => TranslatedShader & { source?: Source },
+ *     describePipeline?: (asked: PipelineAsked) => PipelineMade | PipelineRefused }} Shaders
  */
 
 const STRUCTURES = /** @type {const} */ (['typed', 'raw', 'structured']);
@@ -56,6 +65,14 @@ const bitsOf = value=>{
     return floatBits[0];
 };
 
+/** @param {number} bits */
+const floatOf = bits=>{
+    floatBits[0] = bits;
+    return floatIn[0];
+};
+
+/** D3D10_INPUT_PER_INSTANCE_DATA. */
+const PER_INSTANCE = 1;
 /** SHADER_KIND's. */
 const GEOMETRY = 2;
 /** A stage that binds and keeps nothing. @type {Omit<Translated, 'source' | 'body'>} */
@@ -178,6 +195,45 @@ class Request {
             .words(linking.dualSource ? 1 : 0, linking.clipDistances === true ? 1 : 0);
     }
 
+    /** A pass, written as an index over a count. @param {string} pass */
+    #pass(pass){
+        return this.option(pass, one=>this.words(...one.split('/').map(Number)));
+    }
+    /** @param {any} face */
+    #face(face){
+        return this.words(face.StencilFunc, face.StencilFailOp, face.StencilDepthFailOp,
+            face.StencilPassOp);
+    }
+    /** @param {PipelineAsked} asked */
+    pipeline(asked){
+        const { rasterizer: raster, depthStencil: depth, blend, device } = asked;
+        this.list(asked.inputLayout.elements, one=>this.text(one.SemanticName).words(
+            one.SemanticIndex ?? 0, one.Format, one.InputSlot, one.AlignedByteOffset,
+            one.InputSlotClass === PER_INSTANCE ? 1 : 0, one.InstanceDataStepRate ?? 1))
+            .list(asked.strides, stride=>this.words(stride ?? 0))
+            .words(asked.indirect ? 1 : 0);
+        this.words(asked.targetFormats.length);
+        asked.targetFormats.forEach((format, index)=>this.option(format, one=>this.text(one))
+            .words(asked.targetWriteMasks[index]));
+        this.option(asked.depthFormat, one=>this.text(one))
+            .words(asked.depthReadOnly, asked.sampleCount)
+            .#pass(asked.layerPass).#pass(asked.viewportPass)
+            .option(asked.earlyDepth, one=>this.text(one.split(':')[0])
+                .words(one.endsWith(':ms') ? 1 : 0))
+            .words(raster.FillMode, raster.CullMode, raster.FrontCounterClockwise ? 1 : 0,
+                raster.DepthBias, bitsOf(raster.DepthBiasClamp),
+                bitsOf(raster.SlopeScaledDepthBias), raster.DepthClipEnable ? 1 : 0)
+            .words(depth.DepthEnable ? 1 : 0, depth.DepthWriteMask, depth.DepthFunc,
+                depth.StencilEnable ? 1 : 0, depth.StencilReadMask, depth.StencilWriteMask)
+            .#face(depth.FrontFace).#face(depth.BackFace);
+        return this.words(blend.alphaToCoverage ? 1 : 0)
+            .list(blend.targets, one=>this.words(one.BlendEnable ? 1 : 0, one.BlendOp, one.SrcBlend,
+                one.DestBlend, one.BlendOpAlpha, one.SrcBlendAlpha, one.DestBlendAlpha,
+                one.RenderTargetWriteMask))
+            .words(device.dualSource ? 1 : 0, device.clips ? 1 : 0, device.float32Blending ? 1 : 0,
+                device.unclips ? 1 : 0);
+    }
+
     /** Sent, and its reply. @param {any} core @param {string} name */
     ask(core, name){
         const at = core.reserve(this.#size) >>> 0;
@@ -278,6 +334,70 @@ class Reply {
     }
     module(){
         return { code: this.text(), entries: this.entries(), unsupported: this.texts() };
+    }
+    /** @template T @param {() => T} each @returns {T | null} */
+    option(each){
+        return this.word() === 0 ? null : each();
+    }
+    #part(){
+        const [operation, from, to] = this.some(3);
+        return { srcFactor: BLEND_FACTOR[from], dstFactor: BLEND_FACTOR[to],
+            operation: BLEND_OP[operation] };
+    }
+    #face(){
+        const [compare, fail, depthFail, pass] = this.some(4);
+        return { compare: COMPARE[compare], failOp: STENCIL_OP[fail],
+            depthFailOp: STENCIL_OP[depthFail], passOp: STENCIL_OP[pass] };
+    }
+    #depth(){
+        const [writes, compare, bias, slope, clamp] = this.some(5);
+        const stencil = this.option(()=>{
+            const [stencilReadMask, stencilWriteMask] = this.some(2);
+            return { stencilReadMask, stencilWriteMask, stencilFront: this.#face(),
+                stencilBack: this.#face() };
+        });
+        return { depthWriteEnabled: writes !== 0, depthCompare: COMPARE[compare], ...stencil,
+            depthBias: bias | 0, depthBiasSlopeScale: floatOf(slope),
+            depthBiasClamp: floatOf(clamp) };
+    }
+    /** @param {PipelineAsked} asked @param {string[]} said @returns {PipelineMade} */
+    pipeline(asked, said){
+        const [vertex, fragment] = [this.text(), this.text()];
+        const groups = [this.entries(), this.entries()];
+        /** @type {number[]} */
+        const slots = [];
+        const buffers = this.list(()=>{
+            const [slot, arrayStride, instanced] = this.some(3);
+            slots.push(slot);
+            return { arrayStride, stepMode: instanced ? 'instance' : 'vertex',
+                attributes: this.list(()=>{
+                    const [shaderLocation, offset] = this.some(2);
+                    return { shaderLocation, offset, format: this.text() };
+                }) };
+        });
+        let index = 0;
+        const targets = this.list(()=>{
+            const format = asked.targetFormats[index++];
+            return this.option(()=>{
+                const writeMask = this.word();
+                const blend = this.option(()=>({ color: this.#part(), alpha: this.#part() }));
+                return { format, writeMask, ...blend ? { blend } : {} };
+            });
+        });
+        const [cull, counterClockwise, unclipped, covers] = this.some(4);
+        const depth = this.option(()=>this.#depth());
+        const { topology } = asked;
+        return {
+            said, refused: null, vertex, fragment, groups, buffers, slots, targets,
+            primitive: { topology, cullMode: CULL[cull],
+                frontFace: counterClockwise ? 'ccw' : 'cw',
+                ...unclipped ? { unclippedDepth: true } : {},
+                ...topology.endsWith('strip') && asked.indexFormat
+                    ? { stripIndexFormat: asked.indexFormat } : {} },
+            depthStencil: depth && { format: asked.depthFormat, ...depth },
+            multisample: { count: asked.sampleCount, mask: asked.sampleMask >>> 0,
+                alphaToCoverageEnabled: covers !== 0 },
+        };
     }
     /** @returns {HullStage} */
     patch(){
@@ -400,6 +520,15 @@ export function createShaders(module){
 
         linkProgram: (vs, ps, linking = {})=>program(request=>request.words(0)
             .shader(sourceOf(vs)).shader(sourceOf(ps)), linking),
+
+        describePipeline(asked){
+            const reply = ask().shader(sourceOf(asked.vs)).shader(sourceOf(asked.ps))
+                .pipeline(asked).ask(core, 'describe_pipeline');
+            const said = reply.texts();
+            const refused = reply.word();
+            return refused === 0 ? reply.pipeline(asked, said)
+                : { said, refused: reply.text(), untranslatable: refused === 1 };
+        },
 
         linkDomain: (ds, _, ps, hull, stage, linking = {})=>program(request=>request.words(1)
             .shader(sourceOf(ds)).shader(sourceOf(ps)), linking,
