@@ -93,11 +93,11 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { regionModule } from '../../modules/cork/src/region-module.js';
-import { BLOCK_MARK_ARM, BLOCK_MARK_END } from '../../modules/cork/src/emit/region.js';
 import { ownLayout } from '../../modules/cork/src/runtime/layout.js';
 import { formOf } from '../../modules/cork/src/runtime/profile-forms.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
 import { CallStack } from '../../modules/cork/src/runtime/state-places.js';
+import { blockCode } from '../lib/machine-blocks.mjs';
 
 // This thread translates in a workspace of a run of its own (`emit/workspace.js`).
 await placeTestWorkspace();
@@ -295,104 +295,6 @@ const spaceOption = value('--space') === null ? {}
     : { space: Number(value('--space')) * 2 ** 30 };
 /** Where a block's mark is stored: in the state page, short of `nanFirst`. */
 const markOffset = ownLayout({ ramSize, ramBase, ...bits === 64 ? { bits: 64 } : {} }).regs + 1020;
-
-/**
- * The machine code of each block, by the marks a diagnostic build stores at
- * their starts (`blockMark`): x86-64 holds the mark as an immediate, arm64 builds
- * it in a register with `mov`/`movk` before the store. A block emitted twice (a
- * hoisted loop's two copies), or whose code the compiler made twice (a loop it
- * unrolled), keeps its cheapest copy, the one its turns mostly run; a block
- * ending in a switch is its code before the case arms and its cheapest arm (each
- * arm marked with `BLOCK_MARK_ARM`), as a run takes one; the code
- * before the first mark (the prologue and the dispatch) and past the end mark
- * (the epilogue, the cold paths moved there) belongs to no block.
- *
- * @param {string[]} lines  the function's instructions, without the padding
- * @returns {{ code: Map<number, string[]>, marks: Set<string> }}
- */
-function blockCode(lines){
-    /** @type {Map<string, string[][]>} by block and copy, each time its mark comes */
-    const segments = new Map();
-    /** @type {string[] | null} */
-    let into = null;
-    const marks = new Set();
-    for (let i = 0; i < lines.length; i++)
-    {
-        const line = lines[i];
-        let mark = -1;
-        // V8 prints x27 as `cp` where it is free for other values.
-        const arm = /(movk|movz)\s+([wx]\d+|cp), #0x6b5a(0000)?(, lsl #16)?$/.exec(line);
-        const x64 = arm === null ? /0x6b5a([0-9a-f]{4})\b/.exec(line) : null;
-        if (x64)
-        {
-            mark = Number.parseInt(x64[1], 16);
-            marks.add(line);
-        }
-        else if (arm)
-        {
-            // movz of the low half then movk of the high one, or one movz
-            // of the whole when the low half is zero.
-            mark = 0;
-            marks.add(line);
-            const reg = arm[2] === 'cp' ? 'cp' : `[wx]${arm[2].slice(1)}`;
-            const low = new RegExp(`movz?\\s+${reg}, #(0x[0-9a-f]+|\\d+)$`)
-                .exec(lines[i - 1] ?? '');
-            if (arm[1] === 'movk' && low)
-            {
-                mark = Number(low[1]);
-                marks.add(lines[i - 1]);
-            }
-            // The store of the value made, where it follows close.
-            const stored = new RegExp(`str\\s+${arm[2] === 'cp' ? 'w27'
-                : `w${arm[2].slice(1)}`}, \\[x\\d+, #${markOffset}\\]`);
-            const store = lines.slice(i + 1, i + 4).find(next=>stored.test(next));
-            if (store)
-            {
-                marks.add(store);
-            }
-        }
-        if (mark >= 0)
-        {
-            const index = mark & 0xfff;
-            into = null;
-            if (index !== BLOCK_MARK_END)
-            {
-                const key = `${index}:${mark >> 12}`;
-                into = [];
-                segments.set(key, [...segments.get(key) ?? [], into]);
-            }
-            continue;
-        }
-        if (into !== null)
-        {
-            into.push(line);
-        }
-    }
-    /** @type {Map<number, string[]>} */
-    const byIndex = new Map();
-    /** @type {Map<number, string[]>} by block, its cheapest switch arm */
-    const arms = new Map();
-    for (const [key, instances] of segments)
-    {
-        const [index, copy] = key.split(':').map(Number);
-        const kept = copy === BLOCK_MARK_ARM ? arms : byIndex;
-        for (const segment of instances)
-        {
-            const real = segment.filter(line=>!marks.has(line));
-            const known = kept.get(index);
-            if (known === undefined || real.length < known.length)
-            {
-                kept.set(index, real);
-            }
-        }
-    }
-    // A run of a block that ends in a switch runs its code before the arms and one arm.
-    for (const [index, arm] of arms)
-    {
-        byIndex.set(index, [...byIndex.get(index) ?? [], ...arm]);
-    }
-    return { code: byIndex, marks };
-}
 
 /**
  * By block start and the region that ran it (`start@entry`), how often it ran:
@@ -605,7 +507,7 @@ for (const entry of entries)
     const x86 = made.blocks.reduce((sum, block)=>sum + block.instructions, 0);
     const lines = machineCode(made.wasm, exportedIndex(made.wasm, 'region'));
     const { code: byBlock, marks } = profile === null ? { code: new Map(), marks: new Set() }
-        : blockCode(lines);
+        : blockCode(lines, markOffset);
     const real = lines.filter(line=>!/\s(nop|int3)\b|jump table entry|constant pool/.test(line)
         && !marks.has(line));
     let regionX86 = 0;
