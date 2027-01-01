@@ -485,8 +485,9 @@ test('the module lives line says what is alive past what is held, and an engine 
     assert.equal(describeModuleFlow({}), 'modules by the half minute: not measured');
     assert.equal(describeCodeRoom({ codeRoom: { room: 72 * 2 ** 20, used: 54 * 2 ** 20, wanted: 4,
         heldBack: 9 }, moduleLives: { bytes: 60 * 2 ** 20, compiled: 700 }, heldBytes: 2 ** 20,
-    regionsGone: { moved: 2, cold: 30 } }), 'room for code: the run has 54.0 MB of wasm compiled'
-        + ' and not collected, of 72.0 MB, so a start is to be 4 times as hot, for which 9 wait;'
+    regionsGone: { moved: 2, cold: 30 } }), 'room for code: the run has 54.0 MB of machine'
+        + ' code by what its wasm is reckoned to make, of 72.0 MB,'
+        + ' so a start is to be 4 times as hot, for which 9 wait;'
         + ' this executor made 60.0 MB in 700 modules and holds 1.0 MB; its regions left:'
         + ' cold 30, moved 2');
     assert.equal(describeCodeRoom({}), 'room for code: not measured');

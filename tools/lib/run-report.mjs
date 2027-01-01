@@ -450,8 +450,8 @@ export function describeCodeRoom(cork){
     const room = Number.isFinite(code.room ?? Infinity) ? `of ${mb(code.room)}` : 'with no bound';
     const gone = Object.entries(cork.regionsGone ?? {}).sort(([, a], [, b])=>Number(b) - Number(a))
         .map(([why, n])=>`${why} ${n}`).join(', ');
-    return `room for code: the run has ${mb(code.used)} of wasm compiled and not collected,`
-        + ` ${room}, so a start is to be ${code.wanted} times as hot,`
+    return `room for code: the run has ${mb(code.used)} of machine code by what its wasm is`
+        + ` reckoned to make, ${room}, so a start is to be ${code.wanted} times as hot,`
         + ` for which ${code.heldBack} wait;`
         + ` this executor made ${mb(lives.bytes)} in ${lives.compiled} modules`
         + ` and holds ${mb(cork.heldBytes ?? 0)}; its regions left: ${gone || 'none'}`;

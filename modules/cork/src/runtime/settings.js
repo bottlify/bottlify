@@ -121,9 +121,10 @@ export const SETTINGS = {
     // JavaScriptCore reserves room for machine code once, and a function it had none for is
     // interpreted for good, slower than the program's own code by this interpreter.
     codeRoom: { kind: 'host', value: Infinity,
-        doc: 'The wasm bytes, held or let go of and not yet collected, that the engine has room'
-            + ' to compile. Past 84 % of them code is to be the hotter before it is translated'
-            + ' the less is left: 4 times at 92 %, 29 at 97.' },
+        doc: 'The bytes of machine code the engine has room for, as they are reckoned of the wasm'
+            + ' held or let go of and not yet collected (`code_room.rs`). Past 84 % of them code'
+            + ' is to be the hotter before it is translated the less is left, 4 times at 92 %, 29'
+            + ' at 97, and what does not run is let go the sooner.' },
     // A menu and a level's load reach code the level's frames never run again,
     // and outside the iOS ceiling nothing let it go: a module not entered over this
     // much of the runtime's work is let go to the store (`evictCold`).
@@ -147,12 +148,13 @@ export const SETTINGS = {
             + ' diagnostics).' },
     // The engine's room for code is all runtimes' of the browser's process.
     codeCount: { kind: 'host',
-        value: /** @type {{ take(bytes: number): void, give(bytes: number): void,
-            wanted(): number } | null} */ (null),
+        value: /** @type {{ take(bytes: number, workMs: number): number,
+            give(bytes: number, born: number): void, wanted(): number } | null} */ (null),
         shown: 'none',
         doc: 'Where a host counts what its runtimes had compiled together, for `codeRoom`:'
-            + ' `{ take(bytes), give(bytes), wanted() }`. A module is taken as it is made and given'
-            + ' back as it is collected; `wanted`: how many times as hot as usual code is to be'
+            + ' `{ take(bytes, workMs), give(bytes, born), wanted() }`. A module is taken'
+            + ' as it is made and given back with what that answered as it is collected; `wanted`:'
+            + ' how many times as hot as usual code is to be'
             + ' before it is translated. Without it, once.' },
     mapIn: { kind: 'host', value: /** @type {(() => any) | null} */ (null),
         shown: 'none',
@@ -637,14 +639,13 @@ export const DEFAULTS = valuesOf(SETTINGS);
 /* It interprets a function until it is hot: 800 of a translator's first called took 4.2 ms and 3.8
  * the second time (WebKitGTK 2.52.6), where V8 compiled them in 193 (node 24).
  */
-/* On ARM64 it takes 336 MB of machine code at the most, all of a process's. A byte of wasm made is
- * 2.6 of them (Doom 3 on x64), so this leaves some 120 MB to our JavaScript and to what is not
- * counted here (`roadmap/jsc-made.md`).
+/* On ARM64 it takes 336 MB of machine code at the most, all of a process's. Our JavaScript had 35
+ * of them in Doom 3 and some 45 in The Sims 2; the rest is wasm's (`roadmap/jsc-made.md`).
  */
 /** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number,
  *     firstCallBytes?: number, codeRoom?: number }>} */
 const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
-    firstCallBytes: Infinity, codeRoom: 82 << 20 } };
+    firstCallBytes: Infinity, codeRoom: 288 << 20 } };
 
 /** What only the emitter in JavaScript does, or the thread that runs the program with it: by
  * setting, the values that ask for it.

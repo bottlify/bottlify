@@ -39,6 +39,7 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
     bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
+import { createCodeReckoning } from './code-reckoning.js';
 import { createCompiledBytes } from './compiled-bytes.js';
 import { exceptionName, hostFault, toldWhere } from './faults.js';
 import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
@@ -1010,7 +1011,6 @@ export function createCorkHost(config){
     // from the run's own part, once, and from no process running them.
     // One for the run, so every process of it finds the run's keeping.
     const sharedCharge = runSharedCharge(memoryBudget);
-    const compiledBytes = createCompiledBytes(memoryBudget, memoryHolder);
     // Cold diagnostics only. A holder can cover several executors. The
     // shared charge is scoped to the run on this JS thread. Neither figure
     // is a sum to take across executor reports. RSS is for the whole native
@@ -3159,6 +3159,8 @@ export function createCorkHost(config){
             playing: ()=>played, table: ()=>runtime.functionTable?.() ?? null,
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
+    const compiledBytes = createCompiledBytes(memoryBudget, memoryHolder,
+        wasmTier?.codeReckoning ?? createCodeReckoning());
     /** An instruction as the translator reads it; the reference's decoder where the reference
      * runs. @type {(read: (at: number) => number, address: number) => any} */
     const instructionAt = wasmTier === null
@@ -3844,7 +3846,7 @@ export function createCorkHost(config){
      * @type {Promise<number> | undefined} */
     let observed;
     const formPending = ()=>{
-        compiledBytes.look(hotStarts, runtime.codeRoom?.() ?? Infinity);
+        compiledBytes.look(hotStarts, runtime.codeRoom?.() ?? Infinity, runtime.workMs?.() ?? 0);
         const batch = runtime.translatePending();
         if (batch !== observed)
         {
