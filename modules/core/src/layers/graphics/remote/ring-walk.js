@@ -90,6 +90,9 @@ function walkOf(memory){
     return walk;
 }
 
+/** What there is no room for is not seen. */
+const REACHES_NOTHING = ()=>false;
+
 /**
  * Whether what lies in a buffer is the memory a room is in, asked once of each buffer: a memory
  * that grew has another.
@@ -97,16 +100,13 @@ function walkOf(memory){
  * @param {WalkRoom | null} lies @param {number} word  one of the room's that may be moved on
  * @returns {(buffer: ArrayBufferLike) => boolean}
  */
-export function reachOf(lies, word){
+export const reachOf = (lies, word)=>(lies === null ? REACHES_NOTHING : reachOver(lies, word));
+
+/** @param {WalkRoom} lies @param {number} word */
+const reachOver = ({ words, at }, word)=>{
     /** @type {WeakMap<ArrayBufferLike, boolean>} */
-    const reached = new WeakMap();
-    if (lies === null)
-    {
-        return ()=>false;
-    }
-    const { words, at } = lies;
-    reached.set(words.buffer, true);
-    return buffer=>{
+    const reached = new WeakMap([[words.buffer, true]]);
+    return (/** @type {ArrayBufferLike} */ buffer)=>{
         let known = reached.get(buffer);
         if (known === undefined)
         {
@@ -122,7 +122,7 @@ export function reachOf(lies, word){
         }
         return known;
     };
-}
+};
 
 /**
  * The walks of a thread's roots: the rooms of each in the run's memory, given back together as it

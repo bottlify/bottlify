@@ -639,6 +639,7 @@ export function createComPublisher({ publishInterface, unpublishInterface,
     let forgotten = null;
     /** @param {number} key */
     const forget = key=>{
+        // cold: as an object goes.
         byPointer.delete(key) && forgotten?.(key);
     };
     const seam = { byPointer, forget, refuse, publishInterface, unpublishInterface, counting,

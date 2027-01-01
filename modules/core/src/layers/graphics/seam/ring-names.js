@@ -32,7 +32,7 @@ const SLOTS = 192;
 /** @typedef {import('../d3d8/commands.js').ByteSource} ByteSource */
 /** @typedef {{ commandObjects: (records: ByteSource, objectAt: (pointer: number) => any,
  *     each?: null, lists?: any[][]) => any[],
- *     namedArguments: () => readonly number[] }} Commands */
+ *     namedArguments: () => Int32Array }} Commands */
 
 /**
  * @param {{ room?: ((words: number) => import('../remote/ring-walk.js').WalkRoom) | null,

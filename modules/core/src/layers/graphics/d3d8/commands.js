@@ -440,13 +440,23 @@ export function commandSet(slots, table){
     };
 
     /** Which arguments of each slot's record are objects, a bit each. */
-    const namedArguments = ()=>Array.from(bySlot, entry=>{
-        if (entry?.copiedObjects)
+    const namedArguments = ()=>{
+        const named = new Int32Array(bySlot.length); // cold: once a set.
+        for (let slot = 0; slot < named.length; slot++)
         {
-            throw new Error('commands: a record that names as many objects as it says');
+            const entry = bySlot[slot];
+            if (entry?.copiedObjects)
+            {
+                throw new Error('commands: a record that names as many objects as it says');
+            }
+            const objects = entry?.objects ?? NO_OBJECTS;
+            for (let k = 0; k < objects.length; k++)
+            {
+                named[slot] |= 1 << objects[k];
+            }
         }
-        return (entry?.objects ?? NO_OBJECTS).reduce((bits, index)=>bits | 1 << index, 0);
-    });
+        return named;
+    };
 
     /**
      * The tokens of the state blocks a run applies (`stale` commands that
