@@ -343,20 +343,49 @@ export function createSyncFunctions(host){
      * there, by what its executor raised last: refused then, as one that had ended before.
      *
      * @param {any} thread @param {() => number} act
-     * @param {() => number} [ended]  the answer for one that ended
      * @returns {number | Promise<number>}
      */
-    const onceStopped = (thread, act, ended = ()=>{
-        host.setLastError?.(ERROR_GEN_FAILURE);
-        return 0;
-    })=>andThen(
+    const onceStopped = (thread, act)=>andThen(
         kernel.settleThread(thread) === false ? kernel.settledThread(thread) : null, ()=>{
             if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
             {
-                return ended();
+                host.setLastError?.(ERROR_GEN_FAILURE);
+                return 0;
             }
             return act();
         });
+
+    /**
+     * SuspendThread's answer for a thread that stands: its count before. One that ended before it
+     * stopped is not stopped, as one that had ended.
+     *
+     * @param {any} thread @param {number} previous
+     */
+    const suspendedFrom = (thread, previous)=>{
+        if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
+        {
+            kernel.resumeThread(thread);
+            host.setLastError?.(ERROR_ACCESS_DENIED);
+            return WAIT_FAILED;
+        }
+        return previous >>> 0;
+    };
+
+    /** The same of one still running on another executor. @param {any} thread @param {number} previous */
+    const suspendedLater = (thread, previous)=>andThen(kernel.settledThread(thread),
+        // cold: a wait for another executor's slice costs more.
+        ()=>suspendedFrom(thread, previous));
+
+    /**
+     * SuspendThread's answer once the thread stands. As a processor stops one in microseconds, it
+     * does by then: one on another executor went on to the end of its slice, and a collector that
+     * had stopped every thread so (an old Mono's) looked through memory that changed under it.
+     *
+     * @param {any} thread @param {number} previous
+     * @returns {number | Promise<number>}
+     */
+    const onceSuspended = (thread, previous)=>(kernel.settleThread(thread) === false
+        ? suspendedLater(thread, previous) : suspendedFrom(thread, previous));
 
     /**
      * The registers a switched-away thread's saved state holds, in either
@@ -1466,17 +1495,8 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_SIGNAL_REFUSED);
                     return WAIT_FAILED;
                 }
-                // Another stands by the time this answers, as a processor stops one in
-                // microseconds. One on another executor went on to the end of its slice: a
-                // collector that had stopped every thread so (an old Mono's) looked through memory
-                // that changed under it.
                 return thread === host.currentThread() ? host.park(thread)
-                    : onceStopped(thread, ()=>previous >>> 0, ()=>{
-                        // It ended before it stopped: none is stopped, as of one that had ended.
-                        kernel.resumeThread(thread);
-                        host.setLastError?.(ERROR_ACCESS_DENIED);
-                        return WAIT_FAILED;
-                    });
+                    : onceSuspended(thread, previous);
             },
         },
 
