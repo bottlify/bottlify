@@ -3908,3 +3908,11 @@ format the GPU has not is kept in a wider one (`d3d10-core/texels.rs`), and a co
 maps is read out of that: the fourth byte of B8G8R8X8, which Direct3D leaves unused, comes back as 255,
 and -32768 of a signed sixteen-bit channel as -32767, as both are -1.0. The device in JavaScript
 answers so of what the GPU drew, and with the program's own bytes of what it did not. *2027-01-01.*
+
+**A383. Temporary: VirtualQuery tells of a thread's stack as given whole, with no guard and no
+reserve.** Windows gives a stack's top pages, one guard page under them and the rest reserved, and
+StackLimit in the thread block moves down as it grows; here every page of the reserve is given and
+writable from the start, and StackLimit is its lowest. A program that finds a stack's end by walking
+down while pages are writable (Boehm's collector) finds the right one; one that looks for the guard
+page, or counts what of a stack is given, does not. It stands until a push that touches a guard page
+can be told (A285), and goes with that. *2027-01-01.*
