@@ -4,7 +4,9 @@
  * See LICENSE for details
  */
 
-import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS } from './sync-guest.js';
+import {
+    EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, POSTED_AT, SEMAPHORE_SLOTS,
+} from './sync-guest.js';
 
 /**
  * The kernel's table of handle words and its mutexes' and events' own words, which the guest's
@@ -28,7 +30,8 @@ export function createHandleTablePlace({ guest, kernel, allocate, handleWords })
         {
             return null;
         }
-        const words = allocate(EVENT_SLOTS * 4);
+        // And the word past them that says a call is left to be done (`POSTED_AT`).
+        const words = allocate(POSTED_AT + 4);
         const mutexes = allocate(MUTEX_SLOTS * 4);
         const events = allocate(EVENT_WORD_SLOTS * 4);
         // A machine out of memory hands none out: the waits stay the host's,
@@ -37,7 +40,7 @@ export function createHandleTablePlace({ guest, kernel, allocate, handleWords })
         {
             return null;
         }
-        guest.fill(words, 0, EVENT_SLOTS * 4);
+        guest.fill(words, 0, POSTED_AT + 4);
         guest.fill(mutexes, 0, MUTEX_SLOTS * 4);
         guest.fill(events, 0, EVENT_WORD_SLOTS * 4);
         // The semaphores' two words each at the table's end (`sync-guest.js`).
