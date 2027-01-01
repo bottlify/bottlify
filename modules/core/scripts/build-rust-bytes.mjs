@@ -24,6 +24,7 @@ import { withSharedMemoryImport } from '../../cork/src/wasm/shared-import.js';
 import { sectionsOf } from '../../cork/src/runtime/module-bytes.js';
 import { isMain } from '../../../tools/lib/common.mjs';
 import { narrowModule, rustCompiler, wideModule } from '../../../tools/lib/rust-wasm.mjs';
+import { sourcesOfRoot } from '../../../tools/lib/wasm-atomics.mjs';
 
 const SRC = new URL('../src/', import.meta.url);
 /** The modules: the source and the bytes, from `src`, and what the two arrays are called. */
@@ -45,7 +46,8 @@ export const PARTS = Object.freeze({
         target: 'layers/audio/output/mix-gate.bytes.fixture.js', name: 'MIX_GATE',
         own: ['--cfg', 'gate'], asks: 'between' },
     sched: { source: 'layers/kernel/internal/sched-rust/lib.rs',
-        target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED' },
+        target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED',
+        own: ['-C', 'target-feature=+atomics'] },
     walk: { source: 'layers/graphics/remote/walk-rust/lib.rs',
         target: 'layers/graphics/remote/walk.bytes.js', name: 'WALK' },
 });
@@ -60,9 +62,11 @@ const IMPORTS = 'memory,__memory_base,__table_base';
 /** The section statics are in. */
 const DATA = 11;
 
-/** The SHA-256 of a part's source. @param {Part} part */
-export const sourceDigest = ({ source })=>createHash('sha256')
-    .update(readFileSync(new URL(source, SRC))).digest('hex');
+const read = (/** @type {string} */ path)=>(existsSync(path) ? readFileSync(path, 'utf8') : null);
+
+/** The SHA-256 of a part's source, the files its root names with it. @param {Part} part */
+export const sourceDigest = ({ source })=>createHash('sha256').update(
+    sourcesOfRoot(fileURLToPath(new URL(source, SRC)), read).map(read).join('')).digest('hex');
 
 /** Made ready for a shared memory. @param {Uint8Array} bytes @param {Part} part */
 function shared(bytes, { source, asks }){

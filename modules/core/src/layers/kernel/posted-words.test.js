@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { random } from '../../../../cork/src/testing/sequences.js';
-import { placeWords } from '../../system/placed-words.js';
+import { placeWords, wordsAt } from '../../system/placed-words.js';
 import { testRun } from '../../system/byte-run.fixture.js';
 import { POST_WORDS, Posted, openPosts } from '../cpu/internal/posts.js';
 import * as guestCode from '../win32/kernel32/sync-guest.js';
@@ -37,7 +37,7 @@ function kernel(/** @type {any} */ words = null){
     let stop = ()=>{};
     const threads = [0, 1, 2].map(id=>({ id: id * 4 + 4, name: `t${id}`, state: 'ready',
         waitResult: /** @type {number | null} */ (null), timed: false, suspendCount: 0 }));
-    const sync = createSyncObjects({ words, scheduler: {
+    const sync = createSyncObjects({ words, run: testRun, scheduler: {
         block: (/** @type {any} */ thread, /** @type {any} */ _, /** @type {any} */ timed)=>{
             thread.state = 'blocked';
             thread.timed = timed !== undefined;
@@ -76,7 +76,7 @@ function kernel(/** @type {any} */ words = null){
             return thread.waitResult ?? TIMEOUT;
         },
     };
-    return { threads, objects, wakes, answers };
+    return { threads, objects, wakes, answers, sync };
 }
 
 /** A seeded program with posts; what it did and saw, and how many calls were posted.
@@ -84,18 +84,28 @@ function kernel(/** @type {any} */ words = null){
 function play(seed, late){
     const next = random(seed);
     const pick = (/** @type {any[]} */ list)=>list[Math.floor(next() * list.length)];
-    const words = new Uint32Array(new SharedArrayBuffer(0x14000));
-    const u32 = (/** @type {number} */ at)=>Atomics.load(words, at >>> 2);
+    // The program's memory, in the run's as a process's is.
+    const ram = placeWords(testRun, 0x14000 / 4, 'ram');
+    const words = /** @type {any} */ (new Uint32Array(wordsAt(ram).buffer, ram.at, 0x14000 / 4))
+        .fill(0);
+    const u32 = (/** @type {number} */ at)=>Number(Atomics.load(words, at >>> 2));
     const memory = { readU32: u32, writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>
         void Atomics.store(words, at >>> 2, value),
     compareExchangeU32: (/** @type {number} */ at, /** @type {number} */ was,
-        /** @type {number} */ value)=>Atomics.compareExchange(words, at >>> 2, was, value) };
+        /** @type {number} */ value)=>Number(Atomics.compareExchange(words, at >>> 2, was, value)) };
     const placed = placeWords(testRun, POST_WORDS, 'posts');
     const posts = openPosts(placed);
     /** @type {any} */
     let made = null;
     const table = createSyncWords(memory, id=>made.threads.find((/** @type {any} */ one)=>
         one.id === id) ?? null, undefined, ()=>posts);
+    // As the kernel's `placeWords` has them.
+    const room = (SEMAPHORES - EVENTS) / 4 + SLOTS * 2;
+    const placedTables = placeWords(testRun, 4 + room, 'posted');
+    const tables = placedTables.at / 4;
+    wordsAt(placedTables).fill(0).set([(ram.at + HANDLES) / 4, (ram.at + EVENTS) / 4, EVENTS,
+        tables + 4]);
+    table.pin({ from: EVENTS, at: (ram.at + EVENTS) / 4, places: tables + 4, count: room });
     table.attach(SyncKind.EVENT, EVENTS, SLOTS);
     table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
     table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);
@@ -104,21 +114,16 @@ function play(seed, late){
     objects.forEach((/** @type {any} */ object, /** @type {number} */ which)=>{
         words[(HANDLES >>> 2) + which + 1] = object.word + TAGS[object.kind];
     });
-    const whichOf = (/** @type {number} */ handle)=>(handle >>> 2) - 1;
     const kept = ()=>objects.filter((/** @type {any} */ one)=>one.hostKeeps).length;
-    /** As every call into the kernel ends: what the host has goes back, and not while there is
-     * more to do. @param {(args: number[]) => void} work */
-    const done = work=>(/** @type {number[]} */ args)=>{
+    posts.takenBy((/** @type {number} */ ring)=>{
         const before = kept();
-        work(args);
+        const did = made.sync.takePosts(ring, tables);
         table.settle();
         assert.ok(!posts.waiting() || kept() >= before, `seed ${seed}: one went back too soon`);
-    };
-    posts.serves(1, 'semaphore', HANDLES, memory.writeU32, done(([handle, n])=>assert.equal(
-        answers.release(null, { which: whichOf(handle), n }), 1,
-        'a release told done is done')));
-    posts.serves(2, 'event', HANDLES, memory.writeU32,
-        done(([handle])=>void answers.set(null, { which: whichOf(handle) })));
+        return did;
+    });
+    posts.serves(1, 'semaphore', HANDLES, memory.writeU32);
+    posts.serves(2, 'event', HANDLES, memory.writeU32);
     guestCode.HANDLE_WORDS[0] = HANDLES;
 
     /** What the guest's own code answers, or `HOST`. @param {any} thread @param {any} call */
@@ -199,6 +204,11 @@ function play(seed, late){
         table.settle();
     }
     posts.take();
+    made.sync.settleAll(()=>true, threads);
+    for (const { at } of [ram, placedTables, placed])
+    {
+        testRun.give(at);
+    }
     return { history, wakes, posted };
 }
 

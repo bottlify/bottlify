@@ -13,6 +13,7 @@
  * and across a link.
  */
 
+import { testRun } from './system/byte-run.fixture.js';
 import { createSyncObjects } from './layers/kernel/internal/sync.js';
 import { TAKEN } from './layers/win32/kernel32/named-objects.js';
 
@@ -43,7 +44,7 @@ export class GateProcess {
             liveThread: (/** @type {number} */ id)=>mine.get(id) ?? null,
         };
         this.scheduler = scheduler;
-        this.sync = createSyncObjects({ scheduler, remote });
+        this.sync = createSyncObjects({ run: testRun, scheduler, remote });
         this.stopWaiting = (/** @type {any} */ thread)=>expire(thread);
         this.names = names(this.sync);
         this.unwake = remote?.onWake(this.sync.wakeRemote);

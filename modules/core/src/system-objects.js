@@ -26,7 +26,7 @@
 import { NameHolds } from './system/object-names.js';
 import { KeyedRows } from './system/keyed-rows.js';
 import { LENT_WORDS, waitEnder } from './system/wait-words.js';
-import { WaitResult, createSyncObjects, enqueue } from './layers/kernel/internal/sync.js';
+import { WaitResult, createSyncObjects } from './layers/kernel/internal/sync.js';
 
 /** What a process may ask for, kind by kind. */
 const KINDS = new Set(['event', 'semaphore', 'mutex']);
@@ -60,7 +60,7 @@ export function objectHandlers({ table, run, wake, processes }){
     // Made only for what a process across a link names first.
     /** @type {ReturnType<typeof createSyncObjects> | undefined} */
     let local;
-    const sync = ()=>local ??= createSyncObjects({ scheduler: NOBODY });
+    const sync = ()=>local ??= createSyncObjects({ scheduler: NOBODY, run });
     /**
      * What the link has here: its references to the run's names, its waits
      * still queued, each by its token, and where the words lent to it lie.
@@ -302,7 +302,7 @@ export function objectHandlers({ table, run, wake, processes }){
                     queuedOn: objects[0], waitSet: objects.length > 1
                         ? { objects, all: false } : null, waitResult: null };
                 ours().waits.add(token, wait);
-                objects.forEach(object=>enqueue(object, wait));
+                sync().standIn(wait, objects);
             },
 
             /**

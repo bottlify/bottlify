@@ -10,6 +10,7 @@
  * serves the link until it is woken or its time is out.
  */
 
+import { testRun } from './system/byte-run.fixture.js';
 import { joined } from '@bottlify/cellar';
 import { createSyncObjects } from './layers/kernel/internal/sync.js';
 import { createRemoteNamedObjects } from './layers/win32/kernel32/named-objects.js';
@@ -30,7 +31,7 @@ handlers.kernel = { wake: remote.deliver };
 const thread = { id, name: `thread ${id}`, suspendCount: 0, waitResult: null, blocked: false };
 /** @type {(thread: any) => void} */
 let expire = ()=>{};
-const sync = createSyncObjects({ remote: /** @type {any} */ (remote), scheduler: {
+const sync = createSyncObjects({ run: testRun, remote: /** @type {any} */ (remote), scheduler: {
     block(){ thread.blocked = true; },
     wake(){ thread.blocked = false; },
     onTimeout(/** @type {(thread: any) => void} */ stop){ expire = stop; },
