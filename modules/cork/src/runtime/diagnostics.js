@@ -329,6 +329,8 @@ export function createDiagnostics(state){
         workerEmitMs: 0, workerEncodeMs: 0, compileMs: 0, workerPackMs: 0,
         // With `emitRust`: what each emitter took on the workers, and why the Rust left the rest.
         emitters: noEmitters(),
+        // With `checkEmitter`: how many regions both emitters made, and where they differ.
+        emitterChecked: /** @type {any} */ (undefined),
         // Work that waited for a translator to be there, none lent or none loaded.
         noTranslator: { ms: 0, longestMs: 0, times: 0 },
     };
@@ -840,6 +842,7 @@ export function createDiagnostics(state){
             compileMs: counts.compileMs,
             workerPackMs: counts.workerPackMs,
             // Said as zeroes too: none taken yet is not the same as not asked for.
+            emitterChecked: counts.emitterChecked,
             ...settings.emitRust === false ? {} : { emitters: counts.emitters,
                 // By worker, the bytes of the program's memory its emitter lies in.
                 rustRooms: rt.translators.map(({ rust })=>rust?.bytes ?? 0) },

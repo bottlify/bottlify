@@ -209,6 +209,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
  *     it is interpreted, on the calling thread and with no store, and what the translator refuses
  *     is counted by why. Default false.
+ * @property {boolean} [checkEmitter]  With `emitRust: 'alone'`, each batch made by the
+ *     JavaScript too, and a difference told (cork's `settings.js`).
  * @property {boolean | 'counted' | 'layers' | 'alone'} [emitRust]  Test-only: the emitter in
  *     Rust asked first on the translation workers (`modules/cork/src/emit-rust`), or the JavaScript
  *     counted as it is, or what is left counted by layer too, or the Rust with no JavaScript

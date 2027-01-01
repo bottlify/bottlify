@@ -305,7 +305,8 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     'cork-translator-rust': { worker: ['runtime/translator-rust.worker.js'] },
     'cork-ahead': { worker: ['runtime/ahead.worker.js'] },
     ...withJavaScript ? { 'cork-engine': { page: ['index.js'] },
-        'cork-translator': { worker: ['runtime/translator.worker.js'] } } : {} });
+        'cork-translator': { worker: ['runtime/translator.worker.js'] },
+        'cork-translator-checked': { worker: ['runtime/translator-checked.worker.js'] } } : {} });
 if (!withJavaScript)
 {
     const { problems, owes } = carried(written);
